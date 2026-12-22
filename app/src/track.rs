@@ -455,9 +455,9 @@ fn answer(mut stream: TcpStream, tracker: i64) -> Option<Vec<(String, String)>> 
     let target = head.split_whitespace().nth(1).unwrap_or("/");
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     let page = |body: &str| format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-    let done = "<!doctype html><title>Nano</title><body style=\"font:16px system-ui;padding:40px\">Signed in. You can close this tab and go back to Nano.</body>";
+    let done = "<!doctype html><title>NanoYomi+</title><body style=\"font:16px system-ui;padding:40px\">Signed in. You can close this tab and go back to NanoYomi+.</body>";
     if tracker == ANILIST && path == "/anilist" {
-        let hop = "<!doctype html><title>Nano</title><script>location.replace('/anilist/token?' + location.hash.slice(1))</script>";
+        let hop = "<!doctype html><title>NanoYomi+</title><script>location.replace('/anilist/token?' + location.hash.slice(1))</script>";
         let _ = stream.write_all(page(hop).as_bytes());
         return None;
     }
@@ -470,7 +470,7 @@ fn answer(mut stream: TcpStream, tracker: i64) -> Option<Vec<(String, String)>> 
         let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         return None;
     }
-    let cancelled = "<!doctype html><title>Nano</title><body style=\"font:16px system-ui;padding:40px\">Not signed in. You can close this tab and try again from Nano.</body>";
+    let cancelled = "<!doctype html><title>NanoYomi+</title><body style=\"font:16px system-ui;padding:40px\">Not signed in. You can close this tab and try again from NanoYomi+.</body>";
     let _ = stream.write_all(page(if query.contains("error=") { cancelled } else { done }).as_bytes());
     // Not percent-decoded. The tokens and codes these sites send don't need it.
     Some(query.split('&').filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect())

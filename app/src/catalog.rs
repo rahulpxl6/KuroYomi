@@ -383,7 +383,7 @@ impl Catalog {
                     .child(small_button("pick-jar", "Install from file…", false).on_click(cx.listener(|this, _, _, cx| this.pick_jar(cx)))),
             )
             .child(div().pt(u(8.)).text_size(u(13.)).text_color(rgb(if self.repo_error.is_some() { theme::accent_text() } else { theme::faint() })).child(
-                self.repo_error.clone().unwrap_or_else(|| "The same repo addresses Mihon uses. Nano only installs extensions signed with the key a repo had when you added it.".into()),
+                self.repo_error.clone().unwrap_or_else(|| "The same repo addresses Mihon uses. NanoYomi+ only installs extensions signed with the key a repo had when you added it.".into()),
             ))
             .child(div().mt(u(20.)).flex().flex_col().border_t_1().border_color(rgb(theme::rule())).children(rows))
             .into_any_element()
@@ -682,7 +682,7 @@ impl Catalog {
             }
             Some(Item::Empty) => {
                 let text = if self.store.read(cx).repos().is_empty() {
-                    "Add a repo in the Repos tab to see its extensions. Nano doesn't come with one."
+                    "Add a repo in the Repos tab to see its extensions. NanoYomi+ doesn't come with one."
                 } else {
                     "No extensions match."
                 };

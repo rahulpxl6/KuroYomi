@@ -18,8 +18,8 @@ const SLIDE_MS: u64 = 220;
 /// Each page's name, what it's for and its kanji.
 const PAGES: [(&str, &str, &str); 6] = [
     ("Reading", "How chapters open and look while you read.", "読書"),
-    ("Appearance", "Themes, accent colours, series pages and the fonts Nano uses.", "外観"),
-    ("Library", "Where Nano opens, your categories and what stays hidden.", "書庫"),
+    ("Appearance", "Themes, accent colours, series pages and the fonts NanoYomi+ uses.", "外観"),
+    ("Library", "Where NanoYomi+ opens, your categories and what stays hidden.", "書庫"),
     ("Downloads & storage", "Where chapters are saved and how much stays on disk.", "保存"),
     ("Accounts & sync", "Manage manga trackers, cross-device sync and library backups.", "同期"),
     ("Advanced", "Updates, Cloudflare checks and extension memory.", "詳細"),
@@ -760,8 +760,8 @@ impl Render for Settings {
             .py(u(14.))
             .flex()
             .flex_col()
-            .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Open Nano on"))
-            .child(div().pt(u(2.)).pb(u(10.)).text_size(u(13.)).text_color(rgb(theme::muted())).child("Where Nano starts the next time you open it."))
+            .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Open NanoYomi+ on"))
+            .child(div().pt(u(2.)).pb(u(10.)).text_size(u(13.)).text_color(rgb(theme::muted())).child("Where NanoYomi+ starts the next time you open it."))
             .child(div().flex().flex_wrap().gap(u(8.)).children(start_chips));
         let prefs = self.store.read(cx).prefs();
         let (cat_tabs, src_badge) = (prefs.category_tabs, prefs.show_source_badge);
@@ -935,7 +935,7 @@ impl Render for Settings {
         };
         let incognito = row(
             "Incognito mode",
-            "Reading isn't saved to history, progress or trackers. Turns off when Nano closes.",
+            "Reading isn't saved to history, progress or trackers. Turns off when NanoYomi+ closes.",
             div().child(incog_chip("incog-off", "Off", false, self.store.clone())).child(incog_chip("incog-on", "On", true, self.store.clone())),
         );
         let (theme_id, accent_id, adaptive_on) = {
@@ -1189,7 +1189,7 @@ impl Render for Settings {
             .flex()
             .items_center()
             .gap_4()
-            .child(label("Extension memory", "How much memory extensions can use.").when(restart, |d| d.child(div().text_size(u(13.)).text_color(rgb(theme::accent_text())).child("Restart Nano to apply"))))
+            .child(label("Extension memory", "How much memory extensions can use.").when(restart, |d| d.child(div().text_size(u(13.)).text_color(rgb(theme::accent_text())).child("Restart NanoYomi+ to apply"))))
             .child(div().flex_none().flex().gap(u(6.)).children(heap_chips));
 
         let data = self.store.read(cx);
@@ -1361,7 +1361,7 @@ impl Render for Settings {
             1 => vec![
                 section("Theme", "Apply a built-in colour palette immediately, or override just the accent colour.", many(vec![theme_picker, accent_picker])),
                 section("Series page", "", many(vec![series_page, adaptive_row])),
-                section("Fonts", "Search all of Google Fonts, then click a font’s download icon before using it. It saves to the Nano fonts folder.", card(font_rows.collect())),
+                section("Fonts", "Search all of Google Fonts, then click a font’s download icon before using it. It saves to the NanoYomi+ fonts folder.", card(font_rows.collect())),
             ],
             2 => vec![
                 section("Startup & layout", "", many(vec![startup, library_display, source_badges])),
@@ -1373,7 +1373,7 @@ impl Render for Settings {
                 section("Storage", "", many(vec![storage, pages])),
             ],
             4 => vec![
-                section("Tracking services", "Link a series from its page under Tracking. Chapters you read in Nano then count on your list there.", tracking),
+                section("Tracking services", "Link a series from its page under Tracking. Chapters you read in NanoYomi+ then count on your list there.", tracking),
                 div().w_full().child(one(sync)),
                 div().w_full().child(one(backup)),
             ],
