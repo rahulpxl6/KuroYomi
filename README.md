@@ -1,4 +1,4 @@
-<p align="center"><img src="./.github/readme-images/logo.png" alt="Nano" width="128"></p>
+<p align="center"><img src="./.github/readme-images/logo.png" alt="NanoYomi+" width="128"></p>
 
 <h1 align="center">NanoYomi+</h1>
 
@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://discord.gg/BhgUAXHKzr"><img src="https://img.shields.io/badge/Discord-join%20the%20server-e85a3c?logo=discord&logoColor=white" alt="Discord"></a>
+  <a href="https://github.com/rahulpxl6/NanoYomi/issues"><img src="https://img.shields.io/badge/Issues-rahulpxl6%2FNanoYomi-3b9eff?logo=github&logoColor=white" alt="Issues"></a>
 </p>
 
 NanoYomi+ is an independent fork of [NanoYomi](https://github.com/SELECT-stupidity-FROM-discord/NanoYomi) with expanded Komikku and Mihon UI/UX features and runtime theming. It runs the same extensions as [Mihon](https://github.com/mihonapp/mihon) and Tachiyomi, so the sources you use on your phone work on your computer too. The app is native (Rust and [GPUI](https://www.gpui.rs), the UI framework behind Zed), and extensions run in a small JVM host beside it.
@@ -30,7 +30,7 @@ NanoYomi+ is an independent fork of [NanoYomi](https://github.com/SELECT-stupidi
 
 ## Features
 
-* Runs Mihon and Tachiyomi extensions from any repo you add. Nano ships no repo, and only runs a repo's extensions if they're signed with the key it saved when you added it. You can also install a jar from your computer at your own risk.
+* Runs Mihon and Tachiyomi extensions from any repo you add. NanoYomi+ ships no repo, and only runs a repo's extensions if they're signed with the key it saved when you added it. You can also install a jar from your computer at your own risk.
 * A library with unread counts, the latest chapters and your history.
 * Left to right, right to left and vertical reading, one page or two side by side, with a page scrubber and chapter list.
 * Chapter downloads for reading offline, as image folders or CBZ.
@@ -53,29 +53,16 @@ Get NanoYomi+ for macOS, Windows and Linux (x64 and ARM64) from the [latest rele
 
 | Platform | File |
 |-------|-------|
-| macOS | `.dmg` (drag Nano to Applications) |
+| macOS | `.dmg` (drag NanoYomi+ to Applications) |
 | Windows | `.msi` (installs for your user without admin rights, with a Start menu entry and a desktop shortcut) |
 | Linux | `.flatpak` (`flatpak install nano-linux-x64.flatpak`, or `arm64`) |
 | Ubuntu 24.04+, Debian 13+ | `.deb` (`sudo apt install ./nano-linux-x64.deb`, or `arm64`) |
 
 The macOS app isn't signed yet. The first time, right-click it and choose Open, or run `xattr -cr /Applications/Nano.app`.
 
-### Flatpak on Linux
-
-Nano is also on [FlatPark](https://flatpark.org/apps/app.nano.Reader/), a community Flatpak repository. Add the repository once, then install:
-
-```sh
-flatpak --user remote-add --if-not-exists flatpark https://dl.flatpark.org/flatpark.flatpakrepo
-flatpak --user install flatpark app.nano.Reader
-```
-
-Or download the [`.flatpakref`](https://dl.flatpark.org/app.nano.Reader.flatpakref) and open it with your software installer.
-
-Thank you to the FlatPark team for listing Nano.
-
 ### DEB on Ubuntu and Debian
 
-The `.deb` doesn't update itself, so download the new one when Nano says there's an update. It shares its library with the Flatpak. If you have the Flatpak, remove it first with `flatpak uninstall app.nano.Reader`, since an older one can replace a library it can't read. Your library stays.
+The `.deb` doesn't update itself, so download the new one when NanoYomi+ says there's an update. It shares its library with the Flatpak (`io.github.rahulpxl6.nanoyomi-plus`). If you have the Flatpak, remove it first with `flatpak uninstall io.github.rahulpxl6.nanoyomi-plus`, since an older one can replace a library it can't read. Your library stays.
 
 ### Portable
 
@@ -89,7 +76,7 @@ Each platform also has a portable download (`nano-<platform>-portable.zip`, or `
 
 ## Building
 
-Nano needs Rust (2024 edition) and JDK 17 or newer, plus [NASM](https://www.nasm.us) on an x86-64 machine. Linux also needs the packages in the "Linux packages" step of `.github/workflows/build.yml`.
+NanoYomi+ needs Rust (2024 edition) and JDK 17 or newer, plus [NASM](https://www.nasm.us) on an x86-64 machine. Linux also needs the packages in the "Linux packages" step of `.github/workflows/build.yml`.
 
 ```sh
 # The extension host
@@ -101,7 +88,7 @@ cd ../app && cargo run --release
 
 Environment variables:
 * `NANO_HOST`: path to the extension host launcher, if it isn't the dev build in `host/`.
-* `NANO_DATA`: where Nano keeps its library, extensions and caches.
+* `NANO_DATA`: where NanoYomi+ keeps its library, extensions and caches (defaults to the existing Nano data folder).
 
 A build with a `portable.txt` file beside the binary (in `Contents/Resources` for a macOS app) keeps them in a `data` folder instead.
 
@@ -109,7 +96,7 @@ The built-in web engine (WebKit on macOS, WebView2 on Windows, WebKitGTK on Linu
 
 ## Issues, Feature Requests and Contributing
 
-Questions and quick bug reports are welcome on [Discord](https://discord.gg/BhgUAXHKzr). Anything that needs tracking belongs in a GitHub issue. To work on Nano itself, start with the [contributing guide](./CONTRIBUTING.md).
+Please report NanoYomi+ bugs and feature requests in [rahulpxl6/NanoYomi/issues](https://github.com/rahulpxl6/NanoYomi/issues) — do **not** send fork-specific reports to upstream NanoYomi's issue tracker or Discord. To contribute to this fork, start with the [contributing guide](./CONTRIBUTING.md).
 
 <details><summary>Issues</summary>
 
@@ -131,8 +118,8 @@ Describe what you want to do and why. Source requests belong in the extension re
 
 ## Disclaimer
 
-Nano isn't affiliated with Mihon, Tachiyomi or any extension repo. It doesn't host any content; extensions fetch it from third-party sites.
+NanoYomi+ is an independent fork of [SELECT-stupidity-FROM-discord/NanoYomi](https://github.com/SELECT-stupidity-FROM-discord/NanoYomi) and isn't affiliated with or endorsed by upstream NanoYomi, Mihon, Tachiyomi, or any extension repo. It doesn't host any content; extensions fetch it from third-party sites.
 
 ## License
 
-NanoYomi is licensed under the [Mozilla Public License 2.0](./LICENSE).
+NanoYomi+ is licensed under the [Mozilla Public License 2.0](./LICENSE), preserving upstream NanoYomi's license and notices. Bundled fonts (`app/fonts/`), icons, and runtime components (such as the bundled JRE in release builds) remain under their respective licenses.

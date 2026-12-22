@@ -1,12 +1,14 @@
-# Contributing to Nano
+# Contributing to NanoYomi+
 
 Thanks for wanting to help. Bug reports, fixes, features and testing on your platform are all welcome.
+
+> This is the independent **NanoYomi+** fork ([rahulpxl6/NanoYomi](https://github.com/rahulpxl6/NanoYomi)). Please file NanoYomi+ issues and PRs here, not on the upstream `SELECT-stupidity-FROM-discord/NanoYomi` repo or Discord.
 
 Please read the [Code of Conduct](./CODE_OF_CONDUCT.md) before taking part.
 
 ## Questions and bug reports
 
-Quick questions and rough bug reports are welcome on [Discord](https://discord.gg/BhgUAXHKzr). Anything that needs tracking belongs in a GitHub issue, using the bug or feature template.
+Open a GitHub issue in [rahulpxl6/NanoYomi/issues](https://github.com/rahulpxl6/NanoYomi/issues) using the bug or feature template.
 
 * Search the open issues first, and keep to one problem per issue.
 * For a bug, give your OS and version, Nano's version or commit, the extension and series involved, and the steps that reproduce it. Logs from a terminal run (`cargo run`) help a lot.
@@ -42,7 +44,7 @@ On Linux, install the packages GPUI and the web engine need first. The list is i
 
 1. Fork the repo and create a branch from `main` with a short descriptive name, such as `fix/reader-scroll-jump` or `feat/kitsu-tracking`.
 2. Keep each pull request to one change. A small PR gets reviewed much faster than a big one.
-3. For anything large, such as a new screen, a storage change or a new dependency, open an issue or ping me on [Discord](https://discord.gg/BhgUAXHKzr) first so we can agree on the approach.
+3. For anything large, such as a new screen, a storage change or a new dependency, open an issue in [rahulpxl6/NanoYomi/issues](https://github.com/rahulpxl6/NanoYomi/issues) first so we can agree on the approach.
 4. Open the pull request against `main`. Say what it changes, why, and how you tested it. Add a screenshot or short clip for anything visual.
 
 Don't push to `main` directly. Everything goes through a pull request.
