@@ -157,9 +157,9 @@ jobs:
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0"><dict>
-            <key>CFBundleName</key><string>Nano</string>
-            <key>CFBundleDisplayName</key><string>Nano</string>
-            <key>CFBundleIdentifier</key><string>app.nano.Reader</string>
+            <key>CFBundleName</key><string>NanoYomi+</string>
+            <key>CFBundleDisplayName</key><string>NanoYomi+</string>
+            <key>CFBundleIdentifier</key><string>io.github.rahulpxl6.nanoyomi-plus</string>
             <key>CFBundleExecutable</key><string>nano-reader</string>
             <key>CFBundleIconFile</key><string>Nano</string>
             <key>CFBundlePackageType</key><string>APPL</string>
@@ -206,7 +206,7 @@ jobs:
             missing=$(flatpak build build ldd /app/nano/nano-reader 2>&1 | grep -E 'not found|version' || true)
             [ -z "$missing" ] || { echo "$missing"; exit 1; }
           fi
-          flatpak build-bundle --arch=$arch --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo repo "nano-${{ matrix.name }}.flatpak" app.nano.Reader
+          flatpak build-bundle --arch=$arch --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo repo "nano-${{ matrix.name }}.flatpak" io.github.rahulpxl6.nanoyomi-plus
           ls -lh nano-${{ matrix.name }}.flatpak
 
       # Installing it here catches a package apt would refuse

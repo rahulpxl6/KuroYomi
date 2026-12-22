@@ -25,7 +25,7 @@ const MANGABAKA_CLIENT: &str = "ioEOMuVxzvSEXhXrjQLkVQnhXQsZymDd";
 const MANGABAKA_OAUTH: &str = "https://mangabaka.org/auth/oauth2";
 const MANGABAKA_API: &str = "https://api.mangabaka.org/v1";
 const MANGABAKA_SCOPES: &str = "library.read library.write offline_access openid";
-const USER_AGENT: &str = concat!("Nano/", env!("CARGO_PKG_VERSION"), " (https://github.com/SELECT-stupidity-FROM-discord/NanoYomi)");
+const USER_AGENT: &str = concat!("NanoYomi+/", env!("CARGO_PKG_VERSION"), " (https://github.com/rahulpxl6/NanoYomi)");
 // Kitsu's public app, the same one Mihon signs in with.
 const KITSU_CLIENT: &str = "dd031b32d2f56c990b1425efe6c42ad847e7fe3ab46bf1299f05ecd856bdb7dd";
 const KITSU_SECRET: &str = "54d7307928f63414defd96399fc31ba847961ceaecef3a5fd93144e960c0e151";

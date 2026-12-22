@@ -437,7 +437,7 @@ impl Root {
                     .gap_2()
                     .when(!narrow, |d| d.px(u(8.)))
                     .child(div().font_family(crate::fonts::cjk()).font_weight(FontWeight::BLACK).text_size(u(22.)).text_color(rgb(theme::accent())).child("読"))
-                    .when(!narrow, |d| d.child(div().font_family(crate::fonts::display()).font_weight(FontWeight::BLACK).text_size(u(24.)).child("NANO"))),
+                    .when(!narrow, |d| d.child(div().font_family(crate::fonts::display()).font_weight(FontWeight::BLACK).text_size(u(24.)).child("NANO+"))),
             )
             .child(
                 div()

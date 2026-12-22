@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
-Name=Nano
+Name=NanoYomi+
 Comment=Manga reader with Mihon extensions
 Exec=nano-reader
-Icon=app.nano.Reader
+Icon=io.github.rahulpxl6.nanoyomi-plus
 Categories=Graphics;Viewer;

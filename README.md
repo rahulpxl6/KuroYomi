@@ -1,6 +1,6 @@
 <p align="center"><img src="./.github/readme-images/logo.png" alt="Nano" width="128"></p>
 
-<h1 align="center">Nano</h1>
+<h1 align="center">NanoYomi+</h1>
 
 <p align="center">
   <img src="https://img.shields.io/badge/macOS%20·%20Windows%20·%20Linux-desktop-e85a3c" alt="macOS · Windows · Linux">
@@ -12,7 +12,9 @@
   <a href="https://discord.gg/BhgUAXHKzr"><img src="https://img.shields.io/badge/Discord-join%20the%20server-e85a3c?logo=discord&logoColor=white" alt="Discord"></a>
 </p>
 
-Nano is a free and open source manga reader for the desktop. It runs the same extensions as [Mihon](https://github.com/mihonapp/mihon) and Tachiyomi, so the sources you use on your phone work on your computer too. The app is native (Rust and [GPUI](https://www.gpui.rs), the UI framework behind Zed), and extensions run in a small JVM host beside it.
+NanoYomi+ is an independent fork of [NanoYomi](https://github.com/SELECT-stupidity-FROM-discord/NanoYomi) with expanded Komikku and Mihon UI/UX features and runtime theming. It runs the same extensions as [Mihon](https://github.com/mihonapp/mihon) and Tachiyomi, so the sources you use on your phone work on your computer too. The app is native (Rust and [GPUI](https://www.gpui.rs), the UI framework behind Zed), and extensions run in a small JVM host beside it.
+
+> **Upstream credit:** NanoYomi+ is based on [SELECT-stupidity-FROM-discord/NanoYomi](https://github.com/SELECT-stupidity-FROM-discord/NanoYomi) and is licensed under the Mozilla Public License 2.0. It is maintained independently and is not affiliated with upstream NanoYomi, Mihon, or Tachiyomi. It keeps the existing Nano data directory so libraries carry over directly.
 
 ![Library](./.github/readme-images/library.jpg)
 
@@ -36,10 +38,18 @@ Nano is a free and open source manga reader for the desktop. It runs the same ex
 * Cloudflare checks passed in a built-in web engine.
 * Mihon `.tachibk` backup and restore, [SyncYomi](https://github.com/syncyomi/syncyomi) sync, and MyAnimeList, AniList, Kitsu, MangaUpdates and MangaBaka tracking.
 * Bounded memory use, and a bundled Java runtime so there is nothing else to install.
+* **Added in NanoYomi+:**
+  * Runtime theme engine with 9 built-in palettes (Nano, AMOLED, Paper, Catppuccin Mocha/Latte, Nord, Mihon, Green Apple, Strawberry), 8 accent presets, and optional cover-adaptive series accents.
+  * Library display modes (Comfortable, Compact, Cover only, List), card sizes, 9 filters, 6 sorts (including Date added), inline search, Random picker, manual Refresh, multi-select bulk actions, toggleable category tab strip, default/hidden/renameable categories, and optional source badges.
+  * Updates filtering (All, Unread, Downloaded, Bookmarked) with quick Mark read and Download actions, plus live sidebar badges for Updates, Downloads, and Extensions.
+  * Series page chapter filters, multi-select with Shift-range selection, expanded download menu, reading progress bars, clickable author/artist/genre search tags, and Copy title.
+  * Per-series reader settings (Global vs. This series), background presets (including Auto edge-color sampling), paged scaling, webtoon width, brightness dimming, colour filters (Warm, Grayscale, Invert), hands-free auto-scroll (`A`), searchable chapter list, bookmark toggle (`M`), corner HUD (`H`), tap zones (Standard, Kindle, Off), and `F11` fullscreen.
+  * Date-grouped History with search, Grid/List toggle, and two-click Clear all; Saved search/sort with disk sizes; Downloads pause/resume and prioritize; `IN LIBRARY` badges in Browse and Global Search.
+  * Cross-platform shortcuts (`Cmd` on macOS, `Ctrl` on Windows/Linux) for `1`–`7`, palette, settings, sidebar, and zoom.
 
 ## Download
 
-Get Nano for macOS, Windows and Linux (x64 and ARM64) from the [latest release](https://github.com/SELECT-stupidity-FROM-discord/NanoYomi/releases/latest). Each one includes the extension host and a small Java runtime, so you don't need to install Java.
+Get NanoYomi+ for macOS, Windows and Linux (x64 and ARM64) from the [latest release](https://github.com/rahulpxl6/NanoYomi/releases/latest) (or see [upstream releases](https://github.com/SELECT-stupidity-FROM-discord/NanoYomi/releases/latest) for original NanoYomi). Each one includes the extension host and a small Java runtime, so you don't need to install Java.
 
 | Platform | File |
 |-------|-------|

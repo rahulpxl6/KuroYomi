@@ -978,7 +978,7 @@ fn ask_to_update() {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(520.), px(300.)), cx))),
                 titlebar: Some(titlebar),
                 window_decorations: decorations,
-                app_id: Some("app.nano.Reader".into()),
+                app_id: Some("io.github.rahulpxl6.nanoyomi-plus".into()),
                 ..Default::default()
             },
             |_, cx| cx.new(|_| update::TooOld),
@@ -1054,7 +1054,7 @@ fn main() {
             gpui::KeyBinding::new(shortcut!("q"), Quit, None),
         ]);
         cx.on_action(|_: &Quit, cx| cx.quit());
-        cx.set_menus(vec![gpui::Menu { name: "Nano".into(), items: vec![gpui::MenuItem::action("Quit Nano", Quit)], disabled: false }]);
+        cx.set_menus(vec![gpui::Menu { name: "NanoYomi+".into(), items: vec![gpui::MenuItem::action("Quit NanoYomi+", Quit)], disabled: false }]);
         cx.on_window_closed(|cx, _| {
             // The hidden WebView window shouldn't keep the app open.
             if cx.windows().iter().all(|w| webviews::is_webview_window(cx, w.window_id())) {
@@ -1081,8 +1081,8 @@ fn main() {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(titlebar),
                 window_decorations: decorations,
-                // Linux finds Nano's name and icon by this.
-                app_id: Some("app.nano.Reader".into()),
+                // Linux finds NanoYomi+'s name and icon by this.
+                app_id: Some("io.github.rahulpxl6.nanoyomi-plus".into()),
                 ..Default::default()
             },
             |window, cx| cx.new(|cx| Root::new(host, data_dir, first, window, cx)),

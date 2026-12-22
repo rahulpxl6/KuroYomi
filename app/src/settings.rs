@@ -1029,15 +1029,15 @@ impl Render for Settings {
                 small_button(id, label, off == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.updates_off = value)))
             };
             let status = match &found {
-                Some(u) => format!("Nano {} is available", u.version),
-                None if note.is_empty() => format!("You have Nano {have}"),
+                Some(u) => format!("NanoYomi+ {} is available", u.version),
+                None if note.is_empty() => format!("You have NanoYomi+ {have}"),
                 None => note.to_string(),
             };
             let store = self.store.clone();
             vec![
                 row(
                     "Check for updates",
-                    "Look for a new Nano release when the app starts, at most once a day. A banner links to the download. Nothing is installed for you.",
+                    "Look for a new NanoYomi+ release when the app starts, at most once a day. A banner links to the download. Nothing is installed for you.",
                     div().child(chip("updates-off", "Off", true)).child(chip("updates-on", "On", false)),
                 )
                 .into_any_element(),

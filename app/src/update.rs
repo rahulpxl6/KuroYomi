@@ -10,8 +10,8 @@ use semver::Version;
 use serde::Deserialize;
 use std::time::Duration;
 
-const LATEST: &str = "https://api.github.com/repos/SELECT-stupidity-FROM-discord/NanoYomi/releases/latest";
-const RELEASES: &str = "https://github.com/SELECT-stupidity-FROM-discord/NanoYomi/";
+const LATEST: &str = "https://api.github.com/repos/rahulpxl6/NanoYomi/releases/latest";
+const RELEASES: &str = "https://github.com/rahulpxl6/NanoYomi/";
 const EVERY_MS: i64 = 24 * 60 * 60 * 1000;
 
 #[derive(Clone)]
@@ -63,7 +63,7 @@ fn newer(release: &Release, current: &Version, platform: &str) -> Option<Update>
 
 fn fetch() -> Result<Release, String> {
     let agent = ureq::Agent::new_with_config(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(15))).build());
-    let mut res = agent.get(LATEST).header("User-Agent", "nano-reader").header("Accept", "application/vnd.github+json").call().map_err(|e| e.to_string())?;
+    let mut res = agent.get(LATEST).header("User-Agent", "nanoyomi-plus").header("Accept", "application/vnd.github+json").call().map_err(|e| e.to_string())?;
     let text = res.body_mut().read_to_string().map_err(|e| e.to_string())?;
     serde_json::from_str(&text).map_err(|e| e.to_string())
 }
@@ -145,7 +145,7 @@ impl Render for Banner {
             .text_size(u(13.))
             .text_color(rgb(theme::muted()))
             .child(div().size(u(8.)).rounded_full().bg(rgb(theme::accent())))
-            .child(div().flex().gap(u(4.)).child("Nano").child(div().font_weight(FontWeight::MEDIUM).text_color(rgb(theme::text())).child(version.clone())).child("is available"))
+            .child(div().flex().gap(u(4.)).child("NanoYomi+").child(div().font_weight(FontWeight::MEDIUM).text_color(rgb(theme::text())).child(version.clone())).child("is available"))
             .child(
                 div()
                     .id("update-download")
@@ -193,8 +193,8 @@ impl Render for TooOld {
             .text_color(rgb(theme::text()))
             .font_family(fonts::sans())
             .text_size(u(14.))
-            .child(div().font_family(fonts::display()).font_weight(FontWeight::EXTRA_BOLD).text_size(u(28.)).child("UPDATE NANO TO OPEN YOUR LIBRARY"))
-            .child(div().text_color(rgb(theme::muted())).child("A newer version of Nano has used this library, and this one can't read it. Nothing in it was changed."))
+            .child(div().font_family(fonts::display()).font_weight(FontWeight::EXTRA_BOLD).text_size(u(28.)).child("UPDATE NANOYOMI+ TO OPEN YOUR LIBRARY"))
+            .child(div().text_color(rgb(theme::muted())).child("A newer version of NanoYomi+ has used this library, and this one can't read it. Nothing in it was changed."))
             .child(
                 div()
                     .flex()

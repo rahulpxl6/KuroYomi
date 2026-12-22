@@ -1,4 +1,4 @@
-app-id: app.nano.Reader
+app-id: io.github.rahulpxl6.nanoyomi-plus
 runtime: org.gnome.Platform
 runtime-version: "51"
 sdk: org.gnome.Sdk
@@ -18,8 +18,8 @@ modules:
       - mkdir -p /app/bin /app/nano
       - cp -a nano/. /app/nano/
       - ln -s /app/nano/nano-reader /app/bin/nano-reader
-      - install -Dm644 packaging/nano.svg /app/share/icons/hicolor/scalable/apps/app.nano.Reader.svg
-      - install -Dm644 packaging/app.nano.Reader.desktop /app/share/applications/app.nano.Reader.desktop
+      - install -Dm644 packaging/nano.svg /app/share/icons/hicolor/scalable/apps/io.github.rahulpxl6.nanoyomi-plus.svg
+      - install -Dm644 packaging/io.github.rahulpxl6.nanoyomi-plus.desktop /app/share/applications/io.github.rahulpxl6.nanoyomi-plus.desktop
     sources:
       - type: dir
         path: ../stage
