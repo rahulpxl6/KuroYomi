@@ -938,19 +938,15 @@ fn data_dir() -> PathBuf {
         return dir;
     }
     let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-    let (dir, old) = if cfg!(target_os = "macos") {
-        (home.join("Library/Application Support/Nano"), home.join("Library/Application Support/Yomi"))
+    // Separate from upstream Nano so running both never shares or modifies the other's library.
+    if cfg!(target_os = "macos") {
+        home.join("Library/Application Support/NanoYomiPlus")
     } else if cfg!(windows) {
         let appdata = PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default());
-        (appdata.join("Nano"), appdata.join("Yomi"))
+        appdata.join("NanoYomiPlus")
     } else {
-        (home.join(".local/share/nano"), home.join(".local/share/yomi"))
-    };
-    // The app used to be called Yomi. Move its library over once.
-    if !dir.exists() && old.exists() {
-        let _ = std::fs::rename(&old, &dir);
+        home.join(".local/share/nanoyomi-plus")
     }
-    dir
 }
 
 #[cfg(target_os = "linux")]

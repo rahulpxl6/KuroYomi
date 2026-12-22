@@ -14,19 +14,7 @@
 
 NanoYomi+ is an independent fork of [NanoYomi](https://github.com/SELECT-stupidity-FROM-discord/NanoYomi) with expanded Komikku and Mihon UI/UX features and runtime theming. It runs the same extensions as [Mihon](https://github.com/mihonapp/mihon) and Tachiyomi, so the sources you use on your phone work on your computer too. The app is native (Rust and [GPUI](https://www.gpui.rs), the UI framework behind Zed), and extensions run in a small JVM host beside it.
 
-> **Upstream credit:** NanoYomi+ is based on [SELECT-stupidity-FROM-discord/NanoYomi](https://github.com/SELECT-stupidity-FROM-discord/NanoYomi) and is licensed under the Mozilla Public License 2.0. It is maintained independently and is not affiliated with upstream NanoYomi, Mihon, or Tachiyomi. It keeps the existing Nano data directory so libraries carry over directly.
-
-![Library](./.github/readme-images/library.jpg)
-
-| Browse | Series |
-|-------|-------|
-| ![Browse](./.github/readme-images/browse.jpg) | ![Series](./.github/readme-images/series.jpg) |
-| **Reader** | **History** |
-| ![Reader](./.github/readme-images/reader.jpg) | ![History](./.github/readme-images/history.jpg) |
-| **Extensions** | **Settings** |
-| ![Extensions](./.github/readme-images/extensions.jpg) | ![Settings](./.github/readme-images/settings.jpg) |
-
-![Downloaded](./.github/readme-images/downloaded.jpg)
+> **Upstream credit:** NanoYomi+ is based on [SELECT-stupidity-FROM-discord/NanoYomi](https://github.com/SELECT-stupidity-FROM-discord/NanoYomi) and is licensed under the Mozilla Public License 2.0. It is maintained independently and is not affiliated with upstream NanoYomi, Mihon, or Tachiyomi. It uses its own data directory (`NanoYomiPlus` / `nanoyomi-plus`) so it won't touch an existing Nano install (export/import a `.tachibk` backup or set `NANO_DATA` to migrate a library).
 
 ## Features
 
@@ -88,7 +76,7 @@ cd ../app && cargo run --release
 
 Environment variables:
 * `NANO_HOST`: path to the extension host launcher, if it isn't the dev build in `host/`.
-* `NANO_DATA`: where NanoYomi+ keeps its library, extensions and caches (defaults to the existing Nano data folder).
+* `NANO_DATA`: override where NanoYomi+ keeps its library, extensions and caches (defaults to `NanoYomiPlus` on Windows/macOS and `nanoyomi-plus` on Linux, separate from upstream Nano).
 
 A build with a `portable.txt` file beside the binary (in `Contents/Resources` for a macOS app) keeps them in a `data` folder instead.
 
