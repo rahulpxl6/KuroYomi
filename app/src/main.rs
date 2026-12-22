@@ -35,6 +35,7 @@ mod sidebar;
 mod solver;
 mod store;
 mod sync;
+mod theme;
 mod titlebar;
 mod track;
 mod tracking;
@@ -66,21 +67,6 @@ use std::sync::{Arc, LazyLock, Mutex};
 /// mimalloc hands freed decode buffers back to macOS. The system allocator sat on 341 MB.
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
-
-pub const BG: u32 = 0x0D0C0B;
-/// The side panel a series opens in.
-pub const PANEL_BG: u32 = 0x11100E;
-pub const SURFACE: u32 = 0x1A1816;
-pub const HOVER: u32 = 0x24211D;
-pub const BORDER: u32 = 0x24211D;
-pub const RULE: u32 = 0x1E1B18;
-pub const LINE: u32 = 0x3A352F;
-pub const TEXT: u32 = 0xEDE6D8;
-pub const BODY: u32 = 0xC9C1B3;
-pub const MUTED: u32 = 0xA39C90;
-pub const FAINT: u32 = 0x857E73;
-pub const ACCENT: u32 = 0xFF4A2B;
-pub const ACCENT_TEXT: u32 = 0xFF6A4D;
 
 /// UI zoom. Every UI size goes through `u`. Reader pages use real pixels and don't zoom.
 static ZOOM: AtomicU32 = AtomicU32::new(1f32.to_bits());
@@ -161,16 +147,13 @@ impl gpui::AssetSource for Assets {
 }
 
 pub fn search_icon() -> impl IntoElement {
-    gpui::svg().path("icons/search.svg").flex_none().size(u(16.)).text_color(rgb(FAINT))
+    gpui::svg().path("icons/search.svg").flex_none().size(u(16.)).text_color(rgb(theme::faint()))
 }
 
 /// The ✓ glyph falls back to a font where it looks like √, so draw it.
 pub fn check(size: f32, color: u32) -> impl IntoElement {
     gpui::svg().path("icons/check.svg").flex_none().size(u(size)).text_color(rgb(color))
 }
-
-/// System font for the few Japanese labels, so no CJK font is bundled.
-pub const CJK: &str = "Hiragino Sans";
 
 fn load_fonts(cx: &App) {
     let fonts = [
@@ -194,7 +177,7 @@ pub fn heading(title: &str, note: impl Into<SharedString>) -> impl IntoElement {
         .gap_4()
         .min_w_0()
         .child(div().flex_none().font_family(crate::fonts::display()).font_weight(FontWeight::EXTRA_BOLD).text_size(u(28.)).child(title.to_uppercase()))
-        .child(div().min_w_0().truncate().pb(u(5.)).font_family(crate::fonts::mono()).text_size(u(13.)).text_color(rgb(FAINT)).child(note.into()))
+        .child(div().min_w_0().truncate().pb(u(5.)).font_family(crate::fonts::mono()).text_size(u(13.)).text_color(rgb(theme::faint())).child(note.into()))
 }
 
 pub fn pill(id: &'static str, label: impl Into<SharedString>, primary: bool) -> gpui::Stateful<gpui::Div> {
@@ -209,9 +192,9 @@ pub fn pill(id: &'static str, label: impl Into<SharedString>, primary: bool) -> 
         .cursor_pointer()
         .child(label.into());
     if primary {
-        d.bg(rgb(ACCENT)).text_color(rgb(BG)).font_weight(FontWeight::SEMIBOLD).hover(|s| s.bg(rgb(ACCENT_TEXT)))
+        d.bg(rgb(theme::accent())).text_color(rgb(theme::on(theme::accent()))).font_weight(FontWeight::SEMIBOLD).hover(|s| s.bg(rgb(theme::accent_text())))
     } else {
-        d.border_1().border_color(rgb(LINE)).hover(|s| s.bg(rgb(HOVER)))
+        d.border_1().border_color(rgb(theme::line())).hover(|s| s.bg(rgb(theme::hover())))
     }
 }
 
@@ -223,11 +206,11 @@ impl Render for Tip {
             .px(u(8.))
             .py(u(4.))
             .rounded(u(6.))
-            .bg(rgb(SURFACE))
+            .bg(rgb(theme::surface()))
             .border_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(theme::line()))
             .text_size(u(12.))
-            .text_color(rgb(TEXT))
+            .text_color(rgb(theme::text()))
             .child(self.0.clone())
     }
 }
@@ -248,7 +231,7 @@ pub(crate) fn remove_history_button(
         .justify_center()
         .cursor_pointer()
         // Over a cover it needs its own backing to show on bright art
-        .when(overlay, |d| d.absolute().top(u(6.)).right(u(6.)).size(u(26.)).rounded(u(13.)).bg(gpui::rgba((BG << 8) | 0xC8)).hover(|s| s.bg(rgb(BG))))
+        .when(overlay, |d| d.absolute().top(u(6.)).right(u(6.)).size(u(26.)).rounded(u(13.)).bg(theme::with_alpha(theme::bg(), 0xC8)).hover(|s| s.bg(rgb(theme::bg()))))
         .invisible()
         .group_hover(group, |s| s.visible())
         .tooltip(|_, cx| cx.new(|_| Tip("Remove from history".into())).into())
@@ -257,8 +240,8 @@ pub(crate) fn remove_history_button(
                 .path("icons/win-close.svg")
                 .flex_none()
                 .size(u(12.))
-                .text_color(rgb(if overlay { TEXT } else { MUTED }))
-                .group_hover("rm-btn", |s| s.size(u(15.)).text_color(rgb(TEXT))),
+                .text_color(rgb(if overlay { theme::text() } else { theme::muted() }))
+                .group_hover("rm-btn", |s| s.size(u(15.)).text_color(rgb(theme::text()))),
         )
 }
 
@@ -279,8 +262,8 @@ pub(crate) fn history_undo_banner(
         .py(u(10.))
         .rounded(u(10.))
         .border_1()
-        .border_color(rgb(LINE))
-        .bg(rgb(SURFACE))
+        .border_color(rgb(theme::line()))
+        .bg(rgb(theme::surface()))
         .flex()
         .items_center()
         .gap(u(12.))
@@ -289,7 +272,7 @@ pub(crate) fn history_undo_banner(
                 .flex_1()
                 .min_w_0()
                 .text_size(u(13.))
-                .text_color(rgb(BODY))
+                .text_color(rgb(theme::body()))
                 .child(message),
         )
         .child(
@@ -309,9 +292,9 @@ pub(crate) fn history_undo_banner(
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .text_color(rgb(MUTED))
-                .hover(|s| s.bg(rgb(HOVER)).text_color(rgb(TEXT)))
-                .child(gpui::svg().path("icons/win-close.svg").size(u(12.)).text_color(rgb(MUTED)))
+                .text_color(rgb(theme::muted()))
+                .hover(|s| s.bg(rgb(theme::hover())).text_color(rgb(theme::text())))
+                .child(gpui::svg().path("icons/win-close.svg").size(u(12.)).text_color(rgb(theme::muted())))
                 .on_click(move |_, _, cx| {
                     store.update(cx, |s, cx| s.dismiss_history_undo(cx));
                 }),
@@ -551,7 +534,7 @@ pub fn drop_images(cx: &mut App, mut window: Option<&mut Window>, images: Vec<Ar
     }
 }
 
-gpui::actions!(yomi, [Quit, ShowLibrary, ShowBrowse, ShowExtensions, ShowHistory, ShowSettings, Search, ToggleSidebar, ZoomIn, ZoomOut, ZoomReset]);
+gpui::actions!(yomi, [Quit, ShowLibrary, ShowUpdates, ShowSaved, ShowDownloads, ShowBrowse, ShowExtensions, ShowHistory, ShowSettings, Search, ToggleSidebar, ZoomIn, ZoomOut, ZoomReset]);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
@@ -610,6 +593,7 @@ impl Root {
         let store = cx.new(|_| store);
         sync::run(store.clone(), cx);
         set_zoom(store.read(cx).zoom());
+        theme::apply(&store.read(cx).prefs().theme, &store.read(cx).prefs().accent);
         downloads::apply(&store.read(cx).prefs().download_dir, store.read(cx).prefs().download_format);
         page_cache::set_cap_mb(store.read(cx).page_cache_mb());
         solver::set_url(store.read(cx).solver_url());
@@ -773,6 +757,11 @@ impl Root {
                     this.open_migrate(series, window, cx);
                 }
             }
+            MangaEvent::SearchQuery(query) => {
+                let query = query.clone();
+                this.show(Tab::Search, window, cx);
+                this.global.update(cx, |g, cx| g.search(query, cx));
+            }
         });
         if self.manga.is_none() {
             self.panel_moves += 1;
@@ -860,7 +849,7 @@ impl Render for Root {
 impl Root {
     fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         window.set_rem_size(u(16.));
-        let root = div().relative().size_full().flex().bg(rgb(BG)).text_color(rgb(TEXT)).font_family(fonts::sans()).text_size(u(14.));
+        let root = div().relative().size_full().flex().bg(rgb(theme::bg())).text_color(rgb(theme::text())).font_family(fonts::sans()).text_size(u(14.));
         if let Some((reader, _)) = &self.reader {
             return root.child(reader.clone()).children(self.check.clone()).children(self.ext_check.as_ref().map(|c| c.1.clone()));
         }
@@ -886,8 +875,8 @@ impl Root {
                 .h_full()
                 .overflow_hidden()
                 .border_l_1()
-                .border_color(rgb(RULE))
-                .bg(rgb(PANEL_BG))
+                .border_color(rgb(theme::rule()))
+                .bg(rgb(theme::panel_bg()))
                 // A fixed width pinned to the right, so it slides in whole instead of rewrapping.
                 .child(div().absolute().top_0().bottom_0().right_0().w(u(manga::PANEL)).child(view))
                 .with_animation(("panel", self.panel_moves), Animation::new(SLIDE).with_easing(gpui::ease_out_quint()), move |d, t| {
@@ -901,9 +890,12 @@ impl Root {
         }
         root.track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &ShowLibrary, window, cx| this.show(Tab::Library, window, cx)))
+            .on_action(cx.listener(|this, _: &ShowUpdates, window, cx| this.show(Tab::Updates, window, cx)))
+            .on_action(cx.listener(|this, _: &ShowHistory, window, cx| this.show(Tab::History, window, cx)))
+            .on_action(cx.listener(|this, _: &ShowSaved, window, cx| this.show(Tab::Saved, window, cx)))
+            .on_action(cx.listener(|this, _: &ShowDownloads, window, cx| this.show(Tab::Downloads, window, cx)))
             .on_action(cx.listener(|this, _: &ShowBrowse, window, cx| this.show(Tab::Browse, window, cx)))
             .on_action(cx.listener(|this, _: &ShowExtensions, window, cx| this.show(Tab::Extensions, window, cx)))
-            .on_action(cx.listener(|this, _: &ShowHistory, window, cx| this.show(Tab::History, window, cx)))
             .on_action(cx.listener(|this, _: &ShowSettings, window, cx| this.show(Tab::Settings, window, cx)))
             .on_action(cx.listener(|this, _: &Search, window, cx| this.open_palette(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
@@ -1020,6 +1012,7 @@ fn main() {
     jxl_oxide::integration::register_image_decoding_hook();
     fonts::set_dir(data_dir.join("fonts"));
     let first = Store::load(data_dir.join("library.json"));
+    theme::apply(&first.prefs().theme, &first.prefs().accent);
     fonts::choose(&first.prefs().fonts);
     let heap_mb = first.prefs().host_heap_mb.unwrap_or_else(host::auto_heap_mb);
     let _ = host::LAUNCH_HEAP_MB.set(heap_mb);
@@ -1031,20 +1024,34 @@ fn main() {
         fonts::load(cx);
         downloads::init(cx);
         webviews::start(cx, host.clone());
+        #[cfg(target_os = "macos")]
+        macro_rules! shortcut {
+            ($k:literal) => {
+                concat!("cmd-", $k)
+            };
+        }
+        #[cfg(not(target_os = "macos"))]
+        macro_rules! shortcut {
+            ($k:literal) => {
+                concat!("ctrl-", $k)
+            };
+        }
         cx.bind_keys([
-            gpui::KeyBinding::new("cmd-1", ShowLibrary, None),
-            gpui::KeyBinding::new("cmd-2", ShowBrowse, None),
-            gpui::KeyBinding::new("cmd-3", ShowExtensions, None),
-            gpui::KeyBinding::new("cmd-4", ShowHistory, None),
-            gpui::KeyBinding::new("cmd-5", ShowSettings, None),
-            gpui::KeyBinding::new("cmd-,", ShowSettings, None),
-            gpui::KeyBinding::new(if cfg!(target_os = "macos") { "cmd-k" } else { "ctrl-k" }, Search, None),
-            gpui::KeyBinding::new(if cfg!(target_os = "macos") { "cmd-\\" } else { "ctrl-\\" }, ToggleSidebar, None),
-            gpui::KeyBinding::new("cmd-=", ZoomIn, None),
-            gpui::KeyBinding::new("cmd-+", ZoomIn, None),
-            gpui::KeyBinding::new("cmd--", ZoomOut, None),
-            gpui::KeyBinding::new("cmd-0", ZoomReset, None),
-            gpui::KeyBinding::new(if cfg!(target_os = "macos") { "cmd-q" } else { "ctrl-q" }, Quit, None),
+            gpui::KeyBinding::new(shortcut!("1"), ShowLibrary, None),
+            gpui::KeyBinding::new(shortcut!("2"), ShowUpdates, None),
+            gpui::KeyBinding::new(shortcut!("3"), ShowHistory, None),
+            gpui::KeyBinding::new(shortcut!("4"), ShowSaved, None),
+            gpui::KeyBinding::new(shortcut!("5"), ShowBrowse, None),
+            gpui::KeyBinding::new(shortcut!("6"), ShowDownloads, None),
+            gpui::KeyBinding::new(shortcut!("7"), ShowExtensions, None),
+            gpui::KeyBinding::new(shortcut!(","), ShowSettings, None),
+            gpui::KeyBinding::new(shortcut!("k"), Search, None),
+            gpui::KeyBinding::new(shortcut!("\\"), ToggleSidebar, None),
+            gpui::KeyBinding::new(shortcut!("="), ZoomIn, None),
+            gpui::KeyBinding::new(shortcut!("+"), ZoomIn, None),
+            gpui::KeyBinding::new(shortcut!("-"), ZoomOut, None),
+            gpui::KeyBinding::new(shortcut!("0"), ZoomReset, None),
+            gpui::KeyBinding::new(shortcut!("q"), Quit, None),
         ]);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.set_menus(vec![gpui::Menu { name: "Nano".into(), items: vec![gpui::MenuItem::action("Quit Nano", Quit)], disabled: false }]);

@@ -89,9 +89,10 @@ impl Root {
             ("Updates", Go::Tab(Tab::Updates), ""),
             ("Search every source", Go::Tab(Tab::Search), ""),
             ("History", Go::Tab(Tab::History), ""),
+            ("Downloaded", Go::Tab(Tab::Saved), ""),
             ("Downloads", Go::Tab(Tab::Downloads), ""),
             ("Extensions", Go::Tab(Tab::Extensions), ""),
-            ("Settings", Go::Tab(Tab::Settings), if cfg!(target_os = "macos") { "⌘," } else { "" }),
+            ("Settings", Go::Tab(Tab::Settings), if cfg!(target_os = "macos") { "⌘," } else { "Ctrl ," }),
             ("Sync now", Go::Sync, "SyncYomi"),
         ];
         out.extend(pages.into_iter().filter(|(l, _, _)| hit(l)).map(|(l, go, hint)| Entry { group: "GO TO", label: l.into(), hint: hint.into(), go }));
@@ -147,7 +148,7 @@ impl Root {
         for (i, e) in entries.into_iter().enumerate() {
             if e.group != last {
                 last = e.group;
-                rows.push(div().px(u(10.)).pt(u(10.)).pb(u(4.)).font_family(crate::fonts::mono()).text_size(u(10.5)).text_color(rgb(FAINT)).child(e.group).into_any_element());
+                rows.push(div().px(u(10.)).pt(u(10.)).pb(u(4.)).font_family(crate::fonts::mono()).text_size(u(10.5)).text_color(rgb(theme::faint())).child(e.group).into_any_element());
             }
             let on = i == selected;
             rows.push(
@@ -159,12 +160,12 @@ impl Root {
                     .px(u(10.))
                     .py(u(8.))
                     .rounded(u(8.))
-                    .text_color(rgb(if on { TEXT } else { BODY }))
-                    .when(on, |d| d.bg(rgb(HOVER)))
-                    .hover(|d| d.bg(rgb(HOVER)))
+                    .text_color(rgb(if on { theme::text() } else { theme::body() }))
+                    .when(on, |d| d.bg(rgb(theme::hover())))
+                    .hover(|d| d.bg(rgb(theme::hover())))
                     .cursor_pointer()
                     .child(div().flex_1().min_w_0().truncate().child(e.label))
-                    .child(div().flex_none().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(FAINT)).child(e.hint))
+                    .child(div().flex_none().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child(e.hint))
                     .on_click(cx.listener(move |this, _, window, cx| this.pick(Some(i), window, cx)))
                     .into_any_element(),
             );
@@ -175,7 +176,7 @@ impl Root {
                 .id("palette")
                 .absolute()
                 .inset_0()
-                .bg(gpui::rgba(0x0000008C))
+                .bg(theme::scrim(0x8C))
                 .flex()
                 .justify_center()
                 .pt(u(110.))
@@ -205,12 +206,12 @@ impl Root {
                         .flex_col()
                         .rounded(u(14.))
                         .border_1()
-                        .border_color(rgb(LINE))
-                        .bg(rgb(SURFACE))
+                        .border_color(rgb(theme::line()))
+                        .bg(rgb(theme::surface()))
                         .shadow_lg()
                         .overflow_hidden()
                         .on_click(|_, _, cx| cx.stop_propagation())
-                        .child(div().p(u(10.)).border_b_1().border_color(rgb(LINE)).child(p.input.clone()))
+                        .child(div().p(u(10.)).border_b_1().border_color(rgb(theme::line())).child(p.input.clone()))
                         .child(
                             div()
                                 .id("palette-list")
@@ -219,7 +220,7 @@ impl Root {
                                 .min_h_0()
                                 .overflow_y_scroll()
                                 .p(u(6.))
-                                .when(empty, |d| d.child(div().p(u(24.)).flex().justify_center().text_color(rgb(MUTED)).child("Nothing matches.")))
+                                .when(empty, |d| d.child(div().p(u(24.)).flex().justify_center().text_color(rgb(theme::muted())).child("Nothing matches.")))
                                 .children(rows),
                         )
                         .child(crate::scrollbar(p.scroll.clone())),

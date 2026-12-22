@@ -73,6 +73,31 @@ pub struct Series {
     pub history_cleared_at: i64,
     #[serde(default)]
     pub chapter_progress: std::collections::BTreeMap<String, ChapterProgress>,
+    /// Per-series reader overrides (mode, layout, background, scaling, width).
+    #[serde(default)]
+    pub reader: Option<ReaderPrefs>,
+}
+
+/// Optional per-series reader overrides. Empty fields inherit the global reading preferences.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct ReaderPrefs {
+    /// "", "ltr", "rtl", or "vertical".
+    pub mode: String,
+    pub double_page: Option<bool>,
+    pub shift_pages: Option<bool>,
+    pub page_gap: Option<u32>,
+    /// "", "theme", "black", "dark", "white", "paper", or "auto".
+    pub bg: String,
+    /// "", "screen", "width", "height", or "original".
+    pub scale: String,
+    pub column_w: Option<u32>,
+}
+
+impl ReaderPrefs {
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
 }
 
 /// A series on a tracker. Mihon's BackupTracking fields, so sync carries them unchanged.
@@ -170,6 +195,7 @@ impl Series {
             independent_chapters: true,
             history_cleared_at: 0,
             chapter_progress: Default::default(),
+            reader: None,
         }
     }
 
@@ -179,6 +205,7 @@ impl Series {
             || self.progress.is_some()
             || !self.marks.is_empty()
             || !self.bookmarks.is_empty()
+            || self.reader.as_ref().is_some_and(|r| !r.is_empty())
             || crate::sync::unsent(self)
             || crate::sync::unsent_v1(self)
     }
@@ -595,6 +622,67 @@ pub struct Prefs {
     /// Categories marked NSFW, by their `order`.
     #[serde(default)]
     pub nsfw_categories: Vec<i64>,
+    /// Theme preset id ("" or "nano" for the default warm dark theme).
+    #[serde(default)]
+    pub theme: String,
+    /// Accent override preset id ("" keeps the theme's accent).
+    #[serde(default)]
+    pub accent: String,
+    /// Tint series page accents from the cover art.
+    #[serde(default)]
+    pub adaptive_accent: bool,
+    /// Persisted Library view state.
+    #[serde(default)]
+    pub library_filter: String,
+    #[serde(default)]
+    pub library_sort: String,
+    #[serde(default)]
+    pub library_reversed: bool,
+    /// "", "compact", "cover", or "list".
+    #[serde(default)]
+    pub library_display: String,
+    /// "", "small", or "large".
+    #[serde(default)]
+    pub library_card_size: String,
+    /// Show horizontal category tabs with series counts instead of only the dial.
+    #[serde(default)]
+    pub category_tabs: bool,
+    /// Category automatically assigned to newly added library entries.
+    #[serde(default)]
+    pub default_category: Option<i64>,
+    /// Categories hidden from Library tabs until revealed.
+    #[serde(default)]
+    pub hidden_categories: Vec<i64>,
+    /// Show compact source badges on Library covers.
+    #[serde(default)]
+    pub show_source_badge: bool,
+    /// Show History as a date-grouped list instead of a cover grid.
+    #[serde(default)]
+    pub history_list: bool,
+    /// Reader background: "", "black", "dark", "white", "paper", or "auto".
+    #[serde(default)]
+    pub reader_bg: String,
+    /// Paged scaling: "", "width", "height", or "original".
+    #[serde(default)]
+    pub reader_scale: String,
+    /// Max column width in vertical mode (0 = 900, 9999 = full width).
+    #[serde(default)]
+    pub reader_column_w: u32,
+    /// Show a minimal progress corner indicator while reader controls are hidden.
+    #[serde(default)]
+    pub reader_hud: bool,
+    /// Reader page brightness dim preset (0 = 100%, else 85 / 70 / 55).
+    #[serde(default)]
+    pub reader_brightness: u32,
+    /// Reader colour filter: "", "warm", "grayscale", or "invert".
+    #[serde(default)]
+    pub reader_tint: String,
+    /// Paged tap zone layout: "", "kindle", or "none".
+    #[serde(default)]
+    pub reader_tap_zones: String,
+    /// Vertical auto-scroll speed in px/s (0 = 65).
+    #[serde(default)]
+    pub auto_scroll_speed: u32,
     /// off again on next launch
     #[serde(skip)]
     pub incognito: bool,
@@ -1245,6 +1333,32 @@ impl Store {
         cx.notify();
     }
 
+    pub fn rename_category(&mut self, id: i64, name: &str, cx: &mut Context<Self>) -> bool {
+        let name = name.trim();
+        if name.is_empty() || self.data.categories.iter().any(|c| c.id != id && c.name.eq_ignore_ascii_case(name)) {
+            return false;
+        }
+        let Some(c) = self.data.categories.iter_mut().find(|c| c.id == id) else { return false };
+        if c.name == name {
+            return false;
+        }
+        c.name = name.into();
+        c.modified = 0;
+        self.data.categories_changed = true;
+        self.save_soon(cx);
+        cx.notify();
+        true
+    }
+
+    pub fn default_category_ids(&self) -> Vec<i64> {
+        self.data
+            .prefs
+            .default_category
+            .filter(|id| self.data.categories.iter().any(|c| c.id == *id))
+            .into_iter()
+            .collect()
+    }
+
     pub fn remove_category(&mut self, id: i64, cx: &mut Context<Self>) {
         self.drop_category(id);
         self.save_soon(cx);
@@ -1282,6 +1396,10 @@ impl Store {
         }
         // A new category can reuse the number, so forget it here too
         self.data.prefs.nsfw_categories.retain(|i| *i != id);
+        self.data.prefs.hidden_categories.retain(|i| *i != id);
+        if self.data.prefs.default_category == Some(id) {
+            self.data.prefs.default_category = None;
+        }
         if self.data.prefs.start_on == id.to_string() {
             self.data.prefs.start_on.clear();
         }

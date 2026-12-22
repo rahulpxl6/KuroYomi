@@ -1,12 +1,12 @@
 //! One search across every source you browse, each source's first page as a row of covers.
 
 use crate::browse::OpenManga;
-use crate::covers::{CARD_H, CARD_W, Covers, Fetch, cover};
+use crate::covers::{CARD_H, CARD_W, Covers, Fetch, cover, mark_in_library};
 use crate::images::ImageCache;
 use crate::input::{InputEvent, TextInput};
 use crate::registry::Registry;
 use crate::store::Store;
-use crate::{FAINT, MUTED, Source, TEXT, heading, u};
+use crate::{Source, heading, theme, u};
 use gpui::{
     ScrollHandle,
     AnyElement, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, ParentElement,
@@ -106,9 +106,9 @@ impl GlobalSearch {
         let source = self.rows[i].0.clone();
         let label = if source.lang.is_empty() || source.lang == "en" { source.name.clone() } else { format!("{} · {}", source.name, source.lang) };
         let body: AnyElement = match &self.rows[i].1 {
-            Results::Loading => div().h(u(CARD * CARD_H / CARD_W)).flex().items_center().text_color(rgb(FAINT)).child("Searching…").into_any_element(),
-            Results::Failed(e) => div().text_size(u(13.)).text_color(rgb(crate::ACCENT_TEXT)).child(e.clone()).into_any_element(),
-            Results::Found(list) if list.is_empty() => div().text_size(u(13.)).text_color(rgb(FAINT)).child("Nothing found").into_any_element(),
+            Results::Loading => div().h(u(CARD * CARD_H / CARD_W)).flex().items_center().text_color(rgb(theme::faint())).child("Searching…").into_any_element(),
+            Results::Failed(e) => div().text_size(u(13.)).text_color(rgb(theme::accent_text())).child(e.clone()).into_any_element(),
+            Results::Found(list) if list.is_empty() => div().text_size(u(13.)).text_color(rgb(theme::faint())).child("Nothing found").into_any_element(),
             Results::Found(list) => {
                 let list = list.clone();
                 let cards: Vec<AnyElement> = list
@@ -117,6 +117,8 @@ impl GlobalSearch {
                     .map(|(j, manga)| {
                         let title = manga["title"].as_str().unwrap_or("Untitled").to_string();
                         let url = manga["thumbnailUrl"].as_str().map(str::to_string);
+                        let murl = manga["url"].as_str().unwrap_or_default();
+                        let in_lib = self.store.read(cx).get(&source.id, murl).is_some_and(|s| s.in_library);
                         let image = self.covers.get(&self.cache, Some(Fetch::Cover(source.clone())), url.as_deref(), |g: &mut GlobalSearch| &mut g.covers, cx);
                         let source = source.clone();
                         let (menu_source, menu_manga) = (source.clone(), manga.clone());
@@ -129,7 +131,7 @@ impl GlobalSearch {
                             .gap_2()
                             .cursor_pointer()
                             .on_mouse_down(gpui::MouseButton::Right, move |ev, _, cx| crate::menu::show(menu_source.clone(), menu_manga.clone(), None, ev.position, cx))
-                            .child(cover(image, &title, CARD, CARD * CARD_H / CARD_W, 0))
+                            .child(mark_in_library(cover(image, &title, CARD, CARD * CARD_H / CARD_W, 0), in_lib))
                             .child(div().text_size(u(12.5)).font_weight(FontWeight::MEDIUM).line_clamp(2).child(title))
                             .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenManga { source: source.clone(), manga: manga.clone() })))
                             .into_any_element()
@@ -162,8 +164,8 @@ impl GlobalSearch {
             div()
                 .id(SharedString::from(format!("g-all-{i}")))
                 .cursor_pointer()
-                .text_color(rgb(crate::ACCENT_TEXT))
-                .hover(|s| s.text_color(rgb(TEXT)))
+                .text_color(rgb(theme::accent_text()))
+                .hover(|s| s.text_color(rgb(theme::text())))
                 .child("See all ›")
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(SeeAll { source_id: source_id.clone(), query: query.clone() })))
         });
@@ -172,7 +174,7 @@ impl GlobalSearch {
             .flex()
             .flex_col()
             .gap(u(10.))
-            .child(div().flex().gap(u(14.)).font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(MUTED)).child(label.to_uppercase()).children(see_all))
+            .child(div().flex().gap(u(14.)).font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(theme::muted())).child(label.to_uppercase()).children(see_all))
             .child(body)
             .into_any_element()
     }
@@ -208,7 +210,7 @@ impl Render for GlobalSearch {
             .pb(u(40.))
             .child(div().flex().flex_wrap().items_end().gap_4().child(div().flex_1().min_w_0().child(heading("Search", note))).child(div().w(u(360.)).max_w_full().child(self.input.clone())))
             .when(self.query.is_empty(), |d| {
-                d.child(div().pt(u(24.)).text_color(rgb(MUTED)).child("Type a title and press Enter to search every source you browse at once."))
+                d.child(div().pt(u(24.)).text_color(rgb(theme::muted())).child("Type a title and press Enter to search every source you browse at once."))
             })
             .children(rows);
         div().size_full().child(page).child(crate::scrollbar(self.scroll.clone()))

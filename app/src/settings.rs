@@ -2,7 +2,7 @@ use crate::catalog::small_button;
 use crate::input::{InputEvent, TextInput};
 use crate::sidebar::{item, ja};
 use crate::store::{Store, SyncStatus};
-use crate::{ACCENT, ACCENT_TEXT, BG, BORDER, FAINT, HOVER, LINE, MUTED, PANEL_BG, RULE, SURFACE, TEXT, fonts, heading, u};
+use crate::{fonts, heading, theme, u};
 use gpui::{
     Animation, AnimationExt, AnyElement, AppContext, Context, DragMoveEvent, Entity, FontWeight, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, img, prelude::FluentBuilder, rgb,
@@ -18,7 +18,7 @@ const SLIDE_MS: u64 = 220;
 /// Each page's name, what it's for and its kanji.
 const PAGES: [(&str, &str, &str); 6] = [
     ("Reading", "How chapters open and look while you read.", "読書"),
-    ("Appearance", "How series pages look, and the fonts Nano uses.", "外観"),
+    ("Appearance", "Themes, accent colours, series pages and the fonts Nano uses.", "外観"),
     ("Library", "Where Nano opens, your categories and what stays hidden.", "書庫"),
     ("Downloads & storage", "Where chapters are saved and how much stays on disk.", "保存"),
     ("Accounts & sync", "Manage manga trackers, cross-device sync and library backups.", "同期"),
@@ -42,13 +42,13 @@ impl Render for CategoryDragPreview {
             .items_center()
             .gap(u(12.))
             .rounded(u(10.))
-            .bg(rgb(SURFACE))
+            .bg(rgb(theme::surface()))
             .border_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(theme::line()))
             .shadow_lg()
             .font_family(fonts::sans())
             .text_size(u(14.))
-            .text_color(rgb(TEXT))
+            .text_color(rgb(theme::text()))
             .child(crate::sidebar::grip(1.))
             .child(self.0.clone())
             .with_animation(
@@ -93,6 +93,12 @@ pub struct Settings {
     sync_key: Entity<TextInput>,
     solver: Entity<TextInput>,
     new_category: Entity<TextInput>,
+    editing_cat: Option<i64>,
+    rename_cat: Entity<TextInput>,
+    /// Live disk usage (downloads, cover cache, page cache) computed off the UI thread.
+    disk_usage: Option<(u64, u64, u64)>,
+    disk_loading: bool,
+    disk_dir: String,
     /// The tracker waiting on the browser, and what the last sign-in said.
     signing_in: Option<i64>,
     track_note: String,
@@ -150,6 +156,9 @@ impl Settings {
         .detach();
         let new_category = plain("New category name", "", cx);
         cx.subscribe(&new_category, |this, _, _: &InputEvent, cx| this.add_category(cx)).detach();
+        let rename_cat = plain("Category name", "", cx);
+        rename_cat.update(cx, |i, _| i.compact = true);
+        cx.subscribe(&rename_cat, |this, _, _: &InputEvent, cx| this.commit_rename_category(cx)).detach();
         let login_user = plain("Username", "", cx);
         let login_pass = plain("Password", "", cx);
         login_pass.update(cx, |i, _| i.secret = true);
@@ -158,7 +167,7 @@ impl Settings {
         }
         let font_search = plain("Search Google Fonts", "", cx);
         cx.observe(&font_search, |this, _, cx| this.filter_fonts(cx)).detach();
-        Settings { scroll: Default::default(), font_scroll: Default::default(), store, page: 0, covers_cleared: false, pages_cleared: false, sync_host, sync_key, solver, new_category, signing_in: None, track_note: String::new(), login_open: None, login_user, login_pass, backup_note: String::new(), font_open: None, font_files: vec![], font_matches: vec![], font_search, downloading: vec![], font_failed: None, cat_drag: None, cat_moves: 0, cat_w: Default::default(), }
+        Settings { scroll: Default::default(), font_scroll: Default::default(), store, page: 0, covers_cleared: false, pages_cleared: false, sync_host, sync_key, solver, new_category, editing_cat: None, rename_cat, disk_usage: None, disk_loading: false, disk_dir: String::new(), signing_in: None, track_note: String::new(), login_open: None, login_user, login_pass, backup_note: String::new(), font_open: None, font_files: vec![], font_matches: vec![], font_search, downloading: vec![], font_failed: None, cat_drag: None, cat_moves: 0, cat_w: Default::default(), }
     }
 
     fn add_category(&mut self, cx: &mut Context<Self>) {
@@ -166,6 +175,55 @@ impl Settings {
         self.store.update(cx, |s, cx| s.add_category(&name, cx));
         self.new_category.update(cx, |i, cx| i.clear(cx));
         crate::sync::run(self.store.clone(), cx);
+    }
+
+    fn commit_rename_category(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.editing_cat.take() else { return };
+        let name = self.rename_cat.read(cx).text.trim().to_string();
+        if !name.is_empty() && self.store.update(cx, |s, cx| s.rename_category(id, &name, cx)) {
+            crate::sync::run(self.store.clone(), cx);
+        }
+        cx.notify();
+    }
+
+    fn refresh_disk_usage(&mut self, dir_key: String, cx: &mut Context<Self>) {
+        if self.disk_loading {
+            return;
+        }
+        self.disk_loading = true;
+        self.disk_dir = dir_key;
+        let downloads_dir = crate::downloads::dir();
+        let covers_dir = crate::covers::cache_dir().map(std::path::Path::to_path_buf);
+        let pages_dir = crate::page_cache::dir().map(std::path::Path::to_path_buf);
+        cx.spawn(async move |this, cx| {
+            let sizes = cx
+                .background_executor()
+                .spawn(async move {
+                    let dl = downloads_dir.as_deref().map(crate::downloads::dir_size).unwrap_or(0);
+                    let cv = covers_dir.as_deref().map(crate::downloads::dir_size).unwrap_or(0);
+                    let pg = pages_dir.as_deref().map(crate::downloads::dir_size).unwrap_or(0);
+                    (dl, cv, pg)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.disk_loading = false;
+                this.disk_usage = Some(sizes);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn apply_theme(&mut self, theme_id: &str, accent_id: &str, cx: &mut Context<Self>) {
+        let (theme_id, accent_id) = (theme_id.to_string(), accent_id.to_string());
+        self.store.update(cx, |s, cx| {
+            s.edit_prefs(cx, |p| {
+                p.theme = theme_id.clone();
+                p.accent = accent_id.clone();
+            })
+        });
+        theme::apply(&theme_id, &accent_id);
+        cx.refresh_windows();
     }
 
     fn drag_category_to(&mut self, from: usize, over: usize, n: usize, cx: &mut Context<Self>) {
@@ -366,12 +424,30 @@ impl Render for Settings {
             self.cat_drag = None;
         }
 
+        let folder = crate::downloads::dir().map(|d| d.display().to_string()).unwrap_or_default();
+        if self.page == 3 && !self.disk_loading && (self.disk_usage.is_none() || self.disk_dir != folder) {
+            self.refresh_disk_usage(folder.clone(), cx);
+        }
+        let usage = self.disk_usage;
+        let size_note = |bytes: Option<u64>| match bytes {
+            Some(b) => format!(" Currently using {}.", crate::downloads::format_bytes(b)),
+            None if self.disk_loading => " Calculating size…".into(),
+            None => String::new(),
+        };
         let clear = small_button("covers-clear", if self.covers_cleared { "Cleared" } else { "Clear" }, false).on_click(cx.listener(|this, _, _, cx| {
             crate::covers::clear_cache();
             this.covers_cleared = true;
+            this.disk_usage = None;
             cx.notify();
         }));
-        let storage = row("Cover cache", "Covers are kept for a week, so sites aren’t asked (or verified) again. Clear to fetch every cover fresh.", div().child(clear));
+        let storage = row(
+            "Cover cache",
+            format!(
+                "Covers are kept for a week, so sites aren’t asked (or verified) again. Clear to fetch every cover fresh.{}",
+                size_note(usage.map(|u| u.1))
+            ),
+            div().child(clear),
+        );
         let cap = self.store.read(cx).page_cache_mb();
         let caps = crate::page_cache::CAPS_MB.map(|mb| {
             let label = if mb >= 1024 { format!("{} GB", mb / 1024) } else { format!("{mb} MB") };
@@ -383,11 +459,27 @@ impl Render for Settings {
         let clear_pages = small_button("pages-clear", if self.pages_cleared { "Cleared" } else { "Clear" }, false).on_click(cx.listener(|this, _, _, cx| {
             crate::page_cache::clear();
             this.pages_cleared = true;
+            this.disk_usage = None;
             cx.notify();
         }));
-        let pages = row("Page cache", "Read pages stay on disk, up to the limit.", div().children(caps).child(clear_pages));
+        let pages = row(
+            "Page cache",
+            format!("Read pages stay on disk, up to the limit.{}", size_note(usage.map(|u| u.2))),
+            div().children(caps).child(clear_pages),
+        );
 
-        let categories = self.store.read(cx).categories();
+        let (categories, default_cat, hidden_cats, cat_counts) = {
+            let store = self.store.read(cx);
+            let cats = store.categories();
+            let mut counts: std::collections::HashMap<i64, usize> = std::collections::HashMap::new();
+            for s in store.library() {
+                for &cid in &s.categories {
+                    *counts.entry(cid).or_default() += 1;
+                }
+            }
+            let prefs = store.prefs();
+            (cats, prefs.default_category, prefs.hidden_categories.clone(), counts)
+        };
         let category_ids: Vec<i64> = categories.iter().map(|c| c.id).collect();
         let slots: Vec<(f32, f32)> = self.cat_drag.as_ref().map(|d| d.slots.clone()).unwrap_or_default();
         let held = self.cat_drag.as_ref().map(|d| d.from);
@@ -397,25 +489,89 @@ impl Render for Settings {
         let category_rows = categories.into_iter().enumerate().map(|(i, c)| {
             let id = c.id;
             let name: SharedString = c.name.clone().into();
+            let raw_name = c.name.clone();
+            let count = cat_counts.get(&id).copied().unwrap_or(0);
+            let is_default = default_cat == Some(id);
+            let is_hidden = hidden_cats.contains(&id);
+            let editing = self.editing_cat == Some(id);
             let (a, b) = slots.get(i).copied().unwrap_or((0., 0.));
             let (preview_name, preview_w) = (name.clone(), preview_w.clone());
+
+            let center = if editing {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(u(6.))
+                    .child(div().flex_1().max_w(u(260.)).child(self.rename_cat.clone()))
+                    .child(small_button(("rename-save", id as usize), "Save", true).on_click(cx.listener(|this, _, _, cx| this.commit_rename_category(cx))))
+                    .child(small_button(("rename-cancel", id as usize), "Cancel", false).on_click(cx.listener(|this, _, _, cx| {
+                        this.editing_cat = None;
+                        cx.notify();
+                    })))
+                    .into_any_element()
+            } else {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(u(8.))
+                    .child(div().min_w_0().truncate().child(name))
+                    .child(div().flex_none().font_family(fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child(count.to_string()))
+                    .into_any_element()
+            };
 
             let row = div()
                 .id(("category-row", id as usize))
                 .size_full()
                 .flex()
                 .items_center()
-                .gap(u(12.))
+                .gap(u(8.))
                 .border_b_1()
-                .border_color(rgb(RULE))
+                .border_color(rgb(theme::rule()))
                 .text_size(u(14.))
-                .cursor(gpui::CursorStyle::OpenHand)
+                .when(!editing, |d| d.cursor(gpui::CursorStyle::OpenHand))
                 // The slot the held row came from stays open and faint
                 .when(held == Some(i), |d| d.opacity(0.3))
                 .child(crate::sidebar::grip(1.))
-                .child(div().flex_1().min_w_0().truncate().child(name))
+                .child(center)
+                .when(!editing, |d| {
+                    d.child(
+                        small_button(("rename-category", id as usize), "Rename", false).on_click(cx.listener(move |this, _, window, cx| {
+                            this.editing_cat = Some(id);
+                            let val = raw_name.clone();
+                            this.rename_cat.update(cx, |i, cx| {
+                                i.set_text(val, cx);
+                                i.focus(window, cx);
+                            });
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        small_button(("default-category", id as usize), "Default", is_default).on_click(cx.listener(move |this, _, _, cx| {
+                            this.store.update(cx, |s, cx| {
+                                s.edit_prefs(cx, |p| p.default_category = if p.default_category == Some(id) { None } else { Some(id) })
+                            });
+                        })),
+                    )
+                    .child(
+                        small_button(("hide-category", id as usize), if is_hidden { "Hidden" } else { "Hide" }, is_hidden).on_click(cx.listener(move |this, _, _, cx| {
+                            this.store.update(cx, |s, cx| {
+                                s.edit_prefs(cx, |p| match p.hidden_categories.iter().position(|x| *x == id) {
+                                    Some(pos) => drop(p.hidden_categories.remove(pos)),
+                                    None => p.hidden_categories.push(id),
+                                })
+                            });
+                        })),
+                    )
+                })
                 .child(
                     small_button(("delete-category", id as usize), "Delete", false).on_click(cx.listener(move |this, _, _, cx| {
+                        if this.editing_cat == Some(id) {
+                            this.editing_cat = None;
+                        }
                         this.store.update(cx, |s, cx| s.remove_category(id, cx));
                         crate::sync::run(this.store.clone(), cx);
                     })),
@@ -483,10 +639,9 @@ impl Render for Settings {
         let auto_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
             small_button(id, label, auto == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.auto_download = value)))
         };
-        let folder = crate::downloads::dir().map(|d| d.display().to_string()).unwrap_or_default();
         let downloads = row(
             "Download new chapters",
-            format!("Downloads new library chapters to {folder}"),
+            format!("Downloads new library chapters to {folder}.{}", size_note(usage.map(|u| u.0))),
             div().child(auto_chip("auto-off", "Off", false, self.store.clone())).child(auto_chip("auto-on", "On", true, self.store.clone())),
         );
         let (custom, format) = { let p = self.store.read(cx).prefs(); (!p.download_dir.is_empty(), p.download_format) };
@@ -540,13 +695,13 @@ impl Render for Settings {
                     .mb(u(6.))
                     .pl(u(20.))
                     .border_l_1()
-                    .border_color(rgb(RULE))
+                    .border_color(rgb(theme::rule()))
                     .flex()
                     .flex_col()
                     .children(parts.map(|(id, title, note, area, flip)| toggle(id, title, note, nsfw.get(area), nsfw.all, true, flip, self.store.clone()))),
             )
             .child(
-                div().mt(u(4.)).pt(u(10.)).border_t_1().border_color(rgb(RULE)).child(toggle(
+                div().mt(u(4.)).pt(u(10.)).border_t_1().border_color(rgb(theme::rule())).child(toggle(
                     "nsfw-mixed",
                     "Include mixed sources",
                     "Extensions that offer 18+ sources next to regular ones, like MangaDex, can't be split, so the whole extension counts.",
@@ -563,7 +718,7 @@ impl Render for Settings {
             .iter()
             .map(|c| {
                 let (id, on, store) = (c.id, marked.contains(&c.id), self.store.clone());
-                small_button(("nsfw-category", id as usize), c.name.clone(), on).when(on, |d| d.border_color(rgb(crate::ACCENT))).on_click(move |_, _, cx| {
+                small_button(("nsfw-category", id as usize), c.name.clone(), on).when(on, |d| d.border_color(rgb(theme::accent()))).on_click(move |_, _, cx| {
                     store.update(cx, |s, cx| {
                         s.edit_prefs(cx, |p| match p.nsfw_categories.iter().position(|o| *o == id) {
                             Some(i) => _ = p.nsfw_categories.remove(i),
@@ -579,9 +734,9 @@ impl Render for Settings {
             .flex()
             .flex_col()
             .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("NSFW categories"))
-            .child(div().pt(u(2.)).pb(u(10.)).text_size(u(13.)).text_color(rgb(MUTED)).child("Series in a highlighted category are hidden wherever the options above hide NSFW, and the category's tab leaves the Library."))
+            .child(div().pt(u(2.)).pb(u(10.)).text_size(u(13.)).text_color(rgb(theme::muted())).child("Series in a highlighted category are hidden wherever the options above hide NSFW, and the category's tab leaves the Library."))
             .child(div().flex().flex_wrap().gap(u(8.)).children(category_rows))
-            .children(cat_list.is_empty().then(|| div().text_size(u(13.)).text_color(rgb(FAINT)).child("No categories yet.")));
+            .children(cat_list.is_empty().then(|| div().text_size(u(13.)).text_color(rgb(theme::faint())).child("No categories yet.")));
         let data = self.store.read(cx);
         // A category the Library hides opens on All, so show that as chosen
         let start_on = match data.prefs().start_on.as_str() {
@@ -595,7 +750,7 @@ impl Render for Settings {
             .enumerate()
             .map(|(i, (value, label))| {
                 let (on, store) = (start_on == value, self.store.clone());
-                small_button(("start-on", i), label, on).when(on, |d| d.border_color(rgb(crate::ACCENT))).on_click(move |_, _, cx| {
+                small_button(("start-on", i), label, on).when(on, |d| d.border_color(rgb(theme::accent()))).on_click(move |_, _, cx| {
                     store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.start_on = value.clone()))
                 })
             })
@@ -606,8 +761,24 @@ impl Render for Settings {
             .flex()
             .flex_col()
             .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Open Nano on"))
-            .child(div().pt(u(2.)).pb(u(10.)).text_size(u(13.)).text_color(rgb(MUTED)).child("Where Nano starts the next time you open it."))
+            .child(div().pt(u(2.)).pb(u(10.)).text_size(u(13.)).text_color(rgb(theme::muted())).child("Where Nano starts the next time you open it."))
             .child(div().flex().flex_wrap().gap(u(8.)).children(start_chips));
+        let prefs = self.store.read(cx).prefs();
+        let (cat_tabs, src_badge) = (prefs.category_tabs, prefs.show_source_badge);
+        let library_display = row(
+            "Category switcher",
+            "Show categories as a scrollable tab bar above the Library, or as the compact dial pill.",
+            div()
+                .child(small_button("cat-dial", "Dial", !cat_tabs).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.category_tabs = false)) }))
+                .child(small_button("cat-tabs", "Tabs", cat_tabs).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.category_tabs = true)) })),
+        );
+        let source_badges = row(
+            "Source badges",
+            "Show a compact source label on Library covers.",
+            div()
+                .child(small_button("src-badge-off", "Off", !src_badge).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.show_source_badge = false)) }))
+                .child(small_button("src-badge-on", "On", src_badge).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.show_source_badge = true)) })),
+        );
         let prefs = self.store.read(cx).prefs();
         let current = (prefs.vertical_reader, prefs.right_to_left && !prefs.vertical_reader);
         let mode_chip = |id: &'static str, label: &'static str, value: (bool, bool), store: Entity<Store>| {
@@ -660,7 +831,96 @@ impl Render for Settings {
             "Space between side-by-side pages in double mode and between pages in vertical mode. Press G in the reader to cycle.",
             div().children(gap_chips),
         );
-        let full = self.store.read(cx).prefs().reader_fullscreen;
+        let r_bg = prefs.reader_bg.clone();
+        let bg_chips: Vec<_> = crate::reader::READER_BGS
+            .into_iter()
+            .enumerate()
+            .map(|(i, (val, lbl))| {
+                let store = self.store.clone();
+                small_button(("reader-bg", i), lbl, r_bg == val)
+                    .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_bg = val.to_string())))
+            })
+            .collect();
+        let reader_bg = row(
+            "Background colour",
+            "Canvas colour behind pages. Auto samples the edge colour of each page.",
+            div().flex_wrap().children(bg_chips),
+        );
+        let r_scale = prefs.reader_scale.clone();
+        let scale_chips: Vec<_> = crate::reader::READER_SCALES
+            .into_iter()
+            .enumerate()
+            .map(|(i, (val, lbl))| {
+                let store = self.store.clone();
+                small_button(("reader-scale", i), lbl, r_scale == val)
+                    .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_scale = val.to_string())))
+            })
+            .collect();
+        let reader_scale = row("Image scaling", "How pages fit inside the window in paged mode.", div().flex_wrap().children(scale_chips));
+        let r_col = prefs.reader_column_w;
+        let col_chips: Vec<_> = crate::reader::COLUMN_WIDTHS
+            .into_iter()
+            .enumerate()
+            .map(|(i, (val, lbl))| {
+                let store = self.store.clone();
+                small_button(("reader-col", i), lbl, r_col == val)
+                    .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_column_w = val)))
+            })
+            .collect();
+        let column_width = row("Webtoon width", "Maximum page width in vertical scroll mode.", div().flex_wrap().children(col_chips));
+        let r_bright = prefs.reader_brightness;
+        let bright_chips: Vec<_> = crate::reader::BRIGHTNESS_LEVELS
+            .into_iter()
+            .enumerate()
+            .map(|(i, (val, lbl))| {
+                let store = self.store.clone();
+                small_button(("reader-bright", i), lbl, r_bright == val)
+                    .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_brightness = val)))
+            })
+            .collect();
+        let reader_brightness = row("Brightness", "Dims bright pages while reading.", div().flex_wrap().children(bright_chips));
+        let r_tint = prefs.reader_tint.clone();
+        let tint_chips: Vec<_> = crate::reader::READER_TINTS
+            .into_iter()
+            .enumerate()
+            .map(|(i, (val, lbl))| {
+                let store = self.store.clone();
+                small_button(("reader-tint", i), lbl, r_tint == val)
+                    .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_tint = val.to_string())))
+            })
+            .collect();
+        let reader_tint = row("Colour filter", "Warm eye-comfort overlay, grayscale, or inverted pages.", div().flex_wrap().children(tint_chips));
+        let r_zones = prefs.reader_tap_zones.clone();
+        let zone_chips: Vec<_> = crate::reader::TAP_ZONES
+            .into_iter()
+            .enumerate()
+            .map(|(i, (val, lbl))| {
+                let store = self.store.clone();
+                small_button(("reader-zones", i), lbl, r_zones == val)
+                    .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_tap_zones = val.to_string())))
+            })
+            .collect();
+        let tap_zones = row("Tap zones", "How clicks turn pages. Kindle puts next on the right two-thirds; Off leaves only keys and scroll.", div().flex_wrap().children(zone_chips));
+        let r_speed = prefs.auto_scroll_speed;
+        let speed_chips: Vec<_> = crate::reader::AUTO_SCROLL_SPEEDS
+            .into_iter()
+            .enumerate()
+            .map(|(i, (val, lbl))| {
+                let store = self.store.clone();
+                small_button(("reader-speed", i), lbl, r_speed == val)
+                    .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.auto_scroll_speed = val)))
+            })
+            .collect();
+        let auto_scroll = row("Auto-scroll speed", "Press A in vertical mode to start or pause hands-free scrolling.", div().flex_wrap().children(speed_chips));
+        let hud_on = prefs.reader_hud;
+        let reader_hud = row(
+            "Page indicator HUD",
+            "Keep a minimal page number and clock pill in the corner while reading. Press H to toggle.",
+            div()
+                .child(small_button("hud-off", "Off", !hud_on).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_hud = false)) }))
+                .child(small_button("hud-on", "On", hud_on).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_hud = true)) })),
+        );
+        let full = prefs.reader_fullscreen;
         let full_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
             small_button(id, label, full == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_fullscreen = value)))
         };
@@ -677,6 +937,77 @@ impl Render for Settings {
             "Incognito mode",
             "Reading isn't saved to history, progress or trackers. Turns off when Nano closes.",
             div().child(incog_chip("incog-off", "Off", false, self.store.clone())).child(incog_chip("incog-on", "On", true, self.store.clone())),
+        );
+        let (theme_id, accent_id, adaptive_on) = {
+            let p = self.store.read(cx).prefs();
+            (p.theme.clone(), p.accent.clone(), p.adaptive_accent)
+        };
+        let theme_cards = theme::THEMES.iter().map(|t| {
+            let on = theme::find(&theme_id).id == t.id;
+            let (id, cur_accent) = (t.id, accent_id.clone());
+            div()
+                .id(SharedString::from(format!("theme-card-{id}")))
+                .w(u(174.))
+                .p(u(10.))
+                .rounded(u(10.))
+                .border_1()
+                .border_color(rgb(if on { theme::accent() } else { theme::line() }))
+                .bg(rgb(t.bg))
+                .flex()
+                .flex_col()
+                .gap(u(8.))
+                .cursor_pointer()
+                .hover(|s| s.border_color(rgb(if on { theme::accent() } else { theme::muted() })))
+                .on_click(cx.listener(move |this, _, _, cx| this.apply_theme(id, &cur_accent, cx)))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(u(5.))
+                        .child(div().h(u(10.)).flex_1().rounded(u(4.)).bg(rgb(t.surface)).border_1().border_color(rgb(t.border)))
+                        .child(div().size(u(10.)).rounded_full().bg(rgb(t.accent))),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(div().text_size(u(12.5)).font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM }).text_color(rgb(t.text)).child(t.name))
+                        .when(on, |d| d.child(crate::check(12., t.accent))),
+                )
+        });
+        let theme_picker = div()
+            .w_full()
+            .py(u(14.))
+            .flex()
+            .flex_col()
+            .gap(u(10.))
+            .child(div().text_size(u(14.)).font_weight(FontWeight::SEMIBOLD).child("Theme"))
+            .child(div().flex().flex_wrap().gap(u(10.)).children(theme_cards));
+        let accent_swatches = theme::ACCENTS.iter().map(|&(id, name, color)| {
+            let on = accent_id == id;
+            let (cur_theme, swatch) = (theme_id.clone(), if color == 0 { theme::find(&theme_id).accent } else { color });
+            small_button(SharedString::from(format!("accent-swatch-{}", if id.is_empty() { "theme" } else { id })), "", on)
+                .gap(u(7.))
+                .when(on, |d| d.border_color(rgb(theme::accent())))
+                .child(div().size(u(10.)).rounded_full().bg(rgb(swatch)))
+                .child(name)
+                .on_click(cx.listener(move |this, _, _, cx| this.apply_theme(&cur_theme, id, cx)))
+        });
+        let accent_picker = div()
+            .w_full()
+            .py(u(14.))
+            .flex()
+            .flex_col()
+            .gap(u(10.))
+            .child(div().text_size(u(14.)).font_weight(FontWeight::SEMIBOLD).child("Accent colour"))
+            .child(div().flex().flex_wrap().gap(u(6.)).children(accent_swatches));
+        let adaptive_row = row(
+            "Cover-adaptive accent",
+            "Tint each series page’s buttons and links with a colour sampled from its cover.",
+            div()
+                .child(small_button("adaptive-off", "Off", !adaptive_on).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.adaptive_accent = false)) }))
+                .child(small_button("adaptive-on", "On", adaptive_on).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.adaptive_accent = true)) })),
         );
         let no_hero = self.store.read(cx).prefs().hide_cover_hero;
         let hero_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
@@ -744,8 +1075,8 @@ impl Render for Settings {
                                 let row = div().id(("font", ix)).w_full().h(u(34.)).px(u(12.)).rounded(u(6.)).flex().items_center().gap_3();
                                 let pick = |row: gpui::Stateful<gpui::Div>, on: bool| {
                                     row.cursor_pointer()
-                                        .when(on, |d| d.bg(rgb(HOVER)).font_weight(FontWeight::SEMIBOLD))
-                                        .when(!on, |d| d.text_color(rgb(MUTED)).hover(|s| s.bg(rgb(HOVER)).text_color(rgb(TEXT))))
+                                        .when(on, |d| d.bg(rgb(theme::hover())).font_weight(FontWeight::SEMIBOLD))
+                                        .when(!on, |d| d.text_color(rgb(theme::muted())).hover(|s| s.bg(rgb(theme::hover())).text_color(rgb(theme::text()))))
                                 };
                                 if ix < lead {
                                     return pick(row, current.is_none())
@@ -760,9 +1091,9 @@ impl Render for Settings {
                                         .on_click(cx.listener(move |this, _, _, cx| this.choose_font(slot, Some(name), cx)))
                                         .into_any_element()
                                 } else if this.downloading.contains(&name) {
-                                    row.text_color(rgb(FAINT)).child(div().text_size(u(12.)).child("Downloading…")).into_any_element()
+                                    row.text_color(rgb(theme::faint())).child(div().text_size(u(12.)).child("Downloading…")).into_any_element()
                                 } else {
-                                    row.text_color(rgb(FAINT))
+                                    row.text_color(rgb(theme::faint()))
                                         .child(
                                             div()
                                                 .id(("font-download", ix))
@@ -773,8 +1104,8 @@ impl Render for Settings {
                                                 .items_center()
                                                 .justify_center()
                                                 .cursor_pointer()
-                                                .hover(|s| s.bg(rgb(HOVER)))
-                                                .child(gpui::svg().path("icons/download.svg").size(u(16.)).text_color(rgb(MUTED)))
+                                                .hover(|s| s.bg(rgb(theme::hover())))
+                                                .child(gpui::svg().path("icons/download.svg").size(u(16.)).text_color(rgb(theme::muted())))
                                                 .on_click(cx.listener(move |this, _, _, cx| this.download_font(name, cx))),
                                         )
                                         .into_any_element()
@@ -790,7 +1121,7 @@ impl Render for Settings {
                     .flex_col()
                     .gap(u(8.))
                     .child(self.font_search.clone())
-                    .child(div().w_full().h(u(280.)).p(u(6.)).rounded(u(10.)).border_1().border_color(rgb(LINE)).child(rows).child(crate::scrollbar(self.font_scroll.clone())))
+                    .child(div().w_full().h(u(280.)).p(u(6.)).rounded(u(10.)).border_1().border_color(rgb(theme::line())).child(rows).child(crate::scrollbar(self.font_scroll.clone())))
             });
             let note = open.then(|| self.font_failed.clone()).flatten().map(|(name, why)| {
                 let page = format!("https://fonts.google.com/specimen/{}", name.replace(' ', "+"));
@@ -798,7 +1129,7 @@ impl Render for Settings {
                     .flex()
                     .flex_col()
                     .gap(u(8.))
-                    .child(div().text_size(u(13.)).text_color(rgb(ACCENT_TEXT)).child(format!(
+                    .child(div().text_size(u(13.)).text_color(rgb(theme::accent_text())).child(format!(
                         "Couldn’t download {name} ({why}). Download it yourself from Google Fonts and put its .ttf files in {}, then open this list again.",
                         fonts::folder()
                     )))
@@ -858,16 +1189,16 @@ impl Render for Settings {
             .flex()
             .items_center()
             .gap_4()
-            .child(label("Extension memory", "How much memory extensions can use.").when(restart, |d| d.child(div().text_size(u(13.)).text_color(rgb(ACCENT_TEXT)).child("Restart Nano to apply"))))
+            .child(label("Extension memory", "How much memory extensions can use.").when(restart, |d| d.child(div().text_size(u(13.)).text_color(rgb(theme::accent_text())).child("Restart Nano to apply"))))
             .child(div().flex_none().flex().gap(u(6.)).children(heap_chips));
 
         let data = self.store.read(cx);
         let (sync_label, sync_dot) = match &data.sync_status {
-            SyncStatus::Idle if data.sync_config().key.is_empty() => ("Not set up".to_string(), FAINT),
-            SyncStatus::Idle => ("Not synced yet".into(), FAINT),
+            SyncStatus::Idle if data.sync_config().key.is_empty() => ("Not set up".to_string(), theme::faint()),
+            SyncStatus::Idle => ("Not synced yet".into(), theme::faint()),
             SyncStatus::Syncing => ("Syncing…".into(), BUSY),
             SyncStatus::Done(at) => (format!("Synced {}", crate::store::ago(*at, crate::store::now_ms())), OK),
-            SyncStatus::Failed(e) => (e.clone(), ACCENT),
+            SyncStatus::Failed(e) => (e.clone(), theme::accent()),
         };
         let hidden = self.sync_key.read(cx).secret;
         let eye = div()
@@ -879,8 +1210,8 @@ impl Render for Settings {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(HOVER)))
-            .child(gpui::svg().path(if hidden { "icons/eye.svg" } else { "icons/eye-off.svg" }).size(u(16.)).text_color(rgb(MUTED)))
+            .hover(|s| s.bg(rgb(theme::hover())))
+            .child(gpui::svg().path(if hidden { "icons/eye.svg" } else { "icons/eye-off.svg" }).size(u(16.)).text_color(rgb(theme::muted())))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.sync_key.update(cx, |i, cx| {
                     i.secret = !i.secret;
@@ -922,7 +1253,7 @@ impl Render for Settings {
             .child(tile("icons/archive.svg", 18.))
             .child(
                 label("Backup", "Library, categories, progress and tracking as a Mihon .tachibk file.")
-                    .when(!self.backup_note.is_empty(), |d| d.child(div().text_size(u(13.)).text_color(rgb(ACCENT_TEXT)).child(self.backup_note.clone()))),
+                    .when(!self.backup_note.is_empty(), |d| d.child(div().text_size(u(13.)).text_color(rgb(theme::accent_text())).child(self.backup_note.clone()))),
             )
             .child(action("backup-export", "icons/upload.svg", "Export", false).on_click(cx.listener(|this, _, _, cx| this.export_backup(cx))))
             .child(action("backup-import", "icons/download.svg", "Import", false).on_click(cx.listener(|this, _, _, cx| this.import_backup(cx))));
@@ -934,7 +1265,7 @@ impl Render for Settings {
                 Some(name) => (format!("Signed in as {name}"), OK),
                 None if waiting && crate::track::uses_password(tracker) => ("Signing in…".into(), BUSY),
                 None if waiting => ("Waiting for the browser…".into(), BUSY),
-                None => ("Not signed in".to_string(), FAINT),
+                None => ("Not signed in".to_string(), theme::faint()),
             };
             let (plain, colour) = crate::track::icons(tracker);
             let logo = match &user {
@@ -1003,7 +1334,7 @@ impl Render for Settings {
             .flex_col()
             .gap(u(10.))
             .child(card(trackers.collect()))
-            .when(!self.track_note.is_empty(), |d| d.child(div().text_size(u(13.)).text_color(rgb(ACCENT_TEXT)).child(self.track_note.clone())));
+            .when(!self.track_note.is_empty(), |d| d.child(div().text_size(u(13.)).text_color(rgb(theme::accent_text())).child(self.track_note.clone())));
 
         let solver = div()
             .w_full()
@@ -1021,17 +1352,20 @@ impl Render for Settings {
                 let paged = [Some(reading), paged_mode.then_some(page_layout), (paged_mode && double).then_some(page_offset), Some(page_spacing)];
                 vec![
                     section("Pages", "", many(paged.into_iter().flatten().collect())),
+                    section("Display & colour", "", many(vec![reader_bg, reader_scale, column_width, reader_brightness, reader_tint])),
+                    section("Controls", "", many(vec![tap_zones, auto_scroll, reader_hud])),
                     section("Screen", "", one(fullscreen)),
                     section("Privacy", "", one(incognito)),
                 ]
             }
             1 => vec![
-                section("Series page", "", one(series_page)),
+                section("Theme", "Apply a built-in colour palette immediately, or override just the accent colour.", many(vec![theme_picker, accent_picker])),
+                section("Series page", "", many(vec![series_page, adaptive_row])),
                 section("Fonts", "Search all of Google Fonts, then click a font’s download icon before using it. It saves to the Nano fonts folder.", card(font_rows.collect())),
             ],
             2 => vec![
-                section("Startup", "", one(startup)),
-                section("Categories", "Shelves for your library, shown as tabs above it. Put a series in one from its page. They sync with your phone through SyncYomi.", one(categories)),
+                section("Startup & layout", "", many(vec![startup, library_display, source_badges])),
+                section("Categories", "Shelves for your library. Choose a default for new series, hide shelves without deleting them, or drag to reorder. They sync with your phone through SyncYomi.", one(categories)),
                 section("NSFW", "Based on the content warning each extension repo gives its extensions. A source the repo doesn't flag isn't hidden.", many(vec![nsfw_rows, nsfw_categories])),
             ],
             3 => vec![
@@ -1071,7 +1405,7 @@ impl Render for Settings {
                     .flex_col()
                     .gap(u(4.))
                     .child(div().text_size(u(24.)).font_weight(FontWeight::SEMIBOLD).child(title))
-                    .child(div().text_size(u(14.)).text_color(rgb(MUTED)).child(about)),
+                    .child(div().text_size(u(14.)).text_color(rgb(theme::muted())).child(about)),
             )
             .children(sections);
 
@@ -1113,7 +1447,7 @@ fn label(title: impl Into<SharedString>, note: impl Into<SharedString>) -> gpui:
         .flex_col()
         .gap(u(4.))
         .child(div().text_size(u(14.)).font_weight(FontWeight::SEMIBOLD).child(title.into()))
-        .when(!note.is_empty(), |d| d.child(div().text_size(u(13.)).text_color(rgb(MUTED)).child(note)))
+        .when(!note.is_empty(), |d| d.child(div().text_size(u(13.)).text_color(rgb(theme::muted())).child(note)))
 }
 
 fn row(title: &'static str, note: impl Into<SharedString>, controls: gpui::Div) -> gpui::Div {
@@ -1123,8 +1457,8 @@ fn row(title: &'static str, note: impl Into<SharedString>, controls: gpui::Div) 
 
 /// A bordered box with a line between its rows.
 fn card(rows: Vec<AnyElement>) -> gpui::Div {
-    div().w_full().rounded(u(10.)).border_1().border_color(rgb(BORDER)).bg(rgb(PANEL_BG)).children(
-        rows.into_iter().enumerate().map(|(i, row)| div().w_full().px(u(16.)).when(i > 0, |d| d.border_t_1().border_color(rgb(BORDER))).child(row)),
+    div().w_full().rounded(u(10.)).border_1().border_color(rgb(theme::border())).bg(rgb(theme::panel_bg())).children(
+        rows.into_iter().enumerate().map(|(i, row)| div().w_full().px(u(16.)).when(i > 0, |d| d.border_t_1().border_color(rgb(theme::border()))).child(row)),
     )
 }
 
@@ -1135,13 +1469,13 @@ fn section(title: &'static str, note: &'static str, body: gpui::Div) -> gpui::Di
         .flex_col()
         .gap(u(2.))
         .child(div().text_size(u(16.)).font_weight(FontWeight::SEMIBOLD).child(title))
-        .when(!note.is_empty(), |d| d.child(div().text_size(u(13.)).text_color(rgb(MUTED)).child(note)));
+        .when(!note.is_empty(), |d| d.child(div().text_size(u(13.)).text_color(rgb(theme::muted())).child(note)));
     div().w_full().flex().flex_col().gap(u(10.)).child(head).child(body)
 }
 
 fn tile(icon: &'static str, size: f32) -> gpui::Div {
-    let icon = gpui::svg().path(icon).size(u(size)).text_color(rgb(MUTED));
-    div().flex_none().size(u(34.)).rounded(u(8.)).bg(rgb(SURFACE)).flex().items_center().justify_center().child(icon)
+    let icon = gpui::svg().path(icon).size(u(size)).text_color(rgb(theme::muted()));
+    div().flex_none().size(u(34.)).rounded(u(8.)).bg(rgb(theme::surface())).flex().items_center().justify_center().child(icon)
 }
 
 /// A dot and a few words saying where things stand.
@@ -1153,19 +1487,19 @@ fn status(text: impl Into<SharedString>, dot: u32) -> gpui::Div {
         .px(u(10.))
         .rounded(u(12.))
         .border_1()
-        .border_color(rgb(LINE))
+        .border_color(rgb(theme::line()))
         .flex()
         .items_center()
         .gap(u(6.))
         .text_size(u(12.))
-        .text_color(rgb(MUTED))
+        .text_color(rgb(theme::muted()))
         .child(div().flex_none().size(u(6.)).rounded(u(3.)).bg(rgb(dot)))
         .child(div().min_w_0().truncate().child(text.into()))
 }
 
 /// A squared-off button for doing something, unlike the round ones that pick a value.
 fn action(id: impl Into<gpui::ElementId>, icon: &'static str, text: &'static str, filled: bool) -> Stateful<gpui::Div> {
-    let ink = if filled { BG } else { TEXT };
+    let ink = if filled { theme::on(theme::accent()) } else { theme::text() };
     div()
         .id(id)
         .flex_none()
@@ -1181,8 +1515,8 @@ fn action(id: impl Into<gpui::ElementId>, icon: &'static str, text: &'static str
         .text_color(rgb(ink))
         .cursor_pointer()
         .map(|d| match filled {
-            true => d.bg(rgb(ACCENT)).border_color(rgb(ACCENT)).hover(|s| s.bg(rgb(ACCENT_TEXT))),
-            false => d.bg(rgb(SURFACE)).border_color(rgb(LINE)).hover(|s| s.bg(rgb(HOVER))),
+            true => d.bg(rgb(theme::accent())).border_color(rgb(theme::accent())).hover(|s| s.bg(rgb(theme::accent_text()))),
+            false => d.bg(rgb(theme::surface())).border_color(rgb(theme::line())).hover(|s| s.bg(rgb(theme::hover()))),
         })
         .when(!icon.is_empty(), |d| d.child(gpui::svg().path(icon).flex_none().size(u(15.)).text_color(rgb(ink))))
         .child(text)
@@ -1213,12 +1547,12 @@ fn checkbox(id: impl Into<gpui::ElementId>, title: impl Into<gpui::SharedString>
                     .size(u(18.))
                     .rounded(u(5.))
                     .border_1()
-                    .border_color(rgb(if on { crate::ACCENT } else { MUTED }))
-                    .when(on, |d| d.bg(rgb(crate::ACCENT)))
+                    .border_color(rgb(if on { theme::accent() } else { theme::muted() }))
+                    .when(on, |d| d.bg(rgb(theme::accent())))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .when(on, |d| d.child(crate::check(13., crate::BG))),
+                    .when(on, |d| d.child(crate::check(13., theme::on(theme::accent())))),
             ),
         )
         .child(
@@ -1235,8 +1569,8 @@ fn checkbox(id: impl Into<gpui::ElementId>, title: impl Into<gpui::SharedString>
                         .gap(u(10.))
                         .line_height(line)
                         .child(div().text_size(u(if nested { 14. } else { 15. })).font_weight(if nested { FontWeight::MEDIUM } else { FontWeight::SEMIBOLD }).child(title))
-                        .when(nested && !note.is_empty(), |d| d.child(div().min_w_0().truncate().text_size(u(12.5)).text_color(rgb(FAINT)).child(note))),
+                        .when(nested && !note.is_empty(), |d| d.child(div().min_w_0().truncate().text_size(u(12.5)).text_color(rgb(theme::faint())).child(note))),
                 )
-                .when(!nested && !note.is_empty(), |d| d.child(div().text_size(u(13.)).text_color(rgb(MUTED)).child(note))),
+                .when(!nested && !note.is_empty(), |d| d.child(div().text_size(u(13.)).text_color(rgb(theme::muted())).child(note))),
         )
 }

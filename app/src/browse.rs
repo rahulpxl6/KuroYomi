@@ -2,14 +2,14 @@
 
 use crate::u;
 use crate::catalog::small_button;
-use crate::covers::{CARD_H, CARD_W, Covers, Fetch, cover, grid};
+use crate::covers::{CARD_H, CARD_W, Covers, Fetch, cover, grid, mark_in_library};
 use crate::filters::{self, Path};
 use crate::images::ImageCache;
 use crate::input::{InputEvent, TextInput};
 use crate::segmented::Segmented;
 use crate::registry::Registry;
 use crate::store::Store;
-use crate::{BG, HOVER, LINE, MUTED, SURFACE, Source, TEXT, heading};
+use crate::{Source, heading, theme};
 use gpui::{
     UniformListScrollHandle,
     Animation, AnimationExt, AppContext,
@@ -240,7 +240,7 @@ impl Browse {
     /// The way past a members only site. Loads again once its panel closes.
     fn open_site_button(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         self.source.as_ref().filter(|s| !s.base_url.is_empty())?;
-        Some(segment("open-site", "Open the site", false).border_1().border_color(rgb(LINE)).on_click(cx.listener(|this, _, _, cx| {
+        Some(segment("open-site", "Open the site", false).border_1().border_color(rgb(theme::line())).on_click(cx.listener(|this, _, _, cx| {
             let Some(source) = &this.source else { return };
             let closed = crate::challenge::browse(cx, source);
             cx.spawn(async move |this, cx| {
@@ -306,6 +306,10 @@ impl Browse {
     fn card(&mut self, i: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let title = self.mangas[i]["title"].as_str().unwrap_or("Untitled").to_string();
         let url = self.mangas[i]["thumbnailUrl"].as_str().map(str::to_string);
+        let in_lib = self.source.as_ref().is_some_and(|s| {
+            let murl = self.mangas[i]["url"].as_str().unwrap_or_default();
+            self.store.read(cx).get(&s.id, murl).is_some_and(|entry| entry.in_library)
+        });
         let image = self.covers.get(&self.cache, self.source.clone().map(Fetch::Cover), url.as_deref(), |b: &mut Browse| &mut b.covers, cx);
         div()
             .id(("card", i))
@@ -324,7 +328,7 @@ impl Browse {
                     cx.emit(OpenManga { source, manga: this.mangas[i].clone() });
                 }
             }))
-            .child(cover(image, &title, self.card_w, self.card_w * CARD_H / CARD_W, 0))
+            .child(mark_in_library(cover(image, &title, self.card_w, self.card_w * CARD_H / CARD_W, 0), in_lib))
             .child(div().text_size(u(13.5)).font_weight(FontWeight::MEDIUM).truncate().child(title))
     }
 }
@@ -340,8 +344,8 @@ pub(crate) fn segment(id: impl Into<gpui::ElementId>, label: impl Into<SharedStr
         .flex_none()
         .text_size(u(13.))
         .cursor_pointer()
-        .when(on, |d| d.bg(rgb(TEXT)).text_color(rgb(BG)).font_weight(FontWeight::SEMIBOLD))
-        .when(!on, |d| d.text_color(rgb(MUTED)).hover(|s| s.bg(rgb(HOVER))))
+        .when(on, |d| d.bg(rgb(theme::text())).text_color(rgb(theme::bg())).font_weight(FontWeight::SEMIBOLD))
+        .when(!on, |d| d.text_color(rgb(theme::muted())).hover(|s| s.bg(rgb(theme::hover()))))
         .child(label.into())
 }
 
@@ -387,9 +391,9 @@ impl Render for Browse {
                 .right_0()
                 .bottom_0()
                 .w(u(400.))
-                .bg(rgb(SURFACE))
+                .bg(rgb(theme::surface()))
                 .border_l_1()
-                .border_color(rgb(LINE))
+                .border_color(rgb(theme::line()))
                 .flex()
                 .flex_col()
                 .child(div().px(u(24.)).pt(u(24.)).pb(u(12.)).flex().items_center().child(div().flex_1().text_size(u(17.)).font_weight(FontWeight::SEMIBOLD).child("Filters")).child(
@@ -405,7 +409,7 @@ impl Render for Browse {
                         .px(u(24.))
                         .py(u(16.))
                         .border_t_1()
-                        .border_color(rgb(LINE))
+                        .border_color(rgb(theme::line()))
                         .flex()
                         .justify_end()
                         .gap(u(10.))
@@ -415,7 +419,7 @@ impl Render for Browse {
         });
 
         let refresh = self.source.is_some().then(|| {
-            let icon = gpui::svg().path("icons/refresh.svg").size(u(16.)).text_color(rgb(MUTED)).group_hover("browse-refresh", |s| s.text_color(rgb(TEXT)));
+            let icon = gpui::svg().path("icons/refresh.svg").size(u(16.)).text_color(rgb(theme::muted())).group_hover("browse-refresh", |s| s.text_color(rgb(theme::text())));
             let icon = if self.loading {
                 icon.with_animation("browse-refresh-spin", Animation::new(std::time::Duration::from_millis(900)).repeat(), |s, t| {
                     s.with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::TAU * t)))
@@ -458,10 +462,10 @@ impl Render for Browse {
             .justify_center()
             .gap_2()
             .pb(u(80.))
-            .child(div().text_size(u(48.)).text_color(rgb(MUTED)).child("( x_x )"))
-            .child(div().text_size(u(18.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(TEXT)).child("The shelf won't open"))
-            .child(div().max_w(u(560.)).text_color(rgb(crate::ACCENT_TEXT)).child(self.status.clone()))
-            .child(div().pt(u(12.)).flex().gap_2().child(segment("retry", "Try again", false).border_1().border_color(rgb(LINE)).on_click(cx.listener(|this, _, _, cx| {
+            .child(div().text_size(u(48.)).text_color(rgb(theme::muted())).child("( x_x )"))
+            .child(div().text_size(u(18.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).child("The shelf won't open"))
+            .child(div().max_w(u(560.)).text_color(rgb(theme::accent_text())).child(self.status.clone()))
+            .child(div().pt(u(12.)).flex().gap_2().child(segment("retry", "Try again", false).border_1().border_color(rgb(theme::line())).on_click(cx.listener(|this, _, _, cx| {
                 this.failed = false;
                 this.load_next_page(cx);
             })))
@@ -474,9 +478,9 @@ impl Render for Browse {
             .justify_center()
             .gap_2()
             .pb(u(80.))
-            .child(div().text_size(u(48.)).text_color(rgb(MUTED)).child("( o_O )"))
-            .child(div().text_size(u(18.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(TEXT)).child("The shelf is empty"))
-            .child(div().text_color(rgb(MUTED)).child(hint));
+            .child(div().text_size(u(48.)).text_color(rgb(theme::muted())).child("( o_O )"))
+            .child(div().text_size(u(18.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).child("The shelf is empty"))
+            .child(div().text_color(rgb(theme::muted())).child(hint));
 
         div()
             .size_full()
@@ -504,7 +508,7 @@ impl Render for Browse {
                         let n = filters::changed(&self.filters, &self.filter_defaults);
                         let label = if n > 0 { format!("Filters · {n}") } else { "Filters".into() };
                         d.child(
-                            div().p_1().rounded(u(20.)).border_1().border_color(rgb(LINE)).child(segment("filters", label, self.filters_open).on_click(cx.listener(|this, _, _, cx| {
+                            div().p_1().rounded(u(20.)).border_1().border_color(rgb(theme::line())).child(segment("filters", label, self.filters_open).on_click(cx.listener(|this, _, _, cx| {
                                 this.filters_open = !this.filters_open;
                                 cx.notify();
                             }))),
@@ -520,8 +524,8 @@ impl Render for Browse {
                         .flex()
                         .items_center()
                         .gap_3()
-                        .child(div().min_w_0().text_size(u(14.)).text_color(rgb(crate::ACCENT_TEXT)).child(self.status.clone()))
-                        .child(segment("retry", "Try again", false).border_1().border_color(rgb(LINE)).on_click(cx.listener(|this, _, _, cx| {
+                        .child(div().min_w_0().text_size(u(14.)).text_color(rgb(theme::accent_text())).child(self.status.clone()))
+                        .child(segment("retry", "Try again", false).border_1().border_color(rgb(theme::line())).on_click(cx.listener(|this, _, _, cx| {
                             this.failed = false;
                             this.load_next_page(cx);
                         })))

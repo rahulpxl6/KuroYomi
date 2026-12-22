@@ -158,9 +158,53 @@ pub fn fit(w: u32, h: u32) -> impl FnOnce(DynamicImage) -> Vec<DynamicImage> {
     move |img| vec![if img.width() > w || img.height() > h { img.thumbnail(w, h) } else { img }]
 }
 
-pub fn fit_width(w: u32) -> impl FnOnce(DynamicImage) -> Vec<DynamicImage> {
+#[cfg(test)]
+fn fit_width(w: u32) -> impl FnOnce(DynamicImage) -> Vec<DynamicImage> {
+    fit_width_filtered(w, Filter::None)
+}
+
+/// Optional pixel filter applied during page decode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Filter {
+    #[default]
+    None,
+    Grayscale,
+    Invert,
+}
+
+impl Filter {
+    pub fn from_pref(s: &str) -> Self {
+        match s {
+            "grayscale" => Filter::Grayscale,
+            "invert" => Filter::Invert,
+            _ => Filter::None,
+        }
+    }
+}
+
+fn apply_filter(img: DynamicImage, filter: Filter) -> DynamicImage {
+    match filter {
+        Filter::None => img,
+        Filter::Grayscale => DynamicImage::ImageRgba8(img.grayscale().into_rgba8()),
+        Filter::Invert => {
+            let mut img = img;
+            img.invert();
+            img
+        }
+    }
+}
+
+pub fn fit_filtered(w: u32, h: u32, filter: Filter) -> impl FnOnce(DynamicImage) -> Vec<DynamicImage> {
+    move |img| {
+        let img = if img.width() > w || img.height() > h { img.thumbnail(w, h) } else { img };
+        vec![apply_filter(img, filter)]
+    }
+}
+
+pub fn fit_width_filtered(w: u32, filter: Filter) -> impl FnOnce(DynamicImage) -> Vec<DynamicImage> {
     move |img| {
         let img = if img.width() > w { img.thumbnail(w, u32::MAX) } else { img };
+        let img = apply_filter(img, filter);
         if img.height() <= TILE_H {
             return vec![img];
         }
@@ -253,5 +297,16 @@ mod tests {
         assert!(tiles.iter().all(|t| t.width() == 720 && t.height() <= TILE_H));
         assert_eq!(tiles.iter().map(|t| t.height()).sum::<u32>(), 9000); // 10000 * 720/800
         assert_eq!(fit_width(720)(red(500, 700)).len(), 1);
+    }
+
+    #[test]
+    fn image_filters_transform_pixels() {
+        let gray = fit_filtered(100, 100, Filter::Grayscale)(red(4, 4))[0].to_rgba8();
+        let p = gray.get_pixel(0, 0);
+        assert_eq!(p[0], p[1]);
+        assert_eq!(p[1], p[2]);
+        let inv = fit_width_filtered(100, Filter::Invert)(red(4, 4))[0].to_rgba8();
+        let ip = inv.get_pixel(0, 0);
+        assert_eq!((ip[0], ip[1], ip[2]), (0, 255, 255));
     }
 }

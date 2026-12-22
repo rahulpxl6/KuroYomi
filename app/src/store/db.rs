@@ -3,7 +3,7 @@
 //! A field added to `Data`, `Series` or anything inside them has to be added here as well, or it is lost on restart.
 //! The round trip test builds every struct without `..Default::default()`, so a new field stops it compiling until it is filled in, and then it fails until it is saved.
 
-use super::{Category, ChapterProgress, Data, Progress, Series, Track};
+use super::{Category, ChapterProgress, Data, Progress, ReaderPrefs, Series, Track};
 use crate::downloads::Format;
 use crate::extensions::Repo;
 use crate::sync::{Meta, Snapshot};
@@ -115,6 +115,8 @@ CREATE TABLE IF NOT EXISTS tracks (
     key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, kind INTEGER NOT NULL, pos INTEGER NOT NULL, tracker INTEGER NOT NULL, library_id INTEGER NOT NULL,
     media_id INTEGER NOT NULL, url TEXT NOT NULL, title TEXT NOT NULL, last_read REAL NOT NULL, total INTEGER NOT NULL, score REAL NOT NULL, status INTEGER NOT NULL,
     started INTEGER NOT NULL, finished INTEGER NOT NULL, private INTEGER NOT NULL, PRIMARY KEY (key, kind, pos)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS reader_prefs (
+    key TEXT PRIMARY KEY REFERENCES series(key) ON DELETE CASCADE, mode TEXT NOT NULL, double_page INTEGER, shift_pages INTEGER, page_gap INTEGER, bg TEXT NOT NULL, scale TEXT NOT NULL, column_w INTEGER) WITHOUT ROWID;
 ";
 
 /// What a series row looks like on disk, so a save can skip what hasn't changed.
@@ -227,6 +229,26 @@ fn settings(d: &Data) -> Settings {
             ("nsfw.downloaded", flag(n.downloaded)),
             ("nsfw.sources", flag(n.sources)),
             ("nsfw.extensions", flag(n.extensions)),
+            ("theme", text(&p.theme)),
+            ("accent", text(&p.accent)),
+            ("adaptive_accent", flag(p.adaptive_accent)),
+            ("library_filter", text(&p.library_filter)),
+            ("library_sort", text(&p.library_sort)),
+            ("library_reversed", flag(p.library_reversed)),
+            ("library_display", text(&p.library_display)),
+            ("library_card_size", text(&p.library_card_size)),
+            ("category_tabs", flag(p.category_tabs)),
+            ("default_category", p.default_category.map_or(Sql::Null, int)),
+            ("show_source_badge", flag(p.show_source_badge)),
+            ("history_list", flag(p.history_list)),
+            ("reader_bg", text(&p.reader_bg)),
+            ("reader_scale", text(&p.reader_scale)),
+            ("reader_column_w", int(p.reader_column_w as i64)),
+            ("reader_hud", flag(p.reader_hud)),
+            ("reader_brightness", int(p.reader_brightness as i64)),
+            ("reader_tint", text(&p.reader_tint)),
+            ("reader_tap_zones", text(&p.reader_tap_zones)),
+            ("auto_scroll_speed", int(p.auto_scroll_speed as i64)),
             ("zoom", d.zoom.map_or(Sql::Null, |z| Sql::Real(z as f64))),
             ("solver_url", text(&d.solver_url)),
             ("page_cache_mb", opt(d.page_cache_mb)),
@@ -254,6 +276,9 @@ fn settings(d: &Data) -> Settings {
     }
     if !p.nsfw_categories.is_empty() {
         list("nsfw_categories", "", p.nsfw_categories.iter().map(|c| int(*c)).collect());
+    }
+    if !p.hidden_categories.is_empty() {
+        list("hidden_categories", "", p.hidden_categories.iter().map(|c| int(*c)).collect());
     }
     if !d.deleted_category_uids.is_empty() {
         list("deleted_category_uids", "", d.deleted_category_uids.iter().map(|u| int(*u)).collect());
@@ -323,6 +348,30 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     n.downloaded = on("nsfw.downloaded", n.downloaded);
     n.sources = on("nsfw.sources", n.sources);
     n.extensions = on("nsfw.extensions", n.extensions);
+    p.theme = txt("theme", &p.theme);
+    p.accent = txt("accent", &p.accent);
+    p.adaptive_accent = on("adaptive_accent", p.adaptive_accent);
+    p.library_filter = txt("library_filter", &p.library_filter);
+    p.library_sort = txt("library_sort", &p.library_sort);
+    p.library_reversed = on("library_reversed", p.library_reversed);
+    p.library_display = txt("library_display", &p.library_display);
+    p.library_card_size = txt("library_card_size", &p.library_card_size);
+    p.category_tabs = on("category_tabs", p.category_tabs);
+    p.default_category = match scalars.get("default_category") {
+        Some(Sql::Integer(v)) => Some(*v),
+        Some(Sql::Null) => None,
+        _ => p.default_category,
+    };
+    p.show_source_badge = on("show_source_badge", p.show_source_badge);
+    p.history_list = on("history_list", p.history_list);
+    p.reader_bg = txt("reader_bg", &p.reader_bg);
+    p.reader_scale = txt("reader_scale", &p.reader_scale);
+    p.reader_column_w = num("reader_column_w", p.reader_column_w as i64).max(0) as u32;
+    p.reader_hud = on("reader_hud", p.reader_hud);
+    p.reader_brightness = num("reader_brightness", p.reader_brightness as i64).max(0) as u32;
+    p.reader_tint = txt("reader_tint", &p.reader_tint);
+    p.reader_tap_zones = txt("reader_tap_zones", &p.reader_tap_zones);
+    p.auto_scroll_speed = num("auto_scroll_speed", p.auto_scroll_speed as i64).max(0) as u32;
     d.zoom = match scalars.get("zoom") {
         Some(Sql::Real(z)) => Some(*z as f32),
         Some(Sql::Null) => None,
@@ -348,6 +397,11 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
             "nsfw_categories" => {
                 if let Sql::Integer(c) = value {
                     d.prefs.nsfw_categories.push(c);
+                }
+            }
+            "hidden_categories" => {
+                if let Sql::Integer(c) = value {
+                    d.prefs.hidden_categories.push(c);
                 }
             }
             "deleted_category_uids" => {
@@ -438,7 +492,7 @@ fn write_series(tx: &Transaction, key: &str, pos: usize, s: &Series) -> Res<()> 
         read.map(|p| p.pages as i64),
         read.map(|p| p.at),
     ])?;
-    for table in ["hidden_scanlators", "sent", "marks", "bookmarks", "chapter_progress", "series_categories", "sent_category_orders", "tracks"] {
+    for table in ["hidden_scanlators", "sent", "marks", "bookmarks", "chapter_progress", "series_categories", "sent_category_orders", "tracks", "reader_prefs"] {
         tx.prepare_cached(&format!("DELETE FROM {table} WHERE key = ?1"))?.execute([key])?;
     }
     let mut hidden = tx.prepare_cached("INSERT INTO hidden_scanlators(key, pos, name) VALUES(?1, ?2, ?3)")?;
@@ -486,6 +540,21 @@ fn write_series(tx: &Transaction, key: &str, pos: usize, s: &Series) -> Res<()> 
     let mut cp = tx.prepare_cached("INSERT INTO chapter_progress(key, chapter, page, pages) VALUES(?1, ?2, ?3, ?4)")?;
     for (chapter, p) in &s.chapter_progress {
         cp.execute(params![key, chapter, p.page as i64, p.pages as i64])?;
+    }
+    if let Some(r) = s.reader.as_ref().filter(|r| !r.is_empty()) {
+        tx.prepare_cached(
+            "INSERT INTO reader_prefs(key, mode, double_page, shift_pages, page_gap, bg, scale, column_w) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        )?
+        .execute(params![
+            key,
+            r.mode,
+            r.double_page.map(i64::from),
+            r.shift_pages.map(i64::from),
+            r.page_gap.map(i64::from),
+            r.bg,
+            r.scale,
+            r.column_w.map(i64::from),
+        ])?;
     }
     Ok(())
 }
@@ -749,6 +818,28 @@ impl Db {
                 p.tracks.push(t);
             }
         }
+        for row in conn
+            .prepare("SELECT key, mode, double_page, shift_pages, page_gap, bg, scale, column_w FROM reader_prefs")?
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    ReaderPrefs {
+                        mode: r.get(1)?,
+                        double_page: r.get::<_, Option<i64>>(2)?.map(|v| v != 0),
+                        shift_pages: r.get::<_, Option<i64>>(3)?.map(|v| v != 0),
+                        page_gap: r.get::<_, Option<i64>>(4)?.map(|v| v.max(0) as u32),
+                        bg: r.get(5)?,
+                        scale: r.get(6)?,
+                        column_w: r.get::<_, Option<i64>>(7)?.map(|v| v.max(0) as u32),
+                    },
+                ))
+            })?
+        {
+            let (key, rp) = row?;
+            if let Some(&i) = index.get(key.as_str()) {
+                data.series[i].reader = Some(rp);
+            }
+        }
         let mut saved = HashMap::new();
         for (pos, (key, s)) in keys.iter().zip(data.series.iter_mut()).enumerate() {
             saved.insert(key.clone(), Saved { pos, body: hash(&body(s)?), chapters: s.chapters.clone() });
@@ -903,6 +994,7 @@ mod tests {
             independent_chapters: false,
             history_cleared_at: 13,
             chapter_progress: [("/full/c1".to_string(), ChapterProgress { page: 4, pages: 20 })].into(),
+            reader: Some(ReaderPrefs { mode: "rtl".into(), double_page: Some(true), shift_pages: Some(false), page_gap: Some(8), bg: "black".into(), scale: "width".into(), column_w: Some(1100) }),
         };
         Data {
             series: vec![series],
@@ -941,6 +1033,27 @@ mod tests {
                 nsfw_sources: vec!["5".into(), "6".into()],
                 mixed_sources: vec!["7".into()],
                 nsfw_categories: vec![2],
+                theme: "catppuccin-mocha".into(),
+                accent: "violet".into(),
+                adaptive_accent: true,
+                library_filter: "unread".into(),
+                library_sort: "title".into(),
+                library_reversed: true,
+                library_display: "compact".into(),
+                library_card_size: "large".into(),
+                category_tabs: true,
+                default_category: Some(2),
+                hidden_categories: vec![2],
+                show_source_badge: true,
+                history_list: true,
+                reader_bg: "auto".into(),
+                reader_scale: "width".into(),
+                reader_column_w: 1100,
+                reader_hud: true,
+                reader_brightness: 85,
+                reader_tint: "warm".into(),
+                reader_tap_zones: "kindle".into(),
+                auto_scroll_speed: 110,
             },
             sync: Config { host: "http://sync".into(), key: "k".into(), device_id: "d".into(), cursor: 15, v1_etag: "e".into() },
             repos: vec![Repo { url: "https://r.example/index.json".into(), name: "R".into(), key: "ab".repeat(32) }],
@@ -1071,6 +1184,28 @@ mod tests {
         expected.prefs.hide_cover_hero = false;
         expected.prefs.start_on.clear();
         expected.prefs.download_badge = false;
+        expected.prefs.theme.clear();
+        expected.prefs.accent.clear();
+        expected.prefs.adaptive_accent = false;
+        expected.prefs.library_filter.clear();
+        expected.prefs.library_sort.clear();
+        expected.prefs.library_reversed = false;
+        expected.prefs.library_display.clear();
+        expected.prefs.library_card_size.clear();
+        expected.prefs.category_tabs = false;
+        expected.prefs.default_category = None;
+        expected.prefs.hidden_categories.clear();
+        expected.prefs.show_source_badge = false;
+        expected.prefs.history_list = false;
+        expected.prefs.reader_bg.clear();
+        expected.prefs.reader_scale.clear();
+        expected.prefs.reader_column_w = 0;
+        expected.prefs.reader_hud = false;
+        expected.prefs.reader_brightness = 0;
+        expected.prefs.reader_tint.clear();
+        expected.prefs.reader_tap_zones.clear();
+        expected.prefs.auto_scroll_speed = 0;
+        expected.series[0].reader = None;
         expected.categories[0].modified = 0;
         (expected.prefs.migrate_skip_chapters, expected.prefs.migrate_skip_categories, expected.prefs.migrate_delete_downloads) = (false, false, false);
         for l in expected.trackers.values_mut() {

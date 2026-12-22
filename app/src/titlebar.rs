@@ -1,4 +1,4 @@
-use crate::{BG, HOVER, LINE, MUTED, RULE, TEXT};
+use crate::theme;
 use gpui::{
     AnyElement, Bounds, BoxShadow, CursorStyle, Decorations, Div, HitboxBehavior, Hsla, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Pixels, Point, ResizeEdge, Size, Stateful, StatefulInteractiveElement, Styled, Tiling, TitlebarOptions, Window,
@@ -54,7 +54,7 @@ pub fn wrap(page: Div, window: &mut Window) -> AnyElement {
         .size_full()
         .flex()
         .flex_col()
-        .bg(rgb(BG))
+        .bg(rgb(theme::bg()))
         .children(show.then(|| bar(window)))
         .child(div().relative().flex_1().min_h_0().child(page));
     let Some(tiling) = tiling else { return body.into_any_element() };
@@ -75,7 +75,7 @@ fn bar(window: &Window) -> Stateful<Div> {
         .window_control_area(WindowControlArea::Drag)
         .font_family(crate::fonts::sans())
         .text_size(px(12.))
-        .text_color(rgb(MUTED))
+        .text_color(rgb(theme::muted()))
         .child("Nano");
     if linux {
         drag = drag
@@ -94,9 +94,9 @@ fn bar(window: &Window) -> Stateful<Div> {
         .w_full()
         .h(px(BAR))
         .flex()
-        .bg(rgb(BG))
+        .bg(rgb(theme::bg()))
         .border_b_1()
-        .border_color(rgb(RULE))
+        .border_color(rgb(theme::rule()))
         .child(drag)
         .child(button("min", "icons/win-min.svg", WindowControlArea::Min, false).when(linux, |b| b.on_click(|_, window, _| window.minimize_window())))
         .child(
@@ -116,8 +116,8 @@ fn button(id: &'static str, icon: &'static str, area: WindowControlArea, close: 
         .items_center()
         .justify_center()
         .window_control_area(area)
-        .hover(move |s| s.bg(rgb(if close { 0xC42B1C } else { HOVER })))
-        .child(gpui::svg().path(icon).flex_none().size(px(12.)).text_color(rgb(TEXT)))
+        .hover(move |s| s.bg(rgb(if close { 0xC42B1C } else { theme::hover() })))
+        .child(gpui::svg().path(icon).flex_none().size(px(12.)).text_color(rgb(theme::text())))
 }
 
 fn frame(body: Div, tiling: Tiling) -> AnyElement {
@@ -151,7 +151,7 @@ fn frame(body: Div, tiling: Tiling) -> AnyElement {
         })
         .child(
             body.cursor(CursorStyle::Arrow)
-                .border_color(rgb(LINE))
+                .border_color(rgb(theme::line()))
                 .when(!tiling.top, |d| d.border_t_1())
                 .when(!tiling.bottom, |d| d.border_b_1())
                 .when(!tiling.left, |d| d.border_l_1())

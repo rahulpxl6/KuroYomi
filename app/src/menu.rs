@@ -4,7 +4,7 @@ use crate::browse::OpenManga;
 use crate::library::Resume;
 use crate::saved::OpenSaved;
 use crate::store::{Series, Store, now_ms};
-use crate::{ACCENT, ACCENT_TEXT, LINE, MUTED, SURFACE, Source, u};
+use crate::{theme, Source, u};
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, Entity, EventEmitter, Global, InteractiveElement, IntoElement,
     MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollHandle, StatefulInteractiveElement, Styled,
@@ -95,9 +95,13 @@ impl SeriesMenu {
     /// A series added from a source has no chapters yet, so fetch them
     fn add(&mut self, cx: &mut Context<Self>) {
         let Some((t, _)) = self.open.clone() else { return };
+        let defaults = self.store.read(cx).default_category_ids();
         self.edit(cx, |s| {
             s.in_library = true;
             s.added_at = now_ms();
+            if s.categories.is_empty() && !defaults.is_empty() {
+                s.categories = defaults;
+            }
         });
         self.close(cx);
         let known = self.store.read(cx).get(&t.source.id, t.url()).is_some_and(|s| !s.chapters.is_empty());
@@ -216,10 +220,10 @@ impl SeriesMenu {
                 .gap(u(14.))
                 .rounded(u(26.))
                 .border_1()
-                .border_color(rgb(LINE))
-                .bg(rgb(SURFACE))
+                .border_color(rgb(theme::line()))
+                .bg(rgb(theme::surface()))
                 .shadow_lg()
-                .child(div().min_w_0().truncate().text_size(u(13.)).text_color(rgb(crate::BODY)).child(message))
+                .child(div().min_w_0().truncate().text_size(u(13.)).text_color(rgb(theme::body())).child(message))
                 .child(crate::catalog::small_button("library-undo-button", "Undo", true).on_click(move |_, _, cx| {
                     undo.update(cx, |s, cx| s.undo_library_removal(cx));
                     crate::sync::run(undo.clone(), cx);
@@ -234,9 +238,9 @@ impl SeriesMenu {
                         .items_center()
                         .justify_center()
                         .cursor_pointer()
-                        .text_color(rgb(MUTED))
-                        .hover(|s| s.bg(rgb(crate::HOVER)).text_color(rgb(crate::TEXT)))
-                        .child(gpui::svg().path("icons/win-close.svg").size(u(12.)).text_color(rgb(MUTED)))
+                        .text_color(rgb(theme::muted()))
+                        .hover(|s| s.bg(rgb(theme::hover())).text_color(rgb(theme::text())))
+                        .child(gpui::svg().path("icons/win-close.svg").size(u(12.)).text_color(rgb(theme::muted())))
                         .on_click(move |_, _, cx| dismiss.update(cx, |s, cx| s.dismiss_library_undo(cx))),
                 )
                 .into_any_element(),
@@ -269,9 +273,9 @@ impl SeriesMenu {
         let read_on_disk: Vec<Value> = on_disk.iter().zip(&flags).filter(|(_, read)| **read).map(|(c, _)| c.clone()).collect();
         let confirm = self.confirm_delete;
         let item = |id: &'static str, label: &'static str| {
-            div().id(id).px(u(12.)).py(u(7.)).rounded(u(6.)).text_size(u(13.)).cursor_pointer().hover(|s| s.bg(rgb(crate::HOVER))).child(label)
+            div().id(id).px(u(12.)).py(u(7.)).rounded(u(6.)).text_size(u(13.)).cursor_pointer().hover(|s| s.bg(rgb(theme::hover()))).child(label)
         };
-        let rule = || div().my(u(4.)).h(px(1.)).bg(rgb(LINE));
+        let rule = || div().my(u(4.)).h(px(1.)).bg(rgb(theme::line()));
         let categories: Vec<AnyElement> = self
             .store
             .read(cx)
@@ -290,7 +294,7 @@ impl SeriesMenu {
                     .rounded(u(6.))
                     .text_size(u(13.))
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(crate::HOVER)))
+                    .hover(|s| s.bg(rgb(theme::hover())))
                     .child(
                         div()
                             .flex_none()
@@ -300,8 +304,8 @@ impl SeriesMenu {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .when(on, |d| d.bg(rgb(ACCENT)).border_color(rgb(ACCENT)).child(crate::check(12., crate::BG)))
-                            .when(!on, |d| d.border_color(rgb(LINE))),
+                            .when(on, |d| d.bg(rgb(theme::accent())).border_color(rgb(theme::accent())).child(crate::check(12., theme::on(theme::accent()))))
+                            .when(!on, |d| d.border_color(rgb(theme::line()))),
                     )
                     .child(div().flex_1().min_w_0().truncate().child(c.name))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -313,14 +317,14 @@ impl SeriesMenu {
                     .into_any_element()
             })
             .collect();
-        let panel = || div().occlude().p(u(5.)).rounded(u(10.)).border_1().border_color(rgb(LINE)).bg(rgb(SURFACE)).shadow_lg();
+        let panel = || div().occlude().p(u(5.)).rounded(u(10.)).border_1().border_color(rgb(theme::line())).bg(rgb(theme::surface())).shadow_lg();
         let any_categories = !categories.is_empty();
         let categories_row = item("menu-categories", "Categories")
             .relative()
             .flex()
             .justify_between()
-            .when(self.menu_categories, |d| d.bg(rgb(crate::HOVER)))
-            .child(gpui::svg().path("icons/chevron.svg").flex_none().size(u(12.)).text_color(rgb(MUTED)).with_transformation(gpui::Transformation::rotate(gpui::radians(-std::f32::consts::FRAC_PI_2))))
+            .when(self.menu_categories, |d| d.bg(rgb(theme::hover())))
+            .child(gpui::svg().path("icons/chevron.svg").flex_none().size(u(12.)).text_color(rgb(theme::muted())).with_transformation(gpui::Transformation::rotate(gpui::radians(-std::f32::consts::FRAC_PI_2))))
             .child(measure(self.categories_row.clone()))
             .on_hover(cx.listener(|this, over: &bool, _, cx| {
                 if *over && !this.menu_categories {
@@ -362,9 +366,9 @@ impl SeriesMenu {
             .when(!on_disk.is_empty(), |d| {
                 d.child(rule())
                     .when(!read_on_disk.is_empty(), |d| {
-                        d.child(item("delete-read", "Delete read chapters").text_color(rgb(ACCENT_TEXT)).on_click(cx.listener(move |this, _, _, cx| this.delete(&read_on_disk, cx))))
+                        d.child(item("delete-read", "Delete read chapters").text_color(rgb(theme::accent_text())).on_click(cx.listener(move |this, _, _, cx| this.delete(&read_on_disk, cx))))
                     })
-                    .child(item("delete-all", if confirm { "Click again to delete all" } else { "Delete all chapters" }).text_color(rgb(ACCENT_TEXT)).when(confirm, |d| d.bg(rgb(crate::HOVER))).on_click(cx.listener(move |this, _, _, cx| {
+                    .child(item("delete-all", if confirm { "Click again to delete all" } else { "Delete all chapters" }).text_color(rgb(theme::accent_text())).when(confirm, |d| d.bg(rgb(theme::hover()))).on_click(cx.listener(move |this, _, _, cx| {
                         if this.confirm_delete {
                             this.delete(&on_disk, cx);
                         } else {
@@ -383,7 +387,7 @@ impl SeriesMenu {
             })
             .map(|d| {
                 if in_library {
-                    d.child(item("remove", "Remove from library").text_color(rgb(ACCENT_TEXT)).on_click(cx.listener(|this, _, _, cx| {
+                    d.child(item("remove", "Remove from library").text_color(rgb(theme::accent_text())).on_click(cx.listener(|this, _, _, cx| {
                         let Some((t, _)) = this.open.take() else { return };
                         this.store.update(cx, |store, cx| store.remove_from_library(&t.source.id, t.url(), cx));
                         crate::sync::run(this.store.clone(), cx);

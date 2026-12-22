@@ -7,7 +7,7 @@ use gpui::{
     Pixels, ScrollHandle, Styled, UniformListScrollHandle, canvas, fill, point, px, rgb, size,
 };
 
-use crate::{FAINT, u};
+use crate::{theme, u};
 
 /// Anything that scrolls up and down and can say how far
 pub(crate) trait Scrolls: Clone + 'static {
@@ -99,7 +99,7 @@ pub(crate) fn scrollbar(scroll: impl Scrolls) -> impl IntoElement {
             let top = view.top() + inset + down;
             let hot = DRAG.get().is_some_and(|(v, _)| v == view) || hit.is_hovered(window);
             let width = u(if hot { 8. } else { 5. });
-            let colour: Hsla = rgb(FAINT).into();
+            let colour: Hsla = rgb(theme::faint()).into();
             let mut bar = fill(Bounds::new(point(view.right() - width - u(2.), top), size(width, len)), colour.opacity(if hot { 0.8 } else { 0.45 }));
             bar.corner_radii = Corners::all(width / 2.);
             window.paint_quad(bar);

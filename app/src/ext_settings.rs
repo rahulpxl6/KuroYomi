@@ -4,7 +4,7 @@
 use crate::catalog::{chip, small_button};
 use crate::input::{InputEvent, TextInput};
 use crate::store::Store;
-use crate::{ACCENT_TEXT, FAINT, LINE, MUTED, RULE, SURFACE, Source, TEXT, u};
+use crate::{Source, theme, u};
 use gpui::{
     AnyElement, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, ParentElement,
     Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, rgb,
@@ -183,12 +183,12 @@ impl ExtSettings {
             .flex_col()
             .gap(u(8.))
             .border_b_1()
-            .border_color(rgb(RULE))
+            .border_color(rgb(theme::rule()))
             .when(!enabled, |d| d.opacity(0.5))
             .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-            .when(!summary.is_empty(), |d| d.child(div().text_size(u(13.)).text_color(rgb(MUTED)).child(summary)))
-            .when_some(p["message"].as_str().filter(|_| kind == "text"), |d, m| d.child(div().text_size(u(12.)).text_color(rgb(FAINT)).child(m.to_string())))
-            .when(!enabled, |d| d.child(div().text_size(u(12.)).text_color(rgb(FAINT)).child("Not available yet. Another option may need to be on first, or browse the source once so the extension can load it.")))
+            .when(!summary.is_empty(), |d| d.child(div().text_size(u(13.)).text_color(rgb(theme::muted())).child(summary)))
+            .when_some(p["message"].as_str().filter(|_| kind == "text"), |d, m| d.child(div().text_size(u(12.)).text_color(rgb(theme::faint())).child(m.to_string())))
+            .when(!enabled, |d| d.child(div().text_size(u(12.)).text_color(rgb(theme::faint())).child("Not available yet. Another option may need to be on first, or browse the source once so the extension can load it.")))
             .when(enabled, |d| d.child(control))
             .into_any_element()
     }
@@ -220,7 +220,7 @@ impl Render for ExtSettings {
                 .items_center()
                 .gap_3()
                 .pb(u(8.))
-                .child(div().text_size(u(13.)).text_color(rgb(MUTED)).child(format!("Show {lang} in Browse")))
+                .child(div().text_size(u(13.)).text_color(rgb(theme::muted())).child(format!("Show {lang} in Browse")))
                 .child(chip("in-browse", if on { "on" } else { "off" }, on).on_click(cx.listener(move |this, _, _, cx| {
                     let mut langs = this.shown.clone();
                     if on {
@@ -245,9 +245,9 @@ impl Render for ExtSettings {
             .right_0()
             .bottom_0()
             .w(u(460.))
-            .bg(rgb(SURFACE))
+            .bg(rgb(theme::surface()))
             .border_l_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(theme::line()))
             .flex()
             .flex_col()
             .child(
@@ -257,7 +257,7 @@ impl Render for ExtSettings {
                     .pb(u(12.))
                     .flex()
                     .items_center()
-                    .child(div().flex_1().min_w_0().truncate().text_size(u(17.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(TEXT)).child(format!("{name} settings")))
+                    .child(div().flex_1().min_w_0().truncate().text_size(u(17.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).child(format!("{name} settings")))
                     .child(small_button("ext-settings-close", "Close", false).on_click(cx.listener(|_, _, _, cx| cx.emit(Close)))),
             )
             .child(
@@ -271,7 +271,7 @@ impl Render for ExtSettings {
                     .pb(u(24.))
                     .children(languages)
                     .children(in_browse)
-                    .when(!self.status.is_empty(), |d| d.child(div().py(u(10.)).text_size(u(13.)).text_color(rgb(ACCENT_TEXT)).child(self.status.clone())))
+                    .when(!self.status.is_empty(), |d| d.child(div().py(u(10.)).text_size(u(13.)).text_color(rgb(theme::accent_text())).child(self.status.clone())))
                     .children(rows),
             )
             .child(crate::scrollbar(self.scroll.clone()))

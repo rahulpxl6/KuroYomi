@@ -1,38 +1,52 @@
-//! Recently read series as covers, with the chapter and page you stopped at.
+//! Recently read series grouped by date, with inline search, grid/list layout, and safe clear confirmation.
 
-use crate::u;
 use crate::browse::OpenManga;
 use crate::covers::{CARD_H, CARD_W, Covers, Fetch, cover, grid};
 use crate::images::ImageCache;
+use crate::input::{InputEvent, TextInput};
 use crate::library::Resume;
 use crate::registry::Registry;
+use crate::segmented::Segmented;
 use crate::store::{Series, Store, ago, now_ms};
-use crate::{FAINT, MUTED, heading};
+use crate::{heading, theme, u};
 use gpui::{
-    UniformListScrollHandle,
-    AnyElement, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, MouseDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    prelude::FluentBuilder, rgb, uniform_list,
+    AnyElement, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement,
+    ListAlignment, ListState, MouseButton, MouseDownEvent, ParentElement, Render,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, list, prelude::FluentBuilder, relative, rgb,
 };
-use std::ops::Range;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 const PAD: f32 = 40.;
 const GAP: f32 = 24.;
+const CONFIRM_FOR: Duration = Duration::from_secs(4);
+
+#[derive(Clone, Copy)]
+enum Item {
+    Day(usize),
+    Row(usize, usize),
+    Line(usize),
+}
 
 pub struct History {
-    /// Held here so the position survives the reader covering this screen
-    grid: UniformListScrollHandle,
+    list: ListState,
+    zoom_seen: f32,
     store: Entity<Store>,
     registry: Entity<Registry>,
     cache: Entity<ImageCache>,
     covers: Covers,
+    search: Entity<TextInput>,
+    query: String,
+    layout: Segmented,
     rows: Vec<Series>,
+    shown: Vec<usize>,
+    items: Vec<Item>,
     cols: usize,
     card_w: f32,
+    confirm_clear: Option<Instant>,
     data_gen: u64,
-    built: Option<u64>,
-    _sub: Subscription,
+    built: Option<(u64, String)>,
+    _subs: Vec<Subscription>,
 }
 
 impl EventEmitter<Resume> for History {}
@@ -40,11 +54,74 @@ impl EventEmitter<OpenManga> for History {}
 
 impl History {
     pub fn new(store: Entity<Store>, registry: Entity<Registry>, cache: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
-        let sub = cx.observe(&store, |this, _, cx| {
-            this.data_gen += 1;
-            cx.notify();
-        });
-        History { grid: UniformListScrollHandle::new(), store, registry, cache, covers: Covers::default(), rows: vec![], cols: 1, card_w: CARD_W, data_gen: 0, built: None, _sub: sub }
+        let search = cx.new(|cx| TextInput::new("Search history…", cx));
+        let as_list = store.read(cx).prefs().history_list;
+        let layout = Segmented::new(&["Grid", "List"], usize::from(as_list));
+        let subs = vec![
+            cx.observe(&store, |this, _, cx| {
+                this.data_gen += 1;
+                cx.notify();
+            }),
+            cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify()),
+            cx.observe(&search, |this, input, cx| {
+                let q = input.read(cx).text.trim().to_lowercase();
+                if q != this.query {
+                    this.query = q;
+                    cx.notify();
+                }
+            }),
+        ];
+        History {
+            list: ListState::new(0, ListAlignment::Top, u(600.)),
+            zoom_seen: 0.,
+            store,
+            registry,
+            cache,
+            covers: Covers::default(),
+            search,
+            query: String::new(),
+            layout,
+            rows: vec![],
+            shown: vec![],
+            items: vec![],
+            cols: 1,
+            card_w: CARD_W,
+            confirm_clear: None,
+            data_gen: 0,
+            built: None,
+            _subs: subs,
+        }
+    }
+
+    fn day_of(&self, ix: usize) -> String {
+        let ms = self.rows[ix].progress.as_ref().map_or(0, |p| p.at);
+        crate::manga::ymd(ms)
+    }
+
+    fn day_heading(ms: i64, now: i64) -> String {
+        let day = crate::manga::ymd(ms);
+        if day == crate::manga::ymd(now) {
+            "TODAY".into()
+        } else if day == crate::manga::ymd(now - 86_400_000) {
+            "YESTERDAY".into()
+        } else {
+            crate::library::day_label(ms)
+        }
+    }
+
+    fn open_series(&self, i: usize, cx: &mut Context<Self>) {
+        let s = &self.rows[i];
+        let source = self.registry.read(cx).source_or_saved(&s.source, &s.source_name);
+        cx.emit(OpenManga { source, manga: s.manga.clone() });
+    }
+
+    fn resume(&self, i: usize, cx: &mut Context<Self>) {
+        let s = &self.rows[i];
+        let (Some(source), Some(index)) = (self.registry.read(cx).source(&s.source), s.reading_index()) else {
+            return self.open_series(i, cx);
+        };
+        let page = s.progress.as_ref().map_or(0, |p| p.page);
+        cx.emit(Resume { source, manga: s.manga.clone(), chapters: s.chapters.clone(), index, page });
     }
 
     fn card(&mut self, i: usize, now: i64, cx: &mut Context<Self>) -> AnyElement {
@@ -96,18 +173,16 @@ impl History {
                     .truncate()
                     .child(s.title().to_string())
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        let s = &this.rows[i];
-                        let source = this.registry.read(cx).source_or_saved(&s.source, &s.source_name);
-                        cx.emit(OpenManga { source, manga: s.manga.clone() });
+                        this.open_series(i, cx);
                         cx.stop_propagation();
                     })),
             )
-            .child(div().text_size(u(13.)).text_color(rgb(0xC9C1B3)).truncate().child(p.chapter_name.clone()))
+            .child(div().text_size(u(13.)).text_color(rgb(theme::body())).truncate().child(p.chapter_name.clone()))
             .child(
                 div()
                     .font_family(crate::fonts::mono())
                     .text_size(u(12.))
-                    .text_color(rgb(FAINT))
+                    .text_color(rgb(theme::faint()))
                     .truncate()
                     .child(if p.pages > 0 {
                         format!("p.{} / {} · {}", p.page + 1, p.pages, ago(p.at, now))
@@ -115,20 +190,130 @@ impl History {
                         format!("p.{} · {}", p.page + 1, ago(p.at, now))
                     }),
             )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                let s = &this.rows[i];
-                let (Some(source), Some(index)) = (this.registry.read(cx).source(&s.source), s.reading_index()) else { return };
-                let page = s.progress.as_ref().map_or(0, |p| p.page);
-                cx.emit(Resume { source, manga: s.manga.clone(), chapters: s.chapters.clone(), index, page });
-            }))
+            .on_click(cx.listener(move |this, _, _, cx| this.resume(i, cx)))
             .into_any_element()
+    }
+
+    fn line(&mut self, i: usize, now: i64, cx: &mut Context<Self>) -> AnyElement {
+        let source = self.registry.read(cx).source(&self.rows[i].source);
+        let url = self.rows[i].manga["thumbnailUrl"].as_str().map(str::to_string);
+        let image = self.covers.get(&self.cache, source.map(Fetch::Cover), url.as_deref(), |h: &mut History| &mut h.covers, cx);
+        let s = &self.rows[i];
+        let Some(p) = s.progress.clone() else { return div().into_any_element() };
+        let pct = if p.pages > 0 { ((p.page + 1) as f32 / p.pages as f32).min(1.) } else { 0. };
+        div()
+            .w_full()
+            .px(u(PAD))
+            .child(
+                div()
+                    .id(("history-line", i))
+                    .group("history-line")
+                    .px(u(8.))
+                    .py(u(9.))
+                    .flex()
+                    .items_center()
+                    .gap(u(16.))
+                    .border_b_1()
+                    .border_color(rgb(theme::rule()))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(rgb(theme::surface())))
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        let s = &this.rows[i];
+                        let source = this.registry.read(cx).source_or_saved(&s.source, &s.source_name);
+                        crate::menu::show(source, s.manga.clone(), None, ev.position, cx);
+                    }))
+                    .child(div().flex_none().child(cover(image, "", 40., 56., 0)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(u(4.))
+                            .child(
+                                div()
+                                    .id(("history-line-title", i))
+                                    .self_start()
+                                    .max_w_full()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .truncate()
+                                    .child(s.title().to_string())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.open_series(i, cx);
+                                        cx.stop_propagation();
+                                    })),
+                            )
+                            .child(div().text_size(u(13.)).text_color(rgb(theme::muted())).truncate().child(p.chapter_name.clone()))
+                            .when(p.pages > 0, |d| {
+                                d.child(div().w(u(140.)).h(u(3.)).rounded(u(2.)).bg(rgb(theme::line())).child(div().h_full().rounded(u(2.)).w(relative(pct)).bg(rgb(theme::accent()))))
+                            }),
+                    )
+                    .child(div().w(u(140.)).flex_none().truncate().text_size(u(12.5)).text_color(rgb(theme::muted())).child(s.source_name.clone()))
+                    .child(
+                        div()
+                            .w(u(130.))
+                            .flex_none()
+                            .font_family(crate::fonts::mono())
+                            .text_size(u(12.))
+                            .text_color(rgb(theme::faint()))
+                            .child(if p.pages > 0 { format!("p.{}/{} · {}", p.page + 1, p.pages, ago(p.at, now)) } else { ago(p.at, now) }),
+                    )
+                    .child(
+                        crate::remove_history_button(("history-line-rm", i), "history-line", false).on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let (source, url) = {
+                                let s = &this.rows[i];
+                                (s.source.clone(), s.url().to_string())
+                            };
+                            this.store.update(cx, |store, cx| store.remove_from_history(&source, &url, cx));
+                        })),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.resume(i, cx))),
+            )
+            .into_any_element()
+    }
+
+    fn item(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let now = now_ms();
+        match self.items.get(ix).copied() {
+            Some(Item::Day(first_pos)) => {
+                let si = self.shown[first_pos];
+                let ms = self.rows[si].progress.as_ref().map_or(0, |p| p.at);
+                let label = Self::day_heading(ms, now);
+                div()
+                    .px(u(PAD))
+                    .pt(u(if ix == 0 { 16. } else { 26. }))
+                    .pb(u(10.))
+                    .font_family(crate::fonts::mono())
+                    .text_size(u(11.))
+                    .text_color(rgb(theme::faint()))
+                    .child(label)
+                    .into_any_element()
+            }
+            Some(Item::Row(start, end)) => {
+                let cards: Vec<AnyElement> = (start..end).map(|k| self.card(self.shown[k], now, cx)).collect();
+                div().flex().gap(u(GAP)).px(u(PAD)).pb(u(GAP)).children(cards).into_any_element()
+            }
+            Some(Item::Line(pos)) => self.line(self.shown[pos], now, cx),
+            None => div().into_any_element(),
+        }
     }
 }
 
 impl Render for History {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.zoom_seen != crate::zoom() {
+            self.zoom_seen = crate::zoom();
+            self.list.remeasure();
+        }
+        if self.confirm_clear.is_some_and(|t| t.elapsed() > CONFIRM_FOR) {
+            self.confirm_clear = None;
+        }
         let undo_count = self.store.read(cx).history_undo().len();
-        if self.built != Some(self.data_gen) {
+        let as_list = self.store.read(cx).prefs().history_list;
+        self.layout.pick(usize::from(as_list));
+        let key = (self.data_gen, self.query.clone());
+        if self.built.as_ref() != Some(&key) {
             let store = self.store.read(cx);
             self.rows = store
                 .history()
@@ -136,17 +321,57 @@ impl Render for History {
                 .filter(|s| !store.hides_series(crate::store::Area::History, s))
                 .cloned()
                 .map(|mut s| {
-                    // Chapters after the scanlator filter. Not saved.
                     s.chapters = Arc::new(s.visible());
                     s.hidden_scanlators.clear();
                     s.scanlators_chosen = true;
                     s
                 })
                 .collect();
-            self.built = Some(self.data_gen);
+            let q = &self.query;
+            self.shown = (0..self.rows.len())
+                .filter(|&i| {
+                    if q.is_empty() {
+                        return true;
+                    }
+                    let s = &self.rows[i];
+                    let ch = s.progress.as_ref().map_or("", |p| p.chapter_name.as_str());
+                    s.title().to_lowercase().contains(q) || s.source_name.to_lowercase().contains(q) || ch.to_lowercase().contains(q)
+                })
+                .collect();
+            self.built = Some(key);
         }
         (self.cols, self.card_w) = grid(crate::content_width(window), PAD, GAP, CARD_W);
-        let (count, cols) = (self.rows.len(), self.cols);
+        let mut items = Vec::new();
+        let mut pos = 0;
+        while pos < self.shown.len() {
+            let day = self.day_of(self.shown[pos]);
+            let end = pos + self.shown[pos..].iter().take_while(|&&si| self.day_of(si) == day).count();
+            items.push(Item::Day(pos));
+            if as_list {
+                items.extend((pos..end).map(Item::Line));
+            } else {
+                let mut r = pos;
+                while r < end {
+                    items.push(Item::Row(r, (r + self.cols).min(end)));
+                    r += self.cols;
+                }
+            }
+            pos = end;
+        }
+        if items.len() != self.list.item_count() {
+            let h = u(if as_list { 76. } else { self.card_w * CARD_H / CARD_W + 78. });
+            self.list.reset_with_uniform_height(items.len(), h);
+        }
+        self.items = items;
+        let total = self.rows.len();
+        let count = self.shown.len();
+        let note = if !self.query.is_empty() {
+            format!("{count} of {total} series")
+        } else {
+            format!("{total} series")
+        };
+        let confirming = self.confirm_clear.is_some();
+        let this = cx.entity();
         div()
             .size_full()
             .flex()
@@ -157,17 +382,45 @@ impl Render for History {
                     .pt(u(28.))
                     .pb(u(12.))
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(u(16.))
-                    .child(heading("History", format!("{count} series")))
-                    .when(count > 0, |d| {
-                        d.child(
-                            crate::catalog::small_button("clear-history", "Clear all", false)
+                    .flex_wrap()
+                    .items_end()
+                    .gap(u(12.))
+                    .child(div().flex_1().min_w(u(180.)).child(heading("History", note)))
+                    .when(total > 0, |d| {
+                        d.child(div().w(u(240.)).max_w_full().child(self.search.clone()))
+                            .child(self.layout.render("history-layout", cx.listener(|this, i: &usize, _, cx| {
+                                this.layout.pick(*i);
+                                let list_mode = *i == 1;
+                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.history_list = list_mode));
+                                this.list.reset_with_uniform_height(0, u(80.));
+                                cx.notify();
+                            })))
+                            .child(
+                                crate::catalog::small_button(
+                                    "clear-history",
+                                    if confirming { "Click again to clear" } else { "Clear all" },
+                                    confirming,
+                                )
+                                .when(confirming, |d| d.border_color(rgb(theme::accent())))
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.store.update(cx, |s, cx| s.clear_history(cx));
+                                    if this.confirm_clear.take().is_some_and(|t| t.elapsed() <= CONFIRM_FOR) {
+                                        this.store.update(cx, |s, cx| s.clear_history(cx));
+                                    } else {
+                                        this.confirm_clear = Some(Instant::now());
+                                        cx.spawn(async move |this, cx| {
+                                            cx.background_executor().timer(CONFIRM_FOR).await;
+                                            let _ = this.update(cx, |this, cx| {
+                                                if this.confirm_clear.is_some_and(|t| t.elapsed() >= CONFIRM_FOR) {
+                                                    this.confirm_clear = None;
+                                                    cx.notify();
+                                                }
+                                            });
+                                        })
+                                        .detach();
+                                        cx.notify();
+                                    }
                                 })),
-                        )
+                            )
                     }),
             )
             .when(undo_count > 0, |d| {
@@ -181,27 +434,15 @@ impl Render for History {
                 div()
                     .px(u(PAD))
                     .pt(u(20.))
-                    .text_color(rgb(MUTED))
-                    .child("Nothing read yet.")
+                    .text_color(rgb(theme::muted()))
+                    .child(if total == 0 { "Nothing read yet." } else { "Nothing in history matches your search." })
             }))
             .child(
-                uniform_list(
-                    "history",
-                    count.div_ceil(cols),
-                    cx.processor(move |this, range: Range<usize>, _window, cx| {
-                        let now = now_ms();
-                        range
-                            .map(|row| {
-                                let cards: Vec<AnyElement> =
-                                    (row * cols..((row + 1) * cols).min(this.rows.len())).map(|i| this.card(i, now, cx)).collect();
-                                div().flex().gap(u(GAP)).px(u(PAD)).py(u(GAP / 2.)).children(cards)
-                            })
-                            .collect::<Vec<_>>()
-                    }),
-                )
-                .track_scroll(&self.grid)
-                .flex_1(),
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(list(self.list.clone(), move |ix, _, cx| this.update(cx, |this, cx| this.item(ix, cx))).size_full())
+                    .child(crate::scrollbar(self.list.clone())),
             )
-            .child(crate::scrollbar(self.grid.clone()))
     }
 }

@@ -27,6 +27,10 @@ pub fn set_dir(dir: PathBuf) {
     let _ = DIR.set(dir);
 }
 
+pub fn dir() -> Option<&'static Path> {
+    DIR.get().map(PathBuf::as_path)
+}
+
 pub fn incognito_session() -> u64 {
     INCOGNITO_SESSION.load(Ordering::SeqCst)
 }

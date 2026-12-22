@@ -101,6 +101,17 @@ impl Registry {
         self.sources.iter().find(|s| s.id == id).map(|s| Source { host: self.host.clone(), id: s.id.clone(), name: s.name.clone(), lang: s.lang.clone(), base_url: s.base_url.clone(), installed: true })
     }
 
+    /// Number of installed extension packages with a newer version listed in the loaded repo index.
+    pub fn update_count(&self) -> usize {
+        let Some(index) = self.index.as_deref() else { return 0 };
+        let mut seen = HashSet::new();
+        index
+            .iter()
+            .filter(|e| self.installed.contains(&e.pkg) && seen.insert(e.pkg.as_str()))
+            .filter(|e| self.versions.get(&e.pkg).is_some_and(|have| e.is_update_over(have)))
+            .count()
+    }
+
     /// The installed source whose downloads folder is named `dir`, like "MangaDex (EN)".
     pub fn by_folder(&self, dir: &str) -> Option<Source> {
         let s = self.sources.iter().find(|s| crate::downloads::valid_name(&format!("{} ({})", s.name, s.lang.to_uppercase()), 240) == dir)?;

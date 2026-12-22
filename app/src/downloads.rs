@@ -294,6 +294,7 @@ pub struct Downloads {
     pub completed_gen: u64,
     pub last_completed: Option<(String, String, String)>,
     running: bool,
+    paused: bool,
     /// Set when the running chapter is cancelled.
     cancelled: HashSet<String>,
 }
@@ -303,7 +304,7 @@ impl Global for Shared {}
 
 pub fn init(cx: &mut App) {
     clear_scratch();
-    let entity = cx.new(|_| Downloads { scroll: Default::default(), queue: VecDeque::new(), states: HashMap::new(), completed_gen: 0, last_completed: None, running: false, cancelled: HashSet::new() });
+    let entity = cx.new(|_| Downloads { scroll: Default::default(), queue: VecDeque::new(), states: HashMap::new(), completed_gen: 0, last_completed: None, running: false, paused: false, cancelled: HashSet::new() });
     cx.set_global(Shared(entity));
 }
 
@@ -311,7 +312,67 @@ pub fn get(cx: &App) -> Entity<Downloads> {
     cx.global::<Shared>().0.clone()
 }
 
+pub fn dir_size(path: &Path) -> u64 {
+    let Ok(meta) = std::fs::symlink_metadata(path) else { return 0 };
+    if meta.is_file() {
+        return meta.len();
+    }
+    if !meta.is_dir() {
+        return 0;
+    }
+    std::fs::read_dir(path)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| dir_size(&e.path()))
+        .sum()
+}
+
+pub fn format_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.;
+    const MB: f64 = 1024. * KB;
+    const GB: f64 = 1024. * MB;
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.2} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.1} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.0} KB", b / KB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
 impl Downloads {
+    pub fn counts(&self) -> (usize, usize) {
+        let active = self.states.values().filter(|s| matches!(s, State::Queued | State::Running(_, _))).count();
+        let failed = self.states.values().filter(|s| matches!(s, State::Failed(_))).count();
+        (active, failed)
+    }
+
+    pub fn toggle_pause(&mut self, cx: &mut Context<Self>) {
+        self.paused = !self.paused;
+        cx.notify();
+        if !self.paused {
+            self.next(cx);
+        }
+    }
+
+    pub fn prioritize(&mut self, url: &str, cx: &mut Context<Self>) {
+        let Some(i) = self.queue.iter().position(|j| j.url() == url) else { return };
+        if i == 0 || (i == 1 && self.running) {
+            return;
+        }
+        let job = self.queue.remove(i).unwrap();
+        let target = usize::from(self.running);
+        self.queue.insert(target, job);
+        self.states.insert(url.to_string(), State::Queued);
+        cx.notify();
+        self.next(cx);
+    }
+
     pub fn touches_series(&self, source_id: &str, title: &str) -> bool {
         self.queue.iter().any(|j| j.source.id == source_id && j.title == title)
     }
@@ -359,7 +420,7 @@ impl Downloads {
     }
 
     fn next(&mut self, cx: &mut Context<Self>) {
-        if self.running {
+        if self.running || self.paused {
             return;
         }
         let Some(job) = self.queue.iter().find(|j| self.states.get(&j.url()) == Some(&State::Queued)).cloned() else { return };
@@ -424,6 +485,12 @@ async fn download(job: &Job, this: &gpui::WeakEntity<Downloads>, cx: &mut AsyncA
         if this.read_with(cx, |d, _| d.cancelled.contains(&url)).unwrap_or(true) {
             return Err("Cancelled".into());
         }
+        while this.read_with(cx, |d, _| d.paused && !d.cancelled.contains(&url)).unwrap_or(false) {
+            cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
+        }
+        if this.read_with(cx, |d, _| d.cancelled.contains(&url)).unwrap_or(true) {
+            return Err("Cancelled".into());
+        }
         let stem = format!("{:0digits$}", i + 1);
         // A retry keeps the pages it already has.
         let have = std::fs::read_dir(&tmp).ok().into_iter().flatten().flatten().any(|e| e.path().file_stem().is_some_and(|s| s == stem.as_str()));
@@ -471,32 +538,39 @@ async fn download(job: &Job, this: &gpui::WeakEntity<Downloads>, cx: &mut AsyncA
 
 impl gpui::Render for Downloads {
     fn render(&mut self, _: &mut gpui::Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
-        use crate::{ACCENT, ACCENT_TEXT, FAINT, LINE, MUTED, RULE, heading, u};
+        use crate::{theme, heading, u};
         use gpui::{InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, relative, rgb};
         let failed = self.states.values().filter(|s| matches!(s, State::Failed(_))).count();
-        let note = match (self.queue.len(), failed) {
-            (0, _) => "nothing queued".to_string(),
-            (n, 0) => format!("{n} in queue"),
-            (n, f) => format!("{n} in queue · {f} failed"),
+        let note = match (self.queue.len(), failed, self.paused) {
+            (0, _, _) => "nothing queued".to_string(),
+            (n, 0, true) => format!("{n} in queue · paused"),
+            (n, f, true) => format!("{n} in queue · {f} failed · paused"),
+            (n, 0, false) => format!("{n} in queue"),
+            (n, f, false) => format!("{n} in queue · {f} failed"),
         };
         let button = |id: &'static str, label: &'static str| {
-            div().id(id).h(u(32.)).px(u(14.)).rounded(u(16.)).border_1().border_color(rgb(LINE)).flex().items_center().text_size(u(13.)).text_color(rgb(MUTED)).cursor_pointer().hover(|s| s.bg(rgb(crate::HOVER)).text_color(rgb(crate::TEXT))).child(label)
+            div().id(id).h(u(32.)).px(u(14.)).rounded(u(16.)).border_1().border_color(rgb(theme::line())).flex().items_center().text_size(u(13.)).text_color(rgb(theme::muted())).cursor_pointer().hover(|s| s.bg(rgb(theme::hover())).text_color(rgb(theme::text()))).child(label)
         };
+        let running_front = self.running;
         let rows = self.queue.iter().enumerate().map(|(i, job)| {
             let url = job.url();
+            let top_url = url.clone();
             let state = self.states.get(&url).cloned().unwrap_or(State::Queued);
             let (text, fraction, color) = match &state {
-                State::Queued => ("Waiting".to_string(), 0., FAINT),
-                State::Running(d, n) => (format!("{d} of {n} pages"), *d as f32 / (*n).max(1) as f32, MUTED),
-                State::Failed(e) => (e.clone(), 0., ACCENT_TEXT),
+                State::Queued if self.paused => ("Paused".to_string(), 0., theme::faint()),
+                State::Queued => ("Waiting".to_string(), 0., theme::faint()),
+                State::Running(d, n) if self.paused => (format!("Paused · {d} of {n} pages"), *d as f32 / (*n).max(1) as f32, theme::muted()),
+                State::Running(d, n) => (format!("{d} of {n} pages"), *d as f32 / (*n).max(1) as f32, theme::muted()),
+                State::Failed(e) => (e.clone(), 0., theme::accent_text()),
             };
+            let can_prioritize = i > usize::from(running_front);
             div()
                 .py(u(12.))
                 .flex()
                 .items_center()
-                .gap_4()
+                .gap_3()
                 .border_b_1()
-                .border_color(rgb(RULE))
+                .border_color(rgb(theme::rule()))
                 .child(
                     div()
                         .flex_1()
@@ -504,10 +578,13 @@ impl gpui::Render for Downloads {
                         .flex()
                         .flex_col()
                         .gap(u(6.))
-                        .child(div().flex().items_baseline().gap_3().child(div().flex_none().font_weight(gpui::FontWeight::SEMIBOLD).child(job.title.clone())).child(div().min_w_0().truncate().text_color(rgb(MUTED)).child(job.chapter["name"].as_str().unwrap_or("Chapter").to_string())))
-                        .child(div().h(u(3.)).rounded(u(2.)).bg(rgb(LINE)).child(div().h_full().rounded(u(2.)).w(relative(fraction)).bg(rgb(ACCENT))))
+                        .child(div().flex().items_baseline().gap_3().child(div().flex_none().font_weight(gpui::FontWeight::SEMIBOLD).child(job.title.clone())).child(div().min_w_0().truncate().text_color(rgb(theme::muted())).child(job.chapter["name"].as_str().unwrap_or("Chapter").to_string())))
+                        .child(div().h(u(3.)).rounded(u(2.)).bg(rgb(theme::line())).child(div().h_full().rounded(u(2.)).w(relative(fraction)).bg(rgb(theme::accent()))))
                         .child(div().truncate().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(color)).child(text)),
                 )
+                .when(can_prioritize, |d| {
+                    d.child(button("move-top", "↑ Top").id(("move-top", i)).on_click(cx.listener(move |this, _, _, cx| this.prioritize(&top_url, cx))))
+                })
                 .child(button("cancel", "Cancel").id(("cancel", i)).on_click(cx.listener(move |this, _, _, cx| this.cancel(&url, cx))))
         });
         let empty = self.queue.is_empty();
@@ -525,6 +602,7 @@ impl gpui::Render for Downloads {
                     .items_end()
                     .gap_3()
                     .child(div().flex_1().child(heading("Downloads", note)))
+                    .when(!empty, |d| d.child(button("pause-queue", if self.paused { "Resume" } else { "Pause" }).on_click(cx.listener(|this, _, _, cx| this.toggle_pause(cx)))))
                     .when(failed > 0, |d| d.child(button("retry", "Retry failed").on_click(cx.listener(|this, _, _, cx| this.retry(cx)))))
                     .when(!empty, |d| d.child(button("cancel-all", "Cancel all").on_click(cx.listener(|this, _, _, cx| this.cancel_all(cx)))))
                     .child(button("open-folder", "Open folder").on_click(|_, _, cx| {
@@ -536,7 +614,7 @@ impl gpui::Render for Downloads {
             )
             .child(div().pt(u(20.)).children(rows))
             .when(empty, |d| {
-                d.child(div().pt(u(8.)).text_color(rgb(MUTED)).child("Download chapters from a series' page: right-click a chapter, or use Download unread. They're kept in Mihon's folder layout."))
+                d.child(div().pt(u(8.)).text_color(rgb(theme::muted())).child("Download chapters from a series' page: right-click a chapter, or use Download unread. They're kept in Mihon's folder layout."))
             });
         div().size_full().child(page).child(crate::scrollbar(self.scroll.clone()))
     }
@@ -572,5 +650,14 @@ mod tests {
         assert_eq!(read(out), [b"two", b"ten"]);
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(extract_root());
+    }
+
+    #[test]
+    fn formats_byte_sizes() {
+        assert_eq!(format_bytes(0), "0 B");
+        assert_eq!(format_bytes(512), "512 B");
+        assert_eq!(format_bytes(2048), "2 KB");
+        assert_eq!(format_bytes(5 * 1024 * 1024 + 512 * 1024), "5.5 MB");
+        assert_eq!(format_bytes(2 * 1024 * 1024 * 1024), "2.00 GB");
     }
 }

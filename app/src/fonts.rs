@@ -50,6 +50,17 @@ pub fn mono() -> SharedString {
     family(2)
 }
 
+/// Platform fallback for the small Japanese labels, avoiding a bundled CJK font.
+pub fn cjk() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Hiragino Sans"
+    } else if cfg!(windows) {
+        "Yu Gothic UI"
+    } else {
+        "Noto Sans CJK JP"
+    }
+}
+
 pub fn files() -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(dir()) else { return vec![] };
     let names = entries.flatten().filter_map(|e| e.file_name().into_string().ok()).map(|n| n.to_lowercase());

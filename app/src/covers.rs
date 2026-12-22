@@ -5,7 +5,7 @@ use crate::u;
 use crate::downloads::{chapter_name, images_in, is_archive, is_image, natural};
 use crate::images::{self, ImageCache, Picture};
 use crate::migrate::chapter_number;
-use crate::{BG, SURFACE, Source, TEXT, drop_images};
+use crate::{Source, drop_images, theme};
 use gpui::{
     AnyElement, Context, Entity, FontWeight, IntoElement, ObjectFit, ParentElement, RenderImage, SharedString, Styled,
     StyledImage, div, img, prelude::FluentBuilder, relative, rgb,
@@ -44,6 +44,10 @@ static CACHE_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 pub fn set_cache_dir(dir: PathBuf) {
     let _ = CACHE_DIR.set(dir);
+}
+
+pub fn cache_dir() -> Option<&'static Path> {
+    CACHE_DIR.get().map(PathBuf::as_path)
 }
 
 pub fn clear_cache() {
@@ -308,14 +312,49 @@ fn pill() -> gpui::Div {
         .h(u(24.))
         .px(u(7.))
         .rounded(u(12.))
-        .bg(rgb(BG))
+        .bg(rgb(theme::bg()))
         .flex()
         .items_center()
         .justify_center()
         .gap(u(4.))
         .font_family(crate::fonts::mono())
         .text_size(u(12.))
-        .text_color(rgb(TEXT))
+        .text_color(rgb(theme::text()))
+}
+
+/// Overlay badge for Browse and Global Search cards already in the user's library.
+pub fn in_library_badge() -> AnyElement {
+    div()
+        .absolute()
+        .top(u(8.))
+        .left(u(8.))
+        .h(u(22.))
+        .px(u(8.))
+        .rounded(u(11.))
+        .bg(rgb(theme::accent()))
+        .flex()
+        .items_center()
+        .gap(u(4.))
+        .font_family(crate::fonts::mono())
+        .text_size(u(10.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(theme::on(theme::accent())))
+        .child(crate::check(10., theme::on(theme::accent())))
+        .child("IN LIBRARY")
+        .into_any_element()
+}
+
+/// Wraps a cover in a subtle dim + badge when it's already saved in the library.
+pub fn mark_in_library(cover: AnyElement, in_library: bool) -> AnyElement {
+    if !in_library {
+        return cover;
+    }
+    div()
+        .relative()
+        .child(cover)
+        .child(div().absolute().inset_0().rounded(u(4.)).bg(theme::with_alpha(theme::bg(), 0x55)))
+        .child(in_library_badge())
+        .into_any_element()
 }
 
 /// A cover that also counts downloaded chapters, left of the badge.
@@ -327,7 +366,7 @@ pub fn cover_with_downloads(image: Option<Arc<RenderImage>>, title: &str, w: f32
         .h(u(h))
         .rounded(u(4.))
         .overflow_hidden()
-        .bg(rgb(SURFACE))
+        .bg(rgb(theme::surface()))
         .map(|d| match image {
             Some(image) => d.child(img(image).size_full().object_fit(ObjectFit::Cover)),
             None => d.flex().items_end().p_3().child(
@@ -336,7 +375,7 @@ pub fn cover_with_downloads(image: Option<Arc<RenderImage>>, title: &str, w: f32
                     .font_weight(FontWeight::EXTRA_BOLD)
                     .text_size(u((w / 8.).clamp(14., 26.)))
                     .line_height(relative(1.))
-                    .text_color(rgb(TEXT))
+                    .text_color(rgb(theme::text()))
                     .line_clamp(4)
                     .child(SharedString::from(title.to_uppercase())),
             ),
@@ -351,7 +390,7 @@ pub fn cover_with_downloads(image: Option<Arc<RenderImage>>, title: &str, w: f32
                     .when(downloads > 0, |d| d.left(u(72.)).flex_wrap().justify_end())
                     .flex()
                     .gap(u(4.))
-                    .children((downloads > 0).then(|| pill().child(download_icon(TEXT)).child(downloads.to_string())))
+                    .children((downloads > 0).then(|| pill().child(download_icon(theme::text())).child(downloads.to_string())))
                     .children((badge > 0).then(|| pill().child(badge.to_string()))),
             )
         })

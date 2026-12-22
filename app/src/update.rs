@@ -1,7 +1,7 @@
 //! Looks for a newer Nano release on GitHub and shows a banner linking to it.
 
 use crate::store::{Store, now_ms};
-use crate::{ACCENT, ACCENT_TEXT, BG, FAINT, LINE, MUTED, SURFACE, TEXT, fonts, pill, titlebar, u};
+use crate::{fonts, pill, theme, titlebar, u};
 use gpui::{
     AnyElement, App, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
     StatefulInteractiveElement, Styled, Subscription, Window, div, px, rgb,
@@ -139,18 +139,18 @@ impl Render for Banner {
             .flex()
             .items_center()
             .rounded(u(20.))
-            .bg(rgb(SURFACE))
+            .bg(rgb(theme::surface()))
             .border_1()
-            .border_color(rgb(LINE))
+            .border_color(rgb(theme::line()))
             .text_size(u(13.))
-            .text_color(rgb(MUTED))
-            .child(div().size(u(8.)).rounded_full().bg(rgb(ACCENT)))
-            .child(div().flex().gap(u(4.)).child("Nano").child(div().font_weight(FontWeight::MEDIUM).text_color(rgb(TEXT)).child(version.clone())).child("is available"))
+            .text_color(rgb(theme::muted()))
+            .child(div().size(u(8.)).rounded_full().bg(rgb(theme::accent())))
+            .child(div().flex().gap(u(4.)).child("Nano").child(div().font_weight(FontWeight::MEDIUM).text_color(rgb(theme::text())).child(version.clone())).child("is available"))
             .child(
                 div()
                     .id("update-download")
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(ACCENT_TEXT))
+                    .text_color(rgb(theme::accent_text()))
                     .cursor_pointer()
                     .hover(|s| s.underline())
                     .child("Download")
@@ -166,9 +166,9 @@ impl Render for Banner {
                     .justify_center()
                     .rounded_full()
                     .text_size(u(18.))
-                    .text_color(rgb(FAINT))
+                    .text_color(rgb(theme::faint()))
                     .cursor_pointer()
-                    .hover(|s| s.text_color(rgb(TEXT)))
+                    .hover(|s| s.text_color(rgb(theme::text())))
                     .child("×")
                     .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.dismissed_update = version.clone()))),
             )
@@ -189,12 +189,12 @@ impl Render for TooOld {
             .flex_col()
             .justify_center()
             .gap(u(16.))
-            .bg(rgb(BG))
-            .text_color(rgb(TEXT))
+            .bg(rgb(theme::bg()))
+            .text_color(rgb(theme::text()))
             .font_family(fonts::sans())
             .text_size(u(14.))
             .child(div().font_family(fonts::display()).font_weight(FontWeight::EXTRA_BOLD).text_size(u(28.)).child("UPDATE NANO TO OPEN YOUR LIBRARY"))
-            .child(div().text_color(rgb(MUTED)).child("A newer version of Nano has used this library, and this one can't read it. Nothing in it was changed."))
+            .child(div().text_color(rgb(theme::muted())).child("A newer version of Nano has used this library, and this one can't read it. Nothing in it was changed."))
             .child(
                 div()
                     .flex()

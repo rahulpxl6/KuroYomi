@@ -1,7 +1,6 @@
 //! A one-line text field, since GPUI doesn't come with one.
 
-use crate::u;
-use crate::{ACCENT, FAINT, LINE, TEXT};
+use crate::{theme, u};
 use gpui::{
     App, Bounds, ClickEvent, Context, Element, ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
     GlobalElementId, Hsla, InspectorElementId, InteractiveElement, IntoElement, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent,
@@ -327,7 +326,7 @@ impl TextInput {
         div()
             .flex()
             .child(part(0..marked.start))
-            .child(part(marked.clone()).border_b_1().border_color(rgb(TEXT)))
+            .child(part(marked.clone()).border_b_1().border_color(rgb(theme::text())))
             .child(part(marked.end..self.text.len()))
     }
 
@@ -647,7 +646,7 @@ impl EntityInputHandler for TextInput {
             let run = TextRun {
                 len: shown.len(),
                 font,
-                color: rgb(TEXT).into(),
+                color: rgb(theme::text()).into(),
                 background_color: None,
                 underline: None,
                 strikethrough: None,
@@ -756,9 +755,9 @@ impl Element for TextFieldElement {
         let font_size = style.font_size.to_pixels(window.rem_size());
 
         let (display_text, color) = if empty {
-            (input.placeholder.clone(), Hsla::from(rgb(FAINT)))
+            (input.placeholder.clone(), Hsla::from(rgb(theme::faint())))
         } else {
-            (SharedString::from(shown.clone()), Hsla::from(rgb(TEXT)))
+            (SharedString::from(shown.clone()), Hsla::from(rgb(theme::text())))
         };
 
         let line = if display_text.is_empty() {
@@ -807,7 +806,7 @@ impl Element for TextFieldElement {
 
         let caret_h = u(18.).min(bounds.size.height);
         let caret_top = bounds.top() + (bounds.size.height - caret_h) / 2.;
-        let highlight: Hsla = rgb(ACCENT).into();
+        let highlight: Hsla = rgb(theme::accent()).into();
         let (selection, cursor) = if empty {
             let caret = (focused && input.blink_on).then(|| {
                 fill(Bounds::new(point(bounds.left(), caret_top), size(u(2.), caret_h)), highlight)
@@ -929,8 +928,8 @@ impl Render for TextInput {
             .px(u(if self.compact { 12. } else { 16. }))
             .rounded(u(if self.compact { 15. } else { 20. }))
             .border_1()
-            .border_color(rgb(if focused { 0x5A544B } else { LINE }))
-            .bg(rgb(0x141210))
+            .border_color(rgb(if focused { theme::mix(theme::line(), theme::text(), 0.35) } else { theme::line() }))
+            .bg(rgb(theme::mix(theme::bg(), theme::surface(), 0.45)))
             .flex()
             .items_center()
             .gap_2()

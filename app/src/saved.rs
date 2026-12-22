@@ -1,15 +1,17 @@
-//! Everything downloaded, as covers: only series with chapters on disk, and only those chapters inside.
+//! Everything downloaded, as covers: only series with chapters on disk, with search, sort, and disk usage.
 
-use crate::migrate::chapter_number;
 use crate::covers::{CARD_H, CARD_W, Covers, Fetch, Folder, cover, earliest_chapter, grid, local_key};
+use crate::downloads::{dir_size, format_bytes};
 use crate::images::ImageCache;
+use crate::input::{InputEvent, TextInput};
+use crate::migrate::chapter_number;
 use crate::registry::Registry;
+use crate::segmented::Segmented;
 use crate::store::Store;
-use crate::{FAINT, MUTED, Source, heading, u};
+use crate::{Source, heading, theme, u};
 use gpui::{
-    UniformListScrollHandle,
-    AnyElement, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, rgb, uniform_list,
+    AnyElement, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
+    StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle, Window, div, rgb, uniform_list,
 };
 use serde_json::{Value, json};
 use std::ops::Range;
@@ -17,22 +19,32 @@ use std::ops::Range;
 const PAD: f32 = 40.;
 const GAP: f32 = 24.;
 
+#[derive(Clone, Copy, PartialEq)]
+enum SortBy {
+    Title,
+    Chapters,
+    Size,
+}
+
 struct Row {
     source: Source,
     manga: Value,
     chapters: Vec<Value>,
     folder: Folder,
+    bytes: u64,
 }
 
 pub struct Saved {
-    /// Held here so the position survives the reader covering this screen
     grid: UniformListScrollHandle,
     store: Entity<Store>,
     registry: Entity<Registry>,
     cache: Entity<ImageCache>,
     covers: Covers,
+    search: Entity<TextInput>,
+    query: String,
+    sort: SortBy,
+    sort_switch: Segmented,
     rows: Vec<Row>,
-    /// Indexes into `rows` that aren't hidden as NSFW.
     shown: Vec<usize>,
     scanned: bool,
     cols: usize,
@@ -52,18 +64,57 @@ impl EventEmitter<OpenSaved> for Saved {}
 impl Saved {
     pub fn new(store: Entity<Store>, registry: Entity<Registry>, cache: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
         let downloads = crate::downloads::get(cx);
-        let subs = vec![cx.observe(&downloads, |this, _, cx| this.rescan(cx)), cx.observe(&store, |_, _, cx| cx.notify())];
-        let mut this = Saved { grid: UniformListScrollHandle::new(), store, registry, cache, covers: Covers::default(), rows: vec![], shown: vec![], scanned: false, cols: 1, card_w: CARD_W, _subs: subs };
+        let search = cx.new(|cx| TextInput::new("Search downloaded…", cx));
+        let subs = vec![
+            cx.observe(&downloads, |this, _, cx| this.rescan(cx)),
+            cx.observe(&store, |_, _, cx| cx.notify()),
+            cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify()),
+            cx.observe(&search, |this, input, cx| {
+                let q = input.read(cx).text.trim().to_lowercase();
+                if q != this.query {
+                    this.query = q;
+                    cx.notify();
+                }
+            }),
+        ];
+        let mut this = Saved {
+            grid: UniformListScrollHandle::new(),
+            store,
+            registry,
+            cache,
+            covers: Covers::default(),
+            search,
+            query: String::new(),
+            sort: SortBy::Title,
+            sort_switch: Segmented::new(&["Title", "Chapters", "Size"], 0),
+            rows: vec![],
+            shown: vec![],
+            scanned: false,
+            cols: 1,
+            card_w: CARD_W,
+            _subs: subs,
+        };
         this.rescan(cx);
         this
     }
 
-    /// Looks at the disk again, off the main thread.
+    /// Looks at the disk again, off the main thread, including folder sizes.
     pub fn rescan(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let found = cx.background_executor().spawn(async { crate::downloads::scan().into_iter().map(|f| (local_key(&f.dir), f)).collect::<Vec<_>>() }).await;
+            let found = cx
+                .background_executor()
+                .spawn(async {
+                    crate::downloads::scan()
+                        .into_iter()
+                        .map(|f| {
+                            let bytes = dir_size(&f.dir);
+                            (local_key(&f.dir), bytes, f)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
             let _ = this.update(cx, |this, cx| {
-                this.rows = found.into_iter().map(|(key, f)| this.resolve(f, key, cx)).collect();
+                this.rows = found.into_iter().map(|(key, bytes, f)| this.resolve(f, key, bytes, cx)).collect();
                 this.scanned = true;
                 cx.notify();
             });
@@ -72,7 +123,7 @@ impl Saved {
     }
 
     /// Pairs a folder on disk with its source and series details: from the files' own record, else the library's, else just the folder names.
-    fn resolve(&self, found: crate::downloads::Found, local_key: String, cx: &Context<Self>) -> Row {
+    fn resolve(&self, found: crate::downloads::Found, local_key: String, bytes: u64, cx: &Context<Self>) -> Row {
         let registry = self.registry.read(cx);
         let store = self.store.read(cx);
         let title = found.title.as_str();
@@ -104,7 +155,7 @@ impl Saved {
         chapters.extend(rest.into_iter().map(|n| json!({ "name": n, "url": format!("local:{}/{}/{}", found.source_dir, title, n), "scanlator": "" })));
         newest_first(&mut chapters, &listed);
         let folder = Folder { chapter: earliest_chapter(&chapters), dir: found.dir, key: local_key };
-        Row { source, manga, chapters, folder }
+        Row { source, manga, chapters, folder, bytes }
     }
 
     fn card(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -113,6 +164,7 @@ impl Saved {
         let url = row.manga["thumbnailUrl"].as_str().filter(|u| !u.is_empty()).map(str::to_string);
         let title = row.manga["title"].as_str().unwrap_or_default().to_string();
         let count = row.chapters.len();
+        let size = format_bytes(row.bytes);
         let field: fn(&mut Saved) -> &mut Covers = |s| &mut s.covers;
         let image = self.covers.get_or_borrow(&self.cache, how, url.as_deref(), Some(&row.folder), field, cx);
         let w = self.card_w;
@@ -129,7 +181,14 @@ impl Saved {
             .cursor_pointer()
             .child(div().mb(u(4.)).child(cover(image, &title, w, w * CARD_H / CARD_W, 0)))
             .child(div().text_size(u(13.5)).font_weight(FontWeight::SEMIBOLD).truncate().child(title))
-            .child(div().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(FAINT)).truncate().child(format!("{count} {}", if count == 1 { "chapter" } else { "chapters" })))
+            .child(
+                div()
+                    .font_family(crate::fonts::mono())
+                    .text_size(u(12.))
+                    .text_color(rgb(theme::faint()))
+                    .truncate()
+                    .child(format!("{count} {} · {size}", if count == 1 { "ch" } else { "chs" })),
+            )
             .on_click(cx.listener(move |this, _, _, cx| {
                 let row = &this.rows[i];
                 cx.emit(OpenSaved { source: row.source.clone(), manga: row.manga.clone(), chapters: row.chapters.clone() });
@@ -142,19 +201,69 @@ impl Render for Saved {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         (self.cols, self.card_w) = grid(crate::content_width(window), PAD, GAP, CARD_W);
         let store = self.store.read(cx);
-        self.shown = (0..self.rows.len()).filter(|&i| {
-            let row = &self.rows[i];
-            let saved = store.get(&row.source.id, row.manga["url"].as_str().unwrap_or_default());
-            !(store.hides(crate::store::Area::Downloaded, &row.source.id) || saved.is_some_and(|s| store.hides_series(crate::store::Area::Downloaded, s)))
-        }).collect();
+        let q = &self.query;
+        let mut shown: Vec<usize> = (0..self.rows.len())
+            .filter(|&i| {
+                let row = &self.rows[i];
+                let saved = store.get(&row.source.id, row.manga["url"].as_str().unwrap_or_default());
+                let visible = !(store.hides(crate::store::Area::Downloaded, &row.source.id) || saved.is_some_and(|s| store.hides_series(crate::store::Area::Downloaded, s)));
+                if !visible {
+                    return false;
+                }
+                q.is_empty()
+                    || row.manga["title"].as_str().unwrap_or_default().to_lowercase().contains(q)
+                    || row.source.name.to_lowercase().contains(q)
+            })
+            .collect();
+        match self.sort {
+            SortBy::Title => shown.sort_by_cached_key(|&i| self.rows[i].manga["title"].as_str().unwrap_or_default().to_lowercase()),
+            SortBy::Chapters => shown.sort_by_key(|&i| std::cmp::Reverse(self.rows[i].chapters.len())),
+            SortBy::Size => shown.sort_by_key(|&i| std::cmp::Reverse(self.rows[i].bytes)),
+        }
+        self.shown = shown;
         let (count, cols) = (self.shown.len(), self.cols);
         let chapters: usize = self.shown.iter().map(|&i| self.rows[i].chapters.len()).sum();
+        let total_bytes: u64 = self.shown.iter().map(|&i| self.rows[i].bytes).sum();
+        let note = if count > 0 {
+            format!("{count} series · {chapters} chapters · {}", format_bytes(total_bytes))
+        } else {
+            format!("{count} series · {chapters} chapters")
+        };
+        let has_rows = !self.rows.is_empty();
         div()
             .size_full()
             .flex()
             .flex_col()
-            .child(div().px(u(PAD)).pt(u(28.)).pb(u(12.)).child(heading("Downloaded", format!("{count} series · {chapters} chapters"))))
-            .children((count == 0 && self.scanned).then(|| div().px(u(PAD)).pt(u(20.)).text_color(rgb(MUTED)).child("Nothing downloaded yet. Right-click a chapter on a series' page to download it.")))
+            .child(
+                div()
+                    .px(u(PAD))
+                    .pt(u(28.))
+                    .pb(u(12.))
+                    .flex()
+                    .flex_wrap()
+                    .items_end()
+                    .gap(u(12.))
+                    .child(div().flex_1().min_w(u(200.)).child(heading("Downloaded", note)))
+                    .child(
+                        gpui::div()
+                            .flex()
+                            .items_center()
+                            .gap(u(8.))
+                            .child(div().w(u(220.)).max_w_full().child(self.search.clone()))
+                            .child(self.sort_switch.render("saved-sort", cx.listener(|this, i: &usize, _, cx| {
+                                this.sort_switch.pick(*i);
+                                this.sort = [SortBy::Title, SortBy::Chapters, SortBy::Size][*i];
+                                cx.notify();
+                            }))),
+                    ),
+            )
+            .children((count == 0 && self.scanned).then(|| {
+                div().px(u(PAD)).pt(u(20.)).text_color(rgb(theme::muted())).child(if has_rows {
+                    "Nothing downloaded matches your search."
+                } else {
+                    "Nothing downloaded yet. Right-click a chapter on a series' page to download it."
+                })
+            }))
             .child(
                 uniform_list(
                     "saved",
