@@ -489,7 +489,9 @@ impl Root {
                     .child(nav(Tab::Library, "書庫", "Library", None, cx))
                     .child(nav(Tab::Updates, "新着", "Updates", updates_badge, cx))
                     .child(nav(Tab::History, "履歴", "History", None, cx))
-                    .child(nav(Tab::Saved, "取得", "Downloaded", None, cx)),
+                    .child(nav(Tab::Saved, "取得", "Downloaded", None, cx))
+                    .child(nav(Tab::Search, "検索", "Global search", None, cx))
+                    .child(nav(Tab::Stats, "統計", "Statistics", None, cx)),
             )
             .when(source_rows.is_empty(), |d| d.child(div().flex_1()))
             .when(!source_rows.is_empty(), |d| {

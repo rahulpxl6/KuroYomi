@@ -23,6 +23,7 @@ const CARD_MIN: f32 = 300.;
 
 #[derive(Clone, Copy)]
 enum Section {
+    Updates,
     Installed,
     Available,
 }
@@ -54,6 +55,7 @@ pub struct Catalog {
     items: Vec<Item>,
     installed: Vec<Ext>,
     available: Vec<Ext>,
+    updates_open: bool,
     installed_open: bool,
     available_open: bool,
     cols: usize,
@@ -129,6 +131,7 @@ impl Catalog {
             items: vec![],
             installed: vec![],
             available: vec![],
+            updates_open: true,
             installed_open: true,
             available_open: true,
             cols: 1,
@@ -634,10 +637,15 @@ impl Catalog {
         match self.items.get(ix).copied() {
             Some(Item::Label(section)) => {
                 let (name, count, open) = match section {
+                    Section::Updates => {
+                        let reg = self.registry.read(cx);
+                        let n = self.installed.iter().filter(|e| reg.versions.get(&e.pkg).is_some_and(|have| e.is_update_over(have))).count();
+                        ("UPDATES", n, self.updates_open)
+                    }
                     Section::Installed => ("INSTALLED", self.installed.len(), self.installed_open),
                     Section::Available => ("AVAILABLE", self.available.len(), self.available_open),
                 };
-                let button = matches!(section, Section::Installed).then(|| self.update_all_button(cx)).flatten();
+                let button = matches!(section, Section::Updates | Section::Installed).then(|| self.update_all_button(cx)).flatten();
                 div()
                     .w_full()
                     .px(u(PAD))
@@ -664,6 +672,7 @@ impl Catalog {
                             .child(div().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child(format!("{name} · {count}")))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 match section {
+                                    Section::Updates => this.updates_open = !this.updates_open,
                                     Section::Installed => this.installed_open = !this.installed_open,
                                     Section::Available => this.available_open = !this.available_open,
                                 }
@@ -818,6 +827,21 @@ impl Render for Catalog {
         };
 
         let mut items = vec![];
+        let update_idxs: Vec<usize> = {
+            let reg = self.registry.read(cx);
+            self.installed
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| reg.versions.get(&e.pkg).is_some_and(|have| e.is_update_over(have)))
+                .map(|(i, _)| i)
+                .collect()
+        };
+        if !update_idxs.is_empty() {
+            items.push(Item::Label(Section::Updates));
+            if self.updates_open {
+                items.extend(update_idxs.into_iter().map(Item::Installed));
+            }
+        }
         if !self.installed.is_empty() {
             items.push(Item::Label(Section::Installed));
             if self.installed_open {
@@ -901,6 +925,7 @@ impl Render for Catalog {
                     .items_end()
                     .gap_4()
                     .child(div().flex_1().child(heading("Extensions", note)))
+                    .child(small_button("ext-refresh", "Refresh", false).on_click(cx.listener(|this, _, _, cx| this.refresh(cx))))
                     .when(!on_repos, |d| d.child(div().w(u(320.)).child(self.search.clone())))
                     .child(self.tabs.render("catalog-tabs", cx.listener(|this, i: &usize, _, cx| {
                         this.tabs.pick(*i);

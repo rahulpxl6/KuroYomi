@@ -30,9 +30,13 @@ enum Found {
 
 pub struct Migrate {
     scroll: gpui::ScrollHandle,
+    registry: Entity<Registry>,
     store: Entity<Store>,
     cache: Entity<ImageCache>,
     from: Series,
+    queue: Vec<Series>,
+    done_count: usize,
+    total_count: usize,
     /// The source being left, and how many of the series' chapters are downloaded from it
     old: Source,
     downloaded: usize,
@@ -52,7 +56,13 @@ pub struct Migrate {
 impl EventEmitter<MigrateEvent> for Migrate {}
 
 impl Migrate {
+    #[allow(dead_code)]
     pub fn new(from: Series, registry: &Entity<Registry>, store: Entity<Store>, cache: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
+        Self::mass(from, vec![], registry, store, cache, cx)
+    }
+
+    pub fn mass(from: Series, queue: Vec<Series>, registry: &Entity<Registry>, store: Entity<Store>, cache: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
+        let total_count = queue.len() + 1;
         let title = from.title().to_string();
         let query = cx.new(|cx| {
             let mut t = TextInput::new("Search for…", cx);
@@ -61,14 +71,35 @@ impl Migrate {
         });
         let targets = {
             let r = registry.read(cx);
-            r.browsable(store.read(cx)).iter().filter(|s| s.id != from.source).filter_map(|s| r.source(&s.id)).map(|s| (s, Found::Searching)).collect()
+            r.browsable(store.read(cx)).iter().filter(|s| s.id != from.source && s.id != crate::local::SOURCE_ID).filter_map(|s| r.source(&s.id)).map(|s| (s, Found::Searching)).collect()
         };
         let old = registry.read(cx).source_or_saved(&from.source, &from.source_name);
         let downloaded = crate::downloads::downloaded(&old, from.title()).len();
         let subs = vec![cx.subscribe(&query, |this, _, _: &InputEvent, cx| this.search(cx))];
-        let mut this = Migrate { scroll: Default::default(), store, cache, from, old, downloaded, targets, picked: None, query, covers: Covers::default(), shelves: vec![], slides: Default::default(), status: "".into(), busy: false, generation: 0, _subs: subs };
+        let mut this = Migrate { scroll: Default::default(), registry: registry.clone(), store, cache, from, queue, done_count: 0, total_count, old, downloaded, targets, picked: None, query, covers: Covers::default(), shelves: vec![], slides: Default::default(), status: "".into(), busy: false, generation: 0, _subs: subs };
         this.search(cx);
         this
+    }
+
+    fn advance_queue(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.queue.is_empty() {
+            return false;
+        }
+        let next = self.queue.remove(0);
+        self.done_count += 1;
+        let title = next.title().to_string();
+        self.targets = {
+            let r = self.registry.read(cx);
+            r.browsable(self.store.read(cx)).iter().filter(|s| s.id != next.source && s.id != crate::local::SOURCE_ID).filter_map(|s| r.source(&s.id)).map(|s| (s, Found::Searching)).collect()
+        };
+        self.old = self.registry.read(cx).source_or_saved(&next.source, &next.source_name);
+        self.downloaded = crate::downloads::downloaded(&self.old, next.title()).len();
+        self.from = next;
+        self.picked = None;
+        self.status = "".into();
+        self.query.update(cx, |q, cx| q.set_text(title, cx));
+        self.search(cx);
+        true
     }
 
     fn page(&mut self, t: usize, dir: i32, cx: &mut Context<Self>) {
@@ -173,7 +204,9 @@ impl Migrate {
                     }
                     crate::downloads::get(cx).update(cx, |_, cx| cx.notify());
                 }
-                cx.emit(MigrateEvent::Done { source, manga });
+                if !this.advance_queue(cx) {
+                    cx.emit(MigrateEvent::Done { source, manga });
+                }
             });
         })
         .detach();
@@ -334,7 +367,14 @@ impl Render for Migrate {
                     .flex()
                     .items_end()
                     .gap_4()
-                    .child(div().flex_1().min_w_0().child(heading("Migrate", format!("{} · from {}", self.from.title(), self.from.source_name))))
+                    .child(div().flex_1().min_w_0().child(heading(
+                        if self.total_count > 1 { "Mass migrate" } else { "Migrate" },
+                        if self.total_count > 1 {
+                            format!("{}/{} · {} · from {}", self.done_count + 1, self.total_count, self.from.title(), self.from.source_name)
+                        } else {
+                            format!("{} · from {}", self.from.title(), self.from.source_name)
+                        },
+                    )))
                     .child(div().w(u(320.)).child(self.query.clone())),
             )
             .child(
@@ -378,6 +418,11 @@ impl Render for Migrate {
                         self.status.clone()
                     }))
                     .child(small_button("migrate-cancel", "Cancel", false).on_click(cx.listener(|_, _, _, cx| cx.emit(MigrateEvent::Cancel))))
+                    .when(!self.queue.is_empty(), |d| {
+                        d.child(small_button("migrate-skip", "Skip", false).on_click(cx.listener(|this, _, _, cx| {
+                            this.advance_queue(cx);
+                        })))
+                    })
                     .child(small_button("migrate-copy", "Copy", false).when(can, |d| d.on_click(cx.listener(|this, _, _, cx| this.migrate(true, cx)))).when(!can, |d| d.opacity(0.4)))
                     .child(
                         small_button("migrate-move", "Migrate", true)

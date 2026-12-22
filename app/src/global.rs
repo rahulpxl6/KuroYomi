@@ -39,6 +39,7 @@ pub struct GlobalSearch {
     covers: Covers,
     /// Bumped per search so late answers from the last one are dropped.
     generation: u64,
+    recent: Vec<String>,
     _subs: Vec<Subscription>,
 }
 
@@ -58,7 +59,7 @@ impl GlobalSearch {
             let q = input.read(cx).text.trim().to_string();
             this.search(q, cx);
         })];
-        GlobalSearch { registry, store, cache, input, query: String::new(), rows: vec![], scroll: ScrollHandle::new(), shelves: vec![], slides: Default::default(), covers: Covers::default(), generation: 0, _subs: subs }
+        GlobalSearch { registry, store, cache, input, query: String::new(), rows: vec![], scroll: ScrollHandle::new(), shelves: vec![], slides: Default::default(), covers: Covers::default(), generation: 0, recent: vec![], _subs: subs }
     }
 
     pub fn search(&mut self, query: String, cx: &mut Context<Self>) {
@@ -66,6 +67,9 @@ impl GlobalSearch {
             return;
         }
         self.input.update(cx, |i, cx| i.set_text(query.clone(), cx));
+        self.recent.retain(|r| r != &query);
+        self.recent.insert(0, query.clone());
+        self.recent.truncate(8);
         self.query = query.clone();
         self.generation += 1;
         let generation = self.generation;
@@ -198,6 +202,7 @@ impl Render for GlobalSearch {
             _ => 2,
         });
         let rows: Vec<AnyElement> = order.into_iter().map(|i| self.row(i, cx)).collect();
+        let recent = self.recent.clone();
         let page = div()
             .id("global-search")
             .size_full()
@@ -209,6 +214,19 @@ impl Render for GlobalSearch {
             .pt(u(28.))
             .pb(u(40.))
             .child(div().flex().flex_wrap().items_end().gap_4().child(div().flex_1().min_w_0().child(heading("Search", note))).child(div().w(u(360.)).max_w_full().child(self.input.clone())))
+            .when(!recent.is_empty(), |d| {
+                d.child(
+                    div()
+                        .pt(u(12.))
+                        .flex()
+                        .flex_wrap()
+                        .gap(u(6.))
+                        .children(recent.into_iter().enumerate().map(|(ri, rq)| {
+                            let q_click = rq.clone();
+                            crate::catalog::chip(("g-recent", ri), rq, self.query == q_click).on_click(cx.listener(move |this, _, _, cx| this.search(q_click.clone(), cx)))
+                        })),
+                )
+            })
             .when(self.query.is_empty(), |d| {
                 d.child(div().pt(u(24.)).text_color(rgb(theme::muted())).child("Type a title and press Enter to search every source you browse at once."))
             })

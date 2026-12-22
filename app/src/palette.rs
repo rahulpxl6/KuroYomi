@@ -12,6 +12,12 @@ enum Go {
     Search(String),
     SearchAll(String),
     Sync,
+    ToggleIncognito,
+    RefreshLibrary,
+    RandomSeries,
+    Shortcuts,
+    OpenDataFolder,
+    Theme(String),
 }
 
 struct Entry {
@@ -87,15 +93,29 @@ impl Root {
         let pages = [
             ("Library", Go::Tab(Tab::Library), ""),
             ("Updates", Go::Tab(Tab::Updates), ""),
-            ("Search every source", Go::Tab(Tab::Search), ""),
+            ("Global search", Go::Tab(Tab::Search), if cfg!(target_os = "macos") { "⌘⇧F" } else { "Ctrl ⇧F" }),
+            ("Statistics", Go::Tab(Tab::Stats), if cfg!(target_os = "macos") { "⌘8" } else { "Ctrl 8" }),
             ("History", Go::Tab(Tab::History), ""),
             ("Downloaded", Go::Tab(Tab::Saved), ""),
             ("Downloads", Go::Tab(Tab::Downloads), ""),
             ("Extensions", Go::Tab(Tab::Extensions), ""),
             ("Settings", Go::Tab(Tab::Settings), if cfg!(target_os = "macos") { "⌘," } else { "Ctrl ," }),
+            ("Keyboard shortcuts", Go::Shortcuts, if cfg!(target_os = "macos") { "⌘/" } else { "Ctrl /" }),
+            ("Toggle Incognito", Go::ToggleIncognito, if store.prefs().incognito { "ON" } else { "OFF" }),
+            ("Refresh library", Go::RefreshLibrary, ""),
+            ("Random series", Go::RandomSeries, ""),
+            ("Open data folder", Go::OpenDataFolder, ""),
             ("Sync now", Go::Sync, "SyncYomi"),
         ];
         out.extend(pages.into_iter().filter(|(l, _, _)| hit(l)).map(|(l, go, hint)| Entry { group: "GO TO", label: l.into(), hint: hint.into(), go }));
+        if !q.is_empty() || hit("theme") {
+            for t in theme::THEMES {
+                let label = format!("Switch theme: {}", t.name);
+                if hit(&label) || hit("theme") {
+                    out.push(Entry { group: "THEMES", label, hint: if store.prefs().theme == t.id { "active".into() } else { String::new() }, go: Go::Theme(t.id.into()) });
+                }
+            }
+        }
         if !query.is_empty() {
             let name = self.browse.read(cx).source_id().and_then(|id| self.registry.read(cx).source(id)).map(|s| s.name);
             out.push(Entry { group: "SEARCH", label: format!("Search every source for “{query}”"), hint: "⏎".into(), go: Go::SearchAll(query.clone()) });
@@ -124,6 +144,35 @@ impl Root {
             }
             Go::Tab(tab) => self.show(tab, window, cx),
             Go::Sync => sync::run(self.store.clone(), cx),
+            Go::ToggleIncognito => {
+                self.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.incognito = !p.incognito));
+                cx.notify();
+            }
+            Go::RefreshLibrary => {
+                self.show(Tab::Library, window, cx);
+                self.library.update(cx, |l, cx| l.refresh_all(cx));
+            }
+            Go::RandomSeries => {
+                let list = self.store.read(cx).library().into_iter().filter(|s| !self.store.read(cx).hides_series(crate::store::Area::Library, s)).cloned().collect::<Vec<_>>();
+                if !list.is_empty() {
+                    let idx = (store::now_ms().unsigned_abs() as usize) % list.len();
+                    let s = list[idx].clone();
+                    let source = self.registry.read(cx).source_or_saved(&s.source, &s.source_name);
+                    self.show(Tab::Library, window, cx);
+                    self.open_manga(&browse::OpenManga { source, manga: s.manga }, window, cx);
+                }
+            }
+            Go::Shortcuts => self.open_shortcuts(cx),
+            Go::OpenDataFolder => {
+                let dir = self.store.read(cx).dir();
+                crate::open_folder(&dir);
+            }
+            Go::Theme(id) => {
+                let accent = self.store.read(cx).prefs().accent.clone();
+                self.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.theme = id.clone()));
+                theme::apply(&id, &accent);
+                cx.refresh_windows();
+            }
             Go::SearchAll(query) => {
                 self.show(Tab::Search, window, cx);
                 self.global.update(cx, |g, cx| g.search(query, cx));

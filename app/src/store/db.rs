@@ -3,7 +3,7 @@
 //! A field added to `Data`, `Series` or anything inside them has to be added here as well, or it is lost on restart.
 //! The round trip test builds every struct without `..Default::default()`, so a new field stops it compiling until it is filled in, and then it fails until it is saved.
 
-use super::{Category, ChapterProgress, Data, Progress, ReaderPrefs, Series, Track};
+use super::{Category, ChapterProgress, Data, Progress, ReadEvent, ReaderPrefs, SavedSearch, Series, SeriesOverride, SessionStat, Track};
 use crate::downloads::Format;
 use crate::extensions::Repo;
 use crate::sync::{Meta, Snapshot};
@@ -117,6 +117,17 @@ CREATE TABLE IF NOT EXISTS tracks (
     started INTEGER NOT NULL, finished INTEGER NOT NULL, private INTEGER NOT NULL, PRIMARY KEY (key, kind, pos)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS reader_prefs (
     key TEXT PRIMARY KEY REFERENCES series(key) ON DELETE CASCADE, mode TEXT NOT NULL, double_page INTEGER, shift_pages INTEGER, page_gap INTEGER, bg TEXT NOT NULL, scale TEXT NOT NULL, column_w INTEGER) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS reader_prefs_ext (
+    key TEXT PRIMARY KEY REFERENCES series(key) ON DELETE CASCADE, crop_borders INTEGER, split_wide INTEGER, side_padding INTEGER, warm_strength INTEGER) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS read_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, url TEXT NOT NULL, chapter_url TEXT NOT NULL, chapter_name TEXT NOT NULL, page INTEGER NOT NULL, pages INTEGER NOT NULL, at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS read_events_at ON read_events(at DESC);
+CREATE TABLE IF NOT EXISTS reading_sessions (
+    day TEXT NOT NULL, series_key TEXT NOT NULL, seconds INTEGER NOT NULL, pages INTEGER NOT NULL, chapters INTEGER NOT NULL, PRIMARY KEY (day, series_key)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS series_overrides (
+    key TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', author TEXT NOT NULL DEFAULT '', artist TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '', genre TEXT NOT NULL DEFAULT '', status INTEGER, cover_path TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '') WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS saved_searches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, name TEXT NOT NULL, query TEXT NOT NULL, filters_json TEXT NOT NULL, created_at INTEGER NOT NULL);
 ";
 
 /// What a series row looks like on disk, so a save can skip what hasn't changed.
@@ -249,6 +260,38 @@ fn settings(d: &Data) -> Settings {
             ("reader_tint", text(&p.reader_tint)),
             ("reader_tap_zones", text(&p.reader_tap_zones)),
             ("auto_scroll_speed", int(p.auto_scroll_speed as i64)),
+            ("updates_view", text(&p.updates_view)),
+            ("hide_unread_badge", flag(p.hide_unread_badge)),
+            ("show_lang_badge", flag(p.show_lang_badge)),
+            ("show_status_badge", flag(p.show_status_badge)),
+            ("reader_crop_borders", flag(p.reader_crop_borders)),
+            ("reader_split_wide", flag(p.reader_split_wide)),
+            ("reader_keep_zoom", flag(p.reader_keep_zoom)),
+            ("reader_zoom_start", text(&p.reader_zoom_start)),
+            ("reader_preload", int(p.reader_preload as i64)),
+            ("reader_mark_read_pct", int(p.reader_mark_read_pct as i64)),
+            ("reader_side_padding", int(p.reader_side_padding as i64)),
+            ("reader_disable_vertical_zoom", flag(p.reader_disable_vertical_zoom)),
+            ("reader_warm_strength", int(p.reader_warm_strength as i64)),
+            ("reader_skip_read", flag(p.reader_skip_read)),
+            ("reader_skip_filtered", flag(p.reader_skip_filtered)),
+            ("auto_delete_read", flag(p.auto_delete_read)),
+            ("auto_delete_keep_bookmarked", flag(p.auto_delete_keep_bookmarked)),
+            ("download_concurrency", int(p.download_concurrency as i64)),
+            ("auto_backup_hours", int(p.auto_backup_hours as i64)),
+            ("auto_backup_count", int(p.auto_backup_count as i64)),
+            ("auto_backup_dir", text(&p.auto_backup_dir)),
+            ("last_auto_backup", int(p.last_auto_backup)),
+            ("auto_update_hours", int(p.auto_update_hours as i64)),
+            ("last_library_update", int(p.last_library_update)),
+            ("update_skip_completed", flag(p.update_skip_completed)),
+            ("update_skip_with_unread", flag(p.update_skip_with_unread)),
+            ("update_skip_not_started", flag(p.update_skip_not_started)),
+            ("local_dir", text(&p.local_dir)),
+            ("scanlator_display", text(&p.scanlator_display)),
+            ("auto_link_tracker", flag(p.auto_link_tracker)),
+            ("privacy_pin_hash", text(&p.privacy_pin_hash)),
+            ("custom_themes_json", text(&p.custom_themes_json)),
             ("zoom", d.zoom.map_or(Sql::Null, |z| Sql::Real(z as f64))),
             ("solver_url", text(&d.solver_url)),
             ("page_cache_mb", opt(d.page_cache_mb)),
@@ -372,6 +415,38 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.reader_tint = txt("reader_tint", &p.reader_tint);
     p.reader_tap_zones = txt("reader_tap_zones", &p.reader_tap_zones);
     p.auto_scroll_speed = num("auto_scroll_speed", p.auto_scroll_speed as i64).max(0) as u32;
+    p.updates_view = txt("updates_view", &p.updates_view);
+    p.hide_unread_badge = on("hide_unread_badge", p.hide_unread_badge);
+    p.show_lang_badge = on("show_lang_badge", p.show_lang_badge);
+    p.show_status_badge = on("show_status_badge", p.show_status_badge);
+    p.reader_crop_borders = on("reader_crop_borders", p.reader_crop_borders);
+    p.reader_split_wide = on("reader_split_wide", p.reader_split_wide);
+    p.reader_keep_zoom = on("reader_keep_zoom", p.reader_keep_zoom);
+    p.reader_zoom_start = txt("reader_zoom_start", &p.reader_zoom_start);
+    p.reader_preload = num("reader_preload", p.reader_preload as i64).max(0) as u32;
+    p.reader_mark_read_pct = num("reader_mark_read_pct", p.reader_mark_read_pct as i64).max(0) as u32;
+    p.reader_side_padding = num("reader_side_padding", p.reader_side_padding as i64).max(0) as u32;
+    p.reader_disable_vertical_zoom = on("reader_disable_vertical_zoom", p.reader_disable_vertical_zoom);
+    p.reader_warm_strength = num("reader_warm_strength", p.reader_warm_strength as i64).max(0) as u32;
+    p.reader_skip_read = on("reader_skip_read", p.reader_skip_read);
+    p.reader_skip_filtered = on("reader_skip_filtered", p.reader_skip_filtered);
+    p.auto_delete_read = on("auto_delete_read", p.auto_delete_read);
+    p.auto_delete_keep_bookmarked = on("auto_delete_keep_bookmarked", p.auto_delete_keep_bookmarked);
+    p.download_concurrency = num("download_concurrency", p.download_concurrency as i64).max(0) as u32;
+    p.auto_backup_hours = num("auto_backup_hours", p.auto_backup_hours as i64).max(0) as u32;
+    p.auto_backup_count = num("auto_backup_count", p.auto_backup_count as i64).max(0) as u32;
+    p.auto_backup_dir = txt("auto_backup_dir", &p.auto_backup_dir);
+    p.last_auto_backup = num("last_auto_backup", p.last_auto_backup);
+    p.auto_update_hours = num("auto_update_hours", p.auto_update_hours as i64).max(0) as u32;
+    p.last_library_update = num("last_library_update", p.last_library_update);
+    p.update_skip_completed = on("update_skip_completed", p.update_skip_completed);
+    p.update_skip_with_unread = on("update_skip_with_unread", p.update_skip_with_unread);
+    p.update_skip_not_started = on("update_skip_not_started", p.update_skip_not_started);
+    p.local_dir = txt("local_dir", &p.local_dir);
+    p.scanlator_display = txt("scanlator_display", &p.scanlator_display);
+    p.auto_link_tracker = on("auto_link_tracker", p.auto_link_tracker);
+    p.privacy_pin_hash = txt("privacy_pin_hash", &p.privacy_pin_hash);
+    p.custom_themes_json = txt("custom_themes_json", &p.custom_themes_json);
     d.zoom = match scalars.get("zoom") {
         Some(Sql::Real(z)) => Some(*z as f32),
         Some(Sql::Null) => None,
@@ -492,7 +567,7 @@ fn write_series(tx: &Transaction, key: &str, pos: usize, s: &Series) -> Res<()> 
         read.map(|p| p.pages as i64),
         read.map(|p| p.at),
     ])?;
-    for table in ["hidden_scanlators", "sent", "marks", "bookmarks", "chapter_progress", "series_categories", "sent_category_orders", "tracks", "reader_prefs"] {
+    for table in ["hidden_scanlators", "sent", "marks", "bookmarks", "chapter_progress", "series_categories", "sent_category_orders", "tracks", "reader_prefs", "reader_prefs_ext"] {
         tx.prepare_cached(&format!("DELETE FROM {table} WHERE key = ?1"))?.execute([key])?;
     }
     let mut hidden = tx.prepare_cached("INSERT INTO hidden_scanlators(key, pos, name) VALUES(?1, ?2, ?3)")?;
@@ -555,6 +630,18 @@ fn write_series(tx: &Transaction, key: &str, pos: usize, s: &Series) -> Res<()> 
             r.scale,
             r.column_w.map(i64::from),
         ])?;
+        if r.crop_borders.is_some() || r.split_wide.is_some() || r.side_padding.is_some() || r.warm_strength.is_some() {
+            tx.prepare_cached(
+                "INSERT INTO reader_prefs_ext(key, crop_borders, split_wide, side_padding, warm_strength) VALUES(?1, ?2, ?3, ?4, ?5)",
+            )?
+            .execute(params![
+                key,
+                r.crop_borders.map(i64::from),
+                r.split_wide.map(i64::from),
+                r.side_padding.map(i64::from),
+                r.warm_strength.map(i64::from),
+            ])?;
+        }
     }
     Ok(())
 }
@@ -831,6 +918,10 @@ impl Db {
                         bg: r.get(5)?,
                         scale: r.get(6)?,
                         column_w: r.get::<_, Option<i64>>(7)?.map(|v| v.max(0) as u32),
+                        crop_borders: None,
+                        split_wide: None,
+                        side_padding: None,
+                        warm_strength: None,
                     },
                 ))
             })?
@@ -838,6 +929,27 @@ impl Db {
             let (key, rp) = row?;
             if let Some(&i) = index.get(key.as_str()) {
                 data.series[i].reader = Some(rp);
+            }
+        }
+        for row in conn
+            .prepare("SELECT key, crop_borders, split_wide, side_padding, warm_strength FROM reader_prefs_ext")?
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<i64>>(1)?.map(|v| v != 0),
+                    r.get::<_, Option<i64>>(2)?.map(|v| v != 0),
+                    r.get::<_, Option<i64>>(3)?.map(|v| v.max(0) as u32),
+                    r.get::<_, Option<i64>>(4)?.map(|v| v.max(0) as u32),
+                ))
+            })?
+        {
+            let (key, crop_borders, split_wide, side_padding, warm_strength) = row?;
+            if let Some(&i) = index.get(key.as_str()) {
+                let rp = data.series[i].reader.get_or_insert_with(ReaderPrefs::default);
+                rp.crop_borders = crop_borders;
+                rp.split_wide = split_wide;
+                rp.side_padding = side_padding;
+                rp.warm_strength = warm_strength;
             }
         }
         let mut saved = HashMap::new();
@@ -929,6 +1041,188 @@ impl Db {
         tx.commit()?;
         Ok((writes, next_series))
     }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_read_event(&mut self, source: &str, url: &str, chapter_url: &str, chapter_name: &str, page: usize, pages: usize, at: i64) -> Res<()> {
+        let conn = self.open()?;
+        // Collapse consecutive updates to the same chapter on the same day into one log row.
+        let latest: Option<(i64, String, String, String, i64)> = conn
+            .query_row(
+                "SELECT id, source, url, chapter_url, at FROM read_events ORDER BY at DESC LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .ok();
+        let day = crate::manga::ymd(at);
+        match latest {
+            Some((id, ls, lu, lc, lat)) if ls == source && lu == url && lc == chapter_url && crate::manga::ymd(lat) == day => {
+                conn.execute(
+                    "UPDATE read_events SET chapter_name = ?1, page = ?2, pages = ?3, at = ?4 WHERE id = ?5",
+                    params![chapter_name, page as i64, pages as i64, at, id],
+                )?;
+            }
+            _ => {
+                conn.execute(
+                    "INSERT INTO read_events(source, url, chapter_url, chapter_name, page, pages, at) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![source, url, chapter_url, chapter_name, page as i64, pages as i64, at],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn read_events(&mut self, limit: usize) -> Res<Vec<ReadEvent>> {
+        if !self.exists() {
+            return Ok(vec![]);
+        }
+        let conn = self.open()?;
+        let rows = conn
+            .prepare("SELECT id, source, url, chapter_url, chapter_name, page, pages, at FROM read_events ORDER BY at DESC LIMIT ?1")?
+            .query_map(params![limit as i64], |r| {
+                Ok(ReadEvent {
+                    id: r.get(0)?,
+                    source: r.get(1)?,
+                    url: r.get(2)?,
+                    chapter_url: r.get(3)?,
+                    chapter_name: r.get(4)?,
+                    page: r.get::<_, i64>(5)?.max(0) as usize,
+                    pages: r.get::<_, i64>(6)?.max(0) as usize,
+                    at: r.get(7)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn delete_read_event(&mut self, id: i64) -> Res<()> {
+        if !self.exists() {
+            return Ok(());
+        }
+        self.open()?.execute("DELETE FROM read_events WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn clear_read_events(&mut self) -> Res<()> {
+        if !self.exists() {
+            return Ok(());
+        }
+        self.open()?.execute("DELETE FROM read_events", [])?;
+        Ok(())
+    }
+
+    pub fn record_session(&mut self, day: &str, series_key: &str, seconds: u64, pages: u64, chapters: u64) -> Res<()> {
+        let conn = self.open()?;
+        conn.execute(
+            "INSERT INTO reading_sessions(day, series_key, seconds, pages, chapters) VALUES(?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(day, series_key) DO UPDATE SET seconds = seconds + excluded.seconds, pages = pages + excluded.pages, chapters = chapters + excluded.chapters",
+            params![day, series_key, seconds as i64, pages as i64, chapters as i64],
+        )?;
+        Ok(())
+    }
+
+    pub fn session_stats(&mut self) -> Res<Vec<SessionStat>> {
+        if !self.exists() {
+            return Ok(vec![]);
+        }
+        let conn = self.open()?;
+        let rows = conn
+            .prepare("SELECT day, series_key, seconds, pages, chapters FROM reading_sessions ORDER BY day DESC")?
+            .query_map([], |r| {
+                Ok(SessionStat {
+                    day: r.get(0)?,
+                    series_key: r.get(1)?,
+                    seconds: r.get::<_, i64>(2)?.max(0) as u64,
+                    pages: r.get::<_, i64>(3)?.max(0) as u64,
+                    chapters: r.get::<_, i64>(4)?.max(0) as u64,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn load_overrides(&mut self) -> Res<HashMap<(String, String), SeriesOverride>> {
+        if !self.exists() {
+            return Ok(HashMap::new());
+        }
+        let conn = self.open()?;
+        let mut out = HashMap::new();
+        let mut stmt = conn.prepare("SELECT key, title, author, artist, description, genre, status, cover_path, notes FROM series_overrides")?;
+        for row in stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                SeriesOverride {
+                    title: r.get(1)?,
+                    author: r.get(2)?,
+                    artist: r.get(3)?,
+                    description: r.get(4)?,
+                    genre: r.get(5)?,
+                    status: r.get(6)?,
+                    cover_path: r.get(7)?,
+                    notes: r.get(8)?,
+                },
+            ))
+        })? {
+            let (k, ov) = row?;
+            if let Some((src, url)) = k.split_once('\u{1}') {
+                out.insert((src.to_string(), url.to_string()), ov);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn set_override(&mut self, key: &str, ov: &SeriesOverride) -> Res<()> {
+        let conn = self.open()?;
+        if ov.is_empty() {
+            conn.execute("DELETE FROM series_overrides WHERE key = ?1", params![key])?;
+        } else {
+            conn.execute(
+                "INSERT INTO series_overrides(key, title, author, artist, description, genre, status, cover_path, notes)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 ON CONFLICT(key) DO UPDATE SET title = excluded.title, author = excluded.author, artist = excluded.artist,
+                    description = excluded.description, genre = excluded.genre, status = excluded.status, cover_path = excluded.cover_path, notes = excluded.notes",
+                params![key, ov.title, ov.author, ov.artist, ov.description, ov.genre, ov.status, ov.cover_path, ov.notes],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn load_saved_searches(&mut self) -> Res<Vec<SavedSearch>> {
+        if !self.exists() {
+            return Ok(vec![]);
+        }
+        let conn = self.open()?;
+        let rows = conn
+            .prepare("SELECT id, source, name, query, filters_json, created_at FROM saved_searches ORDER BY created_at DESC, id DESC")?
+            .query_map([], |r| {
+                Ok(SavedSearch {
+                    id: r.get(0)?,
+                    source: r.get(1)?,
+                    name: r.get(2)?,
+                    query: r.get(3)?,
+                    filters_json: r.get(4)?,
+                    created_at: r.get(5)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn add_saved_search(&mut self, source: &str, name: &str, query: &str, filters_json: &str, created_at: i64) -> Res<i64> {
+        let conn = self.open()?;
+        conn.execute(
+            "INSERT INTO saved_searches(source, name, query, filters_json, created_at) VALUES(?1, ?2, ?3, ?4, ?5)",
+            params![source, name, query, filters_json, created_at],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn remove_saved_search(&mut self, id: i64) -> Res<()> {
+        if !self.exists() {
+            return Ok(());
+        }
+        self.open()?.execute("DELETE FROM saved_searches WHERE id = ?1", params![id])?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -994,7 +1288,7 @@ mod tests {
             independent_chapters: false,
             history_cleared_at: 13,
             chapter_progress: [("/full/c1".to_string(), ChapterProgress { page: 4, pages: 20 })].into(),
-            reader: Some(ReaderPrefs { mode: "rtl".into(), double_page: Some(true), shift_pages: Some(false), page_gap: Some(8), bg: "black".into(), scale: "width".into(), column_w: Some(1100) }),
+            reader: Some(ReaderPrefs { mode: "rtl".into(), double_page: Some(true), shift_pages: Some(false), page_gap: Some(8), bg: "black".into(), scale: "width".into(), column_w: Some(1100), crop_borders: Some(true), split_wide: Some(true), side_padding: Some(10), warm_strength: Some(40) }),
         };
         Data {
             series: vec![series],
@@ -1054,6 +1348,38 @@ mod tests {
                 reader_tint: "warm".into(),
                 reader_tap_zones: "kindle".into(),
                 auto_scroll_speed: 110,
+                updates_view: "grouped".into(),
+                hide_unread_badge: true,
+                show_lang_badge: true,
+                show_status_badge: true,
+                reader_crop_borders: true,
+                reader_split_wide: true,
+                reader_keep_zoom: true,
+                reader_zoom_start: "top".into(),
+                reader_preload: 5,
+                reader_mark_read_pct: 90,
+                reader_side_padding: 10,
+                reader_disable_vertical_zoom: true,
+                reader_warm_strength: 40,
+                reader_skip_read: true,
+                reader_skip_filtered: true,
+                auto_delete_read: true,
+                auto_delete_keep_bookmarked: true,
+                download_concurrency: 4,
+                auto_backup_hours: 24,
+                auto_backup_count: 7,
+                auto_backup_dir: "/bk".into(),
+                last_auto_backup: 18,
+                auto_update_hours: 12,
+                last_library_update: 19,
+                update_skip_completed: true,
+                update_skip_with_unread: true,
+                update_skip_not_started: true,
+                local_dir: "/local".into(),
+                scanlator_display: "title".into(),
+                auto_link_tracker: true,
+                privacy_pin_hash: "abc".into(),
+                custom_themes_json: "[{\"id\":\"c\"}]".into(),
             },
             sync: Config { host: "http://sync".into(), key: "k".into(), device_id: "d".into(), cursor: 15, v1_etag: "e".into() },
             repos: vec![Repo { url: "https://r.example/index.json".into(), name: "R".into(), key: "ab".repeat(32) }],
@@ -1205,6 +1531,38 @@ mod tests {
         expected.prefs.reader_tint.clear();
         expected.prefs.reader_tap_zones.clear();
         expected.prefs.auto_scroll_speed = 0;
+        expected.prefs.updates_view.clear();
+        expected.prefs.hide_unread_badge = false;
+        expected.prefs.show_lang_badge = false;
+        expected.prefs.show_status_badge = false;
+        expected.prefs.reader_crop_borders = false;
+        expected.prefs.reader_split_wide = false;
+        expected.prefs.reader_keep_zoom = false;
+        expected.prefs.reader_zoom_start.clear();
+        expected.prefs.reader_preload = 0;
+        expected.prefs.reader_mark_read_pct = 0;
+        expected.prefs.reader_side_padding = 0;
+        expected.prefs.reader_disable_vertical_zoom = false;
+        expected.prefs.reader_warm_strength = 0;
+        expected.prefs.reader_skip_read = false;
+        expected.prefs.reader_skip_filtered = false;
+        expected.prefs.auto_delete_read = false;
+        expected.prefs.auto_delete_keep_bookmarked = false;
+        expected.prefs.download_concurrency = 0;
+        expected.prefs.auto_backup_hours = 0;
+        expected.prefs.auto_backup_count = 0;
+        expected.prefs.auto_backup_dir.clear();
+        expected.prefs.last_auto_backup = 0;
+        expected.prefs.auto_update_hours = 0;
+        expected.prefs.last_library_update = 0;
+        expected.prefs.update_skip_completed = false;
+        expected.prefs.update_skip_with_unread = false;
+        expected.prefs.update_skip_not_started = false;
+        expected.prefs.local_dir.clear();
+        expected.prefs.scanlator_display.clear();
+        expected.prefs.auto_link_tracker = false;
+        expected.prefs.privacy_pin_hash.clear();
+        expected.prefs.custom_themes_json.clear();
         expected.series[0].reader = None;
         expected.categories[0].modified = 0;
         (expected.prefs.migrate_skip_chapters, expected.prefs.migrate_skip_categories, expected.prefs.migrate_delete_downloads) = (false, false, false);
@@ -1277,5 +1635,43 @@ mod tests {
     #[test]
     fn no_database_means_nothing_to_load() {
         assert!(Db::new(dir("none").join("library.db")).load().unwrap().is_none());
+    }
+
+    #[test]
+    fn local_tables_round_trip_cleanly() {
+        let path = dir("local_tables").join("library.db");
+        let mut db = Db::new(path);
+        db.save(data()).unwrap();
+        let t0 = 1_763_337_600_000i64;
+        db.record_read_event("1", "/a", "/a/c1", "Ch.1", 0, 10, t0).unwrap();
+        db.record_read_event("1", "/a", "/a/c1", "Ch.1", 4, 10, t0 + 1000).unwrap();
+        db.record_read_event("1", "/a", "/a/c2", "Ch.2", 1, 12, t0 + 2000).unwrap();
+        let events = db.read_events(10).unwrap();
+        assert_eq!(events.len(), 2, "same chapter same day collapses");
+        assert_eq!(events[0].chapter_name, "Ch.2");
+        assert_eq!(events[1].page, 4);
+        db.delete_read_event(events[0].id).unwrap();
+        assert_eq!(db.read_events(10).unwrap().len(), 1);
+        db.clear_read_events().unwrap();
+        assert!(db.read_events(10).unwrap().is_empty());
+
+        db.record_session("2026-12-22", "1\u{1}/a", 120, 15, 1).unwrap();
+        db.record_session("2026-12-22", "1\u{1}/a", 60, 5, 0).unwrap();
+        let stats = db.session_stats().unwrap();
+        assert_eq!(stats.len(), 1);
+        assert_eq!((stats[0].seconds, stats[0].pages, stats[0].chapters), (180, 20, 1));
+
+        let ov = SeriesOverride { title: "Custom".into(), author: "A".into(), notes: "Good".into(), ..Default::default() };
+        db.set_override("1\u{1}/a", &ov).unwrap();
+        assert_eq!(db.load_overrides().unwrap().get(&("1".into(), "/a".into())), Some(&ov));
+        db.set_override("1\u{1}/a", &SeriesOverride::default()).unwrap();
+        assert!(db.load_overrides().unwrap().is_empty());
+
+        let sid = db.add_saved_search("1", "Action", "hero", "[]", t0).unwrap();
+        let saved = db.load_saved_searches().unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].name, "Action");
+        db.remove_saved_search(sid).unwrap();
+        assert!(db.load_saved_searches().unwrap().is_empty());
     }
 }

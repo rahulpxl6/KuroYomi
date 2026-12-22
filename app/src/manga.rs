@@ -164,6 +164,14 @@ pub struct MangaView {
     dl_closed: Option<std::time::Instant>,
     /// How far each tracker icon's colour has filled, for the ones that have been hovered
     link_fills: std::collections::HashMap<i64, Fill>,
+    edit_open: bool,
+    ov_title: Entity<TextInput>,
+    ov_author: Entity<TextInput>,
+    ov_genre: Entity<TextInput>,
+    ov_notes: Entity<TextInput>,
+    recs_open: bool,
+    recs_loading: bool,
+    recs: Option<Result<Vec<crate::recs::Rec>, String>>,
     _subs: Vec<Subscription>,
 }
 
@@ -223,6 +231,18 @@ impl MangaView {
         let desc_blocks = manga["description"].as_str().filter(|t| !t.trim().is_empty()).map(crate::rich::parse).unwrap_or_default();
         let title = manga["title"].as_str().unwrap_or_default();
         let folder = is_local.then(|| crate::downloads::series_dir(&source, title)).flatten().map(|dir| Folder { key: local_key(&dir), chapter: earliest_chapter(&chapters), dir });
+        let plain = |ph: &str, cx: &mut Context<Self>| {
+            let ph = ph.to_string();
+            cx.new(|cx| {
+                let mut t = TextInput::new(ph, cx);
+                t.icon = false;
+                t
+            })
+        };
+        let ov_title = plain("Custom title (blank = default)", cx);
+        let ov_author = plain("Custom author", cx);
+        let ov_genre = plain("Custom genres (comma-separated)", cx);
+        let ov_notes = plain("Personal notes…", cx);
         let mut view = MangaView {
             folder,
             source,
@@ -281,6 +301,14 @@ impl MangaView {
             dl_menu: false,
             dl_closed: None,
             link_fills: Default::default(),
+            edit_open: false,
+            ov_title,
+            ov_author,
+            ov_genre,
+            ov_notes,
+            recs_open: false,
+            recs_loading: false,
+            recs: None,
             updating: false,
             failed: false,
             _subs: subs,
@@ -292,6 +320,23 @@ impl MangaView {
     fn update(&mut self, cx: &mut Context<Self>) {
         if self.updating || self.local || !self.source.installed {
             return; // extension's gone, so show what was saved
+        }
+        if self.source.id == crate::local::SOURCE_ID {
+            let dir = std::path::PathBuf::from(self.url());
+            self.updating = true;
+            cx.spawn(async move |this, cx| {
+                let chs = cx.background_executor().spawn(async move { crate::local::chapters(&dir) }).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.updating = false;
+                    this.chapters = Arc::new(chs);
+                    this.groups = scanlator_counts(&this.chapters);
+                    this.status = "".into();
+                    this.changed(cx);
+                    this.save(cx, |_| {});
+                });
+            })
+            .detach();
+            return;
         }
         let saved = self.store.read(cx).get(&self.source.id, self.url()).map(|s| s.manga.clone());
         let request = json!({ "manga": saved.as_ref().unwrap_or(&self.manga), "chapters": &*self.chapters });
@@ -377,6 +422,51 @@ impl MangaView {
                 s.categories = defaults;
             }
         });
+        let auto_link = self.store.read(cx).prefs().auto_link_tracker;
+        let has_track = self.store.read(cx).get(&source.id, self.url()).is_some_and(|s| !s.tracks.is_empty());
+        if auto_link && !has_track {
+            self.open_tracking(cx);
+        }
+    }
+
+    fn open_edit_override(&mut self, cx: &mut Context<Self>) {
+        let ov = self.store.read(cx).override_for(&self.source.id, self.url()).cloned().unwrap_or_default();
+        self.ov_title.update(cx, |i, cx| i.set_text(ov.title, cx));
+        self.ov_author.update(cx, |i, cx| i.set_text(ov.author, cx));
+        self.ov_genre.update(cx, |i, cx| i.set_text(ov.genre, cx));
+        self.ov_notes.update(cx, |i, cx| i.set_text(ov.notes, cx));
+        self.edit_open = true;
+        cx.notify();
+    }
+
+    fn save_override(&mut self, cx: &mut Context<Self>) {
+        let mut ov = self.store.read(cx).override_for(&self.source.id, self.url()).cloned().unwrap_or_default();
+        ov.title = self.ov_title.read(cx).text.trim().to_string();
+        ov.author = self.ov_author.read(cx).text.trim().to_string();
+        ov.genre = self.ov_genre.read(cx).text.trim().to_string();
+        ov.notes = self.ov_notes.read(cx).text.trim().to_string();
+        let (src, url) = (self.source.id.clone(), self.url().to_string());
+        self.store.update(cx, |s, cx| s.set_override(&src, &url, ov, cx));
+        self.edit_open = false;
+        cx.notify();
+    }
+
+    fn toggle_recs(&mut self, cx: &mut Context<Self>) {
+        self.recs_open = !self.recs_open;
+        if self.recs_open && self.recs.is_none() && !self.recs_loading {
+            self.recs_loading = true;
+            let title = self.title();
+            cx.spawn(async move |this, cx| {
+                let res = cx.background_executor().spawn(async move { crate::recs::fetch(&title) }).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.recs_loading = false;
+                    this.recs = Some(res);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        cx.notify();
     }
 
     /// `None` toggles all of them: shows every one, or hides them all if they're already shown.
@@ -613,13 +703,15 @@ impl MangaView {
                 .flex_none()
                 .size(u(28.))
                 .rounded(u(8.))
-                .bg(rgb(0xB5AD9F))
+                .bg(rgb(theme::surface()))
+                .border_1()
+                .border_color(rgb(theme::line()))
                 .flex()
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
                 .child(if plain.ends_with(".svg") {
-                    gpui::svg().path(plain).size(u(24.)).text_color(rgb(0x0D0C0B)).into_any_element()
+                    gpui::svg().path(plain).size(u(22.)).text_color(rgb(theme::body())).into_any_element()
                 } else {
                     img(plain).size(u(28.)).rounded(u(8.)).into_any_element()
                 })
@@ -1095,7 +1187,12 @@ impl MangaView {
                 let ch_url = self.url_of(i);
                 let name: SharedString = ch["name"].as_str().unwrap_or("Chapter").to_string().into();
                 let date = ch["dateUpload"].as_i64().filter(|ms| *ms > 0).map(ymd).unwrap_or_default();
-                let group = ch["scanlator"].as_str().unwrap_or("").to_string();
+                let raw_group = ch["scanlator"].as_str().unwrap_or("");
+                let group = match self.store.read(cx).prefs().scanlator_display.as_str() {
+                    "compact" => String::new(),
+                    "title" => raw_group.split_once("] ").map_or(raw_group, |(_, rest)| rest).to_string(),
+                    _ => raw_group.to_string(),
+                };
                 let read = self.read.get(i).copied().unwrap_or(false);
                 let partial = self.partial.get(i).copied().flatten().filter(|p| !read && p.partial());
                 let bookmarked = ch["url"].as_str().is_some_and(|u| self.bookmarks.contains(u));
@@ -1279,6 +1376,9 @@ impl MangaView {
         div()
             .w_full()
             .px(u(PAD))
+            .pt(u(16.))
+            .border_t_1()
+            .border_color(rgb(theme::rule()))
             .child(
                 div()
                     .w_full()
@@ -1505,26 +1605,32 @@ impl MangaView {
         };
         let updating = self.updating;
         let kicker = [self.source.name.as_str(), status, &self.status].iter().filter(|s| !s.is_empty()).map(|s| s.to_uppercase()).collect::<Vec<_>>().join(" · ");
-        let people: SharedString = [self.text("author"), self.text("artist")]
-            .into_iter()
-            .flatten()
-            .map(|s| s.to_string())
-            .fold(Vec::<String>::new(), |mut v, s| {
-                if !v.contains(&s) {
-                    v.push(s)
-                }
-                v
-            })
-            .join(", ")
-            .into();
-        let tags: Vec<SharedString> = self
-            .text("genre")
+        let ov = self.store.read(cx).override_for(&self.source.id, self.url()).cloned().unwrap_or_default();
+        let people: SharedString = if !ov.author.is_empty() {
+            ov.author.clone().into()
+        } else {
+            [self.text("author"), self.text("artist")]
+                .into_iter()
+                .flatten()
+                .map(|s| s.to_string())
+                .fold(Vec::<String>::new(), |mut v, s| {
+                    if !v.contains(&s) {
+                        v.push(s)
+                    }
+                    v
+                })
+                .join(", ")
+                .into()
+        };
+        let genre_str = if !ov.genre.is_empty() { Some(ov.genre.clone().into()) } else { self.text("genre") };
+        let tags: Vec<SharedString> = genre_str
             .map(|g| g.split(',').map(|t| t.trim().to_string().into()).filter(|t: &SharedString| !t.is_empty()).collect())
             .unwrap_or_default();
         let shown = if self.tags_open { tags.len() } else { tags.len().min(TAGS_SHOWN) };
         let more = tags.len() - shown;
         let tags_open = self.tags_open;
-        let title = self.text("title").unwrap_or_default();
+        let title: SharedString = if !ov.title.is_empty() { ov.title.clone().into() } else { self.text("title").unwrap_or_default() };
+        let notes_text = ov.notes.clone();
         let has_chapters = !self.visible.is_empty();
         let backdrop = cover.clone().filter(|_| !self.store.read(cx).prefs().hide_cover_hero).and_then(|c| self.blurred_cover(c, cx));
         if let Some(c) = cover.as_ref()
@@ -1579,7 +1685,7 @@ impl MangaView {
                     .gap_2()
                     .child(mono(div()).flex_1().min_w_0().truncate().text_size(u(11.)).text_color(rgb(accent_text)).child(kicker))
                     .child(
-                        crate::catalog::small_button("copy-title", if copied { "Copied" } else { "Copy" }, copied)
+                        crate::catalog::small_button("copy-title", if copied { "✓ Copied" } else { "⧉ Copy" }, copied)
                             .h(u(28.))
                             .px(u(10.))
                             .rounded(u(14.))
@@ -1775,10 +1881,68 @@ impl MangaView {
                             .when(self.failed && !self.source.base_url.is_empty(), |d| {
                                 d.child(pill("open-site", "Open the site", false).on_click(cx.listener(|this, _, _, cx| this.open_site(cx))))
                             })
-                            .when(self.source.installed && !self.local, |d| {
+                            .when(self.source.installed && !self.local && self.source.id != crate::local::SOURCE_ID, |d| {
                                 d.child(pill("browser", "Open in browser", false).on_click(cx.listener(|this, _, _, cx| this.open_in_browser(cx))))
-                            }),
+                            })
+                            .child(pill("edit-ov", "Edit", false).on_click(cx.listener(|this, _, _, cx| this.open_edit_override(cx))))
+                            .child(pill("recs-btn", "Similar", self.recs_open).on_click(cx.listener(|this, _, _, cx| this.toggle_recs(cx)))),
             )
+            .when(!notes_text.is_empty(), |d| {
+                d.child(
+                    div()
+                        .w_full()
+                        .p(u(10.))
+                        .rounded(u(8.))
+                        .bg(rgb(theme::surface()))
+                        .border_1()
+                        .border_color(rgb(theme::line()))
+                        .flex()
+                        .flex_col()
+                        .gap(u(4.))
+                        .child(mono(div()).text_size(u(10.5)).text_color(rgb(theme::faint())).child("NOTES"))
+                        .child(div().text_size(u(13.)).text_color(rgb(theme::body())).child(notes_text)),
+                )
+            })
+            .when(self.recs_open, |d| {
+                let body: AnyElement = if self.recs_loading {
+                    div().text_size(u(12.5)).text_color(rgb(theme::muted())).child("Fetching similar series from AniList…").into_any_element()
+                } else {
+                    match &self.recs {
+                        Some(Ok(list)) if !list.is_empty() => div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(u(6.))
+                            .children(list.iter().take(10).enumerate().map(|(ri, r)| {
+                                let q = r.title.clone();
+                                let lbl = match r.score {
+                                    Some(sc) => format!("{} ({sc}%)", r.title),
+                                    None => r.title.clone(),
+                                };
+                                crate::catalog::chip(("rec", ri), lbl, false).on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.emit(MangaEvent::SearchQuery(q.clone()));
+                                }))
+                            }))
+                            .into_any_element(),
+                        Some(Ok(_)) => div().text_size(u(12.5)).text_color(rgb(theme::faint())).child("No recommendations found on AniList.").into_any_element(),
+                        Some(Err(e)) => div().text_size(u(12.5)).text_color(rgb(theme::accent_text())).child(e.clone()).into_any_element(),
+                        None => div().into_any_element(),
+                    }
+                };
+                d.child(
+                    div()
+                        .w_full()
+                        .p(u(12.))
+                        .rounded(u(8.))
+                        .bg(rgb(theme::surface()))
+                        .border_1()
+                        .border_color(rgb(theme::line()))
+                        .flex()
+                        .flex_col()
+                        .gap(u(8.))
+                        .child(mono(div()).text_size(u(10.5)).text_color(rgb(theme::faint())).child("SIMILAR SERIES · ANILIST"))
+                        .child(body),
+                )
+            })
             .child(self.tracker_links(cx))
             .when(!self.desc_blocks.is_empty(), |d| {
                 // Judged by length, since the real height isn't known until it's drawn
@@ -1970,6 +2134,65 @@ impl Render for MangaView {
         let menu = self.row_menu(cx);
         let bulk_bar = self.chapter_bulk_bar(cx);
         let big_cover = self.cover_overlay(window, cx);
+        let edit_modal = self.edit_open.then(|| {
+            div()
+                .id("edit-ov-modal")
+                .absolute()
+                .inset_0()
+                .bg(theme::scrim(0x88))
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(u(20.))
+                .occlude()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.edit_open = false;
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .id("edit-ov-box")
+                        .w_full()
+                        .max_w(u(380.))
+                        .p(u(18.))
+                        .rounded(u(12.))
+                        .bg(rgb(theme::surface()))
+                        .border_1()
+                        .border_color(rgb(theme::line()))
+                        .shadow_lg()
+                        .flex()
+                        .flex_col()
+                        .gap(u(10.))
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .child(div().text_size(u(16.)).font_weight(FontWeight::SEMIBOLD).child("Edit series info & notes"))
+                        .child(self.ov_title.clone())
+                        .child(self.ov_author.clone())
+                        .child(self.ov_genre.clone())
+                        .child(self.ov_notes.clone())
+                        .child(
+                            div()
+                                .flex()
+                                .justify_between()
+                                .gap(u(8.))
+                                .child(crate::catalog::small_button("ov-reset", "Reset", false).on_click(cx.listener(|this, _, _, cx| {
+                                    let (src, url) = (this.source.id.clone(), this.url().to_string());
+                                    this.store.update(cx, |s, cx| s.set_override(&src, &url, crate::store::SeriesOverride::default(), cx));
+                                    this.edit_open = false;
+                                    cx.notify();
+                                })))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap(u(6.))
+                                        .child(crate::catalog::small_button("ov-cancel", "Cancel", false).on_click(cx.listener(|this, _, _, cx| {
+                                            this.edit_open = false;
+                                            cx.notify();
+                                        })))
+                                        .child(crate::catalog::small_button("ov-save", "Save", true).on_click(cx.listener(|this, _, _, cx| this.save_override(cx)))),
+                                ),
+                        ),
+                )
+        });
         div()
             .relative()
             .size_full()
@@ -1979,6 +2202,7 @@ impl Render for MangaView {
             .children(menu)
             .children(bulk_bar)
             .children(self.tracking.clone())
+            .children(edit_modal)
             .children(big_cover)
     }
 }

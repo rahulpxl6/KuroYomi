@@ -14,6 +14,7 @@ use std::sync::{OnceLock, RwLock};
 static DEFAULT: OnceLock<PathBuf> = OnceLock::new();
 static DIR: RwLock<Option<PathBuf>> = RwLock::new(None);
 static CBZ: AtomicBool = AtomicBool::new(false);
+static CONCURRENCY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(2);
 static DISK_GEN: AtomicU64 = AtomicU64::new(0);
 const TMP: &str = "_tmp";
 const SIDECAR: &str = "nano.json";
@@ -42,6 +43,11 @@ pub fn apply(folder: &str, format: Format) {
     *DIR.write().unwrap() = if folder.is_empty() { default_dir() } else { Some(crate::portable::resolve(folder)) };
     CBZ.store(format == Format::Cbz, Ordering::Relaxed);
     DISK_GEN.fetch_add(1, Ordering::Relaxed);
+}
+
+pub fn set_concurrency(n: u32) {
+    let clamped = if n == 0 { 2 } else { n.clamp(1, 4) as usize };
+    CONCURRENCY.store(clamped, Ordering::Relaxed);
 }
 
 /// Goes up when the chapters on disk may have changed.
@@ -420,48 +426,60 @@ impl Downloads {
     }
 
     fn next(&mut self, cx: &mut Context<Self>) {
-        if self.running || self.paused {
+        if self.paused {
             return;
         }
-        let Some(job) = self.queue.iter().find(|j| self.states.get(&j.url()) == Some(&State::Queued)).cloned() else { return };
-        // The job being worked on sits at the front, so cancel can tell it apart.
-        if let Some(i) = self.queue.iter().position(|j| j.url() == job.url()) {
-            let job = self.queue.remove(i).unwrap();
-            self.queue.push_front(job);
+        let max_conc = CONCURRENCY.load(Ordering::Relaxed);
+        let active_count = self.states.values().filter(|s| matches!(s, State::Running(_, _))).count();
+        if active_count >= max_conc {
+            return;
+        }
+        // Launch up to max_conc queued jobs simultaneously.
+        let to_start: Vec<Job> = self
+            .queue
+            .iter()
+            .filter(|j| self.states.get(&j.url()) == Some(&State::Queued))
+            .take(max_conc - active_count)
+            .cloned()
+            .collect();
+        if to_start.is_empty() {
+            return;
         }
         self.running = true;
-        cx.spawn(async move |this, cx| {
+        for job in to_start {
             let url = job.url();
-            let result = download(&job, &this, cx).await;
-            let _ = this.update(cx, |this, cx| {
-                this.running = false;
-                let cancelled = this.cancelled.remove(&url);
-                match result {
-                    Ok(()) => {
-                        this.queue.retain(|j| j.url() != url);
-                        this.states.remove(&url);
-                        this.completed_gen += 1;
-                        DISK_GEN.fetch_add(1, Ordering::Relaxed);
-                        this.last_completed = Some((job.source.id.clone(), job.title.clone(), chapter_name(&job.chapter)));
-                    }
-                    Err(_) if cancelled => {
-                        this.queue.retain(|j| j.url() != url);
-                        delete(&job.source, &job.title, &job.chapter);
-                    }
-                    Err(e) => {
-                        // Failed ones go to the back so the rest keep going.
-                        if let Some(i) = this.queue.iter().position(|j| j.url() == url) {
-                            let job = this.queue.remove(i).unwrap();
-                            this.queue.push_back(job);
+            self.states.insert(url.clone(), State::Running(0, 1));
+            cx.spawn(async move |this, cx| {
+                let result = download(&job, &this, cx).await;
+                let _ = this.update(cx, |this, cx| {
+                    let cancelled = this.cancelled.remove(&url);
+                    match result {
+                        Ok(()) => {
+                            this.queue.retain(|j| j.url() != url);
+                            this.states.remove(&url);
+                            this.completed_gen += 1;
+                            DISK_GEN.fetch_add(1, Ordering::Relaxed);
+                            this.last_completed = Some((job.source.id.clone(), job.title.clone(), chapter_name(&job.chapter)));
                         }
-                        this.states.insert(url, State::Failed(e));
+                        Err(_) if cancelled => {
+                            this.queue.retain(|j| j.url() != url);
+                            delete(&job.source, &job.title, &job.chapter);
+                        }
+                        Err(e) => {
+                            if let Some(i) = this.queue.iter().position(|j| j.url() == url) {
+                                let job = this.queue.remove(i).unwrap();
+                                this.queue.push_back(job);
+                            }
+                            this.states.insert(url, State::Failed(e));
+                        }
                     }
-                }
-                cx.notify();
-                this.next(cx);
-            });
-        })
-        .detach();
+                    this.running = this.states.values().any(|s| matches!(s, State::Running(_, _)));
+                    cx.notify();
+                    this.next(cx);
+                });
+            })
+            .detach();
+        }
     }
 }
 

@@ -98,6 +98,16 @@ impl Registry {
     }
 
     pub fn source(&self, id: &str) -> Option<Source> {
+        if id == crate::local::SOURCE_ID {
+            return Some(Source {
+                host: self.host.clone(),
+                id: crate::local::SOURCE_ID.into(),
+                name: crate::local::SOURCE_NAME.into(),
+                lang: "local".into(),
+                base_url: String::new(),
+                installed: true,
+            });
+        }
         self.sources.iter().find(|s| s.id == id).map(|s| Source { host: self.host.clone(), id: s.id.clone(), name: s.name.clone(), lang: s.lang.clone(), base_url: s.base_url.clone(), installed: true })
     }
 
@@ -120,6 +130,9 @@ impl Registry {
 
     /// Falls back to a stand-in that opens the series from what was saved.
     pub fn source_or_saved(&self, id: &str, name: &str) -> Source {
+        if id == crate::local::SOURCE_ID {
+            return self.source(id).unwrap();
+        }
         self.source(id).unwrap_or_else(|| Source { host: self.host.clone(), id: id.into(), name: name.into(), lang: String::new(), base_url: String::new(), installed: false })
     }
 
@@ -153,6 +166,17 @@ impl Registry {
             .collect();
         let prefs = store.prefs();
         out.sort_by_key(|s| (!prefs.pinned.contains(&s.pkg), prefs.source_order.iter().position(|id| *id == s.id).unwrap_or(usize::MAX)));
+        let local_dir = store.local_dir();
+        if !prefs.local_dir.trim().is_empty() || local_dir.is_dir() && std::fs::read_dir(&local_dir).is_ok_and(|mut it| it.next().is_some()) {
+            out.push(SourceInfo {
+                id: crate::local::SOURCE_ID.into(),
+                name: crate::local::SOURCE_NAME.into(),
+                lang: "local".into(),
+                pkg: "local.source".into(),
+                supports_latest: false,
+                base_url: String::new(),
+            });
+        }
         out
     }
 

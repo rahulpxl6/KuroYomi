@@ -64,6 +64,8 @@ pub struct Browse {
     filter_inputs: HashMap<Path, Entity<TextInput>>,
     filters_open: bool,
     filters_scroll: gpui::ScrollHandle,
+    saved_open: bool,
+    save_name: Entity<TextInput>,
     _subs: Vec<Subscription>,
 }
 
@@ -83,8 +85,15 @@ impl Browse {
             cx.observe(&registry, |this, _, cx| this.check_source(cx)),
             cx.observe(&store, |this, _, cx| this.check_source(cx)),
         ];
+        let save_name = cx.new(|cx| {
+            let mut t = TextInput::new("Preset name…", cx);
+            t.icon = false;
+            t
+        });
         Browse {
             filters_scroll: Default::default(),
+            saved_open: false,
+            save_name,
             grid: UniformListScrollHandle::new(),
             registry,
             store,
@@ -174,6 +183,12 @@ impl Browse {
         self.filter_inputs.clear();
         self.filters_open = false;
         let Some(source) = self.source.clone() else { return };
+        if source.id == crate::local::SOURCE_ID {
+            self.filters.clear();
+            self.filter_defaults.clear();
+            self.filter_inputs.clear();
+            return;
+        }
         cx.spawn(async move |this, cx| {
             let result = source.call(cx, "filters", json!({})).await;
             let _ = this.update(cx, |this, cx| {
@@ -240,7 +255,7 @@ impl Browse {
     /// The way past a members only site. Loads again once its panel closes.
     fn open_site_button(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         self.source.as_ref().filter(|s| !s.base_url.is_empty())?;
-        Some(segment("open-site", "Open the site", false).border_1().border_color(rgb(theme::line())).on_click(cx.listener(|this, _, _, cx| {
+        Some(segment("open-site", "Site", false).border_1().border_color(rgb(theme::line())).on_click(cx.listener(|this, _, _, cx| {
             let Some(source) = &this.source else { return };
             let closed = crate::challenge::browse(cx, source);
             cx.spawn(async move |this, cx| {
@@ -257,6 +272,12 @@ impl Browse {
 
     fn load_next_page(&mut self, cx: &mut Context<Self>) {
         let Some(source) = self.source.clone() else { return };
+        if source.id == crate::local::SOURCE_ID {
+            self.filters.clear();
+            self.filter_defaults.clear();
+            self.filter_inputs.clear();
+            return;
+        }
         // After a failure, wait for Try again rather than asking on every frame.
         if self.loading || self.failed || (self.page > 0 && !self.has_next) {
             return;
@@ -272,6 +293,29 @@ impl Browse {
             Listing::Search if self.filters.is_empty() => ("search", json!({ "page": page, "query": self.query })),
             Listing::Search => ("search", json!({ "page": page, "query": self.query, "filters": self.filters })),
         };
+        if source.id == crate::local::SOURCE_ID {
+            let dir = self.store.read(cx).local_dir();
+            let q = self.query.to_lowercase();
+            cx.spawn(async move |this, cx| {
+                let mut found = cx.background_executor().spawn(async move { crate::local::list_series(&dir) }).await;
+                if !q.is_empty() {
+                    found.retain(|m| m["title"].as_str().unwrap_or_default().to_lowercase().contains(&q));
+                }
+                let _ = this.update(cx, |this, cx| {
+                    if this.generation != generation {
+                        return;
+                    }
+                    this.loading = false;
+                    this.page = 1;
+                    this.has_next = false;
+                    this.mangas = found;
+                    this.status = if this.mangas.is_empty() { "No local series found".into() } else { "".into() };
+                    cx.notify();
+                });
+            })
+            .detach();
+            return;
+        }
         cx.spawn(async move |this, cx| {
             let result = source.call(cx, op, params).await;
             let _ = this.update(cx, |this, cx| {
@@ -311,8 +355,11 @@ impl Browse {
             self.store.read(cx).get(&s.id, murl).is_some_and(|entry| entry.in_library)
         });
         let image = self.covers.get(&self.cache, self.source.clone().map(Fetch::Cover), url.as_deref(), |b: &mut Browse| &mut b.covers, cx);
+        let quick_src = self.source.clone();
+        let quick_manga = self.mangas[i].clone();
         div()
             .id(("card", i))
+            .group("browse-card")
             .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                 if let Some(source) = this.source.clone() {
                     crate::menu::show(source, this.mangas[i].clone(), None, ev.position, cx);
@@ -328,7 +375,56 @@ impl Browse {
                     cx.emit(OpenManga { source, manga: this.mangas[i].clone() });
                 }
             }))
-            .child(mark_in_library(cover(image, &title, self.card_w, self.card_w * CARD_H / CARD_W, 0), in_lib))
+            .child(
+                div()
+                    .relative()
+                    .child(mark_in_library(cover(image, &title, self.card_w, self.card_w * CARD_H / CARD_W, 0), in_lib))
+                    .when_some(quick_src, |d, src| {
+                        d.child(
+                            div()
+                                .id(("quick-add", i))
+                                .invisible()
+                                .when(in_lib, |b| b.visible())
+                                .group_hover("browse-card", |s| s.visible())
+                                .absolute()
+                                .top(u(8.))
+                                .right(u(8.))
+                                .size(u(26.))
+                                .rounded_full()
+                                .bg(theme::with_alpha(if in_lib { theme::accent() } else { theme::surface() }, 0xE8))
+                                .border_1()
+                                .border_color(rgb(if in_lib { theme::accent() } else { theme::line() }))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(u(14.))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(if in_lib { theme::on(theme::accent()) } else { theme::text() }))
+                                .child(if in_lib { "✓" } else { "+" })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    let (s, m) = (src.clone(), quick_manga.clone());
+                                    this.store.update(cx, |store, cx| {
+                                        let murl = m["url"].as_str().unwrap_or_default().to_string();
+                                        let has = store.get(&s.id, &murl).is_some_and(|e| e.in_library);
+                                        if has {
+                                            store.remove_from_library(&s.id, &murl, cx);
+                                        } else {
+                                            let defaults = store.default_category_ids();
+                                            store.update(&s.id, &s.name, &m, cx, |e| {
+                                                e.in_library = true;
+                                                e.added_at = crate::store::now_ms();
+                                                if e.categories.is_empty() {
+                                                    e.categories = defaults;
+                                                }
+                                            });
+                                        }
+                                    });
+                                    cx.notify();
+                                })),
+                        )
+                    }),
+            )
             .child(div().text_size(u(13.5)).font_weight(FontWeight::MEDIUM).truncate().child(title))
     }
 }
@@ -497,7 +593,7 @@ impl Render for Browse {
                     .items_end()
                     .gap_4()
                     .child(div().flex_none().max_w_full().child(heading(&title, note)))
-                    .child(div().ml_auto().flex().gap_2().children(refresh).child(self.listing_switch.render("listing", cx.listener(|this, i: &usize, _, cx| {
+                    .child(div().ml_auto().flex().flex_wrap().gap_2().children(refresh).children(self.open_site_button(cx)).child(self.listing_switch.render("listing", cx.listener(|this, i: &usize, _, cx| {
                         this.listing_switch.pick(*i);
                         if let Some(&listing) = this.listings.get(*i)
                             && listing != Listing::Search
@@ -513,8 +609,15 @@ impl Render for Browse {
                                 cx.notify();
                             }))),
                         )
+                    }).when(self.source.is_some(), |d| {
+                        d.child(
+                            div().p_1().rounded(u(20.)).border_1().border_color(rgb(theme::line())).child(segment("saved-searches", "Saved", self.saved_open).on_click(cx.listener(|this, _, _, cx| {
+                                this.saved_open = !this.saved_open;
+                                cx.notify();
+                            }))),
+                        )
                     }))
-                    .child(div().w(u(300.)).max_w_full().child(self.search.clone())),
+                    .child(div().flex_1().min_w(u(180.)).max_w(u(260.)).child(self.search.clone())),
             )
             .when(self.failed && !broken, |d| {
                 d.child(
@@ -560,5 +663,87 @@ impl Render for Browse {
             })
             .children((!broken && !empty).then(|| crate::scrollbar(self.grid.clone())))
             .children(drawer)
+            .children(self.saved_open.then(|| {
+                let src_id = self.source.as_ref().map(|s| s.id.clone()).unwrap_or_default();
+                let presets = self.store.read(cx).saved_searches(&src_id);
+                div()
+                    .id("saved-search-drawer")
+                    .occlude()
+                    .absolute()
+                    .top(u(92.))
+                    .right(u(PAD))
+                    .w(u(340.))
+                    .p(u(14.))
+                    .rounded(u(12.))
+                    .bg(rgb(theme::surface()))
+                    .border_1()
+                    .border_color(rgb(theme::line()))
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .gap(u(10.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child("Saved searches"))
+                            .child(small_button("ss-close", "Close", false).on_click(cx.listener(|this, _, _, cx| {
+                                this.saved_open = false;
+                                cx.notify();
+                            }))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(u(6.))
+                            .child(div().flex_1().child(self.save_name.clone()))
+                            .child(small_button("ss-save", "Save", true).on_click(cx.listener(|this, _, _, cx| {
+                                let Some(src) = this.source.as_ref().map(|s| s.id.clone()) else { return };
+                                this.sync_filter_texts(cx);
+                                let name = this.save_name.read(cx).text.trim().to_string();
+                                let name = if name.is_empty() {
+                                    if this.query.is_empty() { "Preset".into() } else { this.query.clone() }
+                                } else {
+                                    name
+                                };
+                                let q = this.query.clone();
+                                let fjson = serde_json::to_string(&this.filters).unwrap_or_else(|_| "[]".into());
+                                this.store.update(cx, |s, cx| s.add_saved_search(&src, &name, &q, &fjson, cx));
+                                this.save_name.update(cx, |i, cx| i.clear(cx));
+                                cx.notify();
+                            }))),
+                    )
+                    .when(presets.is_empty(), |d| d.child(div().text_size(u(12.5)).text_color(rgb(theme::faint())).child("No saved searches for this source yet.")))
+                    .children(presets.into_iter().map(|p| {
+                        let (pid, pq, pf) = (p.id, p.query.clone(), p.filters_json.clone());
+                        div()
+                            .id(("ss-row", pid as usize))
+                            .px(u(10.))
+                            .py(u(6.))
+                            .rounded(u(6.))
+                            .flex()
+                            .items_center()
+                            .gap(u(8.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(theme::hover())))
+                            .child(div().flex_1().min_w_0().truncate().child(p.name))
+                            .child(small_button(("ss-del", pid as usize), "✕", false).on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.store.update(cx, |s, cx| s.remove_saved_search(pid, cx));
+                                cx.notify();
+                            })))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.saved_open = false;
+                                this.query = pq.clone();
+                                this.search.update(cx, |i, cx| i.set_text(pq.clone(), cx));
+                                if let Ok(fs) = serde_json::from_str::<Vec<Value>>(&pf) && !fs.is_empty() {
+                                    this.filters = fs;
+                                }
+                                this.show(Listing::Search, cx);
+                            }))
+                    }))
+            }))
     }
 }

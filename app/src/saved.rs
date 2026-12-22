@@ -49,6 +49,7 @@ pub struct Saved {
     scanned: bool,
     cols: usize,
     card_w: f32,
+    confirm_all: Option<std::time::Instant>,
     _subs: Vec<Subscription>,
 }
 
@@ -92,6 +93,7 @@ impl Saved {
             scanned: false,
             cols: 1,
             card_w: CARD_W,
+            confirm_all: None,
             _subs: subs,
         };
         this.rescan(cx);
@@ -120,6 +122,50 @@ impl Saved {
             });
         })
         .detach();
+    }
+
+    fn delete_read(&mut self, cx: &mut Context<Self>) {
+        let store = self.store.read(cx);
+        let to_del: Vec<(Source, String, Value)> = self
+            .rows
+            .iter()
+            .filter_map(|row| {
+                let s = store.get(&row.source.id, row.manga["url"].as_str().unwrap_or_default())?;
+                let title = row.manga["title"].as_str().unwrap_or_default().to_string();
+                let flags = s.read_flags(&row.chapters);
+                Some(
+                    row.chapters
+                        .iter()
+                        .zip(flags)
+                        .filter(|(_, read)| *read)
+                        .map(move |(ch, _)| (row.source.clone(), title.clone(), ch.clone())),
+                )
+            })
+            .flatten()
+            .collect();
+        if to_del.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().spawn(async move {
+                for (src, title, ch) in to_del {
+                    crate::downloads::delete(&src, &title, &ch);
+                }
+            }).await;
+            let _ = this.update(cx, |this, cx| this.rescan(cx));
+        }).detach();
+    }
+
+    fn delete_all(&mut self, cx: &mut Context<Self>) {
+        let dirs: Vec<std::path::PathBuf> = self.rows.iter().map(|r| r.folder.dir.clone()).collect();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().spawn(async move {
+                for dir in dirs {
+                    let _ = std::fs::remove_dir_all(dir);
+                }
+            }).await;
+            let _ = this.update(cx, |this, cx| this.rescan(cx));
+        }).detach();
     }
 
     /// Pairs a folder on disk with its source and series details: from the files' own record, else the library's, else just the folder names.
@@ -230,6 +276,10 @@ impl Render for Saved {
             format!("{count} series · {chapters} chapters")
         };
         let has_rows = !self.rows.is_empty();
+        if self.confirm_all.is_some_and(|t| t.elapsed() > std::time::Duration::from_secs(4)) {
+            self.confirm_all = None;
+        }
+        let confirming = self.confirm_all.is_some();
         div()
             .size_full()
             .flex()
@@ -247,6 +297,7 @@ impl Render for Saved {
                     .child(
                         gpui::div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .gap(u(8.))
                             .child(div().w(u(220.)).max_w_full().child(self.search.clone()))
@@ -254,7 +305,25 @@ impl Render for Saved {
                                 this.sort_switch.pick(*i);
                                 this.sort = [SortBy::Title, SortBy::Chapters, SortBy::Size][*i];
                                 cx.notify();
-                            }))),
+                            })))
+                            .child(crate::catalog::small_button("saved-open", "Folder", false).on_click(|_, _, _| {
+                                if let Some(d) = crate::downloads::dir() {
+                                    crate::open_folder(&d);
+                                }
+                            }))
+                            .children(has_rows.then(|| {
+                                crate::catalog::small_button("saved-del-read", "Delete read", false).on_click(cx.listener(|this, _, _, cx| this.delete_read(cx)))
+                            }))
+                            .children(has_rows.then(|| {
+                                crate::catalog::small_button("saved-del-all", if confirming { "Click again" } else { "Delete all" }, confirming).on_click(cx.listener(|this, _, _, cx| {
+                                    if this.confirm_all.take().is_some_and(|t| t.elapsed() <= std::time::Duration::from_secs(4)) {
+                                        this.delete_all(cx);
+                                    } else {
+                                        this.confirm_all = Some(std::time::Instant::now());
+                                        cx.notify();
+                                    }
+                                }))
+                            })),
                     ),
             )
             .children((count == 0 && self.scanned).then(|| {

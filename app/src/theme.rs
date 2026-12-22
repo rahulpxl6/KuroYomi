@@ -1,7 +1,94 @@
 //! Runtime colour themes and accents, stored in atomics so helpers can read them without passing App.
 
 use gpui::Rgba;
+use serde::{Deserialize, Serialize};
+use std::sync::{LazyLock, RwLock};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomTheme {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub is_light: bool,
+    pub bg: u32,
+    pub panel_bg: u32,
+    pub surface: u32,
+    pub hover: u32,
+    pub border: u32,
+    pub rule: u32,
+    pub line: u32,
+    pub text: u32,
+    pub body: u32,
+    pub muted: u32,
+    pub faint: u32,
+    pub accent: u32,
+    pub accent_text: u32,
+    pub wash: u32,
+}
+
+impl CustomTheme {
+    pub fn from_palette(id: String, name: String, is_light: bool, bg: u32, surface: u32, accent: u32) -> Self {
+        let panel_bg = if is_light { darken(bg, 0.04) } else { lighten(bg, 0.03) };
+        let hover = if is_light { darken(surface, 0.07) } else { lighten(surface, 0.06) };
+        let border = if is_light { darken(bg, 0.1) } else { hover };
+        let rule = if is_light { darken(bg, 0.07) } else { mix(bg, surface, 0.65) };
+        let line = if is_light { darken(bg, 0.18) } else { lighten(surface, 0.14) };
+        let text = if is_light { 0x1F1C18 } else { 0xEDE8E0 };
+        let body = if is_light { 0x3D372F } else { 0xC9C2B6 };
+        let muted = if is_light { 0x625A4F } else { 0xA09A90 };
+        let faint = if is_light { 0x7D7468 } else { 0x7D776E };
+        let accent_text = accent_text_for(accent, is_light);
+        let wash = mix(surface, accent, if is_light { 0.16 } else { 0.22 });
+        CustomTheme { id, name, is_light, bg, panel_bg, surface, hover, border, rule, line, text, body, muted, faint, accent, accent_text, wash }
+    }
+}
+
+static CUSTOM_THEMES: LazyLock<RwLock<Vec<CustomTheme>>> = LazyLock::new(|| RwLock::new(vec![]));
+
+pub fn set_custom_themes(json: &str) {
+    let parsed: Vec<CustomTheme> = if json.trim().is_empty() {
+        vec![]
+    } else {
+        serde_json::from_str(json).unwrap_or_default()
+    };
+    *CUSTOM_THEMES.write().unwrap() = parsed;
+}
+
+pub fn custom_themes() -> Vec<CustomTheme> {
+    CUSTOM_THEMES.read().unwrap().clone()
+}
+
+pub fn parse_hex_color(s: &str) -> Option<u32> {
+    let s = s.trim().trim_start_matches('#');
+    if s.len() != 6 || !s.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(s, 16).ok()
+}
+
+pub fn export_current_json(name: &str) -> String {
+    let t = CustomTheme {
+        id: format!("custom-{}", name.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect::<String>()),
+        name: name.to_string(),
+        is_light: is_light(),
+        bg: bg(),
+        panel_bg: panel_bg(),
+        surface: surface(),
+        hover: hover(),
+        border: border(),
+        rule: rule(),
+        line: line(),
+        text: text(),
+        body: body(),
+        muted: muted(),
+        faint: faint(),
+        accent: accent(),
+        accent_text: accent_text(),
+        wash: wash(),
+    };
+    serde_json::to_string_pretty(&t).unwrap_or_default()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Theme {
@@ -230,33 +317,39 @@ pub fn find(id: &str) -> &'static Theme {
 }
 
 pub fn apply(theme_id: &str, accent_id: &str) {
-    let t = find(theme_id);
-    BG.store(t.bg, Ordering::Relaxed);
-    PANEL_BG.store(t.panel_bg, Ordering::Relaxed);
-    SURFACE.store(t.surface, Ordering::Relaxed);
-    HOVER.store(t.hover, Ordering::Relaxed);
-    BORDER.store(t.border, Ordering::Relaxed);
-    RULE.store(t.rule, Ordering::Relaxed);
-    LINE.store(t.line, Ordering::Relaxed);
-    TEXT.store(t.text, Ordering::Relaxed);
-    BODY.store(t.body, Ordering::Relaxed);
-    MUTED.store(t.muted, Ordering::Relaxed);
-    FAINT.store(t.faint, Ordering::Relaxed);
-    IS_LIGHT.store(t.is_light, Ordering::Relaxed);
+    let custom = CUSTOM_THEMES.read().unwrap().iter().find(|c| c.id == theme_id).cloned();
+    let (is_l, bg_c, panel_c, surf_c, hov_c, bdr_c, rule_c, line_c, txt_c, body_c, mut_c, fnt_c, acc_c, acct_c, wash_c) = if let Some(c) = custom {
+        (c.is_light, c.bg, c.panel_bg, c.surface, c.hover, c.border, c.rule, c.line, c.text, c.body, c.muted, c.faint, c.accent, c.accent_text, c.wash)
+    } else {
+        let t = find(theme_id);
+        (t.is_light, t.bg, t.panel_bg, t.surface, t.hover, t.border, t.rule, t.line, t.text, t.body, t.muted, t.faint, t.accent, t.accent_text, t.wash)
+    };
+    BG.store(bg_c, Ordering::Relaxed);
+    PANEL_BG.store(panel_c, Ordering::Relaxed);
+    SURFACE.store(surf_c, Ordering::Relaxed);
+    HOVER.store(hov_c, Ordering::Relaxed);
+    BORDER.store(bdr_c, Ordering::Relaxed);
+    RULE.store(rule_c, Ordering::Relaxed);
+    LINE.store(line_c, Ordering::Relaxed);
+    TEXT.store(txt_c, Ordering::Relaxed);
+    BODY.store(body_c, Ordering::Relaxed);
+    MUTED.store(mut_c, Ordering::Relaxed);
+    FAINT.store(fnt_c, Ordering::Relaxed);
+    IS_LIGHT.store(is_l, Ordering::Relaxed);
     let override_accent = ACCENTS.iter().find(|(id, _, c)| !id.is_empty() && *id == accent_id && *c != 0).map(|(_, _, c)| *c);
     match override_accent {
         Some(a) => {
-            let accent = if t.is_light { darken(a, 0.15) } else { a };
-            let accent_text = accent_text_for(accent, t.is_light);
-            let wash = mix(t.surface, accent, if t.is_light { 0.16 } else { 0.22 });
+            let accent = if is_l { darken(a, 0.15) } else { a };
+            let accent_text = accent_text_for(accent, is_l);
+            let wash = mix(surf_c, accent, if is_l { 0.16 } else { 0.22 });
             ACCENT.store(accent, Ordering::Relaxed);
             ACCENT_TEXT.store(accent_text, Ordering::Relaxed);
             WASH.store(wash, Ordering::Relaxed);
         }
         None => {
-            ACCENT.store(t.accent, Ordering::Relaxed);
-            ACCENT_TEXT.store(t.accent_text, Ordering::Relaxed);
-            WASH.store(t.wash, Ordering::Relaxed);
+            ACCENT.store(acc_c, Ordering::Relaxed);
+            ACCENT_TEXT.store(acct_c, Ordering::Relaxed);
+            WASH.store(wash_c, Ordering::Relaxed);
         }
     }
 }

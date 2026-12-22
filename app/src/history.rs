@@ -39,6 +39,8 @@ pub struct History {
     query: String,
     layout: Segmented,
     rows: Vec<Series>,
+    events: Vec<crate::store::ReadEvent>,
+    use_events: bool,
     shown: Vec<usize>,
     items: Vec<Item>,
     cols: usize,
@@ -82,6 +84,8 @@ impl History {
             query: String::new(),
             layout,
             rows: vec![],
+            events: vec![],
+            use_events: false,
             shown: vec![],
             items: vec![],
             cols: 1,
@@ -94,7 +98,11 @@ impl History {
     }
 
     fn day_of(&self, ix: usize) -> String {
-        let ms = self.rows[ix].progress.as_ref().map_or(0, |p| p.at);
+        let ms = if self.use_events {
+            self.events.get(ix).map_or(0, |e| e.at)
+        } else {
+            self.rows[ix].progress.as_ref().map_or(0, |p| p.at)
+        };
         crate::manga::ymd(ms)
     }
 
@@ -110,12 +118,32 @@ impl History {
     }
 
     fn open_series(&self, i: usize, cx: &mut Context<Self>) {
+        if self.use_events {
+            let Some(ev) = self.events.get(i) else { return };
+            let (source, manga) = match self.store.read(cx).get(&ev.source, &ev.url) {
+                Some(s) => (self.registry.read(cx).source_or_saved(&s.source, &s.source_name), s.manga.clone()),
+                None => return,
+            };
+            cx.emit(OpenManga { source, manga });
+            return;
+        }
         let s = &self.rows[i];
         let source = self.registry.read(cx).source_or_saved(&s.source, &s.source_name);
         cx.emit(OpenManga { source, manga: s.manga.clone() });
     }
 
     fn resume(&self, i: usize, cx: &mut Context<Self>) {
+        if self.use_events {
+            let Some(ev) = self.events.get(i) else { return };
+            let Some(s) = self.store.read(cx).get(&ev.source, &ev.url).cloned() else { return };
+            let vis = s.visible();
+            let Some(source) = self.registry.read(cx).source(&s.source) else {
+                return self.open_series(i, cx);
+            };
+            let idx = vis.iter().position(|c| c["url"].as_str() == Some(ev.chapter_url.as_str())).unwrap_or(0);
+            cx.emit(Resume { source, manga: s.manga, chapters: Arc::new(vis), index: idx, page: ev.page });
+            return;
+        }
         let s = &self.rows[i];
         let (Some(source), Some(index)) = (self.registry.read(cx).source(&s.source), s.reading_index()) else {
             return self.open_series(i, cx);
@@ -125,6 +153,9 @@ impl History {
     }
 
     fn card(&mut self, i: usize, now: i64, cx: &mut Context<Self>) -> AnyElement {
+        if self.use_events {
+            return self.line(i, now, cx);
+        }
         let source = self.registry.read(cx).source(&self.rows[i].source);
         let url = self.rows[i].manga["thumbnailUrl"].as_str().map(str::to_string);
         let image = self.covers.get(&self.cache, source.map(Fetch::Cover), url.as_deref(), |h: &mut History| &mut h.covers, cx);
@@ -195,6 +226,89 @@ impl History {
     }
 
     fn line(&mut self, i: usize, now: i64, cx: &mut Context<Self>) -> AnyElement {
+        if self.use_events {
+            let Some(ev) = self.events.get(i).cloned() else { return div().into_any_element() };
+            let (title, source_name, thumb, manga_opt) = match self.store.read(cx).get(&ev.source, &ev.url) {
+                Some(s) => (
+                    self.store.read(cx).display_title(&s.source, s.url(), s.title()).to_string(),
+                    s.source_name.clone(),
+                    s.manga["thumbnailUrl"].as_str().map(str::to_string),
+                    Some(s.manga.clone()),
+                ),
+                None => (ev.url.clone(), ev.source.clone(), None, None),
+            };
+            let source = self.registry.read(cx).source(&ev.source);
+            let image = self.covers.get(&self.cache, source.clone().map(Fetch::Cover), thumb.as_deref(), |h: &mut History| &mut h.covers, cx);
+            let pct = if ev.pages > 0 { ((ev.page + 1) as f32 / ev.pages as f32).min(1.) } else { 0. };
+            let ev_id = ev.id;
+            return div()
+                .w_full()
+                .px(u(PAD))
+                .child(
+                    div()
+                        .id(("history-ev", i))
+                        .group("history-line")
+                        .px(u(8.))
+                        .py(u(9.))
+                        .flex()
+                        .items_center()
+                        .gap(u(16.))
+                        .border_b_1()
+                        .border_color(rgb(theme::rule()))
+                        .cursor_pointer()
+                        .hover(|d| d.bg(rgb(theme::surface())))
+                        .when_some(manga_opt, |d, m| {
+                            let s = self.registry.read(cx).source_or_saved(&ev.source, &source_name);
+                            d.on_mouse_down(MouseButton::Right, move |me, _, cx| crate::menu::show(s.clone(), m.clone(), None, me.position, cx))
+                        })
+                        .child(div().flex_none().child(cover(image, "", 40., 56., 0)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(u(4.))
+                                .child(
+                                    div()
+                                        .id(("history-ev-title", i))
+                                        .self_start()
+                                        .max_w_full()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .truncate()
+                                        .child(title)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.open_series(i, cx);
+                                            cx.stop_propagation();
+                                        })),
+                                )
+                                .child(div().text_size(u(13.)).text_color(rgb(theme::muted())).truncate().child(ev.chapter_name))
+                                .when(ev.pages > 0, |d| {
+                                    d.child(div().w(u(140.)).h(u(3.)).rounded(u(2.)).bg(rgb(theme::line())).child(div().h_full().rounded(u(2.)).w(relative(pct)).bg(rgb(theme::accent()))))
+                                }),
+                        )
+                        .child(div().w(u(140.)).flex_none().truncate().text_size(u(12.5)).text_color(rgb(theme::muted())).child(source_name))
+                        .child(
+                            div()
+                                .w(u(130.))
+                                .flex_none()
+                                .font_family(crate::fonts::mono())
+                                .text_size(u(12.))
+                                .text_color(rgb(theme::faint()))
+                                .child(if ev.pages > 0 { format!("p.{}/{} · {}", ev.page + 1, ev.pages, ago(ev.at, now)) } else { ago(ev.at, now) }),
+                        )
+                        .child(
+                            crate::remove_history_button(("history-ev-rm", i), "history-line", false).on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.store.read(cx).delete_read_event(ev_id);
+                                this.data_gen += 1;
+                                cx.notify();
+                            })),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| this.resume(i, cx))),
+                )
+                .into_any_element();
+        }
         let source = self.registry.read(cx).source(&self.rows[i].source);
         let url = self.rows[i].manga["thumbnailUrl"].as_str().map(str::to_string);
         let image = self.covers.get(&self.cache, source.map(Fetch::Cover), url.as_deref(), |h: &mut History| &mut h.covers, cx);
@@ -278,7 +392,11 @@ impl History {
         match self.items.get(ix).copied() {
             Some(Item::Day(first_pos)) => {
                 let si = self.shown[first_pos];
-                let ms = self.rows[si].progress.as_ref().map_or(0, |p| p.at);
+                let ms = if self.use_events {
+                    self.events.get(si).map_or(0, |e| e.at)
+                } else {
+                    self.rows[si].progress.as_ref().map_or(0, |p| p.at)
+                };
                 let label = Self::day_heading(ms, now);
                 div()
                     .px(u(PAD))
@@ -315,6 +433,12 @@ impl Render for History {
         let key = (self.data_gen, self.query.clone());
         if self.built.as_ref() != Some(&key) {
             let store = self.store.read(cx);
+            let raw_events = store.read_events(500);
+            self.events = raw_events
+                .into_iter()
+                .filter(|e| !store.get(&e.source, &e.url).is_some_and(|s| store.hides_series(crate::store::Area::History, s)))
+                .collect();
+            self.use_events = !self.events.is_empty();
             self.rows = store
                 .history()
                 .into_iter()
@@ -328,26 +452,40 @@ impl Render for History {
                 })
                 .collect();
             let q = &self.query;
-            self.shown = (0..self.rows.len())
-                .filter(|&i| {
-                    if q.is_empty() {
-                        return true;
-                    }
-                    let s = &self.rows[i];
-                    let ch = s.progress.as_ref().map_or("", |p| p.chapter_name.as_str());
-                    s.title().to_lowercase().contains(q) || s.source_name.to_lowercase().contains(q) || ch.to_lowercase().contains(q)
-                })
-                .collect();
+            self.shown = if self.use_events {
+                (0..self.events.len())
+                    .filter(|&i| {
+                        if q.is_empty() {
+                            return true;
+                        }
+                        let e = &self.events[i];
+                        let title = store.get(&e.source, &e.url).map(|s| s.title()).unwrap_or(&e.url);
+                        title.to_lowercase().contains(q) || e.chapter_name.to_lowercase().contains(q) || e.source.to_lowercase().contains(q)
+                    })
+                    .collect()
+            } else {
+                (0..self.rows.len())
+                    .filter(|&i| {
+                        if q.is_empty() {
+                            return true;
+                        }
+                        let s = &self.rows[i];
+                        let ch = s.progress.as_ref().map_or("", |p| p.chapter_name.as_str());
+                        s.title().to_lowercase().contains(q) || s.source_name.to_lowercase().contains(q) || ch.to_lowercase().contains(q)
+                    })
+                    .collect()
+            };
             self.built = Some(key);
         }
         (self.cols, self.card_w) = grid(crate::content_width(window), PAD, GAP, CARD_W);
+        let effective_list = as_list || self.use_events;
         let mut items = Vec::new();
         let mut pos = 0;
         while pos < self.shown.len() {
             let day = self.day_of(self.shown[pos]);
             let end = pos + self.shown[pos..].iter().take_while(|&&si| self.day_of(si) == day).count();
             items.push(Item::Day(pos));
-            if as_list {
+            if effective_list {
                 items.extend((pos..end).map(Item::Line));
             } else {
                 let mut r = pos;
@@ -359,16 +497,17 @@ impl Render for History {
             pos = end;
         }
         if items.len() != self.list.item_count() {
-            let h = u(if as_list { 76. } else { self.card_w * CARD_H / CARD_W + 78. });
+            let h = u(if effective_list { 76. } else { self.card_w * CARD_H / CARD_W + 78. });
             self.list.reset_with_uniform_height(items.len(), h);
         }
         self.items = items;
-        let total = self.rows.len();
+        let total = if self.use_events { self.events.len() } else { self.rows.len() };
         let count = self.shown.len();
+        let unit = if self.use_events { "entries" } else { "series" };
         let note = if !self.query.is_empty() {
-            format!("{count} of {total} series")
+            format!("{count} of {total} {unit}")
         } else {
-            format!("{total} series")
+            format!("{total} {unit}")
         };
         let confirming = self.confirm_clear.is_some();
         let this = cx.entity();
@@ -404,6 +543,7 @@ impl Render for History {
                                 .when(confirming, |d| d.border_color(rgb(theme::accent())))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     if this.confirm_clear.take().is_some_and(|t| t.elapsed() <= CONFIRM_FOR) {
+                                        this.store.read(cx).clear_read_events();
                                         this.store.update(cx, |s, cx| s.clear_history(cx));
                                     } else {
                                         this.confirm_clear = Some(Instant::now());

@@ -1,0 +1,369 @@
+//! Local Source scanner for .cbz/.zip archives and image folders without the JVM host.
+
+use serde_json::{Value, json};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+pub const SOURCE_ID: &str = "local";
+pub const SOURCE_NAME: &str = "Local source";
+
+fn is_image(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "jpg" | "jpeg" | "png" | "webp" | "gif" | "avif" | "jxl" | "bmp"))
+}
+
+fn is_archive(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "cbz" | "zip"))
+}
+
+fn is_cover_name(path: &Path) -> bool {
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("cover"))
+        && is_image(path)
+}
+
+/// Natural ASCII ordering so Chapter 2 comes before Chapter 10.
+pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    let (mut ia, mut ib) = (a.chars().peekable(), b.chars().peekable());
+    loop {
+        match (ia.peek().copied(), ib.peek().copied()) {
+            (None, None) => return std::cmp::Ordering::Equal,
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+            (Some(ca), Some(cb)) if ca.is_ascii_digit() && cb.is_ascii_digit() => {
+                let mut na = String::new();
+                while let Some(c) = ia.peek().copied().filter(char::is_ascii_digit) {
+                    na.push(c);
+                    ia.next();
+                }
+                let mut nb = String::new();
+                while let Some(c) = ib.peek().copied().filter(char::is_ascii_digit) {
+                    nb.push(c);
+                    ib.next();
+                }
+                let va = na.trim_start_matches('0');
+                let vb = nb.trim_start_matches('0');
+                let ord = va.len().cmp(&vb.len()).then_with(|| va.cmp(vb)).then_with(|| na.len().cmp(&nb.len()));
+                if ord != std::cmp::Ordering::Equal {
+                    return ord;
+                }
+            }
+            (Some(ca), Some(cb)) => {
+                ia.next();
+                ib.next();
+                let ord = ca.to_ascii_lowercase().cmp(&cb.to_ascii_lowercase());
+                if ord != std::cmp::Ordering::Equal {
+                    return ord;
+                }
+            }
+        }
+    }
+}
+
+/// Extracts a single simple XML element body without adding an XML crate.
+fn xml_tag(xml: &str, tag: &str) -> Option<String> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = xml.find(&open)? + open.len();
+    let end = xml[start..].find(&close)? + start;
+    let raw = xml[start..end].trim();
+    if raw.is_empty() {
+        return None;
+    }
+    Some(
+        raw.replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'"),
+    )
+}
+
+#[derive(Default, Debug, PartialEq)]
+pub struct ComicInfo {
+    pub title: Option<String>,
+    pub author: Option<String>,
+    pub artist: Option<String>,
+    pub summary: Option<String>,
+    pub genre: Option<String>,
+    pub status: Option<i64>,
+    pub number: Option<f64>,
+    pub scanlator: Option<String>,
+}
+
+pub fn parse_comic_info(xml: &str) -> ComicInfo {
+    let status = xml_tag(xml, "Manga").and_then(|s| match s.to_ascii_lowercase().as_str() {
+        "ongoing" => Some(1),
+        "completed" | "finished" => Some(2),
+        "hiatus" | "on hiatus" => Some(6),
+        "cancelled" | "canceled" => Some(5),
+        _ => None,
+    });
+    ComicInfo {
+        title: xml_tag(xml, "Series").or_else(|| xml_tag(xml, "Title")),
+        author: xml_tag(xml, "Writer"),
+        artist: xml_tag(xml, "Penciller"),
+        summary: xml_tag(xml, "Summary"),
+        genre: xml_tag(xml, "Genre"),
+        status,
+        number: xml_tag(xml, "Number").and_then(|s| s.parse::<f64>().ok()),
+        scanlator: xml_tag(xml, "ScanInformation").or_else(|| xml_tag(xml, "Translator")),
+    }
+}
+
+fn read_archive_comic_info(archive_path: &Path) -> Option<ComicInfo> {
+    let f = std::fs::File::open(archive_path).ok()?;
+    let mut zip = zip::ZipArchive::new(f).ok()?;
+    let idx = (0..zip.len()).find(|&i| {
+        zip.by_index(i).ok().is_some_and(|e| e.name().rsplit('/').next().is_some_and(|n| n.eq_ignore_ascii_case("ComicInfo.xml")))
+    })?;
+    let entry = zip.by_index(idx).ok()?;
+    let mut xml = String::new();
+    entry.take(256 * 1024).read_to_string(&mut xml).ok()?;
+    Some(parse_comic_info(&xml))
+}
+
+fn find_cover_in_dir(dir: &Path) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_file() && is_cover_name(&p) {
+            return Some(p);
+        }
+    }
+    None
+}
+
+pub fn read_cover_bytes(series_dir: &Path) -> Option<Vec<u8>> {
+    if let Some(cover) = find_cover_in_dir(series_dir) {
+        return std::fs::read(cover).ok();
+    }
+    let chs = chapters(series_dir);
+    let first = chs.last()?;
+    let url = first["url"].as_str()?;
+    let pages = page_files(Path::new(url));
+    let first_page = pages.first()?;
+    read_page_bytes(Path::new(url), first_page).ok()
+}
+
+/// Scans `root` where each immediate subdirectory is a series containing .cbz/.zip files or image subfolders.
+pub fn list_series(root: &Path) -> Vec<Value> {
+    let Ok(entries) = std::fs::read_dir(root) else { return vec![] };
+    let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    dirs.sort_by(|a, b| {
+        natural_cmp(
+            &a.file_name().unwrap_or_default().to_string_lossy(),
+            &b.file_name().unwrap_or_default().to_string_lossy(),
+        )
+    });
+    dirs.into_iter()
+        .filter_map(|dir| {
+            let folder_name = dir.file_name()?.to_string_lossy().to_string();
+            let info = std::fs::read_to_string(dir.join("ComicInfo.xml"))
+                .ok()
+                .map(|xml| parse_comic_info(&xml))
+                .or_else(|| {
+                    std::fs::read_dir(&dir)
+                        .ok()?
+                        .flatten()
+                        .map(|e| e.path())
+                        .find(|p| p.is_file() && is_archive(p))
+                        .and_then(|p| read_archive_comic_info(&p))
+                })
+                .unwrap_or_default();
+            let title = info.title.filter(|s| !s.is_empty()).unwrap_or(folder_name);
+            let cover = find_cover_in_dir(&dir).map(|p| format!("file://{}", p.to_string_lossy().replace('\\', "/"))).unwrap_or_default();
+            Some(json!({
+                "url": dir.to_string_lossy().to_string(),
+                "title": title,
+                "author": info.author.unwrap_or_default(),
+                "artist": info.artist.unwrap_or_default(),
+                "description": info.summary.unwrap_or_default(),
+                "genre": info.genre.unwrap_or_default(),
+                "status": info.status.unwrap_or(0),
+                "thumbnailUrl": cover,
+                "initialized": true,
+                "local": true,
+            }))
+        })
+        .collect()
+}
+
+/// Lists chapters newest-first (matching extension convention) inside a local series directory.
+pub fn chapters(series_dir: &Path) -> Vec<Value> {
+    let Ok(entries) = std::fs::read_dir(series_dir) else { return vec![] };
+    let mut items: Vec<(String, PathBuf, bool)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            if p.is_file() && is_archive(&p) {
+                let name = p.file_stem()?.to_string_lossy().to_string();
+                Some((name, p, true))
+            } else if p.is_dir() && has_images(&p) {
+                let name = p.file_name()?.to_string_lossy().to_string();
+                Some((name, p, false))
+            } else {
+                None
+            }
+        })
+        .collect();
+    // Sort newest-first so index 0 is the latest chapter like extensions.
+    items.sort_by(|a, b| natural_cmp(&b.0, &a.0));
+    let len = items.len();
+    items
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (name, path, is_zip))| {
+            let modified = std::fs::metadata(&path)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0i64, |d| d.as_millis() as i64);
+            let info = if is_zip {
+                read_archive_comic_info(&path)
+            } else {
+                std::fs::read_to_string(path.join("ComicInfo.xml")).ok().map(|s| parse_comic_info(&s))
+            };
+            let number = info
+                .as_ref()
+                .and_then(|i| i.number)
+                .unwrap_or_else(|| (len - idx) as f64);
+            let scanlator = info
+                .as_ref()
+                .and_then(|i| i.scanlator.clone())
+                .unwrap_or_else(|| if is_zip { "CBZ".into() } else { "Folder".into() });
+            json!({
+                "url": path.to_string_lossy().to_string(),
+                "name": name,
+                "dateUpload": modified,
+                "chapterNumber": number,
+                "scanlator": scanlator,
+            })
+        })
+        .collect()
+}
+
+fn has_images(dir: &Path) -> bool {
+    std::fs::read_dir(dir)
+        .ok()
+        .is_some_and(|it| it.flatten().any(|e| e.path().is_file() && is_image(&e.path())))
+}
+
+/// Returns ordered page identifiers (entry names for archives, filenames for folders).
+pub fn page_files(chapter_path: &Path) -> Vec<String> {
+    if chapter_path.is_file() && is_archive(chapter_path) {
+        let Ok(f) = std::fs::File::open(chapter_path) else { return vec![] };
+        let Ok(mut zip) = zip::ZipArchive::new(f) else { return vec![] };
+        let mut names = Vec::new();
+        for i in 0..zip.len() {
+            if let Ok(entry) = zip.by_index(i)
+                && !entry.is_dir()
+                && is_image(Path::new(entry.name()))
+            {
+                names.push(entry.name().to_string());
+            }
+        }
+        names.sort_by(|a, b| natural_cmp(a, b));
+        names
+    } else if chapter_path.is_dir() {
+        let Ok(entries) = std::fs::read_dir(chapter_path) else { return vec![] };
+        let mut names: Vec<String> = entries
+            .flatten()
+            .filter_map(|e| {
+                let p = e.path();
+                if p.is_file() && is_image(&p) {
+                    p.file_name().map(|n| n.to_string_lossy().to_string())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        names.sort_by(|a, b| natural_cmp(a, b));
+        names
+    } else {
+        vec![]
+    }
+}
+
+pub fn read_page_bytes(chapter_path: &Path, page_ref: &str) -> Result<Vec<u8>, String> {
+    if chapter_path.is_file() && is_archive(chapter_path) {
+        let f = std::fs::File::open(chapter_path).map_err(|e| format!("{}: {e}", chapter_path.display()))?;
+        let mut zip = zip::ZipArchive::new(f).map_err(|e| format!("archive error: {e}"))?;
+        let mut entry = zip.by_name(page_ref).map_err(|e| format!("entry {page_ref}: {e}"))?;
+        let mut buf = Vec::with_capacity(entry.size().min(64 * 1024 * 1024) as usize);
+        entry.read_to_end(&mut buf).map_err(|e| format!("read {page_ref}: {e}"))?;
+        Ok(buf)
+    } else {
+        let full = chapter_path.join(page_ref);
+        std::fs::read(&full).map_err(|e| format!("{}: {e}", full.display()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn natural_order_sorts_chapter_numbers_numerically() {
+        let mut v = vec!["Ch 10", "Ch 2", "Ch 1", "ch 20", "Ch 02"];
+        v.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(v, vec!["Ch 1", "Ch 2", "Ch 02", "Ch 10", "ch 20"]);
+    }
+
+    #[test]
+    fn parses_comic_info_xml_fields() {
+        let xml = r#"<ComicInfo><Series>Dungeon &amp; Tea</Series><Writer>Alice</Writer><Penciller>Bob</Penciller><Genre>Action, Comedy</Genre><Manga>Ongoing</Manga><Number>12.5</Number><Summary>Fun story</Summary></ComicInfo>"#;
+        let info = parse_comic_info(xml);
+        assert_eq!(info.title.as_deref(), Some("Dungeon & Tea"));
+        assert_eq!(info.author.as_deref(), Some("Alice"));
+        assert_eq!(info.artist.as_deref(), Some("Bob"));
+        assert_eq!(info.genre.as_deref(), Some("Action, Comedy"));
+        assert_eq!(info.status, Some(1));
+        assert_eq!(info.number, Some(12.5));
+        assert_eq!(info.summary.as_deref(), Some("Fun story"));
+    }
+
+    #[test]
+    fn scans_local_cbz_and_folder_series() {
+        let root = std::env::temp_dir().join(format!("nano-local-source-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let sdir = root.join("Sample Manga");
+        std::fs::create_dir_all(sdir.join("Ch 1")).unwrap();
+        std::fs::write(sdir.join("Ch 1/002.png"), b"p2").unwrap();
+        std::fs::write(sdir.join("Ch 1/010.png"), b"p10").unwrap();
+        std::fs::write(sdir.join("Ch 1/001.png"), b"p1").unwrap();
+
+        let cbz_path = sdir.join("Ch 2.cbz");
+        let file = std::fs::File::create(&cbz_path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default();
+        zip.start_file("001.jpg", opts).unwrap();
+        zip.write_all(b"zip-p1").unwrap();
+        zip.start_file("ComicInfo.xml", opts).unwrap();
+        zip.write_all(b"<ComicInfo><Series>Sample Custom</Series><Writer>Me</Writer><Number>2</Number></ComicInfo>").unwrap();
+        zip.finish().unwrap();
+
+        let series = list_series(&root);
+        assert_eq!(series.len(), 1);
+        assert_eq!(series[0]["title"], "Sample Custom");
+        assert_eq!(series[0]["author"], "Me");
+
+        let chs = chapters(&sdir);
+        assert_eq!(chs.len(), 2);
+        assert_eq!(chs[0]["name"], "Ch 2");
+        assert_eq!(chs[1]["name"], "Ch 1");
+
+        let pages_zip = page_files(&cbz_path);
+        assert_eq!(pages_zip, vec!["001.jpg"]);
+        assert_eq!(read_page_bytes(&cbz_path, "001.jpg").unwrap(), b"zip-p1");
+
+        let pages_dir = page_files(&sdir.join("Ch 1"));
+        assert_eq!(pages_dir, vec!["001.png", "002.png", "010.png"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

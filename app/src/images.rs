@@ -194,15 +194,100 @@ fn apply_filter(img: DynamicImage, filter: Filter) -> DynamicImage {
     }
 }
 
-pub fn fit_filtered(w: u32, h: u32, filter: Filter) -> impl FnOnce(DynamicImage) -> Vec<DynamicImage> {
-    move |img| {
+/// Trims near-uniform white or black outer borders from a page (Komikku/Mihon crop borders).
+pub fn crop_borders(img: DynamicImage) -> DynamicImage {
+    let rgba = img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    if w < 16 || h < 16 {
+        return img;
+    }
+    let is_border = |x: u32, y: u32, ref_luma: u8| -> bool {
+        let p = rgba.get_pixel(x, y);
+        if p[3] < 200 {
+            return true;
+        }
+        let luma = ((u16::from(p[0]) * 77 + u16::from(p[1]) * 150 + u16::from(p[2]) * 29) >> 8) as i32;
+        (luma - i32::from(ref_luma)).abs() <= 20
+    };
+    let corner_luma = |x: u32, y: u32| -> u8 {
+        let p = rgba.get_pixel(x, y);
+        ((u16::from(p[0]) * 77 + u16::from(p[1]) * 150 + u16::from(p[2]) * 29) >> 8) as u8
+    };
+    let bg = corner_luma(0, 0);
+    // Only crop solid light (>230) or dark (<28) borders so artwork edges stay intact.
+    if !(bg >= 230 || bg <= 28) {
+        return img;
+    }
+    let step_x = (w / 48).max(1);
+    let step_y = (h / 48).max(1);
+    let row_uniform = |y: u32| -> bool {
+        let mut misses = 0usize;
+        let mut total = 0usize;
+        for x in (0..w).step_by(step_x as usize) {
+            total += 1;
+            if !is_border(x, y, bg) {
+                misses += 1;
+            }
+        }
+        misses <= (total / 40)
+    };
+    let col_uniform = |x: u32| -> bool {
+        let mut misses = 0usize;
+        let mut total = 0usize;
+        for y in (0..h).step_by(step_y as usize) {
+            total += 1;
+            if !is_border(x, y, bg) {
+                misses += 1;
+            }
+        }
+        misses <= (total / 40)
+    };
+    let max_y = h / 4;
+    let max_x = w / 4;
+    let mut top = 0u32;
+    while top < max_y && row_uniform(top) {
+        top += 1;
+    }
+    let mut bottom = h;
+    while bottom > h - max_y && bottom > top + 8 && row_uniform(bottom - 1) {
+        bottom -= 1;
+    }
+    let mut left = 0u32;
+    while left < max_x && col_uniform(left) {
+        left += 1;
+    }
+    let mut right = w;
+    while right > w - max_x && right > left + 8 && col_uniform(right - 1) {
+        right -= 1;
+    }
+    let (cw, ch) = (right.saturating_sub(left), bottom.saturating_sub(top));
+    if (top == 0 && left == 0 && right == w && bottom == h) || cw < w / 2 || ch < h / 2 {
+        return img;
+    }
+    img.crop_imm(left, top, cw, ch)
+}
+
+/// Optional decode transforms applied off the main thread.
+pub fn fit_transformed(w: u32, h: u32, filter: Filter, crop: bool, split_half: Option<bool>) -> impl FnOnce(DynamicImage) -> Vec<DynamicImage> {
+    move |mut img| {
+        if crop {
+            img = crop_borders(img);
+        }
+        if let Some(left_half) = split_half && img.width() > img.height() {
+            let half = img.width() / 2;
+            let x = if left_half { 0 } else { half };
+            img = img.crop_imm(x, 0, img.width() - half, img.height());
+        }
         let img = if img.width() > w || img.height() > h { img.thumbnail(w, h) } else { img };
         vec![apply_filter(img, filter)]
     }
 }
 
-pub fn fit_width_filtered(w: u32, filter: Filter) -> impl FnOnce(DynamicImage) -> Vec<DynamicImage> {
-    move |img| {
+pub fn fit_width_transformed(w: u32, filter: Filter, crop: bool) -> impl FnOnce(DynamicImage) -> Vec<DynamicImage> {
+    move |mut img| {
+        if crop {
+            img = crop_borders(img);
+        }
         let img = if img.width() > w { img.thumbnail(w, u32::MAX) } else { img };
         let img = apply_filter(img, filter);
         if img.height() <= TILE_H {
@@ -210,6 +295,16 @@ pub fn fit_width_filtered(w: u32, filter: Filter) -> impl FnOnce(DynamicImage) -
         }
         (0..img.height()).step_by(TILE_H as usize).map(|y| img.crop_imm(0, y, img.width(), TILE_H.min(img.height() - y))).collect()
     }
+}
+
+#[cfg(test)]
+pub fn fit_filtered(w: u32, h: u32, filter: Filter) -> impl FnOnce(DynamicImage) -> Vec<DynamicImage> {
+    fit_transformed(w, h, filter, false, None)
+}
+
+#[cfg(test)]
+pub fn fit_width_filtered(w: u32, filter: Filter) -> impl FnOnce(DynamicImage) -> Vec<DynamicImage> {
+    fit_width_transformed(w, filter, false)
 }
 
 /// A small blurred copy for the header.
@@ -308,5 +403,23 @@ mod tests {
         let inv = fit_width_filtered(100, Filter::Invert)(red(4, 4))[0].to_rgba8();
         let ip = inv.get_pixel(0, 0);
         assert_eq!((ip[0], ip[1], ip[2]), (0, 255, 255));
+    }
+
+    #[test]
+    fn crop_borders_and_split_wide_behave_safely() {
+        let mut img = image::RgbaImage::from_pixel(100, 100, image::Rgba([255, 255, 255, 255]));
+        for y in 12..88 {
+            for x in 10..90 {
+                img.put_pixel(x, y, image::Rgba([20, 30, 40, 255]));
+            }
+        }
+        let cropped = crop_borders(DynamicImage::ImageRgba8(img));
+        assert_eq!((cropped.width(), cropped.height()), (80, 76));
+
+        let wide = red(200, 100);
+        let left = fit_transformed(500, 500, Filter::None, false, Some(true))(wide.clone());
+        let right = fit_transformed(500, 500, Filter::None, false, Some(false))(wide);
+        assert_eq!(left[0].width(), 100);
+        assert_eq!(right[0].width(), 100);
     }
 }

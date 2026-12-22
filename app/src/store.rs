@@ -92,6 +92,75 @@ pub struct ReaderPrefs {
     /// "", "screen", "width", "height", or "original".
     pub scale: String,
     pub column_w: Option<u32>,
+    pub crop_borders: Option<bool>,
+    pub split_wide: Option<bool>,
+    pub side_padding: Option<u32>,
+    pub warm_strength: Option<u32>,
+}
+
+/// One chapter read event stored locally for the multi-chapter History log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadEvent {
+    pub id: i64,
+    pub source: String,
+    pub url: String,
+    pub chapter_url: String,
+    pub chapter_name: String,
+    pub page: usize,
+    pub pages: usize,
+    pub at: i64,
+}
+
+/// Aggregated reading time and volume for one calendar day and series.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionStat {
+    pub day: String,
+    pub series_key: String,
+    pub seconds: u64,
+    pub pages: u64,
+    pub chapters: u64,
+}
+
+/// Local metadata and note overrides for a series (kept outside sync/backup payloads).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeriesOverride {
+    pub title: String,
+    pub author: String,
+    pub artist: String,
+    pub description: String,
+    pub genre: String,
+    pub status: Option<i64>,
+    pub cover_path: String,
+    pub notes: String,
+}
+
+impl SeriesOverride {
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
+/// Saved source query + filter preset stored locally.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedSearch {
+    pub id: i64,
+    pub source: String,
+    pub name: String,
+    pub query: String,
+    pub filters_json: String,
+    pub created_at: i64,
+}
+
+pub fn pin_hash(pin: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let trimmed = pin.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let mut h = Sha256::new();
+    h.update(b"nanoyomi-plus-pin-v1:");
+    h.update(trimmed.as_bytes());
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 impl ReaderPrefs {
@@ -683,6 +752,84 @@ pub struct Prefs {
     /// Vertical auto-scroll speed in px/s (0 = 65).
     #[serde(default)]
     pub auto_scroll_speed: u32,
+    /// Updates tab layout: "" = compact rows, "cards", or "grouped".
+    #[serde(default)]
+    pub updates_view: String,
+    #[serde(default)]
+    pub hide_unread_badge: bool,
+    #[serde(default)]
+    pub show_lang_badge: bool,
+    #[serde(default)]
+    pub show_status_badge: bool,
+    #[serde(default)]
+    pub reader_crop_borders: bool,
+    #[serde(default)]
+    pub reader_split_wide: bool,
+    #[serde(default)]
+    pub reader_keep_zoom: bool,
+    /// "", "fit", "top", or "center".
+    #[serde(default)]
+    pub reader_zoom_start: String,
+    /// Pages to preload ahead (0 = 3).
+    #[serde(default)]
+    pub reader_preload: u32,
+    /// Mark chapter read threshold % (0 = 100%, else 75 or 90).
+    #[serde(default)]
+    pub reader_mark_read_pct: u32,
+    /// Horizontal padding % in vertical reader (0, 5, 10, 15, 20).
+    #[serde(default)]
+    pub reader_side_padding: u32,
+    #[serde(default)]
+    pub reader_disable_vertical_zoom: bool,
+    /// Warm tint overlay alpha (0 = default 28, else 10..60).
+    #[serde(default)]
+    pub reader_warm_strength: u32,
+    #[serde(default)]
+    pub reader_skip_read: bool,
+    #[serde(default)]
+    pub reader_skip_filtered: bool,
+    #[serde(default)]
+    pub auto_delete_read: bool,
+    #[serde(default)]
+    pub auto_delete_keep_bookmarked: bool,
+    /// Max parallel chapter downloads (0 = 2).
+    #[serde(default)]
+    pub download_concurrency: u32,
+    /// Automatic .tachibk backup interval in hours (0 = off, 24 = daily, 168 = weekly).
+    #[serde(default)]
+    pub auto_backup_hours: u32,
+    /// Auto backups to retain (0 = 5).
+    #[serde(default)]
+    pub auto_backup_count: u32,
+    #[serde(default)]
+    pub auto_backup_dir: String,
+    #[serde(default)]
+    pub last_auto_backup: i64,
+    /// Automatic library refresh interval in hours (0 = off).
+    #[serde(default)]
+    pub auto_update_hours: u32,
+    #[serde(default)]
+    pub last_library_update: i64,
+    #[serde(default)]
+    pub update_skip_completed: bool,
+    #[serde(default)]
+    pub update_skip_with_unread: bool,
+    #[serde(default)]
+    pub update_skip_not_started: bool,
+    /// Custom folder for Local Source CBZ/ZIP/image folders (empty = data_dir/local).
+    #[serde(default)]
+    pub local_dir: String,
+    /// Scanlator label format: "" = full, "title" = group only, "compact" = hidden.
+    #[serde(default)]
+    pub scanlator_display: String,
+    #[serde(default)]
+    pub auto_link_tracker: bool,
+    /// SHA-256 hash for optional hidden-category privacy lock.
+    #[serde(default)]
+    pub privacy_pin_hash: String,
+    /// JSON list of user-created themes.
+    #[serde(default)]
+    pub custom_themes_json: String,
     /// off again on next launch
     #[serde(skip)]
     pub incognito: bool,
@@ -814,6 +961,8 @@ pub struct Store {
     pub update: Option<crate::update::Update>,
     pub update_note: &'static str,
     history_undo: Vec<HistoryEntry>,
+    overrides: HashMap<(String, String), SeriesOverride>,
+    saved_searches: Vec<SavedSearch>,
 }
 
 /// How long a removal can be undone
@@ -998,6 +1147,8 @@ impl Store {
         for s in &mut data.series {
             s.migrate_read_marks();
         }
+        let overrides = db.load_overrides().unwrap_or_default();
+        let saved_searches = db.load_saved_searches().unwrap_or_default();
         Store {
             history_undo_gen: 0,
             library_undo: vec![],
@@ -1013,6 +1164,8 @@ impl Store {
             update: None,
             update_note: "",
             history_undo: vec![],
+            overrides,
+            saved_searches,
         }
     }
 
@@ -1101,11 +1254,178 @@ impl Store {
         }
         if after_progress.is_some() && after_progress != before_progress {
             self.history_undo.clear();
+            if !self.data.prefs.incognito && let Some(p) = &after_progress {
+                let db = self.db.clone();
+                let (src, url) = (source.to_string(), self.data.series[ix].url().to_string());
+                let p = p.clone();
+                if !cfg!(test) {
+                    std::thread::spawn(move || {
+                        let mut db = db.lock().unwrap_or_else(|e| e.into_inner());
+                        let _ = db.record_read_event(&src, &url, &p.chapter_url, &p.chapter_name, p.page, p.pages, p.at);
+                    });
+                }
+            }
         }
         self.data.series.retain(Series::kept);
         self.save_soon(cx);
         cx.notify();
         out
+    }
+
+    pub fn local_dir(&self) -> PathBuf {
+        if self.data.prefs.local_dir.trim().is_empty() {
+            self.dir().join("local")
+        } else {
+            crate::portable::resolve(self.data.prefs.local_dir.trim())
+        }
+    }
+
+    pub fn backup_dir(&self) -> PathBuf {
+        if self.data.prefs.auto_backup_dir.trim().is_empty() {
+            self.dir().join("backups")
+        } else {
+            crate::portable::resolve(self.data.prefs.auto_backup_dir.trim())
+        }
+    }
+
+    pub fn export_auto_backup(&self) -> Result<PathBuf, String> {
+        let (bytes, _) = self.backup()?;
+        let dir = self.backup_dir();
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let secs = now_ms() / 1000;
+        let dest = dir.join(format!("nanoyomi-plus-{secs}.tachibk"));
+        std::fs::write(&dest, bytes).map_err(|e| format!("{}: {e}", dest.display()))?;
+        let keep = if self.data.prefs.auto_backup_count == 0 { 5 } else { self.data.prefs.auto_backup_count as usize };
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            let mut files: Vec<(std::time::SystemTime, PathBuf)> = entries
+                .filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x == "tachibk") && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("nanoyomi-plus-")))
+                .filter_map(|p| std::fs::metadata(&p).ok()?.modified().ok().map(|m| (m, p)))
+                .collect();
+            files.sort_by_key(|a| std::cmp::Reverse(a.0));
+            for (_, old) in files.into_iter().skip(keep) {
+                let _ = std::fs::remove_file(old);
+            }
+        }
+        Ok(dest)
+    }
+
+    /// Smart library update rules (Mihon/Komikku).
+    pub fn should_update_series(&self, s: &Series) -> bool {
+        let p = &self.data.prefs;
+        if p.update_skip_completed && s.manga["status"].as_i64() == Some(2) {
+            return false;
+        }
+        let st = s.stats();
+        if p.update_skip_with_unread && st.not_read > 0 && s.progress.is_some() {
+            return false;
+        }
+        if p.update_skip_not_started && s.progress.is_none() && s.marks.is_empty() {
+            return false;
+        }
+        true
+    }
+
+    pub fn read_events(&self, limit: usize) -> Vec<ReadEvent> {
+        let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        db.read_events(limit).unwrap_or_default()
+    }
+
+    pub fn delete_read_event(&self, id: i64) {
+        let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = db.delete_read_event(id);
+    }
+
+    pub fn clear_read_events(&self) {
+        let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = db.clear_read_events();
+    }
+
+    pub fn record_session(&self, source: &str, url: &str, seconds: u64, pages: u64, chapters: u64) {
+        if self.data.prefs.incognito || (seconds == 0 && pages == 0 && chapters == 0) {
+            return;
+        }
+        let day = crate::manga::ymd(now_ms());
+        let key = format!("{source}\u{1}{url}");
+        let db = self.db.clone();
+        if cfg!(test) {
+            let mut db = db.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = db.record_session(&day, &key, seconds, pages, chapters);
+        } else {
+            std::thread::spawn(move || {
+                let mut db = db.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = db.record_session(&day, &key, seconds, pages, chapters);
+            });
+        }
+    }
+
+    pub fn session_stats(&self) -> Vec<SessionStat> {
+        let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        db.session_stats().unwrap_or_default()
+    }
+
+    pub fn override_for(&self, source: &str, url: &str) -> Option<&SeriesOverride> {
+        self.overrides.get(&(source.to_string(), url.to_string()))
+    }
+
+    pub fn display_title<'a>(&'a self, source: &str, url: &str, fallback: &'a str) -> &'a str {
+        self.overrides
+            .get(&(source.to_string(), url.to_string()))
+            .map(|o| o.title.as_str())
+            .filter(|t| !t.is_empty())
+            .unwrap_or(fallback)
+    }
+
+    pub fn set_override(&mut self, source: &str, url: &str, ov: SeriesOverride, cx: &mut Context<Self>) {
+        let key = (source.to_string(), url.to_string());
+        let db_key = format!("{source}\u{1}{url}");
+        let db_res = {
+            let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            db.set_override(&db_key, &ov)
+        };
+        if db_res.is_ok() {
+            if ov.is_empty() {
+                self.overrides.remove(&key);
+            } else {
+                self.overrides.insert(key, ov);
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn saved_searches(&self, source: &str) -> Vec<SavedSearch> {
+        self.saved_searches.iter().filter(|s| s.source == source).cloned().collect()
+    }
+
+    pub fn add_saved_search(&mut self, source: &str, name: &str, query: &str, filters_json: &str, cx: &mut Context<Self>) {
+        let at = now_ms();
+        let id = {
+            let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            db.add_saved_search(source, name, query, filters_json, at).ok()
+        };
+        if let Some(id) = id {
+            self.saved_searches.insert(0, SavedSearch {
+                id,
+                source: source.to_string(),
+                name: name.to_string(),
+                query: query.to_string(),
+                filters_json: filters_json.to_string(),
+                created_at: at,
+            });
+            cx.notify();
+        }
+    }
+
+    pub fn remove_saved_search(&mut self, id: i64, cx: &mut Context<Self>) {
+        let ok = {
+            let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            db.remove_saved_search(id).is_ok()
+        };
+        if ok {
+            self.saved_searches.retain(|s| s.id != id);
+            cx.notify();
+        }
     }
 
     pub fn dir(&self) -> std::path::PathBuf {

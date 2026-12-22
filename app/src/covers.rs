@@ -67,6 +67,17 @@ fn fresh(path: &Path) -> bool {
 /// Uses the disk copy while it's under a week old, or any old copy if the download fails.
 pub async fn load_cover(source: &Source, cx: &mut gpui::AsyncApp, url: &str) -> Result<Picture, String> {
     let size = || images::fill((CARD_W * 2.) as u32, (CARD_H * 2.) as u32);
+    if source.id == crate::local::SOURCE_ID {
+        let raw_url = url.to_string();
+        return cx.background_executor().spawn(async move {
+            let bytes = if let Some(path) = raw_url.strip_prefix("file://") {
+                std::fs::read(path).map_err(|e| e.to_string())?
+            } else {
+                crate::local::read_cover_bytes(Path::new(&raw_url)).ok_or_else(|| "no local cover".to_string())?
+            };
+            images::decode_bytes(bytes, size()).await
+        }).await;
+    }
     let read = move |p: PathBuf| async move { images::decode_bytes(std::fs::read(&p).map_err(|e| e.to_string())?, size()).await };
     let cached = cache_path(url);
     if let Some(p) = cached.clone().filter(|p| fresh(p)) {

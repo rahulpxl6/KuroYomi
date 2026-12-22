@@ -17,6 +17,8 @@ CREATE TABLE IF NOT EXISTS repo_exts (
     repo TEXT NOT NULL, pos INTEGER NOT NULL, pkg TEXT NOT NULL, name TEXT NOT NULL, version TEXT NOT NULL, langs TEXT NOT NULL, nsfw INTEGER NOT NULL,
     mixed INTEGER NOT NULL, source_ids TEXT NOT NULL, sites TEXT NOT NULL, site TEXT, icon_url TEXT NOT NULL, jar_url TEXT NOT NULL, key TEXT NOT NULL,
     PRIMARY KEY (repo, pos)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS anilist_recs (
+    title_key TEXT PRIMARY KEY, json TEXT NOT NULL, fetched_at INTEGER NOT NULL);
 ";
 
 fn connect(path: &Path) -> rusqlite::Result<Connection> {

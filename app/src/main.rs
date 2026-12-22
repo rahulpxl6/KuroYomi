@@ -18,6 +18,7 @@ mod host;
 mod images;
 mod input;
 mod library;
+mod local;
 mod manga;
 mod menu;
 mod migrate;
@@ -25,6 +26,7 @@ mod page_cache;
 mod palette;
 mod portable;
 mod reader;
+mod recs;
 mod registry;
 mod rich;
 mod saved;
@@ -33,6 +35,7 @@ mod segmented;
 mod settings;
 mod sidebar;
 mod solver;
+mod stats;
 mod store;
 mod sync;
 mod theme;
@@ -534,7 +537,7 @@ pub fn drop_images(cx: &mut App, mut window: Option<&mut Window>, images: Vec<Ar
     }
 }
 
-gpui::actions!(yomi, [Quit, ShowLibrary, ShowUpdates, ShowSaved, ShowDownloads, ShowBrowse, ShowExtensions, ShowHistory, ShowSettings, Search, ToggleSidebar, ZoomIn, ZoomOut, ZoomReset]);
+gpui::actions!(yomi, [Quit, ShowLibrary, ShowUpdates, ShowSaved, ShowDownloads, ShowBrowse, ShowExtensions, ShowHistory, ShowStats, ShowGlobalSearch, ShowShortcuts, ShowSettings, Search, ToggleSidebar, ZoomIn, ZoomOut, ZoomReset]);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
@@ -546,7 +549,18 @@ enum Tab {
     Browse,
     Extensions,
     History,
+    Stats,
     Settings,
+}
+
+pub(crate) fn open_folder(path: &std::path::Path) {
+    let _ = std::fs::create_dir_all(path);
+    #[cfg(target_os = "windows")]
+    let _ = std::process::Command::new("explorer").arg(path).spawn();
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(path).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let _ = std::process::Command::new("xdg-open").arg(path).spawn();
 }
 
 struct Root {
@@ -559,6 +573,7 @@ struct Root {
     global: Entity<global::GlobalSearch>,
     catalog: Option<Entity<Catalog>>,
     history: Option<Entity<History>>,
+    stats: Option<Entity<stats::StatsView>>,
     saved: Option<Entity<saved::Saved>>,
     settings: Option<Entity<settings::Settings>>,
     manga: Option<(Entity<MangaView>, Subscription)>,
@@ -566,6 +581,7 @@ struct Root {
     reader: Option<(Entity<Reader>, Subscription)>,
     menu: Entity<menu::SeriesMenu>,
     palette: Option<palette::Palette>,
+    shortcuts_open: bool,
     /// A site check or sign-in shown over the window.
     check: Option<Entity<challenge::Check>>,
     check_sub: Option<Subscription>,
@@ -593,8 +609,10 @@ impl Root {
         let store = cx.new(|_| store);
         sync::run(store.clone(), cx);
         set_zoom(store.read(cx).zoom());
+        theme::set_custom_themes(&store.read(cx).prefs().custom_themes_json);
         theme::apply(&store.read(cx).prefs().theme, &store.read(cx).prefs().accent);
         downloads::apply(&store.read(cx).prefs().download_dir, store.read(cx).prefs().download_format);
+        downloads::set_concurrency(store.read(cx).prefs().download_concurrency);
         page_cache::set_cap_mb(store.read(cx).page_cache_mb());
         solver::set_url(store.read(cx).solver_url());
         set_sidebar_width(if store.read(cx).prefs().sidebar_collapsed { sidebar::NARROW } else { sidebar::WIDE });
@@ -619,6 +637,9 @@ impl Root {
             cx.subscribe_in(&library, window, |this, _, ev: &OpenManga, window, cx| this.open_manga(ev, window, cx)),
             cx.subscribe_in(&library, window, |this, _, ev: &Resume, window, cx| this.resume(ev, window, cx)),
             cx.subscribe_in(&library, window, |this, _, _: &GoBrowse, window, cx| this.show(Tab::Browse, window, cx)),
+            cx.subscribe_in(&library, window, |this, _, ev: &library::BulkMigrate, window, cx| {
+                this.open_mass_migrate(ev.0.clone(), window, cx);
+            }),
         ];
         let tab = match store.read(cx).prefs().start_on.as_str() {
             _ if demo().is_some() => Tab::Browse,
@@ -632,6 +653,7 @@ impl Root {
             Ok("browse") => Tab::Browse,
             Ok("extensions") => Tab::Extensions,
             Ok("history") => Tab::History,
+            Ok("stats") => Tab::Stats,
             Ok("settings") => Tab::Settings,
             Ok("search") => Tab::Search,
             _ => tab,
@@ -647,7 +669,35 @@ impl Root {
             }
         })
         .detach();
-        let mut root = Root { cache, store, registry, tab, library, browse, global, catalog: None, history: None, saved: None, settings: None, manga: None, migrate: None, reader: None, menu, palette: None, check: None, check_sub: None, ext_check: None, banner, closing: None, panel_moves: 0, sidebar_moves: 0, pin_menu: None, side_moves: Default::default(), side_scroll: Default::default(), icons: Default::default(), focus, _subs: subs };
+        // Periodically check scheduled auto-backups and library refreshes.
+        cx.spawn({
+            let store = store.clone();
+            let library = library.clone();
+            async move |_, cx| {
+                loop {
+                    cx.background_executor().timer(std::time::Duration::from_secs(60)).await;
+                    cx.update(|cx| {
+                        let now = store::now_ms();
+                        let (bk_h, bk_last, up_h, up_last) = {
+                            let p = store.read(cx).prefs();
+                            (p.auto_backup_hours, p.last_auto_backup, p.auto_update_hours, p.last_library_update)
+                        };
+                        if bk_h > 0 && now - bk_last >= (bk_h as i64) * 3_600_000 {
+                            let res = store.read(cx).export_auto_backup();
+                            if res.is_ok() {
+                                store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.last_auto_backup = now));
+                            }
+                        }
+                        if up_h > 0 && now - up_last >= (up_h as i64) * 3_600_000 {
+                            store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.last_library_update = now));
+                            library.update(cx, |l, cx| l.refresh_all(cx));
+                        }
+                    });
+                }
+            }
+        })
+        .detach();
+        let mut root = Root { cache, store, registry, tab, library, browse, global, catalog: None, history: None, stats: None, saved: None, settings: None, manga: None, migrate: None, reader: None, menu, palette: None, shortcuts_open: false, check: None, check_sub: None, ext_check: None, banner, closing: None, panel_moves: 0, sidebar_moves: 0, pin_menu: None, side_moves: Default::default(), side_scroll: Default::default(), icons: Default::default(), focus, _subs: subs };
         // Start the same way tabs switch, so each screen's events are heard
         root.show(tab, window, cx);
         root
@@ -690,6 +740,10 @@ impl Root {
     }
 
     fn show(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reader.is_some() {
+            self.close_reader(window, cx);
+        }
+        self.shortcuts_open = false;
         self.tab = tab;
         self.menu.update(cx, |m, cx| m.close(cx));
         self.library.update(cx, |l, cx| {
@@ -712,6 +766,10 @@ impl Root {
                 self._subs.push(cx.subscribe_in(&history, window, |this, _, ev: &Resume, window, cx| this.resume(ev, window, cx)));
                 self._subs.push(cx.subscribe_in(&history, window, |this, _, ev: &OpenManga, window, cx| this.open_manga(ev, window, cx)));
                 self.history = Some(history);
+            }
+            Tab::Stats if self.stats.is_none() => {
+                let store = self.store.clone();
+                self.stats = Some(cx.new(|_| stats::StatsView::new(store)));
             }
             Tab::Saved => {
                 if let Some(saved) = &self.saved {
@@ -793,8 +851,14 @@ impl Root {
     }
 
     fn open_migrate(&mut self, series: store::Series, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_mass_migrate(vec![series], window, cx);
+    }
+
+    fn open_mass_migrate(&mut self, queue: Vec<store::Series>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(first) = queue.first().cloned() else { return };
+        let rest: Vec<store::Series> = queue.into_iter().skip(1).collect();
         let (registry, store, cache) = (self.registry.clone(), self.store.clone(), self.cache.clone());
-        let view = cx.new(|cx| migrate::Migrate::new(series, &registry, store, cache, cx));
+        let view = cx.new(|cx| migrate::Migrate::mass(first, rest, &registry, store, cache, cx));
         let sub = cx.subscribe_in(&view, window, |this, _, ev: &migrate::MigrateEvent, window, cx| {
             this.migrate = None;
             if let migrate::MigrateEvent::Done { source, manga } = ev {
@@ -810,6 +874,99 @@ impl Root {
         self.open_reader(ev.source.clone(), ev.manga.clone(), ev.chapters.clone(), ev.index, ev.page, window, cx);
     }
 
+    fn close_reader(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((reader, _)) = self.reader.take() else { return };
+        reader.update(cx, |r, cx| {
+            r.flush_session(cx);
+            r.release_all(Some(window), cx);
+            r.leave_fullscreen(window);
+        });
+        sync::run(self.store.clone(), cx);
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn open_shortcuts(&mut self, cx: &mut Context<Self>) {
+        self.shortcuts_open = !self.shortcuts_open;
+        cx.notify();
+    }
+
+    fn shortcuts_modal(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        if !self.shortcuts_open {
+            return None;
+        }
+        let mod_key = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl " };
+        let rows: Vec<(&str, String)> = vec![
+            ("Library / Updates / History", format!("{mod_key}1 / 2 / 3")),
+            ("Downloaded / Browse / Downloads", format!("{mod_key}4 / 5 / 6")),
+            ("Extensions / Statistics", format!("{mod_key}7 / 8")),
+            ("Global Search", format!("{mod_key}Shift F")),
+            ("Command palette", format!("{mod_key}K")),
+            ("Settings", format!("{mod_key},")),
+            ("Toggle sidebar", format!("{mod_key}\\")),
+            ("Zoom in / out / reset", format!("{mod_key}+ / - / 0")),
+            ("Keyboard shortcuts", format!("{mod_key}/")),
+            ("Close overlay / panel / reader", "Esc".into()),
+            ("Reader: next / previous page", "← / → · Space".into()),
+            ("Reader: scroll", "↑ / ↓ · J / K".into()),
+            ("Reader: full screen", "F".into()),
+            ("Reader: toggle HUD / controls", "Enter / H".into()),
+        ];
+        Some(
+            div()
+                .id("shortcuts-modal")
+                .absolute()
+                .inset_0()
+                .bg(theme::scrim(0x8C))
+                .flex()
+                .items_center()
+                .justify_center()
+                .occlude()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.shortcuts_open = false;
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .id("shortcuts-box")
+                        .w(u(520.))
+                        .max_w_full()
+                        .p(u(22.))
+                        .rounded(u(14.))
+                        .border_1()
+                        .border_color(rgb(theme::line()))
+                        .bg(rgb(theme::surface()))
+                        .shadow_lg()
+                        .flex()
+                        .flex_col()
+                        .gap(u(12.))
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(div().font_family(fonts::display()).text_size(u(20.)).font_weight(FontWeight::SEMIBOLD).child("Keyboard shortcuts"))
+                                .child(div().id("shortcuts-close").px(u(8.)).py(u(3.)).rounded(u(6.)).cursor_pointer().text_color(rgb(theme::muted())).hover(|s| s.bg(rgb(theme::hover()))).child("Esc").on_click(cx.listener(|this, _, _, cx| {
+                                    this.shortcuts_open = false;
+                                    cx.notify();
+                                }))),
+                        )
+                        .child(div().h(px(1.)).bg(rgb(theme::rule())))
+                        .children(rows.into_iter().map(|(label, key)| {
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(u(12.))
+                                .text_size(u(13.))
+                                .child(div().text_color(rgb(theme::body())).child(label))
+                                .child(div().font_family(fonts::mono()).text_size(u(11.5)).px(u(7.)).py(u(2.)).rounded(u(5.)).bg(rgb(theme::hover())).border_1().border_color(rgb(theme::line())).text_color(rgb(theme::text())).child(key))
+                        })),
+                ),
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn open_reader(
         &mut self,
@@ -823,15 +980,8 @@ impl Root {
     ) {
         let (cache, store) = (self.cache.clone(), self.store.clone());
         let reader = cx.new(|cx| Reader::new(source, cache, store, manga, chapters, index, page, window, cx));
-        let sub = cx.subscribe_in(&reader, window, |this, reader, _: &ReaderEvent, window, cx| {
-            reader.update(cx, |r, cx| {
-                r.release_all(Some(window), cx);
-                r.leave_fullscreen(window);
-            });
-            this.reader = None;
-            sync::run(this.store.clone(), cx);
-            this.focus.focus(window, cx);
-            cx.notify();
+        let sub = cx.subscribe_in(&reader, window, |this, _, _: &ReaderEvent, window, cx| {
+            this.close_reader(window, cx);
         });
         self.reader = Some((reader, sub));
         cx.notify();
@@ -849,9 +999,51 @@ impl Render for Root {
 impl Root {
     fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         window.set_rem_size(u(16.));
-        let root = div().relative().size_full().flex().bg(rgb(theme::bg())).text_color(rgb(theme::text())).font_family(fonts::sans()).text_size(u(14.));
+        let root = div()
+            .relative()
+            .size_full()
+            .flex()
+            .bg(rgb(theme::bg()))
+            .text_color(rgb(theme::text()))
+            .font_family(fonts::sans())
+            .text_size(u(14.))
+            .on_action(cx.listener(|this, _: &ShowLibrary, window, cx| this.show(Tab::Library, window, cx)))
+            .on_action(cx.listener(|this, _: &ShowUpdates, window, cx| this.show(Tab::Updates, window, cx)))
+            .on_action(cx.listener(|this, _: &ShowHistory, window, cx| this.show(Tab::History, window, cx)))
+            .on_action(cx.listener(|this, _: &ShowSaved, window, cx| this.show(Tab::Saved, window, cx)))
+            .on_action(cx.listener(|this, _: &ShowBrowse, window, cx| this.show(Tab::Browse, window, cx)))
+            .on_action(cx.listener(|this, _: &ShowDownloads, window, cx| this.show(Tab::Downloads, window, cx)))
+            .on_action(cx.listener(|this, _: &ShowExtensions, window, cx| this.show(Tab::Extensions, window, cx)))
+            .on_action(cx.listener(|this, _: &ShowStats, window, cx| this.show(Tab::Stats, window, cx)))
+            .on_action(cx.listener(|this, _: &ShowGlobalSearch, window, cx| this.show(Tab::Search, window, cx)))
+            .on_action(cx.listener(|this, _: &ShowSettings, window, cx| this.show(Tab::Settings, window, cx)))
+            .on_action(cx.listener(|this, _: &ShowShortcuts, _, cx| this.open_shortcuts(cx)))
+            .on_action(cx.listener(|this, _: &Search, window, cx| {
+                if this.reader.is_some() {
+                    this.close_reader(window, cx);
+                }
+                this.open_palette(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
+            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom_by(0.1, cx)))
+            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom_by(-0.1, cx)))
+            .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.zoom_by(1. - zoom(), cx)))
+            .on_mouse_down(gpui::MouseButton::Navigate(gpui::NavigationDirection::Back), cx.listener(|this, _, window, cx| {
+                if this.reader.is_some() {
+                    this.close_reader(window, cx);
+                } else if this.manga.is_some() {
+                    this.close_manga(cx);
+                } else if this.migrate.is_some() {
+                    this.migrate = None;
+                    cx.notify();
+                }
+            }));
         if let Some((reader, _)) = &self.reader {
-            return root.child(reader.clone()).children(self.check.clone()).children(self.ext_check.as_ref().map(|c| c.1.clone()));
+            return root
+                .child(reader.clone())
+                .children(self.shortcuts_modal(cx))
+                .children(self.check.clone())
+                .children(self.ext_check.as_ref().map(|c| c.1.clone()));
         }
         let screen: AnyElement = match self.tab {
             _ if self.migrate.is_some() => self.migrate.as_ref().unwrap().0.clone().into_any_element(),
@@ -862,6 +1054,7 @@ impl Root {
             Tab::Saved => self.saved.clone().map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element()),
             Tab::Extensions => self.catalog.clone().map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element()),
             Tab::History => self.history.clone().map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element()),
+            Tab::Stats => self.stats.clone().map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element()),
             Tab::Settings => self.settings.clone().map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element()),
         };
         // The series slides open beside the grid, so you keep your place in it.
@@ -889,25 +1082,16 @@ impl Root {
             PANEL.store(0f32.to_bits(), Ordering::Relaxed);
         }
         root.track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &ShowLibrary, window, cx| this.show(Tab::Library, window, cx)))
-            .on_action(cx.listener(|this, _: &ShowUpdates, window, cx| this.show(Tab::Updates, window, cx)))
-            .on_action(cx.listener(|this, _: &ShowHistory, window, cx| this.show(Tab::History, window, cx)))
-            .on_action(cx.listener(|this, _: &ShowSaved, window, cx| this.show(Tab::Saved, window, cx)))
-            .on_action(cx.listener(|this, _: &ShowDownloads, window, cx| this.show(Tab::Downloads, window, cx)))
-            .on_action(cx.listener(|this, _: &ShowBrowse, window, cx| this.show(Tab::Browse, window, cx)))
-            .on_action(cx.listener(|this, _: &ShowExtensions, window, cx| this.show(Tab::Extensions, window, cx)))
-            .on_action(cx.listener(|this, _: &ShowSettings, window, cx| this.show(Tab::Settings, window, cx)))
-            .on_action(cx.listener(|this, _: &Search, window, cx| this.open_palette(window, cx)))
-            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
-            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom_by(0.1, cx)))
-            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom_by(-0.1, cx)))
-            .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.zoom_by(1. - zoom(), cx)))
             .child(self.sidebar(cx))
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
                 if ev.keystroke.key != "escape" {
                     return;
                 }
-                if this.menu.read(cx).is_open() {
+                if this.shortcuts_open {
+                    cx.stop_propagation();
+                    this.shortcuts_open = false;
+                    cx.notify();
+                } else if this.menu.read(cx).is_open() {
                     cx.stop_propagation();
                     this.menu.update(cx, |m, cx| m.close(cx));
                 } else if this.pin_menu.take().is_some() {
@@ -924,6 +1108,7 @@ impl Root {
             .children(panel)
             .child(self.menu.clone())
             .children(self.palette(cx))
+            .children(self.shortcuts_modal(cx))
             .children(self.check.clone())
             .children(self.ext_check.as_ref().map(|c| c.1.clone()))
             .children((!self.check.iter().chain(self.ext_check.iter().map(|c| &c.1)).any(|c| c.read(cx).is_open())).then(|| self.banner.clone()))
@@ -1008,6 +1193,7 @@ fn main() {
     jxl_oxide::integration::register_image_decoding_hook();
     fonts::set_dir(data_dir.join("fonts"));
     let first = Store::load(data_dir.join("library.json"));
+    theme::set_custom_themes(&first.prefs().custom_themes_json);
     theme::apply(&first.prefs().theme, &first.prefs().accent);
     fonts::choose(&first.prefs().fonts);
     let heap_mb = first.prefs().host_heap_mb.unwrap_or_else(host::auto_heap_mb);
@@ -1040,6 +1226,9 @@ fn main() {
             gpui::KeyBinding::new(shortcut!("5"), ShowBrowse, None),
             gpui::KeyBinding::new(shortcut!("6"), ShowDownloads, None),
             gpui::KeyBinding::new(shortcut!("7"), ShowExtensions, None),
+            gpui::KeyBinding::new(shortcut!("8"), ShowStats, None),
+            gpui::KeyBinding::new(shortcut!("shift-f"), ShowGlobalSearch, None),
+            gpui::KeyBinding::new(shortcut!("/"), ShowShortcuts, None),
             gpui::KeyBinding::new(shortcut!(","), ShowSettings, None),
             gpui::KeyBinding::new(shortcut!("k"), Search, None),
             gpui::KeyBinding::new(shortcut!("\\"), ToggleSidebar, None),

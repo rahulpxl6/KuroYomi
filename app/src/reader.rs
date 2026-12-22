@@ -126,7 +126,17 @@ pub struct Reader {
     bg_mode: String,
     scale_mode: String,
     column_w: u32,
+    crop_borders: bool,
+    split_wide: bool,
+    split_step: bool,
+    side_padding: u32,
+    warm_strength: u32,
+    layout_tab: usize,
     per_series: bool,
+    session_start: Instant,
+    session_pages: u64,
+    session_chapters: u64,
+    last_page_tracked: (usize, usize),
     auto_bg: Option<u32>,
     auto_bg_page: usize,
     auto_scrolling: bool,
@@ -234,6 +244,10 @@ impl Reader {
         let bg_mode = if ov.bg.is_empty() { prefs.reader_bg } else { ov.bg };
         let scale_mode = if ov.scale.is_empty() { prefs.reader_scale } else { ov.scale };
         let column_w = ov.column_w.unwrap_or(prefs.reader_column_w);
+        let crop_borders = ov.crop_borders.unwrap_or(prefs.reader_crop_borders);
+        let split_wide = ov.split_wide.unwrap_or(prefs.reader_split_wide);
+        let side_padding = ov.side_padding.unwrap_or(prefs.reader_side_padding);
+        let warm_strength = ov.warm_strength.unwrap_or(prefs.reader_warm_strength);
         let downloaded = crate::downloads::downloaded(&source, manga["title"].as_str().unwrap_or_default());
         let chapter_search = cx.new(|cx| TextInput::new("Search chapters…", cx));
         cx.observe(&chapter_search, |this, input, cx| {
@@ -261,7 +275,17 @@ impl Reader {
             bg_mode,
             scale_mode,
             column_w,
+            crop_borders,
+            split_wide,
+            split_step: false,
+            side_padding,
+            warm_strength,
+            layout_tab: 0,
             per_series,
+            session_start: Instant::now(),
+            session_pages: 0,
+            session_chapters: 0,
+            last_page_tracked: (index, page),
             auto_bg: None,
             auto_bg_page: usize::MAX,
             auto_scrolling: false,
@@ -333,6 +357,9 @@ impl Reader {
     }
 
     fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        if self.mode == Mode::Vertical && self.store.read(cx).prefs().reader_disable_vertical_zoom {
+            return;
+        }
         let zoom = zoom.clamp(ZOOM_MIN, ZOOM_MAX);
         let ratio = zoom / self.zoom;
         if ratio == 1. {
@@ -439,7 +466,12 @@ impl Reader {
     fn key(&self, i: usize) -> String {
         let s = self.segment(i);
         let url = self.chapters[s.chapter]["url"].as_str().unwrap_or_default();
-        format!("page:{:?}:{}#{}", self.mode, url, i - s.start)
+        let half = if self.mode == Mode::Paged && !self.double_page && self.split_wide && i == self.page {
+            if self.split_step { ":b" } else { ":a" }
+        } else {
+            ""
+        };
+        format!("page:{:?}:{}#{}{half}", self.mode, url, i - s.start)
     }
 
     fn segment(&self, i: usize) -> Segment {
@@ -456,7 +488,8 @@ impl Reader {
     }
 
     fn column_width(&self) -> f32 {
-        f32::from(self.viewport.width).min(resolved_column_w(self.column_w))
+        let pad_factor = 1.0 - (self.side_padding.min(20) as f32 * 2.0 / 100.0);
+        (f32::from(self.viewport.width) * pad_factor).min(resolved_column_w(self.column_w))
     }
 
     fn save_layout_pref(&self, cx: &mut Context<Self>, global: impl FnOnce(&mut crate::store::Prefs), local: impl FnOnce(&mut ReaderPrefs)) {
@@ -492,6 +525,10 @@ impl Reader {
             bg: self.bg_mode.clone(),
             scale: self.scale_mode.clone(),
             column_w: Some(self.column_w),
+            crop_borders: Some(self.crop_borders),
+            split_wide: Some(self.split_wide),
+            side_padding: Some(self.side_padding),
+            warm_strength: Some(self.warm_strength),
         });
         self.store.update(cx, |store, cx| {
             store.update(&source.id, &source.name, &manga, cx, |s| {
@@ -579,11 +616,72 @@ impl Reader {
             .is_some_and(|s| s.bookmarks.contains(ch_url))
     }
 
+    pub fn flush_session(&mut self, cx: &mut Context<Self>) {
+        let secs = self.session_start.elapsed().as_secs();
+        self.session_start = Instant::now();
+        let pages = std::mem::take(&mut self.session_pages);
+        let chs = std::mem::take(&mut self.session_chapters);
+        let (src, url) = (self.source.id.clone(), self.manga["url"].as_str().unwrap_or_default().to_string());
+        self.store.read(cx).record_session(&src, &url, secs, pages, chs);
+    }
+
+    fn set_crop_borders(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.crop_borders = on;
+        self.save_layout_pref(cx, |p| p.reader_crop_borders = on, |r| r.crop_borders = Some(on));
+        if !self.pages.is_empty() {
+            self.release_all(Some(window), cx);
+            self.inflight.clear();
+            self.generation += 1;
+            self.sync(Some(window), cx);
+        }
+        cx.notify();
+    }
+
+    fn set_split_wide(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.split_wide = on;
+        self.split_step = false;
+        self.save_layout_pref(cx, |p| p.reader_split_wide = on, |r| r.split_wide = Some(on));
+        if self.mode == Mode::Paged && !self.pages.is_empty() {
+            self.release_all(Some(window), cx);
+            self.inflight.clear();
+            self.generation += 1;
+            self.sync(Some(window), cx);
+        }
+        cx.notify();
+    }
+
+    fn set_side_padding(&mut self, pad: u32, window: &mut Window, cx: &mut Context<Self>) {
+        self.side_padding = pad;
+        self.save_layout_pref(cx, |p| p.reader_side_padding = pad, |r| r.side_padding = Some(pad));
+        if self.mode == Mode::Vertical {
+            self.release_all(Some(window), cx);
+            self.inflight.clear();
+            self.generation += 1;
+            self.strip.remeasure();
+            self.sync(Some(window), cx);
+        }
+        cx.notify();
+    }
+
+    fn set_warm_strength(&mut self, val: u32, cx: &mut Context<Self>) {
+        self.warm_strength = val;
+        self.save_layout_pref(cx, |p| p.reader_warm_strength = val, |r| r.warm_strength = Some(val));
+        cx.notify();
+    }
+
     /// `usize::MAX` opens the chapter at its last page.
     fn open_chapter(&mut self, index: usize, start: usize, cx: &mut Context<Self>) {
+        if self.chapter != index {
+            self.flush_session(cx);
+        }
         self.notice = None;
         self.release_all(None, cx);
         self.chapter = index;
+        self.split_step = false;
+        if !self.store.read(cx).prefs().reader_keep_zoom {
+            self.zoom = 1.;
+            self.decoded_zoom = 1.;
+        }
         self.pages.clear();
         self.page = 0;
         self.segments.clear();
@@ -610,11 +708,22 @@ impl Reader {
             start,
         );
         cx.spawn(async move |this, cx| {
-            // A downloaded chapter reads from disk, with no network at all.
-            let local = { let (source, chapter) = (source.clone(), chapter.clone()); cx.background_executor().spawn(async move { crate::downloads::local_pages(&source, &title, &chapter) }).await };
-            let result = match local {
-                Some(files) => Ok(Value::Array(files.into_iter().map(|f| json!({ "local": f })).collect())),
-                None => source.call(cx, "pages", json!({ "chapter": chapter })).await,
+            // Local source reads archives/folders directly; downloaded chapters read from disk.
+            let result = if source.id == crate::local::SOURCE_ID {
+                let path = PathBuf::from(chapter["url"].as_str().unwrap_or_default());
+                let pages = cx.background_executor().spawn(async move {
+                    crate::local::page_files(&path)
+                        .into_iter()
+                        .map(|entry| json!({ "local_archive": path.to_string_lossy().to_string(), "entry": entry }))
+                        .collect::<Vec<_>>()
+                }).await;
+                Ok(Value::Array(pages))
+            } else {
+                let local = { let (source, chapter) = (source.clone(), chapter.clone()); cx.background_executor().spawn(async move { crate::downloads::local_pages(&source, &title, &chapter) }).await };
+                match local {
+                    Some(files) => Ok(Value::Array(files.into_iter().map(|f| json!({ "local": f })).collect())),
+                    None => source.call(cx, "pages", json!({ "chapter": chapter })).await,
+                }
             };
             let _ = this.update(cx, |this, cx| {
                 if this.generation != generation {
@@ -654,8 +763,18 @@ impl Reader {
     }
 
     fn prev_chapter(&mut self, cx: &mut Context<Self>) {
-        if self.chapter + 1 < self.chapters.len() {
-            self.open_chapter(self.chapter + 1, 0, cx);
+        let skip_read = self.store.read(cx).prefs().reader_skip_read;
+        let flags = if skip_read {
+            self.store.read(cx).get(&self.source.id, self.manga["url"].as_str().unwrap_or_default()).map(|s| s.read_flags(&self.chapters)).unwrap_or_default()
+        } else {
+            vec![]
+        };
+        let mut idx = self.chapter + 1;
+        while idx < self.chapters.len() && skip_read && flags.get(idx).copied().unwrap_or(false) {
+            idx += 1;
+        }
+        if idx < self.chapters.len() {
+            self.open_chapter(idx, 0, cx);
         }
     }
 
@@ -689,12 +808,21 @@ impl Reader {
     }
 
     fn next_chapter(&mut self, cx: &mut Context<Self>) {
-        if self.chapter > 0 {
-            self.open_chapter(self.chapter - 1, 0, cx);
+        let skip_read = self.store.read(cx).prefs().reader_skip_read;
+        let flags = if skip_read {
+            self.store.read(cx).get(&self.source.id, self.manga["url"].as_str().unwrap_or_default()).map(|s| s.read_flags(&self.chapters)).unwrap_or_default()
         } else {
-            self.status = "You're on the latest chapter".into();
-            cx.notify();
+            vec![]
+        };
+        let mut idx = self.chapter;
+        while idx > 0 {
+            idx -= 1;
+            if !skip_read || !flags.get(idx).copied().unwrap_or(false) {
+                return self.open_chapter(idx, 0, cx);
+            }
         }
+        self.status = "You're on the latest chapter".into();
+        cx.notify();
     }
 
     fn append_next_chapter(&mut self, cx: &mut Context<Self>) {
@@ -710,13 +838,24 @@ impl Reader {
         let chapter = self.chapters[next_idx].clone();
         let title = self.manga["title"].as_str().unwrap_or_default().to_string();
         cx.spawn(async move |this, cx| {
-            let local = {
-                let (source, chapter) = (source.clone(), chapter.clone());
-                cx.background_executor().spawn(async move { crate::downloads::local_pages(&source, &title, &chapter) }).await
-            };
-            let result = match local {
-                Some(files) => Ok(Value::Array(files.into_iter().map(|f| json!({ "local": f })).collect())),
-                None => source.call(cx, "pages", json!({ "chapter": chapter })).await,
+            let result = if source.id == crate::local::SOURCE_ID {
+                let path = PathBuf::from(chapter["url"].as_str().unwrap_or_default());
+                let pages = cx.background_executor().spawn(async move {
+                    crate::local::page_files(&path)
+                        .into_iter()
+                        .map(|entry| json!({ "local_archive": path.to_string_lossy().to_string(), "entry": entry }))
+                        .collect::<Vec<_>>()
+                }).await;
+                Ok(Value::Array(pages))
+            } else {
+                let local = {
+                    let (source, chapter) = (source.clone(), chapter.clone());
+                    cx.background_executor().spawn(async move { crate::downloads::local_pages(&source, &title, &chapter) }).await
+                };
+                match local {
+                    Some(files) => Ok(Value::Array(files.into_iter().map(|f| json!({ "local": f })).collect())),
+                    None => source.call(cx, "pages", json!({ "chapter": chapter })).await,
+                }
             };
             let _ = this.update(cx, |this, cx| {
                 if this.strip_gen != strip_gen {
@@ -758,6 +897,15 @@ impl Reader {
         }
     }
 
+    fn window_for(&self, preload: u32) -> (usize, usize) {
+        let ahead = if preload == 0 {
+            self.window().1
+        } else {
+            preload as usize
+        };
+        (self.window().0, ahead)
+    }
+
     fn page_size(&self, i: usize, cx: &Context<Self>) -> Option<(u32, u32)> {
         if i >= self.pages.len() {
             return None;
@@ -781,6 +929,20 @@ impl Reader {
         if self.pages.is_empty() {
             return;
         }
+        // In single-page mode with split wide spreads enabled, step across both halves first.
+        if self.mode == Mode::Paged && self.split_wide && !self.double_page
+            && self.page_size(self.page, cx).is_some_and(is_wide)
+        {
+            if delta > 0 && !self.split_step {
+                self.split_step = true;
+                self.sync(Some(window), cx);
+                return cx.notify();
+            } else if delta < 0 && self.split_step {
+                self.split_step = false;
+                self.sync(Some(window), cx);
+                return cx.notify();
+            }
+        }
         let next = self.page as isize + delta;
         if next < 0 {
             if self.chapter + 1 < self.chapters.len() {
@@ -790,6 +952,7 @@ impl Reader {
             self.next_chapter(cx);
         } else {
             self.page = next as usize;
+            self.split_step = false;
             self.status = "Loading page…".into();
             self.sync(Some(window), cx);
             cx.notify();
@@ -926,7 +1089,8 @@ impl Reader {
             return;
         }
         self.save_progress(cx);
-        let (behind, ahead) = self.window();
+        let preload = self.store.read(cx).prefs().reader_preload;
+        let (behind, ahead) = self.window_for(preload);
         let lo = self.page.saturating_sub(behind);
         let hi = (self.page + ahead).min(len - 1);
         let outside: Vec<String> = (0..len).filter(|i| *i < lo || *i > hi).map(|i| self.key(i)).collect();
@@ -946,7 +1110,8 @@ impl Reader {
         if len == 0 {
             return;
         }
-        let (behind, ahead) = self.window();
+        let preload = self.store.read(cx).prefs().reader_preload;
+        let (behind, ahead) = self.window_for(preload);
         let lo = self.page.saturating_sub(behind);
         let hi = (self.page + ahead).min(len - 1);
         while self.inflight.len() < PARALLEL {
@@ -965,19 +1130,34 @@ impl Reader {
             return;
         }
         let seg = self.segment(self.page);
-        let ch = &self.chapters[seg.chapter];
+        let ch = self.chapters[seg.chapter].clone();
         let local_page = self.page.saturating_sub(seg.start);
+        if self.last_page_tracked != (seg.chapter, local_page) {
+            self.last_page_tracked = (seg.chapter, local_page);
+            self.session_pages += 1;
+        }
         let last_local = self.last_visible(cx).saturating_sub(seg.start).min(seg.len.saturating_sub(1));
-        let finished = seg.len > 0 && last_local + 1 >= seg.len;
+        let (mark_pct, auto_del, keep_bm) = {
+            let p = self.store.read(cx).prefs();
+            (if p.reader_mark_read_pct == 0 { 100 } else { p.reader_mark_read_pct }, p.auto_delete_read, p.auto_delete_keep_bookmarked)
+        };
+        let finished = seg.len > 0 && (last_local + 1) * 100 >= seg.len * mark_pct as usize;
+        let ch_url = ch["url"].as_str().unwrap_or_default().to_string();
         let progress = Progress {
-            chapter_url: ch["url"].as_str().unwrap_or_default().to_string(),
+            chapter_url: ch_url.clone(),
             chapter_name: ch["name"].as_str().unwrap_or("Chapter").to_string(),
             page: local_page,
             pages: seg.len,
             at: now_ms(),
         };
         let (source, manga, chapters) = (self.source.clone(), self.manga.clone(), self.chapters.clone());
-        self.store.update(cx, |store, cx| {
+        let (newly_finished, bookmarked) = self.store.update(cx, |store, cx| {
+            let was_read = store
+                .get(&source.id, manga["url"].as_str().unwrap_or_default())
+                .is_some_and(|s| s.marks.get(&ch_url) == Some(&true));
+            let bm = store
+                .get(&source.id, manga["url"].as_str().unwrap_or_default())
+                .is_some_and(|s| s.bookmarks.contains(&ch_url));
             store.update(&source.id, &source.name, &manga, cx, |s| {
                 if s.chapters.is_empty() {
                     s.chapters = chapters;
@@ -986,8 +1166,17 @@ impl Reader {
                     s.marks.insert(progress.chapter_url.clone(), true);
                 }
                 s.progress = Some(progress);
-            })
+            });
+            (finished && !was_read, bm)
         });
+        if newly_finished {
+            self.session_chapters += 1;
+            if auto_del && source.id != crate::local::SOURCE_ID && !(keep_bm && bookmarked) {
+                let title = manga["title"].as_str().unwrap_or_default().to_string();
+                let src = source.clone();
+                std::thread::spawn(move || crate::downloads::delete(&src, &title, &ch));
+            }
+        }
     }
 
     fn mark_finished(&mut self, last_on_screen: usize, cx: &mut Context<Self>) {
@@ -1039,16 +1228,26 @@ impl Reader {
         self.loading.insert(i, slot.clone());
         let incognito = self.store.read(cx).prefs().incognito;
         let filter = images::Filter::from_pref(&self.store.read(cx).prefs().reader_tint);
+        let crop = self.crop_borders;
+        let split_half = (mode == Mode::Paged && !self.double_page && self.split_wide && i == self.page)
+            .then_some(if self.rtl { self.split_step } else { !self.split_step });
         let session = page_cache::incognito_session();
         cx.spawn(async move |this, cx| {
             let result: Result<Picture, String> = async {
                 let cache_key = page.to_string();
                 let k = cache_key.clone();
-                let local = page["local"].as_str().map(PathBuf::from);
-                let cached = cx.background_executor().spawn(async move { match local {
-                    Some(file) => std::fs::read(file).ok(),
-                    None => if incognito { page_cache::get_incognito(&k) } else { page_cache::get(&k) },
-                } }).await;
+                let local_file = page["local"].as_str().map(PathBuf::from);
+                let local_arc = page["local_archive"].as_str().map(|p| (PathBuf::from(p), page["entry"].as_str().unwrap_or_default().to_string()));
+                let cached = cx.background_executor().spawn(async move {
+                    if let Some((archive, entry)) = local_arc {
+                        crate::local::read_page_bytes(&archive, &entry).ok()
+                    } else {
+                        match local_file {
+                            Some(file) => std::fs::read(file).ok(),
+                            None => if incognito { page_cache::get_incognito(&k) } else { page_cache::get(&k) },
+                        }
+                    }
+                }).await;
                 let bytes = match cached {
                     Some(bytes) => bytes,
                     None => {
@@ -1074,8 +1273,8 @@ impl Reader {
                 cx.background_executor()
                     .spawn(async move {
                         let result = match mode {
-                            Mode::Paged => images::decode_bytes(bytes, images::fit_filtered(w as u32, h as u32, filter)).await,
-                            Mode::Vertical => images::decode_bytes(bytes, images::fit_width_filtered(w as u32, filter)).await,
+                            Mode::Paged => images::decode_bytes(bytes, images::fit_transformed(w as u32, h as u32, filter, crop, split_half)).await,
+                            Mode::Vertical => images::decode_bytes(bytes, images::fit_width_transformed(w as u32, filter, crop)).await,
                         };
                         if result.is_err() {
                             page_cache::remove(&cache_key); // an error page, not an image
@@ -1384,32 +1583,139 @@ impl Reader {
                 .child(div().flex().items_center().gap(crate::u(6.)).child(label).children(badge))
                 .child(options)
         };
+        let tab = self.layout_tab;
+        let tabs = div()
+            .flex()
+            .gap(crate::u(4.))
+            .p(crate::u(3.))
+            .rounded(crate::u(9.))
+            .bg(theme::with_alpha(theme::bg(), 0x80))
+            .children(["Layout", "Colour", "Controls"].into_iter().enumerate().map(|(ti, lbl)| {
+                let on = tab == ti;
+                div()
+                    .id(SharedString::from(format!("ltab-{ti}")))
+                    .flex_1()
+                    .py(crate::u(5.))
+                    .rounded(crate::u(7.))
+                    .flex()
+                    .justify_center()
+                    .text_size(crate::u(12.))
+                    .font_weight(if on { gpui::FontWeight::SEMIBOLD } else { gpui::FontWeight::MEDIUM })
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(rgb(theme::surface())).text_color(rgb(theme::text())))
+                    .when(!on, |d| d.text_color(rgb(theme::muted())).hover(|s| s.text_color(rgb(theme::text()))))
+                    .child(lbl)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.layout_tab = ti;
+                        cx.notify();
+                    }))
+            }));
+        let crop_opts = options()
+            .child(option("crop-off", "Off", !self.crop_borders).on_click(cx.listener(|this, _, window, cx| this.set_crop_borders(false, window, cx))))
+            .child(option("crop-on", "On", self.crop_borders).on_click(cx.listener(|this, _, window, cx| this.set_crop_borders(true, window, cx))));
+        let split_opts = (paged && !self.double_page).then(|| {
+            options()
+                .child(option("sw-off", "Off", !self.split_wide).on_click(cx.listener(|this, _, window, cx| this.set_split_wide(false, window, cx))))
+                .child(option("sw-on", "On", self.split_wide).on_click(cx.listener(|this, _, window, cx| this.set_split_wide(true, window, cx))))
+        });
+        let pad_opts = (!paged).then(|| {
+            options().children([(0u32, "0%"), (5, "5%"), (10, "10%"), (15, "15%"), (20, "20%")].map(|(p, lbl)| {
+                option(SharedString::from(format!("sp-{p}")), lbl, self.side_padding == p).on_click(cx.listener(move |this, _, window, cx| this.set_side_padding(p, window, cx)))
+            }))
+        });
+        let warm_opts = (tint_now == "warm").then(|| {
+            let eff = if self.warm_strength == 0 { 28 } else { self.warm_strength };
+            options().children([(18u32, "Light"), (28, "Soft"), (40, "Med"), (52, "Strong")].map(|(v, lbl)| {
+                option(SharedString::from(format!("ws-{v}")), lbl, eff == v).on_click(cx.listener(move |this, _, _, cx| this.set_warm_strength(v, cx)))
+            }))
+        });
+        let zones_now = prefs.reader_tap_zones.clone();
+        let zone_opts = options().children(TAP_ZONES.map(|(val, lbl)| {
+            option(SharedString::from(format!("tz-{lbl}")), lbl, zones_now == val).on_click(cx.listener(move |this, _, _, cx| {
+                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_tap_zones = val.to_string()));
+                cx.notify();
+            }))
+        }));
+        let zone_preview = {
+            let (l_col, m_col, r_col) = (0xE07A5F, 0x6B7280, 0x4C9BFF);
+            let cell = |col: u32, lbl: &'static str| {
+                div().flex_1().h(crate::u(28.)).rounded(crate::u(4.)).bg(theme::with_alpha(col, 0x3A)).border_1().border_color(theme::with_alpha(col, 0x99)).flex().items_center().justify_center().text_size(crate::u(10.)).font_family(crate::fonts::mono()).text_color(rgb(theme::text())).child(lbl)
+            };
+            div().flex().gap(crate::u(4.)).w_full().pt(crate::u(4.)).map(|d| match zones_now.as_str() {
+                "none" => d.child(cell(m_col, "MENU ONLY")),
+                "kindle" => d.child(div().w(relative(0.22)).child(cell(l_col, "◀"))).child(div().flex_1().flex().flex_col().gap(crate::u(3.)).child(div().h(crate::u(11.)).rounded(crate::u(3.)).bg(theme::with_alpha(m_col, 0x3A))).child(div().flex_1().child(cell(r_col, "NEXT ▶")))),
+                _ => d.child(cell(l_col, "PREV")).child(cell(m_col, "MENU")).child(cell(r_col, "NEXT")),
+            })
+        };
+        let content: Vec<AnyElement> = match tab {
+            1 => vec![
+                row("Background", "", bg_opts).into_any_element(),
+                row("Brightness", "", brightness).into_any_element(),
+                row("Colour filter", "", tints).into_any_element(),
+            ]
+            .into_iter()
+            .chain(warm_opts.map(|o| row("Warm strength", "", o).into_any_element()))
+            .collect(),
+            2 => {
+                let mut rows = vec![
+                    row("Tap zones", "", zone_opts).into_any_element(),
+                    zone_preview.into_any_element(),
+                    row("Corner HUD", "H", hud_opts).into_any_element(),
+                ];
+                if let Some(o) = scroll_speed {
+                    rows.push(row("Scroll speed", "A", o).into_any_element());
+                }
+                rows
+            }
+            _ => {
+                let mut rows = vec![row("Save to", "", per_series_opts).into_any_element(), row("Reading", "V", reading).into_any_element()];
+                if let Some(o) = pages {
+                    rows.push(row("Pages", "D", o).into_any_element());
+                }
+                if let Some(o) = scale {
+                    rows.push(row("Scale", "", o).into_any_element());
+                }
+                if let Some(o) = col_w {
+                    rows.push(row("Width", "", o).into_any_element());
+                }
+                if let Some(o) = pad_opts {
+                    rows.push(row("Side pad", "", o).into_any_element());
+                }
+                if let Some(o) = gaps {
+                    rows.push(row("Gap", "G", o).into_any_element());
+                }
+                if let Some(o) = shift {
+                    rows.push(row("Offset", "O", o).into_any_element());
+                }
+                if let Some(o) = split_opts {
+                    rows.push(row("Split wide", "", o).into_any_element());
+                }
+                rows.push(row("Crop borders", "", crop_opts).into_any_element());
+                rows
+            }
+        };
         let panel = panel("layout-menu")
-            .w(crate::u(500.))
+            .bg(theme::with_alpha(theme::surface(), 0xEE))
+            .w(crate::u(410.))
             .max_w(self.viewport.width - crate::u(32.))
-            .max_h(self.viewport.height * 0.72)
+            .max_h(self.viewport.height * 0.65)
             .overflow_y_scroll()
-            .px(crate::u(16.))
-            .py(crate::u(14.))
+            .px(crate::u(14.))
+            .py(crate::u(12.))
             .flex()
             .flex_col()
             .gap(crate::u(8.))
             .text_size(crate::u(13.))
-            .child(row("Save settings to", "", per_series_opts))
+            .child(tabs)
             .child(div().h(px(1.)).bg(rgb(theme::rule())))
-            .child(row("Reading", "V", reading))
-            .children(pages.map(|o| row("Pages", "D", o)))
-            .children(scale.map(|o| row("Scale", "", o)))
-            .children(col_w.map(|o| row("Column width", "", o)))
-            .children(gaps.map(|o| row("Gap", "G", o)))
-            .children(shift.map(|o| row("Shift pairs", "O", o)))
-            .children(scroll_speed.map(|o| row("Scroll speed", "A", o)))
-            .child(div().h(px(1.)).bg(rgb(theme::rule())))
-            .child(row("Background", "", bg_opts))
-            .child(row("Brightness", "", brightness))
-            .child(row("Colour filter", "", tints))
-            .child(row("Corner HUD", "H", hud_opts));
-        above_bar(panel)
+            .children(content);
+        // Anchor bottom-right above the bar so the manga artwork stays unobstructed.
+        div()
+            .absolute()
+            .right(crate::u(if paged { 28. } else { 72. }))
+            .bottom(crate::u(84.))
+            .child(panel)
+            .into_any_element()
     }
 
     fn keys_panel(&self) -> AnyElement {
@@ -1995,10 +2301,10 @@ impl Render for Reader {
             }
         }
 
-        // A newly turned page starts at its top
+        // A newly turned page starts at its top or center depending on zoom_start.
         if self.shown != (self.chapter, self.page) {
             self.shown = (self.chapter, self.page);
-            self.pan.y = 1e9;
+            self.pan.y = if self.store.read(cx).prefs().reader_zoom_start == "center" { 0. } else { 1e9 };
         }
         if self.mode == Mode::Vertical {
             self.pan.x = clamp_pan(self.pan.x, self.column_width() * self.zoom, f32::from(self.viewport.width));
@@ -2108,10 +2414,16 @@ impl Render for Reader {
             Mode::Vertical if len == 0 => div()
                 .size_full()
                 .flex()
+                .flex_col()
+                .gap(crate::u(14.))
                 .items_center()
                 .justify_center()
                 .text_color(rgb(theme::muted()))
-                .child(self.status.clone())
+                .child(if self.status.starts_with("Loading") { spinner(0, None) } else { div().child(self.status.clone()).into_any_element() })
+                .when(!self.status.starts_with("Loading") && !self.chapters.is_empty(), |d| {
+                    let ch = self.chapter;
+                    d.child(pill("retry-ch", "Retry", false).on_click(cx.listener(move |this, _, _, cx| this.open_chapter(ch, 0, cx))))
+                })
                 .into_any_element(),
             Mode::Vertical => {
                 let this = cx.entity();
@@ -2160,6 +2472,7 @@ impl Render for Reader {
             _ => 0,
         };
         let warm_tint = prefs.reader_tint == "warm";
+        let warm_alpha = if self.warm_strength == 0 { 28u32 } else { self.warm_strength }.clamp(10, 80);
         let show_hud = prefs.reader_hud;
         let tap_zones = prefs.reader_tap_zones.clone();
         let bookmarked = self.current_bookmarked(cx);
@@ -2178,7 +2491,7 @@ impl Render for Reader {
             .bg(rgb(reader_bg))
             .text_color(rgb(reader_fg))
             .child(body)
-            .when(warm_tint, |d| d.child(div().absolute().inset_0().bg(gpui::rgba(0xE8A85028))))
+            .when(warm_tint, |d| d.child(div().absolute().inset_0().bg(gpui::rgba(0xE8A85000 | warm_alpha))))
             .when(dim_alpha > 0, |d| d.child(div().absolute().inset_0().bg(theme::with_alpha(0x000000, dim_alpha))))
             .child(wheel);
         if self.mode == Mode::Paged {
@@ -2389,7 +2702,7 @@ impl Render for Reader {
                         .bg(rgb(theme::surface()))
                         .border_1()
                         .border_color(rgb(theme::line()))
-                        .child(button("prev-ch", false).child("‹").when(!has_prev, |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
+                        .child(button("prev-ch", false).text_color(rgb(theme::text())).child("‹").when(!has_prev, |d| d.opacity(0.35)).on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
                             this.prev_chapter(cx)
                         })))
@@ -2412,7 +2725,7 @@ impl Render for Reader {
                                     this.toggle_menu(Menu::Chapters, cx)
                                 }))
                         })
-                        .child(button("next-ch", false).child("›").when(!has_next, |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
+                        .child(button("next-ch", false).text_color(rgb(theme::text())).child("›").when(!has_next, |d| d.opacity(0.35)).on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
                             if this.chapter > 0 {
                                 this.next_chapter(cx)

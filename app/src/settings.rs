@@ -118,6 +118,18 @@ pub struct Settings {
     /// Used for animating category sliding.
     cat_moves: usize,
     cat_w: Rc<Cell<f32>>,
+    last_page: usize,
+    custom_open: bool,
+    custom_name: Entity<TextInput>,
+    custom_bg: Entity<TextInput>,
+    custom_surface: Entity<TextInput>,
+    custom_accent: Entity<TextInput>,
+    custom_import: Entity<TextInput>,
+    custom_light: bool,
+    custom_note: String,
+    pin_input: Entity<TextInput>,
+    pin_note: String,
+    auto_backup_note: String,
     scroll: gpui::ScrollHandle,
     font_scroll: gpui::UniformListScrollHandle,
 }
@@ -167,7 +179,57 @@ impl Settings {
         }
         let font_search = plain("Search Google Fonts", "", cx);
         cx.observe(&font_search, |this, _, cx| this.filter_fonts(cx)).detach();
-        Settings { scroll: Default::default(), font_scroll: Default::default(), store, page: 0, covers_cleared: false, pages_cleared: false, sync_host, sync_key, solver, new_category, editing_cat: None, rename_cat, disk_usage: None, disk_loading: false, disk_dir: String::new(), signing_in: None, track_note: String::new(), login_open: None, login_user, login_pass, backup_note: String::new(), font_open: None, font_files: vec![], font_matches: vec![], font_search, downloading: vec![], font_failed: None, cat_drag: None, cat_moves: 0, cat_w: Default::default(), }
+        let custom_name = plain("Theme name", "Midnight", cx);
+        let custom_bg = plain("#10141E", "#10141E", cx);
+        let custom_surface = plain("#192030", "#192030", cx);
+        let custom_accent = plain("#4C9BFF", "#4C9BFF", cx);
+        let custom_import = plain("Paste theme JSON…", "", cx);
+        let pin_input = plain("Enter PIN", "", cx);
+        pin_input.update(cx, |i, _| i.secret = true);
+        Settings {
+            scroll: Default::default(),
+            font_scroll: Default::default(),
+            store,
+            page: 0,
+            last_page: usize::MAX,
+            covers_cleared: false,
+            pages_cleared: false,
+            sync_host,
+            sync_key,
+            solver,
+            new_category,
+            editing_cat: None,
+            rename_cat,
+            disk_usage: None,
+            disk_loading: false,
+            disk_dir: String::new(),
+            signing_in: None,
+            track_note: String::new(),
+            login_open: None,
+            login_user,
+            login_pass,
+            backup_note: String::new(),
+            font_open: None,
+            font_files: vec![],
+            font_matches: vec![],
+            font_search,
+            downloading: vec![],
+            font_failed: None,
+            cat_drag: None,
+            cat_moves: 0,
+            cat_w: Default::default(),
+            custom_open: false,
+            custom_name,
+            custom_bg,
+            custom_surface,
+            custom_accent,
+            custom_import,
+            custom_light: false,
+            custom_note: String::new(),
+            pin_input,
+            pin_note: String::new(),
+            auto_backup_note: String::new(),
+        }
     }
 
     fn add_category(&mut self, cx: &mut Context<Self>) {
@@ -411,6 +473,127 @@ impl Settings {
         cx.refresh_windows();
     }
 
+    fn pick_local_dir(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Choose local source folder".into()) });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            let _ = this.update(cx, |this, cx| {
+                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.local_dir = crate::portable::stored(&path)));
+            });
+        })
+        .detach();
+    }
+
+    fn pick_backup_dir(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Choose backup folder".into()) });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            let _ = this.update(cx, |this, cx| {
+                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.auto_backup_dir = crate::portable::stored(&path)));
+            });
+        })
+        .detach();
+    }
+
+    fn create_custom_theme(&mut self, cx: &mut Context<Self>) {
+        let name = self.custom_name.read(cx).text.trim().to_string();
+        if name.is_empty() {
+            self.custom_note = "Enter a theme name.".into();
+            return cx.notify();
+        }
+        let Some(bg) = theme::parse_hex_color(&self.custom_bg.read(cx).text) else {
+            self.custom_note = "Background must be a 6-digit hex colour like #10141E.".into();
+            return cx.notify();
+        };
+        let Some(surface) = theme::parse_hex_color(&self.custom_surface.read(cx).text) else {
+            self.custom_note = "Surface must be a 6-digit hex colour like #192030.".into();
+            return cx.notify();
+        };
+        let Some(accent) = theme::parse_hex_color(&self.custom_accent.read(cx).text) else {
+            self.custom_note = "Accent must be a 6-digit hex colour like #4C9BFF.".into();
+            return cx.notify();
+        };
+        let slug: String = name.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+        let id = format!("custom-{slug}");
+        let mut list = theme::custom_themes();
+        list.retain(|t| t.id != id);
+        list.push(theme::CustomTheme::from_palette(id.clone(), name, self.custom_light, bg, surface, accent));
+        let json = serde_json::to_string(&list).unwrap_or_default();
+        theme::set_custom_themes(&json);
+        self.store.update(cx, |s, cx| {
+            s.edit_prefs(cx, |p| {
+                p.custom_themes_json = json;
+                p.theme = id.clone();
+                p.accent.clear();
+            })
+        });
+        theme::apply(&id, "");
+        self.custom_note = "Custom theme created and applied.".into();
+        cx.refresh_windows();
+    }
+
+    fn delete_custom_theme(&mut self, id: String, cx: &mut Context<Self>) {
+        let mut list = theme::custom_themes();
+        list.retain(|t| t.id != id);
+        let json = serde_json::to_string(&list).unwrap_or_default();
+        theme::set_custom_themes(&json);
+        let (next_theme, next_accent) = {
+            let p = self.store.read(cx).prefs();
+            (if p.theme == id { "nano".into() } else { p.theme.clone() }, p.accent.clone())
+        };
+        self.store.update(cx, |s, cx| {
+            s.edit_prefs(cx, |p| {
+                p.custom_themes_json = json;
+                p.theme = next_theme.clone();
+            })
+        });
+        theme::apply(&next_theme, &next_accent);
+        cx.refresh_windows();
+    }
+
+    fn import_custom_theme(&mut self, cx: &mut Context<Self>) {
+        let raw = self.custom_import.read(cx).text.trim().to_string();
+        let parsed: theme::CustomTheme = match serde_json::from_str(&raw) {
+            Ok(t) => t,
+            Err(e) => {
+                self.custom_note = format!("Invalid theme JSON: {e}");
+                return cx.notify();
+            }
+        };
+        let id = parsed.id.clone();
+        let mut list = theme::custom_themes();
+        list.retain(|t| t.id != id);
+        list.push(parsed);
+        let json = serde_json::to_string(&list).unwrap_or_default();
+        theme::set_custom_themes(&json);
+        self.store.update(cx, |s, cx| {
+            s.edit_prefs(cx, |p| {
+                p.custom_themes_json = json;
+                p.theme = id.clone();
+                p.accent.clear();
+            })
+        });
+        theme::apply(&id, "");
+        self.custom_import.update(cx, |i, cx| i.clear(cx));
+        self.custom_note = "Imported theme and applied.".into();
+        cx.refresh_windows();
+    }
+
+    fn set_pin(&mut self, cx: &mut Context<Self>) {
+        let pin = self.pin_input.read(cx).text.trim().to_string();
+        if pin.len() < 4 {
+            self.pin_note = "Use at least 4 characters for the PIN.".into();
+            return cx.notify();
+        }
+        let hash = crate::store::pin_hash(&pin);
+        self.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.privacy_pin_hash = hash));
+        self.pin_input.update(cx, |i, cx| i.clear(cx));
+        self.pin_note = "Privacy PIN saved.".into();
+        cx.notify();
+    }
+
     fn sync_now(&mut self, cx: &mut Context<Self>) {
         let (host, key) = (self.sync_host.read(cx).text.clone(), self.sync_key.read(cx).text.clone());
         self.store.update(cx, |s, cx| s.set_sync_account(&host, &key, cx));
@@ -425,7 +608,9 @@ impl Render for Settings {
         }
 
         let folder = crate::downloads::dir().map(|d| d.display().to_string()).unwrap_or_default();
-        if self.page == 3 && !self.disk_loading && (self.disk_usage.is_none() || self.disk_dir != folder) {
+        let entered_storage = self.page == 3 && self.last_page != 3;
+        self.last_page = self.page;
+        if self.page == 3 && !self.disk_loading && (entered_storage || self.disk_usage.is_none() || self.disk_dir != folder) {
             self.refresh_disk_usage(folder.clone(), cx);
         }
         let usage = self.disk_usage;
@@ -434,19 +619,80 @@ impl Render for Settings {
             None if self.disk_loading => " Calculating size…".into(),
             None => String::new(),
         };
+        let total_used = usage.map(|(a, b, c)| a + b + c).unwrap_or(0);
+        let usage_bar = {
+            let (dl, cv, pg) = usage.unwrap_or((0, 0, 0));
+            let denom = total_used.max(1) as f32;
+            let bar = if total_used == 0 {
+                div().w_full().h(u(8.)).rounded(u(4.)).bg(rgb(theme::hover()))
+            } else {
+                div()
+                    .w_full()
+                    .h(u(8.))
+                    .rounded(u(4.))
+                    .bg(rgb(theme::hover()))
+                    .overflow_hidden()
+                    .flex()
+                    .when(dl > 0, |d| d.child(div().h_full().w(gpui::relative((dl as f32 / denom).max(0.02))).bg(rgb(theme::accent()))))
+                    .when(cv > 0, |d| d.child(div().h_full().w(gpui::relative((cv as f32 / denom).max(0.02))).bg(rgb(0x4C9BFF))))
+                    .when(pg > 0, |d| d.child(div().h_full().w(gpui::relative((pg as f32 / denom).max(0.02))).bg(rgb(0x34D399))))
+            };
+            let legend = |color: u32, name: &'static str, bytes: Option<u64>| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(u(6.))
+                    .text_size(u(12.))
+                    .text_color(rgb(theme::muted()))
+                    .child(div().size(u(8.)).rounded(u(2.)).bg(rgb(color)))
+                    .child(format!("{name}: {}", bytes.map(crate::downloads::format_bytes).unwrap_or_else(|| "…".into())))
+            };
+            div()
+                .w_full()
+                .py(u(14.))
+                .flex()
+                .flex_col()
+                .gap(u(10.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(label("Disk usage", if usage.is_some() { format!("Total used: {}", crate::downloads::format_bytes(total_used)) } else { "Calculating sizes…".into() }))
+                        .child(small_button("disk-refresh", if self.disk_loading { "Scanning…" } else { "Refresh" }, false).on_click(cx.listener(|this, _, _, cx| {
+                            let d = crate::downloads::dir().map(|p| p.display().to_string()).unwrap_or_default();
+                            this.refresh_disk_usage(d, cx);
+                        }))),
+                )
+                .child(bar)
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(u(16.))
+                        .child(legend(theme::accent(), "Downloads", usage.map(|u| u.0)))
+                        .child(legend(0x4C9BFF, "Cover cache", usage.map(|u| u.1)))
+                        .child(legend(0x34D399, "Page cache", usage.map(|u| u.2))),
+                )
+        };
         let clear = small_button("covers-clear", if self.covers_cleared { "Cleared" } else { "Clear" }, false).on_click(cx.listener(|this, _, _, cx| {
             crate::covers::clear_cache();
             this.covers_cleared = true;
             this.disk_usage = None;
             cx.notify();
         }));
+        let open_covers = small_button("covers-open", "Open", false).on_click(|_, _, _| {
+            if let Some(d) = crate::covers::cache_dir() {
+                crate::open_folder(d);
+            }
+        });
         let storage = row(
             "Cover cache",
             format!(
                 "Covers are kept for a week, so sites aren’t asked (or verified) again. Clear to fetch every cover fresh.{}",
                 size_note(usage.map(|u| u.1))
             ),
-            div().child(clear),
+            div().child(open_covers).child(clear),
         );
         let cap = self.store.read(cx).page_cache_mb();
         let caps = crate::page_cache::CAPS_MB.map(|mb| {
@@ -462,10 +708,15 @@ impl Render for Settings {
             this.disk_usage = None;
             cx.notify();
         }));
+        let open_pages = small_button("pages-open", "Open", false).on_click(|_, _, _| {
+            if let Some(d) = crate::page_cache::dir() {
+                crate::open_folder(d);
+            }
+        });
         let pages = row(
             "Page cache",
             format!("Read pages stay on disk, up to the limit.{}", size_note(usage.map(|u| u.2))),
-            div().children(caps).child(clear_pages),
+            div().flex_wrap().children(caps).child(open_pages).child(clear_pages),
         );
 
         let (categories, default_cat, hidden_cats, cat_counts) = {
@@ -652,8 +903,43 @@ impl Render for Settings {
             "Downloads folder",
             format!("{folder}. Chapters already downloaded stay where they are."),
             div()
+                .child(small_button("folder-open", "Open", false).on_click(|_, _, _| {
+                    if let Some(d) = crate::downloads::dir() {
+                        crate::open_folder(&d);
+                    }
+                }))
                 .child(small_button("folder-change", "Change", false).on_click(cx.listener(|this, _, _, cx| this.pick_downloads(cx))))
                 .children(custom.then(|| small_button("folder-reset", "Default", false).on_click({ let store = self.store.clone(); move |_, _, cx| set_downloads(&store, cx, |p| p.download_dir.clear()) }))),
+        );
+        let (dl_conc, auto_del, auto_del_keep) = {
+            let p = self.store.read(cx).prefs();
+            (if p.download_concurrency == 0 { 2 } else { p.download_concurrency }, p.auto_delete_read, p.auto_delete_keep_bookmarked)
+        };
+        let concurrency_row = row(
+            "Parallel downloads",
+            "How many chapters download simultaneously.",
+            div().children([1u32, 2, 3, 4].map(|n| {
+                let store = self.store.clone();
+                small_button(("dl-conc", n as usize), n.to_string(), dl_conc == n)
+                    .on_click(move |_, _, cx| {
+                        crate::downloads::set_concurrency(n);
+                        store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.download_concurrency = n));
+                    })
+            })),
+        );
+        let auto_delete_row = row(
+            "Auto-delete read chapters",
+            "Remove downloaded chapter files automatically after you finish reading them.",
+            div()
+                .child(small_button("adel-off", "Off", !auto_del).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.auto_delete_read = false)) }))
+                .child(small_button("adel-on", "On", auto_del).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.auto_delete_read = true)) })),
+        );
+        let auto_delete_keep_row = row(
+            "Keep bookmarked chapters",
+            "Skip auto-deletion when a chapter is bookmarked.",
+            div()
+                .child(small_button("adel-keep-off", "Off", !auto_del_keep).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.auto_delete_keep_bookmarked = false)) }))
+                .child(small_button("adel-keep-on", "On", auto_del_keep).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.auto_delete_keep_bookmarked = true)) })),
         );
         let kind = row(
             "Download format",
@@ -704,9 +990,13 @@ impl Render for Settings {
                 div().mt(u(4.)).pt(u(10.)).border_t_1().border_color(rgb(theme::rule())).child(toggle(
                     "nsfw-mixed",
                     "Include mixed sources",
-                    "Extensions that offer 18+ sources next to regular ones, like MangaDex, can't be split, so the whole extension counts.",
+                    if nsfw.all || nsfw.library || nsfw.updates || nsfw.history || nsfw.downloaded || nsfw.sources || nsfw.extensions {
+                        "Extensions that offer 18+ sources next to regular ones, like MangaDex, can't be split, so the whole extension counts."
+                    } else {
+                        "Turn on at least one area toggle above for this filter to take effect."
+                    },
                     nsfw.mixed,
-                    false,
+                    !(nsfw.all || nsfw.library || nsfw.updates || nsfw.history || nsfw.downloaded || nsfw.sources || nsfw.extensions),
                     false,
                     |n| n.mixed = !n.mixed,
                     self.store.clone(),
@@ -779,6 +1069,84 @@ impl Render for Settings {
                 .child(small_button("src-badge-off", "Off", !src_badge).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.show_source_badge = false)) }))
                 .child(small_button("src-badge-on", "On", src_badge).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.show_source_badge = true)) })),
         );
+        let (hide_unread, show_lang, show_status, scan_disp, auto_link, auto_up_h, skip_comp, skip_unr, skip_ns, local_custom, pin_set) = {
+            let p = self.store.read(cx).prefs();
+            (p.hide_unread_badge, p.show_lang_badge, p.show_status_badge, p.scanlator_display.clone(), p.auto_link_tracker, p.auto_update_hours, p.update_skip_completed, p.update_skip_with_unread, p.update_skip_not_started, !p.local_dir.is_empty(), !p.privacy_pin_hash.is_empty())
+        };
+        let local_path = self.store.read(cx).local_dir();
+        let extra_badges = row(
+            "Extra cover badges",
+            "Toggle unread count, language, and status pills on Library covers.",
+            div()
+                .flex_wrap()
+                .child(small_button("b-unread", if !hide_unread { "✓ Unread" } else { "Unread" }, !hide_unread).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.hide_unread_badge = !p.hide_unread_badge)) }))
+                .child(small_button("b-lang", if show_lang { "✓ Language" } else { "Language" }, show_lang).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.show_lang_badge = !p.show_lang_badge)) }))
+                .child(small_button("b-status", if show_status { "✓ Status" } else { "Status" }, show_status).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.show_status_badge = !p.show_status_badge)) })),
+        );
+        let scanlator_row = row(
+            "Scanlator display",
+            "How scanlation groups appear on chapter rows.",
+            div().children([("", "Full"), ("title", "Group only"), ("compact", "Hidden")].map(|(val, lbl)| {
+                let store = self.store.clone();
+                small_button(SharedString::from(format!("scan-{lbl}")), lbl, scan_disp == val)
+                    .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.scanlator_display = val.to_string())))
+            })),
+        );
+        let auto_link_row = row(
+            "Auto-link tracker",
+            "Open the tracking picker automatically when adding a new series to your library.",
+            div()
+                .child(small_button("alink-off", "Off", !auto_link).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.auto_link_tracker = false)) }))
+                .child(small_button("alink-on", "On", auto_link).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.auto_link_tracker = true)) })),
+        );
+        let auto_update_row = row(
+            "Automatic library refresh",
+            "Check sources for new chapters on a schedule while NanoYomi+ is open.",
+            div().children([(0u32, "Off"), (12, "12h"), (24, "Daily"), (72, "3 days")].map(|(h, lbl)| {
+                let store = self.store.clone();
+                small_button(("aup", h as usize), lbl, auto_up_h == h)
+                    .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.auto_update_hours = h)))
+            })),
+        );
+        let smart_updates = row(
+            "Smart update filters",
+            "Skip series during library refreshes to keep updates fast.",
+            div()
+                .flex_wrap()
+                .child(small_button("su-comp", if skip_comp { "✓ Completed" } else { "Completed" }, skip_comp).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.update_skip_completed = !p.update_skip_completed)) }))
+                .child(small_button("su-unr", if skip_unr { "✓ Has unread" } else { "Has unread" }, skip_unr).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.update_skip_with_unread = !p.update_skip_with_unread)) }))
+                .child(small_button("su-ns", if skip_ns { "✓ Not started" } else { "Not started" }, skip_ns).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.update_skip_not_started = !p.update_skip_not_started)) })),
+        );
+        let local_source_row = row(
+            "Local source folder",
+            format!("{}. Place series subfolders with .cbz/.zip files or image folders inside.", local_path.display()),
+            div()
+                .child(small_button("local-open", "Open", false).on_click(move |_, _, _| crate::open_folder(&local_path)))
+                .child(small_button("local-change", "Change", false).on_click(cx.listener(|this, _, _, cx| this.pick_local_dir(cx))))
+                .children(local_custom.then(|| small_button("local-reset", "Default", false).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.local_dir.clear())) }))),
+        );
+        let privacy_pin_row = div()
+            .w_full()
+            .py(u(14.))
+            .flex()
+            .flex_col()
+            .gap(u(10.))
+            .child(label("Hidden categories PIN", if pin_set { "PIN protection is enabled when revealing hidden categories." } else { "Optional PIN required before revealing hidden categories in the Library." }))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(u(8.))
+                    .child(div().w(u(200.)).child(self.pin_input.clone()))
+                    .child(small_button("pin-save", if pin_set { "Update PIN" } else { "Set PIN" }, true).on_click(cx.listener(|this, _, _, cx| this.set_pin(cx))))
+                    .children(pin_set.then(|| small_button("pin-clear", "Remove PIN", false).on_click(cx.listener(|this, _, _, cx| {
+                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.privacy_pin_hash.clear()));
+                        this.pin_note = "Privacy PIN removed.".into();
+                        cx.notify();
+                    })))),
+            )
+            .when(!self.pin_note.is_empty(), |d| d.child(div().text_size(u(12.5)).text_color(rgb(theme::accent_text())).child(self.pin_note.clone())));
         let prefs = self.store.read(cx).prefs();
         let current = (prefs.vertical_reader, prefs.right_to_left && !prefs.vertical_reader);
         let mode_chip = |id: &'static str, label: &'static str, value: (bool, bool), store: Entity<Store>| {
@@ -924,6 +1292,93 @@ impl Render for Settings {
         let full_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
             small_button(id, label, full == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_fullscreen = value)))
         };
+        let (crop_b, split_w, keep_z, z_start, preload_n, mark_pct, side_pad, dis_vzoom, warm_str, skip_read_ch, skip_filt_ch) = {
+            let p = self.store.read(cx).prefs();
+            (p.reader_crop_borders, p.reader_split_wide, p.reader_keep_zoom, p.reader_zoom_start.clone(), p.reader_preload, p.reader_mark_read_pct, p.reader_side_padding, p.reader_disable_vertical_zoom, p.reader_warm_strength, p.reader_skip_read, p.reader_skip_filtered)
+        };
+        let crop_row = row(
+            "Crop white/black borders",
+            "Automatically trim uniform outer margins around manga pages.",
+            div()
+                .child(small_button("crop-off", "Off", !crop_b).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_crop_borders = false)) }))
+                .child(small_button("crop-on", "On", crop_b).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_crop_borders = true)) })),
+        );
+        let split_row = row(
+            "Split wide spreads",
+            "Show double-page scans as two separate halves in single-page mode, respecting RTL/LTR.",
+            div()
+                .child(small_button("split-off", "Off", !split_w).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_split_wide = false)) }))
+                .child(small_button("split-on", "On", split_w).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_split_wide = true)) })),
+        );
+        let zoom_start_row = row(
+            "Zoom start position",
+            "Where oversized paged scans align initially.",
+            div().children([("", "Fit"), ("top", "Top"), ("center", "Center")].map(|(val, lbl)| {
+                let store = self.store.clone();
+                small_button(SharedString::from(format!("zs-{lbl}")), lbl, z_start == val)
+                    .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_zoom_start = val.to_string())))
+            })),
+        );
+        let keep_zoom_row = row(
+            "Keep zoom across pages",
+            "Preserve your current zoom level when turning pages.",
+            div()
+                .child(small_button("kz-off", "Off", !keep_z).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_keep_zoom = false)) }))
+                .child(small_button("kz-on", "On", keep_z).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_keep_zoom = true)) })),
+        );
+        let preload_eff = if preload_n == 0 { 3 } else { preload_n };
+        let preload_row = row(
+            "Preload pages ahead",
+            "Number of upcoming pages fetched in the background while reading.",
+            div().children([2u32, 3, 5, 8].map(|n| {
+                let store = self.store.clone();
+                small_button(("pl", n as usize), n.to_string(), preload_eff == n)
+                    .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_preload = n)))
+            })),
+        );
+        let mark_eff = if mark_pct == 0 { 100 } else { mark_pct };
+        let mark_pct_row = row(
+            "Mark chapter read at",
+            "Automatically mark a chapter read once you reach this percentage.",
+            div().children([75u32, 90, 100].map(|n| {
+                let store = self.store.clone();
+                small_button(("mpct", n as usize), format!("{n}%"), mark_eff == n)
+                    .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_mark_read_pct = if n == 100 { 0 } else { n })))
+            })),
+        );
+        let side_pad_row = row(
+            "Webtoon side padding",
+            "Horizontal margin added around pages in vertical scroll mode.",
+            div().children([0u32, 5, 10, 15, 20].map(|n| {
+                let store = self.store.clone();
+                small_button(("spad", n as usize), format!("{n}%"), side_pad == n)
+                    .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_side_padding = n)))
+            })),
+        );
+        let vzoom_row = row(
+            "Disable vertical zoom",
+            "Ignore accidental zoom keys while reading long strips vertically.",
+            div()
+                .child(small_button("vz-off", "Off", !dis_vzoom).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_disable_vertical_zoom = false)) }))
+                .child(small_button("vz-on", "On", dis_vzoom).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_disable_vertical_zoom = true)) })),
+        );
+        let warm_eff = if warm_str == 0 { 28 } else { warm_str };
+        let warm_row = (r_tint == "warm").then(|| row(
+            "Warm tint strength",
+            "Intensity of the warm eye-comfort overlay.",
+            div().children([(18u32, "Light"), (28, "Soft"), (40, "Medium"), (52, "Strong")].map(|(v, lbl)| {
+                let store = self.store.clone();
+                small_button(("warm", v as usize), lbl, warm_eff == v)
+                    .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_warm_strength = v)))
+            })),
+        ));
+        let skip_row = row(
+            "Skip chapters",
+            "Automatically jump over read or filtered chapters when advancing.",
+            div()
+                .child(small_button("sk-read", if skip_read_ch { "✓ Skip read" } else { "Skip read" }, skip_read_ch).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_skip_read = !p.reader_skip_read)) }))
+                .child(small_button("sk-filt", if skip_filt_ch { "✓ Skip filtered" } else { "Skip filtered" }, skip_filt_ch).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_skip_filtered = !p.reader_skip_filtered)) })),
+        );
         let fullscreen = row(
             "Fullscreen reader",
             "Go fullscreen when a chapter opens, and back when it closes. Press F in the reader to toggle it.",
@@ -942,39 +1397,69 @@ impl Render for Settings {
             let p = self.store.read(cx).prefs();
             (p.theme.clone(), p.accent.clone(), p.adaptive_accent)
         };
-        let theme_cards = theme::THEMES.iter().map(|t| {
-            let on = theme::find(&theme_id).id == t.id;
-            let (id, cur_accent) = (t.id, accent_id.clone());
-            div()
-                .id(SharedString::from(format!("theme-card-{id}")))
-                .w(u(174.))
-                .p(u(10.))
-                .rounded(u(10.))
-                .border_1()
-                .border_color(rgb(if on { theme::accent() } else { theme::line() }))
-                .bg(rgb(t.bg))
-                .flex()
-                .flex_col()
-                .gap(u(8.))
-                .cursor_pointer()
-                .hover(|s| s.border_color(rgb(if on { theme::accent() } else { theme::muted() })))
-                .on_click(cx.listener(move |this, _, _, cx| this.apply_theme(id, &cur_accent, cx)))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(u(5.))
-                        .child(div().h(u(10.)).flex_1().rounded(u(4.)).bg(rgb(t.surface)).border_1().border_color(rgb(t.border)))
-                        .child(div().size(u(10.)).rounded_full().bg(rgb(t.accent))),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(div().text_size(u(12.5)).font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM }).text_color(rgb(t.text)).child(t.name))
-                        .when(on, |d| d.child(crate::check(12., t.accent))),
-                )
+        let theme_rows = theme::THEMES.chunks(3).map(|chunk| {
+            div().w_full().flex().gap(u(10.)).children(chunk.iter().map(|t| {
+                let on = theme_id == t.id || (theme_id.is_empty() && t.id == "nano");
+                let (id, cur_accent) = (t.id, accent_id.clone());
+                div()
+                    .id(SharedString::from(format!("theme-card-{id}")))
+                    .flex_1()
+                    .min_w_0()
+                    .p(u(10.))
+                    .rounded(u(10.))
+                    .border_1()
+                    .border_color(rgb(if on { theme::accent() } else { theme::line() }))
+                    .bg(rgb(t.bg))
+                    .flex()
+                    .flex_col()
+                    .gap(u(8.))
+                    .cursor_pointer()
+                    .hover(|s| s.border_color(rgb(if on { theme::accent() } else { theme::muted() })))
+                    .on_click(cx.listener(move |this, _, _, cx| this.apply_theme(id, &cur_accent, cx)))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(u(5.))
+                            .child(div().h(u(10.)).flex_1().rounded(u(4.)).bg(rgb(t.surface)).border_1().border_color(rgb(t.border)))
+                            .child(div().size(u(10.)).rounded_full().bg(rgb(t.accent))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(u(4.))
+                            .child(div().min_w_0().truncate().text_size(u(12.5)).font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM }).text_color(rgb(t.text)).child(t.name))
+                            .when(on, |d| d.child(crate::check(12., t.accent))),
+                    )
+            }))
+        });
+        let custom_list = theme::custom_themes();
+        let custom_cards = (!custom_list.is_empty()).then(|| {
+            div().flex().flex_wrap().gap(u(8.)).children(custom_list.into_iter().map(|t| {
+                let on = theme_id == t.id;
+                let (id, del_id, cur_accent) = (t.id.clone(), t.id.clone(), accent_id.clone());
+                div()
+                    .id(SharedString::from(format!("ctheme-{id}")))
+                    .flex()
+                    .items_center()
+                    .gap(u(8.))
+                    .px(u(10.))
+                    .py(u(6.))
+                    .rounded(u(8.))
+                    .border_1()
+                    .border_color(rgb(if on { theme::accent() } else { theme::line() }))
+                    .bg(rgb(t.bg))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| this.apply_theme(&id, &cur_accent, cx)))
+                    .child(div().size(u(10.)).rounded_full().bg(rgb(t.accent)))
+                    .child(div().text_size(u(12.5)).text_color(rgb(t.text)).child(t.name))
+                    .child(div().id(SharedString::from(format!("ctheme-del-{del_id}"))).pl(u(4.)).text_size(u(11.)).text_color(rgb(t.muted)).hover(|s| s.text_color(rgb(theme::accent()))).child("✕").on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.delete_custom_theme(del_id.clone(), cx);
+                    })))
+            }))
         });
         let theme_picker = div()
             .w_full()
@@ -983,16 +1468,20 @@ impl Render for Settings {
             .flex_col()
             .gap(u(10.))
             .child(div().text_size(u(14.)).font_weight(FontWeight::SEMIBOLD).child("Theme"))
-            .child(div().flex().flex_wrap().gap(u(10.)).children(theme_cards));
-        let accent_swatches = theme::ACCENTS.iter().map(|&(id, name, color)| {
-            let on = accent_id == id;
-            let (cur_theme, swatch) = (theme_id.clone(), if color == 0 { theme::find(&theme_id).accent } else { color });
-            small_button(SharedString::from(format!("accent-swatch-{}", if id.is_empty() { "theme" } else { id })), "", on)
-                .gap(u(7.))
-                .when(on, |d| d.border_color(rgb(theme::accent())))
-                .child(div().size(u(10.)).rounded_full().bg(rgb(swatch)))
-                .child(name)
-                .on_click(cx.listener(move |this, _, _, cx| this.apply_theme(&cur_theme, id, cx)))
+            .children(theme_rows)
+            .children(custom_cards);
+        let accent_rows = theme::ACCENTS.chunks(4).map(|chunk| {
+            div().flex().flex_wrap().gap(u(8.)).children(chunk.iter().map(|&(id, name, color)| {
+                let on = accent_id == id;
+                let (cur_theme, swatch) = (theme_id.clone(), if color == 0 { theme::find(&theme_id).accent } else { color });
+                small_button(SharedString::from(format!("accent-swatch-{}", if id.is_empty() { "theme" } else { id })), "", on)
+                    .min_w(u(96.))
+                    .gap(u(7.))
+                    .when(on, |d| d.border_color(rgb(theme::accent())))
+                    .child(div().size(u(10.)).rounded_full().bg(rgb(swatch)))
+                    .child(name)
+                    .on_click(cx.listener(move |this, _, _, cx| this.apply_theme(&cur_theme, id, cx)))
+            }))
         });
         let accent_picker = div()
             .w_full()
@@ -1001,7 +1490,63 @@ impl Render for Settings {
             .flex_col()
             .gap(u(10.))
             .child(div().text_size(u(14.)).font_weight(FontWeight::SEMIBOLD).child("Accent colour"))
-            .child(div().flex().flex_wrap().gap(u(6.)).children(accent_swatches));
+            .children(accent_rows);
+        let custom_editor = div()
+            .w_full()
+            .py(u(14.))
+            .flex()
+            .flex_col()
+            .gap(u(10.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(label("Custom theme creator", "Build, export, or import your own colour palette."))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(u(6.))
+                            .child(small_button("ct-export", "Copy JSON", false).on_click(cx.listener(|this, _, _, cx| {
+                                let name = this.custom_name.read(cx).text.trim().to_string();
+                                let json = theme::export_current_json(if name.is_empty() { "Custom" } else { &name });
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(json));
+                                this.custom_note = "Copied current theme JSON to clipboard.".into();
+                                cx.notify();
+                            })))
+                            .child(small_button("ct-toggle", if self.custom_open { "Hide editor" } else { "New theme" }, self.custom_open).on_click(cx.listener(|this, _, _, cx| {
+                                this.custom_open = !this.custom_open;
+                                cx.notify();
+                            }))),
+                    ),
+            )
+            .when(self.custom_open, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(u(8.))
+                        .child(div().w(u(160.)).child(self.custom_name.clone()))
+                        .child(div().w(u(106.)).child(self.custom_bg.clone()))
+                        .child(div().w(u(106.)).child(self.custom_surface.clone()))
+                        .child(div().w(u(106.)).child(self.custom_accent.clone()))
+                        .child(small_button("ct-mode", if self.custom_light { "Light" } else { "Dark" }, self.custom_light).on_click(cx.listener(|this, _, _, cx| {
+                            this.custom_light = !this.custom_light;
+                            cx.notify();
+                        })))
+                        .child(small_button("ct-create", "Create", true).on_click(cx.listener(|this, _, _, cx| this.create_custom_theme(cx)))),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(u(8.))
+                        .child(div().flex_1().child(self.custom_import.clone()))
+                        .child(small_button("ct-import", "Import JSON", false).on_click(cx.listener(|this, _, _, cx| this.import_custom_theme(cx)))),
+                )
+            })
+            .when(!self.custom_note.is_empty(), |d| d.child(div().text_size(u(12.5)).text_color(rgb(theme::accent_text())).child(self.custom_note.clone())));
         let adaptive_row = row(
             "Cover-adaptive accent",
             "Tint each series page’s buttons and links with a colour sampled from its cover.",
@@ -1257,6 +1802,55 @@ impl Render for Settings {
             )
             .child(action("backup-export", "icons/upload.svg", "Export", false).on_click(cx.listener(|this, _, _, cx| this.export_backup(cx))))
             .child(action("backup-import", "icons/download.svg", "Import", false).on_click(cx.listener(|this, _, _, cx| this.import_backup(cx))));
+        let (bk_h, bk_keep, bk_last, bk_custom) = {
+            let p = self.store.read(cx).prefs();
+            (p.auto_backup_hours, if p.auto_backup_count == 0 { 5 } else { p.auto_backup_count }, p.last_auto_backup, !p.auto_backup_dir.is_empty())
+        };
+        let bk_dir = self.store.read(cx).backup_dir();
+        let auto_backup_card = div()
+            .w_full()
+            .py(u(14.))
+            .flex()
+            .flex_col()
+            .gap(u(12.))
+            .child(row(
+                "Automatic backups",
+                if bk_last > 0 { format!("Last automatic backup: {}.", crate::store::ago(bk_last, crate::store::now_ms())) } else { "Save timestamped .tachibk backups automatically while NanoYomi+ runs.".into() },
+                div().children([(0u32, "Off"), (24, "Daily"), (168, "Weekly")].map(|(h, lbl)| {
+                    let store = self.store.clone();
+                    small_button(("abk-h", h as usize), lbl, bk_h == h)
+                        .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.auto_backup_hours = h)))
+                })),
+            ))
+            .child(row(
+                "Backups to keep",
+                "Oldest automatic backups are pruned automatically.",
+                div()
+                    .children([3u32, 5, 10].map(|n| {
+                        let store = self.store.clone();
+                        small_button(("abk-k", n as usize), n.to_string(), bk_keep == n)
+                            .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.auto_backup_count = n)))
+                    }))
+                    .child(small_button("abk-now", "Backup now", true).on_click(cx.listener(|this, _, _, cx| {
+                        match this.store.read(cx).export_auto_backup() {
+                            Ok(p) => {
+                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |pr| pr.last_auto_backup = crate::store::now_ms()));
+                                this.auto_backup_note = format!("Saved {}", p.display());
+                            }
+                            Err(e) => this.auto_backup_note = e,
+                        }
+                        cx.notify();
+                    }))),
+            ))
+            .child(row(
+                "Backup folder",
+                bk_dir.display().to_string(),
+                div()
+                    .child(small_button("abk-open", "Open", false).on_click(move |_, _, _| crate::open_folder(&bk_dir)))
+                    .child(small_button("abk-dir", "Change", false).on_click(cx.listener(|this, _, _, cx| this.pick_backup_dir(cx))))
+                    .children(bk_custom.then(|| small_button("abk-reset", "Default", false).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.auto_backup_dir.clear())) }))),
+            ))
+            .when(!self.auto_backup_note.is_empty(), |d| d.child(div().text_size(u(12.5)).text_color(rgb(theme::accent_text())).child(self.auto_backup_note.clone())));
 
         let trackers = crate::track::TRACKERS.into_iter().filter(|t| crate::track::configured(*t)).map(|tracker| {
             let user = self.store.read(cx).login(tracker).map(|l| l.user.clone());
@@ -1347,42 +1941,89 @@ impl Render for Settings {
 
         let one = |row: gpui::Div| card(vec![row.into_any_element()]);
         let many = |rows: Vec<gpui::Div>| card(rows.into_iter().map(IntoElement::into_any_element).collect());
+        let data_dir = self.store.read(cx).dir();
+        let local_open_dir = self.store.read(cx).local_dir();
+        let adv_tools = div()
+            .w_full()
+            .py(u(14.))
+            .flex()
+            .flex_col()
+            .gap(u(10.))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_4()
+                    .child(label("App folders", "Press Ctrl+/ (or Cmd+/) anytime to view keyboard shortcuts.").min_w(u(240.)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .gap(u(6.))
+                            .child(small_button("adv-data", "Data", false).on_click({ let d = data_dir.clone(); move |_, _, _| crate::open_folder(&d) }))
+                            .child(small_button("adv-dl", "Downloads", false).on_click(|_, _, _| {
+                                if let Some(d) = crate::downloads::dir() {
+                                    crate::open_folder(&d);
+                                }
+                            }))
+                            .child(small_button("adv-local", "Local", false).on_click(move |_, _, _| crate::open_folder(&local_open_dir)))
+                            .child(small_button("adv-fonts", "Fonts", false).on_click(|_, _, _| crate::open_folder(&fonts::dir()))),
+                    ),
+            )
+            .child(div().font_family(fonts::mono()).text_size(u(12.)).text_color(rgb(theme::faint())).child(data_dir.display().to_string()));
+        let dev_version = div()
+            .w_full()
+            .py(u(14.))
+            .flex()
+            .items_center()
+            .gap(u(12.))
+            .child(label("NanoYomi+ build", format!("Development build v{} — automatic release update checks run in tagged release builds.", env!("CARGO_PKG_VERSION"))))
+            .child(action("adv-repo", "", "GitHub", false).on_click(|_, _, cx| cx.open_url("https://github.com/rahulpxl6/NanoYomi")));
         let sections: Vec<gpui::Div> = match self.page {
             0 => {
-                let paged = [Some(reading), paged_mode.then_some(page_layout), (paged_mode && double).then_some(page_offset), Some(page_spacing)];
+                let paged = [Some(reading), paged_mode.then_some(page_layout), (paged_mode && double).then_some(page_offset), Some(page_spacing), paged_mode.then_some(split_row), Some(crop_row)];
+                let display = [Some(reader_bg), paged_mode.then_some(reader_scale), (!paged_mode).then_some(column_width), (!paged_mode).then_some(side_pad_row), Some(reader_brightness), Some(reader_tint), warm_row];
+                let controls = [Some(tap_zones), paged_mode.then_some(zoom_start_row), Some(keep_zoom_row), (!paged_mode).then_some(auto_scroll), (!paged_mode).then_some(vzoom_row), Some(preload_row), Some(mark_pct_row), Some(skip_row), Some(reader_hud)];
                 vec![
                     section("Pages", "", many(paged.into_iter().flatten().collect())),
-                    section("Display & colour", "", many(vec![reader_bg, reader_scale, column_width, reader_brightness, reader_tint])),
-                    section("Controls", "", many(vec![tap_zones, auto_scroll, reader_hud])),
+                    section("Display & colour", "", many(display.into_iter().flatten().collect())),
+                    section("Controls", "", many(controls.into_iter().flatten().collect())),
                     section("Screen", "", one(fullscreen)),
                     section("Privacy", "", one(incognito)),
                 ]
             }
             1 => vec![
-                section("Theme", "Apply a built-in colour palette immediately, or override just the accent colour.", many(vec![theme_picker, accent_picker])),
+                section("Theme", "Apply a built-in palette in a clean 3×3 grid, override the accent, or create custom JSON themes.", many(vec![theme_picker, accent_picker, custom_editor])),
                 section("Series page", "", many(vec![series_page, adaptive_row])),
                 section("Fonts", "Search all of Google Fonts, then click a font’s download icon before using it. It saves to the NanoYomi+ fonts folder.", card(font_rows.collect())),
             ],
             2 => vec![
-                section("Startup & layout", "", many(vec![startup, library_display, source_badges])),
-                section("Categories", "Shelves for your library. Choose a default for new series, hide shelves without deleting them, or drag to reorder. They sync with your phone through SyncYomi.", one(categories)),
+                section("Startup & layout", "", many(vec![startup, library_display, source_badges, extra_badges, scanlator_row, auto_link_row])),
+                section("Library updates & local source", "", many(vec![auto_update_row, smart_updates, local_source_row])),
+                section("Categories", "Shelves for your library. Choose a default for new series, hide shelves without deleting them, or drag to reorder. They sync with your phone through SyncYomi.", many(vec![categories, privacy_pin_row])),
                 section("NSFW", "Based on the content warning each extension repo gives its extensions. A source the repo doesn't flag isn't hidden.", many(vec![nsfw_rows, nsfw_categories])),
             ],
             3 => vec![
-                section("Downloads", "", many(vec![downloads, location, kind, badge])),
-                section("Storage", "", many(vec![storage, pages])),
+                section("Downloads", "", many(vec![downloads, location, kind, concurrency_row, auto_delete_row, auto_delete_keep_row, badge])),
+                section("Storage", "", many(vec![usage_bar, storage, pages])),
             ],
             4 => vec![
                 section("Tracking services", "Link a series from its page under Tracking. Chapters you read in NanoYomi+ then count on your list there.", tracking),
                 div().w_full().child(one(sync)),
-                div().w_full().child(one(backup)),
+                section("Backups", "Export/import Mihon .tachibk files or schedule automatic local backups.", many(vec![backup, auto_backup_card])),
             ],
-            _ => crate::update::current()
-                .is_some()
-                .then(|| section("Updates", "", card(updates)))
-                .into_iter()
-                .chain([section("Network", "", one(solver)), section("Extensions", "", one(heap))])
-                .collect(),
+            _ => {
+                let mut v = vec![if crate::update::current().is_some() {
+                    section("Updates", "", card(updates))
+                } else {
+                    section("Updates", "", one(dev_version))
+                }];
+                v.push(section("Network", "", one(solver)));
+                v.push(section("Extensions", "", one(heap)));
+                v.push(section("Folders & tools", "", one(adv_tools)));
+                v
+            }
         };
         let (title, about, _) = PAGES[self.page];
         let menu = div().flex_none().w(u(200.)).flex().flex_col().gap(u(2.)).children(PAGES.iter().enumerate().map(|(i, &(name, _, kanji))| {
