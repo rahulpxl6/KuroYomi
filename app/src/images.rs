@@ -9,8 +9,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 /// GPUI also keeps a GPU copy of what's on screen, so the peak is under twice this.
-// Fixed for now. Could scale with RAM.
-pub const BUDGET_BYTES: usize = 128 * 1024 * 1024;
+// Large enough to hold a big manhwa library's covers without thrashing alongside active reader pages.
+pub const BUDGET_BYTES: usize = 256 * 1024 * 1024;
 
 /// Long webtoon strips are split into tiles no taller than this.
 pub const TILE_H: u32 = 4096;
@@ -100,15 +100,17 @@ impl ImageCache {
 
 /// A full-size page can take 15+ MB while it decodes.
 static DECODE_SLOTS: async_lock::Semaphore = async_lock::Semaphore::new(2);
+/// Small cover thumbnails decode fast and must not wait behind full-size reader pages.
+static COVER_DECODE_SLOTS: async_lock::Semaphore = async_lock::Semaphore::new(4);
 
-/// Reads and deletes a file the host downloaded, then decodes it. Run it off the main thread.
-pub async fn decode_file(
+/// Reads and deletes a cover file the host downloaded, then decodes it off the main thread.
+pub async fn decode_cover_file(
     path: PathBuf,
     decode: impl FnOnce(DynamicImage) -> Vec<DynamicImage>,
 ) -> Result<Picture, String> {
     let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()));
     let _ = std::fs::remove_file(&path);
-    decode_bytes(bytes?, decode).await
+    decode_cover_bytes(bytes?, decode).await
 }
 
 pub async fn decode_bytes(
@@ -116,6 +118,16 @@ pub async fn decode_bytes(
     decode: impl FnOnce(DynamicImage) -> Vec<DynamicImage>,
 ) -> Result<Picture, String> {
     let _slot = DECODE_SLOTS.acquire().await;
+    let image = open(&bytes)?;
+    drop(bytes);
+    Ok(Arc::new(decode(image).into_iter().map(to_render).collect()))
+}
+
+pub async fn decode_cover_bytes(
+    bytes: Vec<u8>,
+    decode: impl FnOnce(DynamicImage) -> Vec<DynamicImage>,
+) -> Result<Picture, String> {
+    let _slot = COVER_DECODE_SLOTS.acquire().await;
     let image = open(&bytes)?;
     drop(bytes);
     Ok(Arc::new(decode(image).into_iter().map(to_render).collect()))

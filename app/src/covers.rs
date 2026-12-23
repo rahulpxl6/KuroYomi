@@ -75,13 +75,21 @@ pub async fn load_cover(source: &Source, cx: &mut gpui::AsyncApp, url: &str) -> 
             } else {
                 crate::local::read_cover_bytes(Path::new(&raw_url)).ok_or_else(|| "no local cover".to_string())?
             };
-            images::decode_bytes(bytes, size()).await
+            images::decode_cover_bytes(bytes, size()).await
         }).await;
     }
-    let read = move |p: PathBuf| async move { images::decode_bytes(std::fs::read(&p).map_err(|e| e.to_string())?, size()).await };
+    let read = move |p: PathBuf| async move { images::decode_cover_bytes(std::fs::read(&p).map_err(|e| e.to_string())?, size()).await };
     let cached = cache_path(url);
-    if let Some(p) = cached.clone().filter(|p| fresh(p)) {
-        if let Ok(picture) = cx.background_executor().spawn(read(p)).await {
+    if let Some(p) = cached.clone() {
+        // Keep metadata/read checks off the UI thread so large grids stay smooth.
+        let hit = cx.background_executor().spawn(async move {
+            if fresh(&p) {
+                images::decode_cover_bytes(std::fs::read(&p).ok()?, size()).await.ok()
+            } else {
+                None
+            }
+        }).await;
+        if let Some(picture) = hit {
             return Ok(picture);
         }
     }
@@ -90,18 +98,21 @@ pub async fn load_cover(source: &Source, cx: &mut gpui::AsyncApp, url: &str) -> 
     });
     let path = match (downloaded, &cached) {
         (Ok(path), _) => path,
-        (Err(e), Some(p)) if p.exists() => return cx.background_executor().spawn(read(p.clone())).await.map_err(|_| e),
-        (Err(e), _) => return Err(e),
+        (Err(e), Some(p)) => {
+            let p = p.clone();
+            return cx.background_executor().spawn(read(p)).await.map_err(|_| e);
+        }
+        (Err(e), None) => return Err(e),
     };
     let Some(target) = cached else {
-        return cx.background_executor().spawn(images::decode_file(path, size())).await;
+        return cx.background_executor().spawn(images::decode_cover_file(path, size())).await;
     };
     cx.background_executor()
         .spawn(async move {
             let kept = std::fs::create_dir_all(target.parent().unwrap())
                 .and_then(|_| std::fs::rename(&path, &target).or_else(|_| std::fs::copy(&path, &target).map(|_| ())));
             if kept.is_err() {
-                return images::decode_file(path, size()).await;
+                return images::decode_cover_file(path, size()).await;
             }
             let _ = std::fs::remove_file(&path);
             let result = read(target.clone()).await;
@@ -217,13 +228,13 @@ async fn fetch(how: Fetch, cx: &mut gpui::AsyncApp, url: &str) -> Result<Picture
         Fetch::Thumb => {
             let url = url.to_string();
             cx.background_executor()
-                .spawn(async move { images::decode_bytes(crate::extensions::fetch_icon(&url)?, images::fill(88, 128)).await })
+                .spawn(async move { images::decode_cover_bytes(crate::extensions::fetch_icon(&url)?, images::fill(88, 128)).await })
                 .await
         }
         Fetch::Icon => {
             let url = url.to_string();
             cx.background_executor()
-                .spawn(async move { images::decode_bytes(crate::extensions::fetch_icon(&url)?, images::fill(88, 88)).await })
+                .spawn(async move { images::decode_cover_bytes(crate::extensions::fetch_icon(&url)?, images::fill(88, 88)).await })
                 .await
         }
     }
@@ -280,7 +291,7 @@ impl Covers {
                 Some(how) => fetch(how, cx, &url).await,
                 // The extension is gone, so only a cover saved on disk can show.
                 None => match cache_path(&url) {
-                    Some(p) => cx.background_executor().spawn(async move { images::decode_bytes(std::fs::read(&p).map_err(|e| e.to_string())?, images::fill((CARD_W * 2.) as u32, (CARD_H * 2.) as u32)).await }).await,
+                    Some(p) => cx.background_executor().spawn(async move { images::decode_cover_bytes(std::fs::read(&p).map_err(|e| e.to_string())?, images::fill((CARD_W * 2.) as u32, (CARD_H * 2.) as u32)).await }).await,
                     None => Err("no cached cover".into()),
                 },
             };

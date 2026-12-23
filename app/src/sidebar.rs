@@ -83,6 +83,21 @@ pub(crate) struct Reflow {
 
 impl Reflow {
     pub(crate) fn step(&mut self, pins: &[String], rows: impl IntoIterator<Item = (String, f32)>) {
+        let same_pins = self.pins.as_deref() == Some(pins);
+        if same_pins && !self.from.is_empty() && self.since.is_some_and(|t| t.elapsed() > MOVE) {
+            self.from.clear();
+        }
+        if same_pins && self.from.is_empty() {
+            // Fast path when pins are unchanged: update recorded y positions in place without cloning `pins`.
+            let rows: Vec<(String, f32)> = rows.into_iter().collect();
+            if rows.len() != self.at.len() {
+                self.at.clear();
+            }
+            for (k, y) in rows {
+                self.at.insert(k, y);
+            }
+            return;
+        }
         let rows: std::collections::HashMap<String, f32> = rows.into_iter().collect();
         if let Some(old) = self.pins.as_ref().filter(|old| old.as_slice() != pins) {
             self.changed = old.iter().filter(|p| !pins.contains(p)).chain(pins.iter().filter(|p| !old.contains(p))).cloned().collect();
@@ -250,17 +265,13 @@ impl Root {
         let narrow = self.store.read(cx).prefs().sidebar_collapsed;
         let in_screen = self.migrate.is_none();
         let sources = self.registry.read(cx).browsable(self.store.read(cx));
-        let registry = self.registry.read(cx);
-        let mut icon_urls: std::collections::HashMap<String, String> = registry.index.iter().flat_map(|i| i.iter()).map(|e| (e.pkg.clone(), e.icon_url.clone())).collect();
-        for (pkg, icon) in &registry.icons {
-            icon_urls.entry(pkg.clone()).or_insert_with(|| icon.clone());
-        }
-        let icons: Vec<Option<std::sync::Arc<gpui::RenderImage>>> = sources
+        let urls: Vec<Option<String>> = {
+            let registry = self.registry.read(cx);
+            sources.iter().map(|s| registry.icon_url(&s.pkg).map(str::to_string)).collect()
+        };
+        let icons: Vec<Option<std::sync::Arc<gpui::RenderImage>>> = urls
             .iter()
-            .map(|s| {
-                let url = icon_urls.get(&s.pkg).filter(|u| !u.is_empty());
-                self.icons.get(&self.cache, Some(crate::covers::Fetch::Icon), url.map(String::as_str), |r: &mut Root| &mut r.icons, cx)
-            })
+            .map(|url| self.icons.get(&self.cache, Some(crate::covers::Fetch::Icon), url.as_deref(), |r: &mut Root| &mut r.icons, cx))
             .collect();
         let updates_badge = {
             let n = self.library.read(cx).new_total();

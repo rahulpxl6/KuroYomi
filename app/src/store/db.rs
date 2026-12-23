@@ -747,6 +747,8 @@ impl Db {
             let _: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
             conn.pragma_update(None, "synchronous", "NORMAL")?;
             conn.pragma_update(None, "foreign_keys", "ON")?;
+            conn.pragma_update(None, "cache_size", -16384i64)?;
+            conn.pragma_update(None, "temp_store", "MEMORY")?;
             prepare(&mut conn, MIGRATIONS)?;
             self.conn = Some(conn);
         }
@@ -1040,6 +1042,110 @@ impl Db {
         }
         tx.commit()?;
         Ok((writes, next_series))
+    }
+
+    /// Saves only changed settings/repos/categories/trackers without cloning or hashing series.
+    pub fn save_groups(&mut self, meta: &Data) -> Res<usize> {
+        let groups = group_hashes(meta);
+        let old_groups = std::mem::take(&mut self.groups);
+        let conn = self.open()?;
+        let res = (|| -> Res<usize> {
+            let tx = conn.transaction()?;
+            let mut writes = 0;
+            for (group, h) in &groups {
+                if old_groups.get(group) != Some(h) {
+                    write_group(&tx, group, meta)?;
+                    writes += 1;
+                }
+            }
+            tx.commit()?;
+            Ok(writes)
+        })();
+        match res {
+            Ok(writes) => {
+                self.groups = groups.into_iter().collect();
+                Ok(writes)
+            }
+            Err(e) => {
+                self.groups = old_groups;
+                Err(e)
+            }
+        }
+    }
+
+    /// Saves only changed metadata groups and a subset of uniquely keyed series rows.
+    pub fn save_subset(&mut self, meta: Option<&Data>, mut changed: Vec<(usize, Series)>) -> Res<usize> {
+        let groups = meta.map(group_hashes);
+        let mut updates: Vec<(usize, String, u64, Series)> = Vec::with_capacity(changed.len());
+        for (pos, mut s) in changed.drain(..) {
+            let key = format!("{}\u{1}{}", s.source, s.url());
+            let h = hash(&body(&mut s)?);
+            updates.push((pos, key, h, s));
+        }
+        let old_groups = std::mem::take(&mut self.groups);
+        let old_series = std::mem::take(&mut self.series);
+        let res = (|| -> Res<(usize, Vec<(String, Saved)>)> {
+            let conn = self.open()?;
+            let tx = conn.transaction()?;
+            let mut writes = 0;
+            if let (Some(data), Some(groups)) = (meta, &groups) {
+                for (group, h) in groups {
+                    if old_groups.get(group) != Some(h) {
+                        write_group(&tx, group, data)?;
+                        writes += 1;
+                    }
+                }
+            }
+            let mut saved_entries = Vec::with_capacity(updates.len());
+            {
+                let mut mv = tx.prepare_cached("UPDATE series SET pos = ?2 WHERE key = ?1")?;
+                let mut chapters = tx.prepare_cached("INSERT INTO chapters(key, list) VALUES(?1, ?2) ON CONFLICT(key) DO UPDATE SET list = excluded.list")?;
+                for (pos, key, h, s) in &updates {
+                    let old = old_series.get(key);
+                    match old {
+                        Some(o) if o.body == *h => {
+                            if o.pos != *pos {
+                                mv.execute(params![key, *pos as i64])?;
+                                writes += 1;
+                            }
+                        }
+                        _ => {
+                            write_series(&tx, key, *pos, s)?;
+                            writes += 1;
+                        }
+                    }
+                    let ch_changed = match old {
+                        Some(o) => !Arc::ptr_eq(&o.chapters, &s.chapters),
+                        None => !s.chapters.is_empty(),
+                    };
+                    if ch_changed {
+                        chapters.execute(params![key, serde_json::to_string(&*s.chapters)?])?;
+                        writes += 1;
+                    }
+                    saved_entries.push((key.clone(), Saved { pos: *pos, body: *h, chapters: s.chapters.clone() }));
+                }
+            }
+            tx.commit()?;
+            Ok((writes, saved_entries))
+        })();
+        self.series = old_series;
+        match res {
+            Ok((writes, saved_entries)) => {
+                if let Some(groups) = groups {
+                    self.groups = groups.into_iter().collect();
+                } else {
+                    self.groups = old_groups;
+                }
+                for (k, v) in saved_entries {
+                    self.series.insert(k, v);
+                }
+                Ok(writes)
+            }
+            Err(e) => {
+                self.groups = old_groups;
+                Err(e)
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

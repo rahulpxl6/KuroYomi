@@ -383,6 +383,7 @@ pub struct Library {
     built_view: Option<ViewKey>,
     fresh_total: usize,
     library_new_total: usize,
+    dupe_count: usize,
     _subs: Vec<Subscription>,
 }
 
@@ -603,6 +604,7 @@ impl Library {
             built_view: None,
             fresh_total: 0,
             library_new_total: 0,
+            dupe_count: 0,
             _subs: subs,
         }
     }
@@ -866,40 +868,87 @@ impl Library {
         let total = targets.len();
         self.checking = Some((0, total));
         cx.notify();
+        // Run up to 4 sources in parallel while keeping each individual source strictly sequential.
+        let mut by_source: std::collections::HashMap<String, Vec<(Source, Value, Arc<Vec<Value>>)>> = std::collections::HashMap::new();
+        for t in targets {
+            by_source.entry(t.0.id.clone()).or_default().push(t);
+        }
+        let queues: Arc<std::sync::Mutex<std::collections::VecDeque<Vec<(Source, Value, Arc<Vec<Value>>)>>>> =
+            Arc::new(std::sync::Mutex::new(by_source.into_values().collect()));
+        let done_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let last_notify = Arc::new(std::sync::Mutex::new(Instant::now()));
+        let workers = queues.lock().unwrap().len().min(4).max(1);
         cx.spawn(async move |this, cx| {
-            for (done, (source, manga, existing_chapters)) in targets.into_iter().enumerate() {
-                let _ = this.update(cx, |this, cx| {
-                    this.checking = Some((done, total));
-                    cx.notify();
-                });
-                let result = source.call(cx, "update", json!({ "manga": manga, "chapters": existing_chapters.as_slice(), "needsDetails": false })).await;
-                let Ok(v) = result else { continue };
-                let chapters = v["chapters"].as_array().cloned().unwrap_or_default();
-                let _ = this.update(cx, |this, cx| {
-                    let new = this.store.update(cx, |store, cx| {
-                        if store.get(&source.id, manga["url"].as_str().unwrap_or_default()).is_none() {
-                            return vec![];
-                        }
-                        let auto = store.prefs().auto_download;
-                        store.update(&source.id, &source.name, &manga, cx, |s| {
-                            let known: HashSet<String> = s.chapters.iter().filter_map(|c| c["url"].as_str().map(str::to_string)).collect();
-                            let fresh = if auto && s.in_library && !known.is_empty() {
-                                chapters.iter().filter(|c| c["url"].as_str().is_some_and(|u| !known.contains(u))).cloned().collect()
-                            } else {
-                                vec![]
+            let mut tasks = Vec::with_capacity(workers);
+            for _ in 0..workers {
+                let (this, queues, done_count, last_notify) = (this.clone(), queues.clone(), done_count.clone(), last_notify.clone());
+                let mut cx = cx.clone();
+                tasks.push(async move {
+                    while let Some(batch) = { let q = queues.lock().unwrap().pop_front(); q } {
+                        for (source, manga, existing_chapters) in batch {
+                            let result = source.call(&mut cx, "update", json!({ "manga": manga, "chapters": existing_chapters.as_slice(), "needsDetails": false })).await;
+                            let done = done_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                            let should_notify = {
+                                let mut prev = last_notify.lock().unwrap();
+                                if done == total || prev.elapsed() >= Duration::from_millis(250) {
+                                    *prev = Instant::now();
+                                    true
+                                } else {
+                                    false
+                                }
                             };
-                            s.chapters = Arc::new(chapters);
-                            let visible = s.visible();
-                            fresh.into_iter().filter(|c: &Value| visible.iter().any(|v| v["url"] == c["url"])).rev().collect::<Vec<Value>>()
-                        })
-                    });
-                    if !new.is_empty() {
-                        let title = manga["title"].as_str().unwrap_or_default().to_string();
-                        let jobs = new.into_iter().map(|chapter| crate::downloads::Job { source: source.clone(), title: title.clone(), manga: manga.clone(), chapter }).collect();
-                        crate::downloads::get(cx).update(cx, |d, cx| d.enqueue(jobs, cx));
+                            if let Ok(v) = result {
+                                let chapters = v["chapters"].as_array().cloned().unwrap_or_default();
+                                let unchanged = chapters.len() == existing_chapters.len()
+                                    && chapters.iter().zip(existing_chapters.iter()).all(|(a, b)| {
+                                        a["url"] == b["url"] && a["name"] == b["name"] && a["dateUpload"] == b["dateUpload"]
+                                    });
+                                let _ = this.update(&mut cx, |this, cx| {
+                                    if should_notify {
+                                        this.checking = Some((done, total));
+                                        cx.notify();
+                                    } else {
+                                        this.checking = Some((done, total));
+                                    }
+                                    if !unchanged {
+                                        let new = this.store.update(cx, |store, cx| {
+                                            if store.get(&source.id, manga["url"].as_str().unwrap_or_default()).is_none() {
+                                                return vec![];
+                                            }
+                                            let auto = store.prefs().auto_download;
+                                            store.update(&source.id, &source.name, &manga, cx, |s| {
+                                                let known: HashSet<String> = s.chapters.iter().filter_map(|c| c["url"].as_str().map(str::to_string)).collect();
+                                                let fresh = if auto && s.in_library && !known.is_empty() {
+                                                    chapters.iter().filter(|c| c["url"].as_str().is_some_and(|u| !known.contains(u))).cloned().collect()
+                                                } else {
+                                                    vec![]
+                                                };
+                                                s.chapters = Arc::new(chapters);
+                                                if fresh.is_empty() {
+                                                    return vec![];
+                                                }
+                                                let visible = s.visible();
+                                                fresh.into_iter().filter(|c: &Value| visible.iter().any(|v| v["url"] == c["url"])).rev().collect::<Vec<Value>>()
+                                            })
+                                        });
+                                        if !new.is_empty() {
+                                            let title = manga["title"].as_str().unwrap_or_default().to_string();
+                                            let jobs = new.into_iter().map(|chapter| crate::downloads::Job { source: source.clone(), title: title.clone(), manga: manga.clone(), chapter }).collect();
+                                            crate::downloads::get(cx).update(cx, |d, cx| d.enqueue(jobs, cx));
+                                        }
+                                    }
+                                });
+                            } else if should_notify {
+                                let _ = this.update(&mut cx, |this, cx| {
+                                    this.checking = Some((done, total));
+                                    cx.notify();
+                                });
+                            }
+                        }
                     }
                 });
             }
+            futures::future::join_all(tasks).await;
             let _ = this.update(cx, |this, cx| {
                 this.checking = None;
                 cx.notify();
@@ -1405,14 +1454,7 @@ impl Library {
                 .rounded(u(17.))
                 .on_click(cx.listener(move |this, _, _, cx| this.set_filter(f, cx)))
         });
-        let dupe_count = {
-            let mut counts: HashMap<String, usize> = HashMap::new();
-            for s in &self.series[..self.library_len] {
-                let norm: String = s.title().to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect();
-                *counts.entry(norm).or_insert(0) += 1;
-            }
-            counts.values().filter(|&&c| c > 1).sum::<usize>()
-        };
+        let dupe_count = self.dupe_count;
         let dupe_chip = (dupe_count > 0 || self.show_dupes).then(|| {
             chip("qf-dupes", format!("Duplicates · {dupe_count}"), self.show_dupes)
                 .h(u(34.))
@@ -1945,7 +1987,7 @@ impl Library {
         let st = self.stats[i];
         let title = self.store.read(cx).display_title(&s.source, s.url(), s.title()).to_string();
         let source_name = s.source_name.clone();
-        let lang_code = self.registry.read(cx).source(&s.source).map(|sr| sr.lang).filter(|l| !l.is_empty() && l != "all" && l != "local");
+        let lang_code = self.registry.read(cx).source_lang(&s.source).filter(|l| !l.is_empty() && *l != "all" && *l != "local").map(str::to_string);
         let status_lbl = match s.manga["status"].as_i64() {
             Some(1) => Some("ONGOING"),
             Some(2) => Some("DONE"),
@@ -2401,8 +2443,8 @@ impl Render for Library {
                 .filter(|s| !store.hides_series(area, s))
                 .cloned()
                 .map(|mut s| {
-                    let stats = s.stats();
-                    s.chapters = Arc::new(s.visible());
+                    let (stats, visible) = s.stats_and_visible();
+                    s.chapters = Arc::new(visible);
                     s.hidden_scanlators.clear();
                     s.scanlators_chosen = true;
                     (s, stats)
@@ -2410,6 +2452,14 @@ impl Render for Library {
                 .unzip();
             self.library_len = self.series.len();
             self.library_new_total = self.stats.iter().map(|st| st.unread).sum();
+            self.dupe_count = {
+                let mut counts: HashMap<String, usize> = HashMap::new();
+                for s in &self.series[..self.library_len] {
+                    let norm: String = s.title().to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect();
+                    *counts.entry(norm).or_insert(0) += 1;
+                }
+                counts.values().filter(|&&c| c > 1).sum()
+            };
             self.shelves = store
                 .categories()
                 .into_iter()
@@ -2448,7 +2498,15 @@ impl Render for Library {
                 updates.sort_by_key(|u| -u.2);
                 let updates: Vec<(usize, usize, i64)> = updates.into_iter().take(UPDATES).collect();
                 self.updates = updates.iter().map(|&(s, c, _)| (s, c)).collect();
-                self.fresh_total = self.updates.iter().filter(|(si, ci)| !self.series[*si].read_flags(&self.series[*si].chapters)[*ci]).count();
+                let mut flags_cache: HashMap<usize, Vec<bool>> = HashMap::new();
+                self.fresh_total = self
+                    .updates
+                    .iter()
+                    .filter(|(si, ci)| {
+                        let flags = flags_cache.entry(*si).or_insert_with(|| self.series[*si].read_flags(&self.series[*si].chapters));
+                        !flags[*ci]
+                    })
+                    .count();
                 let mut drops: Vec<Drop> = vec![];
                 for (si, ci, at) in updates {
                     let day = crate::manga::ymd(at);
@@ -2485,18 +2543,19 @@ impl Render for Library {
             self.dial_labels = Some((labels, at));
             let q = &self.query;
             let hidden_cats = self.store.read(cx).prefs().hidden_categories.clone();
-            let mut title_counts: HashMap<String, usize> = HashMap::new();
-            for s in &self.series[..self.library_len] {
-                let norm: String = s.title().to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect();
-                *title_counts.entry(norm).or_insert(0) += 1;
-            }
+            let title_counts: Option<HashMap<String, usize>> = self.show_dupes.then(|| {
+                let mut counts: HashMap<String, usize> = HashMap::new();
+                for s in &self.series[..self.library_len] {
+                    let norm: String = s.title().to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect();
+                    *counts.entry(norm).or_insert(0) += 1;
+                }
+                counts
+            });
             let mut shown: Vec<usize> = (0..self.library_len)
                 .filter(|&i| {
-                    if !self.show_dupes {
-                        return true;
-                    }
+                    let Some(counts) = &title_counts else { return true };
                     let norm: String = self.series[i].title().to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect();
-                    title_counts.get(&norm).copied().unwrap_or(0) > 1
+                    counts.get(&norm).copied().unwrap_or(0) > 1
                 })
                 .filter(|&i| {
                     let s = &self.series[i];

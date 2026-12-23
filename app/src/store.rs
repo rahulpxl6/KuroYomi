@@ -392,6 +392,17 @@ impl Series {
         self.stats_of(&self.counted())
     }
 
+    /// Computes stats and visible chapters from a single `default_visible` pass when unchosen.
+    pub fn stats_and_visible(&self) -> (Stats, Vec<Value>) {
+        if !self.scanlators_chosen {
+            let visible = self.visible();
+            let stats = self.stats_of(&visible);
+            (stats, visible)
+        } else {
+            (self.stats(), self.visible())
+        }
+    }
+
     /// Single-pass unread, caught-up, and progress fraction over an already-filtered slice.
     pub fn stats_of(&self, list: &[Value]) -> Stats {
         let mark = |c: &Value| self.marks.get(c["url"].as_str().unwrap_or_default()).copied();
@@ -522,12 +533,16 @@ pub fn scanlator(c: &Value) -> &str {
 }
 
 pub fn scanlator_counts(chapters: &[Value]) -> Vec<(String, usize)> {
+    let mut index: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
     let mut groups: Vec<(String, usize)> = vec![];
     for c in chapters {
         let s = scanlator(c);
-        match groups.iter_mut().find(|(g, _)| g == s) {
-            Some((_, n)) => *n += 1,
-            None => groups.push((s.to_string(), 1)),
+        match index.get(s) {
+            Some(&i) => groups[i].1 += 1,
+            None => {
+                index.insert(s, groups.len());
+                groups.push((s.to_string(), 1));
+            }
         }
     }
     groups.sort_by_key(|(g, n)| (std::cmp::Reverse(*n), g.clone()));
@@ -953,6 +968,9 @@ pub struct Store {
     data: Data,
     saving: bool,
     dirty: bool,
+    meta_dirty: bool,
+    series_dirty_all: bool,
+    dirty_series_keys: std::collections::HashSet<(String, String)>,
     pub sync_status: SyncStatus,
     /// A sync was asked for while one was running
     sync_again: bool,
@@ -1158,6 +1176,9 @@ impl Store {
             data,
             saving: false,
             dirty: false,
+            meta_dirty: false,
+            series_dirty_all: false,
+            dirty_series_keys: Default::default(),
             sync_again: false,
             sync_status: SyncStatus::Idle,
             track_error: None,
@@ -1223,14 +1244,17 @@ impl Store {
         f: impl FnOnce(&mut Series) -> T,
     ) -> T {
         let url = manga["url"].as_str().unwrap_or_default();
-        let ix = match self.data.series.iter().position(|s| s.source == source && s.url() == url) {
+        let existed = self.data.series.iter().position(|s| s.source == source && s.url() == url);
+        let ix = match existed {
             Some(ix) => ix,
             None => {
                 self.data.series.push(Series::new(source.into(), source_name.into(), manga.clone()));
+                self.series_dirty_all = true;
                 self.data.series.len() - 1
             }
         };
-        let before = self.data.series[ix].read_number();
+        let has_tracks = !self.data.series[ix].tracks.is_empty();
+        let before = if has_tracks { self.data.series[ix].read_number() } else { 0. };
         let before_progress = self.data.series[ix].progress.clone();
         let out = f(&mut self.data.series[ix]);
         let s = &mut self.data.series[ix];
@@ -1239,16 +1263,18 @@ impl Store {
         {
             s.set_progress(p);
         }
-        let after = s.read_number();
         let after_progress = s.progress.clone();
-        if after > before {
-            let now = now_ms();
-            let moved: Vec<usize> = (0..s.tracks.len()).filter(|&i| crate::track::advance(&mut s.tracks[i], after, now)).collect();
-            if !moved.is_empty() {
-                let key = (s.source.clone(), s.url().to_string());
-                for i in moved {
-                    let t = self.data.series[ix].tracks[i].clone();
-                    self.push_track(key.clone(), t, cx);
+        if has_tracks && !s.tracks.is_empty() {
+            let after = s.read_number();
+            if after > before {
+                let now = now_ms();
+                let moved: Vec<usize> = (0..s.tracks.len()).filter(|&i| crate::track::advance(&mut s.tracks[i], after, now)).collect();
+                if !moved.is_empty() {
+                    let key = (s.source.clone(), s.url().to_string());
+                    for i in moved {
+                        let t = self.data.series[ix].tracks[i].clone();
+                        self.push_track(key.clone(), t, cx);
+                    }
                 }
             }
         }
@@ -1266,7 +1292,13 @@ impl Store {
                 }
             }
         }
-        self.data.series.retain(Series::kept);
+        if !self.data.series[ix].kept() {
+            self.data.series.remove(ix);
+            self.series_dirty_all = true;
+        } else if existed.is_some() {
+            let key = (self.data.series[ix].source.clone(), self.data.series[ix].url().to_string());
+            self.dirty_series_keys.insert(key);
+        }
         self.save_soon(cx);
         cx.notify();
         out
@@ -1317,8 +1349,7 @@ impl Store {
         if p.update_skip_completed && s.manga["status"].as_i64() == Some(2) {
             return false;
         }
-        let st = s.stats();
-        if p.update_skip_with_unread && st.not_read > 0 && s.progress.is_some() {
+        if p.update_skip_with_unread && s.progress.is_some() && s.stats().not_read > 0 {
             return false;
         }
         if p.update_skip_not_started && s.progress.is_none() && s.marks.is_empty() {
@@ -1446,6 +1477,7 @@ impl Store {
     ) -> T {
         let out = f(&mut self.data.series);
         self.data.series.retain(Series::kept);
+        self.series_dirty_all = true;
         self.save_soon(cx);
         cx.notify();
         out
@@ -1566,12 +1598,12 @@ impl Store {
 
     pub fn set_v1_etag(&mut self, etag: String, cx: &mut Context<Self>) {
         self.data.sync.v1_etag = etag;
-        self.save_soon(cx);
+        self.save_meta(cx);
     }
 
     pub fn set_sync_cursor(&mut self, cursor: i64, cx: &mut Context<Self>) {
         self.data.sync.cursor = cursor;
-        self.save_soon(cx);
+        self.save_meta(cx);
     }
 
     pub fn start_sync(&mut self, cx: &mut Context<Self>) -> Option<crate::sync::Config> {
@@ -1607,7 +1639,7 @@ impl Store {
 
     pub fn set_zoom(&mut self, z: f32, cx: &mut Context<Self>) {
         self.data.zoom = Some(z);
-        self.save_soon(cx);
+        self.save_meta(cx);
     }
 
     pub fn repos(&self) -> &[crate::extensions::Repo] {
@@ -1617,12 +1649,12 @@ impl Store {
     pub fn add_repo(&mut self, repo: crate::extensions::Repo, cx: &mut Context<Self>) {
         self.data.repos.retain(|r| r.url != repo.url);
         self.data.repos.push(repo);
-        self.save_soon(cx);
+        self.save_meta(cx);
     }
 
     pub fn remove_repo(&mut self, url: &str, cx: &mut Context<Self>) {
         self.data.repos.retain(|r| r.url != url);
-        self.save_soon(cx);
+        self.save_meta(cx);
     }
 
     /// In display order.
@@ -1649,7 +1681,7 @@ impl Store {
         let uid = (now_ms() ^ (std::process::id() as i64) << 20).abs();
         self.data.categories.push(Category { id, name: name.into(), order, flags: 0, uid, version: 1, modified: 0 });
         self.data.categories_changed = true;
-        self.save_soon(cx);
+        self.save_meta(cx);
         cx.notify();
     }
 
@@ -1665,7 +1697,7 @@ impl Store {
         c.name = name.into();
         c.modified = 0;
         self.data.categories_changed = true;
-        self.save_soon(cx);
+        self.save_meta(cx);
         cx.notify();
         true
     }
@@ -1681,7 +1713,8 @@ impl Store {
 
     pub fn remove_category(&mut self, id: i64, cx: &mut Context<Self>) {
         self.drop_category(id);
-        self.save_soon(cx);
+        self.series_dirty_all = true;
+        self.save_meta(cx);
         cx.notify();
     }
 
@@ -1846,7 +1879,7 @@ impl Store {
         }
 
         self.data.categories_changed = true;
-        self.save_soon(cx);
+        self.save_meta(cx);
         cx.notify();
     }
 
@@ -1864,7 +1897,7 @@ impl Store {
             Some(l) => self.data.trackers.insert(tracker, l),
             None => self.data.trackers.remove(&tracker),
         };
-        self.save_soon(cx);
+        self.save_meta(cx);
         cx.notify();
     }
 
@@ -1924,7 +1957,7 @@ impl Store {
 
     pub fn edit_prefs(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Prefs)) {
         f(&mut self.data.prefs);
-        self.save_soon(cx);
+        self.save_meta(cx);
         cx.notify();
     }
 
@@ -1936,7 +1969,7 @@ impl Store {
         if self.data.solver_url != url {
             self.data.solver_url = url.to_string();
             crate::solver::set_url(url);
-            self.save_soon(cx);
+            self.save_meta(cx);
         }
     }
 
@@ -1947,7 +1980,7 @@ impl Store {
     pub fn set_page_cache_mb(&mut self, mb: u32, cx: &mut Context<Self>) {
         self.data.page_cache_mb = Some(mb);
         crate::page_cache::set_cap_mb(mb);
-        self.save_soon(cx);
+        self.save_meta(cx);
         cx.notify();
     }
 
@@ -1957,7 +1990,7 @@ impl Store {
 
     pub fn set_languages(&mut self, pkg: &str, langs: Vec<String>, cx: &mut Context<Self>) {
         self.data.languages.insert(pkg.to_string(), langs);
-        self.save_soon(cx);
+        self.save_meta(cx);
         cx.notify();
     }
 
@@ -1967,8 +2000,32 @@ impl Store {
 
     pub fn set_sites(&mut self, pkg: &str, sites: Vec<String>, cx: &mut Context<Self>) {
         self.data.sites.insert(pkg.to_string(), sites);
-        self.save_soon(cx);
+        self.save_meta(cx);
         cx.notify();
+    }
+
+    fn save_meta(&mut self, cx: &mut Context<Self>) {
+        self.meta_dirty = true;
+        self.save_soon(cx);
+    }
+
+    fn clone_meta(&self) -> Data {
+        Data {
+            series: vec![],
+            languages: self.data.languages.clone(),
+            sites: self.data.sites.clone(),
+            zoom: self.data.zoom,
+            solver_url: self.data.solver_url.clone(),
+            page_cache_mb: self.data.page_cache_mb,
+            prefs: self.data.prefs.clone(),
+            sync: self.data.sync.clone(),
+            repos: self.data.repos.clone(),
+            categories: self.data.categories.clone(),
+            categories_changed: self.data.categories_changed,
+            deleted_categories: self.data.deleted_categories.clone(),
+            deleted_category_uids: self.data.deleted_category_uids.clone(),
+            trackers: self.data.trackers.clone(),
+        }
     }
 
     fn save_soon(&mut self, cx: &mut Context<Self>) {
@@ -1978,22 +2035,58 @@ impl Store {
         }
         self.saving = true;
         cx.spawn(async move |this, cx| {
+            enum Pending {
+                Full(Data),
+                Groups(Data),
+                Subset(Option<Data>, Vec<(usize, Series)>),
+            }
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
-                let Ok(Some((db, snapshot))) = this.update(cx, |s, _| {
+                let Ok(Some((db, job))) = this.update(cx, |s, _| {
                     if !s.dirty {
                         s.saving = false;
                         return None;
                     }
                     s.dirty = false;
-                    Some((s.db.clone(), s.data.clone()))
+                    let all = std::mem::take(&mut s.series_dirty_all);
+                    let meta_dirty = std::mem::take(&mut s.meta_dirty);
+                    let keys = std::mem::take(&mut s.dirty_series_keys);
+                    let job = if all {
+                        Pending::Full(s.data.clone())
+                    } else if keys.is_empty() {
+                        Pending::Groups(s.clone_meta())
+                    } else {
+                        let mut unique = true;
+                        let mut subset = Vec::with_capacity(keys.len());
+                        for (src, url) in &keys {
+                            let mut matches = s.data.series.iter().enumerate().filter(|(_, x)| x.source == *src && x.url() == *url);
+                            if let Some((pos, item)) = matches.next() {
+                                if matches.next().is_some() {
+                                    unique = false;
+                                    break;
+                                }
+                                subset.push((pos, item.clone()));
+                            }
+                        }
+                        if unique && subset.len() <= 32 {
+                            Pending::Subset(meta_dirty.then(|| s.clone_meta()), subset)
+                        } else {
+                            Pending::Full(s.data.clone())
+                        }
+                    };
+                    Some((s.db.clone(), job))
                 }) else {
                     return;
                 };
                 cx.background_executor()
                     .spawn(async move {
                         let mut db = db.lock().unwrap_or_else(|e| e.into_inner());
-                        if let Err(e) = db.save(snapshot) {
+                        let res = match job {
+                            Pending::Full(snapshot) => db.save(snapshot),
+                            Pending::Groups(meta) => db.save_groups(&meta),
+                            Pending::Subset(meta, changed) => db.save_subset(meta.as_ref(), changed),
+                        };
+                        if let Err(e) = res {
                             eprintln!("save: {e}");
                         }
                     })

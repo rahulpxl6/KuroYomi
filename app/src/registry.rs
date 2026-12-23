@@ -28,6 +28,10 @@ pub struct Registry {
     /// Installed version per package, for extensions no added repo lists.
     pub versions: std::collections::HashMap<String, String>,
     pub icons: std::collections::HashMap<String, String>,
+    /// Merged extension icon lookup (index + installed icons) so the sidebar doesn't rebuild it per frame.
+    icon_lookup: std::collections::HashMap<String, String>,
+    /// Cached probe of whether the default local folder contains any entries.
+    local_probe: std::cell::Cell<Option<(PathBuf, bool, std::time::Instant)>>,
     /// True once every installed extension has been tried.
     pub ready: bool,
     pub busy: HashSet<String>,
@@ -46,6 +50,8 @@ impl Registry {
             installed: HashSet::new(),
             versions: Default::default(),
             icons: Default::default(),
+            icon_lookup: Default::default(),
+            local_probe: std::cell::Cell::new(None),
             ready: false,
             busy: HashSet::new(),
             errors: Default::default(),
@@ -85,6 +91,7 @@ impl Registry {
                     apply_loaded(r, pkg, version, icon, result);
                 }
                 r.sources.sort_by_cached_key(|s| s.name.to_lowercase());
+                r.rebuild_icon_lookup();
                 r.ready = true;
                 if r.status.starts_with("Loading") {
                     r.status = "".into();
@@ -109,6 +116,45 @@ impl Registry {
             });
         }
         self.sources.iter().find(|s| s.id == id).map(|s| Source { host: self.host.clone(), id: s.id.clone(), name: s.name.clone(), lang: s.lang.clone(), base_url: s.base_url.clone(), installed: true })
+    }
+
+    pub fn source_lang(&self, id: &str) -> Option<&str> {
+        if id == crate::local::SOURCE_ID {
+            return Some("local");
+        }
+        self.sources.iter().find(|s| s.id == id).map(|s| s.lang.as_str())
+    }
+
+    pub fn icon_url(&self, pkg: &str) -> Option<&str> {
+        self.icon_lookup.get(pkg).map(String::as_str).filter(|u| !u.is_empty())
+    }
+
+    fn rebuild_icon_lookup(&mut self) {
+        self.icon_lookup.clear();
+        if let Some(index) = &self.index {
+            for e in index.iter() {
+                if !e.icon_url.is_empty() {
+                    self.icon_lookup.entry(e.pkg.clone()).or_insert_with(|| e.icon_url.clone());
+                }
+            }
+        }
+        for (pkg, icon) in &self.icons {
+            if !icon.is_empty() {
+                self.icon_lookup.entry(pkg.clone()).or_insert_with(|| icon.clone());
+            }
+        }
+    }
+
+    fn local_has_items(&self, dir: &PathBuf) -> bool {
+        if let Some((cached_dir, has, at)) = self.local_probe.take() {
+            if cached_dir == *dir && at.elapsed() < std::time::Duration::from_secs(10) {
+                self.local_probe.set(Some((cached_dir, has, at)));
+                return has;
+            }
+        }
+        let has = dir.is_dir() && std::fs::read_dir(dir).is_ok_and(|mut it| it.next().is_some());
+        self.local_probe.set(Some((dir.clone(), has, std::time::Instant::now())));
+        has
     }
 
     /// Number of installed extension packages with a newer version listed in the loaded repo index.
@@ -152,13 +198,24 @@ impl Registry {
         if all.iter().any(|l| l == "en") { vec!["en".into()] } else { all }
     }
 
+    fn is_lang_enabled(&self, pkg: &str, lang: &str, store: &Store) -> bool {
+        if let Some(chosen) = store.languages(pkg) {
+            return chosen.iter().any(|l| l == lang);
+        }
+        if self.sources.iter().any(|s| s.pkg == pkg && s.lang == "en") {
+            lang == "en"
+        } else {
+            true
+        }
+    }
+
     /// Each extension's sources in its enabled languages, pinned ones first, then in the order the user arranged them.
     pub fn browsable(&self, store: &Store) -> Vec<SourceInfo> {
         let mut out: Vec<SourceInfo> = self
             .sources
             .iter()
             .filter(|s| {
-                self.enabled_languages(&s.pkg, store).contains(&s.lang)
+                self.is_lang_enabled(&s.pkg, &s.lang, store)
                     && store.sites(&s.pkg).is_none_or(|on| on.contains(&extensions::site_of(&s.name)))
                     && !store.hides(crate::store::Area::Sources, &s.id)
             })
@@ -167,7 +224,7 @@ impl Registry {
         let prefs = store.prefs();
         out.sort_by_key(|s| (!prefs.pinned.contains(&s.pkg), prefs.source_order.iter().position(|id| *id == s.id).unwrap_or(usize::MAX)));
         let local_dir = store.local_dir();
-        if !prefs.local_dir.trim().is_empty() || local_dir.is_dir() && std::fs::read_dir(&local_dir).is_ok_and(|mut it| it.next().is_some()) {
+        if !prefs.local_dir.trim().is_empty() || self.local_has_items(&local_dir) {
             out.push(SourceInfo {
                 id: crate::local::SOURCE_ID.into(),
                 name: crate::local::SOURCE_NAME.into(),
@@ -188,6 +245,7 @@ impl Registry {
             let _ = this.update(cx, |r, cx| {
                 if r.index.is_none() {
                     r.index = Some(Arc::new(cached));
+                    r.rebuild_icon_lookup();
                     cx.notify();
                 }
             });
@@ -202,11 +260,13 @@ impl Registry {
             let cached = { let (dir, repos) = (dir.clone(), repos.clone()); cx.background_executor().spawn(async move { extensions::cached_index(&repos, &dir) }).await };
             let _ = this.update(cx, |r, cx| {
                 r.index = Some(Arc::new(cached));
+                r.rebuild_icon_lookup();
                 cx.notify();
             });
             let (fresh, errors) = cx.background_executor().spawn(async move { extensions::fetch_index(&repos, &dir) }).await;
             let _ = this.update(cx, |r, cx| {
                 r.index = Some(Arc::new(fresh));
+                r.rebuild_icon_lookup();
                 r.index_errors = errors;
                 cx.notify();
             });
@@ -283,6 +343,7 @@ impl Registry {
         self.versions.remove(pkg);
         self.icons.remove(pkg);
         self.sources.retain(|s| s.pkg != pkg);
+        self.rebuild_icon_lookup();
         cx.notify();
     }
 }
@@ -330,6 +391,7 @@ async fn load(this: &WeakEntity<Registry>, host: &Arc<Host>, cx: &mut AsyncApp, 
     let _ = this.update(cx, |r, cx| {
         apply_loaded(r, pkg, version, icon, result);
         r.sources.sort_by_cached_key(|s| s.name.to_lowercase());
+        r.rebuild_icon_lookup();
         cx.notify();
     });
 }
