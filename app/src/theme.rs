@@ -311,19 +311,34 @@ static ACCENT: AtomicU32 = AtomicU32::new(THEMES[0].accent);
 static ACCENT_TEXT: AtomicU32 = AtomicU32::new(THEMES[0].accent_text);
 static WASH: AtomicU32 = AtomicU32::new(THEMES[0].wash);
 static IS_LIGHT: AtomicBool = AtomicBool::new(THEMES[0].is_light);
+static PURE_BLACK: AtomicBool = AtomicBool::new(false);
 
 pub fn find(id: &str) -> &'static Theme {
     THEMES.iter().find(|t| t.id == id).unwrap_or(&THEMES[0])
 }
 
+pub fn set_pure_black(on: bool) {
+    PURE_BLACK.store(on, Ordering::Relaxed);
+}
+
 pub fn apply(theme_id: &str, accent_id: &str) {
     let custom = CUSTOM_THEMES.read().unwrap().iter().find(|c| c.id == theme_id).cloned();
-    let (is_l, bg_c, panel_c, surf_c, hov_c, bdr_c, rule_c, line_c, txt_c, body_c, mut_c, fnt_c, acc_c, acct_c, wash_c) = if let Some(c) = custom {
+    let (is_l, mut bg_c, mut panel_c, mut surf_c, mut hov_c, mut bdr_c, mut rule_c, mut line_c, txt_c, body_c, mut_c, fnt_c, acc_c, acct_c, wash_c) = if let Some(c) = custom {
         (c.is_light, c.bg, c.panel_bg, c.surface, c.hover, c.border, c.rule, c.line, c.text, c.body, c.muted, c.faint, c.accent, c.accent_text, c.wash)
     } else {
         let t = find(theme_id);
         (t.is_light, t.bg, t.panel_bg, t.surface, t.hover, t.border, t.rule, t.line, t.text, t.body, t.muted, t.faint, t.accent, t.accent_text, t.wash)
     };
+    if !is_l && PURE_BLACK.load(Ordering::Relaxed) {
+        // Shift every dark theme onto true black surfaces while keeping its accent and text.
+        bg_c = 0x000000;
+        panel_c = 0x050505;
+        surf_c = 0x0C0C0E;
+        hov_c = 0x17171A;
+        bdr_c = 0x1A1A1E;
+        rule_c = 0x141417;
+        line_c = mix(line_c, 0x000000, 0.35);
+    }
     BG.store(bg_c, Ordering::Relaxed);
     PANEL_BG.store(panel_c, Ordering::Relaxed);
     SURFACE.store(surf_c, Ordering::Relaxed);
@@ -531,6 +546,15 @@ mod tests {
         apply("nano", "");
         assert_eq!(bg(), 0x0D0C0B);
         assert_eq!(accent(), 0xFF4A2B);
+
+        set_pure_black(true);
+        apply("nano", "");
+        assert_eq!(bg(), 0x000000);
+        assert_eq!(accent(), 0xFF4A2B);
+        apply("paper", "");
+        assert!(is_light());
+        assert_ne!(bg(), 0x000000);
+        set_pure_black(false);
     }
 
     #[test]

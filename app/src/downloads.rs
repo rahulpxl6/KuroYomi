@@ -55,6 +55,12 @@ pub fn disk_gen() -> u64 {
     DISK_GEN.load(Ordering::Relaxed)
 }
 
+/// Forces UI download caches to re-read disk and returns how many chapters were found.
+pub fn reindex() -> usize {
+    DISK_GEN.fetch_add(1, Ordering::Relaxed);
+    scan().iter().map(|f| f.names.len()).sum()
+}
+
 pub fn dir() -> Option<PathBuf> {
     DIR.read().unwrap().clone()
 }

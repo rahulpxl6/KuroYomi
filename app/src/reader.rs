@@ -200,6 +200,7 @@ impl EventEmitter<ReaderEvent> for Reader {}
 impl Drop for Reader {
     fn drop(&mut self) {
         page_cache::clear_incognito();
+        crate::discord::clear();
     }
 }
 
@@ -729,7 +730,7 @@ impl Reader {
                 let local = { let (source, chapter) = (source.clone(), chapter.clone()); cx.background_executor().spawn(async move { crate::downloads::local_pages(&source, &title, &chapter) }).await };
                 match local {
                     Some(files) => Ok(Value::Array(files.into_iter().map(|f| json!({ "local": f })).collect())),
-                    None => source.call(cx, "pages", json!({ "chapter": chapter })).await,
+                    None => source.for_chapter(&chapter).call(cx, "pages", json!({ "chapter": chapter })).await,
                 }
             };
             let _ = this.update(cx, |this, cx| {
@@ -886,7 +887,7 @@ impl Reader {
                 };
                 match local {
                     Some(files) => Ok(Value::Array(files.into_iter().map(|f| json!({ "local": f })).collect())),
-                    None => source.call(cx, "pages", json!({ "chapter": chapter })).await,
+                    None => source.for_chapter(&chapter).call(cx, "pages", json!({ "chapter": chapter })).await,
                 }
             };
             let _ = this.update(cx, |this, cx| {
@@ -1185,11 +1186,16 @@ impl Reader {
             self.session_pages += 1;
         }
         let last_local = self.last_visible(cx).saturating_sub(seg.start).min(seg.len.saturating_sub(1));
-        let (mark_pct, auto_del, keep_bm) = {
+        let (mark_pct, preserve_pos, discord_on, discord_id, incognito) = {
             let p = self.store.read(cx).prefs();
-            (if p.reader_mark_read_pct == 0 { 100 } else { p.reader_mark_read_pct }, p.auto_delete_read, p.auto_delete_keep_bookmarked)
+            (if p.reader_mark_read_pct == 0 { 100 } else { p.reader_mark_read_pct }, p.preserve_position_on_read, p.discord_rpc, p.discord_client_id.clone(), p.incognito)
         };
         let finished = seg.len > 0 && (last_local + 1) * 100 >= seg.len * mark_pct as usize;
+        if !incognito {
+            let title = self.manga["title"].as_str().unwrap_or("NanoYomi+").to_string();
+            let ch_name = ch["name"].as_str().unwrap_or("Chapter").to_string();
+            crate::discord::update(discord_on, &discord_id, &title, &ch_name);
+        }
         let ch_url = ch["url"].as_str().unwrap_or_default().to_string();
         let progress = Progress {
             chapter_url: ch_url.clone(),
@@ -1199,14 +1205,13 @@ impl Reader {
             at: now_ms(),
         };
         let (source, manga, chapters) = (self.source.clone(), self.manga.clone(), self.chapters.clone());
-        let (newly_finished, bookmarked) = self.store.update(cx, |store, cx| {
+        let (newly_finished, allow_delete) = self.store.update(cx, |store, cx| {
             let duplicates = store.prefs().mark_duplicates_read;
+            let url = manga["url"].as_str().unwrap_or_default();
             let was_read = store
-                .get(&source.id, manga["url"].as_str().unwrap_or_default())
+                .get(&source.id, url)
                 .is_some_and(|s| s.marks.get(&ch_url) == Some(&true));
-            let bm = store
-                .get(&source.id, manga["url"].as_str().unwrap_or_default())
-                .is_some_and(|s| s.bookmarks.contains(&ch_url));
+            let can_del = store.auto_delete_allowed(&source.id, url, &ch_url, false);
             store.update(&source.id, &source.name, &manga, cx, |s| {
                 if s.chapters.is_empty() {
                     s.chapters = chapters;
@@ -1214,13 +1219,19 @@ impl Reader {
                 if finished && !was_read && !progress.chapter_url.is_empty() {
                     s.mark_chapters(std::slice::from_ref(&progress.chapter_url), true, duplicates);
                 }
+                if preserve_pos && was_read {
+                    s.chapter_progress.insert(
+                        progress.chapter_url.clone(),
+                        crate::store::ChapterProgress { page: local_page, pages: seg.len },
+                    );
+                }
                 s.progress = Some(progress);
             });
-            (finished && !was_read, bm)
+            (finished && !was_read, can_del)
         });
         if newly_finished {
             self.session_chapters += 1;
-            if auto_del && source.id != crate::local::SOURCE_ID && !(keep_bm && bookmarked) {
+            if allow_delete {
                 let title = manga["title"].as_str().unwrap_or_default().to_string();
                 let src = source.clone();
                 std::thread::spawn(move || crate::downloads::delete(&src, &title, &ch));
@@ -1859,11 +1870,12 @@ impl Reader {
                                 cx.stop_propagation();
                                 this.menu = None;
                                 let url = this.chapters[i]["url"].as_str().unwrap_or_default();
+                                let preserve = this.store.read(cx).prefs().preserve_position_on_read;
                                 let page = this
                                     .store
                                     .read(cx)
                                     .get(&this.source.id, this.manga["url"].as_str().unwrap_or_default())
-                                    .map_or(0, |s| s.resume_page(url));
+                                    .map_or(0, |s| s.resume_page_with(url, preserve));
                                 this.duplicates = skipped_releases(&this.chapters, i, this.store.read(cx).prefs().reader_skip_duplicates);
                                 this.open_chapter(i, page, cx);
                                 this.show_chrome(Duration::from_secs(3), cx);
@@ -2833,17 +2845,19 @@ impl Render for Reader {
                                 this.next_chapter(cx)
                             }
                         })))
-                        .child(
-                            button("bookmark-ch", false)
-                                .px(crate::u(10.))
-                                .child(gpui::svg().path("icons/bookmark.svg").flex_none().size(crate::u(14.)).text_color(rgb(if bookmarked { theme::accent() } else { theme::muted() })))
-                                .tooltip(move |_, cx| cx.new(|_| crate::Tip(if bookmarked { "Remove bookmark (M)" } else { "Bookmark chapter (M)" }.into())).into())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.toggle_bookmark_chapter(cx)
-                                })),
-                        )
-                        .when(!paged, |d| {
+                        .when(!self.store.read(cx).prefs().reader_hidden_buttons.iter().any(|b| b == "bookmark"), |d| {
+                            d.child(
+                                button("bookmark-ch", false)
+                                    .px(crate::u(10.))
+                                    .child(gpui::svg().path("icons/bookmark.svg").flex_none().size(crate::u(14.)).text_color(rgb(if bookmarked { theme::accent() } else { theme::muted() })))
+                                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(if bookmarked { "Remove bookmark (M)" } else { "Bookmark chapter (M)" }.into())).into())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.toggle_bookmark_chapter(cx)
+                                    })),
+                            )
+                        })
+                        .when(!paged && !self.store.read(cx).prefs().reader_hidden_buttons.iter().any(|b| b == "auto_scroll"), |d| {
                             d.child(
                                 button("auto-scroll", scrolling)
                                     .child(if scrolling { "Pause" } else { "Auto" })
@@ -2852,6 +2866,21 @@ impl Render for Reader {
                                         this.toggle_auto_scroll(cx)
                                     })),
                             )
+                        })
+                        .when(!self.store.read(cx).prefs().reader_hidden_buttons.iter().any(|b| b == "zoom"), |d| {
+                            d.child(divider())
+                                .child(button("zoom-out", false).child("−").when(self.zoom <= ZOOM_MIN, |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.set_zoom(this.zoom - ZOOM_STEP, cx)
+                                })))
+                                .child(button("zoom-reset", false).min_w(crate::u(56.)).justify_center().child(format!("{:.0}%", self.zoom * 100.)).on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.set_zoom(1., cx)
+                                })))
+                                .child(button("zoom-in", false).child("+").when(self.zoom >= ZOOM_MAX, |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.set_zoom(this.zoom + ZOOM_STEP, cx)
+                                })))
                         })
                         .child(divider())
                         .child(
@@ -2866,19 +2895,6 @@ impl Render for Reader {
                                 .text_color(rgb(theme::text()))
                                 .child(position),
                         )
-                        .child(divider())
-                        .child(button("zoom-out", false).child("−").when(self.zoom <= ZOOM_MIN, |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.set_zoom(this.zoom - ZOOM_STEP, cx)
-                        })))
-                        .child(button("zoom-reset", false).min_w(crate::u(56.)).justify_center().child(format!("{:.0}%", self.zoom * 100.)).on_click(cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.set_zoom(1., cx)
-                        })))
-                        .child(button("zoom-in", false).child("+").when(self.zoom >= ZOOM_MAX, |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.set_zoom(this.zoom + ZOOM_STEP, cx)
-                        })))
                         .child(divider())
                         .child({
                             let on = self.menu == Some(Menu::Layout);

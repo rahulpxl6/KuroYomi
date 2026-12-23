@@ -253,6 +253,15 @@ impl History {
         crate::manga::ymd(ms)
     }
 
+    fn format_when(&self, ms: i64, now: i64, cx: &gpui::App) -> String {
+        let p = self.store.read(cx).prefs();
+        if p.relative_timestamps || p.date_format.is_empty() {
+            ago(ms, now)
+        } else {
+            crate::manga::format_date(ms, false, &p.date_format)
+        }
+    }
+
     fn day_heading(ms: i64, now: i64) -> String {
         let day = crate::manga::ymd(ms);
         if day == crate::manga::ymd(now) {
@@ -368,9 +377,9 @@ impl History {
                     .text_color(rgb(theme::faint()))
                     .truncate()
                     .child(if p.pages > 0 {
-                        format!("p.{} / {} · {}", p.page + 1, p.pages, ago(p.at, now))
+                        format!("p.{} / {} · {}", p.page + 1, p.pages, self.format_when(p.at, now, cx))
                     } else {
-                        format!("p.{} · {}", p.page + 1, ago(p.at, now))
+                        format!("p.{} · {}", p.page + 1, self.format_when(p.at, now, cx))
                     }),
             )
             .on_click(cx.listener(move |this, _, _, cx| this.resume(i, cx)))
@@ -448,7 +457,7 @@ impl History {
                                 .font_family(crate::fonts::mono())
                                 .text_size(u(12.))
                                 .text_color(rgb(theme::faint()))
-                                .child(if ev.pages > 0 { format!("p.{}/{} · {}", ev.page + 1, ev.pages, ago(ev.at, now)) } else { ago(ev.at, now) }),
+                                .child(if ev.pages > 0 { format!("p.{}/{} · {}", ev.page + 1, ev.pages, self.format_when(ev.at, now, cx)) } else { self.format_when(ev.at, now, cx) }),
                         )
                         .child(
                             crate::remove_history_button(("history-ev-rm", i), "history-line", false).on_click(cx.listener(move |this, _, _, cx| {
@@ -525,7 +534,7 @@ impl History {
                             .font_family(crate::fonts::mono())
                             .text_size(u(12.))
                             .text_color(rgb(theme::faint()))
-                            .child(if p.pages > 0 { format!("p.{}/{} · {}", p.page + 1, p.pages, ago(p.at, now)) } else { ago(p.at, now) }),
+                            .child(if p.pages > 0 { format!("p.{}/{} · {}", p.page + 1, p.pages, self.format_when(p.at, now, cx)) } else { self.format_when(p.at, now, cx) }),
                     )
                     .child(
                         crate::remove_history_button(("history-line-rm", i), "history-line", false).on_click(cx.listener(move |this, _, _, cx| {

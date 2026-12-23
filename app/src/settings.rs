@@ -106,6 +106,8 @@ const SETTING_INDEX: &[(&str, &str, usize)] = &[
     ("Fullscreen", "f11 hide chrome borderless", 0),
     ("Incognito mode", "private history tracking pause", 0),
     ("Theme palette", "nano amoled paper catppuccin nord mihon green strawberry", 1),
+    ("Pure black dark mode", "amoled oled true black overlay", 1),
+    ("Date format & timestamps", "relative date iso dmy mdy short", 1),
     ("Accent colour", "highlight preset hex", 1),
     ("Custom theme creator", "json import export colors", 1),
     ("Series page cover hero", "blur backdrop banner hide", 1),
@@ -124,14 +126,16 @@ const SETTING_INDEX: &[(&str, &str, usize)] = &[
     ("Download folder", "path directory storage location", 3),
     ("Download format", "cbz folder archive images", 3),
     ("Download concurrency", "parallel queue threads 1 2 3 4", 3),
-    ("Auto-delete read", "remove read chapters bookmarked keep", 3),
+    ("Auto-delete read", "remove read chapters bookmarked keep manual excluded categories", 3),
     ("Download badge", "show count cover", 3),
     ("Disk usage & caches", "covers pages clear storage breakdown", 3),
-    ("Trackers", "mal myanimelist anilist kitsu mangaupdates mangabaka sign in", 4),
+    ("Trackers", "mal myanimelist anilist kitsu mangaupdates mangabaka sign in two-way marked read", 4),
+    ("Discord Rich Presence", "rpc ipc local status reading", 4),
     ("SyncYomi", "sync devices server host api key", 4),
     ("Backup & restore", "tachibk mihon export import auto schedule", 4),
     ("Updates", "check release version github", 5),
-    ("Cloudflare solver", "flaresolverr bypass url network", 5),
+    ("Cloudflare solver", "flaresolverr bypass url network user-agent ua", 5),
+    ("Maintenance", "reindex downloads clear database non-library reset reader export csv markdown", 5),
     ("Extension host memory", "jvm heap ram", 5),
     ("Folders & tools", "data logs crash", 5),
 ];
@@ -147,6 +151,9 @@ pub struct Settings {
     sync_host: Entity<TextInput>,
     sync_key: Entity<TextInput>,
     solver: Entity<TextInput>,
+    ua_input: Entity<TextInput>,
+    discord_id_input: Entity<TextInput>,
+    maint_note: String,
     new_category: Entity<TextInput>,
     editing_cat: Option<i64>,
     rename_cat: Entity<TextInput>,
@@ -212,6 +219,27 @@ impl Settings {
         sync_key.update(cx, |i, _| i.secret = true);
         let url = store.read(cx).solver_url().to_string();
         let solver = plain("Optional, e.g. http://192.168.0.5:8191", &url, cx);
+        let ua_text = store.read(cx).prefs().custom_user_agent.clone();
+        let ua_input = plain("Optional custom User-Agent string", &ua_text, cx);
+        cx.observe(&ua_input, |this, input, cx| {
+            if input.read(cx).is_composing() {
+                return;
+            }
+            let val = input.read(cx).text.clone();
+            crate::set_custom_user_agent(&val);
+            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.custom_user_agent = val));
+        })
+        .detach();
+        let discord_id_text = store.read(cx).prefs().discord_client_id.clone();
+        let discord_id_input = plain("Optional Discord Application ID (no token)", &discord_id_text, cx);
+        cx.observe(&discord_id_input, |this, input, cx| {
+            if input.read(cx).is_composing() {
+                return;
+            }
+            let val = input.read(cx).text.clone();
+            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.discord_client_id = val));
+        })
+        .detach();
         // The field has no change event, so save it whenever it redraws.
         cx.observe(&solver, |this, input, cx| {
             if input.read(cx).is_composing() {
@@ -263,6 +291,9 @@ impl Settings {
             sync_host,
             sync_key,
             solver,
+            ua_input,
+            discord_id_input,
+            maint_note: String::new(),
             new_category,
             editing_cat: None,
             rename_cat,
@@ -350,6 +381,7 @@ impl Settings {
                 p.accent = accent_id.clone();
             })
         });
+        theme::set_pure_black(self.store.read(cx).prefs().pure_black);
         theme::apply(&theme_id, &accent_id);
         cx.refresh_windows();
     }
@@ -1525,12 +1557,33 @@ impl Render for Settings {
                     .hover(|s| s.border_color(rgb(if on { theme::accent() } else { theme::muted() })))
                     .on_click(cx.listener(move |this, _, _, cx| this.apply_theme(id, &cur_accent, cx)))
                     .child(
+                        // Mini app preview: chrome bar + sidebar sliver + two cover cards + accent pill.
                         div()
+                            .w_full()
+                            .h(u(34.))
+                            .rounded(u(6.))
+                            .border_1()
+                            .border_color(rgb(t.border))
+                            .bg(rgb(t.panel_bg))
+                            .overflow_hidden()
                             .flex()
-                            .items_center()
-                            .gap(u(5.))
-                            .child(div().h(u(10.)).flex_1().rounded(u(4.)).bg(rgb(t.surface)).border_1().border_color(rgb(t.border)))
-                            .child(div().size(u(10.)).rounded_full().bg(rgb(t.accent))),
+                            .child(div().w(u(18.)).h_full().bg(rgb(t.surface)).border_r_1().border_color(rgb(t.rule)))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .p(u(4.))
+                                    .flex()
+                                    .flex_col()
+                                    .justify_between()
+                                    .child(div().h(u(4.)).w(u(34.)).rounded(u(2.)).bg(rgb(t.accent)))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .gap(u(4.))
+                                            .child(div().h(u(14.)).flex_1().rounded(u(3.)).bg(rgb(t.surface)).border_1().border_color(rgb(t.border)))
+                                            .child(div().h(u(14.)).flex_1().rounded(u(3.)).bg(rgb(t.surface)).border_1().border_color(rgb(t.border))),
+                                    ),
+                            ),
                     )
                     .child(
                         div()
@@ -2088,11 +2141,160 @@ impl Render for Settings {
             .gap(u(12.))
             .child(label("NanoYomi+ build", format!("Development build v{} — automatic release update checks run in tagged release builds.", env!("CARGO_PKG_VERSION"))))
             .child(action("adv-repo", "", "GitHub", false).on_click(|_, _, cx| cx.open_url("https://github.com/rahulpxl6/NanoYomi")));
+        let pure_black_on = self.store.read(cx).prefs().pure_black;
+        let pure_black_row = row(
+            "Pure black dark mode",
+            "Use true black (#000000) backgrounds with any dark theme while keeping its accent and text colours.",
+            div().children([false, true].map(|value| {
+                let store = self.store.clone();
+                small_button(("pure-black", value as usize), if value { "On" } else { "Off" }, value == pure_black_on).on_click(move |_, _, cx| {
+                    let (t, a) = store.update(cx, |s, cx| {
+                        s.edit_prefs(cx, |p| p.pure_black = value);
+                        (s.prefs().theme.clone(), s.prefs().accent.clone())
+                    });
+                    theme::set_pure_black(value);
+                    theme::apply(&t, &a);
+                    cx.refresh_windows();
+                })
+            })),
+        );
+        let rel_ts = self.store.read(cx).prefs().relative_timestamps;
+        let rel_ts_row = toggle("Relative timestamps", "Show dates like '3 d ago' for recent chapters and history.", rel_ts, |p, v| p.relative_timestamps = v);
+        let cur_dfmt = self.store.read(cx).prefs().date_format.clone();
+        let date_fmt_row = row(
+            "Date format",
+            "Format used for older dates or when relative timestamps are off.",
+            div().children([("", "YYYY-MM-DD"), ("dmy", "DD/MM/YYYY"), ("mdy", "MM/DD/YYYY"), ("short", "DD MMM YYYY")].map(|(k, lbl)| {
+                let store = self.store.clone();
+                small_button(SharedString::from(format!("dfmt-{k}")), lbl, cur_dfmt == k).on_click(move |_, _, cx| {
+                    store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.date_format = k.into()));
+                })
+            })),
+        );
+        let preserve_pos = toggle("Preserve position on read", "Keep saved page progress when reopening or reading chapters already marked read.", prefs.preserve_position_on_read, |p, v| p.preserve_position_on_read = v);
+        let hidden_btns = prefs.reader_hidden_buttons.clone();
+        let bottom_btns_row = row(
+            "Reader bottom buttons",
+            "Choose which optional controls appear in the reader toolbar.",
+            div().flex().flex_wrap().gap(u(6.)).children([("bookmark", "Bookmark"), ("auto_scroll", "Auto-scroll"), ("zoom", "Zoom")].map(|(k, lbl)| {
+                let shown = !hidden_btns.iter().any(|b| b == k);
+                let store = self.store.clone();
+                small_button(SharedString::from(format!("rbtn-{k}")), lbl, shown).on_click(move |_, _, cx| {
+                    store.update(cx, |s, cx| s.edit_prefs(cx, |p| {
+                        if let Some(pos) = p.reader_hidden_buttons.iter().position(|b| b == k) {
+                            p.reader_hidden_buttons.remove(pos);
+                        } else {
+                            p.reader_hidden_buttons.push(k.into());
+                        }
+                    }));
+                })
+            })),
+        );
+        let del_manual_row = toggle("Delete after manual mark read", "Remove downloaded chapters when you mark them read from a list.", prefs.auto_delete_on_manual_mark, |p, v| p.auto_delete_on_manual_mark = v);
+        let excl_cats = prefs.auto_delete_excluded_cats.clone();
+        let all_cats = self.store.read(cx).categories();
+        let excluded_cats_row = (!all_cats.is_empty()).then(|| {
+            row(
+                "Exclude categories from auto-delete",
+                "Downloads in these categories are kept even after chapters are marked read.",
+                div().flex().flex_wrap().gap(u(6.)).children(all_cats.into_iter().map(|c| {
+                    let on = excl_cats.contains(&c.id);
+                    let id = c.id;
+                    let store = self.store.clone();
+                    small_button(SharedString::from(format!("adel-cat-{id}")), c.name, on).on_click(move |_, _, cx| {
+                        store.update(cx, |s, cx| s.edit_prefs(cx, |p| {
+                            if let Some(pos) = p.auto_delete_excluded_cats.iter().position(|x| *x == id) {
+                                p.auto_delete_excluded_cats.remove(pos);
+                            } else {
+                                p.auto_delete_excluded_cats.push(id);
+                            }
+                        }));
+                    })
+                })),
+            )
+        });
+        let track_mark_row = toggle("Update tracker when marked read", "Push chapter progress to linked trackers when marking chapters read manually.", prefs.track_on_mark_read, |p, v| p.track_on_mark_read = v);
+        let track_sync_row = toggle("Two-way tracker sync", "Sync ahead progress from linked trackers into local read marks when refreshing.", prefs.track_two_way_sync, |p, v| p.track_two_way_sync = v);
+        let discord_row = toggle("Discord Rich Presence", "Show what you're reading via local Discord IPC (no user token required).", prefs.discord_rpc, |p, v| {
+            p.discord_rpc = v;
+            if !v {
+                crate::discord::clear();
+            }
+        });
+        let discord_id_row = div()
+            .w_full()
+            .py(u(14.))
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(label("Discord Application ID", "Optional Discord developer app ID used for local Rich Presence handshakes."))
+            .child(div().flex_none().w(u(340.)).child(self.discord_id_input.clone()));
+        let ua_row = div()
+            .w_full()
+            .py(u(14.))
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(label("Custom User-Agent", "Optional User-Agent header override for site requests and challenges."))
+            .child(div().flex_none().w(u(340.)).child(self.ua_input.clone()));
+        let maint_row = div()
+            .w_full()
+            .py(u(14.))
+            .flex()
+            .flex_col()
+            .gap(u(10.))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(u(10.))
+                    .child(label("Maintenance", "Reindex downloads, clean cached non-library entries, reset per-series reader overrides, or export your library."))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(u(6.))
+                            .child(small_button("maint-reindex", "Reindex downloads", false).on_click(cx.listener(|this, _, _, cx| {
+                                let count = crate::downloads::reindex();
+                                this.maint_note = format!("Reindexed downloads: {count} chapter(s) found on disk.");
+                                cx.notify();
+                            })))
+                            .child(small_button("maint-clear-db", "Clear non-library DB", false).on_click(cx.listener(|this, _, _, cx| {
+                                let removed = this.store.update(cx, |s, cx| s.clear_non_library(cx));
+                                this.maint_note = format!("Removed {removed} cached non-library series.");
+                                cx.notify();
+                            })))
+                            .child(small_button("maint-reset-reader", "Reset reader overrides", false).on_click(cx.listener(|this, _, _, cx| {
+                                let count = this.store.update(cx, |s, cx| s.reset_reader_overrides(cx));
+                                this.maint_note = format!("Reset per-series reader settings on {count} series.");
+                                cx.notify();
+                            })))
+                            .child(small_button("maint-export-csv", "Export CSV", false).on_click(cx.listener(|this, _, _, cx| {
+                                this.maint_note = match this.store.read(cx).export_library_list(false) {
+                                    Ok(p) => format!("Exported CSV to {}", p.display()),
+                                    Err(e) => format!("Export failed: {e}"),
+                                };
+                                cx.notify();
+                            })))
+                            .child(small_button("maint-export-md", "Export Markdown", false).on_click(cx.listener(|this, _, _, cx| {
+                                this.maint_note = match this.store.read(cx).export_library_list(true) {
+                                    Ok(p) => format!("Exported Markdown to {}", p.display()),
+                                    Err(e) => format!("Export failed: {e}"),
+                                };
+                                cx.notify();
+                            }))),
+                    ),
+            )
+            .when(!self.maint_note.is_empty(), |d| {
+                d.child(div().text_size(u(12.)).text_color(rgb(theme::accent_text())).child(self.maint_note.clone()))
+            });
         let sections: Vec<gpui::Div> = match self.page {
             0 => {
                 let paged = [Some(reading), paged_mode.then_some(page_layout), (paged_mode && double).then_some(page_offset), Some(page_spacing), paged_mode.then_some(split_row), Some(crop_row)];
                 let display = [Some(reader_bg), paged_mode.then_some(reader_scale), (!paged_mode).then_some(column_width), (!paged_mode).then_some(side_pad_row), Some(reader_brightness), Some(reader_tint), warm_row];
-                let controls = [Some(tap_zones), paged_mode.then_some(zoom_start_row), Some(keep_zoom_row), (!paged_mode).then_some(auto_scroll), (!paged_mode).then_some(vzoom_row), Some(preload_row), Some(mark_pct_row), Some(skip_row), Some(reader_skip_duplicates), Some(reader_hud)];
+                let controls = [Some(tap_zones), paged_mode.then_some(zoom_start_row), Some(keep_zoom_row), (!paged_mode).then_some(auto_scroll), (!paged_mode).then_some(vzoom_row), Some(preload_row), Some(mark_pct_row), Some(skip_row), Some(reader_skip_duplicates), Some(preserve_pos), Some(bottom_btns_row), Some(reader_hud)];
                 vec![
                     section("Pages", "", many(paged.into_iter().flatten().collect())),
                     section("Webtoons & preloading", "", many(vec![webtoon, split_tall, aggressive, ahead])),
@@ -2103,7 +2305,8 @@ impl Render for Settings {
                 ]
             }
             1 => vec![
-                section("Theme", "Apply a built-in palette in a clean 3×3 grid, override the accent, or create custom JSON themes.", many(vec![theme_picker, accent_picker, custom_editor])),
+                section("Theme", "Apply a built-in palette in a clean 3×3 grid, toggle Pure black overlay, override the accent, or create custom JSON themes.", many(vec![theme_picker, pure_black_row, accent_picker, custom_editor])),
+                section("Dates & timestamps", "", many(vec![rel_ts_row, date_fmt_row])),
                 section("Series page", "", many(vec![series_page, adaptive_row])),
                 section("Fonts", "Search all of Google Fonts, then click a font’s download icon before using it. It saves to the NanoYomi+ fonts folder.", card(font_rows.collect())),
             ],
@@ -2113,12 +2316,20 @@ impl Render for Settings {
                 section("Categories", "Shelves for your library. Choose a default for new series, hide shelves without deleting them, or drag to reorder. They sync with your phone through SyncYomi.", many(vec![categories, privacy_pin_row])),
                 section("NSFW", "Based on the content warning each extension repo gives its extensions. A source the repo doesn't flag isn't hidden.", many(vec![nsfw_rows, nsfw_categories])),
             ],
-            3 => vec![
-                section("Downloads", "", many(vec![downloads, location, kind, concurrency_row, auto_delete_row, auto_delete_keep_row, badge])),
-                section("Storage", "", many(vec![usage_bar, storage, pages])),
-            ],
+            3 => {
+                let mut dl_rows = vec![downloads, location, kind, concurrency_row, auto_delete_row, del_manual_row, auto_delete_keep_row];
+                if let Some(ex) = excluded_cats_row {
+                    dl_rows.push(ex);
+                }
+                dl_rows.push(badge);
+                vec![
+                    section("Downloads", "", many(dl_rows)),
+                    section("Storage", "", many(vec![usage_bar, storage, pages])),
+                ]
+            }
             4 => vec![
                 section("Tracking services", "Link a series from its page under Tracking. Chapters you read in NanoYomi+ then count on your list there.", tracking),
+                section("Tracking sync & Discord", "Optional progress syncing and local Discord Rich Presence.", many(vec![track_mark_row, track_sync_row, discord_row, discord_id_row])),
                 div().w_full().child(one(sync)),
                 section("Backups", "Export/import Mihon .tachibk files or schedule automatic local backups.", many(vec![backup, auto_backup_card])),
             ],
@@ -2128,9 +2339,9 @@ impl Render for Settings {
                 } else {
                     section("Updates", "", one(dev_version))
                 }];
-                v.push(section("Network", "", one(solver)));
+                v.push(section("Network", "", many(vec![solver, ua_row])));
                 v.push(section("Extensions", "", one(heap)));
-                v.push(section("Folders & tools", "", one(adv_tools)));
+                v.push(section("Maintenance & tools", "", many(vec![maint_row, adv_tools])));
                 v
             }
         };

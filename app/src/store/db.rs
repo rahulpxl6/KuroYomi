@@ -307,6 +307,18 @@ fn settings(d: &Data) -> Settings {
             ("auto_link_tracker", flag(p.auto_link_tracker)),
             ("privacy_pin_hash", text(&p.privacy_pin_hash)),
             ("custom_themes_json", text(&p.custom_themes_json)),
+            ("pure_black", flag(p.pure_black)),
+            ("relative_timestamps", flag(p.relative_timestamps)),
+            ("date_format", text(&p.date_format)),
+            ("custom_user_agent", text(&p.custom_user_agent)),
+            ("auto_delete_on_manual_mark", flag(p.auto_delete_on_manual_mark)),
+            ("auto_delete_excluded_cats", Sql::Text(serde_json::to_string(&p.auto_delete_excluded_cats).expect("serializable categories"))),
+            ("reader_hidden_buttons", Sql::Text(serde_json::to_string(&p.reader_hidden_buttons).expect("serializable buttons"))),
+            ("preserve_position_on_read", flag(p.preserve_position_on_read)),
+            ("track_on_mark_read", flag(p.track_on_mark_read)),
+            ("track_two_way_sync", flag(p.track_two_way_sync)),
+            ("discord_rpc", flag(p.discord_rpc)),
+            ("discord_client_id", text(&p.discord_client_id)),
             ("zoom", d.zoom.map_or(Sql::Null, |z| Sql::Real(z as f64))),
             ("solver_url", text(&d.solver_url)),
             ("page_cache_mb", opt(d.page_cache_mb)),
@@ -477,6 +489,18 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.auto_link_tracker = on("auto_link_tracker", p.auto_link_tracker);
     p.privacy_pin_hash = txt("privacy_pin_hash", &p.privacy_pin_hash);
     p.custom_themes_json = txt("custom_themes_json", &p.custom_themes_json);
+    p.pure_black = on("pure_black", p.pure_black);
+    p.relative_timestamps = on("relative_timestamps", p.relative_timestamps);
+    p.date_format = txt("date_format", &p.date_format);
+    p.custom_user_agent = txt("custom_user_agent", &p.custom_user_agent);
+    p.auto_delete_on_manual_mark = on("auto_delete_on_manual_mark", p.auto_delete_on_manual_mark);
+    p.auto_delete_excluded_cats = serde_json::from_str(&txt("auto_delete_excluded_cats", "")).unwrap_or_default();
+    p.reader_hidden_buttons = serde_json::from_str(&txt("reader_hidden_buttons", "")).unwrap_or_default();
+    p.preserve_position_on_read = on("preserve_position_on_read", p.preserve_position_on_read);
+    p.track_on_mark_read = on("track_on_mark_read", p.track_on_mark_read);
+    p.track_two_way_sync = on("track_two_way_sync", p.track_two_way_sync);
+    p.discord_rpc = on("discord_rpc", p.discord_rpc);
+    p.discord_client_id = txt("discord_client_id", &p.discord_client_id);
     d.zoom = match scalars.get("zoom") {
         Some(Sql::Real(z)) => Some(*z as f32),
         Some(Sql::Null) => None,
@@ -1528,6 +1552,18 @@ mod tests {
                 reader_skip_filtered: true,
                 auto_delete_read: true,
                 auto_delete_keep_bookmarked: true,
+                pure_black: true,
+                relative_timestamps: true,
+                date_format: "dmy".into(),
+                custom_user_agent: "NanoYomiPlus/1.0".into(),
+                auto_delete_on_manual_mark: true,
+                auto_delete_excluded_cats: vec![2, 5],
+                reader_hidden_buttons: vec!["bookmark".into()],
+                preserve_position_on_read: true,
+                track_on_mark_read: true,
+                track_two_way_sync: true,
+                discord_rpc: true,
+                discord_client_id: "12345".into(),
                 download_concurrency: 4,
                 auto_backup_hours: 24,
                 auto_backup_count: 7,
@@ -1726,6 +1762,18 @@ mod tests {
         expected.prefs.reader_skip_filtered = false;
         expected.prefs.auto_delete_read = false;
         expected.prefs.auto_delete_keep_bookmarked = false;
+        expected.prefs.pure_black = false;
+        expected.prefs.relative_timestamps = false;
+        expected.prefs.date_format.clear();
+        expected.prefs.custom_user_agent.clear();
+        expected.prefs.auto_delete_on_manual_mark = false;
+        expected.prefs.auto_delete_excluded_cats.clear();
+        expected.prefs.reader_hidden_buttons.clear();
+        expected.prefs.preserve_position_on_read = false;
+        expected.prefs.track_on_mark_read = false;
+        expected.prefs.track_two_way_sync = false;
+        expected.prefs.discord_rpc = false;
+        expected.prefs.discord_client_id.clear();
         expected.prefs.download_concurrency = 0;
         expected.prefs.auto_backup_hours = 0;
         expected.prefs.auto_backup_count = 0;

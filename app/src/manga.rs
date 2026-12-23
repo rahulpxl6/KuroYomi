@@ -578,8 +578,85 @@ impl MangaView {
     }
 
     fn mark(&mut self, urls: &[String], read: bool, cx: &mut Context<Self>) {
-        let duplicates = self.store.read(cx).prefs().mark_duplicates_read;
+        let (duplicates, push_track, del_manual) = {
+            let p = self.store.read(cx).prefs();
+            (p.mark_duplicates_read, p.track_on_mark_read, p.auto_delete_on_manual_mark)
+        };
         self.edit(cx, |s| s.mark_chapters(urls, read, duplicates));
+        if read && del_manual {
+            let src_id = self.source.id.clone();
+            let manga_url = self.url().to_string();
+            let title = self.title();
+            let jobs: Vec<_> = self
+                .visible
+                .iter()
+                .filter(|c| c["url"].as_str().is_some_and(|u| urls.iter().any(|k| k == u)))
+                .filter(|c| {
+                    let u = c["url"].as_str().unwrap_or_default();
+                    self.store.read(cx).auto_delete_allowed(&src_id, &manga_url, u, true)
+                })
+                .map(|c| (self.source.for_chapter(c), c.clone()))
+                .collect();
+            if !jobs.is_empty() {
+                std::thread::spawn(move || {
+                    for (src, ch) in jobs {
+                        crate::downloads::delete(&src, &title, &ch);
+                    }
+                });
+            }
+        }
+        if read && push_track {
+            let max_num = self
+                .visible
+                .iter()
+                .filter(|c| c["url"].as_str().is_some_and(|u| urls.iter().any(|k| k == u)))
+                .filter_map(crate::migrate::chapter_number)
+                .fold(0.0_f64, f64::max) as f32;
+            if max_num > 0.0 {
+                let (src_id, m_url) = (self.source.id.clone(), self.url().to_string());
+                let tracks: Vec<_> = self
+                    .store
+                    .read(cx)
+                    .get(&src_id, &m_url)
+                    .map(|s| {
+                        s.tracks
+                            .iter()
+                            .filter(|t| t.last_read < max_num)
+                            .cloned()
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !tracks.is_empty() {
+                    let store = self.store.clone();
+                    cx.spawn(async move |_, cx| {
+                        for mut t in tracks {
+                            let Some(login) = store.read_with(cx, |s, _| s.login(t.tracker).cloned()) else {
+                                continue;
+                            };
+                            t.last_read = max_num;
+                            let updated = cx.background_executor().spawn(async move {
+                                let res = crate::track::push(&login, &mut t);
+                                (res, t)
+                            }).await;
+                            if updated.0.is_ok() {
+                                let t = updated.1;
+                                let (src_id, m_url) = (src_id.clone(), m_url.clone());
+                                store.update(cx, |s, cx| {
+                                    s.edit_series(cx, |all| {
+                                        if let Some(series) = all.iter_mut().find(|x| x.source == src_id && x.url() == m_url)
+                                            && let Some(slot) = series.tracks.iter_mut().find(|x| x.tracker == t.tracker)
+                                        {
+                                            *slot = t;
+                                        }
+                                    });
+                                });
+                            }
+                        }
+                    })
+                    .detach();
+                }
+            }
+        }
     }
 
     /// Changes the saved record, creating it if needed.
@@ -596,7 +673,13 @@ impl MangaView {
         let view = cx.new(|cx| crate::tracking::Tracking::new(store, cache, key, title, cx));
         self._subs.push(cx.subscribe(&view, |this, _, _: &crate::tracking::Close, cx| {
             this.tracking = None;
-            cx.notify();
+            let (src, url) = (this.source.id.clone(), this.url().to_string());
+            let synced = this.store.update(cx, |s, cx| s.sync_tracks_to_local(&src, &url, cx));
+            if synced > 0 {
+                this.changed(cx);
+            } else {
+                cx.notify();
+            }
         }));
         self.tracking = Some(view);
         cx.notify();
@@ -1218,12 +1301,25 @@ impl MangaView {
                 let number = self.store.read(cx).prefs().chapter_numbers.then(|| crate::migrate::chapter_number(ch)).flatten();
                 let name: SharedString = number.map(|n| format!("Ch. {n}"))
                     .unwrap_or_else(|| ch["name"].as_str().unwrap_or("Chapter").to_string()).into();
-                let date = ch["dateUpload"].as_i64().filter(|ms| *ms > 0).map(ymd).unwrap_or_default();
+                let (rel_ts, date_fmt) = {
+                    let p = self.store.read(cx).prefs();
+                    (p.relative_timestamps, p.date_format.clone())
+                };
+                let date = ch["dateUpload"]
+                    .as_i64()
+                    .filter(|ms| *ms > 0)
+                    .map(|ms| format_date(ms, rel_ts, &date_fmt))
+                    .unwrap_or_default();
                 let raw_group = ch["scanlator"].as_str().unwrap_or("");
-                let group = match self.store.read(cx).prefs().scanlator_display.as_str() {
+                let base_group = match self.store.read(cx).prefs().scanlator_display.as_str() {
                     "compact" => String::new(),
                     "title" => raw_group.split_once("] ").map_or(raw_group, |(_, rest)| rest).to_string(),
                     _ => raw_group.to_string(),
+                };
+                let group = match ch["_sourceName"].as_str() {
+                    Some(src) if !src.is_empty() && base_group.is_empty() => src.to_string(),
+                    Some(src) if !src.is_empty() => format!("{src} · {base_group}"),
+                    _ => base_group,
                 };
                 let read = self.read.get(i).copied().unwrap_or(false);
                 let partial = self.partial.get(i).copied().flatten().filter(|p| !read && p.partial());
@@ -2060,7 +2156,32 @@ impl MangaView {
                             })
                             .when(self.source.installed && !self.local && self.source.id != crate::local::SOURCE_ID, |d| {
                                 d.child(crate::catalog::small_button("browser", "Browser", false).h(u(26.)).px(u(9.)).text_size(u(11.5)).on_click(cx.listener(|this, _, _, cx| this.open_in_browser(cx))))
-                            }),
+                            })
+                            .children(
+                                self.store
+                                    .read(cx)
+                                    .merged_sources_for(&self.source.id, self.url())
+                                    .into_iter()
+                                    .enumerate()
+                                    .map(|(mi, m)| {
+                                        let (ps, pu) = (self.source.id.clone(), self.url().to_string());
+                                        let (ss, su) = (m.source.clone(), m.url.clone());
+                                        crate::catalog::small_button(
+                                            SharedString::from(format!("unmerge-{mi}")),
+                                            format!("+ {} ×", m.source_name),
+                                            false,
+                                        )
+                                        .h(u(26.))
+                                        .px(u(9.))
+                                        .text_size(u(11.5))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.store.update(cx, |s, cx| {
+                                                s.unmerge_source(&ps, &pu, &ss, &su, cx);
+                                            });
+                                            this.changed(cx);
+                                        }))
+                                    }),
+                            ),
                     ),
             )
             .when(!notes_text.is_empty(), |d| {
@@ -2424,6 +2545,29 @@ pub fn ymd(ms: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
+/// Formats a Unix millisecond timestamp respecting relative-timestamp and date-format prefs.
+pub fn format_date(ms: i64, relative: bool, fmt: &str) -> String {
+    if relative {
+        let now = crate::store::now_ms();
+        let diff = now.saturating_sub(ms);
+        if (0..30 * 86_400_000).contains(&diff) {
+            return crate::store::ago(ms, now);
+        }
+    }
+    let iso = ymd(ms);
+    let (y, m, d) = (&iso[..4], &iso[5..7], &iso[8..10]);
+    match fmt {
+        "dmy" => format!("{d}/{m}/{y}"),
+        "mdy" => format!("{m}/{d}/{y}"),
+        "short" => {
+            const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+            let name = MONTHS[m.parse::<usize>().unwrap_or(1).clamp(1, 12) - 1];
+            format!("{} {name} {y}", d.trim_start_matches('0'))
+        }
+        _ => iso,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -2447,5 +2591,9 @@ mod tests {
         assert_eq!(super::ymd(0), "1970-01-01");
         assert_eq!(super::ymd(951_782_400_000), "2000-02-29");
         assert_eq!(super::ymd(1_763_337_600_000), "2025-11-17");
+        assert_eq!(super::format_date(1_763_337_600_000, false, ""), "2025-11-17");
+        assert_eq!(super::format_date(1_763_337_600_000, false, "dmy"), "17/11/2025");
+        assert_eq!(super::format_date(1_763_337_600_000, false, "mdy"), "11/17/2025");
+        assert_eq!(super::format_date(1_763_337_600_000, false, "short"), "17 Nov 2025");
     }
 }

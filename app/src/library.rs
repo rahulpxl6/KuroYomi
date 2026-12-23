@@ -732,6 +732,23 @@ impl Library {
 
     fn bulk_mark(&mut self, read: bool, cx: &mut Context<Self>) {
         let keys = self.selected.clone();
+        let mut to_delete: Vec<(Source, String, Value)> = Vec::new();
+        if read && self.store.read(cx).prefs().auto_delete_on_manual_mark {
+            let store = self.store.read(cx);
+            let reg = self.registry.read(cx);
+            for s in store.all_series() {
+                let key = (s.source.clone(), s.url().to_string());
+                if !keys.contains(&key) { continue }
+                let title = s.title().to_string();
+                for ch in s.visible().iter() {
+                    let u = ch["url"].as_str().unwrap_or_default();
+                    if store.auto_delete_allowed(&s.source, s.url(), u, true) {
+                        let src = reg.source_or_saved(&s.source, &s.source_name).for_chapter(ch);
+                        to_delete.push((src, title.clone(), ch.clone()));
+                    }
+                }
+            }
+        }
         self.store.update(cx, |store, cx| {
             let duplicates = store.prefs().mark_duplicates_read;
             store.edit_series(cx, |series| {
@@ -747,7 +764,32 @@ impl Library {
                 }
             });
         });
+        if !to_delete.is_empty() {
+            std::thread::spawn(move || {
+                for (src, title, ch) in to_delete {
+                    crate::downloads::delete(&src, &title, &ch);
+                }
+            });
+        }
         crate::sync::run(self.store.clone(), cx);
+        self.clear_bulk(cx);
+    }
+
+    fn bulk_merge(&mut self, cx: &mut Context<Self>) {
+        let ordered: Vec<(String, String)> = self
+            .shown
+            .iter()
+            .map(|&i| self.key_of(i))
+            .filter(|k| self.selected.contains(k))
+            .collect();
+        if ordered.len() < 2 {
+            return;
+        }
+        let primary = ordered[0].clone();
+        let secondaries = ordered[1..].to_vec();
+        self.store.update(cx, |store, cx| {
+            store.merge_series(&primary.0, &primary.1, &secondaries, cx);
+        });
         self.clear_bulk(cx);
     }
 
@@ -1697,6 +1739,9 @@ impl Library {
             .child(div().flex().flex_wrap().items_center().gap(u(8.))
                 .child(div().flex_1().min_w(u(280.)).child(self.group_bar(cx)))
                 .child(self.upcoming(cx))
+                .child(small_button("batch-add", "Batch add", false).on_click(cx.listener(|this, _, window, cx| {
+                    this.open_batch_add(window, cx);
+                })))
                 .child(small_button("by-source", "Migrate", false).on_click(cx.listener(|this, _, _, cx| {
                     this.panels.migration = true;
                     cx.notify();
@@ -2101,6 +2146,9 @@ impl Library {
                                 .child(small_button("bulk-dl", "Download", false).on_click(cx.listener(|this, _, _, cx| this.bulk_download(cx))))
                                 .child(small_button("bulk-upd", "Update", false).on_click(cx.listener(|this, _, _, cx| this.bulk_update(cx))))
                                 .child(small_button("bulk-mig", "Migrate", false).on_click(cx.listener(|this, _, _, cx| this.bulk_migrate(cx))))
+                                .when(n >= 2, |d| {
+                                    d.child(small_button("bulk-merge", "Merge", false).on_click(cx.listener(|this, _, _, cx| this.bulk_merge(cx))))
+                                })
                                 .when(has_cats, |d| {
                                     d.child(small_button("bulk-cats", "Categories", self.bulk_cat_open).on_click(cx.listener(|this, _, _, cx| {
                                         this.bulk_cat_open = !this.bulk_cat_open;

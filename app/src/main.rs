@@ -7,6 +7,7 @@ mod challenge;
 mod cache_db;
 mod covers;
 mod dial;
+mod discord;
 mod downloads;
 mod ext_settings;
 mod extensions;
@@ -323,11 +324,34 @@ impl Source {
         params["source"] = self.id.clone().into();
         call(&self.host, cx, op, params).await
     }
+
+    /// Resolves a merged chapter's originating source when `_sourceId` is attached.
+    pub fn for_chapter(&self, ch: &Value) -> Source {
+        let Some(id) = ch["_sourceId"].as_str().filter(|id| !id.is_empty() && *id != self.id) else {
+            return self.clone();
+        };
+        Source {
+            host: self.host.clone(),
+            id: id.to_owned(),
+            name: ch["_sourceName"].as_str().unwrap_or(&self.name).to_owned(),
+            lang: self.lang.clone(),
+            base_url: String::new(),
+            installed: self.installed,
+        }
+    }
 }
 
 /// One Cloudflare solve at a time. Requests that hit the same check wait and reuse its cookie.
 // One lock for all sites. Per-host locks if two sites often challenge at once.
 static SOLVING: async_lock::Mutex<()> = async_lock::Mutex::new(());
+
+static CUSTOM_UA: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+pub fn set_custom_user_agent(ua: &str) {
+    if let Ok(mut slot) = CUSTOM_UA.lock() {
+        *slot = ua.trim().to_owned();
+    }
+}
 
 /// Calls the host, and on a Cloudflare check solves it (with the user's solver if one is set) and retries once.
 pub async fn call(host: &Arc<Host>, cx: &mut AsyncApp, op: &str, params: Value) -> Result<Value, String> {
@@ -463,7 +487,9 @@ async fn call_raw_inner(host: &Arc<Host>, cx: &mut AsyncApp, op: &str, params: V
                 Some(Err(e)) => eprintln!("{e}, trying the webview"),
                 None => {}
             }
-            let solved = cx.update(|cx| challenge::solve(cx, host.clone(), url.clone(), challenge::browser_user_agent(user_agent)));
+            let custom_ua = CUSTOM_UA.lock().ok().and_then(|s| (!s.is_empty()).then(|| s.clone()));
+            let effective_ua = custom_ua.unwrap_or_else(|| challenge::browser_user_agent(user_agent));
+            let solved = cx.update(|cx| challenge::solve(cx, host.clone(), url.clone(), effective_ua));
             if solved.await.unwrap_or(false) {
                 match host.call(op, params.clone()).await {
                     Err(HostError::Challenge { .. }) => {
@@ -613,11 +639,13 @@ impl Root {
         sync::run(store.clone(), cx);
         set_zoom(store.read(cx).zoom());
         theme::set_custom_themes(&store.read(cx).prefs().custom_themes_json);
+        theme::set_pure_black(store.read(cx).prefs().pure_black);
         theme::apply(&store.read(cx).prefs().theme, &store.read(cx).prefs().accent);
         downloads::apply(&store.read(cx).prefs().download_dir, store.read(cx).prefs().download_format);
         downloads::set_concurrency(store.read(cx).prefs().download_concurrency);
         page_cache::set_cap_mb(store.read(cx).page_cache_mb());
         solver::set_url(store.read(cx).solver_url());
+        set_custom_user_agent(&store.read(cx).prefs().custom_user_agent);
         set_sidebar_width(if store.read(cx).prefs().sidebar_collapsed { sidebar::NARROW } else { sidebar::WIDE });
         let registry = cx.new(|cx| Registry::new(host, data_dir.clone(), cx));
         let repos = store.read(cx).repos().to_vec();
@@ -1216,6 +1244,7 @@ fn main() {
     fonts::set_dir(data_dir.join("fonts"));
     let first = Store::load(data_dir.join("library.json"));
     theme::set_custom_themes(&first.prefs().custom_themes_json);
+    theme::set_pure_black(first.prefs().pure_black);
     theme::apply(&first.prefs().theme, &first.prefs().accent);
     fonts::choose(&first.prefs().fonts);
     let heap_mb = first.prefs().host_heap_mb.unwrap_or_else(host::auto_heap_mb);

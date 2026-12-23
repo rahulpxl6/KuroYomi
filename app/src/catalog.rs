@@ -78,6 +78,20 @@ pub struct Catalog {
     _subs: Vec<Subscription>,
 }
 
+fn repo_tag(repos: &[extensions::Repo], key: &str) -> Option<String> {
+    if key.is_empty() {
+        return None;
+    }
+    let r = repos.iter().find(|r| r.key == key)?;
+    let raw = r.name.trim();
+    let slug = if !raw.is_empty() {
+        raw.split_whitespace().next().unwrap_or(raw).to_lowercase()
+    } else {
+        r.url.split("://").nth(1).unwrap_or(&r.url).split('/').next().unwrap_or("").to_lowercase()
+    };
+    (!slug.is_empty()).then(|| format!("@{slug}"))
+}
+
 impl Catalog {
     pub fn new(registry: Entity<Registry>, store: Entity<Store>, cache: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
         let repos = store.read(cx).repos().to_vec();
@@ -534,6 +548,14 @@ impl Catalog {
             .tooltip(move |_, cx| cx.new(|_| crate::Tip(if pinned { "Unpin" } else { "Pin to top" }.into())).into())
             .on_click(cx.listener(move |this, _, _, cx| this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.toggle_pin(&pkg_pin)))));
         let row = e.clone();
+        let store_tag = repo_tag(self.store.read(cx).repos(), &e.key);
+        let meta = {
+            let base = if multi { format!("v{have}") } else { format!("{} · v{have}", e.langs.join(" ")) };
+            match store_tag {
+                Some(t) => format!("{base} {t}"),
+                None => base,
+            }
+        };
         let remove = small_button(SharedString::from(format!("rm-{}", row_key(&e))), "Remove", false).h(u(26.)).px(u(10.)).text_size(u(12.)).on_click(cx.listener(move |this, _, _, cx| this.remove(&row, cx)));
         div()
             .w(u(self.card_w))
@@ -565,7 +587,7 @@ impl Catalog {
                                     .font_family(crate::fonts::mono())
                                     .text_size(u(11.5))
                                     .text_color(rgb(theme::faint()))
-                                    .child(if multi { format!("v{have}") } else { format!("{} · v{have}", e.langs.join(" ")) }),
+                                    .child(meta),
                             ),
                     )
                     .child(pin),
@@ -633,7 +655,14 @@ impl Catalog {
                                 )
                             }),
                     )
-                    .child(div().truncate().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(theme::faint())).child(format!("{} · v{}", e.langs.join(" "), e.version))),
+                    .child({
+                        let base = format!("{} · v{}", e.langs.join(" "), e.version);
+                        let label = match repo_tag(self.store.read(cx).repos(), &e.key) {
+                            Some(t) => format!("{base} {t}"),
+                            None => base,
+                        };
+                        div().truncate().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(theme::faint())).child(label)
+                    }),
             )
             .child(button)
             .into_any_element()
@@ -951,5 +980,21 @@ impl Render for Catalog {
             .child(body)
             .children(self.settings.as_ref().map(|(v, _)| v.clone()))
             .children(self.local_drawer(cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_repo_store_tags() {
+        let repos = vec![extensions::Repo {
+            url: "https://example.com/keiyoushi/index.min.json".into(),
+            name: "Keiyoushi Repo".into(),
+            key: "abc".into(),
+        }];
+        assert_eq!(repo_tag(&repos, "abc").as_deref(), Some("@keiyoushi"));
+        assert_eq!(repo_tag(&repos, ""), None);
     }
 }

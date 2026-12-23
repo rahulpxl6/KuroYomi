@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 mod db;
+mod maintenance;
 
 mod arc_vec {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -474,7 +475,11 @@ impl Series {
     }
 
     pub fn resume_page(&self, url: &str) -> usize {
-        if self.marks.get(url) == Some(&true) {
+        self.resume_page_with(url, false)
+    }
+
+    pub fn resume_page_with(&self, url: &str, preserve_read: bool) -> usize {
+        if !preserve_read && self.marks.get(url) == Some(&true) {
             return 0;
         }
         self.chapter_progress.get(url).filter(|p| p.partial()).map_or(0, |p| p.page)
@@ -705,6 +710,15 @@ pub struct FetchTimes {
     pub fetched: i64,
 }
 
+#[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq, Eq)]
+#[serde(default)]
+pub struct MergedSource {
+    pub source: String,
+    pub source_name: String,
+    pub url: String,
+    pub title: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(default)]
 pub struct LibraryOptions {
@@ -715,6 +729,7 @@ pub struct LibraryOptions {
     pub times: std::collections::BTreeMap<String, FetchTimes>,
     pub recent_sources: Vec<String>,
     pub updated_at: i64,
+    pub merged_sources: std::collections::BTreeMap<String, Vec<MergedSource>>,
 }
 
 impl LibraryOptions {
@@ -966,6 +981,31 @@ pub struct Prefs {
     /// JSON list of user-created themes.
     #[serde(default)]
     pub custom_themes_json: String,
+    #[serde(default)]
+    pub pure_black: bool,
+    #[serde(default)]
+    pub relative_timestamps: bool,
+    /// "", "dmy", "mdy", or "short".
+    #[serde(default)]
+    pub date_format: String,
+    #[serde(default)]
+    pub custom_user_agent: String,
+    #[serde(default)]
+    pub auto_delete_on_manual_mark: bool,
+    #[serde(default)]
+    pub auto_delete_excluded_cats: Vec<i64>,
+    #[serde(default)]
+    pub reader_hidden_buttons: Vec<String>,
+    #[serde(default)]
+    pub preserve_position_on_read: bool,
+    #[serde(default)]
+    pub track_on_mark_read: bool,
+    #[serde(default)]
+    pub track_two_way_sync: bool,
+    #[serde(default)]
+    pub discord_rpc: bool,
+    #[serde(default)]
+    pub discord_client_id: String,
     /// off again on next launch
     #[serde(skip)]
     pub incognito: bool,

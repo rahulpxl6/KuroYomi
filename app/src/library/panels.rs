@@ -8,6 +8,10 @@ pub(super) struct Panels {
     month: i64,
     day: Option<i64>,
     pub(super) migration: bool,
+    batch_add: bool,
+    batch_input: Option<Entity<crate::input::TextInput>>,
+    batch_status: String,
+    batch_results: Vec<String>,
     missing: bool,
     by_count: bool,
     predictions: Vec<(i64, usize)>,
@@ -15,14 +19,97 @@ pub(super) struct Panels {
 
 impl Panels {
     pub(super) fn close(&mut self) -> bool {
-        let open = self.calendar || self.migration;
+        let open = self.calendar || self.migration || self.batch_add;
         self.calendar = false;
         self.migration = false;
+        self.batch_add = false;
         open
     }
 }
 
 impl Library {
+    pub(super) fn open_batch_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.panels.calendar = false;
+        self.panels.migration = false;
+        self.panels.batch_add = true;
+        if self.panels.batch_input.is_none() {
+            let input = cx.new(|cx| {
+                let mut t = crate::input::TextInput::new("Paste URLs or titles (separated by ; or new lines)…", cx);
+                t.icon = false;
+                t
+            });
+            self.panels.batch_input = Some(input);
+        }
+        if let Some(input) = &self.panels.batch_input {
+            input.update(cx, |i, cx| i.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    fn run_batch_add(&mut self, cx: &mut Context<Self>) {
+        let raw = self.panels.batch_input.as_ref().map(|i| i.read(cx).text.clone()).unwrap_or_default();
+        let entries: Vec<String> = raw
+            .split(['\n', '\r', ';'])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+        if entries.is_empty() {
+            self.panels.batch_status = "Enter at least one title or URL.".into();
+            cx.notify();
+            return;
+        }
+        let mut results = Vec::new();
+        let mut added = 0usize;
+        let mut skipped = 0usize;
+        let mut missing = 0usize;
+        self.store.update(cx, |store, cx| {
+            let lib_titles: std::collections::HashSet<String> = store
+                .all_series()
+                .iter()
+                .filter(|s| s.in_library)
+                .map(|s| s.title().to_lowercase())
+                .collect();
+            let mut to_enable: Vec<(String, String)> = Vec::new();
+            for q in &entries {
+                let ql = q.to_lowercase();
+                if lib_titles.contains(&ql) {
+                    results.push(format!("• Already in library: {q}"));
+                    skipped += 1;
+                    continue;
+                }
+                if let Some(found) = store
+                    .all_series()
+                    .iter()
+                    .find(|s| s.url().eq_ignore_ascii_case(q) || s.title().to_lowercase() == ql)
+                {
+                    if found.in_library {
+                        results.push(format!("• Already in library: {}", found.title()));
+                        skipped += 1;
+                    } else {
+                        to_enable.push((found.source.clone(), found.url().to_string()));
+                        results.push(format!("✓ Added to library: {} ({})", found.title(), found.source_name));
+                        added += 1;
+                    }
+                } else {
+                    results.push(format!("? Not found locally (use Global search): {q}"));
+                    missing += 1;
+                }
+            }
+            if !to_enable.is_empty() {
+                store.edit_series(cx, |all| {
+                    for s in all {
+                        if to_enable.iter().any(|(src, u)| s.source == *src && s.url() == u) {
+                            s.in_library = true;
+                        }
+                    }
+                });
+            }
+        });
+        self.panels.batch_status = format!("Added {added} · skipped {skipped} · {missing} not cached");
+        self.panels.batch_results = results;
+        cx.notify();
+    }
     pub(super) fn upcoming(&self, cx: &mut Context<Self>) -> AnyElement {
         small_button("upcoming", "Upcoming", false).on_click(cx.listener(|this, _, _, cx| {
             this.panels.calendar = true;
@@ -50,14 +137,21 @@ impl Library {
 
     pub(super) fn panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let calendar = self.panels.calendar;
-        if !calendar && !self.panels.migration { return None }
-        let content = if calendar { self.calendar(cx) } else { self.migration(cx) };
-        let drawer = div().id("library-panel").w(u(if calendar { 820. } else { 440. })).max_w_full().h_full()
+        let batch = self.panels.batch_add;
+        if !calendar && !self.panels.migration && !batch { return None }
+        let content = if calendar {
+            self.calendar(cx)
+        } else if batch {
+            self.batch_add_panel(cx)
+        } else {
+            self.migration(cx)
+        };
+        let drawer = div().id("library-panel").w(u(if calendar { 820. } else { 460. })).max_w_full().h_full()
             .bg(rgb(theme::surface())).shadow_lg().p(u(22.)).flex().flex_col().gap(u(16.))
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(div().flex().items_center().justify_between()
                 .child(div().font_weight(FontWeight::SEMIBOLD).text_size(u(18.))
-                    .child(if calendar { "Upcoming" } else { "Migrate by source" }))
+                    .child(if calendar { "Upcoming" } else if batch { "Batch add" } else { "Migrate by source" }))
                 .child(small_button("close-panel", "Close", false).on_click(cx.listener(|this, _, _, cx| {
                     this.close_errors(cx);
                 }))))
@@ -65,6 +159,59 @@ impl Library {
         Some(div().id("library-overlay").absolute().inset_0().occlude().bg(theme::scrim(0x70))
             .flex().justify_end().on_click(cx.listener(|this, _, _, cx| { this.close_errors(cx); }))
             .child(drawer).into_any_element())
+    }
+
+    fn batch_add_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap(u(12.))
+            .min_h_0()
+            .child(
+                div()
+                    .text_size(u(12.5))
+                    .text_color(rgb(theme::muted()))
+                    .child("Paste series URLs or exact titles separated by semicolons or new lines. Known cached entries are restored straight into your library; uncached titles are reported for Global search."),
+            )
+            .when_some(self.panels.batch_input.clone(), |d, input| {
+                d.child(div().w_full().child(input))
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(u(8.))
+                    .child(small_button("batch-run", "Add entries", true).on_click(cx.listener(|this, _, _, cx| this.run_batch_add(cx))))
+                    .child(small_button("batch-clear", "Clear", false).on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(input) = &this.panels.batch_input {
+                            input.update(cx, |i, cx| i.clear(cx));
+                        }
+                        this.panels.batch_status.clear();
+                        this.panels.batch_results.clear();
+                        cx.notify();
+                    }))),
+            )
+            .when(!self.panels.batch_status.is_empty(), |d| {
+                d.child(div().text_size(u(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::accent_text())).child(self.panels.batch_status.clone()))
+            })
+            .child(
+                div()
+                    .id("batch-results")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap(u(4.))
+                    .children(self.panels.batch_results.iter().enumerate().map(|(i, line)| {
+                        div()
+                            .id(("batch-res", i))
+                            .text_size(u(12.))
+                            .text_color(rgb(theme::body()))
+                            .child(line.clone())
+                    })),
+            )
+            .into_any_element()
     }
 
     fn calendar(&self, cx: &mut Context<Self>) -> AnyElement {
