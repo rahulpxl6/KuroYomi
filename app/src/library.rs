@@ -418,7 +418,8 @@ pub struct Library {
     updates_view_switch: Segmented,
     drop_w: f32,
     checking: Option<(usize, usize)>,
-    checked: bool,
+    cancel_update: Arc<std::sync::atomic::AtomicBool>,
+    update_menu_open: bool,
     filter: Filters,
     group: Group,
     group_key: String,
@@ -589,12 +590,8 @@ impl Library {
                 this.data_gen += 1;
                 cx.notify();
             }),
-            cx.observe(&registry, |this, registry, cx| {
+            cx.observe(&registry, |this, _, cx| {
                 this.invalidate_downloads();
-                if registry.read(cx).ready && !this.checked {
-                    this.checked = true;
-                    this.refresh_all(cx);
-                }
                 cx.notify();
             }),
             cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify()),
@@ -667,11 +664,12 @@ impl Library {
             updates_view_switch: Segmented::new(&["Compact", "Cards", "Grouped"], updates_view.index()),
             drop_w: 0.,
             checking: None,
+            cancel_update: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            update_menu_open: false,
             panels: panels::Panels::default(),
             errors: UpdateErrors::default(),
             error_rows: Default::default(),
             errors_dirty: true,
-            checked: false,
             filter,
             sort,
             reversed,
@@ -981,6 +979,128 @@ impl Library {
         self.run_check(None, true, cx);
     }
 
+    pub fn cancel_updates(&mut self, cx: &mut Context<Self>) {
+        self.cancel_update.store(true, std::sync::atomic::Ordering::Relaxed);
+        cx.notify();
+    }
+
+    fn update_category(&mut self, cat_id: i64, cx: &mut Context<Self>) {
+        self.update_menu_open = false;
+        let keys: BTreeSet<SeriesKey> = self.series[..self.library_len]
+            .iter()
+            .filter(|s| s.categories.contains(&cat_id) && s.source != crate::local::SOURCE_ID)
+            .map(|s| (s.source.clone(), s.url().to_string()))
+            .collect();
+        if !keys.is_empty() {
+            self.check_targets(Some(keys), cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn update_picker(&self, cx: &mut Context<Self>) -> AnyElement {
+        let busy = self.checking.is_some();
+        let open = self.update_menu_open;
+        let cats: Vec<(i64, String, usize)> = self
+            .shelves
+            .iter()
+            .map(|c| {
+                let n = self.series[..self.library_len]
+                    .iter()
+                    .filter(|s| s.categories.contains(&c.id) && s.source != crate::local::SOURCE_ID)
+                    .count();
+                (c.id, c.name.clone(), n)
+            })
+            .collect();
+        let total = self.series[..self.library_len]
+            .iter()
+            .filter(|s| s.source != crate::local::SOURCE_ID)
+            .count();
+        let menu = open.then(|| {
+            div()
+                .id("update-picker-menu")
+                .occlude()
+                .w(u(240.))
+                .max_h(u(320.))
+                .overflow_y_scroll()
+                .p(u(6.))
+                .rounded(u(10.))
+                .border_1()
+                .border_color(rgb(theme::line()))
+                .bg(rgb(theme::surface()))
+                .shadow_lg()
+                .flex()
+                .flex_col()
+                .gap(u(2.))
+                .child(
+                    div()
+                        .id("upd-full")
+                        .px(u(10.))
+                        .py(u(8.))
+                        .rounded(u(6.))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .text_size(u(13.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .hover(|s| s.bg(rgb(theme::hover())))
+                        .child("Full library")
+                        .child(div().text_size(u(11.5)).text_color(rgb(theme::muted())).child(total.to_string()))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.update_menu_open = false;
+                            this.check_for_updates(cx);
+                        })),
+                )
+                .when(!cats.is_empty(), |d| d.child(div().my(u(4.)).h(px(1.)).bg(rgb(theme::rule()))))
+                .children(cats.into_iter().map(|(id, name, n)| {
+                    div()
+                        .id(("upd-cat", id as usize))
+                        .px(u(10.))
+                        .py(u(7.))
+                        .rounded(u(6.))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .text_size(u(13.))
+                        .hover(|s| s.bg(rgb(theme::hover())))
+                        .child(div().truncate().child(name))
+                        .child(div().text_size(u(11.5)).text_color(rgb(theme::muted())).child(n.to_string()))
+                        .on_click(cx.listener(move |this, _, _, cx| this.update_category(id, cx)))
+                }))
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    this.update_menu_open = false;
+                    cx.notify();
+                }))
+        });
+        div()
+            .relative()
+            .flex()
+            .items_center()
+            .gap(u(6.))
+            .when(busy, |d| {
+                d.child(
+                    small_button("upd-stop", "Stop", true)
+                        .on_click(cx.listener(|this, _, _, cx| this.cancel_updates(cx))),
+                )
+            })
+            .when(!busy, |d| {
+                d.child(
+                    small_button("upd-menu-btn", "Update ▾", open)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.update_menu_open = !this.update_menu_open;
+                            cx.notify();
+                        })),
+                )
+                .children(menu.map(|m| {
+                    let panel = gpui::anchored().anchor(gpui::Anchor::TopLeft).snap_to_window_with_margin(u(8.)).child(m);
+                    div().absolute().left_0().top(u(36.)).child(gpui::deferred(panel).with_priority(3))
+                }))
+            })
+            .into_any_element()
+    }
+
     pub fn check_for_updates(&mut self, cx: &mut Context<Self>) {
         self.check_targets(None, cx);
     }
@@ -1018,6 +1138,8 @@ impl Library {
             return;
         }
         let total = targets.len();
+        self.cancel_update.store(false, std::sync::atomic::Ordering::Relaxed);
+        let cancel_flag = self.cancel_update.clone();
         self.checking = Some((0, total));
         cx.notify();
         // Run up to 4 sources in parallel while keeping each individual source strictly sequential.
@@ -1040,11 +1162,18 @@ impl Library {
                 let (this, queues, done_count, last_notify) = (this.clone(), queues.clone(), done_count.clone(), last_notify.clone());
                 let mut cx = cx.clone();
                 let checked = checked.clone();
+                let cancel_flag = cancel_flag.clone();
                 tasks.push(async move {
                     loop {
+                        if cancel_flag.load(std::sync::atomic::Ordering::Relaxed) {
+                            break;
+                        }
                         let batch = queues.lock().unwrap().pop_front();
                         let Some(batch) = batch else { break };
                         for (source, manga, existing_chapters) in batch {
+                            if cancel_flag.load(std::sync::atomic::Ordering::Relaxed) {
+                                break;
+                            }
                             let result = if source.installed {
                                 source.call(&mut cx, "update", json!({
                                     "manga": manga, "chapters": existing_chapters.as_slice(), "needsDetails": false
@@ -1124,16 +1253,18 @@ impl Library {
             futures::future::join_all(tasks).await;
             let _ = this.update(cx, |this, cx| {
                 let keys = std::mem::take(&mut *checked.lock().unwrap());
+                let cancelled = cancel_flag.load(std::sync::atomic::Ordering::Relaxed);
                 let now = now_ms();
                 if !keys.is_empty() {
                     this.store.update(cx, |store, cx| store.edit_prefs(cx, |p| {
-                        if full { p.library_options.updated_at = now }
+                        if full && !cancelled { p.library_options.updated_at = now }
                         for key in keys {
                             p.library_options.times.entry(key).or_default().checked = now;
                         }
                     }));
                 }
                 this.checking = None;
+                this.cancel_update.store(false, std::sync::atomic::Ordering::Relaxed);
                 cx.notify();
             });
         })
@@ -1278,8 +1409,14 @@ impl Library {
             .cursor_pointer()
             .hover(|s| s.bg(rgb(theme::surface())))
             .child(icon)
-            .tooltip(move |_, cx| cx.new(|_| crate::Tip(if busy { "Checking for updates…" } else { "Refresh library" }.into())).into())
-            .on_click(cx.listener(|this, _, _, cx| this.check_for_updates(cx)))
+            .tooltip(move |_, cx| cx.new(|_| crate::Tip(if busy { "Stop checking updates" } else { "Update library" }.into())).into())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if busy {
+                    this.cancel_updates(cx);
+                } else {
+                    this.check_for_updates(cx);
+                }
+            }))
             .into_any_element()
     }
 
@@ -1339,7 +1476,7 @@ impl Library {
                                     this.relayout = true;
                                     cx.notify();
                                 })))
-                                .child(self.refresh_button("updates-refresh", cx)),
+                                .child(self.update_picker(cx)),
                         )
                         .into_any_element();
                 }

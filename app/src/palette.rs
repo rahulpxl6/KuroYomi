@@ -151,7 +151,7 @@ impl Root {
             }
             Go::RefreshLibrary => {
                 self.show(Tab::Library, window, cx);
-                self.library.update(cx, |l, cx| l.refresh_all(cx));
+                self.library.update(cx, |l, cx| l.check_for_updates(cx));
             }
             Go::RandomSeries => {
                 let list = self.store.read(cx).library().into_iter().filter(|s| !self.store.read(cx).hides_series(crate::store::Area::Library, s)).cloned().collect::<Vec<_>>();
