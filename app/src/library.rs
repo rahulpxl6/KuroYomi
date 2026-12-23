@@ -1731,10 +1731,10 @@ impl Library {
         div()
             .w_full()
             .px(u(PAD))
-            .pt(u(26.))
+            .pt(u(18.))
             .flex()
             .flex_col()
-            .gap(u(14.))
+            .gap(u(10.))
             .when(!cards.is_empty(), |d| {
                 d.child(Self::section_title("CONTINUE READING")).child(
                     div()
@@ -1890,10 +1890,10 @@ impl Library {
         div()
             .w_full()
             .px(u(PAD))
-            .pt(u(28.))
+            .pt(u(16.))
             .flex()
             .flex_col()
-            .gap(u(12.))
+            .gap(u(10.))
             .child(div().flex().flex_wrap().items_center().gap(u(8.))
                 .child(div().flex_1().min_w(u(280.)).child(self.group_bar(cx)))
                 .when(self.category.is_some(), |d| {

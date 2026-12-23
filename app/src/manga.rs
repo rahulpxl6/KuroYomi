@@ -1572,32 +1572,48 @@ impl MangaView {
         let prefs = self.store.read(cx).prefs();
         let numbers = prefs.chapter_numbers;
         let saved_default = self.ch_filter.label() == prefs.chapter_filter;
-        let filter_chips = div().w_full().flex().flex_wrap().gap(u(6.)).children(ChapterFilter::ALL.map(|f| {
-            let on = self.ch_filter == f;
-            crate::catalog::chip(SharedString::from(format!("chf-{}", f.label())), f.label(), on)
-                .when(on, |d| d.bg(rgb(accent)).border_color(rgb(accent)).text_color(rgb(theme::on(accent))))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.ch_filter = f;
-                    this.changed(cx);
-                }))
-        }))
-        .child(crate::catalog::chip("ch-default", "Set as default", saved_default)
-            .on_click(cx.listener(|this, _, _, cx| {
-                let label = this.ch_filter.label();
-                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.chapter_filter = label.into()));
-                this.changed(cx);
-            })))
-        .child(crate::catalog::chip("ch-reset", "Reset", false).on_click(cx.listener(|this, _, _, cx| {
-            this.ch_filter = ChapterFilter::All;
-            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.chapter_filter.clear()));
-            this.changed(cx);
-        })))
-        .children([(false, "Source title"), (true, "Ch. number")].map(|(value, label)| {
-            crate::catalog::chip(label, label, value == numbers).on_click(cx.listener(move |this, _, _, cx| {
-                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.chapter_numbers = value));
-                this.changed(cx);
-            }))
-        }));
+        let filter_chips = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(u(8.))
+            .child(
+                div().w_full().flex().flex_wrap().gap(u(6.)).children(ChapterFilter::ALL.map(|f| {
+                    let on = self.ch_filter == f;
+                    crate::catalog::chip(SharedString::from(format!("chf-{}", f.label())), f.label(), on)
+                        .when(on, |d| d.bg(rgb(accent)).border_color(rgb(accent)).text_color(rgb(theme::on(accent))))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.ch_filter = f;
+                            this.changed(cx);
+                        }))
+                })),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(u(6.))
+                    .children([(false, "Source title"), (true, "Ch. number")].map(|(value, label)| {
+                        crate::catalog::chip(label, label, value == numbers).on_click(cx.listener(move |this, _, _, cx| {
+                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.chapter_numbers = value));
+                            this.changed(cx);
+                        }))
+                    }))
+                    .child(div().flex_1())
+                    .child(crate::catalog::chip("ch-default", "Set as default", saved_default)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let label = this.ch_filter.label();
+                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.chapter_filter = label.into()));
+                            this.changed(cx);
+                        })))
+                    .child(crate::catalog::chip("ch-reset", "Reset", false).on_click(cx.listener(|this, _, _, cx| {
+                        this.ch_filter = ChapterFilter::All;
+                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.chapter_filter.clear()));
+                        this.changed(cx);
+                    }))),
+            );
         div()
             .w_full()
             .px(u(PAD))
@@ -2108,16 +2124,19 @@ impl MangaView {
                             .gap(u(6.))
                             .when(!installed, |d| d.child(pill("migrate", "Migrate to another source", true).bg(rgb(accent)).text_color(rgb(theme::on(accent))).on_click(cx.listener(|_, _, _, cx| cx.emit(MangaEvent::Migrate)))))
                             .when(installed, |d| d.map(|d| match resume {
-                                Some((index, page, name)) => d.child(
-                                    div().id("continue").flex().items_center().justify_center().min_w_0()
-                                        .w(u(if in_library { 164. } else { 248. })).h(u(34.)).px(u(12.)).rounded_full()
-                                        .cursor_pointer().text_size(u(12.5)).font_weight(FontWeight::SEMIBOLD)
-                                        .bg(rgb(accent)).text_color(rgb(theme::on(accent)))
-                                        .hover(move |d| d.bg(rgb(accent_text)))
-                                        .child(div().min_w_0().truncate().child(format!("Continue · {name}")))
-                                        .tooltip(move |_, cx| cx.new(|_| crate::Tip(name.clone().into())).into())
-                                        .on_click(cx.listener(move |this, _, _, cx| this.read(index, page, cx))),
-                                ),
+                                Some((index, page, name)) => {
+                                    let short = short_chapter_label(&name);
+                                    d.child(
+                                        div().id("continue").flex().items_center().justify_center().min_w(u(120.))
+                                            .max_w(u(if in_library { 200. } else { 260. })).h(u(34.)).px(u(14.)).rounded_full()
+                                            .cursor_pointer().text_size(u(12.5)).font_weight(FontWeight::SEMIBOLD)
+                                            .bg(rgb(accent)).text_color(rgb(theme::on(accent)))
+                                            .hover(move |d| d.bg(rgb(accent_text)))
+                                            .child(div().min_w_0().truncate().child(format!("Continue · {short}")))
+                                            .tooltip(move |_, cx| cx.new(|_| crate::Tip(name.clone().into())).into())
+                                            .on_click(cx.listener(move |this, _, _, cx| this.read(index, page, cx))),
+                                    )
+                                },
                                 None if has_chapters => d.child(pill("first", "Start reading", true).h(u(34.)).px(u(12.)).text_size(u(12.5)).bg(rgb(accent)).text_color(rgb(theme::on(accent))).on_click(cx.listener(|this, _, _, cx| {
                                     let last = this.visible.len() - 1;
                                     this.read(last, 0, cx)
@@ -2598,6 +2617,30 @@ pub fn format_clock(ms: i64, mode: &str) -> String {
     }
 }
 
+/// Shortens chapter names for compact pill buttons while tooltips keep the full title.
+fn short_chapter_label(name: &str) -> String {
+    let trimmed = name.trim();
+    let rest = trimmed
+        .strip_prefix("Chapter ")
+        .or_else(|| trimmed.strip_prefix("chapter "))
+        .or_else(|| trimmed.strip_prefix("Ch. "))
+        .or_else(|| trimmed.strip_prefix("ch. "));
+    let Some(rest) = rest else {
+        return trimmed.to_string();
+    };
+    let head = rest
+        .split_once(" - ")
+        .or_else(|| rest.split_once(": "))
+        .or_else(|| rest.split_once(" — "))
+        .map_or(rest, |(n, _)| n)
+        .trim();
+    if head.is_empty() {
+        trimmed.to_string()
+    } else {
+        format!("Ch. {head}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -2625,5 +2668,14 @@ mod tests {
         assert_eq!(super::format_date(1_763_337_600_000, false, "dmy"), "17/11/2025");
         assert_eq!(super::format_date(1_763_337_600_000, false, "mdy"), "11/17/2025");
         assert_eq!(super::format_date(1_763_337_600_000, false, "short"), "17 Nov 2025");
+    }
+
+    #[test]
+    fn shortens_chapter_button_labels() {
+        assert_eq!(super::short_chapter_label("Chapter 27 - Questions and Answers"), "Ch. 27");
+        assert_eq!(super::short_chapter_label("Ch. 431: First Clash"), "Ch. 431");
+        assert_eq!(super::short_chapter_label("Chapter 12.5 — Side Story"), "Ch. 12.5");
+        assert_eq!(super::short_chapter_label("Prologue"), "Prologue");
+        assert_eq!(super::short_chapter_label("Episode 4"), "Episode 4");
     }
 }

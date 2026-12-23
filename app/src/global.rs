@@ -6,7 +6,7 @@ use crate::images::ImageCache;
 use crate::input::{InputEvent, TextInput};
 use crate::registry::Registry;
 use crate::store::Store;
-use crate::{Source, heading, theme, u};
+use crate::{Source, heading, theme, u, ui};
 use gpui::{
     ScrollHandle,
     AnyElement, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, ParentElement,
@@ -278,7 +278,7 @@ impl Render for GlobalSearch {
                     .flex_wrap()
                     .items_end()
                     .gap_4()
-                    .child(div().flex_1().min_w_0().child(heading("Search", note)))
+                    .child(div().flex_1().min_w_0().child(heading("Global search", note)))
                     .child(scope_chips)
                     .child(crate::catalog::chip("gs-has-results", "Has results", self.has_results)
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -307,63 +307,33 @@ impl Render for GlobalSearch {
                 } else {
                     format!("{total_sources} enabled sources")
                 };
-                d.child(
+                let recent_block = (!recent.is_empty()).then(|| {
                     div()
-                        .w_full()
-                        .pt(u(56.))
+                        .pt(u(4.))
                         .flex()
-                        .justify_center()
+                        .flex_col()
+                        .items_center()
+                        .gap(u(8.))
+                        .child(ui::section_label("RECENT SEARCHES", None))
                         .child(
                             div()
-                                .w(u(540.))
-                                .max_w_full()
-                                .p(u(30.))
-                                .rounded(u(14.))
-                                .bg(rgb(theme::surface()))
-                                .border_1()
-                                .border_color(rgb(theme::border()))
                                 .flex()
-                                .flex_col()
-                                .items_center()
-                                .gap(u(12.))
-                                .child(
-                                    div()
-                                        .size(u(46.))
-                                        .rounded(u(12.))
-                                        .bg(rgb(theme::bg()))
-                                        .border_1()
-                                        .border_color(rgb(theme::line()))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .child(gpui::svg().path("icons/search.svg").size(u(20.)).text_color(rgb(theme::accent_text()))),
-                                )
-                                .child(div().text_size(u(18.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).child("Search across your sources"))
-                                .child(div().text_size(u(13.)).text_color(rgb(theme::muted())).text_center().child(format!("Type a title above and press Enter to query {target_label} simultaneously.")))
-                                .when(!recent.is_empty(), |c| {
-                                    c.child(
-                                        div()
-                                            .pt(u(6.))
-                                            .flex()
-                                            .flex_col()
-                                            .items_center()
-                                            .gap(u(6.))
-                                            .child(div().font_family(crate::fonts::mono()).text_size(u(10.5)).text_color(rgb(theme::faint())).child("RECENT SEARCHES"))
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .flex_wrap()
-                                                    .justify_center()
-                                                    .gap(u(6.))
-                                                    .children(recent.into_iter().enumerate().map(|(ri, rq)| {
-                                                        let q_click = rq.clone();
-                                                        crate::catalog::chip(("g-hero-recent", ri), rq, false).on_click(cx.listener(move |this, _, _, cx| this.search(q_click.clone(), cx)))
-                                                    })),
-                                            ),
-                                    )
-                                }),
-                        ),
-                )
+                                .flex_wrap()
+                                .justify_center()
+                                .gap(u(6.))
+                                .children(recent.into_iter().enumerate().map(|(ri, rq)| {
+                                    let q_click = rq.clone();
+                                    crate::catalog::chip(("g-hero-recent", ri), rq, false).on_click(cx.listener(move |this, _, _, cx| this.search(q_click.clone(), cx)))
+                                })),
+                        )
+                        .into_any_element()
+                });
+                d.child(ui::empty_state(
+                    "icons/search.svg",
+                    "Search across your sources",
+                    format!("Type a title above and press Enter to query {target_label} simultaneously."),
+                    recent_block,
+                ))
             })
             .when(self.has_results && !self.query.is_empty() && rows.is_empty(), |d| {
                 let message = if done < self.rows.len() { "Searching…" } else { "No results. Turn off Has results to see source details." };

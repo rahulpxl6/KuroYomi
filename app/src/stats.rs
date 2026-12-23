@@ -1,7 +1,7 @@
 //! Reading statistics and activity insights computed from the local library and reading sessions.
 
 use crate::store::{SessionStat, Store, now_ms};
-use crate::{fonts, scrollbar::scrollbar, theme, u};
+use crate::{fonts, scrollbar::scrollbar, theme, u, ui};
 use gpui::{AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, rgb};
 use std::collections::{BTreeMap, HashMap};
 
@@ -271,7 +271,7 @@ fn kpi(label: &'static str, value: String, sub: String) -> gpui::Div {
         .flex_1()
         .min_w(u(150.))
         .p(u(16.))
-        .rounded(u(10.))
+        .rounded(u(ui::ROW_RADIUS))
         .bg(rgb(theme::surface()))
         .border_1()
         .border_color(rgb(theme::border()))
@@ -280,7 +280,7 @@ fn kpi(label: &'static str, value: String, sub: String) -> gpui::Div {
         .gap(u(6.))
         .child(div().font_family(fonts::mono()).text_size(u(10.5)).text_color(rgb(theme::faint())).child(label))
         .child(div().font_family(fonts::display()).text_size(u(28.)).font_weight(FontWeight::SEMIBOLD).line_height(u(32.)).text_color(rgb(theme::text())).child(value))
-        .child(div().text_size(u(12.)).text_color(rgb(theme::muted())).child(sub))
+        .child(div().truncate().text_size(u(12.)).text_color(rgb(theme::muted())).child(sub))
 }
 
 fn bar_section(title: &'static str, items: Vec<(String, usize)>, color: u32) -> gpui::Div {
@@ -289,14 +289,14 @@ fn bar_section(title: &'static str, items: Vec<(String, usize)>, color: u32) -> 
         .flex_1()
         .min_w(u(260.))
         .p(u(18.))
-        .rounded(u(10.))
+        .rounded(u(ui::ROW_RADIUS))
         .bg(rgb(theme::surface()))
         .border_1()
         .border_color(rgb(theme::border()))
         .flex()
         .flex_col()
         .gap(u(12.))
-        .child(div().font_family(fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child(title));
+        .child(ui::section_label(title, None));
     if items.iter().all(|(_, v)| *v == 0) {
         return box_.child(div().text_size(u(13.)).text_color(rgb(theme::muted())).child("No data yet."));
     }
@@ -446,19 +446,12 @@ impl Render for StatsView {
                 div()
                     .w_full()
                     .max_w(u(1360.))
-                    .px(u(32.))
-                    .py(u(28.))
+                    .px(u(ui::PAGE_PAD))
+                    .py(u(ui::TOP_PAD))
                     .flex()
                     .flex_col()
-                    .gap(u(22.))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(u(4.))
-                            .child(div().font_family(fonts::display()).text_size(u(34.)).font_weight(FontWeight::SEMIBOLD).line_height(u(38.)).text_color(rgb(theme::text())).child("STATISTICS"))
-                            .child(div().text_size(u(13.)).text_color(rgb(theme::muted())).child("Local reading insights across your library and sessions.")),
-                    )
+                    .gap(u(20.))
+                    .child(ui::page_header("Statistics", "local reading insights"))
                     .child(
                         div()
                             .flex()
@@ -467,7 +460,11 @@ impl Render for StatsView {
                             .child(kpi(
                                 "SERIES",
                                 fmt_num(summary.series_count as u64),
-                                format!("{} unstarted · {} tracked", fmt_num(summary.unstarted_series as u64), fmt_num(summary.tracked_series as u64)),
+                                if summary.tracked_series > 0 {
+                                    format!("{} unstarted · {} tracked", fmt_num(summary.unstarted_series as u64), fmt_num(summary.tracked_series as u64))
+                                } else {
+                                    format!("{} unstarted", fmt_num(summary.unstarted_series as u64))
+                                },
                             ))
                             .child(kpi("TOTAL CHAPTERS", fmt_num(summary.total_chapters as u64), "across the library".into()))
                             .child(kpi("STARTED", fmt_num((summary.series_count - summary.unstarted_series) as u64), "series with progress".into()))
@@ -475,53 +472,85 @@ impl Render for StatsView {
                             .child(kpi("CHAPTERS READ", fmt_num(summary.total_chapters_read as u64), "marked complete".into()))
                             .child(kpi("COMPLETION", format!("{completion_pct}%"), format!("{} finished series", fmt_num(summary.completed_series as u64))))
                             .child(kpi("PAGES READ", fmt_num(summary.total_pages_read), if has_sessions { "tracked in sessions".into() } else { "starts tracking on read".into() }))
-                            .child(kpi("READING TIME", format_duration(summary.total_seconds), "active reader time".into()))
-                            .child(kpi("STREAK", format!("{}d", summary.current_streak), format!("longest {}d", summary.longest_streak))),
+                            .child(kpi("READING TIME", format_duration(summary.total_seconds), "active reader time".into())),
                     )
                     .child(
                         div()
-                            .p(u(18.))
-                            .rounded(u(10.))
-                            .bg(rgb(theme::surface()))
-                            .border_1()
-                            .border_color(rgb(theme::border()))
                             .flex()
-                            .flex_col()
+                            .flex_wrap()
+                            .items_stretch()
                             .gap(u(12.))
                             .child(
                                 div()
+                                    .w(u(196.))
+                                    .flex_none()
+                                    .p(u(18.))
+                                    .rounded(u(ui::ROW_RADIUS))
+                                    .bg(rgb(theme::surface()))
+                                    .border_1()
+                                    .border_color(rgb(theme::border()))
                                     .flex()
-                                    .items_center()
+                                    .flex_col()
                                     .justify_between()
-                                    .child(div().font_family(fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child("ACTIVITY · LAST 32 WEEKS"))
+                                    .gap(u(10.))
+                                    .child(ui::section_label("CURRENT STREAK", None))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(u(4.))
+                                            .child(div().font_family(fonts::display()).text_size(u(46.)).font_weight(FontWeight::EXTRA_BOLD).line_height(u(46.)).text_color(rgb(theme::accent_text())).child(format!("{}d", summary.current_streak)))
+                                            .child(div().text_size(u(12.5)).text_color(rgb(theme::muted())).child(format!("longest streak · {}d", summary.longest_streak))),
+                                    )
+                                    .child(div().text_size(u(11.5)).font_family(fonts::mono()).text_color(rgb(theme::faint())).child("daily reading goal")),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(u(540.))
+                                    .p(u(18.))
+                                    .rounded(u(ui::ROW_RADIUS))
+                                    .bg(rgb(theme::surface()))
+                                    .border_1()
+                                    .border_color(rgb(theme::border()))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(u(12.))
                                     .child(
                                         div()
                                             .flex()
                                             .items_center()
-                                            .gap(u(12.))
-                                            .child(div().text_size(u(11.5)).text_color(rgb(theme::muted())).child(if has_sessions { "Daily pages read" } else { "Read a chapter to fill the heatmap" }))
+                                            .justify_between()
+                                            .child(ui::section_label("ACTIVITY · LAST 32 WEEKS", None))
                                             .child(
                                                 div()
                                                     .flex()
                                                     .items_center()
-                                                    .gap(u(4.))
-                                                    .font_family(fonts::mono())
-                                                    .text_size(u(10.))
-                                                    .text_color(rgb(theme::faint()))
-                                                    .child("Less")
-                                                    .children([0.0f32, 0.25, 0.5, 0.75, 1.0].into_iter().map(|t| {
-                                                        let c = if t == 0.0 {
-                                                            rgb(theme::hover())
-                                                        } else {
-                                                            gpui::rgba((theme::accent() << 8) | ((55. + 200. * t) as u32))
-                                                        };
-                                                        div().size(u(10.)).rounded(u(2.)).bg(c)
-                                                    }))
-                                                    .child("More"),
+                                                    .gap(u(12.))
+                                                    .child(div().text_size(u(11.5)).text_color(rgb(theme::muted())).child(if has_sessions { "Daily pages read" } else { "Read a chapter to fill the heatmap" }))
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap(u(4.))
+                                                            .font_family(fonts::mono())
+                                                            .text_size(u(10.))
+                                                            .text_color(rgb(theme::faint()))
+                                                            .child("Less")
+                                                            .children([0.0f32, 0.25, 0.5, 0.75, 1.0].into_iter().map(|t| {
+                                                                let c = if t == 0.0 {
+                                                                    rgb(theme::hover())
+                                                                } else {
+                                                                    gpui::rgba((theme::accent() << 8) | ((55. + 200. * t) as u32))
+                                                                };
+                                                                div().size(u(10.)).rounded(u(2.)).bg(c)
+                                                            }))
+                                                            .child("More"),
+                                                    ),
                                             ),
-                                    ),
-                            )
-                            .child(heatmap),
+                                    )
+                                    .child(heatmap),
+                            ),
                     )
                     .child(
                         div()
