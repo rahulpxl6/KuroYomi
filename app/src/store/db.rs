@@ -274,6 +274,10 @@ fn settings(d: &Data) -> Settings {
             ("reader_disable_vertical_zoom", flag(p.reader_disable_vertical_zoom)),
             ("reader_warm_strength", int(p.reader_warm_strength as i64)),
             ("reader_skip_read", flag(p.reader_skip_read)),
+            ("reader_skip_duplicates", flag(p.reader_skip_duplicates)),
+            ("mark_duplicates_read", flag(p.mark_duplicates_read)),
+            ("hide_library_feed", flag(p.hide_library_feed)),
+            ("hide_library_browse", flag(p.hide_library_browse)),
             ("reader_skip_filtered", flag(p.reader_skip_filtered)),
             ("auto_delete_read", flag(p.auto_delete_read)),
             ("auto_delete_keep_bookmarked", flag(p.auto_delete_keep_bookmarked)),
@@ -429,6 +433,10 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.reader_disable_vertical_zoom = on("reader_disable_vertical_zoom", p.reader_disable_vertical_zoom);
     p.reader_warm_strength = num("reader_warm_strength", p.reader_warm_strength as i64).max(0) as u32;
     p.reader_skip_read = on("reader_skip_read", p.reader_skip_read);
+    p.reader_skip_duplicates = on("reader_skip_duplicates", p.reader_skip_duplicates);
+    p.mark_duplicates_read = on("mark_duplicates_read", p.mark_duplicates_read);
+    p.hide_library_feed = on("hide_library_feed", p.hide_library_feed);
+    p.hide_library_browse = on("hide_library_browse", p.hide_library_browse);
     p.reader_skip_filtered = on("reader_skip_filtered", p.reader_skip_filtered);
     p.auto_delete_read = on("auto_delete_read", p.auto_delete_read);
     p.auto_delete_keep_bookmarked = on("auto_delete_keep_bookmarked", p.auto_delete_keep_bookmarked);
@@ -1468,6 +1476,10 @@ mod tests {
                 reader_disable_vertical_zoom: true,
                 reader_warm_strength: 40,
                 reader_skip_read: true,
+                reader_skip_duplicates: true,
+                mark_duplicates_read: true,
+                hide_library_feed: true,
+                hide_library_browse: true,
                 reader_skip_filtered: true,
                 auto_delete_read: true,
                 auto_delete_keep_bookmarked: true,
@@ -1651,6 +1663,10 @@ mod tests {
         expected.prefs.reader_disable_vertical_zoom = false;
         expected.prefs.reader_warm_strength = 0;
         expected.prefs.reader_skip_read = false;
+        expected.prefs.reader_skip_duplicates = false;
+        expected.prefs.mark_duplicates_read = false;
+        expected.prefs.hide_library_feed = false;
+        expected.prefs.hide_library_browse = false;
         expected.prefs.reader_skip_filtered = false;
         expected.prefs.auto_delete_read = false;
         expected.prefs.auto_delete_keep_bookmarked = false;

@@ -110,7 +110,7 @@ pub struct Reader {
     store: Entity<Store>,
     manga: Value,
     chapters: Arc<Vec<Value>>,
-    /// Lists are newest first, so the next chapter is `chapter - 1`.
+    duplicates: Vec<bool>,
     chapter: usize,
     pages: Vec<Value>,
     page: usize,
@@ -263,6 +263,7 @@ impl Reader {
             cache,
             store,
             manga,
+            duplicates: skipped_releases(&chapters, index, prefs.reader_skip_duplicates),
             chapters,
             chapter: index,
             pages: vec![],
@@ -762,19 +763,27 @@ impl Reader {
         .detach();
     }
 
-    fn prev_chapter(&mut self, cx: &mut Context<Self>) {
-        let skip_read = self.store.read(cx).prefs().reader_skip_read;
-        let flags = if skip_read {
-            self.store.read(cx).get(&self.source.id, self.manga["url"].as_str().unwrap_or_default()).map(|s| s.read_flags(&self.chapters)).unwrap_or_default()
+    fn adjacent(&self, from: usize, newer: bool, cx: &App) -> Option<usize> {
+        let store = self.store.read(cx);
+        let saved = if store.prefs().reader_skip_read {
+            store.get(&self.source.id, self.manga["url"].as_str().unwrap_or_default())
         } else {
-            vec![]
+            None
         };
-        let mut idx = self.chapter + 1;
-        while idx < self.chapters.len() && skip_read && flags.get(idx).copied().unwrap_or(false) {
-            idx += 1;
+        let eligible = |&i: &usize| {
+            !self.duplicates.get(i).copied().unwrap_or(false)
+                && !saved.is_some_and(|s| s.marks.get(self.chapters[i]["url"].as_str().unwrap_or_default()) == Some(&true))
+        };
+        if newer {
+            (0..from).rev().find(eligible)
+        } else {
+            (from + 1..self.chapters.len()).find(eligible)
         }
-        if idx < self.chapters.len() {
-            self.open_chapter(idx, 0, cx);
+    }
+
+    fn prev_chapter(&mut self, cx: &mut Context<Self>) {
+        if let Some(i) = self.adjacent(self.chapter, false, cx) {
+            self.open_chapter(i, 0, cx);
         }
     }
 
@@ -808,18 +817,8 @@ impl Reader {
     }
 
     fn next_chapter(&mut self, cx: &mut Context<Self>) {
-        let skip_read = self.store.read(cx).prefs().reader_skip_read;
-        let flags = if skip_read {
-            self.store.read(cx).get(&self.source.id, self.manga["url"].as_str().unwrap_or_default()).map(|s| s.read_flags(&self.chapters)).unwrap_or_default()
-        } else {
-            vec![]
-        };
-        let mut idx = self.chapter;
-        while idx > 0 {
-            idx -= 1;
-            if !skip_read || !flags.get(idx).copied().unwrap_or(false) {
-                return self.open_chapter(idx, 0, cx);
-            }
+        if let Some(i) = self.adjacent(self.chapter, true, cx) {
+            return self.open_chapter(i, 0, cx);
         }
         self.status = "You're on the latest chapter".into();
         cx.notify();
@@ -830,7 +829,7 @@ impl Reader {
         if self.mode != Mode::Vertical || last.chapter == 0 || self.next_loading || self.next_failed.is_some() {
             return;
         }
-        let next_idx = last.chapter - 1;
+        let Some(next_idx) = self.adjacent(last.chapter, true, cx) else { return };
         self.next_loading = true;
         cx.notify();
         let strip_gen = self.strip_gen;
@@ -945,8 +944,8 @@ impl Reader {
         }
         let next = self.page as isize + delta;
         if next < 0 {
-            if self.chapter + 1 < self.chapters.len() {
-                self.open_chapter(self.chapter + 1, usize::MAX, cx);
+            if let Some(i) = self.adjacent(self.chapter, false, cx) {
+                self.open_chapter(i, usize::MAX, cx);
             }
         } else if next as usize >= self.pages.len() {
             self.next_chapter(cx);
@@ -980,8 +979,8 @@ impl Reader {
             }
         } else if delta < 0 {
             if self.page == 0 {
-                if self.chapter + 1 < self.chapters.len() {
-                    self.open_chapter(self.chapter + 1, usize::MAX, cx);
+                if let Some(i) = self.adjacent(self.chapter, false, cx) {
+                    self.open_chapter(i, usize::MAX, cx);
                 }
             } else {
                 let prev = self.page_size(self.page - 1, cx);
@@ -1152,6 +1151,7 @@ impl Reader {
         };
         let (source, manga, chapters) = (self.source.clone(), self.manga.clone(), self.chapters.clone());
         let (newly_finished, bookmarked) = self.store.update(cx, |store, cx| {
+            let duplicates = store.prefs().mark_duplicates_read;
             let was_read = store
                 .get(&source.id, manga["url"].as_str().unwrap_or_default())
                 .is_some_and(|s| s.marks.get(&ch_url) == Some(&true));
@@ -1162,8 +1162,8 @@ impl Reader {
                 if s.chapters.is_empty() {
                     s.chapters = chapters;
                 }
-                if finished && !progress.chapter_url.is_empty() {
-                    s.marks.insert(progress.chapter_url.clone(), true);
+                if finished && !was_read && !progress.chapter_url.is_empty() {
+                    s.mark_chapters(std::slice::from_ref(&progress.chapter_url), true, duplicates);
                 }
                 s.progress = Some(progress);
             });
@@ -1197,6 +1197,7 @@ impl Reader {
         }
         let (source, manga, chapters) = (self.source.clone(), self.manga.clone(), self.chapters.clone());
         self.store.update(cx, |store, cx| {
+            let duplicates = store.prefs().mark_duplicates_read;
             let already_marked = store
                 .get(&source.id, manga["url"].as_str().unwrap_or_default())
                 .is_some_and(|s| urls.iter().all(|u| s.marks.get(u) == Some(&true)));
@@ -1207,9 +1208,7 @@ impl Reader {
                 if s.chapters.is_empty() {
                     s.chapters = chapters;
                 }
-                for url in urls {
-                    s.marks.insert(url, true);
-                }
+                s.mark_chapters(&urls, true, duplicates);
             });
         });
     }
@@ -1810,6 +1809,7 @@ impl Reader {
                                     .read(cx)
                                     .get(&this.source.id, this.manga["url"].as_str().unwrap_or_default())
                                     .map_or(0, |s| s.resume_page(url));
+                                this.duplicates = skipped_releases(&this.chapters, i, this.store.read(cx).prefs().reader_skip_duplicates);
                                 this.open_chapter(i, page, cx);
                                 this.show_chrome(Duration::from_secs(3), cx);
                             }))
@@ -1887,10 +1887,11 @@ impl Reader {
         let col = self.column_width() * self.zoom;
         if ix >= self.pages.len() {
             let last_chapter = self.segments.last().map_or(self.chapter, |s| s.chapter);
-            let has_prev = self.chapter + 1 < self.chapters.len();
+            let has_prev = self.adjacent(self.chapter, false, cx).is_some();
+            let next = self.adjacent(last_chapter, true, cx);
             let label: SharedString = if self.next_loading {
                 "Loading next chapter…".into()
-            } else if last_chapter > 0 {
+            } else if next.is_some() {
                 "Load next chapter →".into()
             } else {
                 "You're on the latest chapter".into()
@@ -1904,7 +1905,7 @@ impl Reader {
                 .items_center()
                 .gap(crate::u(12.))
                 .when_some(self.next_failed.clone(), |d, err| {
-                    let empty = self.next_empty && last_chapter >= 2;
+                    let skip_to = next.filter(|_| self.next_empty).and_then(|i| self.adjacent(i, true, cx));
                     d.child(div().text_size(crate::u(12.)).text_color(rgb(theme::accent_text())).child(err))
                         .child(
                             div()
@@ -1917,10 +1918,10 @@ impl Reader {
                                     this.append_next_chapter(cx);
                                     cx.notify();
                                 })))
-                                .when(empty, |d| {
+                                .when_some(skip_to, |d, target| {
                                     d.child(pill("skip-next-chapter", "Skip chapter →", true).on_click(cx.listener(move |this, _, _, cx| {
                                         cx.stop_propagation();
-                                        this.open_chapter(last_chapter - 2, 0, cx);
+                                        this.open_chapter(target, 0, cx);
                                     })))
                                 }),
                         )
@@ -1937,9 +1938,9 @@ impl Reader {
                             })))
                         })
                         .when(self.next_failed.is_none(), |d| {
-                            d.child(pill("next-chapter", label, last_chapter > 0).on_click(cx.listener(move |this, _, _, cx| {
+                            d.child(pill("next-chapter", label, next.is_some()).on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                if last_chapter > 0 {
+                                if next.is_some() {
                                     this.next_failed = None;
                                     this.append_next_chapter(cx);
                                     cx.notify();
@@ -2050,6 +2051,22 @@ impl Reader {
 fn start_page(series: Option<&crate::store::Series>, url: &str, start: usize) -> usize {
     let reset = series.is_some_and(|s| s.marks.get(url) == Some(&false) && !s.chapter_progress.contains_key(url));
     if reset { 0 } else { start }
+}
+
+// Rebuild only on an explicit selection, so both directions follow the same releases.
+fn skipped_releases(chapters: &[Value], index: usize, enabled: bool) -> Vec<bool> {
+    if !enabled {
+        return vec![];
+    }
+    let preferred = crate::store::scanlator(&chapters[index]);
+    let mut skip = vec![false; chapters.len()];
+    for group in crate::store::duplicate_chapters(chapters) {
+        let keep = group.iter().copied().find(|&i| crate::store::scanlator(&chapters[i]) == preferred).unwrap_or(group[0]);
+        for i in group {
+            skip[i] = i != keep;
+        }
+    }
+    skip
 }
 
 fn finished_chapters(segments: &[Segment], current_page: usize, last_on_screen: usize) -> Vec<usize> {
@@ -2641,7 +2658,7 @@ impl Render for Reader {
             Some(Menu::Keys) => root.child(self.keys_panel()),
             None => root,
         };
-        let (has_prev, has_next) = (self.chapter + 1 < self.chapters.len(), self.chapter > 0);
+        let (has_prev, has_next) = (self.adjacent(self.chapter, false, cx).is_some(), self.adjacent(self.chapter, true, cx).is_some());
         let hover = |this: &mut Self, hovered: &bool, _: &mut Window, cx: &mut Context<Self>| {
             if *hovered {
                 this.extend_chrome(cx)
@@ -2811,6 +2828,18 @@ impl Render for Reader {
 #[cfg(test)]
 mod tests {
     use gpui::{px, size};
+
+    #[test]
+    fn duplicate_navigation_keeps_the_selected_group_and_fills_gaps() {
+        let chapter = |url, group, n| serde_json::json!({"url":url, "scanlator":group, "chapterNumber":n});
+        let chapters = [
+            chapter("a3", "A", 3), chapter("a2", "A", 2), chapter("b3", "B", 3),
+            chapter("b1", "B", 1), chapter("a1", "A", 1),
+        ];
+        assert!(super::skipped_releases(&chapters, 0, false).is_empty());
+        assert_eq!(super::skipped_releases(&chapters, 3, true), [true, false, false, false, true]);
+        assert_eq!(super::skipped_releases(&chapters, 0, true), [false, false, true, true, false]);
+    }
 
     #[test]
     fn a_stuck_request_is_given_up_on() {

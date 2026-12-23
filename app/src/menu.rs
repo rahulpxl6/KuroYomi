@@ -29,7 +29,23 @@ impl Target {
     }
 }
 
+type Detail = gpui::WeakEntity<crate::manga::MangaView>;
+
+struct Duplicate {
+    source: String,
+    url: String,
+    title: String,
+    description: String,
+}
+
+struct PendingAdd {
+    target: Target,
+    detail: Option<Detail>,
+    matches: Vec<Duplicate>,
+}
+
 pub struct SeriesMenu {
+    pending: Option<PendingAdd>,
     store: Entity<Store>,
     open: Option<(Target, Point<Pixels>)>,
     menu_categories: bool,
@@ -45,6 +61,7 @@ pub struct SeriesMenu {
 impl EventEmitter<OpenManga> for SeriesMenu {}
 impl EventEmitter<OpenSaved> for SeriesMenu {}
 impl EventEmitter<Resume> for SeriesMenu {}
+impl EventEmitter<crate::library::BulkMigrate> for SeriesMenu {}
 
 struct Shared(Entity<SeriesMenu>);
 impl Global for Shared {}
@@ -53,6 +70,7 @@ pub fn init(store: Entity<Store>, cx: &mut App) -> Entity<SeriesMenu> {
     let menu = cx.new(|cx| SeriesMenu {
         _sub: cx.observe(&store, |_, _, cx| cx.notify()),
         store,
+        pending: None,
         open: None,
         menu_categories: false,
         confirm_delete: false,
@@ -74,12 +92,19 @@ pub fn show(source: Source, manga: Value, local: Option<Vec<Value>>, at: Point<P
     });
 }
 
+pub fn request_add(source: Source, manga: Value, detail: Option<Detail>, cx: &mut App) {
+    cx.global::<Shared>().0.clone().update(cx, |menu, cx| {
+        menu.check_add(Target { source, manga, local: None }, detail, cx);
+    });
+}
+
 impl SeriesMenu {
     pub fn is_open(&self) -> bool {
-        self.open.is_some()
+        self.open.is_some() || self.pending.is_some()
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.pending = None;
         self.open = None;
         cx.notify();
     }
@@ -92,25 +117,72 @@ impl SeriesMenu {
         cx.notify();
     }
 
-    /// A series added from a source has no chapters yet, so fetch them
     fn add(&mut self, cx: &mut Context<Self>) {
-        let Some((t, _)) = self.open.clone() else { return };
-        let defaults = self.store.read(cx).default_category_ids();
-        self.edit(cx, |s| {
-            s.in_library = true;
-            s.added_at = now_ms();
-            if s.categories.is_empty() && !defaults.is_empty() {
-                s.categories = defaults;
-            }
-        });
+        if let Some((target, _)) = self.open.take() {
+            self.check_add(target, None, cx);
+        }
+    }
+
+    fn check_add(&mut self, target: Target, detail: Option<Detail>, cx: &mut Context<Self>) {
+        let store = self.store.read(cx);
+        let title = Series::title_key(target.manga["title"].as_str().unwrap_or_default());
+        let tracks = store.get(&target.source.id, target.url()).map_or(&[][..], |s| s.tracks.as_slice());
+        let hidden = &store.prefs().hidden_categories;
+        let matches: Vec<_> = store.all_series().iter()
+            .filter(|s| s.matches_add(&target.source.id, target.url(), &title, tracks))
+            .filter(|s| !store.hides_series(crate::store::Area::Library, s))
+            .filter(|s| s.categories.is_empty() || !s.categories.iter().all(|id| hidden.contains(id)))
+            .map(|s| Duplicate {
+                source: s.source.clone(),
+                url: s.url().into(),
+                title: s.title().into(),
+                description: format!("{} · {} chapters", s.source_name, s.chapters.len()),
+            }).collect();
+        if matches.is_empty() {
+            self.add_confirmed(target, detail, cx);
+        } else {
+            self.pending = Some(PendingAdd { target, detail, matches });
+            cx.notify();
+        }
+    }
+
+    fn add_confirmed(&mut self, t: Target, detail: Option<Detail>, cx: &mut Context<Self>) {
         self.close(cx);
+        if self.store.read(cx).in_library(&t.source.id, t.url()) {
+            return;
+        }
+        if let Some(view) = detail {
+            // The detail panel owns the latest chapters and scanlator selection.
+            cx.defer(move |cx| {
+                let _ = view.update(cx, |v, cx| v.add_confirmed(cx));
+            });
+            return;
+        }
+        self.store.update(cx, |store, cx| {
+            let defaults = store.default_category_ids();
+            store.update(&t.source.id, &t.source.name, &t.manga, cx, |s| {
+                s.in_library = true;
+                s.added_at = now_ms();
+                if s.categories.is_empty() {
+                    s.categories = defaults;
+                }
+            });
+        });
+        crate::sync::run(self.store.clone(), cx);
         let known = self.store.read(cx).get(&t.source.id, t.url()).is_some_and(|s| !s.chapters.is_empty());
         if known || !t.source.installed {
             return;
         }
         let store = self.store.clone();
         cx.spawn(async move |_, cx| {
-            let Ok(v) = t.source.call(cx, "update", json!({ "manga": t.manga, "chapters": [] })).await else { return };
+            let v = if t.source.id == crate::local::SOURCE_ID {
+                let path = std::path::PathBuf::from(t.url());
+                let chapters = cx.background_executor().spawn(async move { crate::local::chapters(&path) }).await;
+                json!({ "manga": t.manga, "chapters": chapters })
+            } else {
+                let Ok(v) = t.source.call(cx, "update", json!({ "manga": t.manga, "chapters": [] })).await else { return };
+                v
+            };
             store.update(cx, |store, cx| {
                 if store.get(&t.source.id, t.url()).is_some() {
                     store.update(&t.source.id, &t.source.name, &t.manga, cx, |s| {
@@ -160,7 +232,8 @@ impl SeriesMenu {
     }
 
     fn mark_all(&mut self, urls: &[String], read: bool, cx: &mut Context<Self>) {
-        self.edit(cx, |s| s.mark(urls, read));
+        let duplicates = self.store.read(cx).prefs().mark_duplicates_read;
+        self.edit(cx, |s| s.mark_chapters(urls, read, duplicates));
         self.close(cx);
     }
 }
@@ -250,11 +323,46 @@ impl SeriesMenu {
 
 impl Render for SeriesMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div().absolute().top_0().left_0().size_full().children(self.undo_pill(cx)).children(self.panel(window, cx))
+        div().absolute().top_0().left_0().size_full().children(self.undo_pill(cx)).children(self.panel(window, cx)).children(self.duplicate_modal(cx))
     }
 }
 
 impl SeriesMenu {
+    fn duplicate_modal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use crate::catalog::small_button;
+        let pending = self.pending.as_ref()?;
+        let rows = pending.matches.iter().enumerate().map(|(i, entry)| {
+            let (source, url) = (entry.source.clone(), entry.url.clone());
+            div().flex().items_center().gap(u(12.)).py(u(10.)).border_b_1().border_color(rgb(theme::rule()))
+                .child(div().flex_1().min_w_0()
+                    .child(div().truncate().child(entry.title.clone()))
+                    .child(div().truncate().text_size(u(12.)).text_color(rgb(theme::muted())).child(entry.description.clone())))
+                .child(small_button(("duplicate-migrate", i), "Migrate", false).on_click(cx.listener(move |this, _, _, cx| {
+                    this.close(cx);
+                    if let Some(s) = this.store.read(cx).get(&source, &url).filter(|s| s.in_library).cloned() {
+                        cx.emit(crate::library::BulkMigrate(vec![s]));
+                    }
+                })))
+        });
+        let panel = div().id("duplicate-panel").w_full().max_w(u(460.)).p(u(20.)).rounded(u(14.))
+            .bg(rgb(theme::surface())).border_1().border_color(rgb(theme::line())).shadow_lg()
+            .flex().flex_col().gap(u(12.)).on_click(|_, _, cx| cx.stop_propagation())
+            .child(div().text_size(u(19.)).font_weight(gpui::FontWeight::SEMIBOLD).child("Possible duplicates"))
+            .child(div().text_color(rgb(theme::muted())).line_clamp(2).child(format!("Adding {} from {}",
+                pending.target.manga["title"].as_str().unwrap_or("Untitled"), pending.target.source.name)))
+            .child(div().id("duplicate-list").max_h(u(240.)).overflow_y_scroll().children(rows))
+            .child(div().flex().justify_end().gap(u(8.))
+                .child(small_button("duplicate-cancel", "Cancel", false).on_click(cx.listener(|this, _, _, cx| this.close(cx))))
+                .child(small_button("duplicate-add", "+ Add anyway", true).on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(pending) = this.pending.take() {
+                        this.add_confirmed(pending.target, pending.detail, cx);
+                    }
+                }))));
+        Some(div().id("duplicate-modal").absolute().inset_0().occlude().bg(theme::scrim(0x88))
+            .flex().items_center().justify_center().p(u(20.)).on_click(cx.listener(|this, _, _, cx| this.close(cx)))
+            .child(panel).into_any_element())
+    }
+
     fn panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (t, at) = self.open.clone()?;
         let window_width = window.viewport_size().width;

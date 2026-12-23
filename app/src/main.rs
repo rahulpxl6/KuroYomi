@@ -629,6 +629,9 @@ impl Root {
         let subs = vec![
             cx.subscribe_in(&menu, window, |this, _, ev: &OpenManga, window, cx| this.open_manga(ev, window, cx)),
             cx.subscribe_in(&menu, window, |this, _, ev: &saved::OpenSaved, window, cx| this.open_saved(ev, window, cx)),
+            cx.subscribe_in(&menu, window, |this, _, ev: &library::BulkMigrate, window, cx| {
+                this.open_mass_migrate(ev.0.clone(), window, cx);
+            }),
             cx.subscribe_in(&menu, window, |this, _, ev: &Resume, window, cx| this.resume(ev, window, cx)),
             cx.observe(&registry, |this, _, cx| this.sync_nsfw(cx)),
             cx.subscribe_in(&browse, window, |this, _, ev: &OpenManga, window, cx| this.open_manga(ev, window, cx)),
@@ -751,6 +754,7 @@ impl Root {
         self.tab = tab;
         self.menu.update(cx, |m, cx| m.close(cx));
         self.library.update(cx, |l, cx| {
+            l.close_errors(cx);
             l.updates_page = tab == Tab::Updates;
             // Recount on coming back, in case files changed outside Nano
             l.on_disk.clear();
@@ -1118,6 +1122,8 @@ impl Root {
                     if !manga.update(cx, |m, cx| m.close_overlay(cx)) {
                         this.close_manga(cx);
                     }
+                } else if this.tab == Tab::Updates && this.library.update(cx, |l, cx| l.close_errors(cx)) {
+                    cx.stop_propagation();
                 }
             }))
             .child(div().flex_1().min_w_0().h_full().child(screen))

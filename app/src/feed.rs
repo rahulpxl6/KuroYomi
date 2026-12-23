@@ -51,7 +51,7 @@ impl Feed {
             if reg.read(cx).ready && !this.loaded_once {
                 this.refresh(cx);
             }
-        })];
+        }), cx.observe(&store, |_, _, cx| cx.notify())];
         let mut feed = Feed {
             registry,
             store,
@@ -164,16 +164,18 @@ impl Feed {
                 .child("No releases returned.")
                 .into_any_element(),
             ShelfState::Loaded(list) => {
-                let list = list.clone();
+                let store = self.store.read(cx);
+                let list: Vec<_> = list.iter().filter(|m| {
+                    !store.prefs().hide_library_feed || !store.in_library(&source.id, m["url"].as_str().unwrap_or_default())
+                }).take(24).cloned().collect();
                 let cards: Vec<AnyElement> = list
                     .into_iter()
-                    .take(24)
                     .enumerate()
                     .map(|(j, manga)| {
                         let title = manga["title"].as_str().unwrap_or("Untitled").to_string();
                         let url = manga["thumbnailUrl"].as_str().map(str::to_string);
                         let murl = manga["url"].as_str().unwrap_or_default();
-                        let in_lib = self.store.read(cx).get(&source.id, murl).is_some_and(|s| s.in_library);
+                        let in_lib = self.store.read(cx).in_library(&source.id, murl);
                         let image = self.covers.get(&self.cache, Some(Fetch::Cover(source.clone())), url.as_deref(), |f: &mut Feed| &mut f.covers, cx);
                         let (open_src, open_manga) = (source.clone(), manga.clone());
                         let (menu_src, menu_manga) = (source.clone(), manga.clone());
@@ -196,36 +198,40 @@ impl Feed {
                             .into_any_element()
                     })
                     .collect();
-                let group = SharedString::from(format!("feed-shelf-{i}"));
-                let arrow = |dir: i32| {
-                    let left = dir < 0;
-                    let id = SharedString::from(format!("feed-arr-{i}-{dir}"));
-                    crate::library::shelf_arrow(id, if left { "‹" } else { "›" }, left, group.clone(), cx.listener(move |this, _, _, cx| {
-                        this.page(i, dir, cx);
-                        cx.stop_propagation();
-                    }))
-                    .h(u(CARD * CARD_H / CARD_W))
-                };
-                div()
-                    .relative()
-                    .flex()
-                    .group(group.clone())
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("feed-row-{i}")))
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .gap(u(14.))
-                            .overflow_x_scroll()
-                            .restrict_scroll_to_axis()
-                            .track_scroll(&self.shelves[i])
-                            .pb(u(6.))
-                            .children(cards),
-                    )
-                    .child(arrow(-1))
-                    .child(arrow(1))
-                    .into_any_element()
+                if cards.is_empty() {
+                    div().text_size(u(13.)).text_color(rgb(theme::muted())).child("All releases are in your library.").into_any_element()
+                } else {
+                    let group = SharedString::from(format!("feed-shelf-{i}"));
+                    let arrow = |dir: i32| {
+                        let left = dir < 0;
+                        let id = SharedString::from(format!("feed-arr-{i}-{dir}"));
+                        crate::library::shelf_arrow(id, if left { "‹" } else { "›" }, left, group.clone(), cx.listener(move |this, _, _, cx| {
+                            this.page(i, dir, cx);
+                            cx.stop_propagation();
+                        }))
+                        .h(u(CARD * CARD_H / CARD_W))
+                    };
+                    div()
+                        .relative()
+                        .flex()
+                        .group(group.clone())
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("feed-row-{i}")))
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .gap(u(14.))
+                                .overflow_x_scroll()
+                                .restrict_scroll_to_axis()
+                                .track_scroll(&self.shelves[i])
+                                .pb(u(6.))
+                                .children(cards),
+                        )
+                        .child(arrow(-1))
+                        .child(arrow(1))
+                        .into_any_element()
+                }
             }
         };
         let see_all = matches!(&self.rows[i].1, ShelfState::Loaded(l) if !l.is_empty()).then(|| {
@@ -297,6 +303,11 @@ impl Render for Feed {
                     .items_end()
                     .gap(u(12.))
                     .child(div().flex_1().min_w(u(200.)).child(heading("Feed", note)))
+                    .child(crate::catalog::chip("feed-hide", "Hide in library", self.store.read(cx).prefs().hide_library_feed)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.shelves = this.rows.iter().map(|_| ScrollHandle::new()).collect();
+                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.hide_library_feed = !p.hide_library_feed));
+                        })))
                     .child(small_button("feed-refresh", "Refresh", false).on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))),
             )
             .when(source_chips.len() > 1, |d| {

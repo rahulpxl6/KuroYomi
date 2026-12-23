@@ -98,6 +98,8 @@ const SETTING_INDEX: &[(&str, &str, usize)] = &[
     ("Zoom start & keep zoom", "pinch lock zoom level vertical", 0),
     ("Page preload", "prefetch cache ahead pages", 0),
     ("Mark read threshold", "percent progress complete chapter", 0),
+    ("Mark duplicate chapters read", "duplicate scanlator chapters", 2),
+    ("Skip duplicate chapters", "duplicate scanlator chapters", 0),
     ("Skip read chapters", "auto skip jump unread", 0),
     ("Auto-scroll", "speed scroll reading", 0),
     ("Reader HUD", "overlay chapter page percent bar", 0),
@@ -1126,9 +1128,18 @@ impl Render for Settings {
                 .child(small_button("cat-dial", "Dial", !cat_tabs).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.category_tabs = false)) }))
                 .child(small_button("cat-tabs", "Tabs", cat_tabs).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.category_tabs = true)) })),
         );
+        let mark_duplicates_read = row(
+            "Mark duplicate chapters read",
+            "Mark matching releases by other scanlators when you finish a chapter or mark it read.",
+            div().children([false, true].into_iter().map(|on| {
+                let store = self.store.clone();
+                small_button(("mark_duplicates_read", on as usize), if on { "On" } else { "Off" }, prefs.mark_duplicates_read == on)
+                    .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.mark_duplicates_read = on)))
+            })),
+        );
         let source_badges = row(
             "Source badges",
-            "Show a compact source label on Library covers.",
+            "Show a circular source icon on Library covers.",
             div()
                 .child(small_button("src-badge-off", "Off", !src_badge).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.show_source_badge = false)) }))
                 .child(small_button("src-badge-on", "On", src_badge).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.show_source_badge = true)) })),
@@ -1436,6 +1447,15 @@ impl Render for Settings {
                     .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_warm_strength = v)))
             })),
         ));
+        let reader_skip_duplicates = row(
+            "Skip duplicate chapters",
+            "Follow one scanlator per chapter number when moving through the series.",
+            div().children([false, true].into_iter().map(|on| {
+                let store = self.store.clone();
+                small_button(("reader_skip_duplicates", on as usize), if on { "On" } else { "Off" }, prefs.reader_skip_duplicates == on)
+                    .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_skip_duplicates = on)))
+            })),
+        );
         let skip_row = row(
             "Skip chapters",
             "Automatically jump over read or filtered chapters when advancing.",
@@ -2048,7 +2068,7 @@ impl Render for Settings {
             0 => {
                 let paged = [Some(reading), paged_mode.then_some(page_layout), (paged_mode && double).then_some(page_offset), Some(page_spacing), paged_mode.then_some(split_row), Some(crop_row)];
                 let display = [Some(reader_bg), paged_mode.then_some(reader_scale), (!paged_mode).then_some(column_width), (!paged_mode).then_some(side_pad_row), Some(reader_brightness), Some(reader_tint), warm_row];
-                let controls = [Some(tap_zones), paged_mode.then_some(zoom_start_row), Some(keep_zoom_row), (!paged_mode).then_some(auto_scroll), (!paged_mode).then_some(vzoom_row), Some(preload_row), Some(mark_pct_row), Some(skip_row), Some(reader_hud)];
+                let controls = [Some(tap_zones), paged_mode.then_some(zoom_start_row), Some(keep_zoom_row), (!paged_mode).then_some(auto_scroll), (!paged_mode).then_some(vzoom_row), Some(preload_row), Some(mark_pct_row), Some(skip_row), Some(reader_skip_duplicates), Some(reader_hud)];
                 vec![
                     section("Pages", "", many(paged.into_iter().flatten().collect())),
                     section("Display & colour", "", many(display.into_iter().flatten().collect())),
@@ -2063,7 +2083,7 @@ impl Render for Settings {
                 section("Fonts", "Search all of Google Fonts, then click a font’s download icon before using it. It saves to the NanoYomi+ fonts folder.", card(font_rows.collect())),
             ],
             2 => vec![
-                section("Startup & layout", "", many(vec![startup, library_display, source_badges, extra_badges, scanlator_row, auto_link_row])),
+                section("Startup & layout", "", many(vec![startup, library_display, source_badges, extra_badges, mark_duplicates_read, scanlator_row, auto_link_row])),
                 section("Library updates & local source", "", many(vec![auto_update_row, smart_updates, local_source_row])),
                 section("Categories", "Shelves for your library. Choose a default for new series, hide shelves without deleting them, or drag to reorder. They sync with your phone through SyncYomi.", many(vec![categories, privacy_pin_row])),
                 section("NSFW", "Based on the content warning each extension repo gives its extensions. A source the repo doesn't flag isn't hidden.", many(vec![nsfw_rows, nsfw_categories])),

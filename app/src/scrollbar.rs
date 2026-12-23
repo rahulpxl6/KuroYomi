@@ -83,6 +83,10 @@ fn thumb(track: Pixels, view: Pixels, max: Pixels, at: Pixels, least: Pixels) ->
 
 /// Goes after the thing it scrolls, and shows only when there is more to see
 pub(crate) fn scrollbar(scroll: impl Scrolls) -> impl IntoElement {
+    tinted(scroll, theme::faint())
+}
+
+pub(crate) fn tinted(scroll: impl Scrolls, color: u32) -> impl IntoElement {
     canvas(
         move |_, window, _| {
             let (view, max) = (scroll.view(), scroll.max());
@@ -91,7 +95,7 @@ pub(crate) fn scrollbar(scroll: impl Scrolls) -> impl IntoElement {
                 (window.insert_hitbox(strip, HitboxBehavior::BlockMouseExceptScroll), view, max, scroll)
             })
         },
-        |_, shown, window, _| {
+        move |_, shown, window, _| {
             let Some((hit, view, max, scroll)) = shown else { return };
             let inset = u(4.);
             let track = view.size.height - inset * 2.;
@@ -99,7 +103,7 @@ pub(crate) fn scrollbar(scroll: impl Scrolls) -> impl IntoElement {
             let top = view.top() + inset + down;
             let hot = DRAG.get().is_some_and(|(v, _)| v == view) || hit.is_hovered(window);
             let width = u(if hot { 8. } else { 5. });
-            let colour: Hsla = rgb(theme::faint()).into();
+            let colour: Hsla = rgb(color).into();
             let mut bar = fill(Bounds::new(point(view.right() - width - u(2.), top), size(width, len)), colour.opacity(if hot { 0.8 } else { 0.45 }));
             bar.corner_radii = Corners::all(width / 2.);
             window.paint_quad(bar);

@@ -41,6 +41,7 @@ pub struct GlobalSearch {
     generation: u64,
     recent: Vec<String>,
     pinned_only: bool,
+    has_results: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -59,8 +60,8 @@ impl GlobalSearch {
         let subs = vec![cx.subscribe(&input, |this, input, _: &InputEvent, cx| {
             let q = input.read(cx).text.trim().to_string();
             this.search(q, cx);
-        })];
-        GlobalSearch { registry, store, cache, input, query: String::new(), rows: vec![], scroll: ScrollHandle::new(), shelves: vec![], slides: Default::default(), covers: Covers::default(), generation: 0, recent: vec![], pinned_only: false, _subs: subs }
+        }), cx.observe(&store, |_, _, cx| cx.notify())];
+        GlobalSearch { registry, store, cache, input, query: String::new(), rows: vec![], scroll: ScrollHandle::new(), shelves: vec![], slides: Default::default(), covers: Covers::default(), generation: 0, recent: vec![], pinned_only: false, has_results: false, _subs: subs }
     }
 
     pub fn search(&mut self, query: String, cx: &mut Context<Self>) {
@@ -94,7 +95,19 @@ impl GlobalSearch {
         for (i, source) in sources.into_iter().enumerate() {
             let query = query.clone();
             cx.spawn(async move |this, cx| {
-                let result = source.call(cx, "search", json!({ "page": 1, "query": query })).await;
+                let result = if source.id == crate::local::SOURCE_ID {
+                    let dir = this.read_with(cx, |this, cx| this.store.read(cx).local_dir()).ok();
+                    let Some(dir) = dir else { return };
+                    let q = query.to_lowercase();
+                    let mangas = cx.background_executor().spawn(async move {
+                        crate::local::list_series(&dir).into_iter()
+                            .filter(|m| m["title"].as_str().unwrap_or_default().to_lowercase().contains(&q))
+                            .collect::<Vec<_>>()
+                    }).await;
+                    Ok(json!({ "mangas": mangas }))
+                } else {
+                    source.call(cx, "search", json!({ "page": 1, "query": query })).await
+                };
                 let _ = this.update(cx, |this, cx| {
                     if this.generation != generation {
                         return;
@@ -133,7 +146,7 @@ impl GlobalSearch {
                         let title = manga["title"].as_str().unwrap_or("Untitled").to_string();
                         let url = manga["thumbnailUrl"].as_str().map(str::to_string);
                         let murl = manga["url"].as_str().unwrap_or_default();
-                        let in_lib = self.store.read(cx).get(&source.id, murl).is_some_and(|s| s.in_library);
+                        let in_lib = self.store.read(cx).in_library(&source.id, murl);
                         let image = self.covers.get(&self.cache, Some(Fetch::Cover(source.clone())), url.as_deref(), |g: &mut GlobalSearch| &mut g.covers, cx);
                         let source = source.clone();
                         let (menu_source, menu_manga) = (source.clone(), manga.clone());
@@ -207,6 +220,9 @@ impl Render for GlobalSearch {
         };
         // Sources with results first, so the useful rows are at the top.
         let mut order: Vec<usize> = (0..self.rows.len()).collect();
+        if self.has_results {
+            order.retain(|&i| matches!(&self.rows[i].1, Results::Found(list) if !list.is_empty()));
+        }
         order.sort_by_key(|&i| match &self.rows[i].1 {
             Results::Found(l) if !l.is_empty() => 0,
             Results::Loading => 1,
@@ -264,6 +280,12 @@ impl Render for GlobalSearch {
                     .gap_4()
                     .child(div().flex_1().min_w_0().child(heading("Search", note)))
                     .child(scope_chips)
+                    .child(crate::catalog::chip("gs-has-results", "Has results", self.has_results)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.has_results = !this.has_results;
+                            this.scroll.set_offset(Default::default());
+                            cx.notify();
+                        })))
                     .child(div().w(u(360.)).max_w_full().child(self.input.clone())),
             )
             .when(!recent.is_empty() && !self.query.is_empty(), |d| {
@@ -342,6 +364,10 @@ impl Render for GlobalSearch {
                                 }),
                         ),
                 )
+            })
+            .when(self.has_results && !self.query.is_empty() && rows.is_empty(), |d| {
+                let message = if done < self.rows.len() { "Searching…" } else { "No results. Turn off Has results to see source details." };
+                d.child(div().pt(u(24.)).text_color(rgb(theme::muted())).child(message))
             })
             .children(rows);
         div().size_full().child(page).child(crate::scrollbar(self.scroll.clone()))

@@ -321,7 +321,7 @@ impl Covers {
 
 /// Shows the title in display caps until the image loads. `badge` is the count in the corner.
 pub fn cover(image: Option<Arc<RenderImage>>, title: &str, w: f32, h: f32, badge: usize) -> AnyElement {
-    cover_with_downloads(image, title, w, h, badge, 0)
+    cover_with_downloads(image, title, w, h, badge, 0, false)
 }
 
 pub fn download_icon(color: u32) -> gpui::Svg {
@@ -374,13 +374,13 @@ pub fn mark_in_library(cover: AnyElement, in_library: bool) -> AnyElement {
     div()
         .relative()
         .child(cover)
-        .child(div().absolute().inset_0().rounded(u(4.)).bg(theme::with_alpha(theme::bg(), 0x55)))
+        .child(div().absolute().inset_0().rounded(u(4.)).bg(gpui::rgba(0x00000066)))
         .child(in_library_badge())
         .into_any_element()
 }
 
 /// A cover that also counts downloaded chapters, left of the badge.
-pub fn cover_with_downloads(image: Option<Arc<RenderImage>>, title: &str, w: f32, h: f32, badge: usize, downloads: usize) -> AnyElement {
+pub fn cover_with_downloads(image: Option<Arc<RenderImage>>, title: &str, w: f32, h: f32, badge: usize, downloads: usize, reserve_icon: bool) -> AnyElement {
     div()
         .relative()
         .flex_none()
@@ -407,9 +407,8 @@ pub fn cover_with_downloads(image: Option<Arc<RenderImage>>, title: &str, w: f32
                 div()
                     .absolute()
                     .top(u(8.))
-                    .right(u(8.))
-                    // Stop short of the READING tag, and wrap if both don't fit
-                    .when(downloads > 0, |d| d.left(u(72.)).flex_wrap().justify_end())
+                    .when(reserve_icon, |d| d.left(u(8.)).right(u(40.)).flex_wrap())
+                    .when(!reserve_icon, |d| d.right(u(8.)).when(downloads > 0, |d| d.left(u(72.)).flex_wrap().justify_end()))
                     .flex()
                     .gap(u(4.))
                     .children((downloads > 0).then(|| pill().child(download_icon(theme::text())).child(downloads.to_string())))

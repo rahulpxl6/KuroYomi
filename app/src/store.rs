@@ -283,6 +283,17 @@ impl Series {
         self.manga["url"].as_str().unwrap_or_default()
     }
 
+    pub fn title_key(title: &str) -> String {
+        title.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect()
+    }
+
+    pub fn matches_add(&self, source: &str, url: &str, title_key: &str, tracks: &[Track]) -> bool {
+        self.in_library && (self.source != source || self.url() != url)
+            && ((!title_key.is_empty() && Self::title_key(self.title()) == title_key)
+                || tracks.iter().any(|t| t.tracker > 0 && t.media_id > 0
+                    && self.tracks.iter().any(|other| other.tracker == t.tracker && other.media_id == t.media_id)))
+    }
+
     pub fn title(&self) -> &str {
         self.manga["title"].as_str().unwrap_or("Untitled")
     }
@@ -427,6 +438,22 @@ impl Series {
     }
 
     /// Marks chapters read or unread by hand.
+    pub fn mark_chapters(&mut self, urls: &[String], read: bool, duplicates: bool) {
+        if read && duplicates {
+            let selected: std::collections::HashSet<_> = urls.iter().map(String::as_str).collect();
+            for group in duplicate_chapters(&self.chapters) {
+                let url = |i: &usize| self.chapters[*i]["url"].as_str().unwrap_or_default();
+                if group.iter().any(|i| selected.contains(url(i))) {
+                    for i in &group {
+                        self.marks.insert(url(i).into(), true);
+                        self.chapter_progress.remove(url(i));
+                    }
+                }
+            }
+        }
+        self.mark(urls, read);
+    }
+
     pub fn mark(&mut self, urls: &[String], read: bool) {
         for url in urls {
             self.marks.insert(url.clone(), read);
@@ -559,6 +586,26 @@ fn group_language(group: &str) -> Option<&str> {
     let (tag, _) = group.strip_prefix('[')?.split_once(']')?;
     let lang = tag.split('-').next()?;
     ((2..=3).contains(&lang.len()) && lang.bytes().all(|b| b.is_ascii_lowercase())).then_some(tag)
+}
+
+/// Keep language variants and ambiguous multi-part releases independent.
+pub fn duplicate_chapters(chapters: &[Value]) -> Vec<Vec<usize>> {
+    use std::collections::{HashMap, HashSet};
+    let mut groups = HashMap::new();
+    for (i, c) in chapters.iter().enumerate() {
+        if c["url"].as_str().is_none_or(str::is_empty) {
+            continue;
+        }
+        let Some(n) = number_key(c) else { continue };
+        groups.entry((n, group_language(scanlator(c)))).or_insert_with(Vec::new).push(i);
+    }
+    groups.into_values().filter(|rows| {
+        if rows.len() < 2 {
+            return false;
+        }
+        let mut seen = HashSet::new();
+        rows.iter().all(|&i| seen.insert(scanlator(&chapters[i])))
+    }).collect()
 }
 
 /// Until the user picks, one main group with its gaps filled by others.
@@ -802,6 +849,14 @@ pub struct Prefs {
     #[serde(default)]
     pub reader_skip_read: bool,
     #[serde(default)]
+    pub reader_skip_duplicates: bool,
+    #[serde(default)]
+    pub mark_duplicates_read: bool,
+    #[serde(default)]
+    pub hide_library_feed: bool,
+    #[serde(default)]
+    pub hide_library_browse: bool,
+    #[serde(default)]
     pub reader_skip_filtered: bool,
     #[serde(default)]
     pub auto_delete_read: bool,
@@ -959,6 +1014,7 @@ pub enum SyncStatus {
 }
 
 pub struct Store {
+    library_urls: std::cell::OnceCell<std::collections::HashMap<String, std::collections::HashSet<String>>>,
     path: PathBuf,
     db: Arc<Mutex<db::Db>>,
     history_undo_gen: u64,
@@ -1168,6 +1224,7 @@ impl Store {
         let overrides = db.load_overrides().unwrap_or_default();
         let saved_searches = db.load_saved_searches().unwrap_or_default();
         Store {
+            library_urls: Default::default(),
             history_undo_gen: 0,
             library_undo: vec![],
             library_undo_at: Instant::now(),
@@ -1188,6 +1245,17 @@ impl Store {
             overrides,
             saved_searches,
         }
+    }
+
+    /// One lookup per discovery card, rebuilt only when the library changes.
+    pub fn in_library(&self, source: &str, url: &str) -> bool {
+        self.library_urls.get_or_init(|| {
+            let mut index = std::collections::HashMap::new();
+            for s in self.data.series.iter().filter(|s| s.in_library) {
+                index.entry(s.source.clone()).or_insert_with(std::collections::HashSet::new).insert(s.url().to_string());
+            }
+            index
+        }).get(source).is_some_and(|urls| urls.contains(url))
     }
 
     pub fn get(&self, source: &str, url: &str) -> Option<&Series> {
@@ -1253,11 +1321,15 @@ impl Store {
                 self.data.series.len() - 1
             }
         };
+        let was_saved = self.data.series[ix].in_library;
         let has_tracks = !self.data.series[ix].tracks.is_empty();
         let before = if has_tracks { self.data.series[ix].read_number() } else { 0. };
         let before_progress = self.data.series[ix].progress.clone();
         let out = f(&mut self.data.series[ix]);
         let s = &mut self.data.series[ix];
+        if was_saved != s.in_library || (s.in_library && s.url() != url) {
+            self.library_urls.take();
+        }
         if s.progress.as_ref().map(|p| (&p.chapter_url, p.page, p.at)) != before_progress.as_ref().map(|p| (&p.chapter_url, p.page, p.at))
             && let Some(p) = s.progress.clone()
         {
@@ -1476,6 +1548,7 @@ impl Store {
         f: impl FnOnce(&mut Vec<Series>) -> T,
     ) -> T {
         let out = f(&mut self.data.series);
+        self.library_urls.take();
         self.data.series.retain(Series::kept);
         self.series_dirty_all = true;
         self.save_soon(cx);
@@ -2248,6 +2321,38 @@ pub fn ago(ms: i64, now: i64) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn add_matches_normalized_titles_or_a_nonzero_media_id_on_the_same_tracker() {
+        let mut s = Series::new("a".into(), "A".into(), json!({"url":"/one","title":"Moon: Rise!"}));
+        let key = Series::title_key("MOON-rise");
+        assert!(!s.matches_add("b", "/one", &key, &[]));
+        s.in_library = true;
+        assert!(s.matches_add("b", "/one", &key, &[]));
+        assert!(!s.matches_add("a", "/one", &key, &[]));
+        let track = |tracker, media_id| Track { tracker, media_id, ..Default::default() };
+        s.tracks = vec![track(1, 42), track(2, 0)];
+        assert!(s.matches_add("b", "/two", "other", &[track(1, 42)]));
+        assert!(!s.matches_add("b", "/two", "other", &[track(2, 42), track(2, 0)]));
+    }
+
+    #[test]
+    fn duplicate_marks_respect_languages_parts_fractions_and_manual_unread() {
+        let mut s = Series::new("a".into(), "A".into(), json!({"url":"/one"}));
+        let chapter = |url, group, n| json!({"url":url, "scanlator":group, "chapterNumber":n});
+        s.chapters = Arc::new(vec![
+            chapter("a", "[en] A", 2.5), chapter("b", "[en] B", 2.5), chapter("c", "[fr] C", 2.5),
+            chapter("d", "[en] A", 2.), chapter("e", "[en] B", 2.), chapter("f", "[en] B", 2.),
+            chapter("g", "[en] A", -1.), chapter("h", "[en] B", -1.),
+        ]);
+        s.mark_chapters(&["a".into()], true, false);
+        assert_eq!(s.marks.len(), 1);
+        s.mark_chapters(&["a".into(), "d".into(), "g".into()], true, true);
+        assert_eq!(s.read_flags(&s.chapters), [true, true, false, true, false, false, true, false]);
+        s.mark_chapters(&["a".into()], false, true);
+        assert!(s.marks["b"]);
+        assert!(!s.marks["a"]);
+    }
 
     #[test]
     fn relative_times() {

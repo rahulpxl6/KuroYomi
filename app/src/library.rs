@@ -12,7 +12,7 @@ use crate::{heading, pill, theme, u};
 use gpui::{
     Animation, AnimationExt, AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, EventEmitter,
     FontWeight, InteractiveElement, IntoElement, ListAlignment, ListState, MouseButton, MouseDownEvent,
-    ParentElement, Pixels, Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
+    ParentElement, Pixels, Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledImage,
     Subscription, Task, Window, div, list, point, prelude::FluentBuilder, px, relative, rgb,
 };
 use serde_json::{Value, json};
@@ -317,7 +317,29 @@ struct Drop {
     chapters: Vec<usize>,
 }
 
+type UpdateTarget = (Source, Value, Arc<Vec<Value>>);
+type SeriesKey = (String, String);
+
+#[derive(Default)]
+struct UpdateErrors {
+    messages: HashMap<SeriesKey, String>,
+    open: bool,
+}
+
+impl UpdateErrors {
+    fn begin(&mut self, only: Option<&BTreeSet<SeriesKey>>) {
+        if let Some(keys) = only {
+            self.messages.retain(|key, _| !keys.contains(key));
+        } else {
+            self.messages.clear();
+        }
+    }
+}
+
 pub struct Library {
+    errors: UpdateErrors,
+    error_rows: Arc<Vec<usize>>,
+    errors_dirty: bool,
     pub updates_page: bool,
     page_seen: bool,
     store: Entity<Store>,
@@ -573,6 +595,9 @@ impl Library {
             updates_view_switch: Segmented::new(&["Compact", "Cards", "Grouped"], updates_view.index()),
             drop_w: 0.,
             checking: None,
+            errors: UpdateErrors::default(),
+            error_rows: Default::default(),
+            errors_dirty: true,
             checked: false,
             filter,
             sort,
@@ -643,6 +668,7 @@ impl Library {
     fn bulk_mark(&mut self, read: bool, cx: &mut Context<Self>) {
         let keys = self.selected.clone();
         self.store.update(cx, |store, cx| {
+            let duplicates = store.prefs().mark_duplicates_read;
             store.edit_series(cx, |series| {
                 for s in series {
                     if keys.contains(&(s.source.clone(), s.url().to_string())) {
@@ -651,7 +677,7 @@ impl Library {
                             .iter()
                             .filter_map(|c| c["url"].as_str().map(str::to_string))
                             .collect();
-                        s.mark(&urls, read);
+                        s.mark_chapters(&urls, read, duplicates);
                     }
                 }
             });
@@ -850,18 +876,21 @@ impl Library {
         if self.checking.is_some() {
             return;
         }
-        let targets: Vec<(Source, Value, Arc<Vec<Value>>)> = {
+        self.errors.begin(only.as_ref());
+        self.errors_dirty = true;
+        cx.notify();
+        let targets: Vec<UpdateTarget> = {
             let registry = self.registry.read(cx);
             let store = self.store.read(cx);
             store
-                .library()
-                .into_iter()
-                .filter(|s| s.source != crate::local::SOURCE_ID)
+                .all_series()
+                .iter()
+                .filter(|s| s.in_library && s.source != crate::local::SOURCE_ID)
                 .filter(|s| match &only {
                     Some(keys) => keys.contains(&(s.source.clone(), s.url().to_string())),
                     None => store.should_update_series(s),
                 })
-                .filter_map(|s| Some((registry.source(&s.source)?, s.manga.clone(), s.chapters.clone())))
+                .map(|s| (registry.source_or_saved(&s.source, &s.source_name), s.manga.clone(), s.chapters.clone()))
                 .collect()
         };
         if targets.is_empty() {
@@ -871,24 +900,35 @@ impl Library {
         self.checking = Some((0, total));
         cx.notify();
         // Run up to 4 sources in parallel while keeping each individual source strictly sequential.
-        let mut by_source: std::collections::HashMap<String, Vec<(Source, Value, Arc<Vec<Value>>)>> = std::collections::HashMap::new();
+        let mut by_source: HashMap<String, Vec<UpdateTarget>> = std::collections::HashMap::new();
         for t in targets {
             by_source.entry(t.0.id.clone()).or_default().push(t);
         }
-        let queues: Arc<std::sync::Mutex<std::collections::VecDeque<Vec<(Source, Value, Arc<Vec<Value>>)>>>> =
+        let queues: Arc<std::sync::Mutex<std::collections::VecDeque<Vec<UpdateTarget>>>> =
             Arc::new(std::sync::Mutex::new(by_source.into_values().collect()));
         let done_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let last_notify = Arc::new(std::sync::Mutex::new(Instant::now()));
-        let workers = queues.lock().unwrap().len().min(4).max(1);
+        let workers = queues.lock().unwrap().len().clamp(1, 4);
         cx.spawn(async move |this, cx| {
             let mut tasks = Vec::with_capacity(workers);
             for _ in 0..workers {
                 let (this, queues, done_count, last_notify) = (this.clone(), queues.clone(), done_count.clone(), last_notify.clone());
                 let mut cx = cx.clone();
                 tasks.push(async move {
-                    while let Some(batch) = { let q = queues.lock().unwrap().pop_front(); q } {
+                    loop {
+                        let batch = queues.lock().unwrap().pop_front();
+                        let Some(batch) = batch else { break };
                         for (source, manga, existing_chapters) in batch {
-                            let result = source.call(&mut cx, "update", json!({ "manga": manga, "chapters": existing_chapters.as_slice(), "needsDetails": false })).await;
+                            let result = if source.installed {
+                                source.call(&mut cx, "update", json!({
+                                    "manga": manga, "chapters": existing_chapters.as_slice(), "needsDetails": false
+                                })).await.and_then(|mut v| match v["chapters"].take() {
+                                    Value::Array(chapters) => Ok(chapters),
+                                    _ => Err("Source returned no chapter list".into()),
+                                })
+                            } else {
+                                Err("Source unavailable. Install its extension or migrate this series.".into())
+                            };
                             let done = done_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                             let should_notify = {
                                 let mut prev = last_notify.lock().unwrap();
@@ -899,18 +939,15 @@ impl Library {
                                     false
                                 }
                             };
-                            if let Ok(v) = result {
-                                let chapters = v["chapters"].as_array().cloned().unwrap_or_default();
+                            if let Ok(chapters) = result {
                                 let unchanged = chapters.len() == existing_chapters.len()
                                     && chapters.iter().zip(existing_chapters.iter()).all(|(a, b)| {
                                         a["url"] == b["url"] && a["name"] == b["name"] && a["dateUpload"] == b["dateUpload"]
                                     });
                                 let _ = this.update(&mut cx, |this, cx| {
+                                    this.checking = Some((done, total));
                                     if should_notify {
-                                        this.checking = Some((done, total));
                                         cx.notify();
-                                    } else {
-                                        this.checking = Some((done, total));
                                     }
                                     if !unchanged {
                                         let new = this.store.update(cx, |store, cx| {
@@ -940,10 +977,17 @@ impl Library {
                                         }
                                     }
                                 });
-                            } else if should_notify {
+                            } else if let Err(message) = result {
                                 let _ = this.update(&mut cx, |this, cx| {
                                     this.checking = Some((done, total));
-                                    cx.notify();
+                                    let url = manga["url"].as_str().unwrap_or_default();
+                                    if this.store.read(cx).in_library(&source.id, url) {
+                                        this.errors.messages.insert((source.id, url.into()), message.chars().take(512).collect());
+                                        this.errors_dirty = true;
+                                    }
+                                    if should_notify {
+                                        cx.notify();
+                                    }
                                 });
                             }
                         }
@@ -989,6 +1033,83 @@ impl Library {
         let source = self.registry.read(cx).source(&s.source);
         let url = s.manga["thumbnailUrl"].as_str().map(str::to_string);
         self.covers.get(&self.cache, source.map(Fetch::Cover), url.as_deref(), |l: &mut Library| &mut l.covers, cx)
+    }
+
+    pub fn close_errors(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.errors.open {
+            return false;
+        }
+        self.errors.open = false;
+        cx.notify();
+        true
+    }
+
+    fn error_row(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
+        let key = self.key_of(i);
+        let s = &self.series[i];
+        let message = self.errors.messages.get(&key).cloned().unwrap_or_default();
+        let retry_key = key.clone();
+        let busy = self.checking.is_some();
+        div().h(u(142.)).py(u(10.)).border_b_1().border_color(rgb(theme::rule()))
+            .flex().flex_col().gap(u(4.))
+            .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(s.title().to_string()))
+            .child(div().truncate().text_size(u(12.)).text_color(rgb(theme::muted())).child(s.source_name.clone()))
+            .child(div().id(("failure", i)).text_size(u(13.)).line_height(u(17.)).line_clamp(2)
+                .child(message.clone()).tooltip(move |_, cx| cx.new(|_| crate::Tip(message.clone().into())).into()))
+            .child(div().mt_auto().flex().gap(u(6.))
+                .child(small_button(("retry-update", i), "Retry", true).when(busy, |d| d.opacity(0.45))
+                    .on_click(cx.listener(move |this, _, _, cx| this.check_targets(Some([retry_key.clone()].into()), cx))))
+                .child(small_button(("move-update", i), "Migrate", false).on_click(cx.listener(move |this, _, _, cx| {
+                    this.close_errors(cx);
+                    if let Some(series) = this.store.read(cx).get(&key.0, &key.1).cloned() {
+                        cx.emit(BulkMigrate(vec![series]));
+                    }
+                })))
+                .child(small_button(("open-update", i), "Open", false).on_click(cx.listener(move |this, _, _, cx| {
+                    this.close_errors(cx);
+                    this.open(i, cx);
+                })))
+                .child(small_button(("clear-update", i), "Clear", false).on_click(cx.listener(move |this, _, _, cx| {
+                    this.errors.messages.remove(&this.key_of(i));
+                    this.errors_dirty = true;
+                    cx.notify();
+                }))))
+            .into_any_element()
+    }
+
+    fn error_drawer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.updates_page || !self.errors.open {
+            return None;
+        }
+        let rows = self.error_rows.clone();
+        let empty = rows.is_empty();
+        let busy = self.checking.is_some();
+        let drawer = div().id("error-drawer").w(u(460.)).max_w_full().h_full().bg(rgb(theme::surface()))
+            .shadow_lg().p(u(20.)).flex().flex_col().gap(u(16.))
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(div().flex().items_center().justify_between()
+                .child(div().font_weight(FontWeight::SEMIBOLD).text_size(u(18.)).child("Library update errors"))
+                .child(small_button("close-errors", "Close", false).on_click(cx.listener(|this, _, _, cx| {
+                    this.close_errors(cx);
+                }))))
+            .when(!empty, |d| d.child(div().flex().gap(u(8.))
+                .child(small_button("retry-errors", "Retry all", true).when(busy, |d| d.opacity(0.45))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let keys = this.error_rows.iter().map(|&i| this.key_of(i)).collect();
+                        this.check_targets(Some(keys), cx);
+                    })))
+                .child(small_button("clear-errors", "Clear all", false).on_click(cx.listener(|this, _, _, cx| {
+                    this.errors.messages.clear();
+                    this.errors_dirty = true;
+                    cx.notify();
+                })))))
+            .when(empty, |d| d.child(if busy { "Checking for updates…" } else { "No errors to show." }))
+            .when(!empty, |d| d.child(gpui::uniform_list("update-failures", rows.len(),
+                cx.processor(move |this, range: std::ops::Range<usize>, _, cx| range.map(|r| this.error_row(rows[r], cx)).collect::<Vec<_>>())
+            ).flex_1()));
+        Some(div().id("errors-overlay").absolute().inset_0().occlude().bg(theme::scrim(0x70))
+            .flex().justify_end().on_click(cx.listener(|this, _, _, cx| { this.close_errors(cx); }))
+            .child(drawer).into_any_element())
     }
 
     fn refresh_button(&self, id: &'static str, cx: &mut Context<Self>) -> AnyElement {
@@ -1041,6 +1162,13 @@ impl Library {
                         .items_end()
                         .gap(u(12.))
                         .child(div().flex_1().min_w(u(200.)).child(heading("Updates", note)))
+                        .when(!self.error_rows.is_empty(), |d| d.child(
+                            small_button("update-errors", format!("Errors · {}", self.error_rows.len()), true)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.errors.open = true;
+                                    cx.notify();
+                                }))
+                        ))
                         .child(
                             div()
                                 .flex()
@@ -1772,7 +1900,7 @@ impl Library {
                         })),
                     )
                     .child(
-                        chip("opt-src-badge", if src_badge { "✓ Source badges" } else { "Source badges" }, src_badge).on_click(cx.listener(|this, _, _, cx| {
+                        chip("opt-src-badge", if src_badge { "✓ Source icons" } else { "Source icons" }, src_badge).on_click(cx.listener(|this, _, _, cx| {
                             this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.show_source_badge = !p.show_source_badge));
                             cx.notify();
                         })),
@@ -1973,6 +2101,25 @@ impl Library {
         })
     }
 
+    fn source_badge(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
+        let s = &self.series[i];
+        let registry = self.registry.read(cx);
+        let url = registry.sources.iter().find(|src| src.id == s.source).and_then(|src| registry.icon_url(&src.pkg)).map(str::to_string);
+        let name = s.source_name.clone();
+        let icon = self.covers.get(&self.cache, Some(Fetch::Icon), url.as_deref(), |l: &mut Library| &mut l.covers, cx);
+        div().id(("source-icon", i)).absolute().top(u(8.)).right(u(8.)).size(u(26.))
+            .rounded_full().overflow_hidden().bg(rgb(theme::surface())).shadow_sm()
+            .border_1().border_color(theme::with_alpha(theme::text(), 0x28))
+            .flex().items_center().justify_center()
+            .map(|d| match icon {
+                Some(image) => d.child(gpui::img(image).size(u(20.)).object_fit(gpui::ObjectFit::Contain)),
+                None => d.text_size(u(12.)).font_weight(FontWeight::BOLD).text_color(rgb(theme::accent_text()))
+                    .child(name.chars().next().unwrap_or('?').to_uppercase().to_string()),
+            })
+            .tooltip(move |_, cx| cx.new(|_| crate::Tip(name.clone().into())).into())
+            .into_any_element()
+    }
+
     fn card(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         let image = self.cover_of(i, cx);
         let (badge_on, show_source, hide_unread, show_lang, show_status) = {
@@ -1981,6 +2128,7 @@ impl Library {
         };
         let on_disk = if badge_on { self.downloads_of(i, cx) } else { 0 };
         let (count, word) = self.count_of(i);
+        let icon = show_source.then(|| self.source_badge(i, cx));
         let cover_badge = if hide_unread { 0 } else { count };
         let selected = self.is_selected(i);
         let bulk = self.bulk_mode;
@@ -2003,14 +2151,15 @@ impl Library {
             n => format!("{n} {word} · {source_name}"),
         };
         let card_h = self.card_w * CARD_H / CARD_W;
-        let base_cover = cover_with_downloads(image, &title, self.card_w, card_h, cover_badge, on_disk);
+        let base_cover = cover_with_downloads(image, &title, self.card_w, card_h, cover_badge, on_disk, show_source);
         let art = div()
             .relative()
             .rounded(u(4.))
             .overflow_hidden()
             .when(selected, |d| d.border_2().border_color(rgb(theme::accent())))
-            .child(card_cover(base_cover, st.read_fraction, st.caught_up, display == Display::Cover))
-            .when((show_source || (show_lang && lang_code.is_some()) || (show_status && status_lbl.is_some())) && display != Display::Cover, |d| {
+            .child(card_cover(base_cover, st.read_fraction, st.caught_up, display == Display::Cover, show_source && (cover_badge > 0 || on_disk > 0)))
+            .children(icon)
+            .when(((show_lang && lang_code.is_some()) || (show_status && status_lbl.is_some())) && display != Display::Cover, |d| {
                 d.child(
                     div()
                         .absolute()
@@ -2020,9 +2169,6 @@ impl Library {
                         .flex()
                         .flex_wrap()
                         .gap(u(4.))
-                        .when(show_source, |d| {
-                            d.child(div().px(u(6.)).py(u(2.)).rounded(u(4.)).bg(theme::with_alpha(theme::bg(), 0xCC)).font_family(crate::fonts::mono()).text_size(u(9.5)).text_color(rgb(theme::text())).truncate().child(source_name))
-                        })
                         .when_some(show_lang.then_some(lang_code).flatten(), |d, l| {
                             d.child(div().px(u(5.)).py(u(2.)).rounded(u(4.)).bg(theme::with_alpha(theme::surface(), 0xDD)).font_family(crate::fonts::mono()).text_size(u(9.5)).text_color(rgb(theme::accent_text())).child(l.to_uppercase()))
                         })
@@ -2081,6 +2227,13 @@ impl Library {
             .into_any_element()
     }
 
+    fn mark_update(&self, src: &str, name: &str, manga: &Value, urls: &[String], cx: &mut Context<Self>) {
+        self.store.update(cx, |store, cx| {
+            let duplicates = store.prefs().mark_duplicates_read;
+            store.update(src, name, manga, cx, |s| s.mark_chapters(urls, true, duplicates));
+        });
+    }
+
     fn update_row(&mut self, u_ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let (si, ci) = self.updates[u_ix];
         let image = self.cover_of(si, cx);
@@ -2123,7 +2276,7 @@ impl Library {
                             let s = &this.series[si];
                             let (src, sname, manga) = (s.source.clone(), s.source_name.clone(), s.manga.clone());
                             let urls = vec![ch_url.clone()];
-                            this.store.update(cx, |store, cx| store.update(&src, &sname, &manga, cx, |entry| entry.mark(&urls, true)));
+                            this.mark_update(&src, &sname, &manga, &urls, cx);
                         })))
                     })
                     .when(source_installed, |d| {
@@ -2200,7 +2353,7 @@ impl Library {
                                     let s = &this.series[si];
                                     let urls: Vec<String> = mark_chapters.iter().filter_map(|&ci| s.chapters[ci]["url"].as_str().map(str::to_string)).collect();
                                     let (src, sname, manga) = (s.source.clone(), s.source_name.clone(), s.manga.clone());
-                                    this.store.update(cx, |store, cx| store.update(&src, &sname, &manga, cx, |entry| entry.mark(&urls, true)));
+                                    this.mark_update(&src, &sname, &manga, &urls, cx);
                                 })))
                             })
                             .when(source_installed, |d| {
@@ -2339,9 +2492,7 @@ impl Library {
                                     let s = &this.series[si];
                                     let urls: Vec<String> = mark_chapters.iter().filter_map(|&ci| s.chapters[ci]["url"].as_str().map(str::to_string)).collect();
                                     let (src, url, manga) = (s.source.clone(), s.source_name.clone(), s.manga.clone());
-                                    this.store.update(cx, |store, cx| {
-                                        store.update(&src, &url, &manga, cx, |entry| entry.mark(&urls, true));
-                                    });
+                                    this.mark_update(&src, &url, &manga, &urls, cx);
                                 })))
                             })
                             .when(source_installed, |d| {
@@ -2394,17 +2545,17 @@ pub(crate) fn day_label(ms: i64) -> String {
 }
 
 /// A cover with a READING or CAUGHT UP label and a thin progress line along the bottom.
-fn card_cover(cover: AnyElement, read: Option<f32>, caught_up: bool, minimal: bool) -> impl IntoElement {
+fn card_cover(cover: AnyElement, read: Option<f32>, caught_up: bool, minimal: bool, below_counts: bool) -> impl IntoElement {
     div().relative().child(cover).when_some(read.or(caught_up.then_some(1.)), |d, f| {
         let label = if caught_up { "✓ CAUGHT UP" } else { "READING" };
-        let pill_bg = if caught_up { theme::with_alpha(theme::surface(), 0xCC) } else { rgb(theme::accent()).into() };
+        let pill_bg = if caught_up { theme::with_alpha(theme::surface(), 0xCC) } else { rgb(theme::accent()) };
         let pill_fg = if caught_up { theme::muted() } else { theme::on(theme::accent()) };
         d.when(caught_up, |d| d.child(div().absolute().inset_0().rounded(u(4.)).bg(theme::with_alpha(theme::bg(), 0x44))))
             .when(!minimal, |d| {
                 d.child(
                     div()
                         .absolute()
-                        .top(u(8.))
+                        .top(u(if below_counts { 38. } else { 8. }))
                         .left(u(8.))
                         .h(u(22.))
                         .px(u(8.))
@@ -2473,7 +2624,7 @@ impl Render for Library {
             self.dupe_count = {
                 let mut counts: HashMap<String, usize> = HashMap::new();
                 for s in &self.series[..self.library_len] {
-                    let norm: String = s.title().to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect();
+                    let norm: String = Series::title_key(s.title());
                     *counts.entry(norm).or_insert(0) += 1;
                 }
                 counts.values().filter(|&&c| c > 1).sum()
@@ -2552,7 +2703,17 @@ impl Render for Library {
                 .collect();
 
             self.built_data = Some(data_key);
+            self.errors_dirty = true;
             self.built_view = None;
+        }
+        if self.errors_dirty && self.updates_page {
+            let hidden = &self.store.read(cx).prefs().hidden_categories;
+            let count = if self.errors.messages.is_empty() { 0 } else { self.library_len };
+            self.error_rows = Arc::new((0..count).filter(|&i| {
+                let cats = &self.series[i].categories;
+                (cats.is_empty() || !cats.iter().all(|id| hidden.contains(id))) && self.errors.messages.contains_key(&self.key_of(i))
+            }).collect());
+            self.errors_dirty = false;
         }
         let view_key = (self.category, self.filter, self.sort, self.reversed, self.query.clone(), self.updates_filter, self.updates_view, self.show_hidden_cats, self.show_dupes);
         if self.built_view.as_ref() != Some(&view_key) {
@@ -2564,7 +2725,7 @@ impl Render for Library {
             let title_counts: Option<HashMap<String, usize>> = self.show_dupes.then(|| {
                 let mut counts: HashMap<String, usize> = HashMap::new();
                 for s in &self.series[..self.library_len] {
-                    let norm: String = s.title().to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect();
+                    let norm: String = Series::title_key(s.title());
                     *counts.entry(norm).or_insert(0) += 1;
                 }
                 counts
@@ -2572,7 +2733,7 @@ impl Render for Library {
             let mut shown: Vec<usize> = (0..self.library_len)
                 .filter(|&i| {
                     let Some(counts) = &title_counts else { return true };
-                    let norm: String = self.series[i].title().to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect();
+                    let norm: String = Series::title_key(self.series[i].title());
                     counts.get(&norm).copied().unwrap_or(0) > 1
                 })
                 .filter(|&i| {
@@ -2830,12 +2991,26 @@ impl Render for Library {
             .child(crate::scrollbar(self.list.clone()))
             .children((!self.updates_page).then(|| self.bulk_bar(cx)).flatten())
             .children(pin_modal)
+            .children(self.error_drawer(cx))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retry_only_replaces_errors_for_selected_series() {
+        let mut errors = UpdateErrors::default();
+        let a = ("a".into(), "/same".into());
+        let b = ("b".into(), "/same".into());
+        errors.messages.insert(a.clone(), "offline".into());
+        errors.messages.insert(b.clone(), "missing".into());
+        errors.begin(Some(&[a].into()));
+        assert_eq!(errors.messages, [(b, "missing".into())].into());
+        errors.begin(None);
+        assert!(errors.messages.is_empty());
+    }
 
     #[test]
     fn day_labels_name_the_weekday() {

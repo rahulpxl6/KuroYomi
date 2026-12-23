@@ -49,6 +49,7 @@ pub struct Browse {
     listing: Listing,
     query: String,
     mangas: Vec<Value>,
+    visible: Vec<usize>,
     covers: Covers,
     page: u32,
     has_next: bool,
@@ -83,7 +84,10 @@ impl Browse {
             }),
             // Pick a source once extensions load, or when the current one disappears.
             cx.observe(&registry, |this, _, cx| this.check_source(cx)),
-            cx.observe(&store, |this, _, cx| this.check_source(cx)),
+            cx.observe(&store, |this, _, cx| {
+                this.check_source(cx);
+                this.filter_library(cx);
+            }),
         ];
         let save_name = cx.new(|cx| {
             let mut t = TextInput::new("Preset name…", cx);
@@ -105,6 +109,7 @@ impl Browse {
             listing: Listing::Popular,
             query: String::new(),
             mangas: vec![],
+            visible: vec![],
             covers: Covers::default(),
             page: 0,
             has_next: false,
@@ -244,6 +249,7 @@ impl Browse {
         self.listing = listing;
         self.generation += 1;
         self.mangas.clear();
+        self.visible.clear();
         self.grid = UniformListScrollHandle::new(); // new results start at the top
         self.page = 0;
         self.has_next = false;
@@ -270,14 +276,18 @@ impl Browse {
         })))
     }
 
+    fn filter_library(&mut self, cx: &mut Context<Self>) {
+        let store = self.store.read(cx);
+        let hide = store.prefs().hide_library_browse;
+        self.visible.clear();
+        self.visible.extend((0..self.mangas.len()).filter(|&i| {
+            !hide || !self.source.as_ref().is_some_and(|s| store.in_library(&s.id, self.mangas[i]["url"].as_str().unwrap_or_default()))
+        }));
+        cx.notify();
+    }
+
     fn load_next_page(&mut self, cx: &mut Context<Self>) {
         let Some(source) = self.source.clone() else { return };
-        if source.id == crate::local::SOURCE_ID {
-            self.filters.clear();
-            self.filter_defaults.clear();
-            self.filter_inputs.clear();
-            return;
-        }
         // After a failure, wait for Try again rather than asking on every frame.
         if self.loading || self.failed || (self.page > 0 && !self.has_next) {
             return;
@@ -309,6 +319,7 @@ impl Browse {
                     this.page = 1;
                     this.has_next = false;
                     this.mangas = found;
+                    this.filter_library(cx);
                     this.status = if this.mangas.is_empty() { "No local series found".into() } else { "".into() };
                     cx.notify();
                 });
@@ -328,6 +339,7 @@ impl Browse {
                         this.page = page;
                         this.has_next = v["hasNextPage"].as_bool().unwrap_or(false);
                         this.mangas.extend(v["mangas"].as_array().into_iter().flatten().cloned());
+                        this.filter_library(cx);
                         this.status = if this.mangas.is_empty() { "nothing found".into() } else { "".into() };
                         if let (Some(n), Some(source)) = (crate::demo(), this.source.clone())
                             && page == 1
@@ -352,7 +364,7 @@ impl Browse {
         let url = self.mangas[i]["thumbnailUrl"].as_str().map(str::to_string);
         let in_lib = self.source.as_ref().is_some_and(|s| {
             let murl = self.mangas[i]["url"].as_str().unwrap_or_default();
-            self.store.read(cx).get(&s.id, murl).is_some_and(|entry| entry.in_library)
+            self.store.read(cx).in_library(&s.id, murl)
         });
         let image = self.covers.get(&self.cache, self.source.clone().map(Fetch::Cover), url.as_deref(), |b: &mut Browse| &mut b.covers, cx);
         let quick_src = self.source.clone();
@@ -404,22 +416,12 @@ impl Browse {
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     let (s, m) = (src.clone(), quick_manga.clone());
-                                    this.store.update(cx, |store, cx| {
-                                        let murl = m["url"].as_str().unwrap_or_default().to_string();
-                                        let has = store.get(&s.id, &murl).is_some_and(|e| e.in_library);
-                                        if has {
-                                            store.remove_from_library(&s.id, &murl, cx);
-                                        } else {
-                                            let defaults = store.default_category_ids();
-                                            store.update(&s.id, &s.name, &m, cx, |e| {
-                                                e.in_library = true;
-                                                e.added_at = crate::store::now_ms();
-                                                if e.categories.is_empty() {
-                                                    e.categories = defaults;
-                                                }
-                                            });
-                                        }
-                                    });
+                                    let url = m["url"].as_str().unwrap_or_default();
+                                    if this.store.read(cx).in_library(&s.id, url) {
+                                        this.store.update(cx, |store, cx| store.remove_from_library(&s.id, url, cx));
+                                    } else {
+                                        crate::menu::request_add(s, m, None, cx);
+                                    }
                                     cx.notify();
                                 })),
                         )
@@ -450,7 +452,8 @@ impl Render for Browse {
         let width = crate::content_width(window);
         let (cols, card_w) = grid(width, PAD, GAP, CARD_W);
         self.card_w = card_w;
-        let rows = self.mangas.len().div_ceil(cols);
+        let rows = self.visible.len().div_ceil(cols);
+        let hide = self.store.read(cx).prefs().hide_library_browse;
         let registry = self.registry.read(cx);
         let selected = self.source.as_ref().map(|s| s.id.clone());
         let title = self.source.as_ref().map_or("Browse".to_string(), |s| s.name.clone());
@@ -461,7 +464,7 @@ impl Render for Browse {
         } else if !self.status.is_empty() && !self.failed {
             self.status.clone()
         } else {
-            format!("{} series", self.mangas.len()).into()
+            format!("{} series", self.visible.len()).into()
         };
         let listing = self.listing;
         let supports_latest = registry.sources.iter().find(|s| Some(&s.id) == selected.as_ref()).is_none_or(|s| s.supports_latest);
@@ -543,13 +546,15 @@ impl Render for Browse {
                 }))
         });
 
-        let empty = self.source.is_some() && !self.loading && !self.failed && self.page > 0 && self.mangas.is_empty();
-        let hint = if listing == Listing::Search && !self.query.is_empty() {
+        let empty = self.source.is_some() && !self.loading && !self.failed && self.page > 0 && self.visible.is_empty();
+        let hint = if !self.mangas.is_empty() {
+            "All loaded entries are in your library.".into()
+        } else if listing == Listing::Search && !self.query.is_empty() {
             format!("No results for “{}”. Try fewer words.", self.query)
         } else {
             format!("{title} has nothing here right now. Try another listing or come back later.")
         };
-        let broken = self.failed && self.mangas.is_empty();
+        let broken = self.failed && self.visible.is_empty();
         let failed_view = div()
             .flex_1()
             .flex()
@@ -576,7 +581,9 @@ impl Render for Browse {
             .pb(u(80.))
             .child(div().text_size(u(48.)).text_color(rgb(theme::muted())).child("( o_O )"))
             .child(div().text_size(u(18.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).child("The shelf is empty"))
-            .child(div().text_color(rgb(theme::muted())).child(hint));
+            .child(div().text_color(rgb(theme::muted())).child(hint))
+            .when(self.has_next, |d| d.child(segment("more-hidden", "Load more", false)
+                .on_click(cx.listener(|this, _, _, cx| this.load_next_page(cx)))));
 
         div()
             .size_full()
@@ -593,7 +600,11 @@ impl Render for Browse {
                     .items_end()
                     .gap_4()
                     .child(div().flex_none().max_w_full().child(heading(&title, note)))
-                    .child(div().ml_auto().flex().flex_wrap().gap_2().children(refresh).children(self.open_site_button(cx)).child(self.listing_switch.render("listing", cx.listener(|this, i: &usize, _, cx| {
+                    .child(div().ml_auto().flex().flex_wrap().gap_2().children(refresh).children(self.open_site_button(cx))
+                        .child(crate::catalog::chip("browse-hide", "Hide in library", hide).on_click(cx.listener(|this, _, _, cx| {
+                            this.grid = UniformListScrollHandle::new();
+                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.hide_library_browse = !p.hide_library_browse));
+                        }))).child(self.listing_switch.render("listing", cx.listener(|this, i: &usize, _, cx| {
                         this.listing_switch.pick(*i);
                         if let Some(&listing) = this.listings.get(*i)
                             && listing != Listing::Search
@@ -650,8 +661,8 @@ impl Render for Browse {
                         range
                             .map(|row| {
                                 let start = row * cols;
-                                let end = (start + cols).min(this.mangas.len());
-                                let cards: Vec<_> = (start..end).map(|i| this.card(i, cx)).collect();
+                                let end = (start + cols).min(this.visible.len());
+                                let cards: Vec<_> = (start..end).map(|i| this.card(this.visible[i], cx)).collect();
                                 div().flex().gap(u(GAP)).px(u(PAD)).py(u(GAP / 2.)).children(cards)
                             })
                             .collect::<Vec<_>>()
