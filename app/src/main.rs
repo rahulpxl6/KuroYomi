@@ -44,6 +44,7 @@ mod theme;
 mod titlebar;
 mod track;
 mod tracking;
+mod webdav;
 mod update;
 mod webviews;
 

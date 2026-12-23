@@ -205,6 +205,105 @@ impl Library {
     }
 }
 
+/// Matches plain text plus Komikku/Mihon smart tokens (`src:`, `id:`, `author:`, `genre:`, `status:`).
+pub(super) fn matches_smart_query(s: &Series, raw_query: &str) -> bool {
+    let q = raw_query.trim().to_lowercase();
+    if q.is_empty() {
+        return true;
+    }
+    let title = s.title().to_lowercase();
+    let src_name = s.source_name.to_lowercase();
+    for tok in q.split_whitespace() {
+        if let Some(val) = tok.strip_prefix("src:") {
+            let ok = if val == "local" {
+                s.source == crate::local::SOURCE_ID
+            } else {
+                src_name.contains(val) || s.source.to_lowercase().contains(val)
+            };
+            if !ok { return false }
+        } else if let Some(val) = tok.strip_prefix("id:") {
+            let ok = s.tracks.iter().any(|t| t.media_id.to_string() == val || t.library_id.to_string() == val);
+            if !ok { return false }
+        } else if let Some(val) = tok.strip_prefix("author:") {
+            let author = s.manga["author"].as_str().unwrap_or("").to_lowercase();
+            let artist = s.manga["artist"].as_str().unwrap_or("").to_lowercase();
+            if !author.contains(val) && !artist.contains(val) { return false }
+        } else if let Some(val) = tok.strip_prefix("genre:") {
+            let ok = s.manga["genre"].as_array().into_iter().flatten().any(|g| {
+                g.as_str().is_some_and(|x| x.to_lowercase().contains(val))
+            });
+            if !ok { return false }
+        } else if let Some(val) = tok.strip_prefix("status:") {
+            let st = match s.manga["status"].as_i64() {
+                Some(1) => "ongoing",
+                Some(2) => "completed",
+                Some(3) => "licensed",
+                Some(4) => "finished",
+                Some(5) => "cancelled",
+                Some(6) => "hiatus",
+                _ => "unknown",
+            };
+            if !st.contains(val) { return false }
+        } else if !title.contains(tok) && !src_name.contains(tok) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Higher weight for series matching earlier tags in `prefs.tag_sort_tags`.
+pub(super) fn tag_priority_score(s: &Series, tags: &[String]) -> usize {
+    if tags.is_empty() {
+        return 0;
+    }
+    let genres: Vec<String> = s.manga["genre"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|g| g.as_str().map(|x| x.to_lowercase()))
+        .collect();
+    let n = tags.len();
+    tags.iter()
+        .enumerate()
+        .filter(|(_, tag)| genres.iter().any(|g| g.contains(tag.as_str())))
+        .map(|(i, _)| n - i)
+        .sum()
+}
+
+#[test]
+fn smart_query_and_tag_priority_work() {
+    let s = Series {
+        source: crate::local::SOURCE_ID.into(),
+        source_name: "Local source".into(),
+        manga: serde_json::json!({
+            "title": "Solo Leveling",
+            "author": "Chugong",
+            "status": 2,
+            "genre": ["Action", "Manhwa", "Fantasy"]
+        }),
+        in_library: true,
+        added_at: 0,
+        chapters: Arc::new(vec![]),
+        progress: None,
+        hidden_scanlators: vec![],
+        scanlators_chosen: false,
+        sync: None,
+        sync1: None,
+        marks: Default::default(),
+        bookmarks: Default::default(),
+        categories: vec![],
+        tracks: vec![],
+        independent_chapters: false,
+        history_cleared_at: 0,
+        chapter_progress: Default::default(),
+        reader: None,
+    };
+    assert!(matches_smart_query(&s, "src:local solo"));
+    assert!(matches_smart_query(&s, "author:chugong status:completed genre:manhwa"));
+    assert!(!matches_smart_query(&s, "status:ongoing"));
+    assert_eq!(tag_priority_score(&s, &["manhwa".into(), "drama".into(), "action".into()]), 4);
+}
+
 #[test]
 fn multiple_filters_cycle_and_restore_legacy_keys() {
     let mut filters = Filters::parse("unread");

@@ -319,6 +319,20 @@ fn settings(d: &Data) -> Settings {
             ("track_two_way_sync", flag(p.track_two_way_sync)),
             ("discord_rpc", flag(p.discord_rpc)),
             ("discord_client_id", text(&p.discord_client_id)),
+            ("tag_sort_tags", text(&p.tag_sort_tags)),
+            ("show_empty_categories", flag(p.show_empty_categories)),
+            ("reader_smart_scale", flag(p.reader_smart_scale)),
+            ("reader_invert_double", flag(p.reader_invert_double)),
+            ("reader_center_margin", int(p.reader_center_margin as i64)),
+            ("reader_show_tap_zones", flag(p.reader_show_tap_zones)),
+            ("time_format", text(&p.time_format)),
+            ("hide_updates_nav", flag(p.hide_updates_nav)),
+            ("hide_history_nav", flag(p.hide_history_nav)),
+            ("hide_feed_nav", flag(p.hide_feed_nav)),
+            ("allow_unredacted_logs", flag(p.allow_unredacted_logs)),
+            ("webdav_url", text(&p.webdav_url)),
+            ("webdav_user", text(&p.webdav_user)),
+            ("webdav_pass", text(&p.webdav_pass)),
             ("zoom", d.zoom.map_or(Sql::Null, |z| Sql::Real(z as f64))),
             ("solver_url", text(&d.solver_url)),
             ("page_cache_mb", opt(d.page_cache_mb)),
@@ -501,6 +515,20 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.track_two_way_sync = on("track_two_way_sync", p.track_two_way_sync);
     p.discord_rpc = on("discord_rpc", p.discord_rpc);
     p.discord_client_id = txt("discord_client_id", &p.discord_client_id);
+    p.tag_sort_tags = txt("tag_sort_tags", &p.tag_sort_tags);
+    p.show_empty_categories = on("show_empty_categories", p.show_empty_categories);
+    p.reader_smart_scale = on("reader_smart_scale", p.reader_smart_scale);
+    p.reader_invert_double = on("reader_invert_double", p.reader_invert_double);
+    p.reader_center_margin = num("reader_center_margin", p.reader_center_margin as i64).clamp(0, 48) as u32;
+    p.reader_show_tap_zones = on("reader_show_tap_zones", p.reader_show_tap_zones);
+    p.time_format = txt("time_format", &p.time_format);
+    p.hide_updates_nav = on("hide_updates_nav", p.hide_updates_nav);
+    p.hide_history_nav = on("hide_history_nav", p.hide_history_nav);
+    p.hide_feed_nav = on("hide_feed_nav", p.hide_feed_nav);
+    p.allow_unredacted_logs = on("allow_unredacted_logs", p.allow_unredacted_logs);
+    p.webdav_url = txt("webdav_url", &p.webdav_url);
+    p.webdav_user = txt("webdav_user", &p.webdav_user);
+    p.webdav_pass = txt("webdav_pass", &p.webdav_pass);
     d.zoom = match scalars.get("zoom") {
         Some(Sql::Real(z)) => Some(*z as f32),
         Some(Sql::Null) => None,
@@ -1564,6 +1592,20 @@ mod tests {
                 track_two_way_sync: true,
                 discord_rpc: true,
                 discord_client_id: "12345".into(),
+                tag_sort_tags: "Action, Manhwa".into(),
+                show_empty_categories: true,
+                reader_smart_scale: true,
+                reader_invert_double: true,
+                reader_center_margin: 16,
+                reader_show_tap_zones: true,
+                time_format: "12h".into(),
+                hide_updates_nav: true,
+                hide_history_nav: true,
+                hide_feed_nav: true,
+                allow_unredacted_logs: true,
+                webdav_url: "https://dav.example.com".into(),
+                webdav_user: "u".into(),
+                webdav_pass: "p".into(),
                 download_concurrency: 4,
                 auto_backup_hours: 24,
                 auto_backup_count: 7,
@@ -1774,6 +1816,20 @@ mod tests {
         expected.prefs.track_two_way_sync = false;
         expected.prefs.discord_rpc = false;
         expected.prefs.discord_client_id.clear();
+        expected.prefs.tag_sort_tags.clear();
+        expected.prefs.show_empty_categories = false;
+        expected.prefs.reader_smart_scale = false;
+        expected.prefs.reader_invert_double = false;
+        expected.prefs.reader_center_margin = 0;
+        expected.prefs.reader_show_tap_zones = false;
+        expected.prefs.time_format.clear();
+        expected.prefs.hide_updates_nav = false;
+        expected.prefs.hide_history_nav = false;
+        expected.prefs.hide_feed_nav = false;
+        expected.prefs.allow_unredacted_logs = false;
+        expected.prefs.webdav_url.clear();
+        expected.prefs.webdav_user.clear();
+        expected.prefs.webdav_pass.clear();
         expected.prefs.download_concurrency = 0;
         expected.prefs.auto_backup_hours = 0;
         expected.prefs.auto_backup_count = 0;

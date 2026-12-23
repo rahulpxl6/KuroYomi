@@ -1006,6 +1006,35 @@ pub struct Prefs {
     pub discord_rpc: bool,
     #[serde(default)]
     pub discord_client_id: String,
+    #[serde(default)]
+    pub tag_sort_tags: String,
+    #[serde(default)]
+    pub show_empty_categories: bool,
+    #[serde(default)]
+    pub reader_smart_scale: bool,
+    #[serde(default)]
+    pub reader_invert_double: bool,
+    #[serde(default)]
+    pub reader_center_margin: u32,
+    #[serde(default)]
+    pub reader_show_tap_zones: bool,
+    /// "", "12h", or "24h".
+    #[serde(default)]
+    pub time_format: String,
+    #[serde(default)]
+    pub hide_updates_nav: bool,
+    #[serde(default)]
+    pub hide_history_nav: bool,
+    #[serde(default)]
+    pub hide_feed_nav: bool,
+    #[serde(default)]
+    pub allow_unredacted_logs: bool,
+    #[serde(default)]
+    pub webdav_url: String,
+    #[serde(default)]
+    pub webdav_user: String,
+    #[serde(default)]
+    pub webdav_pass: String,
     /// off again on next launch
     #[serde(skip)]
     pub incognito: bool,

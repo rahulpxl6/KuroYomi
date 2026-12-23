@@ -193,6 +193,7 @@ pub struct Reader {
     next_loading: bool,
     next_failed: Option<SharedString>,
     next_empty: bool,
+    store_smart_scale: bool,
 }
 
 impl EventEmitter<ReaderEvent> for Reader {}
@@ -306,6 +307,7 @@ impl Reader {
             next_loading: false,
             next_failed: None,
             next_empty: false,
+            store_smart_scale: prefs.reader_smart_scale,
             strip: ListState::new(0, ListAlignment::Top, px(1500.)),
             inflight: HashSet::new(),
             failed: HashSet::new(),
@@ -495,8 +497,15 @@ impl Reader {
     }
 
     fn column_width(&self) -> f32 {
+        let vw = f32::from(self.viewport.width);
         let pad_factor = 1.0 - (self.side_padding.min(20) as f32 * 2.0 / 100.0);
-        (f32::from(self.viewport.width) * pad_factor).min(resolved_column_w(self.column_w))
+        let capped = (vw * pad_factor).min(resolved_column_w(self.column_w));
+        if self.store_smart_scale && vw > 1280. {
+            // Keep ultra-wide vertical manhwa columns balanced instead of stretching edge-to-edge.
+            capped.min((vw * 0.62).clamp(780., 1180.))
+        } else {
+            capped
+        }
     }
 
     fn save_layout_pref(&self, cx: &mut Context<Self>, global: impl FnOnce(&mut crate::store::Prefs), local: impl FnOnce(&mut ReaderPrefs)) {
@@ -1850,6 +1859,7 @@ impl Reader {
                         let is_read = read_urls.contains(ch_url);
                         let is_bm = bookmarks.contains(ch_url);
                         let is_dl = this.downloaded.contains(&crate::downloads::chapter_name(ch));
+                        let can_dl = this.source.installed && this.source.id != crate::local::SOURCE_ID && !is_dl;
                         div()
                             .id(("reader-ch", i))
                             .w_full()
@@ -1866,6 +1876,33 @@ impl Reader {
                             .when(is_bm, |d| d.child(gpui::svg().path("icons/bookmark.svg").flex_none().size(crate::u(11.)).text_color(rgb(theme::accent()))))
                             .child(div().flex_1().min_w_0().truncate().child(name))
                             .when(is_dl, |d| d.child(gpui::svg().path("icons/downloaded.svg").flex_none().size(crate::u(12.)).text_color(rgb(theme::faint()))))
+                            .when(can_dl, |d| {
+                                d.child(
+                                    div()
+                                        .id(("reader-ch-dl", i))
+                                        .flex_none()
+                                        .size(crate::u(24.))
+                                        .rounded_full()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .hover(|s| s.bg(rgb(theme::surface())))
+                                        .child(gpui::svg().path("icons/downloaded.svg").size(crate::u(12.)).text_color(rgb(theme::muted())))
+                                        .tooltip(|_, cx| cx.new(|_| crate::Tip("Download chapter".into())).into())
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            let chapter = this.chapters[i].clone();
+                                            let job = crate::downloads::Job {
+                                                source: this.source.for_chapter(&chapter),
+                                                title: this.manga["title"].as_str().unwrap_or_default().into(),
+                                                manga: this.manga.clone(),
+                                                chapter,
+                                            };
+                                            crate::downloads::get(cx).update(cx, |d, cx| d.enqueue(vec![job], cx));
+                                            cx.notify();
+                                        })),
+                                )
+                            })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.menu = None;
@@ -2453,8 +2490,13 @@ impl Render for Reader {
                 };
                 match (first, second) {
                     (Some(a), Some(b)) => {
-                        let (left_pic, right_pic) = if self.rtl { (b, a) } else { (a, b) };
-                        let base_gap = self.page_gap as f32;
+                        let (invert_double, center_margin) = {
+                            let p = self.store.read(cx).prefs();
+                            (p.reader_invert_double, p.reader_center_margin)
+                        };
+                        let swap = self.rtl ^ invert_double;
+                        let (left_pic, right_pic) = if swap { (b, a) } else { (a, b) };
+                        let base_gap = if center_margin > 0 { center_margin as f32 } else { self.page_gap as f32 };
                         let (lw, rw, h) = fit_pair(picture_size(&left_pic), picture_size(&right_pic), base_gap, self.viewport);
                         let (lw, rw, h, gap) = (lw * self.zoom, rw * self.zoom, h * self.zoom, base_gap * self.zoom);
                         self.pan.x = clamp_pan(self.pan.x, lw + rw + gap, f32::from(self.viewport.width));
@@ -2576,7 +2618,9 @@ impl Render for Reader {
         let warm_tint = prefs.reader_tint == "warm";
         let warm_alpha = if self.warm_strength == 0 { 28u32 } else { self.warm_strength }.clamp(10, 80);
         let show_hud = prefs.reader_hud;
+        let show_tap_zones = prefs.reader_show_tap_zones;
         let tap_zones = prefs.reader_tap_zones.clone();
+        self.store_smart_scale = prefs.reader_smart_scale;
         let bookmarked = self.current_bookmarked(cx);
 
         let mut root = div()
@@ -2595,6 +2639,17 @@ impl Render for Reader {
             .child(body)
             .when(warm_tint, |d| d.child(div().absolute().inset_0().bg(gpui::rgba(0xE8A85000 | warm_alpha))))
             .when(dim_alpha > 0, |d| d.child(div().absolute().inset_0().bg(theme::with_alpha(0x000000, dim_alpha))))
+            .when(self.mode == Mode::Paged && show_tap_zones && tap_zones != "none", |d| {
+                let (l, m, r) = if tap_zones == "kindle" { ("Prev", "Menu", "Next") } else if self.rtl { ("Next", "Menu", "Prev") } else { ("Prev", "Menu", "Next") };
+                d.child(
+                    div().absolute().inset_0().flex().children([(l, 0x3366FFu32), (m, 0xFF8800u32), (r, 0x00AA66u32)].map(|(lbl, col)| {
+                        div().flex_1().h_full().border_1().border_color(theme::with_alpha(col, 0x55))
+                            .bg(theme::with_alpha(col, 0x10)).flex().items_center().justify_center()
+                            .text_size(crate::u(14.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(theme::with_alpha(0xFFFFFF, 0x99))
+                            .child(lbl)
+                    })),
+                )
+            })
             .child(wheel);
         if self.mode == Mode::Paged {
             match tap_zones.as_str() {

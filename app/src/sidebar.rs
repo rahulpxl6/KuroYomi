@@ -512,9 +512,9 @@ impl Root {
                     .gap(u(2.))
                     .when(!narrow, |d| d.child(label("READING")))
                     .child(nav(Tab::Library, "書庫", "Library", None, cx))
-                    .child(nav(Tab::Updates, "新着", "Updates", updates_badge, cx))
-                    .child(nav(Tab::Feed, "配信", "Feed", None, cx))
-                    .child(nav(Tab::History, "履歴", "History", None, cx))
+                    .when(!self.store.read(cx).prefs().hide_updates_nav, |d| d.child(nav(Tab::Updates, "新着", "Updates", updates_badge, cx)))
+                    .when(!self.store.read(cx).prefs().hide_feed_nav, |d| d.child(nav(Tab::Feed, "配信", "Feed", None, cx)))
+                    .when(!self.store.read(cx).prefs().hide_history_nav, |d| d.child(nav(Tab::History, "履歴", "History", None, cx)))
                     .child(nav(Tab::Saved, "取得", "Downloaded", None, cx))
                     .child(nav(Tab::Search, "検索", "Global search", None, cx))
                     .child(nav(Tab::Stats, "統計", "Statistics", None, cx)),

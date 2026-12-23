@@ -135,7 +135,15 @@ const SETTING_INDEX: &[(&str, &str, usize)] = &[
     ("Backup & restore", "tachibk mihon export import auto schedule", 4),
     ("Updates", "check release version github", 5),
     ("Cloudflare solver", "flaresolverr bypass url network user-agent ua", 5),
-    ("Maintenance", "reindex downloads clear database non-library reset reader export csv markdown", 5),
+    ("Redact logs", "privacy headers tokens cookies", 5),
+    ("Maintenance", "reindex downloads clear database non-library reset reader export csv markdown refresh covers", 5),
+    ("Tag priority sorting", "tags genres sort library", 2),
+    ("Empty categories", "hide show filter search", 2),
+    ("Smart scale", "webtoon wide monitor column vertical", 0),
+    ("Double-page invert & margin", "center gutter spread swap", 0),
+    ("Tap zones overlay", "guide click areas paged", 0),
+    ("Time format & sidebar", "12h 24h clock hide updates history feed", 1),
+    ("WebDAV backup", "cloud nextcloud owncloud sync tachibk", 4),
     ("Extension host memory", "jvm heap ram", 5),
     ("Folders & tools", "data logs crash", 5),
 ];
@@ -153,6 +161,11 @@ pub struct Settings {
     solver: Entity<TextInput>,
     ua_input: Entity<TextInput>,
     discord_id_input: Entity<TextInput>,
+    tag_sort_input: Entity<TextInput>,
+    webdav_url: Entity<TextInput>,
+    webdav_user: Entity<TextInput>,
+    webdav_pass: Entity<TextInput>,
+    webdav_note: String,
     maint_note: String,
     new_category: Entity<TextInput>,
     editing_cat: Option<i64>,
@@ -240,6 +253,36 @@ impl Settings {
             this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.discord_client_id = val));
         })
         .detach();
+        let tag_sort_text = store.read(cx).prefs().tag_sort_tags.clone();
+        let tag_sort_input = plain("e.g. Manhwa, Action, Fantasy", &tag_sort_text, cx);
+        cx.observe(&tag_sort_input, |this, input, cx| {
+            if input.read(cx).is_composing() { return }
+            let val = input.read(cx).text.clone();
+            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.tag_sort_tags = val));
+        })
+        .detach();
+        let wd_url = store.read(cx).prefs().webdav_url.clone();
+        let wd_user = store.read(cx).prefs().webdav_user.clone();
+        let wd_pass = store.read(cx).prefs().webdav_pass.clone();
+        let webdav_url = plain("https://dav.example.com/backups/", &wd_url, cx);
+        let webdav_user = plain("Username (optional)", &wd_user, cx);
+        let webdav_pass = plain("Password (optional)", &wd_pass, cx);
+        webdav_pass.update(cx, |i, _| i.secret = true);
+        cx.observe(&webdav_url, |this, input, cx| {
+            if input.read(cx).is_composing() { return }
+            let v = input.read(cx).text.clone();
+            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.webdav_url = v));
+        }).detach();
+        cx.observe(&webdav_user, |this, input, cx| {
+            if input.read(cx).is_composing() { return }
+            let v = input.read(cx).text.clone();
+            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.webdav_user = v));
+        }).detach();
+        cx.observe(&webdav_pass, |this, input, cx| {
+            if input.read(cx).is_composing() { return }
+            let v = input.read(cx).text.clone();
+            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.webdav_pass = v));
+        }).detach();
         // The field has no change event, so save it whenever it redraws.
         cx.observe(&solver, |this, input, cx| {
             if input.read(cx).is_composing() {
@@ -293,6 +336,11 @@ impl Settings {
             solver,
             ua_input,
             discord_id_input,
+            tag_sort_input,
+            webdav_url,
+            webdav_user,
+            webdav_pass,
+            webdav_note: String::new(),
             maint_note: String::new(),
             new_category,
             editing_cat: None,
@@ -2278,6 +2326,11 @@ impl Render for Settings {
                                 };
                                 cx.notify();
                             })))
+                            .child(small_button("maint-refresh-covers", "Refresh covers", false).on_click(cx.listener(|this, _, _, cx| {
+                                crate::covers::clear_cache();
+                                this.maint_note = "Cleared cached covers. Reopen Library to refetch fresh artwork.".into();
+                                cx.notify();
+                            })))
                             .child(small_button("maint-export-md", "Export Markdown", false).on_click(cx.listener(|this, _, _, cx| {
                                 this.maint_note = match this.store.read(cx).export_library_list(true) {
                                     Ok(p) => format!("Exported Markdown to {}", p.display()),
@@ -2290,11 +2343,108 @@ impl Render for Settings {
             .when(!self.maint_note.is_empty(), |d| {
                 d.child(div().text_size(u(12.)).text_color(rgb(theme::accent_text())).child(self.maint_note.clone()))
             });
+        let smart_scale_row = toggle("Smart scale on wide screens", "Keep vertical manhwa columns balanced on ultrawide desktop monitors.", prefs.reader_smart_scale, |p, v| p.reader_smart_scale = v);
+        let invert_double_row = toggle("Invert double-page order", "Swap left and right pages in side-by-side spread mode.", prefs.reader_invert_double, |p, v| p.reader_invert_double = v);
+        let center_margin_row = row(
+            "Double-page center margin",
+            "Gutter spacing between side-by-side pages in spread mode.",
+            div().children([(0u32, "Auto"), (8, "8px"), (16, "16px"), (24, "24px"), (32, "32px")].map(|(v, lbl)| {
+                let store = self.store.clone();
+                small_button(("cmargin", v as usize), lbl, prefs.reader_center_margin == v).on_click(move |_, _, cx| {
+                    store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_center_margin = v));
+                })
+            })),
+        );
+        let tap_overlay_row = toggle("Show tap zones overlay", "Show subtle guides for left, center, and right click zones in paged mode.", prefs.reader_show_tap_zones, |p, v| p.reader_show_tap_zones = v);
+        let time_fmt_row = row(
+            "Time format",
+            "Show clock times in History using 12-hour or 24-hour format.",
+            div().children([("", "Off"), ("12h", "12-hour"), ("24h", "24-hour")].map(|(k, lbl)| {
+                let store = self.store.clone();
+                small_button(SharedString::from(format!("tfmt-{k}")), lbl, prefs.time_format == k).on_click(move |_, _, cx| {
+                    store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.time_format = k.into()));
+                })
+            })),
+        );
+        let sidebar_row = row(
+            "Sidebar navigation items",
+            "Show or hide optional tabs from the left navigation rail.",
+            div().flex().flex_wrap().gap(u(6.))
+                .child(small_button("nav-upd", "Updates", !prefs.hide_updates_nav).on_click(cx.listener(|this, _, _, cx| this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.hide_updates_nav = !p.hide_updates_nav)))))
+                .child(small_button("nav-feed", "Feed", !prefs.hide_feed_nav).on_click(cx.listener(|this, _, _, cx| this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.hide_feed_nav = !p.hide_feed_nav)))))
+                .child(small_button("nav-hist", "History", !prefs.hide_history_nav).on_click(cx.listener(|this, _, _, cx| this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.hide_history_nav = !p.hide_history_nav))))),
+        );
+        let empty_cats_row = toggle("Show empty categories", "Keep category tabs with zero matches visible while searching or filtering.", prefs.show_empty_categories, |p, v| p.show_empty_categories = v);
+        let tag_sort_row = div()
+            .w_full()
+            .py(u(14.))
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(label("Tag priority sorting", "Comma-separated tags boosted first when using Library sort 'Tag priority'."))
+            .child(div().flex_none().w(u(340.)).child(self.tag_sort_input.clone()));
+        let redact_row = toggle("Redact sensitive headers in logs", "Mask Authorization, Cookie, and Bearer tokens in diagnostic errors.", !prefs.allow_unredacted_logs, |p, v| p.allow_unredacted_logs = !v);
+        let webdav_card = div()
+            .w_full()
+            .py(u(14.))
+            .flex()
+            .flex_col()
+            .gap(u(10.))
+            .child(label("WebDAV backup", "Upload or restore your .tachibk backup to Nextcloud, OwnCloud, or any WebDAV folder."))
+            .child(
+                div().flex().flex_wrap().gap(u(8.))
+                    .child(div().w(u(320.)).child(self.webdav_url.clone()))
+                    .child(div().w(u(170.)).child(self.webdav_user.clone()))
+                    .child(div().w(u(170.)).child(self.webdav_pass.clone())),
+            )
+            .child(
+                div().flex().items_center().gap(u(8.))
+                    .child(small_button("wd-upload", "Upload backup", true).on_click(cx.listener(|this, _, _, cx| {
+                        let p = this.store.read(cx).prefs().clone();
+                        let data = this.store.read(cx).backup().map(|(bytes, _)| bytes);
+                        match data {
+                            Ok(bytes) => {
+                                this.webdav_note = "Uploading…".into();
+                                cx.notify();
+                                cx.spawn(async move |this, cx| {
+                                    let res = cx.background_executor().spawn(async move {
+                                        crate::webdav::upload(&p.webdav_url, &p.webdav_user, &p.webdav_pass, bytes)
+                                    }).await;
+                                    let _ = this.update(cx, |this, cx| {
+                                        this.webdav_note = res.unwrap_or_else(|e| e);
+                                        cx.notify();
+                                    });
+                                }).detach();
+                            }
+                            Err(e) => { this.webdav_note = e; cx.notify(); }
+                        }
+                    })))
+                    .child(small_button("wd-restore", "Restore backup", false).on_click(cx.listener(|this, _, _, cx| {
+                        let p = this.store.read(cx).prefs().clone();
+                        this.webdav_note = "Downloading…".into();
+                        cx.notify();
+                        cx.spawn(async move |this, cx| {
+                            let res = cx.background_executor().spawn(async move {
+                                crate::webdav::download(&p.webdav_url, &p.webdav_user, &p.webdav_pass)
+                            }).await;
+                            let _ = this.update(cx, |this, cx| {
+                                this.webdav_note = match res.and_then(|b| this.store.update(cx, |s, cx| s.restore(b, cx))) {
+                                    Ok(n) => format!("Restored {n} series from WebDAV."),
+                                    Err(e) => e,
+                                };
+                                cx.notify();
+                            });
+                        }).detach();
+                    })))
+                    .when(!self.webdav_note.is_empty(), |d| {
+                        d.child(div().text_size(u(12.)).text_color(rgb(theme::accent_text())).child(self.webdav_note.clone()))
+                    }),
+            );
         let sections: Vec<gpui::Div> = match self.page {
             0 => {
-                let paged = [Some(reading), paged_mode.then_some(page_layout), (paged_mode && double).then_some(page_offset), Some(page_spacing), paged_mode.then_some(split_row), Some(crop_row)];
-                let display = [Some(reader_bg), paged_mode.then_some(reader_scale), (!paged_mode).then_some(column_width), (!paged_mode).then_some(side_pad_row), Some(reader_brightness), Some(reader_tint), warm_row];
-                let controls = [Some(tap_zones), paged_mode.then_some(zoom_start_row), Some(keep_zoom_row), (!paged_mode).then_some(auto_scroll), (!paged_mode).then_some(vzoom_row), Some(preload_row), Some(mark_pct_row), Some(skip_row), Some(reader_skip_duplicates), Some(preserve_pos), Some(bottom_btns_row), Some(reader_hud)];
+                let paged = [Some(reading), paged_mode.then_some(page_layout), (paged_mode && double).then_some(page_offset), (paged_mode && double).then_some(invert_double_row), (paged_mode && double).then_some(center_margin_row), Some(page_spacing), paged_mode.then_some(split_row), Some(crop_row)];
+                let display = [Some(reader_bg), paged_mode.then_some(reader_scale), (!paged_mode).then_some(column_width), (!paged_mode).then_some(smart_scale_row), (!paged_mode).then_some(side_pad_row), Some(reader_brightness), Some(reader_tint), warm_row];
+                let controls = [Some(tap_zones), paged_mode.then_some(tap_overlay_row), paged_mode.then_some(zoom_start_row), Some(keep_zoom_row), (!paged_mode).then_some(auto_scroll), (!paged_mode).then_some(vzoom_row), Some(preload_row), Some(mark_pct_row), Some(skip_row), Some(reader_skip_duplicates), Some(preserve_pos), Some(bottom_btns_row), Some(reader_hud)];
                 vec![
                     section("Pages", "", many(paged.into_iter().flatten().collect())),
                     section("Webtoons & preloading", "", many(vec![webtoon, split_tall, aggressive, ahead])),
@@ -2306,12 +2456,12 @@ impl Render for Settings {
             }
             1 => vec![
                 section("Theme", "Apply a built-in palette in a clean 3×3 grid, toggle Pure black overlay, override the accent, or create custom JSON themes.", many(vec![theme_picker, pure_black_row, accent_picker, custom_editor])),
-                section("Dates & timestamps", "", many(vec![rel_ts_row, date_fmt_row])),
-                section("Series page", "", many(vec![series_page, adaptive_row])),
+                section("Dates & timestamps", "", many(vec![rel_ts_row, date_fmt_row, time_fmt_row])),
+                section("Navigation & series page", "", many(vec![sidebar_row, series_page, adaptive_row])),
                 section("Fonts", "Search all of Google Fonts, then click a font’s download icon before using it. It saves to the NanoYomi+ fonts folder.", card(font_rows.collect())),
             ],
             2 => vec![
-                section("Startup & layout", "", many(vec![startup, library_display, source_badges, extra_badges, mark_duplicates_read, scanlator_row, auto_link_row])),
+                section("Startup & layout", "", many(vec![startup, library_display, empty_cats_row, tag_sort_row, source_badges, extra_badges, mark_duplicates_read, scanlator_row, auto_link_row])),
                 section("Library updates & local source", "", many(vec![fetch_metadata, fetch_chapters, auto_update_row, forecast, smart_updates, local_source_row])),
                 section("Categories", "Shelves for your library. Choose a default for new series, hide shelves without deleting them, or drag to reorder. They sync with your phone through SyncYomi.", many(vec![categories, privacy_pin_row])),
                 section("NSFW", "Based on the content warning each extension repo gives its extensions. A source the repo doesn't flag isn't hidden.", many(vec![nsfw_rows, nsfw_categories])),
@@ -2331,7 +2481,7 @@ impl Render for Settings {
                 section("Tracking services", "Link a series from its page under Tracking. Chapters you read in NanoYomi+ then count on your list there.", tracking),
                 section("Tracking sync & Discord", "Optional progress syncing and local Discord Rich Presence.", many(vec![track_mark_row, track_sync_row, discord_row, discord_id_row])),
                 div().w_full().child(one(sync)),
-                section("Backups", "Export/import Mihon .tachibk files or schedule automatic local backups.", many(vec![backup, auto_backup_card])),
+                section("Backups", "Export/import Mihon .tachibk files, upload to WebDAV, or schedule automatic local backups.", many(vec![backup, webdav_card, auto_backup_card])),
             ],
             _ => {
                 let mut v = vec![if crate::update::current().is_some() {
@@ -2339,7 +2489,7 @@ impl Render for Settings {
                 } else {
                     section("Updates", "", one(dev_version))
                 }];
-                v.push(section("Network", "", many(vec![solver, ua_row])));
+                v.push(section("Network & privacy", "", many(vec![solver, ua_row, redact_row])));
                 v.push(section("Extensions", "", one(heap)));
                 v.push(section("Maintenance & tools", "", many(vec![maint_row, adv_tools])));
                 v

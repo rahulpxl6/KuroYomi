@@ -661,7 +661,7 @@ impl Catalog {
                             Some(t) => format!("{base} {t}"),
                             None => base,
                         };
-                        div().truncate().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(theme::faint())).child(label)
+                        div().truncate().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child(label)
                     }),
             )
             .child(button)

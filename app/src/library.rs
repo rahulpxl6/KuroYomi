@@ -3,7 +3,7 @@
 mod options;
 mod panels;
 pub mod forecast;
-use options::{Filters, Group};
+use options::{Filters, Group, matches_smart_query, tag_priority_score};
 use crate::store::LibraryOptions;
 use crate::browse::OpenManga;
 use crate::catalog::{chip, small_button};
@@ -190,17 +190,19 @@ enum Display {
     Comfortable,
     Compact,
     Cover,
+    Panorama,
     List,
 }
 
 impl Display {
-    const ALL: [Display; 4] = [Display::Comfortable, Display::Compact, Display::Cover, Display::List];
+    const ALL: [Display; 5] = [Display::Comfortable, Display::Compact, Display::Cover, Display::Panorama, Display::List];
 
     fn key(self) -> &'static str {
         match self {
             Display::Comfortable => "",
             Display::Compact => "compact",
             Display::Cover => "cover",
+            Display::Panorama => "panorama",
             Display::List => "list",
         }
     }
@@ -209,6 +211,7 @@ impl Display {
         match s {
             "compact" => Display::Compact,
             "cover" => Display::Cover,
+            "panorama" => Display::Panorama,
             "list" => Display::List,
             _ => Display::Comfortable,
         }
@@ -219,8 +222,13 @@ impl Display {
             Display::Comfortable => "Comfortable",
             Display::Compact => "Compact",
             Display::Cover => "Cover only",
+            Display::Panorama => "Panorama",
             Display::List => "List",
         }
+    }
+
+    fn aspect(self) -> f32 {
+        if self == Display::Panorama { 0.65 } else { CARD_H / CARD_W }
     }
 }
 
@@ -278,6 +286,7 @@ enum Sort {
     Total,
     Checked,
     Fetched,
+    TagPriority,
     Random,
 }
 
@@ -292,6 +301,7 @@ impl Sort {
             Sort::Total => "total",
             Sort::Checked => "checked",
             Sort::Fetched => "fetched",
+            Sort::TagPriority => "tags",
             Sort::Random => "random",
             Sort::Title => "title",
         }
@@ -306,6 +316,7 @@ impl Sort {
             "total" => Sort::Total,
             "checked" => Sort::Checked,
             "fetched" => Sort::Fetched,
+            "tags" => Sort::TagPriority,
             "random" => Sort::Random,
             "title" => Sort::Title,
             _ => Sort::LastRead,
@@ -322,6 +333,7 @@ impl Sort {
             Sort::Total => "Total chapters",
             Sort::Checked => "Last checked",
             Sort::Fetched => "Fetch date",
+            Sort::TagPriority => "Tag priority",
             Sort::Random => "Random",
             Sort::Title => "Title",
         }
@@ -330,13 +342,13 @@ impl Sort {
     fn directions(self) -> [&'static str; 2] {
         match self {
             Sort::LastRead | Sort::LatestChapter | Sort::DateAdded | Sort::Checked | Sort::Fetched => ["Newest ↓", "Oldest ↑"],
-            Sort::MostNew | Sort::Unread | Sort::Total => ["Most ↓", "Fewest ↑"],
+            Sort::MostNew | Sort::Unread | Sort::Total | Sort::TagPriority => ["Most ↓", "Fewest ↑"],
             Sort::Random => ["Shuffle", "Reverse"],
             Sort::Title => ["A–Z ↑", "Z–A ↓"],
         }
     }
 
-    const ALL: [Sort; 10] = [
+    const ALL: [Sort; 11] = [
         Sort::LastRead,
         Sort::LatestChapter,
         Sort::DateAdded,
@@ -345,6 +357,7 @@ impl Sort {
         Sort::Total,
         Sort::Checked,
         Sort::Fetched,
+        Sort::TagPriority,
         Sort::Random,
         Sort::Title,
     ];
@@ -1012,8 +1025,11 @@ impl Library {
         for t in targets {
             by_source.entry(t.0.id.clone()).or_default().push(t);
         }
+        // Start with the largest sources first (Mihon v0.21.3) so long queues finish sooner.
+        let mut batches: Vec<Vec<UpdateTarget>> = by_source.into_values().collect();
+        batches.sort_by_key(|b| std::cmp::Reverse(b.len()));
         let queues: Arc<std::sync::Mutex<std::collections::VecDeque<Vec<UpdateTarget>>>> =
-            Arc::new(std::sync::Mutex::new(by_source.into_values().collect()));
+            Arc::new(std::sync::Mutex::new(batches.into()));
         let done_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let last_notify = Arc::new(std::sync::Mutex::new(Instant::now()));
         let checked = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -1650,11 +1666,16 @@ impl Library {
                 this.relayout = true;
                 cx.notify();
             }));
-        let tabs = self.shelves.iter().enumerate().map(|(i, c)| {
+        let show_empty = self.store.read(cx).prefs().show_empty_categories;
+        let filtering = !self.query.is_empty() || self.filter.active().next().is_some();
+        let tabs = self.shelves.iter().enumerate().filter_map(|(i, c)| {
             let id = c.id;
             let on = self.category == Some(id);
             let n = counts.get(&id).copied().unwrap_or(0);
-            chip(SharedString::from(format!("cat-tab-{i}")), format!("{} · {n}", c.name), on)
+            if filtering && !show_empty && n == 0 && !on {
+                return None;
+            }
+            Some(chip(SharedString::from(format!("cat-tab-{i}")), format!("{} · {n}", c.name), on)
                 .h(u(30.))
                 .rounded(u(15.))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -1662,7 +1683,7 @@ impl Library {
                     this.shelf_dirty = true;
                     this.relayout = true;
                     cx.notify();
-                }))
+                })))
         });
         let has_hidden = !self.store.read(cx).prefs().hidden_categories.is_empty();
         div()
@@ -2333,7 +2354,7 @@ impl Library {
             0 => source_name.clone(),
             n => format!("{n} {word} · {source_name}"),
         };
-        let card_h = self.card_w * CARD_H / CARD_W;
+        let card_h = self.card_w * display.aspect();
         let base_cover = cover_with_downloads(image, &title, self.card_w, card_h, cover_badge, on_disk, show_source);
         let art = div()
             .relative()
@@ -2948,11 +2969,7 @@ impl Render for Library {
                     }
                     self.category.is_none_or(|o| s.categories.contains(&o)) && self.group.matches(&self.group_key, s)
                 })
-                .filter(|&i| {
-                    q.is_empty()
-                        || self.series[i].title().to_lowercase().contains(q)
-                        || self.series[i].source_name.to_lowercase().contains(q)
-                })
+                .filter(|&i| matches_smart_query(&self.series[i], q))
                 .filter(|&i| self.filter.active().all(|(f, include)| include == match f {
                     Filter::All => true,
                     Filter::New => self.stats[i].unread > 0,
@@ -2983,6 +3000,21 @@ impl Render for Library {
                         let s = &self.series[i];
                         let t = times.get(&LibraryOptions::series_key(&s.source, s.url()));
                         std::cmp::Reverse(t.map_or(0, |t| if self.sort == Sort::Checked { t.checked } else { t.fetched }))
+                    });
+                }
+                Sort::TagPriority => {
+                    let tags: Vec<String> = self
+                        .store
+                        .read(cx)
+                        .prefs()
+                        .tag_sort_tags
+                        .split(',')
+                        .map(|t| t.trim().to_lowercase())
+                        .filter(|t| !t.is_empty())
+                        .collect();
+                    shown.sort_by_cached_key(|&i| {
+                        let score = tag_priority_score(&self.series[i], &tags);
+                        (std::cmp::Reverse(score), self.series[i].title().to_lowercase())
                     });
                 }
                 Sort::Random => shown.sort_by_cached_key(|&i| {
@@ -3121,10 +3153,10 @@ impl Render for Library {
         let keep = items.iter().position(|i| matches!(i, Item::Controls)).map_or(0, |c| c + 1);
         let tall = u(if self.updates_page || self.display == Display::List {
             72.
-        } else if self.display == Display::Comfortable {
-            self.card_w * CARD_H / CARD_W + 90.
+        } else if matches!(self.display, Display::Comfortable | Display::Panorama) {
+            self.card_w * self.display.aspect() + 90.
         } else {
-            self.card_w * CARD_H / CARD_W + 24.
+            self.card_w * self.display.aspect() + 24.
         });
         if self.page_seen != self.updates_page {
             self.page_seen = self.updates_page;

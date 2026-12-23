@@ -2568,6 +2568,20 @@ pub fn format_date(ms: i64, relative: bool, fmt: &str) -> String {
     }
 }
 
+/// Formats UTC clock time in 12h or 24h style when `time_format` is set.
+pub fn format_clock(ms: i64, mode: &str) -> String {
+    let secs = ms.div_euclid(1000).rem_euclid(86_400);
+    let h = secs / 3600;
+    let m = (secs % 3600) / 60;
+    if mode == "12h" {
+        let suffix = if h < 12 { "AM" } else { "PM" };
+        let h12 = match h % 12 { 0 => 12, x => x };
+        format!("{h12}:{m:02} {suffix}")
+    } else {
+        format!("{h:02}:{m:02}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

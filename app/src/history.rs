@@ -256,9 +256,19 @@ impl History {
     fn format_when(&self, ms: i64, now: i64, cx: &gpui::App) -> String {
         let p = self.store.read(cx).prefs();
         if p.relative_timestamps || p.date_format.is_empty() {
-            ago(ms, now)
+            let base = ago(ms, now);
+            if p.time_format == "12h" || p.time_format == "24h" {
+                format!("{base} · {}", crate::manga::format_clock(ms, &p.time_format))
+            } else {
+                base
+            }
         } else {
-            crate::manga::format_date(ms, false, &p.date_format)
+            let date = crate::manga::format_date(ms, false, &p.date_format);
+            if p.time_format == "12h" || p.time_format == "24h" {
+                format!("{date} {}", crate::manga::format_clock(ms, &p.time_format))
+            } else {
+                date
+            }
         }
     }
 
