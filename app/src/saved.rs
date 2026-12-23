@@ -8,10 +8,10 @@ use crate::migrate::chapter_number;
 use crate::registry::Registry;
 use crate::segmented::Segmented;
 use crate::store::Store;
-use crate::{Source, heading, theme, u};
+use crate::{Source, theme, u, ui};
 use gpui::{
     AnyElement, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle, Window, div, rgb, uniform_list,
+    StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle, Window, div, prelude::FluentBuilder, rgb, uniform_list,
 };
 use serde_json::{Value, json};
 use std::ops::Range;
@@ -273,7 +273,7 @@ impl Render for Saved {
         let note = if count > 0 {
             format!("{count} series · {chapters} chapters · {}", format_bytes(total_bytes))
         } else {
-            format!("{count} series · {chapters} chapters")
+            String::new()
         };
         let has_rows = !self.rows.is_empty();
         if self.confirm_all.is_some_and(|t| t.elapsed() > std::time::Duration::from_secs(4)) {
@@ -287,30 +287,32 @@ impl Render for Saved {
             .child(
                 div()
                     .px(u(PAD))
-                    .pt(u(28.))
-                    .pb(u(12.))
+                    .pt(u(14.))
+                    .pb(u(10.))
                     .flex()
                     .flex_wrap()
-                    .items_end()
+                    .items_center()
                     .gap(u(12.))
-                    .child(div().flex_1().min_w(u(200.)).child(heading("Downloaded", note)))
+                    .child(div().flex_1().min_w(u(140.)).font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(theme::faint())).child(note))
                     .child(
                         gpui::div()
                             .flex()
                             .flex_wrap()
                             .items_center()
                             .gap(u(8.))
-                            .child(div().w(u(220.)).max_w_full().child(self.search.clone()))
-                            .child(self.sort_switch.render("saved-sort", cx.listener(|this, i: &usize, _, cx| {
-                                this.sort_switch.pick(*i);
-                                this.sort = [SortBy::Title, SortBy::Chapters, SortBy::Size][*i];
-                                cx.notify();
-                            })))
-                            .child(crate::catalog::small_button("saved-open", "Folder", false).on_click(|_, _, _| {
-                                if let Some(d) = crate::downloads::dir() {
-                                    crate::open_folder(&d);
-                                }
-                            }))
+                            .when(has_rows, |d| {
+                                d.child(div().w(u(220.)).max_w_full().child(self.search.clone()))
+                                    .child(self.sort_switch.render("saved-sort", cx.listener(|this, i: &usize, _, cx| {
+                                        this.sort_switch.pick(*i);
+                                        this.sort = [SortBy::Title, SortBy::Chapters, SortBy::Size][*i];
+                                        cx.notify();
+                                    })))
+                                    .child(crate::catalog::small_button("saved-open", "Folder", false).on_click(|_, _, _| {
+                                        if let Some(d) = crate::downloads::dir() {
+                                            crate::open_folder(&d);
+                                        }
+                                    }))
+                            })
                             .children(has_rows.then(|| {
                                 crate::catalog::small_button("saved-del-read", "Delete read", false).on_click(cx.listener(|this, _, _, cx| this.delete_read(cx)))
                             }))
@@ -327,59 +329,21 @@ impl Render for Saved {
                     ),
             )
             .children((count == 0 && self.scanned).then(|| {
-                div()
-                    .w_full()
-                    .px(u(PAD))
-                    .pt(u(48.))
-                    .flex()
-                    .justify_center()
-                    .child(
-                        div()
-                            .w(u(460.))
-                            .max_w_full()
-                            .p(u(28.))
-                            .rounded(u(14.))
-                            .bg(rgb(theme::surface()))
-                            .border_1()
-                            .border_color(rgb(theme::border()))
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .gap(u(12.))
-                            .child(
-                                div()
-                                    .size(u(44.))
-                                    .rounded(u(12.))
-                                    .bg(rgb(theme::bg()))
-                                    .border_1()
-                                    .border_color(rgb(theme::line()))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(gpui::svg().path("icons/download.svg").size(u(20.)).text_color(rgb(theme::accent_text()))),
-                            )
-                            .child(div().text_size(u(16.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).child(if has_rows {
-                                "No matching downloads"
-                            } else {
-                                "No downloaded chapters yet"
-                            }))
-                            .child(div().text_size(u(13.)).text_color(rgb(theme::muted())).text_center().child(if has_rows {
-                                "Try clearing your search filter to see all saved series."
-                            } else {
-                                "Right-click a chapter or click Download unread on any series page to keep it offline as folders or CBZ."
-                            }))
-                            .child(
-                                div()
-                                    .pt(u(4.))
-                                    .flex()
-                                    .gap(u(8.))
-                                    .child(crate::catalog::small_button("saved-empty-folder", "Open folder", true).on_click(|_, _, _| {
-                                        if let Some(d) = crate::downloads::dir() {
-                                            crate::open_folder(&d);
-                                        }
-                                    })),
-                            ),
-                    )
+                let btn = crate::catalog::small_button("saved-empty-folder", "Open folder", true).on_click(|_, _, _| {
+                    if let Some(d) = crate::downloads::dir() {
+                        crate::open_folder(&d);
+                    }
+                });
+                div().px(u(PAD)).child(ui::empty_state(
+                    "icons/download.svg",
+                    if has_rows { "No matching downloads" } else { "No downloaded chapters yet" },
+                    if has_rows {
+                        "Try clearing your search filter to see all saved series."
+                    } else {
+                        "Right-click a chapter or click Download unread on any series page to keep it offline as folders or CBZ."
+                    },
+                    Some(btn.into_any_element()),
+                ))
             }))
             .child(
                 uniform_list(

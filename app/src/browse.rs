@@ -186,6 +186,16 @@ impl Browse {
         self.show(listing, cx);
     }
 
+    pub fn select_latest(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.source_id() != Some(id) {
+            self.forget_search(cx);
+        }
+        self.source = self.registry.read(cx).source(id);
+        self.remember_source(id, cx);
+        self.load_filters(cx);
+        self.show(Listing::Latest, cx);
+    }
+
     /// Opens a source already searching, as See all does from the search of every source
     pub fn search_for(&mut self, id: &str, query: String, cx: &mut Context<Self>) {
         self.search.update(cx, |s, cx| s.set_text(query.clone(), cx));
@@ -608,7 +618,7 @@ impl Render for Browse {
             .child(
                 div()
                     .px(u(PAD))
-                    .pt(u(28.))
+                    .pt(u(10.))
                     .pb(u(12.))
                     .flex()
                     .flex_wrap()

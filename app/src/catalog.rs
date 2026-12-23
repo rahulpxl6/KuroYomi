@@ -8,7 +8,7 @@ use crate::input::{InputEvent, TextInput};
 use crate::registry::Registry;
 use crate::segmented::Segmented;
 use crate::store::Store;
-use crate::{heading, theme};
+use crate::theme;
 use gpui::{
     AnyElement, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ListAlignment, ListState,
     ObjectFit, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage, Subscription,
@@ -550,7 +550,7 @@ impl Catalog {
         let row = e.clone();
         let store_tag = repo_tag(self.store.read(cx).repos(), &e.key);
         let meta = {
-            let base = if multi { format!("v{have}") } else { format!("{} · v{have}", e.langs.join(" ")) };
+            let base = if multi { format!("multi · v{have}") } else { format!("{} · v{have}", e.langs.join(" ")) };
             match store_tag {
                 Some(t) => format!("{base} {t}"),
                 None => base,
@@ -965,11 +965,12 @@ impl Render for Catalog {
             .child(
                 div()
                     .px(u(PAD))
-                    .pt(u(28.))
+                    .pt(u(14.))
+                    .pb(u(6.))
                     .flex()
-                    .items_end()
-                    .gap_4()
-                    .child(div().flex_1().child(heading("Extensions", note)))
+                    .items_center()
+                    .gap(u(12.))
+                    .child(div().flex_1().min_w(u(120.)).font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(theme::faint())).child(note))
                     .child(small_button("ext-refresh", "Refresh", false).on_click(cx.listener(|this, _, _, cx| this.refresh(cx))))
                     .when(!on_repos, |d| d.child(div().w(u(320.)).child(self.search.clone())))
                     .child(self.tabs.render("catalog-tabs", cx.listener(|this, i: &usize, _, cx| {

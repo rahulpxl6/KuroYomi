@@ -44,7 +44,7 @@ pub(crate) fn item_with_badge(id: impl Into<gpui::ElementId>, short: AnyElement,
         .when(!narrow, |d| d.child(div().flex_1().min_w_0().truncate().child(label)))
         .when_some(badge, |d, (count, bg)| {
             if narrow {
-                d.child(div().absolute().top(u(5.)).right(u(6.)).size(u(7.)).rounded_full().bg(rgb(bg)))
+                d.child(div().absolute().top(u(3.)).right(u(4.)).size(u(8.)).rounded_full().bg(rgb(bg)).border_1().border_color(rgb(theme::panel_bg())))
             } else {
                 d.child(
                     div()
@@ -296,7 +296,7 @@ impl Root {
             item_with_badge(en, ja(jp, on, narrow), en.into(), badge, on, narrow).on_click(cx.listener(move |this, _, window, cx| this.show(tab, window, cx)))
         };
 
-        let browsing = in_screen && self.tab == Tab::Browse;
+        let browsing = in_screen && self.tab == Tab::Browse && self.browse_in_source;
         let current = self.browse.read(cx).source_id().map(str::to_string);
         let order: Vec<String> = sources.iter().map(|s| s.id.clone()).collect();
         let prefs = self.store.read(cx).prefs();
@@ -309,8 +309,7 @@ impl Root {
                 item(("last-source", i), div().size(u(6.)).rounded_full().bg(rgb(theme::accent())).into_any_element(),
                     s.name.clone().into(), on, false)
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.show(Tab::Browse, window, cx);
-                        this.browse.update(cx, |b, cx| b.select(&id, cx));
+                        this.open_source_view(&id, false, window, cx);
                     }))
             }).collect();
         let pins = prefs.pinned.clone();
@@ -396,8 +395,7 @@ impl Root {
                         this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.source_order = ids));
                     }))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.show(Tab::Browse, window, cx);
-                        this.browse.update(cx, |b, cx| b.select(&id, cx));
+                        this.open_source_view(&id, false, window, cx);
                     }))
                     .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                         this.pin_menu = Some((pkg.clone(), ev.position));
@@ -515,7 +513,6 @@ impl Root {
                     .when(!self.store.read(cx).prefs().hide_updates_nav, |d| d.child(nav(Tab::Updates, "新着", "Updates", updates_badge, cx)))
                     .when(!self.store.read(cx).prefs().hide_feed_nav, |d| d.child(nav(Tab::Feed, "配信", "Feed", None, cx)))
                     .when(!self.store.read(cx).prefs().hide_history_nav, |d| d.child(nav(Tab::History, "履歴", "History", None, cx)))
-                    .child(nav(Tab::Saved, "取得", "Downloaded", None, cx))
                     .child(nav(Tab::Search, "検索", "Global search", None, cx))
                     .child(nav(Tab::Stats, "統計", "Statistics", None, cx)),
             )
@@ -539,8 +536,8 @@ impl Root {
                     .flex()
                     .flex_col()
                     .gap(u(2.))
+                    .child(nav(Tab::Browse, "一覧", "Browse", ext_badge, cx))
                     .child(nav(Tab::Downloads, "保存", "Downloads", downloads_badge, cx))
-                    .child(nav(Tab::Extensions, "拡張", "Extensions", ext_badge, cx))
                     .child(nav(Tab::Settings, "設定", "Settings", None, cx)),
             )
             .child(

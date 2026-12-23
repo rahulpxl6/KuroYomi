@@ -1,0 +1,685 @@
+//! Browse hub directory: installed sources (Last used, Pinned, grouped by language) and Migrate source picker.
+
+use crate::catalog::small_button;
+use crate::covers::{Covers, Fetch};
+use crate::images::ImageCache;
+use crate::input::{InputEvent, TextInput};
+use crate::registry::{Registry, SourceInfo};
+use crate::store::{Area, Series, Store};
+use crate::{theme, u, ui};
+use gpui::{
+    AnyElement, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledImage,
+    Subscription, Window, div, img, prelude::FluentBuilder, rgb,
+};
+use std::collections::{BTreeMap, HashMap};
+
+pub struct SelectSource {
+    pub id: String,
+    pub latest: bool,
+}
+
+pub struct MigrateSource(pub Vec<Series>);
+
+struct MigrateGroup {
+    name: String,
+    missing: bool,
+    icon_url: Option<String>,
+    lang: String,
+    series: Vec<Series>,
+}
+
+pub struct SourcesView {
+    registry: Entity<Registry>,
+    store: Entity<Store>,
+    cache: Entity<ImageCache>,
+    covers: Covers,
+    search: Entity<TextInput>,
+    query: String,
+    scroll: ScrollHandle,
+    filter_open: bool,
+    filter_scroll: ScrollHandle,
+    pub migrate_mode: bool,
+    missing_only: bool,
+    sort_by_count: bool,
+    _subs: Vec<Subscription>,
+}
+
+impl EventEmitter<SelectSource> for SourcesView {}
+impl EventEmitter<MigrateSource> for SourcesView {}
+
+fn lang_label(code: &str) -> String {
+    match code {
+        "all" => "Multi".into(),
+        "en" => "English".into(),
+        "ja" => "Japanese".into(),
+        "ko" => "Korean".into(),
+        "zh" | "zh-Hans" => "Chinese (Simplified)".into(),
+        "zh-Hant" => "Chinese (Traditional)".into(),
+        "es" | "es-419" => "Spanish".into(),
+        "fr" => "French".into(),
+        "de" => "German".into(),
+        "it" => "Italian".into(),
+        "pt" | "pt-BR" => "Portuguese".into(),
+        "ru" => "Russian".into(),
+        "id" => "Indonesian".into(),
+        "th" => "Thai".into(),
+        "vi" => "Vietnamese".into(),
+        "ar" => "Arabic".into(),
+        "tr" => "Turkish".into(),
+        "local" => "Local".into(),
+        other => other.to_uppercase(),
+    }
+}
+
+impl SourcesView {
+    pub fn new(registry: Entity<Registry>, store: Entity<Store>, cache: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| TextInput::new("Filter sources…", cx));
+        let subs = vec![
+            cx.subscribe(&search, |this, input, _: &InputEvent, cx| {
+                this.query = input.read(cx).text.trim().to_lowercase();
+                cx.notify();
+            }),
+            cx.observe(&registry, |_, _, cx| cx.notify()),
+            cx.observe(&store, |_, _, cx| cx.notify()),
+        ];
+        SourcesView {
+            registry,
+            store,
+            cache,
+            covers: Covers::default(),
+            search,
+            query: String::new(),
+            scroll: ScrollHandle::default(),
+            filter_open: false,
+            filter_scroll: ScrollHandle::default(),
+            migrate_mode: false,
+            missing_only: false,
+            sort_by_count: true,
+            _subs: subs,
+        }
+    }
+
+    pub fn set_migrate_mode(&mut self, migrate: bool, cx: &mut Context<Self>) {
+        if self.migrate_mode != migrate {
+            self.migrate_mode = migrate;
+            self.filter_open = false;
+            self.scroll.set_offset(Default::default());
+            cx.notify();
+        }
+    }
+
+    fn source_icon(&mut self, s: &SourceInfo, size: f32, cx: &mut Context<Self>) -> AnyElement {
+        let url = self.registry.read(cx).icon_url(&s.pkg).map(str::to_string);
+        let icon = self.covers.get(&self.cache, Some(Fetch::Icon), url.as_deref(), |v: &mut SourcesView| &mut v.covers, cx);
+        let initial = s.name.chars().next().unwrap_or('?').to_uppercase().to_string();
+        let is_local = s.id == crate::local::SOURCE_ID;
+        div()
+            .flex_none()
+            .size(u(size))
+            .rounded(u(8.))
+            .overflow_hidden()
+            .bg(rgb(theme::bg()))
+            .border_1()
+            .border_color(rgb(theme::line()))
+            .flex()
+            .items_center()
+            .justify_center()
+            .map(|d| {
+                if is_local {
+                    d.child(gpui::svg().path("icons/icon-folder.svg").size(u(size * 0.55)).text_color(rgb(theme::accent_text())))
+                } else if let Some(image) = icon {
+                    d.child(img(image).size_full().object_fit(gpui::ObjectFit::Cover))
+                } else {
+                    d.text_size(u(size * 0.42)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::muted())).child(initial)
+                }
+            })
+            .into_any_element()
+    }
+
+    fn source_row(&mut self, key: SharedString, s: &SourceInfo, is_pinned: bool, is_nsfw: bool, cx: &mut Context<Self>) -> AnyElement {
+        let icon = self.source_icon(s, 36., cx);
+        let id = s.id.clone();
+        let id_latest = s.id.clone();
+        let pkg = s.pkg.clone();
+        let is_local = s.id == crate::local::SOURCE_ID;
+        let lang = lang_label(&s.lang);
+        let supports_latest = s.supports_latest;
+        div()
+            .id(key)
+            .h(u(56.))
+            .px(u(12.))
+            .rounded(u(ui::CARD_RADIUS))
+            .bg(rgb(theme::surface()))
+            .border_1()
+            .border_color(rgb(theme::rule()))
+            .flex()
+            .items_center()
+            .gap(u(12.))
+            .cursor_pointer()
+            .hover(|st| st.bg(rgb(theme::hover())).border_color(rgb(theme::line())))
+            .child(icon)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(u(2.))
+                    .child(div().text_size(u(14.)).font_weight(FontWeight::MEDIUM).text_color(rgb(theme::text())).truncate().child(s.name.clone()))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(u(6.))
+                            .text_size(u(12.))
+                            .text_color(rgb(theme::faint()))
+                            .child(lang)
+                            .when(is_nsfw, |d| {
+                                d.child(
+                                    div()
+                                        .px(u(6.))
+                                        .py(u(1.))
+                                        .rounded(u(8.))
+                                        .bg(theme::with_alpha(theme::accent(), 0x22))
+                                        .text_size(u(10.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(theme::accent_text()))
+                                        .child("18+"),
+                                )
+                            }),
+                    ),
+            )
+            .when(supports_latest, |d| {
+                d.child(
+                    div()
+                        .id(SharedString::from(format!("src-latest-{}", s.id)))
+                        .px(u(12.))
+                        .h(u(ui::CHIP_H))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .border_1()
+                        .border_color(rgb(theme::line()))
+                        .text_size(u(12.))
+                        .text_color(rgb(theme::muted()))
+                        .hover(|st| st.bg(rgb(theme::hover())).text_color(rgb(theme::text())))
+                        .child("Latest")
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.stop_propagation();
+                            cx.emit(SelectSource { id: id_latest.clone(), latest: true });
+                        })),
+                )
+            })
+            .when(!is_local, |d| {
+                d.child(
+                    div()
+                        .id(SharedString::from(format!("src-pin-{}", s.id)))
+                        .size(u(ui::BTN_H))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(|st| st.bg(rgb(theme::hover())))
+                        .child(gpui::svg().path("icons/pin.svg").size(u(14.)).text_color(rgb(if is_pinned { theme::accent_text() } else { theme::faint() })))
+                        .tooltip(move |_, cx| cx.new(|_| crate::Tip(if is_pinned { "Unpin source" } else { "Pin source" }.into())).into())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.store.update(cx, |st, cx| st.edit_prefs(cx, |p| p.toggle_pin(&pkg)));
+                            cx.notify();
+                        })),
+                )
+            })
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.emit(SelectSource { id: id.clone(), latest: false });
+            }))
+            .into_any_element()
+    }
+
+    fn section_header(title: impl Into<SharedString>, count: usize) -> gpui::Div {
+        div()
+            .pt(u(20.))
+            .pb(u(8.))
+            .px(u(12.))
+            .child(ui::section_label(title, Some(count)))
+    }
+
+    fn filter_drawer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.filter_open {
+            return None;
+        }
+        let (all_sources, nsfw_hidden) = {
+            let reg = self.registry.read(cx);
+            let store = self.store.read(cx);
+            let mut by_lang: BTreeMap<String, Vec<(String, String, String, bool)>> = BTreeMap::new();
+            let mut langs_cache: HashMap<String, Vec<String>> = HashMap::new();
+            for s in &reg.sources {
+                if store.hides(Area::Sources, &s.id) {
+                    continue;
+                }
+                let enabled = store
+                    .languages(&s.pkg)
+                    .map(|l| l.iter().any(|x| x == &s.lang))
+                    .unwrap_or_else(|| {
+                        let avail = langs_cache.entry(s.pkg.clone()).or_insert_with(|| reg.languages(&s.pkg));
+                        if avail.iter().any(|x| x == "en") { s.lang == "en" } else { true }
+                    });
+                by_lang.entry(s.lang.clone()).or_default().push((s.pkg.clone(), s.name.clone(), s.lang.clone(), enabled));
+            }
+            for list in by_lang.values_mut() {
+                list.sort_by_cached_key(|(_, name, _, _)| name.to_lowercase());
+            }
+            (by_lang, store.prefs().nsfw.get(Area::Sources))
+        };
+        let drawer = div()
+            .id("sources-filter-drawer")
+            .occlude()
+            .w(u(380.))
+            .max_w_full()
+            .h_full()
+            .bg(rgb(theme::surface()))
+            .border_l_1()
+            .border_color(rgb(theme::line()))
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .px(u(20.))
+                    .py(u(16.))
+                    .border_b_1()
+                    .border_color(rgb(theme::rule()))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(div().text_size(u(16.)).font_weight(FontWeight::SEMIBOLD).child("Enabled sources"))
+                    .child(small_button("sf-close", "Close", false).on_click(cx.listener(|this, _, _, cx| {
+                        this.filter_open = false;
+                        cx.notify();
+                    }))),
+            )
+            .child(
+                div()
+                    .px(u(20.))
+                    .py(u(12.))
+                    .border_b_1()
+                    .border_color(rgb(theme::rule()))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(div().text_size(u(13.)).text_color(rgb(theme::body())).child("Hide 18+ sources"))
+                    .child(small_button("sf-nsfw", if nsfw_hidden { "Hidden" } else { "Shown" }, nsfw_hidden).on_click(cx.listener(|this, _, _, cx| {
+                        this.store.update(cx, |s, cx| {
+                            s.edit_prefs(cx, |p| {
+                                let next = !p.nsfw.get(Area::Sources);
+                                p.nsfw.sources = next;
+                                if !next {
+                                    p.nsfw.all = false;
+                                }
+                            });
+                        });
+                        cx.notify();
+                    }))),
+            )
+            .child(
+                div()
+                    .id("sf-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.filter_scroll)
+                    .px(u(12.))
+                    .py(u(8.))
+                    .children(all_sources.into_iter().map(|(lang, items)| {
+                        div()
+                            .pb(u(10.))
+                            .child(
+                                div()
+                                    .px(u(8.))
+                                    .py(u(6.))
+                                    .child(ui::section_label(lang_label(&lang), None)),
+                            )
+                            .children(items.into_iter().enumerate().map(|(idx, (pkg, name, lg, enabled))| {
+                                div()
+                                    .id(SharedString::from(format!("sf-{lg}-{idx}-{pkg}")))
+                                    .px(u(10.))
+                                    .py(u(7.))
+                                    .rounded(u(7.))
+                                    .flex()
+                                    .items_center()
+                                    .gap(u(10.))
+                                    .cursor_pointer()
+                                    .hover(|st| st.bg(rgb(theme::hover())))
+                                    .child(
+                                        div()
+                                            .size(u(16.))
+                                            .rounded(u(4.))
+                                            .border_1()
+                                            .border_color(rgb(if enabled { theme::accent() } else { theme::line() }))
+                                            .bg(rgb(if enabled { theme::accent() } else { theme::bg() }))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .when(enabled, |d| d.child(crate::check(11., theme::on(theme::accent())))),
+                                    )
+                                    .child(div().flex_1().min_w_0().truncate().text_size(u(13.)).text_color(rgb(theme::text())).child(name))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let avail = this.registry.read(cx).languages(&pkg);
+                                        this.store.update(cx, |s, cx| {
+                                            let mut cur = s
+                                                .languages(&pkg)
+                                                .cloned()
+                                                .unwrap_or_else(|| if avail.iter().any(|l| l == "en") { vec!["en".into()] } else { avail });
+                                            if enabled {
+                                                cur.retain(|x| x != &lg);
+                                            } else if !cur.contains(&lg) {
+                                                cur.push(lg.clone());
+                                            }
+                                            s.set_languages(&pkg, cur, cx);
+                                        });
+                                        cx.notify();
+                                    }))
+                            }))
+                    })),
+            );
+        Some(
+            div()
+                .id("sf-overlay")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .bg(theme::scrim(0x70))
+                .flex()
+                .justify_end()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.filter_open = false;
+                    cx.notify();
+                }))
+                .child(drawer)
+                .into_any_element(),
+        )
+    }
+
+    fn grid_rows(cols: usize, mut cards: Vec<AnyElement>) -> gpui::Div {
+        let mut wrap = div().w_full().flex().flex_col().gap(u(8.)).px(u(12.));
+        while !cards.is_empty() {
+            let take = cols.min(cards.len());
+            let items: Vec<AnyElement> = cards.drain(..take).collect();
+            let mut row = div().w_full().flex().gap(u(8.));
+            for el in items {
+                row = row.child(div().flex_1().min_w_0().child(el));
+            }
+            for _ in take..cols {
+                row = row.child(div().flex_1().min_w_0());
+            }
+            wrap = wrap.child(row);
+        }
+        wrap
+    }
+
+    fn render_migrate(&mut self, src_cols: usize, cx: &mut Context<Self>) -> AnyElement {
+        let mut by_source: HashMap<String, Vec<Series>> = HashMap::new();
+        {
+            let store = self.store.read(cx);
+            for s in store.library() {
+                if !store.hides_series(Area::Library, s) {
+                    by_source.entry(s.source.clone()).or_default().push(s.clone());
+                }
+            }
+        }
+        let q = self.query.clone();
+        let mut groups: Vec<MigrateGroup> = {
+            let reg = self.registry.read(cx);
+            by_source
+                .into_iter()
+                .filter_map(|(id, series)| {
+                    let name = series[0].source_name.clone();
+                    let missing = !reg.source_or_saved(&id, &name).installed;
+                    if self.missing_only && !missing {
+                        return None;
+                    }
+                    if !q.is_empty() && !name.to_lowercase().contains(&q) {
+                        return None;
+                    }
+                    let info = reg.sources.iter().find(|s| s.id == id);
+                    let icon_url = info.and_then(|s| reg.icon_url(&s.pkg)).map(str::to_string);
+                    let lang = info.map(|s| lang_label(&s.lang)).unwrap_or_else(|| if missing { "Uninstalled".into() } else { String::new() });
+                    Some(MigrateGroup { name, missing, icon_url, lang, series })
+                })
+                .collect()
+        };
+        groups.sort_by_cached_key(|g| {
+            (
+                !g.missing,
+                if self.sort_by_count { std::cmp::Reverse(g.series.len()) } else { std::cmp::Reverse(0) },
+                g.name.to_lowercase(),
+            )
+        });
+        let rows: Vec<AnyElement> = groups
+            .into_iter()
+            .enumerate()
+            .map(|(idx, g)| {
+                let count = g.series.len();
+                let icon = self.covers.get(&self.cache, Some(Fetch::Icon), g.icon_url.as_deref(), |v: &mut SourcesView| &mut v.covers, cx);
+                let initial = g.name.chars().next().unwrap_or('?').to_uppercase().to_string();
+                let list = g.series;
+                div()
+                    .id(SharedString::from(format!("mig-src-{idx}")))
+                    .h(u(56.))
+                    .px(u(12.))
+                    .rounded(u(ui::CARD_RADIUS))
+                    .bg(rgb(theme::surface()))
+                    .border_1()
+                    .border_color(rgb(theme::rule()))
+                    .flex()
+                    .items_center()
+                    .gap(u(12.))
+                    .cursor_pointer()
+                    .hover(|st| st.bg(rgb(theme::hover())).border_color(rgb(theme::line())))
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(u(36.))
+                            .rounded(u(8.))
+                            .overflow_hidden()
+                            .bg(rgb(theme::bg()))
+                            .border_1()
+                            .border_color(rgb(if g.missing { theme::accent() } else { theme::line() }))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .map(|d| match icon {
+                                Some(image) => d.child(img(image).size_full().object_fit(gpui::ObjectFit::Cover)),
+                                None => d.text_size(u(14.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(if g.missing { theme::accent_text() } else { theme::muted() })).child(if g.missing { "!".into() } else { initial }),
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(u(2.))
+                            .child(div().text_size(u(14.)).font_weight(FontWeight::MEDIUM).truncate().child(g.name))
+                            .child(div().text_size(u(12.)).text_color(rgb(if g.missing { theme::accent_text() } else { theme::faint() })).child(g.lang)),
+                    )
+                    .child(ui::badge_count(count.to_string(), g.missing))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(MigrateSource(list.clone()));
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+
+        let is_empty = rows.is_empty();
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .px(u(ui::PAGE_PAD))
+                    .pt(u(14.))
+                    .pb(u(10.))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(u(10.))
+                    .child(div().flex_1().min_w(u(200.)).max_w(u(360.)).child(self.search.clone()))
+                    .child(small_button("mig-missing", "Missing only", self.missing_only).on_click(cx.listener(|this, _, _, cx| {
+                        this.missing_only = !this.missing_only;
+                        cx.notify();
+                    })))
+                    .child(small_button("mig-sort", if self.sort_by_count { "Sort: Count" } else { "Sort: A–Z" }, false).on_click(cx.listener(|this, _, _, cx| {
+                        this.sort_by_count = !this.sort_by_count;
+                        cx.notify();
+                    }))),
+            )
+            .child(
+                div()
+                    .id("mig-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .px(u(ui::PAGE_PAD - 12.))
+                    .pb(u(32.))
+                    .when(is_empty, |d| {
+                        d.child(ui::empty_state(
+                            "icons/icon-folder.svg",
+                            if self.missing_only { "No missing sources" } else { "No matching sources" },
+                            if self.missing_only { "All library sources are installed." } else { "Try clearing your search filter." },
+                            None,
+                        ))
+                    })
+                    .when(!is_empty, |d| d.child(Self::grid_rows(src_cols, rows))),
+            )
+            .child(crate::scrollbar(self.scroll.clone()))
+            .into_any_element()
+    }
+}
+
+impl Render for SourcesView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let content_w = crate::content_width(window) / crate::zoom();
+        let src_cols = if content_w >= 1120. { 3usize } else if content_w >= 720. { 2usize } else { 1usize };
+        if self.migrate_mode {
+            return div().relative().size_full().child(self.render_migrate(src_cols, cx));
+        }
+        let (all, pinned_pkgs, nsfw_ids, recent_ids, incognito, ready, status) = {
+            let reg = self.registry.read(cx);
+            let store = self.store.read(cx);
+            let p = store.prefs();
+            (
+                reg.browsable(store),
+                p.pinned.clone(),
+                p.nsfw_sources.clone(),
+                p.library_options.recent_sources.clone(),
+                p.incognito,
+                reg.ready,
+                reg.status.clone(),
+            )
+        };
+        let q = self.query.clone();
+        let filtered: Vec<SourceInfo> = all
+            .into_iter()
+            .filter(|s| q.is_empty() || s.name.to_lowercase().contains(&q) || s.lang.to_lowercase().contains(&q))
+            .collect();
+        let recent: Vec<SourceInfo> = if incognito || !q.is_empty() {
+            vec![]
+        } else {
+            recent_ids.iter().filter_map(|id| filtered.iter().find(|s| &s.id == id).cloned()).collect()
+        };
+        let pinned: Vec<SourceInfo> = filtered.iter().filter(|s| pinned_pkgs.contains(&s.pkg)).cloned().collect();
+        let mut by_lang: BTreeMap<String, Vec<SourceInfo>> = BTreeMap::new();
+        for s in &filtered {
+            if !pinned_pkgs.contains(&s.pkg) {
+                by_lang.entry(s.lang.clone()).or_default().push(s.clone());
+            }
+        }
+        for list in by_lang.values_mut() {
+            list.sort_by_cached_key(|s| s.name.to_lowercase());
+        }
+
+        let mut body = div().w_full().flex().flex_col().gap(u(2.));
+        if !recent.is_empty() {
+            body = body.child(Self::section_header("Last used", recent.len()));
+            let mut cards = Vec::with_capacity(recent.len());
+            for (i, s) in recent.iter().enumerate() {
+                cards.push(self.source_row(format!("rec-src-{i}").into(), s, pinned_pkgs.contains(&s.pkg), nsfw_ids.contains(&s.id), cx));
+            }
+            body = body.child(Self::grid_rows(src_cols, cards));
+        }
+        if !pinned.is_empty() {
+            body = body.child(Self::section_header("Pinned", pinned.len()));
+            let mut cards = Vec::with_capacity(pinned.len());
+            for (i, s) in pinned.iter().enumerate() {
+                cards.push(self.source_row(format!("pin-src-{i}").into(), s, true, nsfw_ids.contains(&s.id), cx));
+            }
+            body = body.child(Self::grid_rows(src_cols, cards));
+        }
+        let mut lang_order: Vec<String> = by_lang.keys().cloned().collect();
+        lang_order.sort_by_key(|l| (l != "all", l != "en", l == "local", lang_label(l)));
+        for lg in lang_order {
+            if let Some(list) = by_lang.remove(&lg) {
+                body = body.child(Self::section_header(lang_label(&lg), list.len()));
+                let mut cards = Vec::with_capacity(list.len());
+                for (i, s) in list.iter().enumerate() {
+                    cards.push(self.source_row(format!("lg-{lg}-{i}").into(), s, false, nsfw_ids.contains(&s.id), cx));
+                }
+                body = body.child(Self::grid_rows(src_cols, cards));
+            }
+        }
+
+        let empty = filtered.is_empty();
+        div()
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .px(u(ui::PAGE_PAD))
+                    .pt(u(14.))
+                    .pb(u(10.))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(u(10.))
+                    .child(div().flex_1().min_w(u(200.)).max_w(u(360.)).child(self.search.clone()))
+                    .child(small_button("src-filter-btn", "Sources filter", self.filter_open).on_click(cx.listener(|this, _, _, cx| {
+                        this.filter_open = true;
+                        cx.notify();
+                    }))),
+            )
+            .child(
+                div()
+                    .id("sources-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .px(u(ui::PAGE_PAD - 12.))
+                    .pb(u(32.))
+                    .when(empty, |d| {
+                        d.child(ui::empty_state(
+                            "icons/search.svg",
+                            if !ready { "Loading sources…" } else if !q.is_empty() { "No sources match" } else { "No sources installed" },
+                            if !ready {
+                                status.to_string()
+                            } else if !q.is_empty() {
+                                "Try clearing your search filter.".to_string()
+                            } else {
+                                "Open the Extensions tab above to add a repo and install sources.".to_string()
+                            },
+                            None,
+                        ))
+                    })
+                    .when(!empty, |d| d.child(body)),
+            )
+            .child(crate::scrollbar(self.scroll.clone()))
+            .children(self.filter_drawer(cx))
+    }
+}

@@ -37,6 +37,7 @@ mod segmented;
 mod settings;
 mod sidebar;
 mod solver;
+mod sources;
 mod stats;
 mod store;
 mod sync;
@@ -110,7 +111,8 @@ pub const SLIDE: std::time::Duration = std::time::Duration::from_millis(240);
 
 struct Assets;
 
-const ICONS: [(&str, &[u8]); 31] = [
+const ICONS: [(&str, &[u8]); 32] = [
+    ("icons/icon-folder.svg", include_bytes!("../assets/icons/icon-folder.svg")),
     ("icons/archive.svg", include_bytes!("../assets/icons/archive.svg")),
     ("icons/upload.svg", include_bytes!("../assets/icons/upload.svg")),
     ("icons/eye.svg", include_bytes!("../assets/icons/eye.svg")),
@@ -573,13 +575,32 @@ pub(crate) fn open_folder(path: &std::path::Path) {
     let _ = std::process::Command::new("xdg-open").arg(path).spawn();
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BrowseSub {
+    Sources,
+    Extensions,
+    Migrate,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DownloadsSub {
+    Queue,
+    Downloaded,
+}
+
 struct Root {
     cache: Entity<ImageCache>,
     store: Entity<Store>,
     registry: Entity<Registry>,
     tab: Tab,
+    browse_sub: BrowseSub,
+    browse_in_source: bool,
+    downloads_sub: DownloadsSub,
+    browse_tabs: segmented::Segmented,
+    downloads_tabs: segmented::Segmented,
     library: Entity<Library>,
     browse: Entity<Browse>,
+    sources_view: Entity<sources::SourcesView>,
     global: Entity<global::GlobalSearch>,
     catalog: Option<Entity<Catalog>>,
     history: Option<Entity<History>>,
@@ -634,6 +655,7 @@ impl Root {
         registry.update(cx, |r, cx| r.load_cached_index(repos, cx));
         let library = cx.new(|cx| Library::new(store.clone(), registry.clone(), cache.clone(), cx));
         let browse = cx.new(|cx| Browse::new(registry.clone(), store.clone(), cache.clone(), cx));
+        let sources_view = cx.new(|cx| sources::SourcesView::new(registry.clone(), store.clone(), cache.clone(), cx));
         let global = cx.new(|cx| global::GlobalSearch::new(registry.clone(), store.clone(), cache.clone(), cx));
         let menu = menu::init(store.clone(), cx);
         let subs = vec![
@@ -645,10 +667,15 @@ impl Root {
             cx.subscribe_in(&menu, window, |this, _, ev: &Resume, window, cx| this.resume(ev, window, cx)),
             cx.observe(&registry, |this, _, cx| this.sync_nsfw(cx)),
             cx.subscribe_in(&browse, window, |this, _, ev: &OpenManga, window, cx| this.open_manga(ev, window, cx)),
+            cx.subscribe_in(&sources_view, window, |this, _, ev: &sources::SelectSource, window, cx| {
+                this.open_source_view(&ev.id, ev.latest, window, cx);
+            }),
+            cx.subscribe_in(&sources_view, window, |this, _, ev: &sources::MigrateSource, window, cx| {
+                this.open_mass_migrate(ev.0.clone(), window, cx);
+            }),
             cx.subscribe_in(&global, window, |this, _, ev: &OpenManga, window, cx| this.open_manga(ev, window, cx)),
             cx.subscribe_in(&global, window, |this, _, ev: &global::SeeAll, window, cx| {
-                this.show(Tab::Browse, window, cx);
-                this.browse.update(cx, |b, cx| b.search_for(&ev.source_id, ev.query.clone(), cx));
+                this.open_source_search(&ev.source_id, ev.query.clone(), window, cx);
             }),
             cx.subscribe_in(&library, window, |this, _, ev: &OpenManga, window, cx| this.open_manga(ev, window, cx)),
             cx.subscribe_in(&library, window, |this, _, ev: &Resume, window, cx| this.resume(ev, window, cx)),
@@ -714,7 +741,46 @@ impl Root {
             }
         })
         .detach();
-        let mut root = Root { cache, store, registry, tab, library, browse, global, catalog: None, history: None, feed: None, stats: None, saved: None, settings: None, manga: None, migrate: None, reader: None, menu, palette: None, shortcuts_open: false, check: None, check_sub: None, ext_check: None, banner, closing: None, panel_moves: 0, sidebar_moves: 0, pin_menu: None, side_moves: Default::default(), side_scroll: Default::default(), icons: Default::default(), focus, _subs: subs };
+        let mut root = Root {
+            cache,
+            store,
+            registry,
+            tab,
+            browse_sub: BrowseSub::Sources,
+            browse_in_source: false,
+            downloads_sub: DownloadsSub::Queue,
+            browse_tabs: segmented::Segmented::new(&["Sources", "Extensions", "Migrate"], 0),
+            downloads_tabs: segmented::Segmented::new(&["Queue", "Downloaded"], 0),
+            library,
+            browse,
+            sources_view,
+            global,
+            catalog: None,
+            history: None,
+            feed: None,
+            stats: None,
+            saved: None,
+            settings: None,
+            manga: None,
+            migrate: None,
+            reader: None,
+            menu,
+            palette: None,
+            shortcuts_open: false,
+            check: None,
+            check_sub: None,
+            ext_check: None,
+            banner,
+            closing: None,
+            panel_moves: 0,
+            sidebar_moves: 0,
+            pin_menu: None,
+            side_moves: Default::default(),
+            side_scroll: Default::default(),
+            icons: Default::default(),
+            focus,
+            _subs: subs,
+        };
         // Start the same way tabs switch, so each screen's events are heard
         root.show(tab, window, cx);
         root
@@ -756,17 +822,69 @@ impl Root {
         cx.refresh_windows();
     }
 
+    fn open_source_view(&mut self, id: &str, latest: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.browse_sub = BrowseSub::Sources;
+        self.browse_in_source = true;
+        self.browse_tabs.pick(0);
+        self.sources_view.update(cx, |s, cx| s.set_migrate_mode(false, cx));
+        self.show(Tab::Browse, window, cx);
+        self.browse.update(cx, |b, cx| {
+            if latest {
+                b.select_latest(id, cx);
+            } else {
+                b.select(id, cx);
+            }
+        });
+    }
+
+    fn open_source_search(&mut self, id: &str, query: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.browse_sub = BrowseSub::Sources;
+        self.browse_in_source = true;
+        self.browse_tabs.pick(0);
+        self.sources_view.update(cx, |s, cx| s.set_migrate_mode(false, cx));
+        self.show(Tab::Browse, window, cx);
+        self.browse.update(cx, |b, cx| b.search_for(id, query, cx));
+    }
+
     fn show(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         if self.reader.is_some() {
             self.close_reader(window, cx);
         }
         self.shortcuts_open = false;
-        self.tab = tab;
+        let effective = match tab {
+            Tab::Extensions => {
+                self.browse_sub = BrowseSub::Extensions;
+                self.browse_in_source = false;
+                self.browse_tabs.pick(1);
+                Tab::Browse
+            }
+            Tab::Saved => {
+                self.downloads_sub = DownloadsSub::Downloaded;
+                self.downloads_tabs.pick(1);
+                Tab::Downloads
+            }
+            Tab::Downloads => {
+                self.downloads_sub = DownloadsSub::Queue;
+                self.downloads_tabs.pick(0);
+                Tab::Downloads
+            }
+            Tab::Browse => {
+                if self.tab != Tab::Browse {
+                    self.browse_sub = BrowseSub::Sources;
+                    self.browse_in_source = false;
+                    self.browse_tabs.pick(0);
+                    self.sources_view.update(cx, |s, cx| s.set_migrate_mode(false, cx));
+                }
+                Tab::Browse
+            }
+            other => other,
+        };
+        self.tab = effective;
         self.menu.update(cx, |m, cx| m.close(cx));
         self.library.update(cx, |l, cx| {
             l.close_errors(cx);
-            l.updates_page = tab == Tab::Updates;
-            // Recount on coming back, in case files changed outside Nano
+            l.updates_page = effective == Tab::Updates;
+            // Recount on coming back, in case files changed outside Nano+
             l.invalidate_downloads();
             cx.notify();
         });
@@ -790,8 +908,7 @@ impl Root {
                 let feed = cx.new(|cx| feed::Feed::new(registry, store, cache, cx));
                 self._subs.push(cx.subscribe_in(&feed, window, |this, _, ev: &OpenManga, window, cx| this.open_manga(ev, window, cx)));
                 self._subs.push(cx.subscribe_in(&feed, window, |this, _, ev: &global::SeeAll, window, cx| {
-                    this.show(Tab::Browse, window, cx);
-                    this.browse.update(cx, |b, cx| b.search_for(&ev.source_id, ev.query.clone(), cx));
+                    this.open_source_search(&ev.source_id, ev.query.clone(), window, cx);
                 }));
                 self.feed = Some(feed);
             }
@@ -995,6 +1112,136 @@ impl Root {
         )
     }
 
+    fn browse_shell(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if self.browse_sub == BrowseSub::Sources && self.browse_in_source {
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .flex_none()
+                        .px(u(ui::PAGE_PAD))
+                        .pt(u(16.))
+                        .flex()
+                        .items_center()
+                        .child(
+                            crate::catalog::small_button("back-to-sources", "‹ Sources", false).h(u(32.)).rounded(u(16.)).on_click(cx.listener(|this, _, _, cx| {
+                                this.browse_in_source = false;
+                                cx.notify();
+                            })),
+                        ),
+                )
+                .child(div().flex_1().min_h_0().child(self.browse.clone()))
+                .into_any_element();
+        }
+        let ext_updates = self.registry.read(cx).update_count();
+        let note = match self.browse_sub {
+            BrowseSub::Sources => format!("{} sources", self.registry.read(cx).browsable(self.store.read(cx)).len()),
+            BrowseSub::Extensions if ext_updates > 0 => format!("{ext_updates} updates"),
+            BrowseSub::Extensions => format!("{} installed", self.registry.read(cx).installed.len()),
+            BrowseSub::Migrate => "select a source".into(),
+        };
+        let body: AnyElement = match self.browse_sub {
+            BrowseSub::Sources | BrowseSub::Migrate => self.sources_view.clone().into_any_element(),
+            BrowseSub::Extensions => self.catalog.clone().map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element()),
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex_none()
+                    .px(u(ui::PAGE_PAD))
+                    .pt(u(ui::TOP_PAD))
+                    .pb(u(12.))
+                    .border_b_1()
+                    .border_color(rgb(theme::rule()))
+                    .flex()
+                    .flex_wrap()
+                    .items_end()
+                    .gap(u(14.))
+                    .child(div().flex_1().min_w(u(180.)).child(heading("Browse", note)))
+                    .child(
+                        self.browse_tabs.render("browse-hub-tabs", cx.listener(|this, i: &usize, window, cx| {
+                            this.browse_tabs.pick(*i);
+                            this.browse_in_source = false;
+                            let sub = [BrowseSub::Sources, BrowseSub::Extensions, BrowseSub::Migrate][*i];
+                            this.browse_sub = sub;
+                            this.sources_view.update(cx, |s, cx| s.set_migrate_mode(sub == BrowseSub::Migrate, cx));
+                            if sub == BrowseSub::Extensions {
+                                this.show(Tab::Extensions, window, cx);
+                            } else {
+                                cx.notify();
+                            }
+                        })),
+                    )
+                    .child(
+                        div()
+                            .id("browse-global-search")
+                            .h(u(40.))
+                            .px(u(16.))
+                            .rounded(u(20.))
+                            .border_1()
+                            .border_color(rgb(theme::line()))
+                            .bg(rgb(theme::surface()))
+                            .flex()
+                            .items_center()
+                            .gap(u(8.))
+                            .cursor_pointer()
+                            .text_size(u(13.))
+                            .text_color(rgb(theme::muted()))
+                            .hover(|s| s.bg(rgb(theme::hover())).text_color(rgb(theme::text())))
+                            .child(search_icon())
+                            .child("Search all sources…")
+                            .on_click(cx.listener(|this, _, window, cx| this.show(Tab::Search, window, cx))),
+                    ),
+            )
+            .child(div().flex_1().min_h_0().child(body))
+            .into_any_element()
+    }
+
+    fn downloads_shell(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let (active, failed) = downloads::get(cx).read(cx).counts();
+        let note = match (self.downloads_sub, active, failed) {
+            (DownloadsSub::Queue, 0, 0) => "nothing queued".into(),
+            (DownloadsSub::Queue, a, 0) => format!("{a} in queue"),
+            (DownloadsSub::Queue, a, f) => format!("{a} in queue · {f} failed"),
+            (DownloadsSub::Downloaded, _, _) => "offline library".into(),
+        };
+        let body: AnyElement = match self.downloads_sub {
+            DownloadsSub::Queue => downloads::get(cx).into_any_element(),
+            DownloadsSub::Downloaded => self.saved.clone().map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element()),
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex_none()
+                    .px(u(ui::PAGE_PAD))
+                    .pt(u(ui::TOP_PAD))
+                    .pb(u(12.))
+                    .border_b_1()
+                    .border_color(rgb(theme::rule()))
+                    .flex()
+                    .flex_wrap()
+                    .items_end()
+                    .gap(u(14.))
+                    .child(div().flex_1().min_w(u(180.)).child(heading("Downloads", note)))
+                    .child(
+                        self.downloads_tabs.render("downloads-hub-tabs", cx.listener(|this, i: &usize, window, cx| {
+                            this.downloads_tabs.pick(*i);
+                            this.show(if *i == 0 { Tab::Downloads } else { Tab::Saved }, window, cx);
+                        })),
+                    ),
+            )
+            .child(div().flex_1().min_h_0().child(body))
+            .into_any_element()
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn open_reader(
         &mut self,
@@ -1077,11 +1324,9 @@ impl Root {
         let screen: AnyElement = match self.tab {
             _ if self.migrate.is_some() => self.migrate.as_ref().unwrap().0.clone().into_any_element(),
             Tab::Library | Tab::Updates => self.library.clone().into_any_element(),
-            Tab::Browse => self.browse.clone().into_any_element(),
+            Tab::Browse | Tab::Extensions => self.browse_shell(cx),
             Tab::Search => self.global.clone().into_any_element(),
-            Tab::Downloads => downloads::get(cx).into_any_element(),
-            Tab::Saved => self.saved.clone().map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element()),
-            Tab::Extensions => self.catalog.clone().map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element()),
+            Tab::Downloads | Tab::Saved => self.downloads_shell(cx),
             Tab::History => self.history.clone().map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element()),
             Tab::Feed => self.feed.clone().map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element()),
             Tab::Stats => self.stats.clone().map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element()),

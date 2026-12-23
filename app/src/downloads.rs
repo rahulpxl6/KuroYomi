@@ -562,7 +562,7 @@ async fn download(job: &Job, this: &gpui::WeakEntity<Downloads>, cx: &mut AsyncA
 
 impl gpui::Render for Downloads {
     fn render(&mut self, _: &mut gpui::Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
-        use crate::{theme, heading, u};
+        use crate::{theme, ui, u};
         use gpui::{InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, relative, rgb};
         let failed = self.states.values().filter(|s| matches!(s, State::Failed(_))).count();
         let note = match (self.queue.len(), failed, self.paused) {
@@ -617,72 +617,41 @@ impl gpui::Render for Downloads {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .px(u(40.))
-            .pt(u(32.))
+            .px(u(ui::PAGE_PAD))
+            .pt(u(14.))
             .pb(u(40.))
             .child(
                 div()
                     .flex()
-                    .items_end()
-                    .gap_3()
-                    .child(div().flex_1().child(heading("Downloads", note)))
+                    .items_center()
+                    .gap(u(10.))
+                    .child(div().flex_1().min_w(u(120.)).font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(theme::faint())).child(if empty { String::new() } else { note }))
                     .when(!empty, |d| d.child(button("pause-queue", if self.paused { "Resume" } else { "Pause" }).on_click(cx.listener(|this, _, _, cx| this.toggle_pause(cx)))))
                     .when(failed > 0, |d| d.child(button("retry", "Retry failed").on_click(cx.listener(|this, _, _, cx| this.retry(cx)))))
                     .when(!empty, |d| d.child(button("cancel-all", "Cancel all").on_click(cx.listener(|this, _, _, cx| this.cancel_all(cx)))))
-                    .child(button("open-folder", "Open folder").on_click(|_, _, cx| {
-                        if let Some(dir) = dir() {
-                            let _ = std::fs::create_dir_all(&dir);
-                            cx.open_with_system(&dir);
-                        }
-                    })),
+                    .when(!empty, |d| {
+                        d.child(button("open-folder", "Open folder").on_click(|_, _, cx| {
+                            if let Some(dir) = dir() {
+                                let _ = std::fs::create_dir_all(&dir);
+                                cx.open_with_system(&dir);
+                            }
+                        }))
+                    }),
             )
             .child(div().pt(u(20.)).children(rows))
             .when(empty, |d| {
-                d.child(
-                    div()
-                        .w_full()
-                        .pt(u(40.))
-                        .flex()
-                        .justify_center()
-                        .child(
-                            div()
-                                .w(u(460.))
-                                .max_w_full()
-                                .p(u(28.))
-                                .rounded(u(14.))
-                                .bg(rgb(theme::surface()))
-                                .border_1()
-                                .border_color(rgb(theme::border()))
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .gap(u(12.))
-                                .child(
-                                    div()
-                                        .size(u(44.))
-                                        .rounded(u(12.))
-                                        .bg(rgb(theme::bg()))
-                                        .border_1()
-                                        .border_color(rgb(theme::line()))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .child(gpui::svg().path("icons/download.svg").size(u(20.)).text_color(rgb(theme::accent_text()))),
-                                )
-                                .child(div().text_size(u(16.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(theme::text())).child("Download queue is empty"))
-                                .child(div().text_size(u(13.)).text_color(rgb(theme::muted())).text_center().child("Right-click a chapter on a series page or use Download unread. Files stay in Mihon's folder layout."))
-                                .child(
-                                    div()
-                                        .pt(u(4.))
-                                        .child(button("empty-open-folder", "Open downloads folder").on_click(|_, _, cx| {
-                                            if let Some(dir) = dir() {
-                                                let _ = std::fs::create_dir_all(&dir);
-                                                cx.open_with_system(&dir);
-                                            }
-                                        })),
-                                ),
-                        ),
-                )
+                let btn = button("empty-open-folder", "Open downloads folder").on_click(|_, _, cx| {
+                    if let Some(dir) = dir() {
+                        let _ = std::fs::create_dir_all(&dir);
+                        cx.open_with_system(&dir);
+                    }
+                });
+                d.child(ui::empty_state(
+                    "icons/download.svg",
+                    "Download queue is empty",
+                    "Right-click a chapter on a series page or use Download unread. Files stay in Mihon's folder layout.",
+                    Some(gpui::IntoElement::into_any_element(btn)),
+                ))
             });
         div().size_full().child(page).child(crate::scrollbar(self.scroll.clone()))
     }
