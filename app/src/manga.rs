@@ -1592,27 +1592,31 @@ impl MangaView {
                 div()
                     .w_full()
                     .flex()
-                    .flex_wrap()
                     .items_center()
                     .gap(u(6.))
                     .children([(false, "Source title"), (true, "Ch. number")].map(|(value, label)| {
-                        crate::catalog::chip(label, label, value == numbers).on_click(cx.listener(move |this, _, _, cx| {
-                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.chapter_numbers = value));
-                            this.changed(cx);
-                        }))
+                        crate::catalog::chip(label, label, value == numbers)
+                            .px(u(8.))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.chapter_numbers = value));
+                                this.changed(cx);
+                            }))
                     }))
                     .child(div().flex_1())
-                    .child(crate::catalog::chip("ch-default", "Set as default", saved_default)
+                    .child(crate::catalog::chip("ch-default", "Set default", saved_default)
+                        .px(u(8.))
                         .on_click(cx.listener(|this, _, _, cx| {
                             let label = this.ch_filter.label();
                             this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.chapter_filter = label.into()));
                             this.changed(cx);
                         })))
-                    .child(crate::catalog::chip("ch-reset", "Reset", false).on_click(cx.listener(|this, _, _, cx| {
-                        this.ch_filter = ChapterFilter::All;
-                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.chapter_filter.clear()));
-                        this.changed(cx);
-                    }))),
+                    .child(crate::catalog::chip("ch-reset", "Reset", false)
+                        .px(u(8.))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.ch_filter = ChapterFilter::All;
+                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.chapter_filter.clear()));
+                            this.changed(cx);
+                        }))),
             );
         div()
             .w_full()

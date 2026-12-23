@@ -3068,7 +3068,6 @@ impl Render for Library {
             let store = self.store.read(cx);
             let reading: Vec<_> = store.history().into_iter()
                 .filter(|s| !store.hides_series(crate::store::Area::History, s) && !self.is_hidden(s, cx))
-                .filter(|s| self.category.is_none_or(|c| s.categories.contains(&c)) && self.group.matches(&self.group_key, s))
                 .take(CONTINUE_READING_SIZE).collect();
             self.shelf = reading.into_iter().map(|r| {
                 self.series.iter().position(|s| s.source == r.source && s.url() == r.url()).unwrap_or_else(|| {

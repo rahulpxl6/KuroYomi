@@ -869,12 +869,10 @@ impl Root {
                 Tab::Downloads
             }
             Tab::Browse => {
-                if self.tab != Tab::Browse {
-                    self.browse_sub = BrowseSub::Sources;
-                    self.browse_in_source = false;
-                    self.browse_tabs.pick(0);
-                    self.sources_view.update(cx, |s, cx| s.set_migrate_mode(false, cx));
-                }
+                self.browse_sub = BrowseSub::Sources;
+                self.browse_in_source = false;
+                self.browse_tabs.pick(0);
+                self.sources_view.update(cx, |s, cx| s.set_migrate_mode(false, cx));
                 Tab::Browse
             }
             other => other,

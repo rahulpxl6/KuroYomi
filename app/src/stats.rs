@@ -455,24 +455,34 @@ impl Render for StatsView {
                     .child(
                         div()
                             .flex()
-                            .flex_wrap()
+                            .flex_col()
                             .gap(u(12.))
-                            .child(kpi(
-                                "SERIES",
-                                fmt_num(summary.series_count as u64),
-                                if summary.tracked_series > 0 {
-                                    format!("{} unstarted · {} tracked", fmt_num(summary.unstarted_series as u64), fmt_num(summary.tracked_series as u64))
-                                } else {
-                                    format!("{} unstarted", fmt_num(summary.unstarted_series as u64))
-                                },
-                            ))
-                            .child(kpi("TOTAL CHAPTERS", fmt_num(summary.total_chapters as u64), "across the library".into()))
-                            .child(kpi("STARTED", fmt_num((summary.series_count - summary.unstarted_series) as u64), "series with progress".into()))
-                            .child(kpi("MEAN SCORE", summary.mean_tenths.map_or_else(|| "—".into(), |n| format!("{:.1} / 10", n as f32 / 10.)), "rated series".into()))
-                            .child(kpi("CHAPTERS READ", fmt_num(summary.total_chapters_read as u64), "marked complete".into()))
-                            .child(kpi("COMPLETION", format!("{completion_pct}%"), format!("{} finished series", fmt_num(summary.completed_series as u64))))
-                            .child(kpi("PAGES READ", fmt_num(summary.total_pages_read), if has_sessions { "tracked in sessions".into() } else { "starts tracking on read".into() }))
-                            .child(kpi("READING TIME", format_duration(summary.total_seconds), "active reader time".into())),
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(u(12.))
+                                    .child(kpi(
+                                        "SERIES",
+                                        fmt_num(summary.series_count as u64),
+                                        if summary.tracked_series > 0 {
+                                            format!("{} unstarted · {} tracked", fmt_num(summary.unstarted_series as u64), fmt_num(summary.tracked_series as u64))
+                                        } else {
+                                            format!("{} unstarted", fmt_num(summary.unstarted_series as u64))
+                                        },
+                                    ))
+                                    .child(kpi("TOTAL CHAPTERS", fmt_num(summary.total_chapters as u64), "across the library".into()))
+                                    .child(kpi("STARTED", fmt_num((summary.series_count - summary.unstarted_series) as u64), "series with progress".into()))
+                                    .child(kpi("MEAN SCORE", summary.mean_tenths.map_or_else(|| "—".into(), |n| format!("{:.1} / 10", n as f32 / 10.)), "rated series".into())),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(u(12.))
+                                    .child(kpi("CHAPTERS READ", fmt_num(summary.total_chapters_read as u64), "marked complete".into()))
+                                    .child(kpi("COMPLETION", format!("{completion_pct}%"), format!("{} finished series", fmt_num(summary.completed_series as u64))))
+                                    .child(kpi("PAGES READ", fmt_num(summary.total_pages_read), if has_sessions { "tracked in sessions".into() } else { "starts tracking on read".into() }))
+                                    .child(kpi("READING TIME", format_duration(summary.total_seconds), "active reader time".into())),
+                            ),
                     )
                     .child(
                         div()
@@ -502,7 +512,7 @@ impl Render for StatsView {
                                             .child(div().font_family(fonts::display()).text_size(u(46.)).font_weight(FontWeight::EXTRA_BOLD).line_height(u(46.)).text_color(rgb(theme::accent_text())).child(format!("{}d", summary.current_streak)))
                                             .child(div().text_size(u(12.5)).text_color(rgb(theme::muted())).child(format!("longest streak · {}d", summary.longest_streak))),
                                     )
-                                    .child(div().text_size(u(11.5)).font_family(fonts::mono()).text_color(rgb(theme::faint())).child("daily reading goal")),
+                                    .child(div().text_size(u(11.5)).font_family(fonts::mono()).text_color(rgb(theme::faint())).child("active days in a row")),
                             )
                             .child(
                                 div()
