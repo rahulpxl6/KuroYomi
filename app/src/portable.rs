@@ -60,7 +60,7 @@ mod tests {
     fn the_marker_decides_where_a_copy_keeps_its_data() {
         let dir = std::env::temp_dir().join(format!("nano-portable-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let bundle = dir.join("Nano.app/Contents");
+        let bundle = dir.join("NanoYomi+.app/Contents");
         std::fs::create_dir_all(bundle.join("Resources")).unwrap();
         let (plain, bundled) = (dir.join("nano-reader"), bundle.join("MacOS/nano-reader"));
         assert_eq!((root_of(&plain), root_of(&bundled)), (None, None));

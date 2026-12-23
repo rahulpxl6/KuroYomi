@@ -16,6 +16,35 @@ NanoYomi+ is an independent fork of [NanoYomi](https://github.com/SELECT-stupidi
 
 > **Upstream credit:** NanoYomi+ is based on [SELECT-stupidity-FROM-discord/NanoYomi](https://github.com/SELECT-stupidity-FROM-discord/NanoYomi) and is licensed under the Mozilla Public License 2.0. It is maintained independently and is not affiliated with upstream NanoYomi, Mihon, or Tachiyomi. It uses its own data directory (`NanoYomiPlus` / `nanoyomi-plus`) so it won't touch an existing Nano install (export/import a `.tachibk` backup or set `NANO_DATA` to migrate a library).
 
+<p align="center"><img src="./.github/readme-images/library.jpg" alt="NanoYomi+ Library"></p>
+
+<table>
+  <tr>
+    <th>Feed</th>
+    <th>Series</th>
+  </tr>
+  <tr>
+    <td><img src="./.github/readme-images/feed.jpg" alt="NanoYomi+ Universal Feed"></td>
+    <td><img src="./.github/readme-images/series.jpg" alt="NanoYomi+ Series panel"></td>
+  </tr>
+  <tr>
+    <th>Updates (Grouped)</th>
+    <th>Statistics</th>
+  </tr>
+  <tr>
+    <td><img src="./.github/readme-images/updates.jpg" alt="NanoYomi+ Grouped Updates"></td>
+    <td><img src="./.github/readme-images/stats.jpg" alt="NanoYomi+ Reading Statistics"></td>
+  </tr>
+  <tr>
+    <th>Extensions</th>
+    <th>Themes &amp; Settings</th>
+  </tr>
+  <tr>
+    <td><img src="./.github/readme-images/extensions.jpg" alt="NanoYomi+ Extensions grid"></td>
+    <td><img src="./.github/readme-images/settings.jpg" alt="NanoYomi+ Appearance Settings"></td>
+  </tr>
+</table>
+
 ## Features
 
 * Runs Mihon and Tachiyomi extensions from any repo you add. NanoYomi+ ships no repo, and only runs a repo's extensions if they're signed with the key it saved when you added it. You can also install a jar from your computer at your own risk.
@@ -31,8 +60,8 @@ NanoYomi+ is an independent fork of [NanoYomi](https://github.com/SELECT-stupidi
   * **Library & Updates:** Display modes (Comfortable, Compact, Cover only, List), card sizes, 9 filters, 6 sorts, duplicate detector, inline search, Random picker, manual & scheduled smart refresh, bulk actions (including Download, Update, and Mass Migrate), category tab strip, default/hidden/renameable categories with optional Privacy PIN, and independent cover badges (Unread, Language, Status, Source, Downloads). Updates adds Compact (default), Cards, and Grouped views with `{new} NEW · {unread} UNREAD` counts and quick Mark read / Download actions.
   * **Reader:** Translucent bottom-right tabbed popover (Layout, Colour, Controls + tap-zone preview), per-series overrides, auto crop borders, split wide double pages (RTL/LTR), webtoon side padding, page preload, mark-read threshold, zoom start/keep zoom, disable vertical zoom, skip read chapters, variable warm tint, brightness dimming, Grayscale/Invert filters, auto-scroll (`A`), searchable chapter list, bookmarks (`M`), corner HUD (`H`), tap zones (Standard, Kindle, Off), vertical loading spinner + retry, and `F11` fullscreen.
   * **Series, Discovery & Local Reading:** Local Source for `.cbz`/`.zip`/image folders with `ComicInfo.xml` metadata and natural sorting; per-series metadata/notes editor; AniList similar series shelf; scanlator display modes; optional auto-link tracker prompt; Copy title; Browse quick-add/remove button, Saved searches/filter presets, and Global Search recent history; collapsible Extension Updates.
-  * **Stats, History, Downloads & Backups:** Reading Statistics view (KPIs, 12-week heatmap, streaks, status/source/genre breakdowns), multi-chapter reading event History log, parallel downloads (1–4) with auto-delete read chapters (keeping bookmarked optional), Saved storage actions (`Folder`, `Delete read`, `Delete all`), stacked disk usage breakdown with Refresh, and scheduled automatic `.tachibk` backups.
-  * **Shortcuts & Navigation:** Visible Global search and Statistics sidebar entries, expanded Command Palette, `Ctrl+/` keyboard shortcuts modal, mouse Back button support, and cross-platform shortcuts (`Cmd` on macOS, `Ctrl` on Windows/Linux) for `1`–`8`, `Shift+F`, palette, settings, sidebar, and zoom (cleanly exiting the Reader).
+  * **Stats, History, Downloads & Backups:** Reading Statistics view (KPIs with completion %, 32-week Monday-aligned heatmap with hover tooltips, streaks, status/category/source/genre breakdowns), merged History with Series & Timeline views, parallel downloads (1–4) with auto-delete read chapters (keeping bookmarked optional), Saved storage actions (`Folder`, `Delete read`, `Delete all`), stacked disk usage breakdown with Refresh, actionable empty states, live cross-page Settings search, and scheduled automatic `.tachibk` backups.
+  * **Shortcuts & Navigation:** Visible Feed (`Ctrl+9` / `Cmd+9`), Global search, and Statistics sidebar entries, responsive Extensions installed grid, expanded Command Palette, `Ctrl+/` keyboard shortcuts modal, mouse Back button support, and cross-platform shortcuts (`Cmd` on macOS, `Ctrl` on Windows/Linux) for `1`–`9`, `Shift+F`, palette, settings, sidebar, and zoom (cleanly exiting the Reader).
 
 ## Download
 
@@ -45,7 +74,7 @@ Get NanoYomi+ for macOS, Windows and Linux (x64 and ARM64) from the [latest rele
 | Linux | `.flatpak` (`flatpak install nano-linux-x64.flatpak`, or `arm64`) |
 | Ubuntu 24.04+, Debian 13+ | `.deb` (`sudo apt install ./nano-linux-x64.deb`, or `arm64`) |
 
-The macOS app isn't signed yet. The first time, right-click it and choose Open, or run `xattr -cr /Applications/Nano.app`.
+The macOS app isn't signed yet. The first time, right-click it and choose Open, or run `xattr -cr /Applications/NanoYomi+.app`.
 
 ### DEB on Ubuntu and Debian
 

@@ -145,7 +145,7 @@ jobs:
         if: env.RELEASE == 'true' && runner.os == 'macOS'
         run: |
           version="${TAG#v}"
-          c=dist/Nano.app/Contents
+          c=dist/NanoYomi+.app/Contents
           mkdir -p "$c/MacOS" "$c/Resources" dist/Nano.iconset
           cp -R dist/nano/. "$c/MacOS/"
           for s in 16 32 128 256 512; do
@@ -171,8 +171,8 @@ jobs:
           EOF
           # codesign takes the JRE's legal/java.xml folder for a nested bundle, so the notices move out of MacOS.
           [ -d "$c/MacOS/host/jre/legal" ] && mv "$c/MacOS/host/jre/legal" "$c/Resources/jre-legal"
-          codesign --force --deep -s - dist/Nano.app
-          mkdir dist/dmg && cp -R dist/Nano.app dist/dmg/ && ln -s /Applications dist/dmg/Applications
+          codesign --force --deep -s - dist/NanoYomi+.app
+          mkdir dist/dmg && cp -R dist/NanoYomi+.app dist/dmg/ && ln -s /Applications dist/dmg/Applications
           hdiutil create -volname Nano -srcfolder dist/dmg -ov -format UDZO "nano-${{ matrix.name }}.dmg"
 
       # A per-user .msi with no admin prompt and no wizard
