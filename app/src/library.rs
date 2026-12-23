@@ -334,6 +334,7 @@ pub struct Library {
     library_len: usize,
     updates: Vec<(usize, usize)>,
     drops: Vec<Drop>,
+    grouped_drops: Vec<(usize, Vec<usize>, i64)>,
     updates_filter: UpdatesFilter,
     updates_view: UpdatesView,
     updates_switch: Segmented,
@@ -565,6 +566,7 @@ impl Library {
             library_len: 0,
             updates: vec![],
             drops: vec![],
+            grouped_drops: vec![],
             updates_filter: UpdatesFilter::All,
             updates_view,
             updates_switch: Segmented::new(&["All", "Unread", "Downloaded", "Bookmarked"], 0),
@@ -2061,8 +2063,8 @@ impl Library {
             .cursor_pointer()
             .child(art)
             .when(display == Display::Comfortable, |d| {
-                d.child(div().text_size(u(13.5)).font_weight(FontWeight::MEDIUM).truncate().child(title))
-                    .child(div().mt(u(-5.)).text_size(u(12.)).text_color(rgb(theme::faint())).truncate().child(sub))
+                d.child(div().h(u(36.)).text_size(u(13.5)).line_height(u(18.)).font_weight(FontWeight::MEDIUM).line_clamp(2).text_ellipsis().child(title))
+                    .child(div().mt(u(-4.)).text_size(u(12.)).text_color(rgb(theme::faint())).truncate().child(sub))
             })
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                 if !this.bulk_mode {
@@ -2138,17 +2140,22 @@ impl Library {
             .into_any_element()
     }
 
-    fn grouped_drop_row(&mut self, di: usize, cx: &mut Context<Self>) -> AnyElement {
-        let si = self.drops[di].series;
-        let chapters = self.drops[di].chapters.clone();
+    fn grouped_drop_row(&mut self, gi: usize, cx: &mut Context<Self>) -> AnyElement {
+        let (si, chapters, latest_at) = self.grouped_drops[gi].clone();
         let image = self.cover_of(si, cx);
         let s = &self.series[si];
         let read = s.read_flags(&s.chapters);
         let fresh: Vec<usize> = chapters.iter().copied().filter(|&ci| !read[ci]).collect();
-        let latest = chapters.first().copied();
+        let latest = chapters.iter().copied().max_by_key(|&ci| s.chapters[ci]["dateUpload"].as_i64().unwrap_or(0));
         let latest_name = latest.and_then(|ci| s.chapters[ci]["name"].as_str()).unwrap_or("Chapter").to_string();
         let title = self.store.read(cx).display_title(&s.source, s.url(), s.title()).to_string();
         let source_name = s.source_name.clone();
+        let date_str = if latest_at > 0 { day_label(latest_at) } else { String::new() };
+        let sub = if date_str.is_empty() {
+            format!("Latest: {latest_name} · {source_name}")
+        } else {
+            format!("Latest: {latest_name} · {source_name} · {date_str}")
+        };
         let total = chapters.len();
         let fresh_n = fresh.len();
         let dl_chapters = chapters.clone();
@@ -2159,8 +2166,9 @@ impl Library {
             .px(u(PAD))
             .child(
                 div()
-                    .id(("gdrop", di))
-                    .h(u(60.))
+                    .id(("gdrop", gi))
+                    .group("gdrop-row")
+                    .h(u(62.))
                     .px(u(12.))
                     .flex()
                     .items_center()
@@ -2177,10 +2185,37 @@ impl Library {
                             .flex_1()
                             .min_w_0()
                             .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(title))
-                            .child(div().text_size(u(12.5)).text_color(rgb(theme::muted())).truncate().child(format!("Latest: {latest_name} · {source_name}"))),
+                            .child(div().text_size(u(12.5)).text_color(rgb(theme::muted())).truncate().child(sub)),
                     )
                     .child(
                         div()
+                            .flex()
+                            .items_center()
+                            .gap(u(6.))
+                            .invisible()
+                            .group_hover("gdrop-row", |s| s.visible())
+                            .when(!mark_chapters.is_empty(), |d| {
+                                d.child(small_button(SharedString::from(format!("gd-mk-{gi}")), "Mark read", false).on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    let s = &this.series[si];
+                                    let urls: Vec<String> = mark_chapters.iter().filter_map(|&ci| s.chapters[ci]["url"].as_str().map(str::to_string)).collect();
+                                    let (src, sname, manga) = (s.source.clone(), s.source_name.clone(), s.manga.clone());
+                                    this.store.update(cx, |store, cx| store.update(&src, &sname, &manga, cx, |entry| entry.mark(&urls, true)));
+                                })))
+                            })
+                            .when(source_installed, |d| {
+                                d.child(small_button(SharedString::from(format!("gd-dl-{gi}")), "Download all", false).on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    let s = &this.series[si];
+                                    let Some(source) = this.registry.read(cx).source(&s.source) else { return };
+                                    let jobs = dl_chapters.iter().rev().map(|&ci| crate::downloads::Job { source: source.clone(), title: s.title().to_string(), manga: s.manga.clone(), chapter: s.chapters[ci].clone() }).collect();
+                                    crate::downloads::get(cx).update(cx, |d, cx| d.enqueue(jobs, cx));
+                                })))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
                             .px(u(9.))
                             .py(u(3.))
                             .rounded(u(10.))
@@ -2190,24 +2225,6 @@ impl Library {
                             .text_color(rgb(if fresh_n > 0 { theme::on(theme::accent()) } else { theme::muted() }))
                             .child(if fresh_n > 0 { format!("{fresh_n}/{total} unread") } else { format!("{total} read") }),
                     )
-                    .when(!mark_chapters.is_empty(), |d| {
-                        d.child(small_button(SharedString::from(format!("gd-mk-{di}")), "Mark read", false).on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            let s = &this.series[si];
-                            let urls: Vec<String> = mark_chapters.iter().filter_map(|&ci| s.chapters[ci]["url"].as_str().map(str::to_string)).collect();
-                            let (src, sname, manga) = (s.source.clone(), s.source_name.clone(), s.manga.clone());
-                            this.store.update(cx, |store, cx| store.update(&src, &sname, &manga, cx, |entry| entry.mark(&urls, true)));
-                        })))
-                    })
-                    .when(source_installed, |d| {
-                        d.child(small_button(SharedString::from(format!("gd-dl-{di}")), "Download all", false).on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            let s = &this.series[si];
-                            let Some(source) = this.registry.read(cx).source(&s.source) else { return };
-                            let jobs = dl_chapters.iter().rev().map(|&ci| crate::downloads::Job { source: source.clone(), title: s.title().to_string(), manga: s.manga.clone(), chapter: s.chapters[ci].clone() }).collect();
-                            crate::downloads::get(cx).update(cx, |d, cx| d.enqueue(jobs, cx));
-                        })))
-                    })
                     .on_click(cx.listener(move |this, _, _, cx| this.open(si, cx))),
             )
             .into_any_element()
@@ -2379,10 +2396,10 @@ pub(crate) fn day_label(ms: i64) -> String {
 /// A cover with a READING or CAUGHT UP label and a thin progress line along the bottom.
 fn card_cover(cover: AnyElement, read: Option<f32>, caught_up: bool, minimal: bool) -> impl IntoElement {
     div().relative().child(cover).when_some(read.or(caught_up.then_some(1.)), |d, f| {
-        let label = if caught_up { "CAUGHT UP" } else { "READING" };
-        let pill_bg = if caught_up { theme::bg() } else { theme::accent() };
-        let pill_fg = if caught_up { theme::text() } else { theme::on(theme::accent()) };
-        d.when(caught_up, |d| d.child(div().absolute().inset_0().rounded(u(4.)).bg(theme::with_alpha(theme::bg(), 0x88))))
+        let label = if caught_up { "✓ CAUGHT UP" } else { "READING" };
+        let pill_bg = if caught_up { theme::with_alpha(theme::surface(), 0xCC) } else { rgb(theme::accent()).into() };
+        let pill_fg = if caught_up { theme::muted() } else { theme::on(theme::accent()) };
+        d.when(caught_up, |d| d.child(div().absolute().inset_0().rounded(u(4.)).bg(theme::with_alpha(theme::bg(), 0x44))))
             .when(!minimal, |d| {
                 d.child(
                     div()
@@ -2394,9 +2411,10 @@ fn card_cover(cover: AnyElement, read: Option<f32>, caught_up: bool, minimal: bo
                         .rounded(u(11.))
                         .flex()
                         .items_center()
-                        .bg(rgb(pill_bg))
+                        .bg(pill_bg)
+                        .when(caught_up, |b| b.border_1().border_color(theme::with_alpha(theme::line(), 0xAA)))
                         .font_family(crate::fonts::mono())
-                        .text_size(u(10.))
+                        .text_size(u(9.5))
                         .text_color(rgb(pill_fg))
                         .child(label),
                 )
@@ -2653,13 +2671,29 @@ impl Render for Library {
                 if filtered_drop_indices.is_empty() {
                     items.push(Item::NoMatch);
                 } else if self.updates_view == UpdatesView::Grouped {
-                    // Merge all drops for the same series into one representative row (latest drop index first).
-                    let mut seen_series = HashSet::new();
+                    // Merge all matching drops for the same series so unread/total counts reflect every recent chapter.
+                    self.grouped_drops.clear();
+                    let mut pos_by_series: HashMap<usize, usize> = HashMap::new();
                     for di in filtered_drop_indices {
-                        let si = self.drops[di].series;
-                        if seen_series.insert(si) {
-                            items.push(Item::GroupedDrop(di));
+                        let drop = &self.drops[di];
+                        let entry_pos = *pos_by_series.entry(drop.series).or_insert_with(|| {
+                            let idx = self.grouped_drops.len();
+                            self.grouped_drops.push((drop.series, vec![], drop.at));
+                            idx
+                        });
+                        let (_, ref mut chs, ref mut latest_at) = self.grouped_drops[entry_pos];
+                        if drop.at > *latest_at {
+                            *latest_at = drop.at;
                         }
+                        for &ci in &drop.chapters {
+                            if !chs.contains(&ci) {
+                                chs.push(ci);
+                            }
+                        }
+                    }
+                    self.grouped_drops.sort_by_key(|&(_, _, at)| std::cmp::Reverse(at));
+                    for gi in 0..self.grouped_drops.len() {
+                        items.push(Item::GroupedDrop(gi));
                     }
                 } else {
                     let avail = self.width / crate::zoom() - 2. * PAD;
@@ -2713,7 +2747,7 @@ impl Render for Library {
         let tall = u(if self.updates_page || self.display == Display::List {
             72.
         } else if self.display == Display::Comfortable {
-            self.card_w * CARD_H / CARD_W + 72.
+            self.card_w * CARD_H / CARD_W + 90.
         } else {
             self.card_w * CARD_H / CARD_W + 24.
         });

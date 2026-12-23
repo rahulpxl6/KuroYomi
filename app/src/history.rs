@@ -38,6 +38,7 @@ pub struct History {
     search: Entity<TextInput>,
     query: String,
     layout: Segmented,
+    view_mode: Segmented,
     rows: Vec<Series>,
     events: Vec<crate::store::ReadEvent>,
     use_events: bool,
@@ -59,6 +60,7 @@ impl History {
         let search = cx.new(|cx| TextInput::new("Search history…", cx));
         let as_list = store.read(cx).prefs().history_list;
         let layout = Segmented::new(&["Grid", "List"], usize::from(as_list));
+        let view_mode = Segmented::new(&["Series", "Timeline"], 0);
         let subs = vec![
             cx.observe(&store, |this, _, cx| {
                 this.data_gen += 1;
@@ -83,6 +85,7 @@ impl History {
             search,
             query: String::new(),
             layout,
+            view_mode,
             rows: vec![],
             events: vec![],
             use_events: false,
@@ -433,24 +436,43 @@ impl Render for History {
         let key = (self.data_gen, self.query.clone());
         if self.built.as_ref() != Some(&key) {
             let store = self.store.read(cx);
-            let raw_events = store.read_events(500);
-            self.events = raw_events
+            let mut merged_events: Vec<crate::store::ReadEvent> = store
+                .read_events(500)
                 .into_iter()
                 .filter(|e| !store.get(&e.source, &e.url).is_some_and(|s| store.hides_series(crate::store::Area::History, s)))
                 .collect();
-            self.use_events = !self.events.is_empty();
+            let mut seen_series: std::collections::HashSet<(String, String)> =
+                merged_events.iter().map(|e| (e.source.clone(), e.url.clone())).collect();
             self.rows = store
                 .history()
                 .into_iter()
                 .filter(|s| !store.hides_series(crate::store::Area::History, s))
                 .cloned()
                 .map(|mut s| {
+                    // Keep imported Mihon history visible in Timeline too when not yet in read_events.
+                    if let Some(p) = &s.progress
+                        && seen_series.insert((s.source.clone(), s.url().to_string()))
+                    {
+                        merged_events.push(crate::store::ReadEvent {
+                            id: 0,
+                            source: s.source.clone(),
+                            url: s.url().to_string(),
+                            chapter_url: p.chapter_url.clone(),
+                            chapter_name: p.chapter_name.clone(),
+                            page: p.page,
+                            pages: p.pages,
+                            at: p.at,
+                        });
+                    }
                     s.chapters = Arc::new(s.visible());
                     s.hidden_scanlators.clear();
                     s.scanlators_chosen = true;
                     s
                 })
                 .collect();
+            merged_events.sort_by_key(|e| std::cmp::Reverse(e.at));
+            self.events = merged_events;
+            self.use_events = self.view_mode.selected == 1;
             let q = &self.query;
             self.shown = if self.use_events {
                 (0..self.events.len())
@@ -503,7 +525,11 @@ impl Render for History {
         self.items = items;
         let total = if self.use_events { self.events.len() } else { self.rows.len() };
         let count = self.shown.len();
-        let unit = if self.use_events { "entries" } else { "series" };
+        let unit = if self.use_events {
+            if total == 1 { "entry" } else { "entries" }
+        } else {
+            "series"
+        };
         let note = if !self.query.is_empty() {
             format!("{count} of {total} {unit}")
         } else {
@@ -527,13 +553,22 @@ impl Render for History {
                     .child(div().flex_1().min_w(u(180.)).child(heading("History", note)))
                     .when(total > 0, |d| {
                         d.child(div().w(u(240.)).max_w_full().child(self.search.clone()))
-                            .child(self.layout.render("history-layout", cx.listener(|this, i: &usize, _, cx| {
-                                this.layout.pick(*i);
-                                let list_mode = *i == 1;
-                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.history_list = list_mode));
+                            .child(self.view_mode.render("history-view-mode", cx.listener(|this, i: &usize, _, cx| {
+                                this.view_mode.pick(*i);
+                                this.use_events = *i == 1;
+                                this.built = None;
                                 this.list.reset_with_uniform_height(0, u(80.));
                                 cx.notify();
                             })))
+                            .when(!self.use_events, |d| {
+                                d.child(self.layout.render("history-layout", cx.listener(|this, i: &usize, _, cx| {
+                                    this.layout.pick(*i);
+                                    let list_mode = *i == 1;
+                                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.history_list = list_mode));
+                                    this.list.reset_with_uniform_height(0, u(80.));
+                                    cx.notify();
+                                })))
+                            })
                             .child(
                                 crate::catalog::small_button(
                                     "clear-history",

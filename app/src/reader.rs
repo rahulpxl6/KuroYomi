@@ -2595,23 +2595,35 @@ impl Render for Reader {
         }
         if !self.chrome && !self.scrubbing && self.menu.is_none() {
             if show_hud && seg.len > 0 {
-                let pct = ((last_local + 1) as f32 / seg.len as f32 * 100.).round() as usize;
-                root = root.child(
-                    div()
-                        .absolute()
-                        .bottom(crate::u(14.))
-                        .left(crate::u(18.))
-                        .px(crate::u(10.))
-                        .py(crate::u(4.))
-                        .rounded(crate::u(12.))
-                        .bg(theme::with_alpha(theme::surface(), 0xB8))
-                        .border_1()
-                        .border_color(theme::with_alpha(theme::line(), 0xA0))
-                        .font_family(crate::fonts::mono())
-                        .text_size(crate::u(11.))
-                        .text_color(rgb(theme::text()))
-                        .child(format!("{chapter} · {position} · {pct}%")),
-                );
+                let frac = ((last_local + 1) as f32 / seg.len as f32).clamp(0., 1.);
+                let pct = (frac * 100.).round() as usize;
+                root = root
+                    .child(
+                        div()
+                            .absolute()
+                            .bottom_0()
+                            .left_0()
+                            .right_0()
+                            .h(px(3.))
+                            .bg(theme::with_alpha(theme::bg(), 0x80))
+                            .child(div().h_full().w(gpui::relative(frac)).bg(rgb(theme::accent()))),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .bottom(crate::u(14.))
+                            .left(crate::u(18.))
+                            .px(crate::u(10.))
+                            .py(crate::u(4.))
+                            .rounded(crate::u(12.))
+                            .bg(theme::with_alpha(theme::surface(), 0xB8))
+                            .border_1()
+                            .border_color(theme::with_alpha(theme::line(), 0xA0))
+                            .font_family(crate::fonts::mono())
+                            .text_size(crate::u(11.))
+                            .text_color(rgb(theme::text()))
+                            .child(format!("{chapter} · {position} · {pct}%")),
+                    );
             }
             return root;
         }

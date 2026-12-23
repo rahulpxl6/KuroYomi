@@ -40,6 +40,7 @@ pub struct GlobalSearch {
     /// Bumped per search so late answers from the last one are dropped.
     generation: u64,
     recent: Vec<String>,
+    pinned_only: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -59,7 +60,7 @@ impl GlobalSearch {
             let q = input.read(cx).text.trim().to_string();
             this.search(q, cx);
         })];
-        GlobalSearch { registry, store, cache, input, query: String::new(), rows: vec![], scroll: ScrollHandle::new(), shelves: vec![], slides: Default::default(), covers: Covers::default(), generation: 0, recent: vec![], _subs: subs }
+        GlobalSearch { registry, store, cache, input, query: String::new(), rows: vec![], scroll: ScrollHandle::new(), shelves: vec![], slides: Default::default(), covers: Covers::default(), generation: 0, recent: vec![], pinned_only: false, _subs: subs }
     }
 
     pub fn search(&mut self, query: String, cx: &mut Context<Self>) {
@@ -74,7 +75,17 @@ impl GlobalSearch {
         self.generation += 1;
         let generation = self.generation;
         let registry = self.registry.read(cx);
-        let sources: Vec<Source> = registry.browsable(self.store.read(cx)).iter().filter_map(|s| registry.source(&s.id)).collect();
+        let store = self.store.read(cx);
+        let pinned = &store.prefs().pinned;
+        let mut sources: Vec<Source> = registry
+            .browsable(store)
+            .iter()
+            .filter(|s| !self.pinned_only || pinned.contains(&s.pkg))
+            .filter_map(|s| registry.source(&s.id))
+            .collect();
+        if sources.is_empty() && self.pinned_only {
+            sources = registry.browsable(store).iter().filter_map(|s| registry.source(&s.id)).collect();
+        }
         self.rows = sources.iter().map(|s| (s.clone(), Results::Loading)).collect();
         self.scroll = ScrollHandle::new();
         self.shelves = sources.iter().map(|_| ScrollHandle::new()).collect();
@@ -203,6 +214,38 @@ impl Render for GlobalSearch {
         });
         let rows: Vec<AnyElement> = order.into_iter().map(|i| self.row(i, cx)).collect();
         let recent = self.recent.clone();
+        let (total_sources, pinned_count) = {
+            let reg = self.registry.read(cx);
+            let store = self.store.read(cx);
+            let all = reg.browsable(store);
+            let p = all.iter().filter(|s| store.prefs().pinned.contains(&s.pkg)).count();
+            (all.len(), p)
+        };
+        let pinned_only = self.pinned_only;
+        let scope_chips = div()
+            .flex()
+            .items_center()
+            .gap(u(6.))
+            .child(crate::catalog::chip("gs-scope-all", format!("All · {total_sources}"), !pinned_only).on_click(cx.listener(|this, _, _, cx| {
+                this.pinned_only = false;
+                let q = this.query.clone();
+                if !q.is_empty() {
+                    this.search(q, cx);
+                } else {
+                    cx.notify();
+                }
+            })))
+            .when(pinned_count > 0, |d| {
+                d.child(crate::catalog::chip("gs-scope-pinned", format!("Pinned · {pinned_count}"), pinned_only).on_click(cx.listener(|this, _, _, cx| {
+                    this.pinned_only = true;
+                    let q = this.query.clone();
+                    if !q.is_empty() {
+                        this.search(q, cx);
+                    } else {
+                        cx.notify();
+                    }
+                })))
+            });
         let page = div()
             .id("global-search")
             .size_full()
@@ -213,22 +256,92 @@ impl Render for GlobalSearch {
             .px(u(PAD))
             .pt(u(28.))
             .pb(u(40.))
-            .child(div().flex().flex_wrap().items_end().gap_4().child(div().flex_1().min_w_0().child(heading("Search", note))).child(div().w(u(360.)).max_w_full().child(self.input.clone())))
-            .when(!recent.is_empty(), |d| {
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_end()
+                    .gap_4()
+                    .child(div().flex_1().min_w_0().child(heading("Search", note)))
+                    .child(scope_chips)
+                    .child(div().w(u(360.)).max_w_full().child(self.input.clone())),
+            )
+            .when(!recent.is_empty() && !self.query.is_empty(), |d| {
                 d.child(
                     div()
                         .pt(u(12.))
                         .flex()
                         .flex_wrap()
                         .gap(u(6.))
-                        .children(recent.into_iter().enumerate().map(|(ri, rq)| {
+                        .children(recent.clone().into_iter().enumerate().map(|(ri, rq)| {
                             let q_click = rq.clone();
                             crate::catalog::chip(("g-recent", ri), rq, self.query == q_click).on_click(cx.listener(move |this, _, _, cx| this.search(q_click.clone(), cx)))
                         })),
                 )
             })
             .when(self.query.is_empty(), |d| {
-                d.child(div().pt(u(24.)).text_color(rgb(theme::muted())).child("Type a title and press Enter to search every source you browse at once."))
+                let target_label = if pinned_only && pinned_count > 0 {
+                    format!("{pinned_count} pinned sources")
+                } else {
+                    format!("{total_sources} enabled sources")
+                };
+                d.child(
+                    div()
+                        .w_full()
+                        .pt(u(56.))
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .w(u(540.))
+                                .max_w_full()
+                                .p(u(30.))
+                                .rounded(u(14.))
+                                .bg(rgb(theme::surface()))
+                                .border_1()
+                                .border_color(rgb(theme::border()))
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .gap(u(12.))
+                                .child(
+                                    div()
+                                        .size(u(46.))
+                                        .rounded(u(12.))
+                                        .bg(rgb(theme::bg()))
+                                        .border_1()
+                                        .border_color(rgb(theme::line()))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(gpui::svg().path("icons/search.svg").size(u(20.)).text_color(rgb(theme::accent_text()))),
+                                )
+                                .child(div().text_size(u(18.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).child("Search across your sources"))
+                                .child(div().text_size(u(13.)).text_color(rgb(theme::muted())).text_center().child(format!("Type a title above and press Enter to query {target_label} simultaneously.")))
+                                .when(!recent.is_empty(), |c| {
+                                    c.child(
+                                        div()
+                                            .pt(u(6.))
+                                            .flex()
+                                            .flex_col()
+                                            .items_center()
+                                            .gap(u(6.))
+                                            .child(div().font_family(crate::fonts::mono()).text_size(u(10.5)).text_color(rgb(theme::faint())).child("RECENT SEARCHES"))
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_wrap()
+                                                    .justify_center()
+                                                    .gap(u(6.))
+                                                    .children(recent.into_iter().enumerate().map(|(ri, rq)| {
+                                                        let q_click = rq.clone();
+                                                        crate::catalog::chip(("g-hero-recent", ri), rq, false).on_click(cx.listener(move |this, _, _, cx| this.search(q_click.clone(), cx)))
+                                                    })),
+                                            ),
+                                    )
+                                }),
+                        ),
+                )
             })
             .children(rows);
         div().size_full().child(page).child(crate::scrollbar(self.scroll.clone()))

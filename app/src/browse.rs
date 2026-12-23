@@ -425,7 +425,7 @@ impl Browse {
                         )
                     }),
             )
-            .child(div().text_size(u(13.5)).font_weight(FontWeight::MEDIUM).truncate().child(title))
+            .child(div().h(u(36.)).text_size(u(13.5)).line_height(u(18.)).font_weight(FontWeight::MEDIUM).line_clamp(2).text_ellipsis().child(title))
     }
 }
 

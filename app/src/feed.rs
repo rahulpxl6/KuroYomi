@@ -1,0 +1,342 @@
+//! Komikku-style universal Feed: latest releases across all enabled sources in one view.
+
+use crate::browse::OpenManga;
+use crate::catalog::{chip, small_button};
+use crate::covers::{CARD_H, CARD_W, Covers, Fetch, cover, mark_in_library};
+use crate::global::SeeAll;
+use crate::images::ImageCache;
+use crate::registry::Registry;
+use crate::store::Store;
+use crate::{Source, heading, theme, u};
+use gpui::{
+    AnyElement, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Task, Window, div, prelude::FluentBuilder, rgb,
+};
+use serde_json::{Value, json};
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
+
+const PAD: f32 = 40.;
+const CARD: f32 = 132.;
+const MAX_CONCURRENT: usize = 3;
+
+enum ShelfState {
+    Loading,
+    Loaded(Vec<Value>),
+    Failed(String),
+}
+
+pub struct Feed {
+    registry: Entity<Registry>,
+    store: Entity<Store>,
+    cache: Entity<ImageCache>,
+    covers: Covers,
+    rows: Vec<(Source, ShelfState)>,
+    shelves: Vec<ScrollHandle>,
+    slides: HashMap<usize, Task<()>>,
+    scroll: ScrollHandle,
+    filter_source: Option<String>,
+    generation: u64,
+    loaded_once: bool,
+    _subs: Vec<Subscription>,
+}
+
+impl EventEmitter<OpenManga> for Feed {}
+impl EventEmitter<SeeAll> for Feed {}
+
+impl Feed {
+    pub fn new(registry: Entity<Registry>, store: Entity<Store>, cache: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
+        let subs = vec![cx.observe(&registry, |this, reg, cx| {
+            if reg.read(cx).ready && !this.loaded_once {
+                this.refresh(cx);
+            }
+        })];
+        let mut feed = Feed {
+            registry,
+            store,
+            cache,
+            covers: Covers::default(),
+            rows: vec![],
+            shelves: vec![],
+            slides: Default::default(),
+            scroll: ScrollHandle::new(),
+            filter_source: None,
+            generation: 0,
+            loaded_once: false,
+            _subs: subs,
+        };
+        if feed.registry.read(cx).ready {
+            feed.refresh(cx);
+        }
+        feed
+    }
+
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        let sources: Vec<(Source, bool)> = {
+            let reg = self.registry.read(cx);
+            reg.browsable(self.store.read(cx))
+                .into_iter()
+                .filter(|s| s.id != crate::local::SOURCE_ID)
+                .filter_map(|info| Some((reg.source(&info.id)?, info.supports_latest)))
+                .collect()
+        };
+        if sources.is_empty() {
+            self.rows.clear();
+            self.shelves.clear();
+            return cx.notify();
+        }
+        self.loaded_once = true;
+        self.generation += 1;
+        let generation = self.generation;
+        self.rows = sources.iter().map(|(s, _)| (s.clone(), ShelfState::Loading)).collect();
+        self.shelves = sources.iter().map(|_| ScrollHandle::new()).collect();
+        self.slides.clear();
+        self.scroll = ScrollHandle::new();
+        let queue: Arc<Mutex<VecDeque<(usize, Source, bool)>>> = Arc::new(Mutex::new(
+            sources.into_iter().enumerate().map(|(i, (s, lat))| (i, s, lat)).collect(),
+        ));
+        let workers = queue.lock().unwrap().len().clamp(1, MAX_CONCURRENT);
+        cx.spawn(async move |this, cx| {
+            let mut tasks = Vec::with_capacity(workers);
+            for _ in 0..workers {
+                let (this, queue) = (this.clone(), queue.clone());
+                let mut cx = cx.clone();
+                tasks.push(async move {
+                    loop {
+                        let next = queue.lock().unwrap().pop_front();
+                        let Some((i, source, supports_latest)) = next else { break };
+                        let op = if supports_latest { "latest" } else { "popular" };
+                        let result = source.call(&mut cx, op, json!({ "page": 1 })).await;
+                        let Ok(()) = this.update(&mut cx, |this, cx| {
+                            if this.generation != generation || i >= this.rows.len() {
+                                return;
+                            }
+                            this.rows[i].1 = match result {
+                                Ok(v) => ShelfState::Loaded(v["mangas"].as_array().cloned().unwrap_or_default()),
+                                Err(e) => ShelfState::Failed(e),
+                            };
+                            cx.notify();
+                        }) else {
+                            break;
+                        };
+                    }
+                });
+            }
+            futures::future::join_all(tasks).await;
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn page(&mut self, i: usize, dir: i32, cx: &mut Context<Self>) {
+        if let Some(slide) = crate::library::page_shelf(self.shelves[i].clone(), dir, cx) {
+            self.slides.insert(i, slide);
+        }
+    }
+
+    fn row(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
+        let source = self.rows[i].0.clone();
+        let label = if source.lang.is_empty() || source.lang == "en" {
+            source.name.clone()
+        } else {
+            format!("{} · {}", source.name, source.lang)
+        };
+        let body: AnyElement = match &self.rows[i].1 {
+            ShelfState::Loading => div()
+                .h(u(CARD * CARD_H / CARD_W + 24.))
+                .flex()
+                .items_center()
+                .text_size(u(13.))
+                .text_color(rgb(theme::faint()))
+                .child("Loading latest releases…")
+                .into_any_element(),
+            ShelfState::Failed(e) => div()
+                .py(u(8.))
+                .text_size(u(13.))
+                .text_color(rgb(theme::accent_text()))
+                .child(e.clone())
+                .into_any_element(),
+            ShelfState::Loaded(list) if list.is_empty() => div()
+                .py(u(8.))
+                .text_size(u(13.))
+                .text_color(rgb(theme::faint()))
+                .child("No releases returned.")
+                .into_any_element(),
+            ShelfState::Loaded(list) => {
+                let list = list.clone();
+                let cards: Vec<AnyElement> = list
+                    .into_iter()
+                    .take(24)
+                    .enumerate()
+                    .map(|(j, manga)| {
+                        let title = manga["title"].as_str().unwrap_or("Untitled").to_string();
+                        let url = manga["thumbnailUrl"].as_str().map(str::to_string);
+                        let murl = manga["url"].as_str().unwrap_or_default();
+                        let in_lib = self.store.read(cx).get(&source.id, murl).is_some_and(|s| s.in_library);
+                        let image = self.covers.get(&self.cache, Some(Fetch::Cover(source.clone())), url.as_deref(), |f: &mut Feed| &mut f.covers, cx);
+                        let (open_src, open_manga) = (source.clone(), manga.clone());
+                        let (menu_src, menu_manga) = (source.clone(), manga.clone());
+                        div()
+                            .id(SharedString::from(format!("feed-{i}-{j}")))
+                            .w(u(CARD))
+                            .flex_none()
+                            .flex()
+                            .flex_col()
+                            .gap(u(6.))
+                            .cursor_pointer()
+                            .on_mouse_down(gpui::MouseButton::Right, move |ev, _, cx| {
+                                crate::menu::show(menu_src.clone(), menu_manga.clone(), None, ev.position, cx)
+                            })
+                            .child(mark_in_library(cover(image, &title, CARD, CARD * CARD_H / CARD_W, 0), in_lib))
+                            .child(div().text_size(u(12.5)).font_weight(FontWeight::MEDIUM).line_clamp(2).child(title))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(OpenManga { source: open_src.clone(), manga: open_manga.clone() });
+                            }))
+                            .into_any_element()
+                    })
+                    .collect();
+                let group = SharedString::from(format!("feed-shelf-{i}"));
+                let arrow = |dir: i32| {
+                    let left = dir < 0;
+                    let id = SharedString::from(format!("feed-arr-{i}-{dir}"));
+                    crate::library::shelf_arrow(id, if left { "‹" } else { "›" }, left, group.clone(), cx.listener(move |this, _, _, cx| {
+                        this.page(i, dir, cx);
+                        cx.stop_propagation();
+                    }))
+                    .h(u(CARD * CARD_H / CARD_W))
+                };
+                div()
+                    .relative()
+                    .flex()
+                    .group(group.clone())
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("feed-row-{i}")))
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .gap(u(14.))
+                            .overflow_x_scroll()
+                            .restrict_scroll_to_axis()
+                            .track_scroll(&self.shelves[i])
+                            .pb(u(6.))
+                            .children(cards),
+                    )
+                    .child(arrow(-1))
+                    .child(arrow(1))
+                    .into_any_element()
+            }
+        };
+        let see_all = matches!(&self.rows[i].1, ShelfState::Loaded(l) if !l.is_empty()).then(|| {
+            let source_id = source.id.clone();
+            div()
+                .id(SharedString::from(format!("feed-all-{i}")))
+                .cursor_pointer()
+                .text_color(rgb(theme::accent_text()))
+                .hover(|s| s.text_color(rgb(theme::text())))
+                .child("See all ›")
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(SeeAll { source_id: source_id.clone(), query: String::new() });
+                }))
+        });
+        div()
+            .pt(u(24.))
+            .flex()
+            .flex_col()
+            .gap(u(10.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(u(14.))
+                    .font_family(crate::fonts::mono())
+                    .text_size(u(12.))
+                    .text_color(rgb(theme::muted()))
+                    .child(label.to_uppercase())
+                    .children(see_all),
+            )
+            .child(body)
+            .into_any_element()
+    }
+}
+
+impl Render for Feed {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let done = self.rows.iter().filter(|(_, r)| !matches!(r, ShelfState::Loading)).count();
+        let note = if self.rows.is_empty() {
+            "no sources yet".to_string()
+        } else if done < self.rows.len() {
+            format!("checking {done} of {} sources", self.rows.len())
+        } else {
+            format!("{} sources", self.rows.len())
+        };
+        let source_chips: Vec<(String, String)> = self.rows.iter().map(|(s, _)| (s.id.clone(), s.name.clone())).collect();
+        let mut order: Vec<usize> = (0..self.rows.len())
+            .filter(|&i| self.filter_source.as_deref().is_none_or(|id| self.rows[i].0.id == id))
+            .collect();
+        order.sort_by_key(|&i| match &self.rows[i].1 {
+            ShelfState::Loaded(l) if !l.is_empty() => 0,
+            ShelfState::Loading => 1,
+            _ => 2,
+        });
+        let rows: Vec<AnyElement> = order.into_iter().map(|i| self.row(i, cx)).collect();
+        let page = div()
+            .id("feed-scroll")
+            .size_full()
+            .overflow_y_scroll()
+            .restrict_scroll_to_axis()
+            .track_scroll(&self.scroll)
+            .px(u(PAD))
+            .pt(u(28.))
+            .pb(u(40.))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_end()
+                    .gap(u(12.))
+                    .child(div().flex_1().min_w(u(200.)).child(heading("Feed", note)))
+                    .child(small_button("feed-refresh", "Refresh", false).on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))),
+            )
+            .when(source_chips.len() > 1, |d| {
+                d.child(
+                    div()
+                        .pt(u(14.))
+                        .flex()
+                        .flex_wrap()
+                        .gap(u(6.))
+                        .child(chip("feed-src-all", "All sources", self.filter_source.is_none()).on_click(cx.listener(|this, _, _, cx| {
+                            this.filter_source = None;
+                            cx.notify();
+                        })))
+                        .children(source_chips.into_iter().enumerate().map(|(ci, (sid, sname))| {
+                            let on = self.filter_source.as_deref() == Some(sid.as_str());
+                            chip(("feed-src", ci), sname, on).on_click(cx.listener(move |this, _, _, cx| {
+                                this.filter_source = if on { None } else { Some(sid.clone()) };
+                                cx.notify();
+                            }))
+                        })),
+                )
+            })
+            .when(self.rows.is_empty(), |d| {
+                d.child(
+                    div()
+                        .mt(u(28.))
+                        .p(u(32.))
+                        .rounded(u(12.))
+                        .border_1()
+                        .border_color(rgb(theme::line()))
+                        .bg(rgb(theme::surface()))
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap(u(8.))
+                        .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Nothing in your Feed yet"))
+                        .child(div().text_size(u(13.)).text_color(rgb(theme::muted())).child("Install extensions in Browse / Extensions to pull latest releases from all your sources here.")),
+                )
+            })
+            .children(rows);
+        div().size_full().child(page).child(crate::scrollbar(self.scroll.clone()))
+    }
+}

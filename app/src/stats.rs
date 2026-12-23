@@ -2,7 +2,7 @@
 
 use crate::store::{SessionStat, Store, now_ms};
 use crate::{fonts, scrollbar::scrollbar, theme, u};
-use gpui::{Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, rgb};
+use gpui::{AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, rgb};
 use std::collections::{BTreeMap, HashMap};
 
 pub struct StatsView {
@@ -19,15 +19,42 @@ impl StatsView {
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct Summary {
     pub series_count: usize,
+    pub completed_series: usize,
+    pub unstarted_series: usize,
+    pub tracked_series: usize,
     pub total_chapters_read: usize,
     pub total_pages_read: u64,
     pub total_seconds: u64,
     pub current_streak: usize,
     pub longest_streak: usize,
     pub status_counts: Vec<(&'static str, usize)>,
+    pub category_counts: Vec<(String, usize)>,
     pub top_genres: Vec<(String, usize)>,
     pub top_sources: Vec<(String, usize)>,
     pub daily_activity: BTreeMap<String, u64>,
+}
+
+fn fmt_num(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
+    for (i, ch) in s.chars().rev().enumerate() {
+        if i > 0 && i % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out.chars().rev().collect()
+}
+
+fn weekday_mon0(ymd: &str) -> Option<i64> {
+    // parse_day_number(1970-01-01) == 0 (Thursday = 3 when Monday = 0).
+    Some((parse_day_number(ymd)? + 3).rem_euclid(7))
+}
+
+fn month_abbr(ymd: &str) -> &'static str {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let m = ymd.get(5..7).and_then(|s| s.parse::<usize>().ok()).unwrap_or(1);
+    MONTHS[m.saturating_sub(1).min(11)]
 }
 
 fn format_duration(seconds: u64) -> String {
@@ -101,13 +128,32 @@ fn day_from_offset(now: i64, days_ago: i64) -> String {
 
 pub fn summarize(store: &Store, sessions: &[SessionStat], today_ms: i64) -> Summary {
     let lib = store.library();
+    let cats = store.categories();
+    let mut cat_map: HashMap<i64, usize> = HashMap::new();
     let mut total_chapters_read = 0usize;
+    let mut completed_series = 0usize;
+    let mut unstarted_series = 0usize;
+    let mut tracked_series = 0usize;
     let mut status_map: [usize; 5] = [0; 5]; // Ongoing, Completed, Hiatus, Cancelled, Other
     let mut genres: HashMap<String, usize> = HashMap::new();
     let mut sources: HashMap<String, usize> = HashMap::new();
 
     for s in &lib {
-        total_chapters_read += s.marks.values().filter(|&&r| r).count();
+        let read_n = s.marks.values().filter(|&&r| r).count();
+        total_chapters_read += read_n;
+        let total_ch = s.chapters.len();
+        if total_ch > 0 && read_n >= total_ch {
+            completed_series += 1;
+        }
+        if read_n == 0 && s.progress.is_none() {
+            unstarted_series += 1;
+        }
+        if !s.tracks.is_empty() {
+            tracked_series += 1;
+        }
+        for &cid in &s.categories {
+            *cat_map.entry(cid).or_insert(0) += 1;
+        }
         match s.manga["status"].as_i64().unwrap_or(0) {
             1 => status_map[0] += 1,
             2 => status_map[1] += 1,
@@ -126,6 +172,16 @@ pub fn summarize(store: &Store, sessions: &[SessionStat], today_ms: i64) -> Summ
         }
         *sources.entry(s.source_name.clone()).or_insert(0) += 1;
     }
+
+    let mut category_counts: Vec<(String, usize)> = cats
+        .into_iter()
+        .filter_map(|c| {
+            let n = cat_map.get(&c.id).copied().unwrap_or(0);
+            (n > 0).then_some((c.name, n))
+        })
+        .collect();
+    category_counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    category_counts.truncate(8);
 
     let mut total_pages_read = 0u64;
     let mut total_seconds = 0u64;
@@ -150,6 +206,9 @@ pub fn summarize(store: &Store, sessions: &[SessionStat], today_ms: i64) -> Summ
 
     Summary {
         series_count: lib.len(),
+        completed_series,
+        unstarted_series,
+        tracked_series,
         total_chapters_read,
         total_pages_read,
         total_seconds,
@@ -162,6 +221,7 @@ pub fn summarize(store: &Store, sessions: &[SessionStat], today_ms: i64) -> Summ
             ("Cancelled", status_map[3]),
             ("Unknown", status_map[4]),
         ],
+        category_counts,
         top_genres,
         top_sources,
         daily_activity,
@@ -242,25 +302,91 @@ impl Render for StatsView {
             (summarize(store, &sessions, now), has)
         };
 
-        let weeks = 12usize;
+        let weeks = 32usize;
         let max_day = summary.daily_activity.values().copied().max().unwrap_or(1).max(1);
-        let mut heatmap = div().flex().gap(u(4.));
+        let today_ymd = crate::manga::ymd(now);
+        let today_dow = weekday_mon0(&today_ymd).unwrap_or(0); // 0=Mon .. 6=Sun
+        // Anchor column grid so row 0 is Monday and the final week ends with today.
+        let mut month_row = div().flex().gap(u(4.)).pl(u(34.));
+        let mut heatmap_cols = div().flex().gap(u(4.));
+        let mut last_month = "";
         for w in (0..weeks).rev() {
+            let mon_offset = (w as i64) * 7 + today_dow;
+            let mon_key = day_from_offset(now, mon_offset);
+            let m = month_abbr(&mon_key);
+            let m_label = if m != last_month {
+                last_month = m;
+                m
+            } else {
+                ""
+            };
+            month_row = month_row.child(
+                div()
+                    .w(u(16.))
+                    .h(u(12.))
+                    .font_family(fonts::mono())
+                    .text_size(u(9.5))
+                    .whitespace_nowrap()
+                    .text_color(rgb(theme::faint()))
+                    .child(m_label),
+            );
             let mut col = div().flex().flex_col().gap(u(4.));
-            for d in (0..7).rev() {
-                let days_ago = (w * 7 + d) as i64;
+            for dow in 0..7i64 {
+                let days_ago = mon_offset - dow;
+                if days_ago < 0 {
+                    col = col.child(div().size(u(16.)).rounded(u(3.)));
+                    continue;
+                }
                 let key = day_from_offset(now, days_ago);
                 let val = summary.daily_activity.get(&key).copied().unwrap_or(0);
                 let bg = if val == 0 {
                     rgb(theme::hover())
                 } else {
-                    let t = (val as f32 / max_day as f32).clamp(0.15, 1.0);
+                    let t = (val as f32 / max_day as f32).clamp(0.18, 1.0);
                     gpui::rgba((theme::accent() << 8) | ((55. + 200. * t) as u32))
                 };
-                col = col.child(div().size(u(16.)).rounded(u(3.)).bg(bg));
+                let tip = if val == 0 {
+                    format!("{key} · no activity")
+                } else {
+                    format!("{key} · {} activity", fmt_num(val))
+                };
+                col = col.child(
+                    div()
+                        .id(("hm", w * 7 + dow as usize))
+                        .size(u(16.))
+                        .rounded(u(3.))
+                        .bg(bg)
+                        .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone().into())).into()),
+                );
             }
-            heatmap = heatmap.child(col);
+            heatmap_cols = heatmap_cols.child(col);
         }
+        let weekday_axis = div()
+            .w(u(30.))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(u(4.))
+            .font_family(fonts::mono())
+            .text_size(u(9.5))
+            .text_color(rgb(theme::faint()))
+            .children(["Mon", "", "Wed", "", "Fri", "", ""].into_iter().map(|lbl| {
+                div().h(u(16.)).flex().items_center().child(lbl)
+            }));
+        let heatmap = div()
+            .id("stats-heatmap")
+            .flex()
+            .flex_col()
+            .gap(u(4.))
+            .overflow_x_scroll()
+            .child(month_row)
+            .child(div().flex().gap(u(4.)).child(weekday_axis).child(heatmap_cols));
+
+        let completion_pct = if summary.series_count > 0 {
+            ((summary.completed_series as f32 / summary.series_count as f32) * 100.).round() as usize
+        } else {
+            0
+        };
 
         let content = div()
             .id("stats-scroll")
@@ -270,7 +396,7 @@ impl Render for StatsView {
             .child(
                 div()
                     .w_full()
-                    .max_w(u(1060.))
+                    .max_w(u(1360.))
                     .px(u(32.))
                     .py(u(28.))
                     .flex()
@@ -289,9 +415,14 @@ impl Render for StatsView {
                             .flex()
                             .flex_wrap()
                             .gap(u(12.))
-                            .child(kpi("SERIES", summary.series_count.to_string(), "in your library".into()))
-                            .child(kpi("CHAPTERS READ", summary.total_chapters_read.to_string(), "marked complete".into()))
-                            .child(kpi("PAGES READ", summary.total_pages_read.to_string(), if has_sessions { "tracked in sessions".into() } else { "starts tracking on read".into() }))
+                            .child(kpi(
+                                "SERIES",
+                                fmt_num(summary.series_count as u64),
+                                format!("{} unstarted · {} tracked", fmt_num(summary.unstarted_series as u64), fmt_num(summary.tracked_series as u64)),
+                            ))
+                            .child(kpi("CHAPTERS READ", fmt_num(summary.total_chapters_read as u64), "marked complete".into()))
+                            .child(kpi("COMPLETION", format!("{completion_pct}%"), format!("{} finished series", fmt_num(summary.completed_series as u64))))
+                            .child(kpi("PAGES READ", fmt_num(summary.total_pages_read), if has_sessions { "tracked in sessions".into() } else { "starts tracking on read".into() }))
                             .child(kpi("READING TIME", format_duration(summary.total_seconds), "active reader time".into()))
                             .child(kpi("STREAK", format!("{}d", summary.current_streak), format!("longest {}d", summary.longest_streak))),
                     )
@@ -310,7 +441,7 @@ impl Render for StatsView {
                                     .flex()
                                     .items_center()
                                     .justify_between()
-                                    .child(div().font_family(fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child("ACTIVITY · LAST 12 WEEKS"))
+                                    .child(div().font_family(fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child("ACTIVITY · LAST 32 WEEKS"))
                                     .child(
                                         div()
                                             .flex()
@@ -350,6 +481,7 @@ impl Render for StatsView {
                                 summary.status_counts.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
                                 theme::accent(),
                             ))
+                            .child(bar_section("CATEGORIES", summary.category_counts, theme::mix(theme::accent(), 0xA78BFA, 0.55)))
                             .child(bar_section("TOP SOURCES", summary.top_sources, theme::mix(theme::accent(), 0x4C9BFF, 0.55)))
                             .child(bar_section("TOP GENRES", summary.top_genres, theme::mix(theme::accent(), 0x34D399, 0.6))),
                     )
@@ -385,5 +517,22 @@ mod tests {
         assert_eq!(format_duration(45), "45s");
         assert_eq!(format_duration(125), "2m");
         assert_eq!(format_duration(3720), "1h 2m");
+    }
+
+    #[test]
+    fn formats_numbers_with_commas() {
+        assert_eq!(fmt_num(0), "0");
+        assert_eq!(fmt_num(999), "999");
+        assert_eq!(fmt_num(1000), "1,000");
+        assert_eq!(fmt_num(15883), "15,883");
+        assert_eq!(fmt_num(1_234_567), "1,234,567");
+    }
+
+    #[test]
+    fn computes_monday_based_weekday() {
+        // 1970-01-01 was Thursday (3); 2026-12-21 is Monday (0).
+        assert_eq!(weekday_mon0("1970-01-01"), Some(3));
+        assert_eq!(weekday_mon0("2026-12-21"), Some(0));
+        assert_eq!(weekday_mon0("2026-12-23"), Some(2));
     }
 }

@@ -93,6 +93,7 @@ impl Root {
         let pages = [
             ("Library", Go::Tab(Tab::Library), ""),
             ("Updates", Go::Tab(Tab::Updates), ""),
+            ("Feed", Go::Tab(Tab::Feed), if cfg!(target_os = "macos") { "⌘9" } else { "Ctrl 9" }),
             ("Global search", Go::Tab(Tab::Search), if cfg!(target_os = "macos") { "⌘⇧F" } else { "Ctrl ⇧F" }),
             ("Statistics", Go::Tab(Tab::Stats), if cfg!(target_os = "macos") { "⌘8" } else { "Ctrl 8" }),
             ("History", Go::Tab(Tab::History), ""),

@@ -83,9 +83,62 @@ fn slide_targets(n: usize, from: usize, over: usize) -> Vec<f32> {
         .collect()
 }
 
+/// Searchable index mapping setting titles and keywords to their page index.
+const SETTING_INDEX: &[(&str, &str, usize)] = &[
+    ("Reading mode", "paged vertical continuous webtoon rtl ltr", 0),
+    ("Page layout", "single double spread offset cover", 0),
+    ("Page spacing", "gap vertical margin", 0),
+    ("Split wide pages", "double spread landscape split rtl ltr", 0),
+    ("Crop borders", "auto crop trim whitespace margin", 0),
+    ("Reader background", "black white gray grey sepia", 0),
+    ("Scale & column width", "fit width height zoom padding", 0),
+    ("Webtoon side padding", "side margins padding vertical", 0),
+    ("Brightness & tint", "dim warm sepia eye comfort night", 0),
+    ("Tap zones", "standard kindle off touch click", 0),
+    ("Zoom start & keep zoom", "pinch lock zoom level vertical", 0),
+    ("Page preload", "prefetch cache ahead pages", 0),
+    ("Mark read threshold", "percent progress complete chapter", 0),
+    ("Skip read chapters", "auto skip jump unread", 0),
+    ("Auto-scroll", "speed scroll reading", 0),
+    ("Reader HUD", "overlay chapter page percent bar", 0),
+    ("Fullscreen", "f11 hide chrome borderless", 0),
+    ("Incognito mode", "private history tracking pause", 0),
+    ("Theme palette", "nano amoled paper catppuccin nord mihon green strawberry", 1),
+    ("Accent colour", "highlight preset hex", 1),
+    ("Custom theme creator", "json import export colors", 1),
+    ("Series page cover hero", "blur backdrop banner hide", 1),
+    ("Cover-adaptive accent", "dynamic color tint series", 1),
+    ("Fonts", "google fonts display sans mono download", 1),
+    ("Startup page", "open library updates history", 2),
+    ("Library display", "comfortable compact cover list card size", 2),
+    ("Cover badges", "source language status unread downloads", 2),
+    ("Scanlator display", "compact title full group", 2),
+    ("Auto-link tracker", "prompt tracker add library", 2),
+    ("Library refresh", "auto update schedule smart skip completed", 2),
+    ("Local source", "cbz zip folder comicinfo local files", 2),
+    ("Categories", "tabs default hidden reorder rename shelves", 2),
+    ("Privacy PIN", "lock unlock hidden categories", 2),
+    ("NSFW filter", "18+ mature hide sources categories", 2),
+    ("Download folder", "path directory storage location", 3),
+    ("Download format", "cbz folder archive images", 3),
+    ("Download concurrency", "parallel queue threads 1 2 3 4", 3),
+    ("Auto-delete read", "remove read chapters bookmarked keep", 3),
+    ("Download badge", "show count cover", 3),
+    ("Disk usage & caches", "covers pages clear storage breakdown", 3),
+    ("Trackers", "mal myanimelist anilist kitsu mangaupdates mangabaka sign in", 4),
+    ("SyncYomi", "sync devices server host api key", 4),
+    ("Backup & restore", "tachibk mihon export import auto schedule", 4),
+    ("Updates", "check release version github", 5),
+    ("Cloudflare solver", "flaresolverr bypass url network", 5),
+    ("Extension host memory", "jvm heap ram", 5),
+    ("Folders & tools", "data logs crash", 5),
+];
+
 pub struct Settings {
     store: Entity<Store>,
     page: usize,
+    search: Entity<TextInput>,
+    search_query: String,
     /// Shows "Cleared" on the button until the next visit.
     covers_cleared: bool,
     pages_cleared: bool,
@@ -186,12 +239,23 @@ impl Settings {
         let custom_import = plain("Paste theme JSON…", "", cx);
         let pin_input = plain("Enter PIN", "", cx);
         pin_input.update(cx, |i, _| i.secret = true);
+        let search = cx.new(|cx| TextInput::new("Search settings…", cx));
+        cx.observe(&search, |this, input, cx| {
+            let q = input.read(cx).text.trim().to_lowercase();
+            if q != this.search_query {
+                this.search_query = q;
+                cx.notify();
+            }
+        })
+        .detach();
         Settings {
             scroll: Default::default(),
             font_scroll: Default::default(),
             store,
             page: 0,
             last_page: usize::MAX,
+            search,
+            search_query: String::new(),
             covers_cleared: false,
             pages_cleared: false,
             sync_host,
@@ -2027,28 +2091,122 @@ impl Render for Settings {
         };
         let (title, about, _) = PAGES[self.page];
         let menu = div().flex_none().w(u(200.)).flex().flex_col().gap(u(2.)).children(PAGES.iter().enumerate().map(|(i, &(name, _, kanji))| {
-            let on = i == self.page;
+            let on = self.search_query.is_empty() && i == self.page;
             item(("settings-page", i), ja(kanji, on, false), name.into(), on, false).on_click(cx.listener(move |this, _, _, cx| {
                 this.page = i;
+                this.search_query.clear();
+                this.search.update(cx, |s, cx| s.clear(cx));
                 this.scroll = Default::default(); // each page opens at the top
                 cx.notify();
             }))
         }));
-        let page = div()
-            .w_full()
-            .max_w(u(820.))
-            .flex()
-            .flex_col()
-            .gap(u(28.))
-            .child(
+        let q = self.search_query.clone();
+        let page = if !q.is_empty() {
+            let hits: Vec<_> = SETTING_INDEX
+                .iter()
+                .filter(|(name, kw, pg)| {
+                    let p = PAGES[*pg];
+                    name.to_lowercase().contains(&q)
+                        || kw.to_lowercase().contains(&q)
+                        || p.0.to_lowercase().contains(&q)
+                        || p.1.to_lowercase().contains(&q)
+                })
+                .collect();
+            let body: AnyElement = if hits.is_empty() {
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap(u(4.))
-                    .child(div().text_size(u(24.)).font_weight(FontWeight::SEMIBOLD).child(title))
-                    .child(div().text_size(u(14.)).text_color(rgb(theme::muted())).child(about)),
-            )
-            .children(sections);
+                    .p(u(20.))
+                    .rounded(u(10.))
+                    .border_1()
+                    .border_color(rgb(theme::border()))
+                    .bg(rgb(theme::panel_bg()))
+                    .text_color(rgb(theme::muted()))
+                    .child(format!("No settings match \"{q}\"."))
+                    .into_any_element()
+            } else {
+                card(
+                    hits.into_iter()
+                        .enumerate()
+                        .map(|(hi, &(name, kw, pg))| {
+                            let pg_name = PAGES[pg].0;
+                            div()
+                                .id(("set-hit", hi))
+                                .w_full()
+                                .py(u(12.))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(u(12.))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(rgb(theme::hover())))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(u(2.))
+                                        .child(div().text_size(u(14.)).font_weight(FontWeight::SEMIBOLD).child(name))
+                                        .child(div().text_size(u(12.)).text_color(rgb(theme::faint())).truncate().child(kw)),
+                                )
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .px(u(9.))
+                                        .py(u(3.))
+                                        .rounded(u(10.))
+                                        .bg(rgb(theme::surface()))
+                                        .border_1()
+                                        .border_color(rgb(theme::line()))
+                                        .font_family(fonts::mono())
+                                        .text_size(u(11.))
+                                        .text_color(rgb(theme::accent_text()))
+                                        .child(pg_name),
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.page = pg;
+                                    this.search_query.clear();
+                                    this.search.update(cx, |s, cx| s.clear(cx));
+                                    this.scroll = Default::default();
+                                    cx.notify();
+                                }))
+                                .into_any_element()
+                        })
+                        .collect(),
+                )
+                .into_any_element()
+            };
+            div()
+                .w_full()
+                .max_w(u(980.))
+                .flex()
+                .flex_col()
+                .gap(u(20.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(u(4.))
+                        .child(div().text_size(u(24.)).font_weight(FontWeight::SEMIBOLD).child("Search results"))
+                        .child(div().text_size(u(14.)).text_color(rgb(theme::muted())).child("Click any match to open its section.")),
+                )
+                .child(body)
+        } else {
+            div()
+                .w_full()
+                .max_w(u(980.))
+                .flex()
+                .flex_col()
+                .gap(u(28.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(u(4.))
+                        .child(div().text_size(u(24.)).font_weight(FontWeight::SEMIBOLD).child(title))
+                        .child(div().text_size(u(14.)).text_color(rgb(theme::muted())).child(about)),
+                )
+                .children(sections)
+        };
 
         div()
             .size_full()
@@ -2057,7 +2215,17 @@ impl Render for Settings {
             .gap(u(24.))
             .pl(u(PAD))
             .pt(u(28.))
-            .child(heading("Settings", ""))
+            .child(
+                div()
+                    .pr(u(PAD))
+                    .flex()
+                    .flex_wrap()
+                    .items_end()
+                    .justify_between()
+                    .gap(u(16.))
+                    .child(heading("Settings", ""))
+                    .child(div().w(u(320.)).max_w_full().child(self.search.clone())),
+            )
             .child(
                 div()
                     .flex_1()

@@ -327,11 +327,59 @@ impl Render for Saved {
                     ),
             )
             .children((count == 0 && self.scanned).then(|| {
-                div().px(u(PAD)).pt(u(20.)).text_color(rgb(theme::muted())).child(if has_rows {
-                    "Nothing downloaded matches your search."
-                } else {
-                    "Nothing downloaded yet. Right-click a chapter on a series' page to download it."
-                })
+                div()
+                    .w_full()
+                    .px(u(PAD))
+                    .pt(u(48.))
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .w(u(460.))
+                            .max_w_full()
+                            .p(u(28.))
+                            .rounded(u(14.))
+                            .bg(rgb(theme::surface()))
+                            .border_1()
+                            .border_color(rgb(theme::border()))
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(u(12.))
+                            .child(
+                                div()
+                                    .size(u(44.))
+                                    .rounded(u(12.))
+                                    .bg(rgb(theme::bg()))
+                                    .border_1()
+                                    .border_color(rgb(theme::line()))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(gpui::svg().path("icons/download.svg").size(u(20.)).text_color(rgb(theme::accent_text()))),
+                            )
+                            .child(div().text_size(u(16.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).child(if has_rows {
+                                "No matching downloads"
+                            } else {
+                                "No downloaded chapters yet"
+                            }))
+                            .child(div().text_size(u(13.)).text_color(rgb(theme::muted())).text_center().child(if has_rows {
+                                "Try clearing your search filter to see all saved series."
+                            } else {
+                                "Right-click a chapter or click Download unread on any series page to keep it offline as folders or CBZ."
+                            }))
+                            .child(
+                                div()
+                                    .pt(u(4.))
+                                    .flex()
+                                    .gap(u(8.))
+                                    .child(crate::catalog::small_button("saved-empty-folder", "Open folder", true).on_click(|_, _, _| {
+                                        if let Some(d) = crate::downloads::dir() {
+                                            crate::open_folder(&d);
+                                        }
+                                    })),
+                            ),
+                    )
             }))
             .child(
                 uniform_list(

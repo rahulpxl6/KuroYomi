@@ -10,6 +10,7 @@ mod dial;
 mod downloads;
 mod ext_settings;
 mod extensions;
+mod feed;
 mod filters;
 mod fonts;
 mod global;
@@ -537,12 +538,13 @@ pub fn drop_images(cx: &mut App, mut window: Option<&mut Window>, images: Vec<Ar
     }
 }
 
-gpui::actions!(yomi, [Quit, ShowLibrary, ShowUpdates, ShowSaved, ShowDownloads, ShowBrowse, ShowExtensions, ShowHistory, ShowStats, ShowGlobalSearch, ShowShortcuts, ShowSettings, Search, ToggleSidebar, ZoomIn, ZoomOut, ZoomReset]);
+gpui::actions!(yomi, [Quit, ShowLibrary, ShowUpdates, ShowFeed, ShowSaved, ShowDownloads, ShowBrowse, ShowExtensions, ShowHistory, ShowStats, ShowGlobalSearch, ShowShortcuts, ShowSettings, Search, ToggleSidebar, ZoomIn, ZoomOut, ZoomReset]);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
     Library,
     Updates,
+    Feed,
     Search,
     Downloads,
     Saved,
@@ -573,6 +575,7 @@ struct Root {
     global: Entity<global::GlobalSearch>,
     catalog: Option<Entity<Catalog>>,
     history: Option<Entity<History>>,
+    feed: Option<Entity<feed::Feed>>,
     stats: Option<Entity<stats::StatsView>>,
     saved: Option<Entity<saved::Saved>>,
     settings: Option<Entity<settings::Settings>>,
@@ -653,6 +656,7 @@ impl Root {
             Ok("browse") => Tab::Browse,
             Ok("extensions") => Tab::Extensions,
             Ok("history") => Tab::History,
+            Ok("feed") => Tab::Feed,
             Ok("stats") => Tab::Stats,
             Ok("settings") => Tab::Settings,
             Ok("search") => Tab::Search,
@@ -697,7 +701,7 @@ impl Root {
             }
         })
         .detach();
-        let mut root = Root { cache, store, registry, tab, library, browse, global, catalog: None, history: None, stats: None, saved: None, settings: None, manga: None, migrate: None, reader: None, menu, palette: None, shortcuts_open: false, check: None, check_sub: None, ext_check: None, banner, closing: None, panel_moves: 0, sidebar_moves: 0, pin_menu: None, side_moves: Default::default(), side_scroll: Default::default(), icons: Default::default(), focus, _subs: subs };
+        let mut root = Root { cache, store, registry, tab, library, browse, global, catalog: None, history: None, feed: None, stats: None, saved: None, settings: None, manga: None, migrate: None, reader: None, menu, palette: None, shortcuts_open: false, check: None, check_sub: None, ext_check: None, banner, closing: None, panel_moves: 0, sidebar_moves: 0, pin_menu: None, side_moves: Default::default(), side_scroll: Default::default(), icons: Default::default(), focus, _subs: subs };
         // Start the same way tabs switch, so each screen's events are heard
         root.show(tab, window, cx);
         root
@@ -766,6 +770,16 @@ impl Root {
                 self._subs.push(cx.subscribe_in(&history, window, |this, _, ev: &Resume, window, cx| this.resume(ev, window, cx)));
                 self._subs.push(cx.subscribe_in(&history, window, |this, _, ev: &OpenManga, window, cx| this.open_manga(ev, window, cx)));
                 self.history = Some(history);
+            }
+            Tab::Feed if self.feed.is_none() => {
+                let (registry, store, cache) = (self.registry.clone(), self.store.clone(), self.cache.clone());
+                let feed = cx.new(|cx| feed::Feed::new(registry, store, cache, cx));
+                self._subs.push(cx.subscribe_in(&feed, window, |this, _, ev: &OpenManga, window, cx| this.open_manga(ev, window, cx)));
+                self._subs.push(cx.subscribe_in(&feed, window, |this, _, ev: &global::SeeAll, window, cx| {
+                    this.show(Tab::Browse, window, cx);
+                    this.browse.update(cx, |b, cx| b.search_for(&ev.source_id, ev.query.clone(), cx));
+                }));
+                self.feed = Some(feed);
             }
             Tab::Stats if self.stats.is_none() => {
                 let store = self.store.clone();
@@ -899,7 +913,7 @@ impl Root {
         let rows: Vec<(&str, String)> = vec![
             ("Library / Updates / History", format!("{mod_key}1 / 2 / 3")),
             ("Downloaded / Browse / Downloads", format!("{mod_key}4 / 5 / 6")),
-            ("Extensions / Statistics", format!("{mod_key}7 / 8")),
+            ("Extensions / Statistics / Feed", format!("{mod_key}7 / 8 / 9")),
             ("Global Search", format!("{mod_key}Shift F")),
             ("Command palette", format!("{mod_key}K")),
             ("Settings", format!("{mod_key},")),
@@ -1009,6 +1023,7 @@ impl Root {
             .text_size(u(14.))
             .on_action(cx.listener(|this, _: &ShowLibrary, window, cx| this.show(Tab::Library, window, cx)))
             .on_action(cx.listener(|this, _: &ShowUpdates, window, cx| this.show(Tab::Updates, window, cx)))
+            .on_action(cx.listener(|this, _: &ShowFeed, window, cx| this.show(Tab::Feed, window, cx)))
             .on_action(cx.listener(|this, _: &ShowHistory, window, cx| this.show(Tab::History, window, cx)))
             .on_action(cx.listener(|this, _: &ShowSaved, window, cx| this.show(Tab::Saved, window, cx)))
             .on_action(cx.listener(|this, _: &ShowBrowse, window, cx| this.show(Tab::Browse, window, cx)))
@@ -1054,6 +1069,7 @@ impl Root {
             Tab::Saved => self.saved.clone().map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element()),
             Tab::Extensions => self.catalog.clone().map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element()),
             Tab::History => self.history.clone().map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element()),
+            Tab::Feed => self.feed.clone().map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element()),
             Tab::Stats => self.stats.clone().map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element()),
             Tab::Settings => self.settings.clone().map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element()),
         };
@@ -1227,6 +1243,7 @@ fn main() {
             gpui::KeyBinding::new(shortcut!("6"), ShowDownloads, None),
             gpui::KeyBinding::new(shortcut!("7"), ShowExtensions, None),
             gpui::KeyBinding::new(shortcut!("8"), ShowStats, None),
+            gpui::KeyBinding::new(shortcut!("9"), ShowFeed, None),
             gpui::KeyBinding::new(shortcut!("shift-f"), ShowGlobalSearch, None),
             gpui::KeyBinding::new(shortcut!("/"), ShowShortcuts, None),
             gpui::KeyBinding::new(shortcut!(","), ShowSettings, None),

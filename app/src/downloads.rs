@@ -632,7 +632,51 @@ impl gpui::Render for Downloads {
             )
             .child(div().pt(u(20.)).children(rows))
             .when(empty, |d| {
-                d.child(div().pt(u(8.)).text_color(rgb(theme::muted())).child("Download chapters from a series' page: right-click a chapter, or use Download unread. They're kept in Mihon's folder layout."))
+                d.child(
+                    div()
+                        .w_full()
+                        .pt(u(40.))
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .w(u(460.))
+                                .max_w_full()
+                                .p(u(28.))
+                                .rounded(u(14.))
+                                .bg(rgb(theme::surface()))
+                                .border_1()
+                                .border_color(rgb(theme::border()))
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .gap(u(12.))
+                                .child(
+                                    div()
+                                        .size(u(44.))
+                                        .rounded(u(12.))
+                                        .bg(rgb(theme::bg()))
+                                        .border_1()
+                                        .border_color(rgb(theme::line()))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(gpui::svg().path("icons/download.svg").size(u(20.)).text_color(rgb(theme::accent_text()))),
+                                )
+                                .child(div().text_size(u(16.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(theme::text())).child("Download queue is empty"))
+                                .child(div().text_size(u(13.)).text_color(rgb(theme::muted())).text_center().child("Right-click a chapter on a series page or use Download unread. Files stay in Mihon's folder layout."))
+                                .child(
+                                    div()
+                                        .pt(u(4.))
+                                        .child(button("empty-open-folder", "Open downloads folder").on_click(|_, _, cx| {
+                                            if let Some(dir) = dir() {
+                                                let _ = std::fs::create_dir_all(&dir);
+                                                cx.open_with_system(&dir);
+                                            }
+                                        })),
+                                ),
+                        ),
+                )
             });
         div().size_full().child(page).child(crate::scrollbar(self.scroll.clone()))
     }

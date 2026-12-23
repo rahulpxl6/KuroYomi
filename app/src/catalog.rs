@@ -31,7 +31,8 @@ enum Section {
 #[derive(Clone, Copy)]
 enum Item {
     Label(Section),
-    Installed(usize),
+    InstalledRow(usize, usize),
+    UpdateRow(usize),
     Row(usize),
     Empty,
 }
@@ -495,56 +496,60 @@ impl Catalog {
         }
     }
 
-    fn installed_row(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn installed_card(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         let e = self.installed[i].clone();
-        let icon = self.icon(&e, 44., cx);
+        let icon = self.icon(&e, 40., cx);
         let registry = self.registry.read(cx);
         let langs = registry.languages(&e.pkg);
         let multi = langs.len() > 1;
-        // Drop the stack trace the host adds.
         let error = registry.errors.get(&e.pkg).map(|err| format!("Couldn't load: {}", err.lines().next().unwrap_or(err)));
         let have = registry.versions.get(&e.pkg).cloned().unwrap_or_else(|| e.version.clone());
-        let update = e.is_update_over(&have).then(|| {
+        let has_update = e.is_update_over(&have);
+        let update = has_update.then(|| {
             let id = SharedString::from(format!("up-{}", row_key(&e)));
             if registry.busy.contains(&e.pkg) {
-                small_button(id, "Updating…", false).opacity(0.6)
+                small_button(id, "Updating…", false).h(u(26.)).px(u(10.)).text_size(u(12.)).opacity(0.6)
             } else {
                 let ext = e.clone();
-                small_button(id, "Update", true).on_click(cx.listener(move |this, _, _, cx| this.registry.update(cx, |r, cx| r.install(ext.clone(), cx))))
+                small_button(id, "Update", true).h(u(26.)).px(u(10.)).text_size(u(12.)).on_click(cx.listener(move |this, _, _, cx| this.registry.update(cx, |r, cx| r.install(ext.clone(), cx))))
             }
         });
         let (pkg_settings, site_settings) = (e.pkg.clone(), e.site.clone());
         let settings = (!registry.sources.iter().all(|s| s.pkg != e.pkg)).then(|| {
-            small_button(SharedString::from(format!("set-{}", row_key(&e))), "Settings", false).on_click(cx.listener(move |this, _, _, cx| this.open_settings(&pkg_settings, site_settings.as_deref(), cx)))
+            small_button(SharedString::from(format!("set-{}", row_key(&e))), "Settings", false).h(u(26.)).px(u(10.)).text_size(u(12.)).on_click(cx.listener(move |this, _, _, cx| this.open_settings(&pkg_settings, site_settings.as_deref(), cx)))
         });
         let pinned = self.store.read(cx).prefs().pinned.contains(&e.pkg);
         let pkg_pin = e.pkg.clone();
         let pin = div()
             .id(SharedString::from(format!("pin-{}", row_key(&e))))
             .flex_none()
-            .size(u(30.))
-            .rounded(u(15.))
+            .size(u(26.))
+            .rounded(u(13.))
             .flex()
             .items_center()
             .justify_center()
             .cursor_pointer()
             .hover(|s| s.bg(rgb(theme::hover())))
-            .child(gpui::svg().path("icons/pin.svg").size(u(16.)).text_color(rgb(if pinned { theme::accent() } else { theme::faint() })))
+            .child(gpui::svg().path("icons/pin.svg").size(u(14.)).text_color(rgb(if pinned { theme::accent() } else { theme::faint() })))
             .tooltip(move |_, cx| cx.new(|_| crate::Tip(if pinned { "Unpin" } else { "Pin to top" }.into())).into())
             .on_click(cx.listener(move |this, _, _, cx| this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.toggle_pin(&pkg_pin)))));
         let row = e.clone();
-        let remove = small_button(SharedString::from(format!("rm-{}", row_key(&e))), "Remove", false).on_click(cx.listener(move |this, _, _, cx| this.remove(&row, cx)));
-        let body = div()
-            .w_full()
-            .px(u(PAD))
+        let remove = small_button(SharedString::from(format!("rm-{}", row_key(&e))), "Remove", false).h(u(26.)).px(u(10.)).text_size(u(12.)).on_click(cx.listener(move |this, _, _, cx| this.remove(&row, cx)));
+        div()
+            .w(u(self.card_w))
+            .p(u(12.))
+            .rounded(u(10.))
+            .border_1()
+            .border_color(rgb(if has_update { theme::accent() } else { theme::rule() }))
+            .bg(rgb(theme::surface()))
+            .flex()
+            .flex_col()
+            .gap(u(10.))
             .child(
                 div()
-                    .w_full()
-                    .py(u(14.))
                     .flex()
-                    .gap_4()
-                    .border_b_1()
-                    .border_color(rgb(theme::rule()))
+                    .items_center()
+                    .gap(u(10.))
                     .child(icon)
                     .child(
                         div()
@@ -552,30 +557,31 @@ impl Catalog {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .gap(u(8.))
+                            .gap(u(2.))
+                            .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(e.name.clone()))
                             .child(
                                 div()
-                                    .flex()
-                                    .items_baseline()
-                                    .gap_3()
-                                    .child(div().font_weight(FontWeight::SEMIBOLD).child(e.name.clone()))
-                                    .child(
-                                        div()
-                                            .font_family(crate::fonts::mono())
-                                            .text_size(u(12.))
-                                            .text_color(rgb(theme::faint()))
-                                            .child(if multi { format!("v{have}") } else { format!("{} · v{have}", e.langs.join(" ")) }),
-                                    ),
-                            )
-                            .children(error.map(|err| div().text_size(u(13.)).text_color(rgb(theme::accent_text())).child(err))),
+                                    .truncate()
+                                    .font_family(crate::fonts::mono())
+                                    .text_size(u(11.5))
+                                    .text_color(rgb(theme::faint()))
+                                    .child(if multi { format!("v{have}") } else { format!("{} · v{have}", e.langs.join(" ")) }),
+                            ),
                     )
+                    .child(pin),
+            )
+            .children(error.map(|err| div().truncate().text_size(u(11.5)).text_color(rgb(theme::accent_text())).child(err)))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(u(6.))
                     .children(update)
-                    .child(pin)
                     .children(settings)
                     .child(remove),
             )
-            .into_any_element();
-        self.moves.slide(&row_key(&e), &e.pkg, theme::bg(), body)
+            .into_any_element()
     }
 
     fn card(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -683,7 +689,14 @@ impl Catalog {
                     .children(button)
                     .into_any_element()
             }
-            Some(Item::Installed(i)) => self.installed_row(i, cx),
+            Some(Item::UpdateRow(i)) => {
+                let card = self.installed_card(i, cx);
+                div().flex().gap(u(GAP)).px(u(PAD)).pb(u(GAP)).child(card).into_any_element()
+            }
+            Some(Item::InstalledRow(start, end)) => {
+                let cards: Vec<AnyElement> = (start..end).map(|i| self.installed_card(i, cx)).collect();
+                div().flex().gap(u(GAP)).px(u(PAD)).pb(u(GAP)).children(cards).into_any_element()
+            }
             Some(Item::Row(r)) => {
                 let cards: Vec<AnyElement> =
                     (r * self.cols..((r + 1) * self.cols).min(self.available.len())).map(|i| self.card(i, cx)).collect();
@@ -839,13 +852,16 @@ impl Render for Catalog {
         if !update_idxs.is_empty() {
             items.push(Item::Label(Section::Updates));
             if self.updates_open {
-                items.extend(update_idxs.into_iter().map(Item::Installed));
+                items.extend(update_idxs.into_iter().map(Item::UpdateRow));
             }
         }
         if !self.installed.is_empty() {
             items.push(Item::Label(Section::Installed));
             if self.installed_open {
-                items.extend((0..self.installed.len()).map(Item::Installed));
+                let total = self.installed.len();
+                for start in (0..total).step_by(self.cols) {
+                    items.push(Item::InstalledRow(start, (start + self.cols).min(total)));
+                }
             }
         }
         items.push(Item::Label(Section::Available));
