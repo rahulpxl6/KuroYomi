@@ -145,7 +145,7 @@ impl Render for Banner {
             .text_size(u(13.))
             .text_color(rgb(theme::muted()))
             .child(div().size(u(8.)).rounded_full().bg(rgb(theme::accent())))
-            .child(div().flex().gap(u(4.)).child("NanoYomi+").child(div().font_weight(FontWeight::MEDIUM).text_color(rgb(theme::text())).child(version.clone())).child("is available"))
+            .child(div().flex().gap(u(4.)).child(crate::ui::APP_NAME).child(div().font_weight(FontWeight::MEDIUM).text_color(rgb(theme::text())).child(version.clone())).child("is available"))
             .child(
                 div()
                     .id("update-download")
@@ -193,8 +193,8 @@ impl Render for TooOld {
             .text_color(rgb(theme::text()))
             .font_family(fonts::sans())
             .text_size(u(14.))
-            .child(div().font_family(fonts::display()).font_weight(FontWeight::EXTRA_BOLD).text_size(u(28.)).child("UPDATE NANOYOMI+ TO OPEN YOUR LIBRARY"))
-            .child(div().text_color(rgb(theme::muted())).child("A newer version of NanoYomi+ has used this library, and this one can't read it. Nothing in it was changed."))
+            .child(div().font_family(fonts::display()).font_weight(FontWeight::EXTRA_BOLD).text_size(u(28.)).child(format!("UPDATE {} TO OPEN YOUR LIBRARY", crate::ui::APP_NAME_UPPER)))
+            .child(div().text_color(rgb(theme::muted())).child(format!("A newer version of {} has used this library, and this one can't read it. Nothing in it was changed.", crate::ui::APP_NAME)))
             .child(
                 div()
                     .flex()

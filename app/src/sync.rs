@@ -833,7 +833,7 @@ fn snapshot(cfg: &Config, cursor: i64) -> Result<Option<Reply>, String> {
     let res = ureq::get(format!("{host}/api/sync/v2/snapshot"))
         .header("X-API-Token", cfg.key.trim())
         .header("X-Device-ID", &cfg.device_id)
-        .header("X-Device-Name", "NanoYomi+")
+        .header("X-Device-Name", crate::ui::APP_NAME)
         .header("X-Sync-Cursor", cursor.to_string())
         .call();
     // A fresh server 404s until the first upload. Treat that as an empty library.
@@ -856,7 +856,7 @@ fn merge(cfg: &Config, body: &Msg, full: bool, deleted: &[i64]) -> Result<Reply,
     let mut req = ureq::post(format!("{host}/api/sync/v2/merge"))
         .header("X-API-Token", cfg.key.trim())
         .header("X-Device-ID", &cfg.device_id)
-        .header("X-Device-Name", "NanoYomi+")
+        .header("X-Device-Name", crate::ui::APP_NAME)
         .header("X-Sync-Cursor", if full { "0".into() } else { cfg.cursor.to_string() })
         .header("X-Sync-Full", if full { "true" } else { "false" })
         // Lets an empty list clear a series' categories.
@@ -883,7 +883,7 @@ enum V1Get {
 /// The old protocol keeps the whole library in one ETag-guarded file.
 fn v1_get(cfg: &Config, etag: &str) -> Result<V1Get, String> {
     let host = cfg.host.trim().trim_end_matches('/');
-    let mut req = ureq::get(format!("{host}/api/sync/content")).header("X-API-Token", cfg.key.trim()).header("X-Device-ID", &cfg.device_id).header("X-Device-Name", "NanoYomi+");
+    let mut req = ureq::get(format!("{host}/api/sync/content")).header("X-API-Token", cfg.key.trim()).header("X-Device-ID", &cfg.device_id).header("X-Device-Name", crate::ui::APP_NAME);
     if !etag.is_empty() {
         req = req.header("If-None-Match", etag);
     }
@@ -906,7 +906,7 @@ fn v1_put(cfg: &Config, body: &Msg, etag: &str) -> Result<Option<String>, String
     let res = ureq::put(format!("{host}/api/sync/content"))
         .header("X-API-Token", cfg.key.trim())
         .header("X-Device-ID", &cfg.device_id)
-        .header("X-Device-Name", "NanoYomi+")
+        .header("X-Device-Name", crate::ui::APP_NAME)
         .header("If-Match", etag)
         .header("Content-Type", "application/octet-stream")
         .header("Content-Encoding", "gzip")

@@ -108,7 +108,7 @@ pub fn add_repo(input: &str) -> Result<Repo, String> {
     let name = index["name"].as_str().unwrap_or("Repo").to_string();
     let list = parse_index(&text, &key)?;
     if list.is_empty() {
-        return Err("This repo has no desktop (.jar) builds, so NanoYomi+ can't use its extensions".into());
+        return Err(format!("This repo has no desktop (.jar) builds, so {} can't use its extensions", crate::ui::APP_NAME));
     }
     Ok(Repo { url, name, key })
 }

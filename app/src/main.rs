@@ -44,6 +44,7 @@ mod theme;
 mod titlebar;
 mod track;
 mod tracking;
+mod ui;
 mod webdav;
 mod update;
 mod webviews;
@@ -177,31 +178,11 @@ fn load_fonts(cx: &App) {
 }
 
 pub fn heading(title: &str, note: impl Into<SharedString>) -> impl IntoElement {
-    div()
-        .flex()
-        .items_end()
-        .gap_4()
-        .min_w_0()
-        .child(div().flex_none().font_family(crate::fonts::display()).font_weight(FontWeight::EXTRA_BOLD).text_size(u(28.)).child(title.to_uppercase()))
-        .child(div().min_w_0().truncate().pb(u(5.)).font_family(crate::fonts::mono()).text_size(u(13.)).text_color(rgb(theme::faint())).child(note.into()))
+    ui::page_header(title, note)
 }
 
 pub fn pill(id: &'static str, label: impl Into<SharedString>, primary: bool) -> gpui::Stateful<gpui::Div> {
-    let d = div()
-        .id(id)
-        .h(u(44.))
-        .px(u(20.))
-        .rounded(u(22.))
-        .flex()
-        .items_center()
-        .gap_3()
-        .cursor_pointer()
-        .child(label.into());
-    if primary {
-        d.bg(rgb(theme::accent())).text_color(rgb(theme::on(theme::accent()))).font_weight(FontWeight::SEMIBOLD).hover(|s| s.bg(rgb(theme::accent_text())))
-    } else {
-        d.border_1().border_color(rgb(theme::line())).hover(|s| s.bg(rgb(theme::hover())))
-    }
+    ui::pill(id, label, primary)
 }
 
 pub(crate) struct Tip(pub SharedString);
@@ -1008,7 +989,7 @@ impl Root {
                                 .gap(u(12.))
                                 .text_size(u(13.))
                                 .child(div().text_color(rgb(theme::body())).child(label))
-                                .child(div().font_family(fonts::mono()).text_size(u(11.5)).px(u(7.)).py(u(2.)).rounded(u(5.)).bg(rgb(theme::hover())).border_1().border_color(rgb(theme::line())).text_color(rgb(theme::text())).child(key))
+                                .child(ui::kbd(key))
                         })),
                 ),
         )
@@ -1292,7 +1273,7 @@ fn main() {
             gpui::KeyBinding::new(shortcut!("q"), Quit, None),
         ]);
         cx.on_action(|_: &Quit, cx| cx.quit());
-        cx.set_menus(vec![gpui::Menu { name: "NanoYomi+".into(), items: vec![gpui::MenuItem::action("Quit NanoYomi+", Quit)], disabled: false }]);
+        cx.set_menus(vec![gpui::Menu { name: ui::APP_NAME.into(), items: vec![gpui::MenuItem::action(format!("Quit {}", ui::APP_NAME), Quit)], disabled: false }]);
         cx.on_window_closed(|cx, _| {
             // The hidden WebView window shouldn't keep the app open.
             if cx.windows().iter().all(|w| webviews::is_webview_window(cx, w.window_id())) {
@@ -1319,7 +1300,7 @@ fn main() {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(titlebar),
                 window_decorations: decorations,
-                // Linux finds NanoYomi+'s name and icon by this.
+                // Linux finds Nano+'s name and icon by this.
                 app_id: Some("io.github.rahulpxl6.nanoyomi-plus".into()),
                 ..Default::default()
             },

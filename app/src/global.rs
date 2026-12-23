@@ -15,7 +15,7 @@ use gpui::{
 use std::collections::HashMap;
 use serde_json::{Value, json};
 
-const PAD: f32 = 40.;
+const PAD: f32 = crate::ui::PAGE_PAD;
 const CARD: f32 = 120.;
 
 enum Results {

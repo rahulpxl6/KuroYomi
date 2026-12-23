@@ -1201,7 +1201,7 @@ impl Reader {
         };
         let finished = seg.len > 0 && (last_local + 1) * 100 >= seg.len * mark_pct as usize;
         if !incognito {
-            let title = self.manga["title"].as_str().unwrap_or("NanoYomi+").to_string();
+            let title = self.manga["title"].as_str().unwrap_or(crate::ui::APP_NAME).to_string();
             let ch_name = ch["name"].as_str().unwrap_or("Chapter").to_string();
             crate::discord::update(discord_on, &discord_id, &title, &ch_name);
         }

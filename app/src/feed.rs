@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
-const PAD: f32 = 40.;
+const PAD: f32 = crate::ui::PAGE_PAD;
 const CARD: f32 = 132.;
 const MAX_CONCURRENT: usize = 3;
 

@@ -12,14 +12,14 @@ use std::time::{Duration, Instant};
 use std::rc::Rc;
 use std::cell::Cell;
 
-const PAD: f32 = 40.;
+const PAD: f32 = crate::ui::PAGE_PAD;
 const ROW_H: f32 = 44.;
 const SLIDE_MS: u64 = 220;
 /// Each page's name, what it's for and its kanji.
 const PAGES: [(&str, &str, &str); 6] = [
     ("Reading", "How chapters open and look while you read.", "読書"),
-    ("Appearance", "Themes, accent colours, series pages and the fonts NanoYomi+ uses.", "外観"),
-    ("Library", "Where NanoYomi+ opens, your categories and what stays hidden.", "書庫"),
+    ("Appearance", "Themes, accent colours, series pages and the fonts Nano+ uses.", "外観"),
+    ("Library", "Where Nano+ opens, your categories and what stays hidden.", "書庫"),
     ("Downloads & storage", "Where chapters are saved and how much stays on disk.", "保存"),
     ("Accounts & sync", "Manage manga trackers, cross-device sync and library backups.", "同期"),
     ("Advanced", "Updates, Cloudflare checks and extension memory.", "詳細"),
@@ -1196,18 +1196,11 @@ impl Render for Settings {
             .py(u(14.))
             .flex()
             .flex_col()
-            .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child("Open NanoYomi+ on"))
-            .child(div().pt(u(2.)).pb(u(10.)).text_size(u(13.)).text_color(rgb(theme::muted())).child("Where NanoYomi+ starts the next time you open it."))
+            .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child(format!("Open {} on", crate::ui::APP_NAME)))
+            .child(div().pt(u(2.)).pb(u(10.)).text_size(u(13.)).text_color(rgb(theme::muted())).child(format!("Where {} starts the next time you open it.", crate::ui::APP_NAME)))
             .child(div().flex().flex_wrap().gap(u(8.)).children(start_chips));
         let prefs = self.store.read(cx).prefs();
-        let (cat_tabs, src_badge) = (prefs.category_tabs, prefs.show_source_badge);
-        let library_display = row(
-            "Category switcher",
-            "Show categories as a scrollable tab bar above the Library, or as the compact dial pill.",
-            div()
-                .child(small_button("cat-dial", "Dial", !cat_tabs).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.category_tabs = false)) }))
-                .child(small_button("cat-tabs", "Tabs", cat_tabs).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.category_tabs = true)) })),
-        );
+        let src_badge = prefs.show_source_badge;
         let mark_duplicates_read = row(
             "Mark duplicate chapters read",
             "Mark matching releases by other scanlators when you finish a chapter or mark it read.",
@@ -1256,7 +1249,7 @@ impl Render for Settings {
         );
         let auto_update_row = row(
             "Automatic library refresh",
-            "Check sources for new chapters on a schedule while NanoYomi+ is open.",
+            format!("Check sources for new chapters on a schedule while {} is open.", crate::ui::APP_NAME),
             div().children([(0u32, "Off"), (12, "12h"), (24, "Daily"), (72, "3 days")].map(|(h, lbl)| {
                 let store = self.store.clone();
                 small_button(("aup", h as usize), lbl, auto_up_h == h)
@@ -1578,7 +1571,7 @@ impl Render for Settings {
         };
         let incognito = row(
             "Incognito mode",
-            "Reading isn't saved to history, progress or trackers. Turns off when NanoYomi+ closes.",
+            format!("Reading isn't saved to history, progress or trackers. Turns off when {} closes.", crate::ui::APP_NAME),
             div().child(incog_chip("incog-off", "Off", false, self.store.clone())).child(incog_chip("incog-on", "On", true, self.store.clone())),
         );
         let (theme_id, accent_id, adaptive_on) = {
@@ -1783,15 +1776,15 @@ impl Render for Settings {
                 small_button(id, label, off == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.updates_off = value)))
             };
             let status = match &found {
-                Some(u) => format!("NanoYomi+ {} is available", u.version),
-                None if note.is_empty() => format!("You have NanoYomi+ {have}"),
+                Some(u) => format!("{} {} is available", crate::ui::APP_NAME, u.version),
+                None if note.is_empty() => format!("You have {} {have}", crate::ui::APP_NAME),
                 None => note.to_string(),
             };
             let store = self.store.clone();
             vec![
                 row(
                     "Check for updates",
-                    "Look for a new NanoYomi+ release when the app starts, at most once a day. A banner links to the download. Nothing is installed for you.",
+                    format!("Look for a new {} release when the app starts, at most once a day. A banner links to the download. Nothing is installed for you.", crate::ui::APP_NAME),
                     div().child(chip("updates-off", "Off", true)).child(chip("updates-on", "On", false)),
                 )
                 .into_any_element(),
@@ -1943,7 +1936,7 @@ impl Render for Settings {
             .flex()
             .items_center()
             .gap_4()
-            .child(label("Extension memory", "How much memory extensions can use.").when(restart, |d| d.child(div().text_size(u(13.)).text_color(rgb(theme::accent_text())).child("Restart NanoYomi+ to apply"))))
+            .child(label("Extension memory", "How much memory extensions can use.").when(restart, |d| d.child(div().text_size(u(13.)).text_color(rgb(theme::accent_text())).child(format!("Restart {} to apply", crate::ui::APP_NAME)))))
             .child(div().flex_none().flex().gap(u(6.)).children(heap_chips));
 
         let data = self.store.read(cx);
@@ -2024,7 +2017,7 @@ impl Render for Settings {
             .gap(u(12.))
             .child(row(
                 "Automatic backups",
-                if bk_last > 0 { format!("Last automatic backup: {}.", crate::store::ago(bk_last, crate::store::now_ms())) } else { "Save timestamped .tachibk backups automatically while NanoYomi+ runs.".into() },
+                if bk_last > 0 { format!("Last automatic backup: {}.", crate::store::ago(bk_last, crate::store::now_ms())) } else { format!("Save timestamped .tachibk backups automatically while {} runs.", crate::ui::APP_NAME) },
                 div().children([(0u32, "Off"), (24, "Daily"), (168, "Weekly")].map(|(h, lbl)| {
                     let store = self.store.clone();
                     small_button(("abk-h", h as usize), lbl, bk_h == h)
@@ -2187,7 +2180,7 @@ impl Render for Settings {
             .flex()
             .items_center()
             .gap(u(12.))
-            .child(label("NanoYomi+ build", format!("Development build v{} — automatic release update checks run in tagged release builds.", env!("CARGO_PKG_VERSION"))))
+            .child(label(format!("{} build", crate::ui::APP_NAME), format!("Development build v{} — automatic release update checks run in tagged release builds.", env!("CARGO_PKG_VERSION"))))
             .child(action("adv-repo", "", "GitHub", false).on_click(|_, _, cx| cx.open_url("https://github.com/rahulpxl6/NanoYomi")));
         let pure_black_on = self.store.read(cx).prefs().pure_black;
         let pure_black_row = row(
@@ -2458,10 +2451,10 @@ impl Render for Settings {
                 section("Theme", "Apply a built-in palette in a clean 3×3 grid, toggle Pure black overlay, override the accent, or create custom JSON themes.", many(vec![theme_picker, pure_black_row, accent_picker, custom_editor])),
                 section("Dates & timestamps", "", many(vec![rel_ts_row, date_fmt_row, time_fmt_row])),
                 section("Navigation & series page", "", many(vec![sidebar_row, series_page, adaptive_row])),
-                section("Fonts", "Search all of Google Fonts, then click a font’s download icon before using it. It saves to the NanoYomi+ fonts folder.", card(font_rows.collect())),
+                section("Fonts", format!("Search all of Google Fonts, then click a font’s download icon before using it. It saves to the {} fonts folder.", crate::ui::APP_NAME), card(font_rows.collect())),
             ],
             2 => vec![
-                section("Startup & layout", "", many(vec![startup, library_display, empty_cats_row, tag_sort_row, source_badges, extra_badges, mark_duplicates_read, scanlator_row, auto_link_row])),
+                section("Startup & layout", "", many(vec![startup, empty_cats_row, tag_sort_row, source_badges, extra_badges, mark_duplicates_read, scanlator_row, auto_link_row])),
                 section("Library updates & local source", "", many(vec![fetch_metadata, fetch_chapters, auto_update_row, forecast, smart_updates, local_source_row])),
                 section("Categories", "Shelves for your library. Choose a default for new series, hide shelves without deleting them, or drag to reorder. They sync with your phone through SyncYomi.", many(vec![categories, privacy_pin_row])),
                 section("NSFW", "Based on the content warning each extension repo gives its extensions. A source the repo doesn't flag isn't hidden.", many(vec![nsfw_rows, nsfw_categories])),
@@ -2478,7 +2471,7 @@ impl Render for Settings {
                 ]
             }
             4 => vec![
-                section("Tracking services", "Link a series from its page under Tracking. Chapters you read in NanoYomi+ then count on your list there.", tracking),
+                section("Tracking services", format!("Link a series from its page under Tracking. Chapters you read in {} then count on your list there.", crate::ui::APP_NAME), tracking),
                 section("Tracking sync & Discord", "Optional progress syncing and local Discord Rich Presence.", many(vec![track_mark_row, track_sync_row, discord_row, discord_id_row])),
                 div().w_full().child(one(sync)),
                 section("Backups", "Export/import Mihon .tachibk files, upload to WebDAV, or schedule automatic local backups.", many(vec![backup, webdav_card, auto_backup_card])),
@@ -2678,7 +2671,8 @@ fn card(rows: Vec<AnyElement>) -> gpui::Div {
 }
 
 /// A card under its own heading.
-fn section(title: &'static str, note: &'static str, body: gpui::Div) -> gpui::Div {
+fn section(title: &'static str, note: impl Into<SharedString>, body: gpui::Div) -> gpui::Div {
+    let note: SharedString = note.into();
     let head = div()
         .flex()
         .flex_col()

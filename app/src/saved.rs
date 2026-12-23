@@ -16,7 +16,7 @@ use gpui::{
 use serde_json::{Value, json};
 use std::ops::Range;
 
-const PAD: f32 = 40.;
+const PAD: f32 = crate::ui::PAGE_PAD;
 const GAP: f32 = 24.;
 
 #[derive(Clone, Copy, PartialEq)]

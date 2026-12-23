@@ -12,7 +12,7 @@
   <a href="https://github.com/rahulpxl6/NanoYomi/issues"><img src="https://img.shields.io/badge/Issues-rahulpxl6%2FNanoYomi-3b9eff?logo=github&logoColor=white" alt="Issues"></a>
 </p>
 
-NanoYomi+ is an independent fork of [NanoYomi](https://github.com/SELECT-stupidity-FROM-discord/NanoYomi) with expanded Komikku and Mihon UI/UX features and runtime theming. It runs the same extensions as [Mihon](https://github.com/mihonapp/mihon) and Tachiyomi, so the sources you use on your phone work on your computer too. The app is native (Rust and [GPUI](https://www.gpui.rs), the UI framework behind Zed), and extensions run in a small JVM host beside it.
+NanoYomi+ (shown in-app as **Nano+**) is an independent fork of [NanoYomi](https://github.com/SELECT-stupidity-FROM-discord/NanoYomi) with expanded Komikku and Mihon UI/UX features and runtime theming. It runs the same extensions as [Mihon](https://github.com/mihonapp/mihon) and Tachiyomi, so the sources you use on your phone work on your computer too. The app is native (Rust and [GPUI](https://www.gpui.rs), the UI framework behind Zed), and extensions run in a small JVM host beside it.
 
 > **Upstream credit:** NanoYomi+ is based on [SELECT-stupidity-FROM-discord/NanoYomi](https://github.com/SELECT-stupidity-FROM-discord/NanoYomi) and is licensed under the Mozilla Public License 2.0. It is maintained independently and is not affiliated with upstream NanoYomi, Mihon, or Tachiyomi. It uses its own data directory (`NanoYomiPlus` / `nanoyomi-plus`) so it won't touch an existing Nano install (export/import a `.tachibk` backup or set `NANO_DATA` to migrate a library).
 

@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 const GAP: f32 = 24.;
-const PAD: f32 = 40.;
+const PAD: f32 = crate::ui::PAGE_PAD;
 
 pub struct OpenManga {
     pub source: Source,

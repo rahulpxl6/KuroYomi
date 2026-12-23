@@ -19,7 +19,7 @@ use std::collections::{HashMap, HashSet};
 use crate::catalog::{chip, small_button};
 use std::time::{Duration, Instant};
 
-const PAD: f32 = 40.;
+const PAD: f32 = crate::ui::PAGE_PAD;
 const GAP: f32 = 24.;
 const CONFIRM_FOR: Duration = Duration::from_secs(4);
 

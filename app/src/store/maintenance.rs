@@ -103,7 +103,7 @@ impl Store {
         items.sort_by_cached_key(|s| s.title().to_lowercase());
         let mut out = String::new();
         if markdown {
-            out.push_str("# NanoYomi+ Library Export\n\n");
+            out.push_str(&format!("# {} Library Export\n\n", crate::ui::APP_NAME));
             out.push_str("| Title | Source | Status | Categories | Chapters | Unread | URL |\n");
             out.push_str("| --- | --- | --- | --- | ---: | ---: | --- |\n");
         } else {

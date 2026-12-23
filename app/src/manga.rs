@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 const DATE_W: f32 = 96.;
-const PAD: f32 = 24.;
+const PAD: f32 = crate::ui::PANEL_PAD;
 /// Tags shown before the rest are folded away.
 const TAGS_SHOWN: usize = 6;
 /// A description longer than this is folded to DESC_FOLD_H until opened, and can be folded again.

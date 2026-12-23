@@ -25,7 +25,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const PAD: f32 = 40.;
+const PAD: f32 = crate::ui::PAGE_PAD;
 const GAP: f32 = 20.;
 /// Cap the combined feed after counting all releases today.
 const UPDATES: usize = 500;
@@ -1848,7 +1848,7 @@ impl Library {
     }
 
     fn controls(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let show_tabs = self.group == Group::Categories && self.store.read(cx).prefs().category_tabs && !self.shelves.is_empty();
+        let show_tabs = self.group == Group::Categories && !self.shelves.is_empty();
         let has_hidden = !self.store.read(cx).prefs().hidden_categories.is_empty();
         let top = if show_tabs { Some(self.category_tabs(cx)) } else { None };
         let picker = if show_tabs || self.group != Group::Categories {
@@ -2150,10 +2150,7 @@ impl Library {
             }));
         let current = self.display;
         let size_now = self.card_size;
-        let (cat_tabs, src_badge) = {
-            let p = self.store.read(cx).prefs();
-            (p.category_tabs, p.show_source_badge)
-        };
+        let src_badge = self.store.read(cx).prefs().show_source_badge;
         let panel = div()
             .id("display-menu")
             .mt(u(4.))
@@ -2206,13 +2203,6 @@ impl Library {
                     .flex()
                     .flex_col()
                     .gap(u(4.))
-                    .child(
-                        chip("opt-cat-tabs", if cat_tabs { "✓ Category tabs" } else { "Category tabs" }, cat_tabs).on_click(cx.listener(|this, _, _, cx| {
-                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.category_tabs = !p.category_tabs));
-                            this.relayout = true;
-                            cx.notify();
-                        })),
-                    )
                     .child(
                         chip("opt-src-badge", if src_badge { "✓ Source icons" } else { "Source icons" }, src_badge).on_click(cx.listener(|this, _, _, cx| {
                             this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.show_source_badge = !p.show_source_badge));
