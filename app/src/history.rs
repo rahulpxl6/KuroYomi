@@ -15,6 +15,8 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, Window, div, list, prelude::FluentBuilder, relative, rgb,
 };
 use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use crate::catalog::{chip, small_button};
 use std::time::{Duration, Instant};
 
 const PAD: f32 = 40.;
@@ -26,6 +28,21 @@ enum Item {
     Day(usize),
     Row(usize, usize),
     Line(usize),
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+struct Filters {
+    manga: bool,
+    chapter: bool,
+    outside: bool,
+}
+
+impl Filters {
+    fn matches(self, saved: Option<&Series>, unfinished: bool, page: usize, pages: usize) -> bool {
+        (!self.outside || saved.is_none_or(|s| !s.in_library))
+            && (!self.manga || unfinished)
+            && (!self.chapter || (pages > 0 && page.saturating_add(1) < pages))
+    }
 }
 
 pub struct History {
@@ -48,7 +65,14 @@ pub struct History {
     card_w: f32,
     confirm_clear: Option<Instant>,
     data_gen: u64,
-    built: Option<(u64, String)>,
+    built: Option<(u64, String, Filters)>,
+    loaded: Option<u64>,
+    loading: bool,
+    filters: Filters,
+    unfinished: HashSet<(String, String)>,
+    selecting: bool,
+    selected: HashSet<usize>,
+    delete_error: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -96,8 +120,128 @@ impl History {
             confirm_clear: None,
             data_gen: 0,
             built: None,
+            loaded: None,
+            loading: false,
+            filters: Filters::default(),
+            unfinished: HashSet::new(),
+            selecting: false,
+            selected: HashSet::new(),
+            delete_error: false,
             _subs: subs,
         }
+    }
+
+    fn toggle(&mut self, i: usize, cx: &mut Context<Self>) {
+        self.confirm_clear = None;
+        if !self.selected.insert(i) { self.selected.remove(&i); }
+        cx.notify();
+    }
+
+    fn delete_selection(&mut self, cx: &mut Context<Self>) {
+        let mut keys = HashSet::new();
+        let mut ids = Vec::new();
+        if self.use_events {
+            let remaining: HashSet<_> = self.events.iter().enumerate()
+                .filter(|(i, _)| !self.selected.contains(i))
+                .map(|(_, e)| (&e.source, &e.url)).collect();
+            for &i in &self.selected {
+                let e = &self.events[i];
+                if e.id != 0 { ids.push(e.id) }
+                // A final matching progress record would otherwise reappear as imported history.
+                if !remaining.contains(&(&e.source, &e.url)) && self.store.read(cx).get(&e.source, &e.url)
+                    .and_then(|s| s.progress.as_ref()).is_some_and(|p| p.at == e.at && p.chapter_url == e.chapter_url)
+                {
+                    keys.insert((e.source.clone(), e.url.clone()));
+                }
+            }
+        } else {
+            for &i in &self.selected {
+                let s = &self.rows[i];
+                keys.insert((s.source.clone(), s.url().to_owned()));
+            }
+        }
+        self.delete_error = !self.store.update(cx, |s, cx| s.remove_history_selection(&ids, self.use_events, &keys, cx));
+        self.selecting = self.delete_error;
+        self.selected.clear();
+        self.confirm_clear = None;
+        cx.notify();
+    }
+
+    fn tools(&self, cx: &mut Context<Self>) -> AnyElement {
+        let filters = [
+            ("Unfinished manga", self.filters.manga),
+            ("Unfinished chapter", self.filters.chapter),
+            ("Non-library", self.filters.outside),
+        ];
+        div().px(u(PAD)).pb(u(12.)).flex().flex_wrap().gap(u(7.)).items_center()
+            .children(filters.into_iter().enumerate().map(|(i, (label, on))| {
+                chip(label, label, on).on_click(cx.listener(move |this, _, _, cx| {
+                    match i {
+                        0 => this.filters.manga = !on,
+                        1 => this.filters.chapter = !on,
+                        _ => this.filters.outside = !on,
+                    }
+                    cx.notify();
+                }))
+            }))
+            .child(small_button("hist-select", if self.selecting { "Cancel" } else { "Select" }, false)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.selected.clear();
+                    this.confirm_clear = None;
+                    this.selecting = !this.selecting;
+                    cx.notify();
+                })))
+            .when(self.selecting, |d| d.child(small_button("hist-all", "Select shown", false)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.selected = this.shown.iter().copied().collect();
+                    this.confirm_clear = None;
+                    cx.notify();
+                }))))
+            .when(self.delete_error, |d| d.child("Could not remove history. Try again."))
+            .into_any_element()
+    }
+
+    fn refresh(&mut self, events: Vec<crate::store::ReadEvent>, cx: &mut Context<Self>) {
+        let store = self.store.read(cx);
+        let index: HashMap<_, _> = store.all_series().iter().map(|s| ((s.source.as_str(), s.url()), s)).collect();
+        let mut merged_events: Vec<_> = events
+            .into_iter()
+            .filter(|e| !index.get(&(e.source.as_str(), e.url.as_str())).is_some_and(|s| store.hides_series(crate::store::Area::History, s)))
+            .collect();
+        let mut seen_series: std::collections::HashSet<(String, String)> =
+            merged_events.iter().map(|e| (e.source.clone(), e.url.clone())).collect();
+        self.rows = store
+            .history()
+            .into_iter()
+            .filter(|s| !store.hides_series(crate::store::Area::History, s))
+            .cloned()
+            .map(|mut s| {
+                // Keep imported Mihon history visible in Timeline too when not yet in read_events.
+                if let Some(p) = &s.progress
+                    && seen_series.insert((s.source.clone(), s.url().to_string()))
+                {
+                    merged_events.push(crate::store::ReadEvent {
+                        id: 0,
+                        source: s.source.clone(),
+                        url: s.url().to_string(),
+                        chapter_url: p.chapter_url.clone(),
+                        chapter_name: p.chapter_name.clone(),
+                        page: p.page,
+                        pages: p.pages,
+                        at: p.at,
+                    });
+                }
+                s.chapters = Arc::new(s.visible());
+                s.hidden_scanlators.clear();
+                s.scanlators_chosen = true;
+                s
+            })
+            .collect();
+        merged_events.sort_by_key(|e| std::cmp::Reverse(e.at));
+        self.events = merged_events;
+        self.unfinished = self.rows.iter().filter(|s| !s.stats_of(&s.chapters).caught_up)
+            .map(|s| (s.source.clone(), s.url().to_owned())).collect();
+        self.loaded = Some(self.data_gen);
     }
 
     fn day_of(&self, ix: usize) -> String {
@@ -120,7 +264,8 @@ impl History {
         }
     }
 
-    fn open_series(&self, i: usize, cx: &mut Context<Self>) {
+    fn open_series(&mut self, i: usize, cx: &mut Context<Self>) {
+        if self.selecting { return self.toggle(i, cx) }
         if self.use_events {
             let Some(ev) = self.events.get(i) else { return };
             let (source, manga) = match self.store.read(cx).get(&ev.source, &ev.url) {
@@ -135,7 +280,8 @@ impl History {
         cx.emit(OpenManga { source, manga: s.manga.clone() });
     }
 
-    fn resume(&self, i: usize, cx: &mut Context<Self>) {
+    fn resume(&mut self, i: usize, cx: &mut Context<Self>) {
+        if self.selecting { return self.toggle(i, cx) }
         if self.use_events {
             let Some(ev) = self.events.get(i) else { return };
             let Some(s) = self.store.read(cx).get(&ev.source, &ev.url).cloned() else { return };
@@ -167,6 +313,8 @@ impl History {
         let w = self.card_w;
         div()
             .id(("history", i))
+            .when(self.selecting, |d| d.bg(rgb(if self.selected.contains(&i) { theme::hover() } else { theme::panel_bg() }))
+                .child(div().text_size(u(12.)).text_color(rgb(theme::accent_text())).child(if self.selected.contains(&i) { "✓ Selected" } else { "○" })))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                 let s = &this.rows[i];
                 let source = this.registry.read(cx).source_or_saved(&s.source, &s.source_name);
@@ -187,6 +335,7 @@ impl History {
                         crate::remove_history_button(("history-rm", i), "history-card", true)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
+                                if this.selecting { return this.toggle(i, cx) }
                                 let (source, url) = {
                                     let s = &this.rows[i];
                                     (s.source.clone(), s.url().to_string())
@@ -243,13 +392,14 @@ impl History {
             let source = self.registry.read(cx).source(&ev.source);
             let image = self.covers.get(&self.cache, source.clone().map(Fetch::Cover), thumb.as_deref(), |h: &mut History| &mut h.covers, cx);
             let pct = if ev.pages > 0 { ((ev.page + 1) as f32 / ev.pages as f32).min(1.) } else { 0. };
-            let ev_id = ev.id;
             return div()
                 .w_full()
                 .px(u(PAD))
                 .child(
                     div()
                         .id(("history-ev", i))
+                        .when(self.selecting, |d| d.bg(rgb(if self.selected.contains(&i) { theme::hover() } else { theme::panel_bg() }))
+                            .child(div().text_size(u(12.)).text_color(rgb(theme::accent_text())).child(if self.selected.contains(&i) { "✓ Selected" } else { "○" })))
                         .group("history-line")
                         .px(u(8.))
                         .py(u(9.))
@@ -303,9 +453,9 @@ impl History {
                         .child(
                             crate::remove_history_button(("history-ev-rm", i), "history-line", false).on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.store.read(cx).delete_read_event(ev_id);
-                                this.data_gen += 1;
-                                cx.notify();
+                                if this.selecting { return this.toggle(i, cx) }
+                                this.selected.insert(i);
+                                this.delete_selection(cx);
                             })),
                         )
                         .on_click(cx.listener(move |this, _, _, cx| this.resume(i, cx))),
@@ -324,6 +474,8 @@ impl History {
             .child(
                 div()
                     .id(("history-line", i))
+                    .when(self.selecting, |d| d.bg(rgb(if self.selected.contains(&i) { theme::hover() } else { theme::panel_bg() }))
+                        .child(div().text_size(u(12.)).text_color(rgb(theme::accent_text())).child(if self.selected.contains(&i) { "✓ Selected" } else { "○" })))
                     .group("history-line")
                     .px(u(8.))
                     .py(u(9.))
@@ -378,6 +530,7 @@ impl History {
                     .child(
                         crate::remove_history_button(("history-line-rm", i), "history-line", false).on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
+                            if this.selecting { return this.toggle(i, cx) }
                             let (source, url) = {
                                 let s = &this.rows[i];
                                 (s.source.clone(), s.url().to_string())
@@ -433,65 +586,50 @@ impl Render for History {
         let undo_count = self.store.read(cx).history_undo().len();
         let as_list = self.store.read(cx).prefs().history_list;
         self.layout.pick(usize::from(as_list));
-        let key = (self.data_gen, self.query.clone());
+        let key = (self.data_gen, self.query.clone(), self.filters);
+        if self.loaded != Some(self.data_gen) {
+            if !self.loading {
+                self.loading = true;
+                let generation = self.data_gen;
+                let events = self.store.read(cx).read_events(500, cx);
+                cx.spawn(async move |this, cx| {
+                    let events = events.await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.loading = false;
+                        if generation == this.data_gen { this.refresh(events, cx) }
+                        cx.notify();
+                    });
+                }).detach();
+            }
+            return div().p(u(PAD)).child("Loading history…");
+        }
         if self.built.as_ref() != Some(&key) {
+            self.selected.clear();
+            self.confirm_clear = None;
             let store = self.store.read(cx);
-            let mut merged_events: Vec<crate::store::ReadEvent> = store
-                .read_events(500)
-                .into_iter()
-                .filter(|e| !store.get(&e.source, &e.url).is_some_and(|s| store.hides_series(crate::store::Area::History, s)))
-                .collect();
-            let mut seen_series: std::collections::HashSet<(String, String)> =
-                merged_events.iter().map(|e| (e.source.clone(), e.url.clone())).collect();
-            self.rows = store
-                .history()
-                .into_iter()
-                .filter(|s| !store.hides_series(crate::store::Area::History, s))
-                .cloned()
-                .map(|mut s| {
-                    // Keep imported Mihon history visible in Timeline too when not yet in read_events.
-                    if let Some(p) = &s.progress
-                        && seen_series.insert((s.source.clone(), s.url().to_string()))
-                    {
-                        merged_events.push(crate::store::ReadEvent {
-                            id: 0,
-                            source: s.source.clone(),
-                            url: s.url().to_string(),
-                            chapter_url: p.chapter_url.clone(),
-                            chapter_name: p.chapter_name.clone(),
-                            page: p.page,
-                            pages: p.pages,
-                            at: p.at,
-                        });
-                    }
-                    s.chapters = Arc::new(s.visible());
-                    s.hidden_scanlators.clear();
-                    s.scanlators_chosen = true;
-                    s
-                })
-                .collect();
-            merged_events.sort_by_key(|e| std::cmp::Reverse(e.at));
-            self.events = merged_events;
             self.use_events = self.view_mode.selected == 1;
             let q = &self.query;
             self.shown = if self.use_events {
+                let index: HashMap<_, _> = store.all_series().iter().map(|s| ((s.source.as_str(), s.url()), s)).collect();
                 (0..self.events.len())
                     .filter(|&i| {
-                        if q.is_empty() {
-                            return true;
-                        }
                         let e = &self.events[i];
-                        let title = store.get(&e.source, &e.url).map(|s| s.title()).unwrap_or(&e.url);
+                        let saved = index.get(&(e.source.as_str(), e.url.as_str())).copied();
+                        let unfinished = !self.filters.manga || self.unfinished.contains(&(e.source.clone(), e.url.clone()));
+                        if !self.filters.matches(saved, unfinished, e.page, e.pages) { return false }
+                        if q.is_empty() { return true }
+                        let title = saved.map(|s| s.title()).unwrap_or(&e.url);
                         title.to_lowercase().contains(q) || e.chapter_name.to_lowercase().contains(q) || e.source.to_lowercase().contains(q)
                     })
                     .collect()
             } else {
                 (0..self.rows.len())
                     .filter(|&i| {
-                        if q.is_empty() {
-                            return true;
-                        }
                         let s = &self.rows[i];
+                        let Some(p) = &s.progress else { return false };
+                        let unfinished = !self.filters.manga || self.unfinished.contains(&(s.source.clone(), s.url().to_owned()));
+                        if !self.filters.matches(Some(s), unfinished, p.page, p.pages) { return false }
+                        if q.is_empty() { return true }
                         let ch = s.progress.as_ref().map_or("", |p| p.chapter_name.as_str());
                         s.title().to_lowercase().contains(q) || s.source_name.to_lowercase().contains(q) || ch.to_lowercase().contains(q)
                     })
@@ -530,7 +668,7 @@ impl Render for History {
         } else {
             "series"
         };
-        let note = if !self.query.is_empty() {
+        let note = if count != total || !self.query.is_empty() {
             format!("{count} of {total} {unit}")
         } else {
             format!("{total} {unit}")
@@ -555,6 +693,7 @@ impl Render for History {
                         d.child(div().w(u(240.)).max_w_full().child(self.search.clone()))
                             .child(self.view_mode.render("history-view-mode", cx.listener(|this, i: &usize, _, cx| {
                                 this.view_mode.pick(*i);
+                                this.selecting = false;
                                 this.use_events = *i == 1;
                                 this.built = None;
                                 this.list.reset_with_uniform_height(0, u(80.));
@@ -569,15 +708,18 @@ impl Render for History {
                                     cx.notify();
                                 })))
                             })
-                            .child(
+                            .when(!self.selecting || !self.selected.is_empty(), |d| d.child(
                                 crate::catalog::small_button(
                                     "clear-history",
-                                    if confirming { "Click again to clear" } else { "Clear all" },
+                                    if confirming { "Click again to remove".to_owned() }
+                                    else if self.selecting { format!("Delete selected ({})", self.selected.len()) }
+                                    else { "Clear all".to_owned() },
                                     confirming,
                                 )
                                 .when(confirming, |d| d.border_color(rgb(theme::accent())))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     if this.confirm_clear.take().is_some_and(|t| t.elapsed() <= CONFIRM_FOR) {
+                                        if this.selecting { return this.delete_selection(cx) }
                                         this.store.read(cx).clear_read_events();
                                         this.store.update(cx, |s, cx| s.clear_history(cx));
                                     } else {
@@ -595,9 +737,10 @@ impl Render for History {
                                         cx.notify();
                                     }
                                 })),
-                            )
+                            ))
                     }),
             )
+            .when(total > 0, |d| d.child(self.tools(cx)))
             .when(undo_count > 0, |d| {
                 d.child(div().px(u(PAD)).mb(u(8.)).child(crate::history_undo_banner(
                     "hist",
@@ -610,7 +753,7 @@ impl Render for History {
                     .px(u(PAD))
                     .pt(u(20.))
                     .text_color(rgb(theme::muted()))
-                    .child(if total == 0 { "Nothing read yet." } else { "Nothing in history matches your search." })
+                    .child(if total == 0 { "Nothing read yet." } else { "Nothing matches your search or filters." })
             }))
             .child(
                 div()
@@ -620,4 +763,13 @@ impl Render for History {
                     .child(crate::scrollbar(self.list.clone())),
             )
     }
+}
+
+#[test]
+fn combined_history_filters_match_only_partial_chapters() {
+    let filter = Filters { manga: true, chapter: true, outside: true };
+    assert!(filter.matches(None, true, 0, 5));
+    assert!(!filter.matches(None, true, 4, 5));
+    assert!(!filter.matches(None, false, 1, 5));
+    assert!(!filter.matches(None, true, 0, 0));
 }

@@ -8,20 +8,29 @@ use std::collections::{BTreeMap, HashMap};
 pub struct StatsView {
     store: Entity<Store>,
     scroll: ScrollHandle,
+    snapshot: Option<(Summary, bool, i64)>,
+    loading: Option<gpui::Task<()>>,
 }
 
 impl StatsView {
-    pub fn new(store: Entity<Store>) -> Self {
-        StatsView { store, scroll: ScrollHandle::default() }
+    pub fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
+        cx.observe(&store, |this, _, cx| {
+            this.snapshot = None;
+            this.loading = None;
+            cx.notify();
+        }).detach();
+        StatsView { store, snapshot: None, loading: None, scroll: ScrollHandle::default() }
     }
 }
 
-#[derive(Default, Debug, PartialEq, Eq)]
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub struct Summary {
     pub series_count: usize,
     pub completed_series: usize,
     pub unstarted_series: usize,
     pub tracked_series: usize,
+    pub total_chapters: usize,
+    pub mean_tenths: Option<u32>,
     pub total_chapters_read: usize,
     pub total_pages_read: u64,
     pub total_seconds: u64,
@@ -126,10 +135,32 @@ fn day_from_offset(now: i64, days_ago: i64) -> String {
     crate::manga::ymd(now - days_ago * 86_400_000)
 }
 
+// Give each rated series one vote, even when linked to multiple trackers.
+fn rating(tracks: &[crate::store::Track]) -> Option<f32> {
+    let mut total = 0.;
+    let mut count = 0;
+    for track in tracks {
+        let max = match track.tracker {
+            1 | 7 => 10.,
+            2 | 11 => 100.,
+            3 => 20.,
+            _ => continue,
+        };
+        if track.score > 0. && track.score <= max {
+            total += track.score * 10. / max;
+            count += 1;
+        }
+    }
+    (count > 0).then(|| total / count as f32)
+}
+
 pub fn summarize(store: &Store, sessions: &[SessionStat], today_ms: i64) -> Summary {
     let lib = store.library();
     let cats = store.categories();
     let mut cat_map: HashMap<i64, usize> = HashMap::new();
+    let mut total_chapters = 0;
+    let mut scores = 0.;
+    let mut rated = 0;
     let mut total_chapters_read = 0usize;
     let mut completed_series = 0usize;
     let mut unstarted_series = 0usize;
@@ -142,6 +173,11 @@ pub fn summarize(store: &Store, sessions: &[SessionStat], today_ms: i64) -> Summ
         let read_n = s.marks.values().filter(|&&r| r).count();
         total_chapters_read += read_n;
         let total_ch = s.chapters.len();
+        total_chapters += total_ch;
+        if let Some(score) = rating(&s.tracks) {
+            scores += score;
+            rated += 1;
+        }
         if total_ch > 0 && read_n >= total_ch {
             completed_series += 1;
         }
@@ -209,6 +245,8 @@ pub fn summarize(store: &Store, sessions: &[SessionStat], today_ms: i64) -> Summ
         completed_series,
         unstarted_series,
         tracked_series,
+        total_chapters,
+        mean_tenths: (rated > 0).then(|| (scores * 10. / rated as f32).round() as u32),
         total_chapters_read,
         total_pages_read,
         total_seconds,
@@ -295,12 +333,23 @@ fn bar_section(title: &'static str, items: Vec<(String, usize)>, color: u32) -> 
 impl Render for StatsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = now_ms();
-        let (summary, has_sessions) = {
-            let store = self.store.read(cx);
-            let sessions = store.session_stats();
-            let has = !sessions.is_empty();
-            (summarize(store, &sessions, now), has)
-        };
+        let day = now / 86_400_000;
+        if self.snapshot.as_ref().is_none_or(|(_, _, d)| *d != day) {
+            if self.loading.is_none() {
+                let sessions = self.store.read(cx).session_stats(cx);
+                self.loading = Some(cx.spawn(async move |this, cx| {
+                    let sessions = sessions.await;
+                    let _ = this.update(cx, |this, cx| {
+                        let summary = summarize(this.store.read(cx), &sessions, now);
+                        this.snapshot = Some((summary, !sessions.is_empty(), day));
+                        this.loading = None;
+                        cx.notify();
+                    });
+                }));
+            }
+            return div().p(u(32.)).child("Loading statistics…");
+        }
+        let (summary, has_sessions, _) = self.snapshot.clone().unwrap();
 
         let weeks = 32usize;
         let max_day = summary.daily_activity.values().copied().max().unwrap_or(1).max(1);
@@ -420,6 +469,9 @@ impl Render for StatsView {
                                 fmt_num(summary.series_count as u64),
                                 format!("{} unstarted · {} tracked", fmt_num(summary.unstarted_series as u64), fmt_num(summary.tracked_series as u64)),
                             ))
+                            .child(kpi("TOTAL CHAPTERS", fmt_num(summary.total_chapters as u64), "across the library".into()))
+                            .child(kpi("STARTED", fmt_num((summary.series_count - summary.unstarted_series) as u64), "series with progress".into()))
+                            .child(kpi("MEAN SCORE", summary.mean_tenths.map_or_else(|| "—".into(), |n| format!("{:.1} / 10", n as f32 / 10.)), "rated series".into()))
                             .child(kpi("CHAPTERS READ", fmt_num(summary.total_chapters_read as u64), "marked complete".into()))
                             .child(kpi("COMPLETION", format!("{completion_pct}%"), format!("{} finished series", fmt_num(summary.completed_series as u64))))
                             .child(kpi("PAGES READ", fmt_num(summary.total_pages_read), if has_sessions { "tracked in sessions".into() } else { "starts tracking on read".into() }))
@@ -535,4 +587,11 @@ mod tests {
         assert_eq!(weekday_mon0("2026-12-21"), Some(0));
         assert_eq!(weekday_mon0("2026-12-23"), Some(2));
     }
+}
+
+#[test]
+fn normalizes_tracker_scores_and_skips_unrated() {
+    let track = |tracker, score| crate::store::Track { tracker, score, ..Default::default() };
+    assert_eq!(rating(&[track(1, 0.)]), None);
+    assert_eq!(rating(&[track(1, 8.), track(2, 70.), track(3, 18.), track(7, 0.)]), Some(8.));
 }

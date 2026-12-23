@@ -1447,6 +1447,30 @@ impl Render for Settings {
                     .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_warm_strength = v)))
             })),
         ));
+        let toggle = |title: &'static str, note: &'static str, active: bool, edit: fn(&mut crate::store::Prefs, bool)| {
+            row(title, note, div().children([false, true].map(|value| {
+                let store = self.store.clone();
+                small_button((title, value as usize), if value { "On" } else { "Off" }, value == active)
+                    .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| edit(p, value))))
+            })))
+        };
+        let fetch_metadata = toggle("Fetch metadata", "Load series details when adding from browse.", !prefs.skip_fetch_metadata, |p, v| p.skip_fetch_metadata = !v);
+        let fetch_chapters = toggle("Fetch chapters", "Load the chapter list when adding from browse.", !prefs.skip_fetch_chapters, |p, v| p.skip_fetch_chapters = !v);
+        let forecast = toggle("Smart Update", "Skip scheduled checks before a predicted release. Manual refresh always checks.",
+            prefs.smart_updates, |p, v| p.smart_updates = v);
+        let aggressive = toggle("Aggressively load pages", "Cache the rest of the chapter after nearby pages load.",
+            prefs.aggressive_pages, |p, v| p.aggressive_pages = v);
+        let split_tall = toggle("Split tall webtoon images", "Use smaller image tiles in vertical mode.",
+            prefs.split_tall, |p, v| p.split_tall = v);
+        let webtoon = toggle("Auto Webtoon Mode", "Open long-strip and webtoon series vertically unless a custom layout is saved.",
+            prefs.auto_webtoon, |p, v| p.auto_webtoon = v);
+        let ahead = row("Auto download while reading", "Keep upcoming chapters offline. Disabled in incognito.",
+            div().children([0, 1, 3, 5].map(|n| {
+                let store = self.store.clone();
+                let label = if n == 0 { "Off".to_owned() } else { n.to_string() };
+                small_button(("ahead", n as usize), label, prefs.download_ahead == n)
+                    .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.download_ahead = n)))
+            })));
         let reader_skip_duplicates = row(
             "Skip duplicate chapters",
             "Follow one scanlator per chapter number when moving through the series.",
@@ -2071,6 +2095,7 @@ impl Render for Settings {
                 let controls = [Some(tap_zones), paged_mode.then_some(zoom_start_row), Some(keep_zoom_row), (!paged_mode).then_some(auto_scroll), (!paged_mode).then_some(vzoom_row), Some(preload_row), Some(mark_pct_row), Some(skip_row), Some(reader_skip_duplicates), Some(reader_hud)];
                 vec![
                     section("Pages", "", many(paged.into_iter().flatten().collect())),
+                    section("Webtoons & preloading", "", many(vec![webtoon, split_tall, aggressive, ahead])),
                     section("Display & colour", "", many(display.into_iter().flatten().collect())),
                     section("Controls", "", many(controls.into_iter().flatten().collect())),
                     section("Screen", "", one(fullscreen)),
@@ -2084,7 +2109,7 @@ impl Render for Settings {
             ],
             2 => vec![
                 section("Startup & layout", "", many(vec![startup, library_display, source_badges, extra_badges, mark_duplicates_read, scanlator_row, auto_link_row])),
-                section("Library updates & local source", "", many(vec![auto_update_row, smart_updates, local_source_row])),
+                section("Library updates & local source", "", many(vec![fetch_metadata, fetch_chapters, auto_update_row, forecast, smart_updates, local_source_row])),
                 section("Categories", "Shelves for your library. Choose a default for new series, hide shelves without deleting them, or drag to reorder. They sync with your phone through SyncYomi.", many(vec![categories, privacy_pin_row])),
                 section("NSFW", "Based on the content warning each extension repo gives its extensions. A source the repo doesn't flag isn't hidden.", many(vec![nsfw_rows, nsfw_categories])),
             ],

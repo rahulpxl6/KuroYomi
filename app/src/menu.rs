@@ -170,7 +170,11 @@ impl SeriesMenu {
         });
         crate::sync::run(self.store.clone(), cx);
         let known = self.store.read(cx).get(&t.source.id, t.url()).is_some_and(|s| !s.chapters.is_empty());
-        if known || !t.source.installed {
+        let prefs = self.store.read(cx).prefs();
+        let chapters = !known && !prefs.skip_fetch_chapters;
+        let details = !prefs.skip_fetch_metadata && t.source.id != crate::local::SOURCE_ID
+            && !t.manga["initialized"].as_bool().unwrap_or(false);
+        if !(chapters || details) || !t.source.installed {
             return;
         }
         let store = self.store.clone();
@@ -180,14 +184,18 @@ impl SeriesMenu {
                 let chapters = cx.background_executor().spawn(async move { crate::local::chapters(&path) }).await;
                 json!({ "manga": t.manga, "chapters": chapters })
             } else {
-                let Ok(v) = t.source.call(cx, "update", json!({ "manga": t.manga, "chapters": [] })).await else { return };
+                let Ok(v) = t.source.call(cx, "update", json!({ "manga": t.manga, "chapters": [], "needsDetails": details, "needsChapters": chapters })).await else { return };
                 v
             };
             store.update(cx, |store, cx| {
-                if store.get(&t.source.id, t.url()).is_some() {
+                if store.in_library(&t.source.id, t.url()) {
                     store.update(&t.source.id, &t.source.name, &t.manga, cx, |s| {
-                        s.manga = v["manga"].clone();
-                        s.chapters = Arc::new(v["chapters"].as_array().cloned().unwrap_or_default());
+                        if details && v["manga"].is_object() {
+                            s.manga = v["manga"].clone();
+                        }
+                        if chapters && s.chapters.is_empty() && let Some(list) = v["chapters"].as_array() {
+                            s.chapters = Arc::new(list.clone());
+                        }
                     });
                 }
             });

@@ -295,17 +295,18 @@ pub fn fit_transformed(w: u32, h: u32, filter: Filter, crop: bool, split_half: O
     }
 }
 
-pub fn fit_width_transformed(w: u32, filter: Filter, crop: bool) -> impl FnOnce(DynamicImage) -> Vec<DynamicImage> {
+pub fn fit_width_transformed(w: u32, filter: Filter, crop: bool, split_tall: bool) -> impl FnOnce(DynamicImage) -> Vec<DynamicImage> {
     move |mut img| {
         if crop {
             img = crop_borders(img);
         }
         let img = if img.width() > w { img.thumbnail(w, u32::MAX) } else { img };
         let img = apply_filter(img, filter);
-        if img.height() <= TILE_H {
+        let tile_h = if split_tall { 1536 } else { TILE_H };
+        if img.height() <= tile_h {
             return vec![img];
         }
-        (0..img.height()).step_by(TILE_H as usize).map(|y| img.crop_imm(0, y, img.width(), TILE_H.min(img.height() - y))).collect()
+        (0..img.height()).step_by(tile_h as usize).map(|y| img.crop_imm(0, y, img.width(), tile_h.min(img.height() - y))).collect()
     }
 }
 
@@ -316,7 +317,7 @@ pub fn fit_filtered(w: u32, h: u32, filter: Filter) -> impl FnOnce(DynamicImage)
 
 #[cfg(test)]
 pub fn fit_width_filtered(w: u32, filter: Filter) -> impl FnOnce(DynamicImage) -> Vec<DynamicImage> {
-    fit_width_transformed(w, filter, false)
+    fit_width_transformed(w, filter, false, false)
 }
 
 /// A small blurred copy for the header.
@@ -404,6 +405,8 @@ mod tests {
         assert!(tiles.iter().all(|t| t.width() == 720 && t.height() <= TILE_H));
         assert_eq!(tiles.iter().map(|t| t.height()).sum::<u32>(), 9000); // 10000 * 720/800
         assert_eq!(fit_width(720)(red(500, 700)).len(), 1);
+        let split = fit_width_transformed(100, Filter::from_pref(""), false, true)(red(100, 4001));
+        assert_eq!(split.iter().map(|t| t.height()).collect::<Vec<_>>(), [1536, 1536, 929]);
     }
 
     #[test]

@@ -272,6 +272,7 @@ impl Series {
     pub(crate) fn kept(&self) -> bool {
         self.in_library
             || self.progress.is_some()
+            || !self.chapter_progress.is_empty()
             || !self.marks.is_empty()
             || !self.bookmarks.is_empty()
             || self.reader.as_ref().is_some_and(|r| !r.is_empty())
@@ -679,6 +680,49 @@ pub fn visible_chapters(chapters: &[Value], hidden: &[String]) -> Vec<Value> {
     chapters.iter().filter(|c| !hidden.iter().any(|h| h == scanlator(c))).cloned().collect()
 }
 
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
+pub struct CardOptions {
+    pub columns: usize,
+    pub hide_subtitle: bool,
+    pub resume_button: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
+pub struct CategoryView {
+    pub sort: String,
+    pub reversed: bool,
+    pub display: String,
+    pub size: String,
+    pub cards: CardOptions,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
+pub struct FetchTimes {
+    pub checked: i64,
+    pub fetched: i64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
+pub struct LibraryOptions {
+    pub group: String,
+    pub separate_views: bool,
+    pub cards: CardOptions,
+    pub categories: std::collections::BTreeMap<i64, CategoryView>,
+    pub times: std::collections::BTreeMap<String, FetchTimes>,
+    pub recent_sources: Vec<String>,
+    pub updated_at: i64,
+}
+
+impl LibraryOptions {
+    pub fn series_key(source: &str, url: &str) -> String {
+        format!("{source}\u{1}{url}")
+    }
+}
+
 /// Plain settings with no side effects, changed through `edit_prefs`.
 #[derive(Serialize, Deserialize, Default, Clone)]
 pub struct Prefs {
@@ -850,6 +894,28 @@ pub struct Prefs {
     pub reader_skip_read: bool,
     #[serde(default)]
     pub reader_skip_duplicates: bool,
+    #[serde(default)]
+    pub skip_fetch_metadata: bool,
+    #[serde(default)]
+    pub skip_fetch_chapters: bool,
+    #[serde(default)]
+    pub smart_updates: bool,
+    #[serde(default)]
+    pub aggressive_pages: bool,
+    #[serde(default)]
+    pub split_tall: bool,
+    #[serde(default)]
+    pub auto_webtoon: bool,
+    #[serde(default)]
+    pub chapter_numbers: bool,
+    #[serde(default)]
+    pub show_excluded_updates: bool,
+    #[serde(default)]
+    pub download_ahead: u32,
+    #[serde(default)]
+    pub chapter_filter: String,
+    #[serde(default)]
+    pub library_options: LibraryOptions,
     #[serde(default)]
     pub mark_duplicates_read: bool,
     #[serde(default)]
@@ -1325,7 +1391,25 @@ impl Store {
         let has_tracks = !self.data.series[ix].tracks.is_empty();
         let before = if has_tracks { self.data.series[ix].read_number() } else { 0. };
         let before_progress = self.data.series[ix].progress.clone();
+        let old_list = self.data.series[ix].chapters.clone();
         let out = f(&mut self.data.series[ix]);
+        let current = &self.data.series[ix];
+        if current.in_library && !current.chapters.is_empty()
+            && (!was_saved || !Arc::ptr_eq(&old_list, &current.chapters))
+        {
+            let key = LibraryOptions::series_key(source, url);
+            let times = self.data.prefs.library_options.times.entry(key).or_default();
+            times.checked = now_ms();
+            if !was_saved || old_list.len() != current.chapters.len() ||
+                !old_list.iter().zip(current.chapters.iter()).all(|(a, b)| a["url"] == b["url"])
+            {
+                times.fetched = times.checked;
+            }
+            self.meta_dirty = true;
+        } else if was_saved && !current.in_library {
+            self.data.prefs.library_options.times.remove(&LibraryOptions::series_key(source, url));
+            self.meta_dirty = true;
+        }
         let s = &mut self.data.series[ix];
         if was_saved != s.in_library || (s.in_library && s.url() != url) {
             self.library_urls.take();
@@ -1430,14 +1514,45 @@ impl Store {
         true
     }
 
-    pub fn read_events(&self, limit: usize) -> Vec<ReadEvent> {
-        let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-        db.read_events(limit).unwrap_or_default()
+    pub fn read_events(&self, limit: usize, cx: &gpui::App) -> gpui::Task<Vec<ReadEvent>> {
+        let db = self.db.clone();
+        cx.background_executor().spawn(async move {
+            let mut db = db.lock().unwrap_or_else(|e| e.into_inner());
+            db.read_events(limit).unwrap_or_default()
+        })
     }
 
-    pub fn delete_read_event(&self, id: i64) {
-        let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = db.delete_read_event(id);
+    pub fn remove_history_selection(
+        &mut self,
+        ids: &[i64],
+        timeline: bool,
+        keys: &std::collections::HashSet<(String, String)>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.db.lock().unwrap_or_else(|e| e.into_inner()).delete_read_events(ids).is_err() {
+            return false;
+        }
+        let at = now_ms();
+        let mut dropped = false;
+        for series in &mut self.data.series {
+            if series.progress.is_none() { continue }
+            let key = (series.source.clone(), series.url().to_string());
+            if keys.contains(&key) && let Some(entry) = take_progress(series, at, timeline) {
+                dropped |= !series.kept();
+                self.history_undo.push(entry);
+                self.dirty_series_keys.insert(key);
+            }
+        }
+        if dropped {
+            self.data.series.retain(Series::kept);
+            self.series_dirty_all = true;
+        }
+        if !keys.is_empty() {
+            self.save_soon(cx);
+            self.schedule_undo_dismiss(cx);
+        }
+        cx.notify();
+        true
     }
 
     pub fn clear_read_events(&self) {
@@ -1463,9 +1578,12 @@ impl Store {
         }
     }
 
-    pub fn session_stats(&self) -> Vec<SessionStat> {
-        let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-        db.session_stats().unwrap_or_default()
+    pub fn session_stats(&self, cx: &gpui::App) -> gpui::Task<Vec<SessionStat>> {
+        let db = self.db.clone();
+        cx.background_executor().spawn(async move {
+            let mut db = db.lock().unwrap_or_else(|e| e.into_inner());
+            db.session_stats().unwrap_or_default()
+        })
     }
 
     pub fn override_for(&self, source: &str, url: &str) -> Option<&SeriesOverride> {
@@ -2028,6 +2146,12 @@ impl Store {
         &self.data.prefs
     }
 
+    // View-only changes must not invalidate the library's cached chapters on every slider tick.
+    pub fn edit_view(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Prefs)) {
+        f(&mut self.data.prefs);
+        self.save_meta(cx);
+    }
+
     pub fn edit_prefs(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Prefs)) {
         f(&mut self.data.prefs);
         self.save_meta(cx);
@@ -2198,10 +2322,19 @@ pub enum HistoryEntry {
 }
 
 fn take_history_entry(s: &mut Series, at: i64) -> Option<HistoryEntry> {
+    take_progress(s, at, false)
+}
+
+fn take_progress(s: &mut Series, at: i64, timeline: bool) -> Option<HistoryEntry> {
     let progress = s.progress.clone()?;
     let chapter_progress = s.chapter_progress.clone();
     let prev_cleared_at = s.history_cleared_at;
-    s.clear_progress();
+    if timeline {
+        s.progress = None;
+        s.chapter_progress.remove(&progress.chapter_url);
+    } else {
+        s.clear_progress();
+    }
     s.history_cleared_at = prev_cleared_at.max(at).max(progress.at);
     if s.kept() {
         Some(HistoryEntry::Progress {
@@ -2845,6 +2978,21 @@ mod tests {
         assert!(encoded.contains(r#""chapters":[{"#));
         let decoded: Series = serde_json::from_str(&encoded).unwrap();
         assert_eq!(decoded.chapters.as_ref(), s.chapters.as_ref());
+    }
+
+    #[test]
+    fn deleting_a_timeline_entry_preserves_other_partial_chapters() {
+        let mut s = Series::new("1".into(), "Test".into(), json!({"url":"/a"}));
+        for chapter in ["earlier", "current"] {
+            s.set_progress(Progress { chapter_url: chapter.into(), chapter_name: chapter.into(), page: 4, pages: 10, at: 100 });
+        }
+        let undo = take_progress(&mut s, 200, true).unwrap();
+        assert!(s.kept() && s.progress.is_none());
+        assert_eq!(s.resume_page("earlier"), 4);
+        assert_eq!(s.resume_page("current"), 0);
+        let mut series = vec![s];
+        restore_progress_entries(&mut series, vec![undo]);
+        assert_eq!(series[0].resume_page("current"), 4);
     }
 
     #[test]

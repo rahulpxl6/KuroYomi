@@ -111,6 +111,8 @@ pub struct Reader {
     manga: Value,
     chapters: Arc<Vec<Value>>,
     duplicates: Vec<bool>,
+    warmed: HashSet<usize>,
+    queued_ahead: HashSet<usize>,
     chapter: usize,
     pages: Vec<Value>,
     page: usize,
@@ -229,6 +231,7 @@ impl Reader {
             match ov.mode.as_str() {
                 "vertical" => Mode::Vertical,
                 "ltr" | "rtl" => Mode::Paged,
+                _ if prefs.auto_webtoon && is_webtoon(&manga) => Mode::Vertical,
                 _ if prefs.vertical_reader => Mode::Vertical,
                 _ => Mode::Paged,
             }
@@ -263,6 +266,8 @@ impl Reader {
             cache,
             store,
             manga,
+            warmed: HashSet::new(),
+            queued_ahead: HashSet::new(),
             duplicates: skipped_releases(&chapters, index, prefs.reader_skip_duplicates),
             chapters,
             chapter: index,
@@ -683,6 +688,7 @@ impl Reader {
             self.zoom = 1.;
             self.decoded_zoom = 1.;
         }
+        self.warmed.clear();
         self.pages.clear();
         self.page = 0;
         self.segments.clear();
@@ -753,6 +759,7 @@ impl Reader {
                             }
                             this.status = "Loading page…".into();
                             this.sync(None, cx);
+                            this.download_ahead(cx);
                         }
                     }
                     Err(e) => this.status = e.into(),
@@ -778,6 +785,32 @@ impl Reader {
             (0..from).rev().find(eligible)
         } else {
             (from + 1..self.chapters.len()).find(eligible)
+        }
+    }
+
+    fn download_ahead(&mut self, cx: &mut Context<Self>) {
+        let prefs = self.store.read(cx).prefs();
+        if prefs.incognito || prefs.download_ahead == 0 || !self.source.installed || self.source.id == crate::local::SOURCE_ID {
+            return;
+        }
+        let mut jobs = Vec::new();
+        let mut from = self.chapter;
+        for _ in 0..prefs.download_ahead.min(5) {
+            let Some(i) = self.adjacent(from, true, cx) else { break };
+            from = i;
+            let chapter = &self.chapters[i];
+            if !self.queued_ahead.insert(i) || self.downloaded.contains(&crate::downloads::chapter_name(chapter)) {
+                continue;
+            }
+            jobs.push(crate::downloads::Job {
+                source: self.source.clone(),
+                title: self.manga["title"].as_str().unwrap_or_default().into(),
+                manga: self.manga.clone(),
+                chapter: chapter.clone(),
+            });
+        }
+        if !jobs.is_empty() {
+            crate::downloads::get(cx).update(cx, |d, cx| d.enqueue(jobs, cx));
         }
     }
 
@@ -1061,6 +1094,7 @@ impl Reader {
         if self.mode == Mode::Paged && !self.pages.is_empty() {
             let seg = self.segment(self.page);
             let local_page = self.page.saturating_sub(seg.start);
+            self.warmed.clear();
             self.pages = self.pages.drain(seg.start..seg.start + seg.len).collect();
             self.segments = vec![Segment { chapter: seg.chapter, start: 0, len: self.pages.len() }];
             self.chapter = seg.chapter;
@@ -1119,7 +1153,22 @@ impl Reader {
             let Some(i) = next_fetch(self.cache.read(cx), self.page, lo..=hi, |i| self.key(i), |i| !skip(i), &self.stale) else { break };
             self.inflight.insert(i);
             self.fetched.insert(i);
-            self.fetch_page(i, cx);
+            self.warmed.insert(i);
+            self.fetch_page(i, false, cx);
+        }
+        // Use a single idle slot for compressed pages. Never decode a whole chapter into GPU memory.
+        let prefs = self.store.read(cx).prefs();
+        if self.inflight.is_empty() && prefs.aggressive_pages && !prefs.incognito {
+            let seg = self.segment(self.page);
+            let end = seg.start + seg.len;
+            let next = (self.page..end).chain(seg.start..self.page).find(|&i| {
+                !self.warmed.contains(&i) && self.pages[i]["local"].is_null() && self.pages[i]["local_archive"].is_null()
+            });
+            if let Some(i) = next {
+                self.inflight.insert(i);
+                self.warmed.insert(i);
+                self.fetch_page(i, true, cx);
+            }
         }
     }
 
@@ -1213,7 +1262,7 @@ impl Reader {
         });
     }
 
-    fn fetch_page(&mut self, i: usize, cx: &mut Context<Self>) {
+    fn fetch_page(&mut self, i: usize, cache_only: bool, cx: &mut Context<Self>) {
         let source = self.source.clone();
         let page = self.pages[i].clone();
         let key = self.key(i);
@@ -1224,7 +1273,8 @@ impl Reader {
         };
         let generation = self.generation;
         let slot = Arc::new(AtomicU8::new(NO_PROGRESS));
-        self.loading.insert(i, slot.clone());
+        if !cache_only { self.loading.insert(i, slot.clone()); }
+        let split_tall = self.store.read(cx).prefs().split_tall;
         let incognito = self.store.read(cx).prefs().incognito;
         let filter = images::Filter::from_pref(&self.store.read(cx).prefs().reader_tint);
         let crop = self.crop_borders;
@@ -1232,7 +1282,7 @@ impl Reader {
             .then_some(if self.rtl { self.split_step } else { !self.split_step });
         let session = page_cache::incognito_session();
         cx.spawn(async move |this, cx| {
-            let result: Result<Picture, String> = async {
+            let result: Result<Option<Picture>, String> = async {
                 let cache_key = page.to_string();
                 let k = cache_key.clone();
                 let local_file = page["local"].as_str().map(PathBuf::from);
@@ -1269,16 +1319,17 @@ impl Reader {
                             .await?
                     }
                 };
+                if cache_only { return Ok(None) }
                 cx.background_executor()
                     .spawn(async move {
                         let result = match mode {
                             Mode::Paged => images::decode_bytes(bytes, images::fit_transformed(w as u32, h as u32, filter, crop, split_half)).await,
-                            Mode::Vertical => images::decode_bytes(bytes, images::fit_width_transformed(w as u32, filter, crop)).await,
+                            Mode::Vertical => images::decode_bytes(bytes, images::fit_width_transformed(w as u32, filter, crop, split_tall)).await,
                         };
                         if result.is_err() {
                             page_cache::remove(&cache_key); // an error page, not an image
                         }
-                        result
+                        result.map(Some)
                     })
                     .await
             }
@@ -1291,9 +1342,13 @@ impl Reader {
                     return; // the chapter or mode changed, so this page was never shown
                 }
                 this.inflight.remove(&i);
-                let (behind, ahead) = this.window();
+                if cache_only {
+                    this.load_next(cx);
+                    return;
+                }
+                let (behind, ahead) = this.window_for(this.store.read(cx).prefs().reader_preload);
                 match result {
-                    Ok(picture) if i + behind >= this.page && i <= this.page + ahead => {
+                    Ok(Some(picture)) if i + behind >= this.page && i <= this.page + ahead => {
                         this.stale.remove(&i);
                         let evicted = this.cache.update(cx, |c, _| c.insert(key, picture));
                         drop_images(cx, None, evicted);
@@ -2048,6 +2103,23 @@ impl Reader {
     }
 }
 
+fn is_webtoon(manga: &Value) -> bool {
+    let matches = |tag: &str| matches!(tag.trim().to_ascii_lowercase().as_str(),
+        "webtoon" | "webtoons" | "long strip" | "longstrip" | "manhwa" | "vertical strip");
+    match &manga["genre"] {
+        Value::String(tags) => tags.split([',', ';']).any(matches),
+        Value::Array(tags) => tags.iter().filter_map(Value::as_str).any(matches),
+        _ => false,
+    }
+}
+
+#[test]
+fn detects_webtoons_from_source_tags() {
+    assert!(is_webtoon(&json!({"genre":"Action, Long Strip"})));
+    assert!(is_webtoon(&json!({"genre":["Webtoon"]})));
+    assert!(!is_webtoon(&json!({"genre":"Adventure"})));
+}
+
 fn start_page(series: Option<&crate::store::Series>, url: &str, start: usize) -> usize {
     let reset = series.is_some_and(|s| s.marks.get(url) == Some(&false) && !s.chapter_progress.contains_key(url));
     if reset { 0 } else { start }
@@ -2352,6 +2424,7 @@ impl Render for Reader {
                 let seg = self.segment(top);
                 if seg.chapter != self.chapter {
                     self.chapter = seg.chapter;
+                    self.download_ahead(cx);
                 }
                 self.sync(Some(window), cx);
             }

@@ -757,7 +757,7 @@ impl Root {
             l.close_errors(cx);
             l.updates_page = tab == Tab::Updates;
             // Recount on coming back, in case files changed outside Nano
-            l.on_disk.clear();
+            l.invalidate_downloads();
             cx.notify();
         });
         self.close_manga(cx);
@@ -787,7 +787,7 @@ impl Root {
             }
             Tab::Stats if self.stats.is_none() => {
                 let store = self.store.clone();
-                self.stats = Some(cx.new(|_| stats::StatsView::new(store)));
+                self.stats = Some(cx.new(|cx| stats::StatsView::new(store, cx)));
             }
             Tab::Saved => {
                 if let Some(saved) = &self.saved {
@@ -1122,7 +1122,7 @@ impl Root {
                     if !manga.update(cx, |m, cx| m.close_overlay(cx)) {
                         this.close_manga(cx);
                     }
-                } else if this.tab == Tab::Updates && this.library.update(cx, |l, cx| l.close_errors(cx)) {
+                } else if matches!(this.tab, Tab::Library | Tab::Updates) && this.library.update(cx, |l, cx| l.close_errors(cx)) {
                     cx.stop_propagation();
                 }
             }))

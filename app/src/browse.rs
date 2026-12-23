@@ -162,11 +162,25 @@ impl Browse {
         self.search.update(cx, |s, cx| s.clear(cx));
     }
 
+    fn remember_source(&self, id: &str, cx: &mut Context<Self>) {
+        let prefs = self.store.read(cx).prefs();
+        if self.source.is_none() || prefs.incognito || prefs.library_options.recent_sources.first().is_some_and(|s| s == id) {
+            return;
+        }
+        self.store.update(cx, |store, cx| store.edit_view(cx, |p| {
+            let recent = &mut p.library_options.recent_sources;
+            recent.retain(|s| s != id);
+            recent.insert(0, id.into());
+            recent.truncate(3);
+        }));
+    }
+
     pub fn select(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.source_id() != Some(id) {
             self.forget_search(cx);
         }
         self.source = self.registry.read(cx).source(id);
+        self.remember_source(id, cx);
         self.load_filters(cx);
         let listing = if self.listing == Listing::Search && self.query.is_empty() { Listing::Popular } else { self.listing };
         self.show(listing, cx);
@@ -177,6 +191,7 @@ impl Browse {
         self.search.update(cx, |s, cx| s.set_text(query.clone(), cx));
         self.query = query;
         self.source = self.registry.read(cx).source(id);
+        self.remember_source(id, cx);
         self.load_filters(cx);
         self.show(Listing::Search, cx);
     }

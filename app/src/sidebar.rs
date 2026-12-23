@@ -299,7 +299,21 @@ impl Root {
         let browsing = in_screen && self.tab == Tab::Browse;
         let current = self.browse.read(cx).source_id().map(str::to_string);
         let order: Vec<String> = sources.iter().map(|s| s.id.clone()).collect();
-        let pins = self.store.read(cx).prefs().pinned.clone();
+        let prefs = self.store.read(cx).prefs();
+        let recent: Vec<_> = prefs.library_options.recent_sources.iter()
+            .filter(|_| !narrow && !prefs.incognito)
+            .filter_map(|id| sources.iter().find(|s| &s.id == id))
+            .enumerate().map(|(i, s)| {
+                let id = s.id.clone();
+                let on = browsing && current.as_ref() == Some(&id);
+                item(("last-source", i), div().size(u(6.)).rounded_full().bg(rgb(theme::accent())).into_any_element(),
+                    s.name.clone().into(), on, false)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.show(Tab::Browse, window, cx);
+                        this.browse.update(cx, |b, cx| b.select(&id, cx));
+                    }))
+            }).collect();
+        let pins = prefs.pinned.clone();
         let pinned = sources.iter().filter(|s| pins.contains(&s.pkg)).count();
         let divided = pinned > 0 && pinned < sources.len();
         let divider_h = if narrow { 13. } else { 34. };
@@ -513,8 +527,10 @@ impl Root {
                         .min_h_0()
                         .flex()
                         .flex_col()
-                        .when(!narrow, |d| d.child(label(if pinned > 0 { "PINNED" } else { "SOURCES" })))
-                        .child(div().id("side-sources").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.side_scroll).flex().flex_col().gap(u(2.)).children(source_rows))
+                        .child(div().id("side-sources").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.side_scroll).flex().flex_col().gap(u(2.))
+                            .when(!recent.is_empty(), |d| d.child(label("LAST USED")).children(recent))
+                            .when(!narrow, |d| d.child(label(if pinned > 0 { "PINNED" } else { "SOURCES" })))
+                            .children(source_rows))
                         .child(crate::scrollbar(self.side_scroll.clone())),
                 )
             })

@@ -275,6 +275,17 @@ fn settings(d: &Data) -> Settings {
             ("reader_warm_strength", int(p.reader_warm_strength as i64)),
             ("reader_skip_read", flag(p.reader_skip_read)),
             ("reader_skip_duplicates", flag(p.reader_skip_duplicates)),
+            ("skip_fetch_metadata", flag(p.skip_fetch_metadata)),
+            ("skip_fetch_chapters", flag(p.skip_fetch_chapters)),
+            ("smart_updates", flag(p.smart_updates)),
+            ("aggressive_pages", flag(p.aggressive_pages)),
+            ("split_tall", flag(p.split_tall)),
+            ("auto_webtoon", flag(p.auto_webtoon)),
+            ("chapter_numbers", flag(p.chapter_numbers)),
+            ("show_excluded_updates", flag(p.show_excluded_updates)),
+            ("download_ahead", int(p.download_ahead as i64)),
+            ("chapter_filter", text(&p.chapter_filter)),
+            ("library_options", Sql::Text(serde_json::to_string(&p.library_options).expect("serializable library settings"))),
             ("mark_duplicates_read", flag(p.mark_duplicates_read)),
             ("hide_library_feed", flag(p.hide_library_feed)),
             ("hide_library_browse", flag(p.hide_library_browse)),
@@ -434,6 +445,17 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.reader_warm_strength = num("reader_warm_strength", p.reader_warm_strength as i64).max(0) as u32;
     p.reader_skip_read = on("reader_skip_read", p.reader_skip_read);
     p.reader_skip_duplicates = on("reader_skip_duplicates", p.reader_skip_duplicates);
+    p.skip_fetch_metadata = on("skip_fetch_metadata", p.skip_fetch_metadata);
+    p.skip_fetch_chapters = on("skip_fetch_chapters", p.skip_fetch_chapters);
+    p.smart_updates = on("smart_updates", p.smart_updates);
+    p.aggressive_pages = on("aggressive_pages", p.aggressive_pages);
+    p.split_tall = on("split_tall", p.split_tall);
+    p.auto_webtoon = on("auto_webtoon", p.auto_webtoon);
+    p.chapter_numbers = on("chapter_numbers", p.chapter_numbers);
+    p.show_excluded_updates = on("show_excluded_updates", p.show_excluded_updates);
+    p.download_ahead = num("download_ahead", p.download_ahead as i64).clamp(0, 5) as u32;
+    p.chapter_filter = txt("chapter_filter", &p.chapter_filter);
+    p.library_options = serde_json::from_str(&txt("library_options", "")).unwrap_or_default();
     p.mark_duplicates_read = on("mark_duplicates_read", p.mark_duplicates_read);
     p.hide_library_feed = on("hide_library_feed", p.hide_library_feed);
     p.hide_library_browse = on("hide_library_browse", p.hide_library_browse);
@@ -1208,11 +1230,16 @@ impl Db {
         Ok(rows)
     }
 
-    pub fn delete_read_event(&mut self, id: i64) -> Res<()> {
-        if !self.exists() {
-            return Ok(());
+    pub fn delete_read_events(&mut self, ids: &[i64]) -> Res<()> {
+        if ids.is_empty() || !self.exists() { return Ok(()) }
+        let tx = self.open()?.transaction()?;
+        {
+            let mut delete = tx.prepare("DELETE FROM read_events WHERE id = ?1")?;
+            for id in ids {
+                delete.execute(params![id])?;
+            }
         }
-        self.open()?.execute("DELETE FROM read_events WHERE id = ?1", params![id])?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -1477,6 +1504,24 @@ mod tests {
                 reader_warm_strength: 40,
                 reader_skip_read: true,
                 reader_skip_duplicates: true,
+                skip_fetch_metadata: true,
+                skip_fetch_chapters: true,
+                smart_updates: true,
+                aggressive_pages: true,
+                split_tall: true,
+                auto_webtoon: true,
+                chapter_numbers: true,
+                show_excluded_updates: true,
+                download_ahead: 3,
+                chapter_filter: "Unread".into(),
+                library_options: crate::store::LibraryOptions {
+                    group: "Sources".into(),
+                    separate_views: true,
+                    categories: [(42, crate::store::CategoryView { sort: "total".into(), ..Default::default() })].into(),
+                    times: [("key".into(), crate::store::FetchTimes { checked: 24, fetched: 12 })].into(),
+                    recent_sources: vec!["source".into()],
+                    ..Default::default()
+                },
                 mark_duplicates_read: true,
                 hide_library_feed: true,
                 hide_library_browse: true,
@@ -1664,6 +1709,17 @@ mod tests {
         expected.prefs.reader_warm_strength = 0;
         expected.prefs.reader_skip_read = false;
         expected.prefs.reader_skip_duplicates = false;
+        expected.prefs.skip_fetch_metadata = Default::default();
+        expected.prefs.skip_fetch_chapters = Default::default();
+        expected.prefs.smart_updates = Default::default();
+        expected.prefs.aggressive_pages = Default::default();
+        expected.prefs.split_tall = Default::default();
+        expected.prefs.auto_webtoon = Default::default();
+        expected.prefs.chapter_numbers = Default::default();
+        expected.prefs.show_excluded_updates = Default::default();
+        expected.prefs.download_ahead = Default::default();
+        expected.prefs.chapter_filter = Default::default();
+        expected.prefs.library_options = Default::default();
         expected.prefs.mark_duplicates_read = false;
         expected.prefs.hide_library_feed = false;
         expected.prefs.hide_library_browse = false;
@@ -1772,7 +1828,10 @@ mod tests {
         assert_eq!(events.len(), 2, "same chapter same day collapses");
         assert_eq!(events[0].chapter_name, "Ch.2");
         assert_eq!(events[1].page, 4);
-        db.delete_read_event(events[0].id).unwrap();
+        db.record_read_event("2", "/b", "/b/c1", "Ch.1", 1, 10, t0 + 3000).unwrap();
+        let newest = db.read_events(1).unwrap()[0].id;
+        db.delete_read_events(&[events[0].id, newest]).unwrap();
+        assert_eq!(db.read_events(10).unwrap()[0].id, events[1].id);
         assert_eq!(db.read_events(10).unwrap().len(), 1);
         db.clear_read_events().unwrap();
         assert!(db.read_events(10).unwrap().is_empty());

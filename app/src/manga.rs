@@ -118,6 +118,7 @@ pub struct MangaView {
     visible: Arc<Vec<Value>>,
     rows: Vec<usize>,
     ch_filter: ChapterFilter,
+    interval: Option<i64>,
     select_mode: bool,
     selected_urls: std::collections::BTreeSet<String>,
     last_selected_row: Option<usize>,
@@ -245,6 +246,8 @@ impl MangaView {
         let ov_author = plain("Custom author", cx);
         let ov_genre = plain("Custom genres (comma-separated)", cx);
         let ov_notes = plain("Personal notes…", cx);
+        let default_filter = &store.read(cx).prefs().chapter_filter;
+        let ch_filter = ChapterFilter::ALL.into_iter().find(|f| f.label() == default_filter).unwrap_or(ChapterFilter::All);
         let mut view = MangaView {
             folder,
             source,
@@ -270,7 +273,8 @@ impl MangaView {
             menu_closed: None,
             visible: Arc::default(),
             rows: vec![],
-            ch_filter: ChapterFilter::All,
+            ch_filter,
+            interval: None,
             select_mode: false,
             selected_urls: Default::default(),
             last_selected_row: None,
@@ -1211,7 +1215,9 @@ impl MangaView {
                 let i = self.rows[r];
                 let ch = &self.visible[i];
                 let ch_url = self.url_of(i);
-                let name: SharedString = ch["name"].as_str().unwrap_or("Chapter").to_string().into();
+                let number = self.store.read(cx).prefs().chapter_numbers.then(|| crate::migrate::chapter_number(ch)).flatten();
+                let name: SharedString = number.map(|n| format!("Ch. {n}"))
+                    .unwrap_or_else(|| ch["name"].as_str().unwrap_or("Chapter").to_string()).into();
                 let date = ch["dateUpload"].as_i64().filter(|ms| *ms > 0).map(ymd).unwrap_or_default();
                 let raw_group = ch["scanlator"].as_str().unwrap_or("");
                 let group = match self.store.read(cx).prefs().scanlator_display.as_str() {
@@ -1465,6 +1471,9 @@ impl MangaView {
                 }))
         });
         let accent = self.accent_color(cx);
+        let prefs = self.store.read(cx).prefs();
+        let numbers = prefs.chapter_numbers;
+        let saved_default = self.ch_filter.label() == prefs.chapter_filter;
         let filter_chips = div().w_full().flex().flex_wrap().gap(u(6.)).children(ChapterFilter::ALL.map(|f| {
             let on = self.ch_filter == f;
             crate::catalog::chip(SharedString::from(format!("chf-{}", f.label())), f.label(), on)
@@ -1473,6 +1482,23 @@ impl MangaView {
                     this.ch_filter = f;
                     this.changed(cx);
                 }))
+        }))
+        .child(crate::catalog::chip("ch-default", "Set as default", saved_default)
+            .on_click(cx.listener(|this, _, _, cx| {
+                let label = this.ch_filter.label();
+                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.chapter_filter = label.into()));
+                this.changed(cx);
+            })))
+        .child(crate::catalog::chip("ch-reset", "Reset", false).on_click(cx.listener(|this, _, _, cx| {
+            this.ch_filter = ChapterFilter::All;
+            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.chapter_filter.clear()));
+            this.changed(cx);
+        })))
+        .children([(false, "Source title"), (true, "Ch. number")].map(|(value, label)| {
+            crate::catalog::chip(label, label, value == numbers).on_click(cx.listener(move |this, _, _, cx| {
+                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.chapter_numbers = value));
+                this.changed(cx);
+            }))
         }));
         div()
             .w_full()
@@ -2009,6 +2035,8 @@ impl MangaView {
                                     .when(in_library, |d| d.gap_1().child(crate::check(14., accent_text)).flex_row_reverse())
                                     .on_click(cx.listener(|this, _, _, cx| this.toggle_library(cx))),
                             )
+                            .when_some(self.interval, |d, n| d.child(div().text_size(u(12.)).text_color(rgb(accent_text))
+                                .child(format!("≈ {n} {}", if n == 1 { "day" } else { "days" }))))
                             .when(in_library, |d| d.child(self.categories_button(cx))),
                     )
                     .child(
@@ -2259,6 +2287,8 @@ impl Render for MangaView {
             if self.local {
                 visible.retain(|c| self.downloaded.contains(&crate::downloads::chapter_name(c)));
             }
+            self.interval = crate::library::forecast::predict(&self.manga, &visible,
+                crate::store::now_ms() / crate::library::forecast::DAY).map(|f| f.interval);
             self.visible = Arc::new(visible);
             let saved = self.store.read(cx).get(&self.source.id, self.url());
             self.read = saved.map_or_else(|| vec![false; self.visible.len()], |s| s.read_flags(&self.visible));
