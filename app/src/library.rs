@@ -1759,6 +1759,19 @@ impl Library {
             .gap(u(12.))
             .child(div().flex().flex_wrap().items_center().gap(u(8.))
                 .child(div().flex_1().min_w(u(280.)).child(self.group_bar(cx)))
+                .when(self.category.is_some(), |d| {
+                    d.child(small_button("update-shelf", "Update shelf", false).on_click(cx.listener(|this, _, _, cx| {
+                        let Some(cat) = this.category else { return };
+                        let keys: BTreeSet<SeriesKey> = this.series[..this.library_len]
+                            .iter()
+                            .filter(|s| s.categories.contains(&cat) && s.source != crate::local::SOURCE_ID)
+                            .map(|s| (s.source.clone(), s.url().to_string()))
+                            .collect();
+                        if !keys.is_empty() {
+                            this.check_targets(Some(keys), cx);
+                        }
+                    })))
+                })
                 .child(self.upcoming(cx))
                 .child(small_button("batch-add", "Batch add", false).on_click(cx.listener(|this, _, window, cx| {
                     this.open_batch_add(window, cx);
@@ -2158,6 +2171,15 @@ impl Library {
                         .child(small_button("bulk-all", "Select all", false).on_click(cx.listener(|this, _, _, cx| {
                             for i in this.shown.clone() {
                                 this.selected.insert(this.key_of(i));
+                            }
+                            cx.notify();
+                        })))
+                        .child(small_button("bulk-invert", "Invert", false).on_click(cx.listener(|this, _, _, cx| {
+                            for i in this.shown.clone() {
+                                let k = this.key_of(i);
+                                if !this.selected.remove(&k) {
+                                    this.selected.insert(k);
+                                }
                             }
                             cx.notify();
                         })))

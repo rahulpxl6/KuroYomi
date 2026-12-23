@@ -1797,7 +1797,7 @@ impl Reader {
             Mode::Paged => &[("Turn the page", "← →")],
             Mode::Vertical => &[("Scroll", "↑ ↓ / W S"), ("Auto-scroll", "A"), ("Change chapter", "← →")],
         };
-        let rest = [("Bookmark chapter", "M"), ("Corner HUD", "H"), ("Zoom", "+ −"), ("Reset zoom", "0"), ("Full screen", "F / F11"), ("Open in browser", "B"), ("Close", "esc")];
+        let rest = [("First / last page", "Home / End"), ("Bookmark chapter", "M"), ("Corner HUD", "H"), ("Zoom", "+ −"), ("Reset zoom", "0"), ("Full screen", "F / F11"), ("Open in browser", "B"), ("Close", "esc")];
         panel("keys-menu")
             .absolute()
             .right(crate::u(28.))
@@ -1976,6 +1976,29 @@ impl Reader {
             (Mode::Paged, "left") => self.go(-self.forward(), window, cx),
             (Mode::Paged, "space" | "pagedown" | "down") => self.go(1, window, cx),
             (Mode::Paged, "pageup" | "up") => self.go(-1, window, cx),
+            (Mode::Paged, "home") => {
+                self.page = 0;
+                self.pan = point(0., 0.);
+                self.sync(Some(window), cx);
+                cx.notify();
+            }
+            (Mode::Paged, "end") if !self.pages.is_empty() => {
+                self.page = if self.double_page { last_lead(self.pages.len(), self.shift_pages) } else { self.pages.len() - 1 };
+                self.pan = point(0., 0.);
+                self.sync(Some(window), cx);
+                cx.notify();
+            }
+            (Mode::Vertical, "home") => {
+                self.strip.scroll_to_reveal_item(0);
+                self.page = 0;
+                cx.notify();
+            }
+            (Mode::Vertical, "end") if !self.pages.is_empty() => {
+                let last = self.pages.len() - 1;
+                self.strip.scroll_to_reveal_item(last);
+                self.page = last;
+                cx.notify();
+            }
             (Mode::Vertical, "left") if !ev.is_held => self.prev_chapter(cx),
             (Mode::Vertical, "right") if !ev.is_held => self.next_chapter(cx),
             (Mode::Vertical, "down" | "s") => self.glide_by(KEY_STEP, cx),

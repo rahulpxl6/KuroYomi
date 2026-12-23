@@ -474,6 +474,7 @@ impl Series {
         self.chapter_progress.clear();
     }
 
+    #[cfg(test)]
     pub fn resume_page(&self, url: &str) -> usize {
         self.resume_page_with(url, false)
     }

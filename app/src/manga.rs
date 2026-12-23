@@ -368,7 +368,8 @@ impl MangaView {
                         if crate::demo().is_some() && !this.chapters.is_empty() && !crate::demo_mode().starts_with("series") {
                             let last = this.chapters.len() - 1;
                             let url = this.chapters[last]["url"].as_str().unwrap_or_default();
-                            let page = this.store.read(cx).get(&this.source.id, this.url()).map_or(0, |s| s.resume_page(url));
+                            let preserve = this.store.read(cx).prefs().preserve_position_on_read;
+                            let page = this.store.read(cx).get(&this.source.id, this.url()).map_or(0, |s| s.resume_page_with(url, preserve));
                             cx.emit(MangaEvent::Read { chapters: this.chapters.clone(), index: last, page });
                         }
                     }
@@ -1257,7 +1258,8 @@ impl MangaView {
             page
         } else {
             let url = self.visible.get(index).and_then(|c| c["url"].as_str()).unwrap_or_default();
-            self.store.read(cx).get(&self.source.id, self.url()).map_or(0, |s| s.resume_page(url))
+            let preserve = self.store.read(cx).prefs().preserve_position_on_read;
+            self.store.read(cx).get(&self.source.id, self.url()).map_or(0, |s| s.resume_page_with(url, preserve))
         };
         cx.emit(MangaEvent::Read { chapters: self.visible.clone(), index, page });
     }
@@ -2156,6 +2158,20 @@ impl MangaView {
                             })
                             .when(self.source.installed && !self.local && self.source.id != crate::local::SOURCE_ID, |d| {
                                 d.child(crate::catalog::small_button("browser", "Browser", false).h(u(26.)).px(u(9.)).text_size(u(11.5)).on_click(cx.listener(|this, _, _, cx| this.open_in_browser(cx))))
+                            })
+                            .when(self.local || !self.downloaded.is_empty(), |d| {
+                                let (src, ttl, is_local, local_path) = (self.source.clone(), self.title(), self.local, self.url().to_string());
+                                d.child(crate::catalog::small_button("open-dir", "Folder", false).h(u(26.)).px(u(9.)).text_size(u(11.5)).on_click(move |_, _, _| {
+                                    let target = if is_local {
+                                        let p = std::path::PathBuf::from(&local_path);
+                                        if p.is_dir() { Some(p) } else { p.parent().map(|d| d.to_path_buf()) }
+                                    } else {
+                                        crate::downloads::series_dir(&src, &ttl)
+                                    };
+                                    if let Some(dir) = target {
+                                        crate::open_folder(&dir);
+                                    }
+                                }))
                             })
                             .children(
                                 self.store

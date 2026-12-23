@@ -205,34 +205,65 @@ impl Library {
     }
 }
 
-/// Matches plain text plus Komikku/Mihon smart tokens (`src:`, `id:`, `author:`, `genre:`, `status:`).
+/// Splits a query preserving `"quoted phrases"` as single tokens.
+fn split_query_tokens(input: &str) -> Vec<(bool, String)> {
+    let mut out = Vec::new();
+    let mut chars = input.trim().chars().peekable();
+    while let Some(&c) = chars.peek() {
+        if c.is_whitespace() {
+            chars.next();
+            continue;
+        }
+        let neg = if c == '-' { chars.next(); true } else { false };
+        let mut buf = String::new();
+        if chars.peek() == Some(&'"') {
+            chars.next();
+            for ch in chars.by_ref() {
+                if ch == '"' { break }
+                buf.push(ch);
+            }
+        } else {
+            while let Some(&ch) = chars.peek() {
+                if ch.is_whitespace() { break }
+                buf.push(ch);
+                chars.next();
+            }
+        }
+        if !buf.is_empty() {
+            out.push((neg, buf.to_lowercase()));
+        }
+    }
+    out
+}
+
+/// Matches plain text plus Komikku/Mihon smart tokens (`src:`, `id:`, `author:`, `genre:`, `status:`, `tracked:`, `-exclude`, `"phrase"`).
 pub(super) fn matches_smart_query(s: &Series, raw_query: &str) -> bool {
-    let q = raw_query.trim().to_lowercase();
-    if q.is_empty() {
+    let tokens = split_query_tokens(raw_query);
+    if tokens.is_empty() {
         return true;
     }
     let title = s.title().to_lowercase();
     let src_name = s.source_name.to_lowercase();
-    for tok in q.split_whitespace() {
-        if let Some(val) = tok.strip_prefix("src:") {
-            let ok = if val == "local" {
+    for (neg, tok) in tokens {
+        let hit = if let Some(val) = tok.strip_prefix("src:") {
+            if val == "local" {
                 s.source == crate::local::SOURCE_ID
             } else {
                 src_name.contains(val) || s.source.to_lowercase().contains(val)
-            };
-            if !ok { return false }
+            }
         } else if let Some(val) = tok.strip_prefix("id:") {
-            let ok = s.tracks.iter().any(|t| t.media_id.to_string() == val || t.library_id.to_string() == val);
-            if !ok { return false }
+            s.tracks.iter().any(|t| t.media_id.to_string() == val || t.library_id.to_string() == val)
+        } else if let Some(val) = tok.strip_prefix("tracked:") {
+            let has = !s.tracks.is_empty();
+            if val == "no" || val == "false" { !has } else { has }
         } else if let Some(val) = tok.strip_prefix("author:") {
             let author = s.manga["author"].as_str().unwrap_or("").to_lowercase();
             let artist = s.manga["artist"].as_str().unwrap_or("").to_lowercase();
-            if !author.contains(val) && !artist.contains(val) { return false }
+            author.contains(val) || artist.contains(val)
         } else if let Some(val) = tok.strip_prefix("genre:") {
-            let ok = s.manga["genre"].as_array().into_iter().flatten().any(|g| {
+            s.manga["genre"].as_array().into_iter().flatten().any(|g| {
                 g.as_str().is_some_and(|x| x.to_lowercase().contains(val))
-            });
-            if !ok { return false }
+            })
         } else if let Some(val) = tok.strip_prefix("status:") {
             let st = match s.manga["status"].as_i64() {
                 Some(1) => "ongoing",
@@ -243,8 +274,11 @@ pub(super) fn matches_smart_query(s: &Series, raw_query: &str) -> bool {
                 Some(6) => "hiatus",
                 _ => "unknown",
             };
-            if !st.contains(val) { return false }
-        } else if !title.contains(tok) && !src_name.contains(tok) {
+            st.contains(val)
+        } else {
+            title.contains(&tok) || src_name.contains(&tok)
+        };
+        if neg == hit {
             return false;
         }
     }
@@ -298,8 +332,10 @@ fn smart_query_and_tag_priority_work() {
         chapter_progress: Default::default(),
         reader: None,
     };
-    assert!(matches_smart_query(&s, "src:local solo"));
-    assert!(matches_smart_query(&s, "author:chugong status:completed genre:manhwa"));
+    assert!(matches_smart_query(&s, "src:local \"solo leveling\""));
+    assert!(matches_smart_query(&s, "author:chugong status:completed genre:manhwa tracked:no"));
+    assert!(!matches_smart_query(&s, "-genre:manhwa solo"));
+    assert!(!matches_smart_query(&s, "tracked:yes"));
     assert!(!matches_smart_query(&s, "status:ongoing"));
     assert_eq!(tag_priority_score(&s, &["manhwa".into(), "drama".into(), "action".into()]), 4);
 }

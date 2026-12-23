@@ -191,12 +191,25 @@ impl History {
                     this.selecting = !this.selecting;
                     cx.notify();
                 })))
-            .when(self.selecting, |d| d.child(small_button("hist-all", "Select shown", false)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.selected = this.shown.iter().copied().collect();
-                    this.confirm_clear = None;
-                    cx.notify();
-                }))))
+            .when(self.selecting, |d| {
+                d.child(small_button("hist-all", "Select shown", false)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.selected = this.shown.iter().copied().collect();
+                        this.confirm_clear = None;
+                        cx.notify();
+                    })))
+                .child(small_button("hist-invert", "Invert", false)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let shown = this.shown.clone();
+                        for i in shown {
+                            if !this.selected.remove(&i) {
+                                this.selected.insert(i);
+                            }
+                        }
+                        this.confirm_clear = None;
+                        cx.notify();
+                    })))
+            })
             .when(self.delete_error, |d| d.child("Could not remove history. Try again."))
             .into_any_element()
     }
