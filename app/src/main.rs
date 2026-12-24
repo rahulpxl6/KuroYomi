@@ -1138,12 +1138,18 @@ impl Root {
             Tab::Settings if self.settings.is_none() => {
                 let store = self.store.clone();
                 let settings = cx.new(|cx| settings::Settings::new(store, cx));
-                self._subs.push(cx.subscribe(&settings, |this, _, ev: &settings::SettingsEvent, cx| match ev {
+                self._subs.push(cx.subscribe_in(&settings, window, |this, _, ev: &settings::SettingsEvent, window, cx| match ev {
                     settings::SettingsEvent::ClearCovers => {
                         let evicted = this.cache.update(cx, |c, _| c.clear());
                         drop_images(cx, None, evicted);
                         cx.notify();
                     }
+                    settings::SettingsEvent::ApplyNetwork => {
+                        let p = this.store.read(cx).prefs().clone();
+                        apply_network_prefs(&this.host_handle, &p, cx);
+                    }
+                    settings::SettingsEvent::OpenExtensions => this.show(Tab::Extensions, window, cx),
+                    settings::SettingsEvent::OpenShortcuts => this.open_shortcuts(cx),
                 }));
                 self.settings = Some(settings);
             }
