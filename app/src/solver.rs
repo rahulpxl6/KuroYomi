@@ -1,6 +1,7 @@
 //! An optional FlareSolverr or Byparr the user runs somewhere. Nano tries it before its own window.
 
 use serde_json::{Value, json};
+use std::io::Read;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -18,8 +19,9 @@ pub fn url() -> Option<String> {
 
 /// Checks that something is listening. Byparr's /health runs a whole solve, so it's too slow for this.
 pub fn running(base: &str) -> bool {
+    let default_port = if base.starts_with("https://") { 443 } else { 80 };
     let hostport = base.split("://").nth(1).unwrap_or(base).split('/').next().unwrap_or_default();
-    let hostport = if hostport.contains(':') { hostport.to_string() } else { format!("{hostport}:80") };
+    let hostport = if hostport.contains(':') { hostport.to_string() } else { format!("{hostport}:{default_port}") };
     hostport
         .to_socket_addrs()
         .ok()
@@ -42,7 +44,9 @@ pub fn solve(base: &str, url: &str) -> Result<Solved, String> {
         .send(body.to_string())
         .map_err(|e| format!("Solver: {e}"))?;
     let status = res.status().as_u16();
-    let text = res.body_mut().read_to_string().map_err(|e| format!("Solver: {e}"))?;
+    let mut text = String::new();
+    let mut reader = res.body_mut().as_reader().take(2 * 1024 * 1024);
+    std::io::Read::read_to_string(&mut reader, &mut text).map_err(|e| format!("Solver: {e}"))?;
     let v: Value = serde_json::from_str(&text).map_err(|e| format!("Solver: {e}"))?;
     parse(status, &v)
 }

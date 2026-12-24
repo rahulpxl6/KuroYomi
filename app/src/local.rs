@@ -293,9 +293,13 @@ pub fn read_page_bytes(chapter_path: &Path, page_ref: &str) -> Result<Vec<u8>, S
     if chapter_path.is_file() && is_archive(chapter_path) {
         let f = std::fs::File::open(chapter_path).map_err(|e| format!("{}: {e}", chapter_path.display()))?;
         let mut zip = zip::ZipArchive::new(f).map_err(|e| format!("archive error: {e}"))?;
-        let mut entry = zip.by_name(page_ref).map_err(|e| format!("entry {page_ref}: {e}"))?;
-        let mut buf = Vec::with_capacity(entry.size().min(64 * 1024 * 1024) as usize);
-        entry.read_to_end(&mut buf).map_err(|e| format!("read {page_ref}: {e}"))?;
+        let entry = zip.by_name(page_ref).map_err(|e| format!("entry {page_ref}: {e}"))?;
+        const MAX_PAGE_BYTES: u64 = 64 * 1024 * 1024;
+        let mut buf = Vec::with_capacity(entry.size().min(MAX_PAGE_BYTES) as usize);
+        entry.take(MAX_PAGE_BYTES + 1).read_to_end(&mut buf).map_err(|e| format!("read {page_ref}: {e}"))?;
+        if buf.len() as u64 > MAX_PAGE_BYTES {
+            return Err(format!("entry {page_ref} exceeds 64 MB limit"));
+        }
         Ok(buf)
     } else {
         let full = chapter_path.join(page_ref);

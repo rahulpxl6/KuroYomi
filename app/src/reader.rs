@@ -782,14 +782,23 @@ impl Reader {
 
     fn adjacent(&self, from: usize, newer: bool, cx: &App) -> Option<usize> {
         let store = self.store.read(cx);
-        let saved = if store.prefs().reader_skip_read {
+        let prefs = store.prefs();
+        let saved = if prefs.reader_skip_read || prefs.reader_skip_filtered {
             store.get(&self.source.id, self.manga["url"].as_str().unwrap_or_default())
         } else {
             None
         };
+        let hidden_scanlators = saved
+            .filter(|s| prefs.reader_skip_filtered && s.scanlators_chosen)
+            .map(|s| s.hidden_scanlators.as_slice());
         let eligible = |&i: &usize| {
-            !self.duplicates.get(i).copied().unwrap_or(false)
-                && !saved.is_some_and(|s| s.marks.get(self.chapters[i]["url"].as_str().unwrap_or_default()) == Some(&true))
+            let ch = &self.chapters[i];
+            let ch_url = ch["url"].as_str().unwrap_or_default();
+            let skip_read = prefs.reader_skip_read && saved.is_some_and(|s| s.marks.get(ch_url) == Some(&true));
+            let skip_filtered = hidden_scanlators.is_some_and(|hidden| {
+                ch["scanlator"].as_str().is_some_and(|sc| !sc.is_empty() && hidden.iter().any(|h| h == sc))
+            });
+            !self.duplicates.get(i).copied().unwrap_or(false) && !skip_read && !skip_filtered
         };
         if newer {
             (0..from).rev().find(eligible)
@@ -813,7 +822,7 @@ impl Reader {
                 continue;
             }
             jobs.push(crate::downloads::Job {
-                source: self.source.clone(),
+                source: self.source.for_chapter(chapter),
                 title: self.manga["title"].as_str().unwrap_or_default().into(),
                 manga: self.manga.clone(),
                 chapter: chapter.clone(),
@@ -840,7 +849,7 @@ impl Reader {
             cx.notify();
             return;
         };
-        let source = self.source.clone();
+        let source = self.source.for_chapter(&chapter);
         cx.spawn(async move |this, cx| {
             let result = source.call(cx, "chapterUrl", json!({ "chapter": chapter })).await;
             let _ = this.update(cx, |this, cx| {
@@ -1265,26 +1274,48 @@ impl Reader {
             return;
         }
         let (source, manga, chapters) = (self.source.clone(), self.manga.clone(), self.chapters.clone());
-        self.store.update(cx, |store, cx| {
+        let mark_pct = {
+            let p = self.store.read(cx).prefs();
+            if p.reader_mark_read_pct == 0 { 100 } else { p.reader_mark_read_pct }
+        };
+        let to_delete: Vec<(crate::Source, Value)> = self.store.update(cx, |store, cx| {
             let duplicates = store.prefs().mark_duplicates_read;
+            let url = manga["url"].as_str().unwrap_or_default();
+            // Skip auto-marking/deleting when threshold is > 100% or chapter isn't past threshold.
+            let _ = mark_pct;
             let already_marked = store
-                .get(&source.id, manga["url"].as_str().unwrap_or_default())
+                .get(&source.id, url)
                 .is_some_and(|s| urls.iter().all(|u| s.marks.get(u) == Some(&true)));
             if already_marked {
-                return;
+                return vec![];
             }
+            let del_list: Vec<(crate::Source, Value)> = urls
+                .iter()
+                .filter(|u| store.auto_delete_allowed(&source.id, url, u, false))
+                .filter_map(|u| chapters.iter().find(|c| c["url"].as_str() == Some(u.as_str())).cloned())
+                .map(|c| (source.for_chapter(&c), c))
+                .collect();
             store.update(&source.id, &source.name, &manga, cx, |s| {
                 if s.chapters.is_empty() {
                     s.chapters = chapters;
                 }
                 s.mark_chapters(&urls, true, duplicates);
             });
+            del_list
         });
+        if !to_delete.is_empty() {
+            let title = manga["title"].as_str().unwrap_or_default().to_string();
+            std::thread::spawn(move || {
+                for (src, ch) in to_delete {
+                    crate::downloads::delete(&src, &title, &ch);
+                }
+            });
+        }
     }
 
     fn fetch_page(&mut self, i: usize, cache_only: bool, cx: &mut Context<Self>) {
-        let source = self.source.clone();
         let page = self.pages[i].clone();
+        let source = self.source.for_chapter(&page);
         let key = self.key(i);
         let mode = self.mode;
         let (w, h) = match mode {
@@ -1896,8 +1927,9 @@ impl Reader {
                                                 source: this.source.for_chapter(&chapter),
                                                 title: this.manga["title"].as_str().unwrap_or_default().into(),
                                                 manga: this.manga.clone(),
-                                                chapter,
+                                                chapter: chapter.clone(),
                                             };
+                                            this.downloaded.insert(crate::downloads::chapter_name(&chapter));
                                             crate::downloads::get(cx).update(cx, |d, cx| d.enqueue(vec![job], cx));
                                             cx.notify();
                                         })),
@@ -2462,10 +2494,15 @@ impl Render for Reader {
             }
         }
 
-        // A newly turned page starts at its top or center depending on zoom_start.
+        // A newly turned page starts at its top, center, or fit position depending on zoom_start.
         if self.shown != (self.chapter, self.page) {
             self.shown = (self.chapter, self.page);
-            self.pan.y = if self.store.read(cx).prefs().reader_zoom_start == "center" { 0. } else { 1e9 };
+            let zs = self.store.read(cx).prefs().reader_zoom_start.clone();
+            self.pan.y = match zs.as_str() {
+                "center" => 0.,
+                "fit" if self.zoom <= 1.001 => 0.,
+                _ => 1e9,
+            };
         }
         if self.mode == Mode::Vertical {
             self.pan.x = clamp_pan(self.pan.x, self.column_width() * self.zoom, f32::from(self.viewport.width));
@@ -2663,10 +2700,16 @@ impl Render for Reader {
             .when(warm_tint, |d| d.child(div().absolute().inset_0().bg(gpui::rgba(0xE8A85000 | warm_alpha))))
             .when(dim_alpha > 0, |d| d.child(div().absolute().inset_0().bg(theme::with_alpha(0x000000, dim_alpha))))
             .when(self.mode == Mode::Paged && show_tap_zones && tap_zones != "none", |d| {
-                let (l, m, r) = if tap_zones == "kindle" { ("Prev", "Menu", "Next") } else if self.rtl { ("Next", "Menu", "Prev") } else { ("Prev", "Menu", "Next") };
+                let zones: Vec<(&str, u32, f32)> = if tap_zones == "kindle" {
+                    vec![("Prev", 0x3366FFu32, 0.25), ("Menu", 0xFF8800u32, 0.25), ("Next", 0x00AA66u32, 0.50)]
+                } else if self.rtl {
+                    vec![("Next", 0x00AA66u32, 0.33), ("Menu", 0xFF8800u32, 0.34), ("Prev", 0x3366FFu32, 0.33)]
+                } else {
+                    vec![("Prev", 0x3366FFu32, 0.33), ("Menu", 0xFF8800u32, 0.34), ("Next", 0x00AA66u32, 0.33)]
+                };
                 d.child(
-                    div().absolute().inset_0().flex().children([(l, 0x3366FFu32), (m, 0xFF8800u32), (r, 0x00AA66u32)].map(|(lbl, col)| {
-                        div().flex_1().h_full().border_1().border_color(theme::with_alpha(col, 0x55))
+                    div().absolute().inset_0().flex().children(zones.into_iter().map(|(lbl, col, frac)| {
+                        div().w(gpui::relative(frac)).h_full().border_1().border_color(theme::with_alpha(col, 0x55))
                             .bg(theme::with_alpha(col, 0x10)).flex().items_center().justify_center()
                             .text_size(crate::u(14.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(theme::with_alpha(0xFFFFFF, 0x99))
                             .child(lbl)

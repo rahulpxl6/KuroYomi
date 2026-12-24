@@ -55,6 +55,10 @@ pub fn disk_gen() -> u64 {
     DISK_GEN.load(Ordering::Relaxed)
 }
 
+pub fn bump_disk_gen() {
+    DISK_GEN.fetch_add(1, Ordering::Relaxed);
+}
+
 /// Forces UI download caches to re-read disk and returns how many chapters were found.
 pub fn reindex() -> usize {
     DISK_GEN.fetch_add(1, Ordering::Relaxed);
@@ -498,7 +502,8 @@ async fn download(job: &Job, this: &gpui::WeakEntity<Downloads>, cx: &mut AsyncA
     }
     let tmp = dir.join(format!("{name}{TMP}"));
     std::fs::create_dir_all(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    let pages = job.source.call(cx, "pages", json!({ "chapter": job.chapter })).await?;
+    let source = job.source.for_chapter(&job.chapter);
+    let pages = source.call(cx, "pages", json!({ "chapter": job.chapter })).await?;
     let pages = pages.as_array().cloned().unwrap_or_default();
     if pages.is_empty() {
         return Err("This chapter has no pages".into());
@@ -522,7 +527,7 @@ async fn download(job: &Job, this: &gpui::WeakEntity<Downloads>, cx: &mut AsyncA
             let bytes = match crate::page_cache::get(&page.to_string()) {
                 Some(bytes) => bytes,
                 None => {
-                    let path = job.source.call(cx, "download", json!({ "page": page })).await?;
+                    let path = source.call(cx, "download", json!({ "page": page })).await?;
                     let path = PathBuf::from(path.as_str().ok_or("no file from host")?);
                     cx.background_executor()
                         .spawn(async move {

@@ -131,15 +131,28 @@ impl Saved {
             .iter()
             .filter_map(|row| {
                 let s = store.get(&row.source.id, row.manga["url"].as_str().unwrap_or_default())?;
+                let s_url = row.manga["url"].as_str().unwrap_or_default();
                 let title = row.manga["title"].as_str().unwrap_or_default().to_string();
                 let flags = s.read_flags(&row.chapters);
-                Some(
-                    row.chapters
-                        .iter()
-                        .zip(flags)
-                        .filter(|(_, read)| *read)
-                        .map(move |(ch, _)| (row.source.clone(), title.clone(), ch.clone())),
-                )
+                let to_keep = row
+                    .chapters
+                    .iter()
+                    .zip(flags)
+                    .filter(|(ch, read)| {
+                        *read
+                            && ch["url"]
+                                .as_str()
+                                .is_some_and(|cu| {
+                                    let p = store.prefs();
+                                    !(p.auto_delete_keep_bookmarked && s.bookmarks.contains(cu))
+                                        && (p.auto_delete_excluded_cats.is_empty()
+                                            || !s.categories.iter().any(|c| p.auto_delete_excluded_cats.contains(c)))
+                                })
+                    })
+                    .map(|(ch, _)| (row.source.for_chapter(ch), title.clone(), ch.clone()))
+                    .collect::<Vec<_>>();
+                let _ = s_url;
+                Some(to_keep)
             })
             .flatten()
             .collect();
@@ -152,7 +165,10 @@ impl Saved {
                     crate::downloads::delete(&src, &title, &ch);
                 }
             }).await;
-            let _ = this.update(cx, |this, cx| this.rescan(cx));
+            let _ = this.update(cx, |this, cx| {
+                crate::downloads::bump_disk_gen();
+                this.rescan(cx);
+            });
         }).detach();
     }
 
@@ -164,7 +180,10 @@ impl Saved {
                     let _ = std::fs::remove_dir_all(dir);
                 }
             }).await;
-            let _ = this.update(cx, |this, cx| this.rescan(cx));
+            let _ = this.update(cx, |this, cx| {
+                crate::downloads::bump_disk_gen();
+                this.rescan(cx);
+            });
         }).detach();
     }
 

@@ -261,9 +261,7 @@ pub(super) fn matches_smart_query(s: &Series, raw_query: &str) -> bool {
             let artist = s.manga["artist"].as_str().unwrap_or("").to_lowercase();
             author.contains(val) || artist.contains(val)
         } else if let Some(val) = tok.strip_prefix("genre:") {
-            s.manga["genre"].as_array().into_iter().flatten().any(|g| {
-                g.as_str().is_some_and(|x| x.to_lowercase().contains(val))
-            })
+            series_genres(s).iter().any(|g| g.contains(val))
         } else if let Some(val) = tok.strip_prefix("status:") {
             let st = match s.manga["status"].as_i64() {
                 Some(1) => "ongoing",
@@ -285,23 +283,69 @@ pub(super) fn matches_smart_query(s: &Series, raw_query: &str) -> bool {
     true
 }
 
+/// Extracts lowercase genres whether serialized as a JSON array or comma-separated string.
+fn series_genres(s: &Series) -> Vec<String> {
+    match &s.manga["genre"] {
+        serde_json::Value::Array(arr) => arr
+            .iter()
+            .filter_map(|g| g.as_str().map(|x| x.trim().to_lowercase()))
+            .filter(|x| !x.is_empty())
+            .collect(),
+        serde_json::Value::String(raw) => raw
+            .split(',')
+            .map(|x| x.trim().to_lowercase())
+            .filter(|x| !x.is_empty())
+            .collect(),
+        _ => vec![],
+    }
+}
+
 /// Higher weight for series matching earlier tags in `prefs.tag_sort_tags`.
 pub(super) fn tag_priority_score(s: &Series, tags: &[String]) -> usize {
     if tags.is_empty() {
         return 0;
     }
-    let genres: Vec<String> = s.manga["genre"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|g| g.as_str().map(|x| x.to_lowercase()))
-        .collect();
+    let genres = series_genres(s);
     let n = tags.len();
     tags.iter()
         .enumerate()
         .filter(|(_, tag)| genres.iter().any(|g| g.contains(tag.as_str())))
         .map(|(i, _)| n - i)
         .sum()
+}
+
+#[test]
+fn smart_query_and_tag_priority_work_with_comma_separated_strings() {
+    let s = Series {
+        source: crate::local::SOURCE_ID.into(),
+        source_name: "Local source".into(),
+        manga: serde_json::json!({
+            "title": "Omniscient Reader",
+            "author": "Sing Shong",
+            "status": 1,
+            "genre": "Action, Manhwa, Fantasy"
+        }),
+        in_library: true,
+        added_at: 0,
+        chapters: Arc::new(vec![]),
+        progress: None,
+        hidden_scanlators: vec![],
+        scanlators_chosen: false,
+        sync: None,
+        sync1: None,
+        marks: Default::default(),
+        bookmarks: Default::default(),
+        categories: vec![],
+        tracks: vec![],
+        independent_chapters: false,
+        history_cleared_at: 0,
+        chapter_progress: Default::default(),
+        reader: None,
+    };
+    assert!(matches_smart_query(&s, "genre:manhwa status:ongoing"));
+    assert!(!matches_smart_query(&s, "genre:romance"));
+    let tags = vec!["manhwa".into(), "fantasy".into()];
+    assert_eq!(tag_priority_score(&s, &tags), 3);
 }
 
 #[test]

@@ -472,8 +472,25 @@ fn answer(mut stream: TcpStream, tracker: i64) -> Option<Vec<(String, String)>> 
     }
     let cancelled = "<!doctype html><title>Nano+</title><body style=\"font:16px system-ui;padding:40px\">Not signed in. You can close this tab and try again from Nano+.</body>";
     let _ = stream.write_all(page(if query.contains("error=") { cancelled } else { done }).as_bytes());
-    // Not percent-decoded. The tokens and codes these sites send don't need it.
-    Some(query.split('&').filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect())
+    fn pct_decode(raw: &str) -> String {
+        let mut out = Vec::with_capacity(raw.len());
+        let bytes = raw.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'%'
+                && i + 2 < bytes.len()
+                && let (Some(hi), Some(lo)) = ((bytes[i + 1] as char).to_digit(16), (bytes[i + 2] as char).to_digit(16))
+            {
+                out.push(((hi << 4) | lo) as u8);
+                i += 3;
+                continue;
+            }
+            out.push(if bytes[i] == b'+' { b' ' } else { bytes[i] });
+            i += 1;
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+    Some(query.split('&').filter_map(|kv| kv.split_once('=')).map(|(k, v)| (pct_decode(k), pct_decode(v))).collect())
 }
 
 /// Signs in to Kitsu or MangaUpdates with what was typed in Settings.

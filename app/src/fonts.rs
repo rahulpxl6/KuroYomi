@@ -104,11 +104,18 @@ fn faces(css: &str) -> Vec<(u32, String)> {
 
 pub fn download(name: &str) -> Result<usize, String> {
     let agent = ureq::Agent::new_with_config(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(30))).build());
+    let ua = crate::custom_user_agent();
     let family = name.replace(' ', "+");
     // Not every family has every weight
     let css = [format!("{family}:400,500,600,700"), family]
         .iter()
-        .find_map(|f| agent.get(format!("https://fonts.googleapis.com/css?family={f}")).call().ok())
+        .find_map(|f| {
+            let mut req = agent.get(format!("https://fonts.googleapis.com/css?family={f}"));
+            if let Some(u) = &ua {
+                req = req.header("User-Agent", u);
+            }
+            req.call().ok()
+        })
         .ok_or("couldn't reach Google Fonts")?
         .body_mut()
         .read_to_string()
@@ -119,8 +126,13 @@ pub fn download(name: &str) -> Result<usize, String> {
     }
     std::fs::create_dir_all(dir()).map_err(|e| e.to_string())?;
     for (weight, url) in &faces {
-        let bytes = agent.get(url).call().map_err(|e| e.to_string())?.body_mut().read_to_vec().map_err(|e| e.to_string())?;
-        let file = dir().join(format!("{}-{weight}.ttf", name.replace(' ', "")));
+        let mut req = agent.get(url);
+        if let Some(u) = &ua {
+            req = req.header("User-Agent", u);
+        }
+        let bytes = req.call().map_err(|e| e.to_string())?.body_mut().read_to_vec().map_err(|e| e.to_string())?;
+        let ext = if url.contains(".woff2") { "woff2" } else if url.contains(".otf") { "otf" } else { "ttf" };
+        let file = dir().join(format!("{}-{weight}.{ext}", name.replace(' ', "")));
         std::fs::write(file, bytes).map_err(|e| e.to_string())?;
     }
     Ok(faces.len())

@@ -282,8 +282,8 @@ impl Catalog {
                             .child(div().font_weight(FontWeight::SEMIBOLD).child(l.name.clone()))
                             .child(mono(format!("{} · v{}", l.pkg, l.version)))
                             .child(mono("signed by".into()))
-                            .child(mono(l.key[..32].to_string()))
-                            .child(mono(l.key[32..].to_string())),
+                            .child(mono(l.key.chars().take(32).collect::<String>()))
+                            .child(mono(l.key.chars().skip(32).collect::<String>())),
                     )
                     .into_any_element()
             })
@@ -373,7 +373,7 @@ impl Catalog {
                         .child(div().flex().items_baseline().gap_3().child(div().font_weight(FontWeight::SEMIBOLD).child(repo.name.clone())).child(
                             div().min_w_0().truncate().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(theme::faint())).child(repo.url.trim_end_matches("/index.json").to_string()),
                         ))
-                        .child(div().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child(format!("signed by {}…", &repo.key[..16])))
+                        .child(div().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child(format!("signed by {}…", repo.key.chars().take(16).collect::<String>())))
                         .children(error.map(|e| div().text_size(u(13.)).text_color(rgb(theme::accent_text())).child(e))),
                 )
                 .child(crate::ui::action_button_compact(SharedString::from(format!("cp-repo-{url}")), "Copy URL", crate::ui::ButtonTone::Secondary).on_click(move |_, _, cx| {

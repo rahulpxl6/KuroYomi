@@ -78,7 +78,7 @@ impl Store {
             return false;
         }
         let Some(s) = self.get(source, url) else {
-            return true;
+            return false;
         };
         if p.auto_delete_keep_bookmarked && s.bookmarks.contains(ch_url) {
             return false;
@@ -279,6 +279,24 @@ impl Store {
         true
     }
 
+    /// Preserves `_sourceId`-tagged merged chapters from `existing` when refreshing the primary series.
+    pub fn merge_refreshed_chapters(existing: &[Value], mut fresh: Vec<Value>) -> Vec<Value> {
+        let mut seen: std::collections::HashSet<String> = fresh
+            .iter()
+            .filter_map(|c| c["url"].as_str().map(str::to_string))
+            .collect();
+        for ch in existing {
+            if ch["_sourceId"].as_str().is_some_and(|s| !s.is_empty()) {
+                if let Some(u) = ch["url"].as_str()
+                    && seen.insert(u.to_string())
+                {
+                    fresh.push(ch.clone());
+                }
+            }
+        }
+        fresh
+    }
+
     /// Marks local chapters read up to the highest linked tracker progress when two-way sync is enabled.
     pub fn sync_tracks_to_local(&mut self, source: &str, url: &str, cx: &mut Context<Self>) -> usize {
         if !self.data.prefs.track_two_way_sync {
@@ -328,5 +346,21 @@ mod tests {
         assert_eq!(csv_cell("A, B"), "\"A, B\"");
         assert_eq!(csv_cell("Say \"Hi\""), "\"Say \"\"Hi\"\"\"");
         assert_eq!(md_cell("A | B\nC"), "A \\| B C");
+    }
+
+    #[test]
+    fn merge_refreshed_chapters_preserves_secondary_merged_entries() {
+        let existing = vec![
+            serde_json::json!({ "url": "/p/1", "name": "Ch. 1" }),
+            serde_json::json!({ "url": "/s/2", "name": "Ch. 2", "_sourceId": "sec", "_mangaUrl": "/s" }),
+        ];
+        let fresh = vec![
+            serde_json::json!({ "url": "/p/1", "name": "Ch. 1 (updated)" }),
+            serde_json::json!({ "url": "/p/3", "name": "Ch. 3" }),
+        ];
+        let merged = Store::merge_refreshed_chapters(&existing, fresh);
+        assert_eq!(merged.len(), 3);
+        assert_eq!(merged[0]["name"], "Ch. 1 (updated)");
+        assert_eq!(merged[2]["_sourceId"], "sec");
     }
 }

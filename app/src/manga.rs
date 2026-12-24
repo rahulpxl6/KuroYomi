@@ -360,7 +360,8 @@ impl MangaView {
                     Ok(v) => {
                         this.manga = v["manga"].clone();
                         this.desc_blocks = this.manga["description"].as_str().filter(|t| !t.trim().is_empty()).map(crate::rich::parse).unwrap_or_default();
-                        this.chapters = Arc::new(v["chapters"].as_array().cloned().unwrap_or_default());
+                        let fresh = v["chapters"].as_array().cloned().unwrap_or_default();
+                        this.chapters = Arc::new(crate::store::Store::merge_refreshed_chapters(&this.chapters, fresh));
                         this.groups = scanlator_counts(&this.chapters);
                         this.changed(cx);
                         this.status = "".into();
@@ -564,7 +565,8 @@ impl MangaView {
     }
 
     fn job(&self, i: usize) -> crate::downloads::Job {
-        crate::downloads::Job { source: self.source.clone(), title: self.title(), manga: self.manga.clone(), chapter: self.visible[i].clone() }
+        let ch = self.visible[i].clone();
+        crate::downloads::Job { source: self.source.for_chapter(&ch), title: self.title(), manga: self.manga.clone(), chapter: ch }
     }
 
     fn is_downloaded(&self, i: usize) -> bool {
@@ -691,6 +693,21 @@ impl MangaView {
             self.close_cover(cx);
             return true;
         }
+        if self.edit_open {
+            self.edit_open = false;
+            cx.notify();
+            return true;
+        }
+        if self.recs_open {
+            self.recs_open = false;
+            cx.notify();
+            return true;
+        }
+        if self.cat_menu {
+            self.cat_menu = false;
+            cx.notify();
+            return true;
+        }
         if self.tracking.take().is_some() {
             cx.notify();
             return true;
@@ -706,6 +723,12 @@ impl MangaView {
             return true;
         }
         if self.row_menu.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        if self.select_mode {
+            self.select_mode = false;
+            self.selected_urls.clear();
             cx.notify();
             return true;
         }
@@ -1026,11 +1049,18 @@ impl MangaView {
                         .child(mono(div()).text_color(rgb(theme::faint())).child(n.to_string()))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.dl_menu = false;
-                            for i in dl_read.clone() {
-                                let job = this.job(i);
-                                crate::downloads::delete(&job.source, &job.title, &job.chapter);
-                            }
-                            this.refresh_downloaded(cx);
+                            let jobs: Vec<_> = dl_read.iter().map(|&i| this.job(i)).collect();
+                            cx.spawn(async move |this, cx| {
+                                cx.background_executor().spawn(async move {
+                                    for job in jobs {
+                                        crate::downloads::delete(&job.source, &job.title, &job.chapter);
+                                    }
+                                }).await;
+                                let _ = this.update(cx, |this, cx| {
+                                    crate::downloads::bump_disk_gen();
+                                    this.refresh_downloaded(cx);
+                                });
+                            }).detach();
                         }))
                         .into_any_element(),
                 );
@@ -1178,14 +1208,22 @@ impl MangaView {
                         })))
                     })
                     .child(crate::catalog::small_button("ch-sel-del", "Delete dl", false).on_click(cx.listener(|this, _, _, cx| {
-                        for i in this.selected_indices() {
-                            if this.is_downloaded(i) {
-                                let job = this.job(i);
-                                crate::downloads::delete(&job.source, &job.title, &job.chapter);
-                            }
-                        }
-                        this.refresh_downloaded(cx);
+                        let jobs: Vec<_> = this.selected_indices().into_iter().filter(|&i| this.is_downloaded(i)).map(|i| this.job(i)).collect();
                         this.clear_chapter_selection(cx);
+                        if jobs.is_empty() {
+                            return;
+                        }
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor().spawn(async move {
+                                for job in jobs {
+                                    crate::downloads::delete(&job.source, &job.title, &job.chapter);
+                                }
+                            }).await;
+                            let _ = this.update(cx, |this, cx| {
+                                crate::downloads::bump_disk_gen();
+                                this.refresh_downloaded(cx);
+                            });
+                        }).detach();
                     })))
                 })
                 .child(crate::catalog::small_button("ch-sel-done", "Done", false).on_click(cx.listener(|this, _, _, cx| this.clear_chapter_selection(cx))))
@@ -1236,9 +1274,16 @@ impl MangaView {
                 } else if self.is_downloaded(i) {
                     d.child(item("delete-download", "Delete download".into()).on_click(cx.listener(move |this, _, _, cx| {
                         let job = this.job(i);
-                        crate::downloads::delete(&job.source, &job.title, &job.chapter);
                         this.row_menu = None;
-                        this.refresh_downloaded(cx);
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor().spawn(async move {
+                                crate::downloads::delete(&job.source, &job.title, &job.chapter);
+                            }).await;
+                            let _ = this.update(cx, |this, cx| {
+                                crate::downloads::bump_disk_gen();
+                                this.refresh_downloaded(cx);
+                            });
+                        }).detach();
                     })))
                 } else if self.source.installed {
                     d.child(item("download", "Download".into()).on_click(cx.listener(move |this, _, _, cx| this.download(vec![i], cx))))
@@ -1956,6 +2001,16 @@ impl MangaView {
                                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_title_val.clone()));
                                 this.copied_title = true;
                                 cx.notify();
+                                cx.spawn(async move |this, cx| {
+                                    cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
+                                    let _ = this.update(cx, |this, cx| {
+                                        if this.copied_title {
+                                            this.copied_title = false;
+                                            cx.notify();
+                                        }
+                                    });
+                                })
+                                .detach();
                             })),
                     )
                     .when(self.source.installed && !self.local, |d| {
@@ -2488,7 +2543,7 @@ impl Render for MangaView {
             // Only the rows changed, so keep the scroll position.
             self.list.splice(3..old, items.len() - 3);
             // A guess for rows not drawn yet, so the scrollbar knows how long the list is
-            self.list.clone().with_uniform_item_height(u(56.));
+            self.list = self.list.clone().with_uniform_item_height(u(56.));
         }
         self.list.remeasure_items(0..3.min(items.len()));
         self.items = items;

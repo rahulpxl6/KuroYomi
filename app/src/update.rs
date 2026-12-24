@@ -56,8 +56,8 @@ fn platform() -> &'static str {
 /// The release, when it's newer than this build and already has a download for this machine.
 fn newer(release: &Release, current: &Version, platform: &str) -> Option<Update> {
     let latest = parse(&release.tag_name)?;
-    let file = format!("nano-{platform}.");
-    let ready = release.assets.iter().any(|a| a.name.starts_with(&file));
+    let prefixes = [format!("nano-{platform}."), format!("nanoyomi-plus-{platform}."), format!("nanoyomi-{platform}.")];
+    let ready = release.assets.iter().any(|a| prefixes.iter().any(|p| a.name.starts_with(p)));
     (latest > *current && ready && release.html_url.starts_with(RELEASES)).then(|| Update { version: latest.to_string(), url: release.html_url.clone() })
 }
 

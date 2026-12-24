@@ -98,6 +98,8 @@ fn connect() -> Option<std::os::unix::net::UnixStream> {
 fn worker(rx: mpsc::Receiver<Msg>) {
     let mut sock = None;
     let mut active_id = String::new();
+    let mut active_key = String::new();
+    let mut started_at: u64 = 0;
     let pid = std::process::id();
     let mut nonce = 0u64;
     while let Ok(msg) = rx.recv() {
@@ -124,7 +126,11 @@ fn worker(rx: mpsc::Receiver<Msg>) {
         nonce += 1;
         let payload = match msg {
             Msg::Set { title, chapter, .. } => {
-                let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+                let key = format!("{title}\n{chapter}");
+                if key != active_key || started_at == 0 {
+                    active_key = key;
+                    started_at = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+                }
                 json!({
                     "cmd": "SET_ACTIVITY",
                     "args": {
@@ -132,17 +138,21 @@ fn worker(rx: mpsc::Receiver<Msg>) {
                         "activity": {
                             "details": title,
                             "state": chapter,
-                            "timestamps": { "start": now }
+                            "timestamps": { "start": started_at }
                         }
                     },
                     "nonce": nonce.to_string()
                 })
             }
-            Msg::Clear => json!({
-                "cmd": "SET_ACTIVITY",
-                "args": { "pid": pid, "activity": null },
-                "nonce": nonce.to_string()
-            }),
+            Msg::Clear => {
+                active_key.clear();
+                started_at = 0;
+                json!({
+                    "cmd": "SET_ACTIVITY",
+                    "args": { "pid": pid, "activity": null },
+                    "nonce": nonce.to_string()
+                })
+            }
         }
         .to_string();
         if let Some(s) = sock.as_mut()

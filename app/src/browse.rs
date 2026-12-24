@@ -776,6 +776,7 @@ impl Render for Browse {
                                 this.search.update(cx, |i, cx| i.set_text(pq.clone(), cx));
                                 if let Ok(fs) = serde_json::from_str::<Vec<Value>>(&pf) && !fs.is_empty() {
                                     this.filters = fs;
+                                    this.filter_inputs = filters::text_inputs(&this.filters, cx);
                                 }
                                 this.show(Listing::Search, cx);
                             }))

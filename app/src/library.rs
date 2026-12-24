@@ -45,7 +45,7 @@ pub struct GoBrowse;
 
 pub struct BulkMigrate(pub Vec<Series>);
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Item {
     Heading,
     Shelf,
@@ -55,7 +55,7 @@ enum Item {
     Row(usize),
     Line(usize),
     Day(usize),
-    Drops(usize, usize),
+    Drops(Vec<usize>),
     UpdateRow(usize),
     GroupedDrop(usize),
 }
@@ -1226,7 +1226,8 @@ impl Library {
                                                 } else {
                                                     vec![]
                                                 };
-                                                s.chapters = Arc::new(chapters);
+                                                let merged = crate::store::Store::merge_refreshed_chapters(&s.chapters, chapters);
+                                                s.chapters = Arc::new(merged);
                                                 if fresh.is_empty() {
                                                     return vec![];
                                                 }
@@ -1315,6 +1316,27 @@ impl Library {
         if self.dupes_open {
             self.dupes_open = false;
             self.dupes_note.clear();
+            cx.notify();
+            return true;
+        }
+        if self.pin_open {
+            self.pin_open = false;
+            self.pin_err.clear();
+            cx.notify();
+            return true;
+        }
+        if self.sort_open || self.display_open || self.filter_open || self.update_menu_open || self.bulk_cat_open {
+            self.sort_open = false;
+            self.display_open = false;
+            self.filter_open = false;
+            self.update_menu_open = false;
+            self.bulk_cat_open = false;
+            cx.notify();
+            return true;
+        }
+        if self.bulk_mode {
+            self.bulk_mode = false;
+            self.selected.clear();
             cx.notify();
             return true;
         }
@@ -1705,7 +1727,7 @@ impl Library {
     }
 
     fn item(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
-        match self.items.get(ix).copied() {
+        match self.items.get(ix).cloned() {
             Some(Item::Heading) => {
                 if self.updates_page {
                     let note = match self.checking {
@@ -1897,9 +1919,9 @@ impl Library {
                     .child(label)
                     .into_any_element()
             }
-            Some(Item::Drops(start, end)) => {
+            Some(Item::Drops(indices)) => {
                 let w = self.drop_w;
-                let cards: Vec<AnyElement> = (start..end).map(|i| div().w(u(w)).flex_none().child(self.drop_card(i, cx)).into_any_element()).collect();
+                let cards: Vec<AnyElement> = indices.into_iter().map(|i| div().w(u(w)).flex_none().child(self.drop_card(i, cx)).into_any_element()).collect();
                 div().w_full().px(u(PAD)).pb(u(12.)).flex().gap(u(12.)).children(cards).into_any_element()
             }
             Some(Item::UpdateRow(u_ix)) => self.update_row(u_ix, cx),
@@ -3588,18 +3610,9 @@ impl Render for Library {
                         let first = filtered_drop_indices[pos];
                         let day = &self.drops[first].day;
                         let end = pos + filtered_drop_indices[pos..].iter().take_while(|&&di| &self.drops[di].day == day).count();
-                        if self.updates_filter == UpdatesFilter::All {
-                            items.push(Item::Day(first));
-                            let mut row = pos;
-                            while row < end {
-                                items.push(Item::Drops(filtered_drop_indices[row], (filtered_drop_indices[row] + cols).min(filtered_drop_indices[end - 1] + 1)));
-                                row += cols;
-                            }
-                        } else {
-                            items.push(Item::Day(first));
-                            for &di in &filtered_drop_indices[pos..end] {
-                                items.push(Item::Drops(di, di + 1));
-                            }
+                        items.push(Item::Day(first));
+                        for chunk in filtered_drop_indices[pos..end].chunks(cols) {
+                            items.push(Item::Drops(chunk.to_vec()));
                         }
                         pos = end;
                     }
@@ -3651,7 +3664,7 @@ impl Render for Library {
             let top = self.list.logical_scroll_top();
             if keep == self.kept && keep <= old {
                 self.list.splice(keep..old, items.len() - keep);
-                self.list.clone().with_uniform_item_height(tall);
+                self.list = self.list.clone().with_uniform_item_height(tall);
             } else {
                 self.list.reset_with_uniform_height(items.len(), tall);
             }
@@ -3676,8 +3689,14 @@ impl Render for Library {
                 .items_center()
                 .justify_center()
                 .occlude()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.pin_open = false;
+                    this.pin_err.clear();
+                    cx.notify();
+                }))
                 .child(
                     div()
+                        .id("pin-dialog")
                         .w(u(340.))
                         .p(u(20.))
                         .rounded(u(12.))
@@ -3688,6 +3707,7 @@ impl Render for Library {
                         .flex()
                         .flex_col()
                         .gap(u(12.))
+                        .on_click(|_, _, cx| cx.stop_propagation())
                         .child(div().text_size(u(16.)).font_weight(FontWeight::SEMIBOLD).child("Unlock hidden categories"))
                         .child(self.pin_input.clone())
                         .when(!self.pin_err.is_empty(), |d| d.child(div().text_size(u(12.)).text_color(rgb(theme::accent_text())).child(self.pin_err.clone())))
