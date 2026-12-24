@@ -111,22 +111,30 @@ pub const SLIDE: std::time::Duration = std::time::Duration::from_millis(240);
 
 struct Assets;
 
-const ICONS: [(&str, &[u8]); 32] = [
+const ICONS: [(&str, &[u8]); 40] = [
     ("icons/icon-folder.svg", include_bytes!("../assets/icons/icon-folder.svg")),
     ("icons/archive.svg", include_bytes!("../assets/icons/archive.svg")),
     ("icons/upload.svg", include_bytes!("../assets/icons/upload.svg")),
     ("icons/eye.svg", include_bytes!("../assets/icons/eye.svg")),
     ("icons/eye-off.svg", include_bytes!("../assets/icons/eye-off.svg")),
     ("icons/tracker-anilist-color.svg", include_bytes!("../assets/icons/tracker-anilist-color.svg")),
+    ("icons/tracker-bangumi-color.svg", include_bytes!("../assets/icons/tracker-bangumi-color.svg")),
+    ("icons/tracker-comick-color.svg", include_bytes!("../assets/icons/tracker-comick-color.svg")),
+    ("icons/tracker-hikka-color.svg", include_bytes!("../assets/icons/tracker-hikka-color.svg")),
     ("icons/tracker-kitsu-color.svg", include_bytes!("../assets/icons/tracker-kitsu-color.svg")),
     ("icons/tracker-mangabaka-color.png", include_bytes!("../assets/icons/tracker-mangabaka-color.png")),
     ("icons/tracker-mangaupdates-color.svg", include_bytes!("../assets/icons/tracker-mangaupdates-color.svg")),
     ("icons/tracker-myanimelist-color.svg", include_bytes!("../assets/icons/tracker-myanimelist-color.svg")),
+    ("icons/tracker-shikimori-color.svg", include_bytes!("../assets/icons/tracker-shikimori-color.svg")),
     ("icons/tracker-anilist.svg", include_bytes!("../assets/icons/tracker-anilist.svg")),
+    ("icons/tracker-bangumi.svg", include_bytes!("../assets/icons/tracker-bangumi.svg")),
+    ("icons/tracker-comick.svg", include_bytes!("../assets/icons/tracker-comick.svg")),
+    ("icons/tracker-hikka.svg", include_bytes!("../assets/icons/tracker-hikka.svg")),
     ("icons/tracker-kitsu.svg", include_bytes!("../assets/icons/tracker-kitsu.svg")),
     ("icons/tracker-mangabaka.png", include_bytes!("../assets/icons/tracker-mangabaka.png")),
     ("icons/tracker-mangaupdates.svg", include_bytes!("../assets/icons/tracker-mangaupdates.svg")),
     ("icons/tracker-myanimelist.svg", include_bytes!("../assets/icons/tracker-myanimelist.svg")),
+    ("icons/tracker-shikimori.svg", include_bytes!("../assets/icons/tracker-shikimori.svg")),
     ("icons/pin.svg", include_bytes!("../assets/icons/pin.svg")),
     ("icons/refresh.svg", include_bytes!("../assets/icons/refresh.svg")),
     ("icons/layout.svg", include_bytes!("../assets/icons/layout.svg")),
@@ -651,6 +659,10 @@ impl Root {
         theme::apply(&store.read(cx).prefs().theme, &store.read(cx).prefs().accent);
         downloads::apply(&store.read(cx).prefs().download_dir, store.read(cx).prefs().download_format);
         downloads::set_concurrency(store.read(cx).prefs().download_concurrency);
+        downloads::set_page_concurrency(store.read(cx).prefs().download_page_concurrency);
+        downloads::set_skip_queue_retry(store.read(cx).prefs().download_skip_queue_retry);
+        let group_by_src = store.read(cx).prefs().download_group_by_source;
+        downloads::get(cx).update(cx, |d, cx| d.set_group_by_source(group_by_src, cx));
         page_cache::set_cap_mb(store.read(cx).page_cache_mb());
         solver::set_url(store.read(cx).solver_url());
         set_custom_user_agent(&store.read(cx).prefs().custom_user_agent);

@@ -38,7 +38,7 @@ impl EventEmitter<Close> for Tracking {}
 impl Tracking {
     pub fn new(store: Entity<Store>, cache: Entity<ImageCache>, key: (String, String), title: String, cx: &mut Context<Self>) -> Self {
         let query = cx.new(|cx| {
-            let mut i = TextInput::new("Search by title", cx);
+            let mut i = TextInput::new("Search by title or id:12345", cx);
             i.text = title.clone();
             i
         });
@@ -155,6 +155,49 @@ impl Tracking {
         let key = self.key.clone();
         self.store.update(cx, |s, cx| s.push_track(key, t, cx));
         crate::sync::run(self.store.clone(), cx);
+    }
+
+    /// Pulls the latest remote progress for one linked tracker and optionally advances local read marks.
+    fn refresh_tracker(&mut self, tracker: i64, cx: &mut Context<Self>) {
+        let (Some(mut t), Some(login)) = (self.track(tracker, cx), self.store.read(cx).login(tracker).cloned()) else { return };
+        self.status = format!("Refreshing {}…", track::name(tracker)).into();
+        cx.notify();
+        let key = self.key.clone();
+        cx.spawn(async move |this, cx| {
+            let (fresh, result) = cx
+                .background_executor()
+                .spawn(async move {
+                    track::signed_in(tracker, login, move |l| {
+                        let found = track::fetch_progress(l, &mut t)?;
+                        Ok(found.map(|()| t))
+                    })
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(l) = fresh {
+                    this.store.update(cx, |s, cx| s.set_login(tracker, Some(l), cx));
+                }
+                match result {
+                    Ok(Some(remote)) => {
+                        this.store.update(cx, |s, cx| {
+                            s.put_track(&key, remote, cx);
+                            if s.prefs().track_two_way_sync {
+                                s.sync_tracks_to_local(&key.0, &key.1, cx);
+                            }
+                        });
+                        this.status = format!("Refreshed {}.", track::name(tracker)).into();
+                    }
+                    Ok(None) => {
+                        this.status = format!("Not found on {} list.", track::name(tracker)).into();
+                    }
+                    Err(e) => {
+                        this.status = e.into();
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn sync_box(&mut self, t: &Track, cx: &mut Context<Self>) {
@@ -312,6 +355,7 @@ impl Tracking {
                             .child(t.title.clone())
                             .on_click(move |_, _, cx| cx.open_url(&url)),
                     )
+                    .child(small_button(id("refresh", 0), "Refresh", false).on_click(cx.listener(move |this, _, _, cx| this.refresh_tracker(tracker, cx))))
                     .child(small_button(id("change", 0), "Change", false).on_click(cx.listener(move |this, _, _, cx| this.search(tracker, cx))))
                     .child(small_button(id("remove", 0), "Remove", false).on_click(cx.listener(move |this, _, _, cx| {
                         // Local only, like Mihon's default. The site keeps its entry.

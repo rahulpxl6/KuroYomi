@@ -1,4 +1,5 @@
-//! MyAnimeList, AniList, Kitsu, MangaUpdates and MangaBaka tracking, with Mihon's tracker ids, statuses and scores so phones read the entries as their own.
+//! MyAnimeList, AniList, Kitsu, Shikimori, Bangumi, MangaUpdates, Hikka, MangaBaka and Comick tracking,
+//! with Mihon's tracker ids, statuses and scores so phones read the entries as their own.
 
 use crate::store::{Track, now_ms};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -14,9 +15,20 @@ use std::time::{Duration, Instant};
 pub const MAL: i64 = 1;
 pub const ANILIST: i64 = 2;
 pub const KITSU: i64 = 3;
+pub const SHIKIMORI: i64 = 4;
+pub const BANGUMI: i64 = 5;
 pub const MANGAUPDATES: i64 = 7;
+pub const HIKKA: i64 = 10;
 pub const MANGABAKA: i64 = 11;
-pub const TRACKERS: [i64; 5] = [MAL, ANILIST, KITSU, MANGAUPDATES, MANGABAKA];
+pub const COMICK: i64 = 12;
+pub const TRACKERS: [i64; 9] = [MAL, ANILIST, KITSU, SHIKIMORI, BANGUMI, MANGAUPDATES, HIKKA, MANGABAKA, COMICK];
+
+const SHIKIMORI_BASE: &str = "https://shikimori.io";
+const SHIKIMORI_API: &str = "https://shikimori.io/api";
+const BANGUMI_API: &str = "https://api.bgm.tv";
+const HIKKA_API: &str = "https://api.hikka.io";
+const HIKKA_SITE: &str = "https://hikka.io";
+const COMICK_API: &str = "https://api.comick.dev/integrations/v1";
 
 const MAL_CLIENT: &str = "ec51dd01e909b73bd7873a2e62e742b4";
 const ANILIST_CLIENT: &str = "57476";
@@ -73,8 +85,12 @@ pub fn name(tracker: i64) -> &'static str {
         MAL => "MyAnimeList",
         ANILIST => "AniList",
         KITSU => "Kitsu",
+        SHIKIMORI => "Shikimori",
+        BANGUMI => "Bangumi",
         MANGAUPDATES => "MangaUpdates",
+        HIKKA => "Hikka",
         MANGABAKA => "MangaBaka",
+        COMICK => "Comick",
         _ => "Tracker",
     }
 }
@@ -93,15 +109,35 @@ pub fn uses_password(tracker: i64) -> bool {
     matches!(tracker, KITSU | MANGAUPDATES)
 }
 
-/// MangaUpdates' reading list is 0, where the others use 0 for unset.
+/// Trackers authenticated with a personal/OAuth bearer token so Nano+ embeds no third-party client secrets.
+pub fn uses_token(tracker: i64) -> bool {
+    matches!(tracker, SHIKIMORI | BANGUMI | HIKKA | COMICK)
+}
+
+pub fn token_help(tracker: i64) -> Option<(&'static str, &'static str)> {
+    match tracker {
+        SHIKIMORI => Some(("https://shikimori.io/oauth/applications", "Get OAuth token")),
+        BANGUMI => Some(("https://next.bgm.tv/demo/access-token", "Generate access token")),
+        HIKKA => Some(("https://hikka.io/settings/applications", "Get API token")),
+        COMICK => Some(("https://comick.dev/docs", "API / OAuth docs")),
+        _ => None,
+    }
+}
+
+/// MangaUpdates and Hikka number their reading list as 0, where the others use 0 for unset.
 fn reading(tracker: i64) -> i64 {
-    if tracker == MANGAUPDATES { 0 } else { READING }
+    if matches!(tracker, MANGAUPDATES | HIKKA) { 0 } else { READING }
+}
+
+fn completed(tracker: i64) -> i64 {
+    if tracker == HIKKA { 1 } else { COMPLETED }
 }
 
 fn plan(tracker: i64) -> i64 {
     match tracker {
         MAL => 6,
-        MANGAUPDATES => 1,
+        MANGAUPDATES | BANGUMI => 1,
+        HIKKA => 4,
         _ => 5,
     }
 }
@@ -109,14 +145,19 @@ fn plan(tracker: i64) -> i64 {
 fn reread(tracker: i64) -> Option<i64> {
     match tracker {
         MAL => Some(7),
-        ANILIST | MANGABAKA => Some(6),
+        ANILIST | SHIKIMORI | MANGABAKA => Some(6),
+        HIKKA => Some(5),
         _ => None,
     }
 }
 
 pub fn statuses(tracker: i64) -> Vec<(i64, &'static str)> {
-    let (on_hold, dropped) = if tracker == MANGAUPDATES { (4, 3) } else { (ON_HOLD, DROPPED) };
-    let mut list = vec![(reading(tracker), "Reading"), (plan(tracker), "Plan to read"), (COMPLETED, "Completed"), (on_hold, "On hold"), (dropped, "Dropped")];
+    let mut list = match tracker {
+        BANGUMI => vec![(3, "Reading"), (1, "Plan to read"), (2, "Completed"), (4, "On hold"), (5, "Dropped")],
+        HIKKA => vec![(0, "Reading"), (4, "Plan to read"), (1, "Completed"), (2, "On hold"), (3, "Dropped")],
+        MANGAUPDATES => vec![(0, "Reading"), (1, "Plan to read"), (COMPLETED, "Completed"), (4, "On hold"), (3, "Dropped")],
+        _ => vec![(reading(tracker), "Reading"), (plan(tracker), "Plan to read"), (completed(tracker), "Completed"), (ON_HOLD, "On hold"), (DROPPED, "Dropped")],
+    };
     list.extend(reread(tracker).map(|s| (s, "Rereading")));
     if tracker == MANGABAKA {
         list.push((7, "Considering"));
@@ -271,15 +312,20 @@ pub fn advance(t: &mut Track, number: f32, now: i64) -> bool {
     if number <= t.last_read {
         return false;
     }
+    let read_st = reading(t.tracker);
+    let done_st = completed(t.tracker);
     t.last_read = number;
-    if t.status == 0 || t.status == plan(t.tracker) || (t.tracker == MANGABAKA && t.status == 7) {
-        t.status = reading(t.tracker);
+    if t.status == 0 && t.tracker != HIKKA && t.tracker != MANGAUPDATES
+        || t.status == plan(t.tracker)
+        || (t.tracker == MANGABAKA && t.status == 7)
+    {
+        t.status = read_st;
     }
-    if t.status == reading(t.tracker) && t.started == 0 {
+    if t.status == read_st && t.started == 0 {
         t.started = now;
     }
-    if t.total > 0 && number as i64 >= t.total && t.status != COMPLETED {
-        t.status = COMPLETED;
+    if t.total > 0 && number as i64 >= t.total && t.status != done_st {
+        t.status = done_st;
         if t.finished == 0 {
             t.finished = now;
         }
@@ -307,7 +353,11 @@ pub fn search_url(tracker: i64, title: &str) -> String {
         MAL => "https://myanimelist.net/manga.php?q=",
         ANILIST => "https://anilist.co/search/manga?search=",
         KITSU => "https://kitsu.app/manga?text=",
+        SHIKIMORI => "https://shikimori.io/mangas?search=",
+        BANGUMI => "https://bangumi.tv/subject_search/",
+        HIKKA => "https://hikka.io/manga?search=",
         MANGABAKA => "https://mangabaka.org/search?q=",
+        COMICK => "https://comick.dev/search?q=",
         _ => "https://www.mangaupdates.com/site/search/result?search=",
     };
     // MyAnimeList refuses queries over 64 characters
@@ -321,7 +371,11 @@ pub fn icons(tracker: i64) -> (&'static str, &'static str) {
         MAL => ("icons/tracker-myanimelist.svg", "icons/tracker-myanimelist-color.svg"),
         ANILIST => ("icons/tracker-anilist.svg", "icons/tracker-anilist-color.svg"),
         KITSU => ("icons/tracker-kitsu.svg", "icons/tracker-kitsu-color.svg"),
+        SHIKIMORI => ("icons/tracker-shikimori.svg", "icons/tracker-shikimori-color.svg"),
+        BANGUMI => ("icons/tracker-bangumi.svg", "icons/tracker-bangumi-color.svg"),
+        HIKKA => ("icons/tracker-hikka.svg", "icons/tracker-hikka-color.svg"),
         MANGABAKA => ("icons/tracker-mangabaka.png", "icons/tracker-mangabaka-color.png"),
+        COMICK => ("icons/tracker-comick.svg", "icons/tracker-comick-color.svg"),
         _ => ("icons/tracker-mangaupdates.svg", "icons/tracker-mangaupdates-color.svg"),
     }
 }
@@ -679,16 +733,166 @@ fn graphql(endpoint: &str, login: &Login, query: &str, variables: Value) -> Resu
     Ok(v["data"].clone())
 }
 
+/// Validates and stores a user-supplied Bearer token for Shikimori, Bangumi, Hikka, or Comick.
+pub fn token_login(tracker: i64, raw_token: &str) -> Result<Login, String> {
+    let token = raw_token.trim().strip_prefix("Bearer ").unwrap_or(raw_token.trim()).trim();
+    if token.is_empty() {
+        return Err("Paste a valid access token first.".into());
+    }
+    let mut login = Login { access: token.to_string(), ..Login::default() };
+    match tracker {
+        SHIKIMORI => {
+            let me = graphql_ua(&format!("{SHIKIMORI_API}/graphql"), &login, "query { currentUser { id nickname } }", json!({}))?;
+            let u = &me["currentUser"];
+            login.user = u["nickname"].as_str().unwrap_or_default().to_string();
+            login.user_id = u["id"].as_str().and_then(|s| s.parse().ok()).or_else(|| u["id"].as_i64()).unwrap_or(0);
+            if login.user.is_empty() && login.user_id == 0 {
+                return Err("Shikimori didn't accept that token.".into());
+            }
+        }
+        BANGUMI => {
+            let me = call_ua(&login, "GET", &format!("{BANGUMI_API}/v0/me"), None)?;
+            login.user = me["username"].as_str().or_else(|| me["nickname"].as_str()).unwrap_or_default().to_string();
+            login.user_id = me["id"].as_i64().unwrap_or(0);
+            if login.user.is_empty() {
+                return Err("Bangumi didn't accept that token.".into());
+            }
+        }
+        HIKKA => {
+            let me = call_ua(&login, "GET", &format!("{HIKKA_API}/user/me"), None)?;
+            login.user = me["username"].as_str().unwrap_or_default().to_string();
+            if login.user.is_empty() {
+                return Err("Hikka didn't accept that token.".into());
+            }
+        }
+        COMICK => {
+            let me = call_ua(&login, "GET", &format!("{COMICK_API}/me"), None)?;
+            login.user = me["username"].as_str().or_else(|| me["id"].as_str()).unwrap_or_default().to_string();
+            if login.user.is_empty() {
+                return Err("Comick didn't accept that token.".into());
+            }
+        }
+        _ => return Err("This tracker doesn't use token sign-in.".into()),
+    }
+    Ok(login)
+}
+
+/// A JSON request with User-Agent and bearer token, supporting GET, POST, PUT, PATCH, and DELETE.
+fn call_ua(login: &Login, method: &str, url: &str, body: Option<Value>) -> Result<Value, String> {
+    let auth = format!("Bearer {}", login.access);
+    let user_agent = ua();
+    read(match method {
+        "GET" => agent().get(url).header("User-Agent", &user_agent).header("Accept", "application/json").header("Authorization", &auth).call(),
+        "DELETE" => agent().delete(url).header("User-Agent", &user_agent).header("Accept", "application/json").header("Authorization", &auth).call(),
+        "PATCH" => agent().patch(url).header("User-Agent", &user_agent).header("Accept", "application/json").header("Authorization", &auth).header("Content-Type", "application/json").send(body.unwrap_or_default().to_string()),
+        "PUT" => agent().put(url).header("User-Agent", &user_agent).header("Accept", "application/json").header("Authorization", &auth).header("Content-Type", "application/json").send(body.unwrap_or_default().to_string()),
+        _ => agent().post(url).header("User-Agent", &user_agent).header("Accept", "application/json").header("Authorization", &auth).header("Content-Type", "application/json").send(body.unwrap_or_default().to_string()),
+    })
+}
+
+fn graphql_ua(endpoint: &str, login: &Login, query: &str, variables: Value) -> Result<Value, String> {
+    let body = json!({ "query": query, "variables": variables }).to_string();
+    let v = read(
+        agent()
+            .post(endpoint)
+            .header("User-Agent", ua())
+            .header("Authorization", format!("Bearer {}", login.access))
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json")
+            .send(body),
+    )?;
+    if let Some(e) = v["errors"].as_array().and_then(|a| a.first()) {
+        return Err(e["message"].as_str().unwrap_or("The tracker refused that").to_string());
+    }
+    Ok(v["data"].clone())
+}
+
+fn parse_id_query(query: &str) -> Option<&str> {
+    let q = query.trim();
+    if q.len() >= 3 && q[..3].eq_ignore_ascii_case("id:") {
+        let rest = q[3..].trim();
+        (!rest.is_empty()).then_some(rest)
+    } else {
+        None
+    }
+}
+
+/// Deterministic 8-char base64url HID <-> 48-bit integer matching Mihon's `ComickUtil.kt`.
+fn comick_hid_to_i64(hid: &str) -> Option<i64> {
+    if hid.len() != 8 {
+        return None;
+    }
+    let bytes = URL_SAFE_NO_PAD.decode(hid).ok()?;
+    if bytes.len() != 6 {
+        return None;
+    }
+    Some(bytes.iter().fold(0i64, |acc, &b| (acc << 8) | i64::from(b)))
+}
+
+fn comick_i64_to_hid(id: i64) -> Option<String> {
+    if !(0..(1i64 << 48)).contains(&id) {
+        return None;
+    }
+    let bytes: [u8; 6] = [
+        (id >> 40) as u8,
+        (id >> 32) as u8,
+        (id >> 24) as u8,
+        (id >> 16) as u8,
+        (id >> 8) as u8,
+        id as u8,
+    ];
+    Some(URL_SAFE_NO_PAD.encode(bytes))
+}
+
+fn hikka_slug_id(slug: &str) -> i64 {
+    let digest = Sha256::digest(slug.as_bytes());
+    let mut b = [0u8; 8];
+    b.copy_from_slice(&digest[..8]);
+    i64::from_be_bytes(b) & i64::MAX
+}
+
+fn hikka_slug_from_url(url: &str) -> Option<&str> {
+    url.split('/').nth(4).filter(|s| !s.is_empty())
+}
+
 // Search, link and update
 
 pub fn search(tracker: i64, login: &Login, query: &str) -> Result<Vec<Found>, String> {
     match tracker {
         KITSU => return kitsu_search(login, query),
+        SHIKIMORI => return shiki_search(login, query),
+        BANGUMI => return bgm_search(login, query),
         MANGAUPDATES => return mu_search(login, query),
+        HIKKA => return hikka_search(login, query),
         MANGABAKA => return mb_search(query),
+        COMICK => return comick_search(login, query),
         _ => {}
     }
     if tracker == MAL {
+        if let Some(raw_id) = parse_id_query(query) {
+            let Ok(id) = raw_id.parse::<i64>() else { return Ok(vec![]) };
+            let res = agent()
+                .get(&format!("https://api.myanimelist.net/v2/manga/{id}"))
+                .header("Authorization", format!("Bearer {}", login.access))
+                .query_pairs([("fields", "id,title,num_chapters,media_type,start_date,main_picture")])
+                .call();
+            return match res {
+                Err(ureq::Error::StatusCode(404)) => Ok(vec![]),
+                other => {
+                    let n = read(other)?;
+                    let id = n["id"].as_i64().unwrap_or(0);
+                    Ok((id > 0).then(|| Found {
+                        id,
+                        title: n["title"].as_str().unwrap_or_default().to_string(),
+                        kind: n["media_type"].as_str().unwrap_or_default().replace('_', " "),
+                        year: n["start_date"].as_str().unwrap_or_default().chars().take(4).collect(),
+                        chapters: n["num_chapters"].as_i64().unwrap_or(0),
+                        url: format!("https://myanimelist.net/manga/{id}"),
+                        cover: n["main_picture"]["medium"].as_str().unwrap_or_default().to_string(),
+                    }).into_iter().collect())
+                }
+            };
+        }
         // MyAnimeList refuses queries over 64 characters.
         let q: String = query.chars().take(64).collect();
         let v = mal_get(login, "https://api.myanimelist.net/v2/manga", &[
@@ -717,6 +921,26 @@ pub fn search(tracker: i64, login: &Login, query: &str) -> Result<Vec<Found>, St
             })
             .collect())
     } else {
+        if let Some(raw_id) = parse_id_query(query) {
+            let Ok(id) = raw_id.parse::<i64>() else { return Ok(vec![]) };
+            let v = graphql(
+                ANILIST_GRAPHQL,
+                login,
+                "query ($id: Int) { Media(id: $id, type: MANGA) { id title { userPreferred } format chapters startDate { year } siteUrl coverImage { medium } } }",
+                json!({ "id": id }),
+            );
+            let Ok(v) = v else { return Ok(vec![]) };
+            let m = &v["Media"];
+            return Ok(m.is_object().then(|| Found {
+                id: m["id"].as_i64().unwrap_or(0),
+                title: m["title"]["userPreferred"].as_str().unwrap_or_default().to_string(),
+                kind: m["format"].as_str().unwrap_or_default().to_lowercase().replace('_', " "),
+                year: m["startDate"]["year"].as_i64().map(|y| y.to_string()).unwrap_or_default(),
+                chapters: m["chapters"].as_i64().unwrap_or(0),
+                url: m["siteUrl"].as_str().unwrap_or_default().to_string(),
+                cover: m["coverImage"]["medium"].as_str().unwrap_or_default().to_string(),
+            }).into_iter().collect());
+        }
         let v = graphql(
             ANILIST_GRAPHQL,
             login,
@@ -744,8 +968,12 @@ pub fn search(tracker: i64, login: &Login, query: &str) -> Result<Vec<Found>, St
 pub fn fetch_progress(login: &Login, t: &mut Track) -> Result<Option<()>, String> {
     match t.tracker {
         KITSU => kitsu_entry(login, t),
+        SHIKIMORI => shiki_entry(login, t),
+        BANGUMI => bgm_entry(login, t),
         MANGAUPDATES => mu_entry(login, t),
+        HIKKA => hikka_entry(login, t),
         MANGABAKA => mb_entry(login, t),
+        COMICK => comick_entry(login, t),
         MAL => {
             let v = mal_get(login, &format!("https://api.myanimelist.net/v2/manga/{}", t.media_id), &[("fields", "num_chapters,my_list_status{start_date,finish_date}")])?;
             let s = &v["my_list_status"];
@@ -807,8 +1035,12 @@ pub fn bind(tracker: i64, login: &Login, found: &Found, read: f32) -> Result<Tra
 pub fn push(login: &Login, t: &mut Track) -> Result<(), String> {
     match t.tracker {
         KITSU => return kitsu_push(login, t),
+        SHIKIMORI => return shiki_push(login, t),
+        BANGUMI => return bgm_push(login, t),
         MANGAUPDATES => return mu_push(login, t),
+        HIKKA => return hikka_push(login, t),
         MANGABAKA => return mb_push(login, t),
+        COMICK => return comick_push(login, t),
         _ => {}
     }
     let date = |ms: i64| if ms == 0 { String::new() } else { crate::manga::ymd_utc(ms) };
@@ -855,6 +1087,34 @@ pub fn push(login: &Login, t: &mut Track) -> Result<(), String> {
 const KITSU_STATUSES: [(i64, &str); 5] = [(READING, "CURRENT"), (5, "PLANNED"), (COMPLETED, "COMPLETED"), (ON_HOLD, "ON_HOLD"), (DROPPED, "DROPPED")];
 
 fn kitsu_search(login: &Login, query: &str) -> Result<Vec<Found>, String> {
+    let map_node = |m: &Value| Found {
+        id: m["id"].as_str().and_then(|s| s.parse().ok()).unwrap_or(0),
+        title: m["titles"]["preferred"].as_str().unwrap_or_default().to_string(),
+        kind: m["subtype"].as_str().unwrap_or_default().to_lowercase(),
+        year: m["startDate"].as_str().unwrap_or_default().chars().take(4).collect(),
+        chapters: m["chapterCount"].as_i64().unwrap_or(0),
+        url: format!("https://kitsu.app/manga/{}", m["slug"].as_str().unwrap_or_default()),
+        cover: m["posterImage"]["views"][0]["url"].as_str().or(m["posterImage"]["original"]["url"].as_str()).unwrap_or_default().to_string(),
+    };
+    if let Some(raw_id) = parse_id_query(query) {
+        let v = if raw_id.chars().all(|c| c.is_ascii_digit()) {
+            graphql(
+                KITSU_GRAPHQL,
+                login,
+                "query ($id: ID!) { findMangaById(id: $id) { id titles { preferred } chapterCount subtype startDate slug posterImage { views(names: \"small\") { url } original { url } } } }",
+                json!({ "id": raw_id }),
+            )?
+        } else {
+            graphql(
+                KITSU_GRAPHQL,
+                login,
+                "query ($slug: String!) { findMangaBySlug(slug: $slug) { id titles { preferred } chapterCount subtype startDate slug posterImage { views(names: \"small\") { url } original { url } } } }",
+                json!({ "slug": raw_id }),
+            )?
+        };
+        let node = if raw_id.chars().all(|c| c.is_ascii_digit()) { &v["findMangaById"] } else { &v["findMangaBySlug"] };
+        return Ok(node.is_object().then(|| map_node(node)).into_iter().collect());
+    }
     let v = graphql(
         KITSU_GRAPHQL,
         login,
@@ -866,15 +1126,7 @@ fn kitsu_search(login: &Login, query: &str) -> Result<Vec<Found>, String> {
         .into_iter()
         .flatten()
         .filter(|m| m["subtype"] != "NOVEL")
-        .map(|m| Found {
-            id: m["id"].as_str().and_then(|s| s.parse().ok()).unwrap_or(0),
-            title: m["titles"]["preferred"].as_str().unwrap_or_default().to_string(),
-            kind: m["subtype"].as_str().unwrap_or_default().to_lowercase(),
-            year: m["startDate"].as_str().unwrap_or_default().chars().take(4).collect(),
-            chapters: m["chapterCount"].as_i64().unwrap_or(0),
-            url: format!("https://kitsu.app/manga/{}", m["slug"].as_str().unwrap_or_default()),
-            cover: m["posterImage"]["views"][0]["url"].as_str().or(m["posterImage"]["original"]["url"].as_str()).unwrap_or_default().to_string(),
-        })
+        .map(map_node)
         .collect())
 }
 
@@ -928,6 +1180,29 @@ fn kitsu_push(login: &Login, t: &mut Track) -> Result<(), String> {
 // MangaUpdates
 
 fn mu_search(login: &Login, query: &str) -> Result<Vec<Found>, String> {
+    if let Some(raw_id) = parse_id_query(query) {
+        let Ok(id) = raw_id.parse::<i64>() else { return Ok(vec![]) };
+        let res = agent()
+            .get(&format!("{MU}/series/{id}"))
+            .header("Authorization", format!("Bearer {}", login.access))
+            .call();
+        return match res {
+            Err(ureq::Error::StatusCode(404)) => Ok(vec![]),
+            other => {
+                let r = read(other)?;
+                let sid = r["series_id"].as_i64().unwrap_or(0);
+                Ok((sid > 0).then(|| Found {
+                    id: sid,
+                    title: unescape(r["title"].as_str().unwrap_or_default()),
+                    kind: r["type"].as_str().unwrap_or_default().to_lowercase(),
+                    year: r["year"].as_str().unwrap_or_default().to_string(),
+                    chapters: 0,
+                    url: r["url"].as_str().unwrap_or_default().to_string(),
+                    cover: r["image"]["url"]["thumb"].as_str().unwrap_or_default().to_string(),
+                }).into_iter().collect())
+            }
+        };
+    }
     let v = call(login, "POST", &format!("{MU}/series/search"), Some(json!({ "search": query, "filter_types": ["drama cd", "novel"] })))?;
     Ok(v["results"]
         .as_array()
@@ -1037,7 +1312,7 @@ fn mb_found(m: &Value) -> Found {
 }
 
 fn mb_search(query: &str) -> Result<Vec<Found>, String> {
-    if let Some(id) = query.strip_prefix("id:").and_then(|s| s.trim().parse::<i64>().ok()) {
+    if let Some(id) = parse_id_query(query).and_then(|s| s.parse::<i64>().ok()) {
         let res = agent().get(&format!("{MANGABAKA_API}/series/{id}")).header("User-Agent", ua()).call();
         return match res {
             Err(ureq::Error::StatusCode(404)) => Ok(vec![]),
@@ -1127,6 +1402,380 @@ fn mb_push(login: &Login, t: &mut Track) -> Result<(), String> {
     match res {
         Err(ureq::Error::StatusCode(404)) => mb_add(login, t),
         other => read(other).map(|_| ()),
+    }
+}
+
+// Shikimori (GraphQL search/read + REST v2 user_rates write)
+
+fn shiki_status_from(s: &str) -> i64 {
+    match s {
+        "watching" | "reading" => READING,
+        "completed" => COMPLETED,
+        "on_hold" => ON_HOLD,
+        "dropped" => DROPPED,
+        "rewatching" | "rereading" => 6,
+        _ => 5,
+    }
+}
+
+fn shiki_status_to(s: i64) -> &'static str {
+    match s {
+        COMPLETED => "completed",
+        ON_HOLD => "on_hold",
+        DROPPED => "dropped",
+        5 => "planned",
+        6 => "rewatching",
+        _ => "watching",
+    }
+}
+
+fn shiki_found(m: &Value) -> Found {
+    let id = m["id"].as_str().and_then(|s| s.parse().ok()).or_else(|| m["id"].as_i64()).unwrap_or(0);
+    let url = m["url"].as_str().filter(|u| !u.is_empty()).map_or_else(|| format!("{SHIKIMORI_BASE}/mangas/{id}"), str::to_string);
+    Found {
+        id,
+        title: m["name"].as_str().unwrap_or_default().to_string(),
+        kind: m["kind"].as_str().unwrap_or_default().replace('_', " "),
+        year: m["airedOn"]["date"].as_str().unwrap_or_default().chars().take(4).collect(),
+        chapters: m["chapters"].as_i64().unwrap_or(0),
+        url,
+        cover: m["poster"]["mainUrl"].as_str().unwrap_or_default().to_string(),
+    }
+}
+
+fn shiki_search(login: &Login, query: &str) -> Result<Vec<Found>, String> {
+    let v = if let Some(raw_id) = parse_id_query(query) {
+        let id = raw_id.trim_start_matches(|c: char| !c.is_ascii_digit());
+        if id.is_empty() {
+            return Ok(vec![]);
+        }
+        graphql_ua(
+            &format!("{SHIKIMORI_API}/graphql"),
+            login,
+            "query ($ids: String!) { mangas(ids: $ids, limit: 1, kind: \"!light_novel,!novel\") { id name chapters kind poster { mainUrl } url airedOn { date } } }",
+            json!({ "ids": id }),
+        )?
+    } else {
+        graphql_ua(
+            &format!("{SHIKIMORI_API}/graphql"),
+            login,
+            "query ($q: String!) { mangas(search: $q, limit: 20, kind: \"!light_novel,!novel\") { id name chapters kind poster { mainUrl } url airedOn { date } } }",
+            json!({ "q": query }),
+        )?
+    };
+    Ok(v["mangas"].as_array().into_iter().flatten().map(shiki_found).collect())
+}
+
+fn shiki_entry(login: &Login, t: &mut Track) -> Result<Option<()>, String> {
+    let v = graphql_ua(
+        &format!("{SHIKIMORI_API}/graphql"),
+        login,
+        "query ($id: String!) { mangas(ids: $id, limit: 1) { id chapters url userRate { id chapters status score } } }",
+        json!({ "id": t.media_id.to_string() }),
+    )?;
+    let Some(m) = v["mangas"].as_array().and_then(|a| a.first()) else { return Ok(None) };
+    t.total = m["chapters"].as_i64().unwrap_or(t.total);
+    let r = &m["userRate"];
+    Ok(r.is_object().then(|| {
+        t.library_id = r["id"].as_str().and_then(|s| s.parse().ok()).or_else(|| r["id"].as_i64()).unwrap_or(0);
+        t.status = shiki_status_from(r["status"].as_str().unwrap_or(""));
+        t.last_read = r["chapters"].as_f64().unwrap_or(0.) as f32;
+        t.score = r["score"].as_f64().unwrap_or(0.) as f32;
+    }))
+}
+
+fn shiki_push(login: &Login, t: &mut Track) -> Result<(), String> {
+    if t.library_id == 0 {
+        let body = json!({
+            "user_rate": {
+                "user_id": login.user_id.to_string(),
+                "target_id": t.media_id,
+                "target_type": "Manga",
+                "chapters": t.last_read as i64,
+                "score": t.score.round() as i64,
+                "status": shiki_status_to(t.status),
+            }
+        });
+        let v = call_ua(login, "POST", &format!("{SHIKIMORI_API}/v2/user_rates"), Some(body))?;
+        t.library_id = v["id"].as_i64().unwrap_or(t.library_id);
+        Ok(())
+    } else {
+        let body = json!({
+            "user_rate": {
+                "chapters": t.last_read as i64,
+                "score": t.score.round() as i64,
+                "status": shiki_status_to(t.status),
+            }
+        });
+        call_ua(login, "PUT", &format!("{SHIKIMORI_API}/v2/user_rates/{}", t.library_id), Some(body)).map(|_| ())
+    }
+}
+
+// Bangumi (v0 REST API)
+
+fn bgm_found(m: &Value) -> Found {
+    let id = m["id"].as_i64().unwrap_or(0);
+    let title = m["name_cn"].as_str().filter(|s| !s.is_empty()).or_else(|| m["name"].as_str()).unwrap_or_default().to_string();
+    Found {
+        id,
+        title,
+        kind: m["platform"].as_str().unwrap_or("manga").to_string(),
+        year: m["date"].as_str().unwrap_or_default().chars().take(4).collect(),
+        chapters: m["eps"].as_i64().unwrap_or(0),
+        url: format!("https://bangumi.tv/subject/{id}"),
+        cover: m["images"]["common"].as_str().unwrap_or_default().to_string(),
+    }
+}
+
+fn bgm_search(login: &Login, query: &str) -> Result<Vec<Found>, String> {
+    if let Some(raw_id) = parse_id_query(query) {
+        let Ok(id) = raw_id.parse::<i64>() else { return Ok(vec![]) };
+        let res = agent()
+            .get(&format!("{BANGUMI_API}/v0/subjects/{id}"))
+            .header("User-Agent", ua())
+            .header("Authorization", format!("Bearer {}", login.access))
+            .call();
+        return match res {
+            Err(ureq::Error::StatusCode(404)) => Ok(vec![]),
+            other => Ok(vec![bgm_found(&read(other)?)]),
+        };
+    }
+    let v = call_ua(
+        login,
+        "POST",
+        &format!("{BANGUMI_API}/v0/search/subjects?limit=20"),
+        Some(json!({ "keyword": query, "sort": "match", "filter": { "type": [1] } })),
+    )?;
+    Ok(v["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| m["platform"].is_null() || m["platform"] == "漫画")
+        .map(bgm_found)
+        .collect())
+}
+
+fn bgm_entry(login: &Login, t: &mut Track) -> Result<Option<()>, String> {
+    let user = encode(&login.user);
+    let res = agent()
+        .get(&format!("{BANGUMI_API}/v0/users/{user}/collections/{}", t.media_id))
+        .header("User-Agent", ua())
+        .header("Authorization", format!("Bearer {}", login.access))
+        .call();
+    let v = match res {
+        Err(ureq::Error::StatusCode(404)) => return Ok(None),
+        other => read(other)?,
+    };
+    let status = v["type"].as_i64().unwrap_or(1);
+    t.status = if (1..=5).contains(&status) { status } else { 1 };
+    t.last_read = v["ep_status"].as_f64().unwrap_or(0.) as f32;
+    t.score = v["rate"].as_f64().unwrap_or(0.) as f32;
+    t.private = v["private"].as_bool().unwrap_or(false);
+    if let Some(eps) = v["subject"]["eps"].as_i64() {
+        t.total = eps;
+    }
+    Ok(Some(()))
+}
+
+fn bgm_push(login: &Login, t: &mut Track) -> Result<(), String> {
+    let status = if (1..=5).contains(&t.status) { t.status } else { 3 };
+    let body = json!({
+        "type": status,
+        "rate": (t.score.round() as i64).clamp(0, 10),
+        "ep_status": t.last_read as i64,
+        "private": t.private,
+    });
+    call_ua(login, "POST", &format!("{BANGUMI_API}/v0/users/-/collections/{}", t.media_id), Some(body)).map(|_| ())
+}
+
+// Hikka (REST API)
+
+fn hikka_status_from(s: &str) -> i64 {
+    match s {
+        "reading" => 0,
+        "completed" => 1,
+        "on_hold" => 2,
+        "dropped" => 3,
+        _ => 4,
+    }
+}
+
+fn hikka_status_to(s: i64) -> &'static str {
+    match s {
+        1 => "completed",
+        2 => "on_hold",
+        3 => "dropped",
+        4 => "planned",
+        _ => "reading",
+    }
+}
+
+fn hikka_found(m: &Value) -> Found {
+    let slug = m["slug"].as_str().unwrap_or_default();
+    let title = m["title_en"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .or_else(|| m["title_original"].as_str().filter(|s| !s.is_empty()))
+        .or_else(|| m["title_ua"].as_str())
+        .unwrap_or_default()
+        .to_string();
+    Found {
+        id: hikka_slug_id(slug),
+        title,
+        kind: m["media_type"].as_str().unwrap_or_default().replace('_', " "),
+        year: m["year"].as_i64().map(|y| y.to_string()).unwrap_or_default(),
+        chapters: m["chapters"].as_i64().unwrap_or(0),
+        url: format!("{HIKKA_SITE}/manga/{slug}"),
+        cover: m["image"].as_str().unwrap_or_default().to_string(),
+    }
+}
+
+fn hikka_search(login: &Login, query: &str) -> Result<Vec<Found>, String> {
+    if let Some(slug) = parse_id_query(query) {
+        let res = agent()
+            .get(&format!("{HIKKA_API}/manga/{}", encode(slug)))
+            .header("User-Agent", ua())
+            .header("Authorization", format!("Bearer {}", login.access))
+            .call();
+        return match res {
+            Err(ureq::Error::StatusCode(404)) => Ok(vec![]),
+            other => Ok(vec![hikka_found(&read(other)?)]),
+        };
+    }
+    let body = json!({
+        "media_type": [],
+        "status": [],
+        "only_translated": false,
+        "magazines": [],
+        "genres": [],
+        "score": [0, 10],
+        "query": query,
+        "sort": ["score:desc", "scored_by:desc"],
+    });
+    let v = call_ua(login, "POST", &format!("{HIKKA_API}/manga?page=1&size=30"), Some(body))?;
+    Ok(v["list"].as_array().into_iter().flatten().map(hikka_found).collect())
+}
+
+fn hikka_entry(login: &Login, t: &mut Track) -> Result<Option<()>, String> {
+    let Some(slug) = hikka_slug_from_url(&t.url) else { return Ok(None) };
+    let res = agent()
+        .get(&format!("{HIKKA_API}/read/manga/{}", encode(slug)))
+        .header("User-Agent", ua())
+        .header("Authorization", format!("Bearer {}", login.access))
+        .call();
+    let v = match res {
+        Err(ureq::Error::StatusCode(404)) => return Ok(None),
+        other => read(other)?,
+    };
+    t.status = hikka_status_from(v["status"].as_str().unwrap_or(""));
+    t.last_read = v["chapters"].as_f64().unwrap_or(0.) as f32;
+    t.score = v["score"].as_f64().unwrap_or(0.) as f32;
+    t.started = v["start_date"].as_i64().unwrap_or(0) * 1000;
+    t.finished = v["end_date"].as_i64().unwrap_or(0) * 1000;
+    Ok(Some(()))
+}
+
+fn hikka_push(login: &Login, t: &mut Track) -> Result<(), String> {
+    let slug = hikka_slug_from_url(&t.url).ok_or("Missing Hikka series URL")?;
+    let body = json!({
+        "note": "",
+        "chapters": t.last_read as i64,
+        "volumes": 0,
+        "rereads": i64::from(t.status == 5),
+        "score": (t.score.round() as i64).clamp(0, 10),
+        "status": hikka_status_to(t.status),
+        "start_date": (t.started > 0).then_some(t.started / 1000),
+        "end_date": (t.finished > 0).then_some(t.finished / 1000),
+    });
+    call_ua(login, "PUT", &format!("{HIKKA_API}/read/manga/{}", encode(slug)), Some(body)).map(|_| ())
+}
+
+// Comick (integrations/v1 REST API)
+
+fn comick_found(m: &Value) -> Option<Found> {
+    let hid = m["hid"].as_str()?;
+    let id = comick_hid_to_i64(hid)?;
+    let kind = match m["country"].as_str() {
+        Some("kr") => "manhwa",
+        Some("cn") => "manhua",
+        Some("fr") => "manfra",
+        _ => "manga",
+    };
+    Some(Found {
+        id,
+        title: m["title"].as_str().unwrap_or_default().to_string(),
+        kind: kind.to_string(),
+        year: m["year"].as_i64().map(|y| y.to_string()).unwrap_or_default(),
+        chapters: 0,
+        url: m["url"].as_str().unwrap_or_default().to_string(),
+        cover: m["cover_url"].as_str().unwrap_or_default().to_string(),
+    })
+}
+
+fn comick_search(login: &Login, query: &str) -> Result<Vec<Found>, String> {
+    if let Some(hid) = parse_id_query(query) {
+        let res = agent()
+            .get(&format!("{COMICK_API}/titles/{}", encode(hid)))
+            .header("User-Agent", ua())
+            .header("Accept", "application/json")
+            .header("Authorization", format!("Bearer {}", login.access))
+            .call();
+        return match res {
+            Err(ureq::Error::StatusCode(404)) => Ok(vec![]),
+            other => Ok(comick_found(&read(other)?["data"]).into_iter().collect()),
+        };
+    }
+    let q: String = query.chars().take(100).collect();
+    let res = agent()
+        .get(&format!("{COMICK_API}/titles"))
+        .header("User-Agent", ua())
+        .header("Accept", "application/json")
+        .header("Authorization", format!("Bearer {}", login.access))
+        .query_pairs([("q", q.as_str()), ("media_type", "manga"), ("limit", "20")])
+        .call();
+    let v = read(res)?;
+    Ok(v["data"].as_array().into_iter().flatten().filter_map(comick_found).collect())
+}
+
+fn comick_entry(login: &Login, t: &mut Track) -> Result<Option<()>, String> {
+    let Some(hid) = comick_i64_to_hid(t.media_id) else { return Ok(None) };
+    let res = agent()
+        .get(&format!("{COMICK_API}/me/library/{hid}"))
+        .header("User-Agent", ua())
+        .header("Accept", "application/json")
+        .header("Authorization", format!("Bearer {}", login.access))
+        .call();
+    let v = match res {
+        Err(ureq::Error::StatusCode(404)) => return Ok(None),
+        other => read(other)?,
+    };
+    let d = &v["data"];
+    Ok(d.is_object().then(|| {
+        t.status = d["status"].as_i64().unwrap_or(5).clamp(1, 5);
+        t.last_read = d["progress"]["number"].as_str().and_then(|s| s.parse().ok()).unwrap_or(0.);
+        t.score = d["rating"].as_f64().unwrap_or(0.) as f32;
+    }))
+}
+
+fn comick_push(login: &Login, t: &mut Track) -> Result<(), String> {
+    let hid = comick_i64_to_hid(t.media_id).ok_or("Invalid Comick series ID")?;
+    let progress = if t.last_read > 0. {
+        let ch = ((t.last_read as f64) * 100.).round() / 100.;
+        json!({ "number": format!("{ch}") })
+    } else {
+        Value::Null
+    };
+    let status = t.status.clamp(1, 5);
+    let body = json!({
+        "status": status,
+        "rating": (t.score >= 1.).then(|| (t.score.round() as i64).clamp(1, 10)),
+        "progress": progress,
+    });
+    let url = format!("{COMICK_API}/me/library/{hid}");
+    let res = call_ua(login, "PATCH", &url, Some(body.clone()));
+    match res {
+        Err(e) if e.contains("404") => call_ua(login, "PUT", &url, Some(body)).map(|_| ()),
+        other => other.map(|_| ()),
     }
 }
 
@@ -1394,5 +2043,31 @@ mod tests {
         let mb25 = score_scale(MANGABAKA, "25");
         assert!(matches!(&mb25, ScoreScale::Chips(o) if o.len() == 5));
         assert_eq!(mb25.selected_chip(MANGABAKA, 75.), 3);
+    }
+
+    #[test]
+    fn comick_hid_and_new_tracker_mappings_round_trip() {
+        assert_eq!(TRACKERS.len(), 9);
+        assert!(uses_token(SHIKIMORI) && uses_token(BANGUMI) && uses_token(HIKKA) && uses_token(COMICK));
+        assert_eq!(parse_id_query("id:12345"), Some("12345"));
+        assert_eq!(parse_id_query("ID: abc_123 "), Some("abc_123"));
+        assert_eq!(parse_id_query("solo leveling"), None);
+
+        let hid = "abCD12_-";
+        let num = comick_hid_to_i64(hid).unwrap();
+        assert_eq!(comick_i64_to_hid(num).unwrap(), hid);
+
+        assert_eq!(hikka_slug_from_url("https://hikka.io/manga/berserk-123"), Some("berserk-123"));
+        assert!(hikka_slug_id("berserk-123") > 0);
+        assert_eq!(statuses(BANGUMI).len(), 5);
+        assert_eq!(statuses(HIKKA).len(), 6);
+        assert_eq!(statuses(SHIKIMORI).len(), 6);
+        assert_eq!(statuses(COMICK).len(), 5);
+
+        let mut h = Track { tracker: HIKKA, status: 4, total: 5, ..Track::default() };
+        assert!(advance(&mut h, 2., 100));
+        assert_eq!((h.status, h.started), (0, 100));
+        assert!(advance(&mut h, 5., 200));
+        assert_eq!((h.status, h.finished), (1, 200));
     }
 }

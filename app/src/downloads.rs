@@ -15,6 +15,8 @@ static DEFAULT: OnceLock<PathBuf> = OnceLock::new();
 static DIR: RwLock<Option<PathBuf>> = RwLock::new(None);
 static CBZ: AtomicBool = AtomicBool::new(false);
 static CONCURRENCY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(2);
+static PAGE_CONCURRENCY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(2);
+static SKIP_QUEUE_RETRY: AtomicBool = AtomicBool::new(false);
 static DISK_GEN: AtomicU64 = AtomicU64::new(0);
 const TMP: &str = "_tmp";
 const SIDECAR: &str = "nano.json";
@@ -28,6 +30,8 @@ pub enum Format {
 }
 /// Mihon's limit, less room for its optional hash suffix and ".cbz".
 const MAX_NAME_BYTES: usize = 240 - 11;
+/// Conservative Windows MAX_PATH budget minus room for `/00001.webp` or `.cbz.part` and `_tmp`.
+const MAX_PATH_BUDGET: usize = 248 - 16;
 
 pub fn set_dir(dir: PathBuf) {
     let _ = DEFAULT.set(dir.clone());
@@ -50,6 +54,15 @@ pub fn set_concurrency(n: u32) {
     CONCURRENCY.store(clamped, Ordering::Relaxed);
 }
 
+pub fn set_page_concurrency(n: u32) {
+    let clamped = if n == 0 { 2 } else { n.clamp(1, 3) as usize };
+    PAGE_CONCURRENCY.store(clamped, Ordering::Relaxed);
+}
+
+pub fn set_skip_queue_retry(on: bool) {
+    SKIP_QUEUE_RETRY.store(on, Ordering::Relaxed);
+}
+
 /// Goes up when the chapters on disk may have changed.
 pub fn disk_gen() -> u64 {
     DISK_GEN.load(Ordering::Relaxed)
@@ -69,13 +82,24 @@ pub fn dir() -> Option<PathBuf> {
     DIR.read().unwrap().clone()
 }
 
-/// Mihon's `DiskUtil.buildValidFilename`: no FAT-invalid characters, no leading or trailing dots and spaces.
+fn is_windows_reserved(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL"
+            | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
+            | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+    )
+}
+
+/// Mihon's `DiskUtil.buildValidFilename`: no FAT-invalid characters, no leading/trailing dots and spaces,
+/// UTF-8 safe byte truncation, re-trimmed after truncation, and safe around Windows reserved names.
 pub fn valid_name(name: &str, max_bytes: usize) -> String {
     let name = name.trim_matches(|c| c == '.' || c == ' ');
-    if name.is_empty() {
+    if name.is_empty() || max_bytes == 0 {
         return "(invalid)".into();
     }
-    let mut out = String::with_capacity(name.len());
+    let mut out = String::with_capacity(name.len().min(max_bytes));
     for c in name.chars() {
         let bad = c <= '\u{1f}' || c == '\u{7f}' || matches!(c, '"' | '*' | '/' | ':' | '<' | '>' | '?' | '\\' | '|');
         let c = if bad { '_' } else { c };
@@ -84,7 +108,25 @@ pub fn valid_name(name: &str, max_bytes: usize) -> String {
         }
         out.push(c);
     }
-    out
+    let trimmed = out.trim_end_matches(|c| c == '.' || c == ' ');
+    if trimmed.is_empty() {
+        return "(invalid)".into();
+    }
+    let mut final_name = trimmed.to_string();
+    if is_windows_reserved(&final_name) {
+        if final_name.len() + 1 > max_bytes {
+            final_name.pop();
+        }
+        final_name.push('_');
+    }
+    final_name
+}
+
+/// Computes a safe max byte length for the chapter folder/archive inside `series_dir` so full Windows paths stay usable.
+pub fn chapter_byte_budget(series_dir: &Path) -> usize {
+    let used = series_dir.to_string_lossy().len() + 1;
+    let remaining = MAX_PATH_BUDGET.saturating_sub(used);
+    MAX_NAME_BYTES.min(remaining.max(24))
 }
 
 /// "Name (LANG)", like Mihon's `HttpSource.toString`. A removed extension's language is unknown, so its folder is found by name.
@@ -98,16 +140,23 @@ fn source_dir(source: &Source) -> Option<PathBuf> {
 }
 
 pub fn series_dir(source: &Source, title: &str) -> Option<PathBuf> {
-    Some(source_dir(source)?.join(valid_name(title, 240)))
+    let src_dir = source_dir(source)?;
+    let root_used = src_dir.to_string_lossy().len() + 1;
+    let budget = 240usize.min(MAX_PATH_BUDGET.saturating_sub(root_used).saturating_sub(32).max(24));
+    Some(src_dir.join(valid_name(title, budget)))
 }
 
-/// Mihon's chapter folder name: "scanlator_name", or just the name.
-pub fn chapter_name(chapter: &Value) -> String {
+/// Mihon's chapter folder name: "scanlator_name", or just the name, truncated safely for Windows paths.
+pub fn chapter_name_in(chapter: &Value, max_bytes: usize) -> String {
     let name = chapter["name"].as_str().filter(|n| !n.trim().is_empty()).unwrap_or("Chapter");
     match chapter["scanlator"].as_str().filter(|s| !s.trim().is_empty()) {
-        Some(group) => valid_name(&format!("{group}_{name}"), MAX_NAME_BYTES),
-        None => valid_name(name, MAX_NAME_BYTES),
+        Some(group) => valid_name(&format!("{group}_{name}"), max_bytes),
+        None => valid_name(name, max_bytes),
     }
+}
+
+pub fn chapter_name(chapter: &Value) -> String {
+    chapter_name_in(chapter, MAX_NAME_BYTES)
 }
 
 /// Finished chapters in a series folder, by name: a folder of pages or a `.cbz` archive.
@@ -223,13 +272,44 @@ fn pack(pages: &Path, archive: &Path) -> Result<(), String> {
 
 pub fn delete(source: &Source, title: &str, chapter: &Value) {
     if let Some(dir) = series_dir(source, title) {
-        let name = chapter_name(chapter);
-        let _ = std::fs::remove_dir_all(dir.join(&name));
-        let _ = std::fs::remove_dir_all(dir.join(format!("{name}{TMP}")));
-        let _ = std::fs::remove_file(dir.join(format!("{name}.cbz")));
-        let _ = std::fs::remove_file(dir.join(format!("{name}.zip")));
+        let budget = chapter_byte_budget(&dir);
+        for name in [chapter_name_in(chapter, budget), chapter_name(chapter)] {
+            let _ = std::fs::remove_dir_all(dir.join(&name));
+            let _ = std::fs::remove_dir_all(dir.join(format!("{name}{TMP}")));
+            let _ = std::fs::remove_file(dir.join(format!("{name}.cbz")));
+            let _ = std::fs::remove_file(dir.join(format!("{name}.zip")));
+        }
     }
     DISK_GEN.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Removes an entire downloaded series folder when opting in to auto-delete on library removal.
+pub fn delete_series_by_name(_source_id: &str, source_name: &str, title: &str) {
+    let Some(root) = dir() else { return };
+    let prefix = format!("{} (", valid_name(source_name, 240));
+    let Ok(entries) = std::fs::read_dir(&root) else { return };
+    let mut removed = false;
+    for e in entries.flatten() {
+        let p = e.path();
+        if !p.is_dir() {
+            continue;
+        }
+        let matches = p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(&prefix));
+        if !matches {
+            continue;
+        }
+        let root_used = p.to_string_lossy().len() + 1;
+        let budget = 240usize.min(MAX_PATH_BUDGET.saturating_sub(root_used).saturating_sub(32).max(24));
+        for name in [valid_name(title, budget), valid_name(title, 240)] {
+            let sdir = p.join(name);
+            if sdir.is_dir() && std::fs::remove_dir_all(&sdir).is_ok() {
+                removed = true;
+            }
+        }
+    }
+    if removed {
+        DISK_GEN.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 /// A series with chapters on disk, as found by `scan`.
@@ -301,7 +381,7 @@ pub enum State {
     Failed(String),
 }
 
-/// The download queue. One chapter at a time, one page at a time, so sources aren't hammered.
+/// The download queue with configurable chapter and page concurrency, reorder, and source grouping.
 pub struct Downloads {
     /// Held here so the position survives the reader covering this screen
     scroll: gpui::ScrollHandle,
@@ -311,7 +391,10 @@ pub struct Downloads {
     pub last_completed: Option<(String, String, String)>,
     running: bool,
     paused: bool,
-    /// Set when the running chapter is cancelled.
+    group_by_source: bool,
+    drag_from: Option<usize>,
+    drag_over: Option<usize>,
+    /// Set when a running chapter is cancelled.
     cancelled: HashSet<String>,
 }
 
@@ -320,7 +403,19 @@ impl Global for Shared {}
 
 pub fn init(cx: &mut App) {
     clear_scratch();
-    let entity = cx.new(|_| Downloads { scroll: Default::default(), queue: VecDeque::new(), states: HashMap::new(), completed_gen: 0, last_completed: None, running: false, paused: false, cancelled: HashSet::new() });
+    let entity = cx.new(|_| Downloads {
+        scroll: Default::default(),
+        queue: VecDeque::new(),
+        states: HashMap::new(),
+        completed_gen: 0,
+        last_completed: None,
+        running: false,
+        paused: false,
+        group_by_source: false,
+        drag_from: None,
+        drag_over: None,
+        cancelled: HashSet::new(),
+    });
     cx.set_global(Shared(entity));
 }
 
@@ -376,14 +471,48 @@ impl Downloads {
         }
     }
 
+    pub fn set_group_by_source(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.group_by_source != on {
+            self.group_by_source = on;
+            cx.notify();
+        }
+    }
+
+    fn is_running(&self, url: &str) -> bool {
+        matches!(self.states.get(url), Some(State::Running(_, _)))
+    }
+
+    fn first_waiting_index(&self) -> usize {
+        self.queue
+            .iter()
+            .position(|j| !self.is_running(&j.url()))
+            .unwrap_or(self.queue.len())
+    }
+
+    pub fn move_job(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if from >= self.queue.len() || to >= self.queue.len() || from == to {
+            return;
+        }
+        if self.is_running(&self.queue[from].url()) {
+            return;
+        }
+        let target = to.min(self.queue.len() - 1);
+        let Some(job) = self.queue.remove(from) else { return };
+        self.queue.insert(target, job);
+        cx.notify();
+    }
+
     pub fn prioritize(&mut self, url: &str, cx: &mut Context<Self>) {
         let Some(i) = self.queue.iter().position(|j| j.url() == url) else { return };
-        if i == 0 || (i == 1 && self.running) {
+        if self.is_running(url) {
+            return;
+        }
+        let target = self.first_waiting_index();
+        if i <= target {
             return;
         }
         let job = self.queue.remove(i).unwrap();
-        let target = usize::from(self.running);
-        self.queue.insert(target, job);
+        self.queue.insert(target.min(self.queue.len()), job);
         self.states.insert(url.to_string(), State::Queued);
         cx.notify();
         self.next(cx);
@@ -392,6 +521,7 @@ impl Downloads {
     pub fn touches_series(&self, source_id: &str, title: &str) -> bool {
         self.queue.iter().any(|j| j.source.id == source_id && j.title == title)
     }
+
     pub fn enqueue(&mut self, jobs: Vec<Job>, cx: &mut Context<Self>) {
         for job in jobs {
             let url = job.url();
@@ -407,7 +537,7 @@ impl Downloads {
 
     pub fn cancel(&mut self, url: &str, cx: &mut Context<Self>) {
         if let Some(i) = self.queue.iter().position(|j| j.url() == url) {
-            if i == 0 && self.running {
+            if self.is_running(url) {
                 self.cancelled.insert(url.to_string());
             } else {
                 self.queue.remove(i);
@@ -424,12 +554,54 @@ impl Downloads {
         }
     }
 
-    /// Puts failed chapters back in line.
-    pub fn retry(&mut self, cx: &mut Context<Self>) {
-        for job in &self.queue {
-            if matches!(self.states.get(&job.url()), Some(State::Failed(_))) {
-                self.states.insert(job.url(), State::Queued);
+    /// Retries a single failed chapter, optionally jumping to the front of the queue.
+    pub fn retry_one(&mut self, url: &str, cx: &mut Context<Self>) {
+        if !matches!(self.states.get(url), Some(State::Failed(_))) {
+            return;
+        }
+        self.states.insert(url.to_string(), State::Queued);
+        if SKIP_QUEUE_RETRY.load(Ordering::Relaxed)
+            && let Some(i) = self.queue.iter().position(|j| j.url() == url)
+        {
+            let target = self.first_waiting_index();
+            if i > target {
+                let job = self.queue.remove(i).unwrap();
+                self.queue.insert(target.min(self.queue.len()), job);
             }
+        }
+        cx.notify();
+        self.next(cx);
+    }
+
+    /// Puts all failed chapters back in line, optionally skipping ahead of waiting items.
+    pub fn retry(&mut self, cx: &mut Context<Self>) {
+        let skip = SKIP_QUEUE_RETRY.load(Ordering::Relaxed);
+        let failed_urls: Vec<String> = self
+            .queue
+            .iter()
+            .filter(|j| matches!(self.states.get(&j.url()), Some(State::Failed(_))))
+            .map(Job::url)
+            .collect();
+        for url in &failed_urls {
+            self.states.insert(url.clone(), State::Queued);
+        }
+        if skip && !failed_urls.is_empty() {
+            let mut front = Vec::new();
+            let mut rest = VecDeque::new();
+            let mut running = VecDeque::new();
+            while let Some(job) = self.queue.pop_front() {
+                let u = job.url();
+                if self.is_running(&u) {
+                    running.push_back(job);
+                } else if failed_urls.iter().any(|f| f == &u) {
+                    front.push(job);
+                } else {
+                    rest.push_back(job);
+                }
+            }
+            self.queue = running;
+            self.queue.extend(front);
+            self.queue.extend(rest);
         }
         cx.notify();
         self.next(cx);
@@ -494,8 +666,10 @@ impl Downloads {
 }
 
 async fn download(job: &Job, this: &gpui::WeakEntity<Downloads>, cx: &mut AsyncApp) -> Result<(), String> {
+    use std::sync::{Arc, Mutex, atomic::AtomicUsize};
+
     let dir = series_dir(&job.source, &job.title).ok_or("No downloads folder")?;
-    let name = chapter_name(&job.chapter);
+    let name = chapter_name_in(&job.chapter, chapter_byte_budget(&dir));
     let done = dir.join(&name);
     if done.is_dir() || chapter_names(&dir).contains(&name) {
         return Ok(());
@@ -508,44 +682,110 @@ async fn download(job: &Job, this: &gpui::WeakEntity<Downloads>, cx: &mut AsyncA
     if pages.is_empty() {
         return Err("This chapter has no pages".into());
     }
-    let digits = pages.len().to_string().len().max(3);
+    let total = pages.len();
+    let digits = total.to_string().len().max(3);
     let url = job.url();
-    for (i, page) in pages.iter().enumerate() {
-        if this.read_with(cx, |d, _| d.cancelled.contains(&url)).unwrap_or(true) {
-            return Err("Cancelled".into());
-        }
-        while this.read_with(cx, |d, _| d.paused && !d.cancelled.contains(&url)).unwrap_or(false) {
-            cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
-        }
-        if this.read_with(cx, |d, _| d.cancelled.contains(&url)).unwrap_or(true) {
-            return Err("Cancelled".into());
-        }
-        let stem = format!("{:0digits$}", i + 1);
-        // A retry keeps the pages it already has.
-        let have = std::fs::read_dir(&tmp).ok().into_iter().flatten().flatten().any(|e| e.path().file_stem().is_some_and(|s| s == stem.as_str()));
-        if !have {
-            let bytes = match crate::page_cache::get(&page.to_string()) {
-                Some(bytes) => bytes,
-                None => {
-                    let path = source.call(cx, "download", json!({ "page": page })).await?;
-                    let path = PathBuf::from(path.as_str().ok_or("no file from host")?);
-                    cx.background_executor()
-                        .spawn(async move {
-                            let bytes = std::fs::read(&path).map_err(|e| e.to_string());
-                            let _ = std::fs::remove_file(&path);
-                            bytes
-                        })
-                        .await?
+    let existing_stems: Arc<HashSet<String>> = Arc::new(
+        std::fs::read_dir(&tmp)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| e.path().file_stem().and_then(|s| s.to_str()).map(str::to_string))
+            .collect(),
+    );
+    let page_workers = PAGE_CONCURRENCY.load(Ordering::Relaxed).clamp(1, 3).min(total);
+    let cursor = Arc::new(AtomicUsize::new(0));
+    let completed = Arc::new(AtomicUsize::new(0));
+    let first_err: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let pages = Arc::new(pages);
+
+    // Spawn bounded concurrent page workers using cloned AsyncApp handles.
+    let mut handles = Vec::with_capacity(page_workers);
+    for _ in 0..page_workers {
+        let mut wcx = cx.clone();
+        let wthis = this.clone();
+        let wsource = source.clone();
+        let wpages = pages.clone();
+        let wtmp = tmp.clone();
+        let wurl = url.clone();
+        let wcursor = cursor.clone();
+        let wdone = completed.clone();
+        let werr = first_err.clone();
+        let wexisting = existing_stems.clone();
+        handles.push(cx.spawn(async move |_| {
+            loop {
+                if werr.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+                    break;
                 }
-            };
-            let ext = image::guess_format(&bytes).ok().and_then(|f| f.extensions_str().first().copied()).ok_or("A page isn't an image")?;
-            let file = tmp.join(format!("{stem}.{ext}"));
-            cx.background_executor().spawn(async move { std::fs::write(file, bytes) }).await.map_err(|e| e.to_string())?;
-        }
-        let _ = this.update(cx, |d, cx| {
-            d.states.insert(url.clone(), State::Running(i + 1, pages.len()));
-            cx.notify();
-        });
+                if wthis.read_with(&wcx, |d, _| d.cancelled.contains(&wurl)).unwrap_or(true) {
+                    let mut g = werr.lock().unwrap_or_else(|e| e.into_inner());
+                    if g.is_none() {
+                        *g = Some("Cancelled".into());
+                    }
+                    break;
+                }
+                while wthis.read_with(&wcx, |d, _| d.paused && !d.cancelled.contains(&wurl)).unwrap_or(false) {
+                    wcx.background_executor().timer(std::time::Duration::from_millis(250)).await;
+                }
+                if wthis.read_with(&wcx, |d, _| d.cancelled.contains(&wurl)).unwrap_or(true) {
+                    let mut g = werr.lock().unwrap_or_else(|e| e.into_inner());
+                    if g.is_none() {
+                        *g = Some("Cancelled".into());
+                    }
+                    break;
+                }
+                let i = wcursor.fetch_add(1, Ordering::Relaxed);
+                if i >= total {
+                    break;
+                }
+                let stem = format!("{:0digits$}", i + 1);
+                // A retry keeps the pages it already has on disk.
+                if !wexisting.contains(&stem) {
+                    let page = wpages[i].clone();
+                    let fetched: Result<(), String> = async {
+                        let bytes = match crate::page_cache::get(&page.to_string()) {
+                            Some(bytes) => bytes,
+                            None => {
+                                let path = wsource.call(&mut wcx, "download", json!({ "page": page })).await?;
+                                let path = PathBuf::from(path.as_str().ok_or("no file from host")?);
+                                wcx.background_executor()
+                                    .spawn(async move {
+                                        let bytes = std::fs::read(&path).map_err(|e| e.to_string());
+                                        let _ = std::fs::remove_file(&path);
+                                        bytes
+                                    })
+                                    .await?
+                            }
+                        };
+                        let ext = image::guess_format(&bytes).ok().and_then(|f| f.extensions_str().first().copied()).ok_or("A page isn't an image")?;
+                        let file = wtmp.join(format!("{stem}.{ext}"));
+                        wcx.background_executor().spawn(async move { std::fs::write(file, bytes) }).await.map_err(|e| e.to_string())
+                    }
+                    .await;
+                    if let Err(e) = fetched {
+                        let mut g = werr.lock().unwrap_or_else(|e| e.into_inner());
+                        if g.is_none() {
+                            *g = Some(e);
+                        }
+                        break;
+                    }
+                }
+                let count = wdone.fetch_add(1, Ordering::Relaxed) + 1;
+                let _ = wthis.update(&mut wcx, |d, cx| {
+                    if matches!(d.states.get(&wurl), Some(State::Running(_, _))) {
+                        d.states.insert(wurl.clone(), State::Running(count, total));
+                        cx.notify();
+                    }
+                });
+            }
+        }));
+    }
+    for h in handles {
+        h.await;
+    }
+    if let Some(err) = first_err.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        return Err(err);
     }
     if CBZ.load(Ordering::Relaxed) {
         let (part, archive) = (dir.join(format!("{name}.cbz.part")), dir.join(format!("{name}.cbz")));
@@ -568,9 +808,12 @@ async fn download(job: &Job, this: &gpui::WeakEntity<Downloads>, cx: &mut AsyncA
 impl gpui::Render for Downloads {
     fn render(&mut self, _: &mut gpui::Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
         use crate::{theme, ui, u};
-        use gpui::{InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, relative, rgb};
+        use gpui::{AnyElement, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, relative, rgb};
         let failed = self.states.values().filter(|s| matches!(s, State::Failed(_))).count();
-        let note = match (self.queue.len(), failed, self.paused) {
+        let first_wait = self.first_waiting_index();
+        let queue_len = self.queue.len();
+        let grouped = self.group_by_source;
+        let note = match (queue_len, failed, self.paused) {
             (0, _, _) => "nothing queued".to_string(),
             (n, 0, true) => format!("{n} in queue · paused"),
             (n, f, true) => format!("{n} in queue · {f} failed · paused"),
@@ -580,26 +823,63 @@ impl gpui::Render for Downloads {
         let button = |id: &'static str, label: &'static str| {
             ui::action_button(id, label, ui::ButtonTone::Secondary)
         };
-        let running_front = self.running;
-        let rows = self.queue.iter().enumerate().map(|(i, job)| {
+        let retry_label: SharedString = format!("Retry all failed ({failed})").into();
+        let drag_from = self.drag_from;
+        let drag_over = self.drag_over;
+        let render_row = |this: &Self, i: usize, job: &Job, cx: &mut Context<Self>| -> AnyElement {
             let url = job.url();
             let top_url = url.clone();
-            let state = self.states.get(&url).cloned().unwrap_or(State::Queued);
+            let retry_url = url.clone();
+            let state = this.states.get(&url).cloned().unwrap_or(State::Queued);
+            let is_running = matches!(state, State::Running(_, _));
+            let is_failed = matches!(state, State::Failed(_));
             let (text, fraction, color) = match &state {
-                State::Queued if self.paused => ("Paused".to_string(), 0., theme::faint()),
+                State::Queued if this.paused => ("Paused".to_string(), 0., theme::faint()),
                 State::Queued => ("Waiting".to_string(), 0., theme::faint()),
-                State::Running(d, n) if self.paused => (format!("Paused · {d} of {n} pages"), *d as f32 / (*n).max(1) as f32, theme::muted()),
+                State::Running(d, n) if this.paused => (format!("Paused · {d} of {n} pages"), *d as f32 / (*n).max(1) as f32, theme::muted()),
                 State::Running(d, n) => (format!("{d} of {n} pages"), *d as f32 / (*n).max(1) as f32, theme::muted()),
                 State::Failed(e) => (e.clone(), 0., theme::accent_text()),
             };
-            let can_prioritize = i > usize::from(running_front);
+            let can_prioritize = !is_running && i > first_wait;
+            let can_up = !is_running && i > first_wait;
+            let can_down = !is_running && i + 1 < queue_len;
+            let drop_target = drag_from.is_some() && drag_over == Some(i) && drag_from != Some(i);
             div()
+                .id(("dl-row", i))
                 .py(u(12.))
+                .px(u(4.))
                 .flex()
                 .items_center()
-                .gap_3()
+                .gap(u(8.))
                 .border_b_1()
                 .border_color(rgb(theme::rule()))
+                .when(drop_target, |d| d.border_t_2().border_color(rgb(theme::accent())))
+                .when(!is_running, |d| {
+                    d.on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, _, _, cx| {
+                        this.drag_from = Some(i);
+                        this.drag_over = Some(i);
+                        cx.notify();
+                    }))
+                    .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                        if this.drag_from.is_some() && this.drag_over != Some(i) {
+                            this.drag_over = Some(i);
+                            cx.notify();
+                        }
+                    }))
+                    .on_mouse_up(gpui::MouseButton::Left, cx.listener(move |this, _, _, cx| {
+                        if let Some(from) = this.drag_from.take() {
+                            this.drag_over = None;
+                            if from != i {
+                                this.move_job(from, i, cx);
+                            } else {
+                                cx.notify();
+                            }
+                        }
+                    }))
+                })
+                .when(!is_running && !grouped, |d| {
+                    d.child(div().flex_none().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(theme::faint())).cursor_grab().child("⋮⋮"))
+                })
                 .child(
                     div()
                         .flex_1()
@@ -607,32 +887,95 @@ impl gpui::Render for Downloads {
                         .flex()
                         .flex_col()
                         .gap(u(6.))
-                        .child(div().flex().items_baseline().gap_3().child(div().flex_none().font_weight(gpui::FontWeight::SEMIBOLD).child(job.title.clone())).child(div().min_w_0().truncate().text_color(rgb(theme::muted())).child(job.chapter["name"].as_str().unwrap_or("Chapter").to_string())))
+                        .child(
+                            div()
+                                .flex()
+                                .items_baseline()
+                                .gap_3()
+                                .child(div().flex_none().font_weight(gpui::FontWeight::SEMIBOLD).child(job.title.clone()))
+                                .child(div().min_w_0().truncate().text_color(rgb(theme::muted())).child(job.chapter["name"].as_str().unwrap_or("Chapter").to_string()))
+                                .when(!grouped, |d| d.child(div().flex_none().font_family(crate::fonts::mono()).text_size(u(10.5)).text_color(rgb(theme::faint())).child(job.source.name.clone()))),
+                        )
                         .child(div().h(u(3.)).rounded(u(2.)).bg(rgb(theme::line())).child(div().h_full().rounded(u(2.)).w(relative(fraction)).bg(rgb(theme::accent()))))
                         .child(div().truncate().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(color)).child(text)),
                 )
-                .when(can_prioritize, |d| {
-                    d.child(button("move-top", "↑ Top").id(("move-top", i)).on_click(cx.listener(move |this, _, _, cx| this.prioritize(&top_url, cx))))
+                .when(is_failed, |d| {
+                    d.child(ui::action_button_compact(("retry-one", i), "Retry", ui::ButtonTone::Primary).on_click(cx.listener(move |this, _, _, cx| this.retry_one(&retry_url, cx))))
                 })
-                .child(button("cancel", "Cancel").id(("cancel", i)).on_click(cx.listener(move |this, _, _, cx| this.cancel(&url, cx))))
-        });
+                .when(can_up, |d| {
+                    d.child(ui::action_button_compact(("move-up", i), "↑", ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| this.move_job(i, i - 1, cx))))
+                })
+                .when(can_down, |d| {
+                    d.child(ui::action_button_compact(("move-down", i), "↓", ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| this.move_job(i, i + 1, cx))))
+                })
+                .when(can_prioritize, |d| {
+                    d.child(ui::action_button_compact(("move-top", i), "Top", ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| this.prioritize(&top_url, cx))))
+                })
+                .child(ui::action_button_compact(("cancel", i), "Cancel", ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| this.cancel(&url, cx))))
+                .into_any_element()
+        };
+        let rows: Vec<AnyElement> = if grouped {
+            let mut order: Vec<(String, String, Vec<usize>)> = Vec::new();
+            for (i, job) in self.queue.iter().enumerate() {
+                if let Some((_, _, idxs)) = order.iter_mut().find(|(sid, _, _)| *sid == job.source.id) {
+                    idxs.push(i);
+                } else {
+                    order.push((job.source.id.clone(), job.source.name.clone(), vec![i]));
+                }
+            }
+            let mut out = Vec::new();
+            for (_, sname, idxs) in order {
+                out.push(
+                    div()
+                        .pt(u(14.))
+                        .pb(u(6.))
+                        .flex()
+                        .items_center()
+                        .gap(u(8.))
+                        .border_b_1()
+                        .border_color(rgb(theme::line()))
+                        .child(div().font_family(crate::fonts::mono()).text_size(u(11.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(theme::muted())).child(format!("{} · {}", sname.to_uppercase(), idxs.len())))
+                        .into_any_element(),
+                );
+                for i in idxs {
+                    out.push(render_row(self, i, &self.queue[i], cx));
+                }
+            }
+            out
+        } else {
+            self.queue.iter().enumerate().map(|(i, job)| render_row(self, i, job, cx)).collect()
+        };
         let empty = self.queue.is_empty();
         let page = div()
             .id("downloads")
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
+            .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| {
+                if this.drag_from.is_some() {
+                    this.drag_from = None;
+                    this.drag_over = None;
+                    cx.notify();
+                }
+            }))
             .px(u(ui::PAGE_PAD))
             .pt(u(14.))
             .pb(u(40.))
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(u(10.))
                     .child(div().flex_1().min_w(u(120.)).font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(theme::faint())).child(if empty { String::new() } else { note }))
+                    .when(!empty, |d| {
+                        d.child(ui::filter_chip("group-src", "Group by source", grouped).on_click(cx.listener(|this, _, _, cx| {
+                            this.group_by_source = !this.group_by_source;
+                            cx.notify();
+                        })))
+                    })
                     .when(!empty, |d| d.child(button("pause-queue", if self.paused { "Resume" } else { "Pause" }).on_click(cx.listener(|this, _, _, cx| this.toggle_pause(cx)))))
-                    .when(failed > 0, |d| d.child(button("retry", "Retry failed").on_click(cx.listener(|this, _, _, cx| this.retry(cx)))))
+                    .when(failed > 0, |d| d.child(ui::action_button("retry", retry_label, ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| this.retry(cx)))))
                     .when(!empty, |d| d.child(button("cancel-all", "Cancel all").on_click(cx.listener(|this, _, _, cx| this.cancel_all(cx)))))
                     .when(!empty, |d| {
                         d.child(button("open-folder", "Open folder").on_click(|_, _, cx| {
@@ -671,6 +1014,11 @@ mod tests {
         assert_eq!(valid_name(" ..Re:Zero? / Part 2.. ", 240), "Re_Zero_ _ Part 2");
         assert_eq!(valid_name("...", 240), "(invalid)");
         assert_eq!(valid_name("ééé", 4), "éé");
+        assert_eq!(valid_name("abc   def", 6), "abc");
+        assert_eq!(valid_name("abc...def", 6), "abc");
+        assert_eq!(valid_name("CON", 240), "CON_");
+        assert_eq!(valid_name("nul.txt", 240), "nul.txt_");
+        assert!(chapter_byte_budget(Path::new(&"a".repeat(210))) < MAX_NAME_BYTES);
         assert_eq!(chapter_name(&json!({ "name": "Ch. 1", "scanlator": "Team" })), "Team_Ch. 1");
         assert_eq!(chapter_name(&json!({ "name": "Ch. 1", "scanlator": "" })), "Ch. 1");
         assert_eq!(chapter_name(&json!({ "name": " " })), "Chapter");

@@ -304,8 +304,29 @@ pub fn crop_borders(img: DynamicImage) -> DynamicImage {
     img.crop_imm(left, top, cw, ch)
 }
 
+/// Returns true when rotating a landscape spread 90° clockwise fills more of `(vw, vh)`.
+pub fn should_rotate_wide((w, h): (u32, u32), (vw, vh): (f32, f32)) -> bool {
+    if w <= h || w == 0 || h == 0 || vw <= 0. || vh <= 0. {
+        return false;
+    }
+    let normal = (vw / w as f32).min(vh / h as f32);
+    let rotated = (vw / h as f32).min(vh / w as f32);
+    rotated > normal * 1.02
+}
+
 /// Optional decode transforms applied off the main thread.
 pub fn fit_transformed(w: u32, h: u32, filter: Filter, crop: bool, split_half: Option<bool>) -> impl FnOnce(DynamicImage) -> Vec<DynamicImage> {
+    fit_transformed_ex(w, h, filter, crop, split_half, false)
+}
+
+pub fn fit_transformed_ex(
+    w: u32,
+    h: u32,
+    filter: Filter,
+    crop: bool,
+    split_half: Option<bool>,
+    rotate_wide: bool,
+) -> impl FnOnce(DynamicImage) -> Vec<DynamicImage> {
     move |mut img| {
         if crop {
             img = crop_borders(img);
@@ -314,6 +335,8 @@ pub fn fit_transformed(w: u32, h: u32, filter: Filter, crop: bool, split_half: O
             let half = img.width() / 2;
             let x = if left_half { 0 } else { half };
             img = img.crop_imm(x, 0, img.width() - half, img.height());
+        } else if rotate_wide && should_rotate_wide((img.width(), img.height()), (w as f32, h as f32)) {
+            img = img.rotate90();
         }
         let img = if img.width() > w || img.height() > h { img.thumbnail(w, h) } else { img };
         vec![apply_filter(img, filter)]
@@ -321,17 +344,44 @@ pub fn fit_transformed(w: u32, h: u32, filter: Filter, crop: bool, split_half: O
 }
 
 pub fn fit_width_transformed(w: u32, filter: Filter, crop: bool, split_tall: bool) -> impl FnOnce(DynamicImage) -> Vec<DynamicImage> {
+    fit_width_transformed_ex(w, filter, crop, split_tall, false, false, false)
+}
+
+pub fn fit_width_transformed_ex(
+    w: u32,
+    filter: Filter,
+    crop: bool,
+    split_tall: bool,
+    split_wide: bool,
+    rtl: bool,
+    rotate_wide: bool,
+) -> impl FnOnce(DynamicImage) -> Vec<DynamicImage> {
     move |mut img| {
         if crop {
             img = crop_borders(img);
         }
-        let img = if img.width() > w { img.thumbnail(w, u32::MAX) } else { img };
-        let img = apply_filter(img, filter);
+        let pieces: Vec<DynamicImage> = if split_wide && img.width() > img.height() {
+            let half = img.width() / 2;
+            let left = img.crop_imm(0, 0, half, img.height());
+            let right = img.crop_imm(half, 0, img.width() - half, img.height());
+            if rtl { vec![right, left] } else { vec![left, right] }
+        } else if rotate_wide && img.width() > img.height() {
+            vec![img.rotate90()]
+        } else {
+            vec![img]
+        };
         let tile_h = if split_tall { 1536 } else { TILE_H };
-        if img.height() <= tile_h {
-            return vec![img];
+        let mut out = Vec::new();
+        for piece in pieces {
+            let img = if piece.width() > w { piece.thumbnail(w, u32::MAX) } else { piece };
+            let img = apply_filter(img, filter);
+            if img.height() <= tile_h {
+                out.push(img);
+            } else {
+                out.extend((0..img.height()).step_by(tile_h as usize).map(|y| img.crop_imm(0, y, img.width(), tile_h.min(img.height() - y))));
+            }
         }
-        (0..img.height()).step_by(tile_h as usize).map(|y| img.crop_imm(0, y, img.width(), tile_h.min(img.height() - y))).collect()
+        out
     }
 }
 
@@ -461,6 +511,33 @@ mod tests {
         let right = fit_transformed(500, 500, Filter::None, false, Some(false))(wide);
         assert_eq!(left[0].width(), 100);
         assert_eq!(right[0].width(), 100);
+
+        // Rotate wide spreads when portrait viewport benefits, keep flat on wide viewport.
+        assert!(should_rotate_wide((2000, 1000), (800., 1200.)));
+        assert!(!should_rotate_wide((2000, 1000), (1600., 900.)));
+        let rot = fit_transformed_ex(800, 1200, Filter::None, false, None, true)(red(1000, 500));
+        assert!(rot[0].height() > rot[0].width());
+
+        // Vertical split_wide stacks left/right halves honoring RTL order.
+        let mut split_src = image::RgbaImage::new(200, 100);
+        for y in 0..100 {
+            for x in 0..100 {
+                split_src.put_pixel(x, y, image::Rgba([255, 0, 0, 255]));
+                split_src.put_pixel(x + 100, y, image::Rgba([0, 0, 255, 255]));
+            }
+        }
+        let ltr = fit_width_transformed_ex(100, Filter::None, false, false, true, false, false)(DynamicImage::ImageRgba8(split_src.clone()));
+        assert_eq!(ltr.len(), 2);
+        assert_eq!(ltr[0].to_rgba8().get_pixel(5, 5)[0], 255);
+        assert_eq!(ltr[1].to_rgba8().get_pixel(5, 5)[2], 255);
+        let rtl = fit_width_transformed_ex(100, Filter::None, false, false, true, true, false)(DynamicImage::ImageRgba8(split_src));
+        assert_eq!(rtl.len(), 2);
+        assert_eq!(rtl[0].to_rgba8().get_pixel(5, 5)[2], 255);
+        assert_eq!(rtl[1].to_rgba8().get_pixel(5, 5)[0], 255);
+
+        let vrot = fit_width_transformed_ex(100, Filter::None, false, false, false, false, true)(red(200, 100));
+        assert_eq!(vrot.len(), 1);
+        assert_eq!((vrot[0].width(), vrot[0].height()), (100, 200));
     }
 
     #[test]

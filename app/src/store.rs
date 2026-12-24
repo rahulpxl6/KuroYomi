@@ -97,6 +97,9 @@ pub struct ReaderPrefs {
     pub split_wide: Option<bool>,
     pub side_padding: Option<u32>,
     pub warm_strength: Option<u32>,
+    /// "", "single", "double", or "auto".
+    pub page_layout: String,
+    pub rotate_wide: Option<bool>,
 }
 
 /// One chapter read event stored locally for the multi-chapter History log.
@@ -174,7 +177,7 @@ impl ReaderPrefs {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
 #[serde(default)]
 pub struct Track {
-    /// Mihon's tracker id: 1 MyAnimeList, 2 AniList, 3 Kitsu, 7 MangaUpdates, 11 MangaBaka.
+    /// Mihon's tracker id: 1 MyAnimeList, 2 AniList, 3 Kitsu, 4 Shikimori, 5 Bangumi, 7 MangaUpdates, 10 Hikka, 11 MangaBaka, 12 Comick.
     pub tracker: i64,
     /// AniList's or Kitsu's list entry id. The others have none.
     pub library_id: i64,
@@ -1042,6 +1045,36 @@ pub struct Prefs {
     pub webdav_user: String,
     #[serde(default)]
     pub webdav_pass: String,
+    /// "", "auto" (double on wide viewports, single on narrow viewports).
+    #[serde(default)]
+    pub reader_page_layout: String,
+    #[serde(default)]
+    pub reader_rotate_wide: bool,
+    #[serde(default)]
+    pub reader_disable_zoom_in: bool,
+    #[serde(default)]
+    pub reader_disable_zoom_out: bool,
+    #[serde(default)]
+    pub reader_tap_invert: bool,
+    #[serde(default)]
+    pub reader_tap_smaller: bool,
+    /// "", "standard", or "kindle".
+    #[serde(default)]
+    pub reader_vertical_tap_zones: String,
+    #[serde(default)]
+    pub reader_always_transition: bool,
+    #[serde(default)]
+    pub reader_force_horizontal_seekbar: bool,
+    /// Max concurrent page downloads per chapter (0 = 2, range 1..=3).
+    #[serde(default)]
+    pub download_page_concurrency: u32,
+    #[serde(default)]
+    pub download_skip_queue_retry: bool,
+    #[serde(default)]
+    pub download_group_by_source: bool,
+    /// Opt-in: delete downloaded files after a library removal commits past the undo window.
+    #[serde(default)]
+    pub auto_delete_on_remove: bool,
     /// off again on next launch
     #[serde(skip)]
     pub incognito: bool,
@@ -1931,7 +1964,24 @@ impl Store {
     }
 
     pub fn dismiss_library_undo(&mut self, cx: &mut Context<Self>) {
-        self.library_undo.clear();
+        let removed = std::mem::take(&mut self.library_undo);
+        if self.data.prefs.auto_delete_on_remove && !removed.is_empty() {
+            let excluded = self.data.prefs.auto_delete_excluded_cats.clone();
+            let dirs_to_delete: Vec<(String, String, String)> = removed
+                .into_iter()
+                .filter(|s| {
+                    excluded.is_empty() || !s.categories.iter().any(|c| excluded.contains(c))
+                })
+                .map(|s| (s.source.clone(), s.source_name.clone(), s.title().to_string()))
+                .collect();
+            if !dirs_to_delete.is_empty() {
+                std::thread::spawn(move || {
+                    for (id, name, title) in dirs_to_delete {
+                        crate::downloads::delete_series_by_name(&id, &name, &title);
+                    }
+                });
+            }
+        }
         cx.notify();
     }
 

@@ -144,7 +144,16 @@ const SETTING_INDEX: &[(&str, &str, usize)] = &[
     ("Auto-delete read", "remove read chapters bookmarked keep manual excluded categories", 3),
     ("Download badge", "show count cover", 3),
     ("Disk usage & caches", "covers pages clear storage breakdown", 3),
-    ("Trackers", "mal myanimelist anilist kitsu mangaupdates mangabaka sign in two-way marked read", 4),
+    ("Trackers", "mal myanimelist anilist kitsu shikimori bangumi mangaupdates hikka mangabaka comick sign in token id refresh two-way marked read", 4),
+    ("Rotate wide pages", "landscape spread rotate 90 portrait fit", 0),
+    ("Zoom locks", "disable zoom in out vertical double tap", 0),
+    ("Vertical tap zones", "invert smaller touch click vertical standard kindle", 0),
+    ("Always show chapter transition", "preview adjacent chapter end card", 0),
+    ("Force horizontal seekbar", "scrubber slider horizontal vertical", 0),
+    ("Concurrent page downloads", "page threads parallel faster", 3),
+    ("Skip queue on retry", "retry failed front jump queue", 3),
+    ("Group queue by source", "group downloads source headers", 3),
+    ("Auto-delete on library removal", "delete downloads remove library", 3),
     ("Discord Rich Presence", "rpc ipc local status reading application id client id", 4),
     ("SyncYomi", "sync devices server host api key", 4),
     ("Backup & restore", "tachibk mihon export import auto schedule", 4),
@@ -484,18 +493,29 @@ impl Settings {
         cx.notify();
     }
 
-    /// Sends what's typed in the sign-in form to Kitsu or MangaUpdates.
+    /// Sends what's typed in the sign-in form to password or bearer-token trackers.
     fn password_sign_in(&mut self, cx: &mut Context<Self>) {
         let Some(tracker) = self.login_open.filter(|_| self.signing_in.is_none()) else { return };
+        let is_token = crate::track::uses_token(tracker);
         let (user, pass) = (self.login_user.read(cx).text.trim().to_string(), self.login_pass.read(cx).text.clone());
-        if user.is_empty() || pass.is_empty() {
+        if is_token {
+            if pass.trim().is_empty() {
+                return;
+            }
+        } else if user.is_empty() || pass.is_empty() {
             return;
         }
         self.signing_in = Some(tracker);
         self.track_note = format!("Signing in to {}…", crate::track::name(tracker));
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = cx.background_executor().spawn(async move { crate::track::password_login(tracker, &user, &pass) }).await;
+            let result = cx.background_executor().spawn(async move {
+                if is_token {
+                    crate::track::token_login(tracker, &pass)
+                } else {
+                    crate::track::password_login(tracker, &user, &pass)
+                }
+            }).await;
             let _ = this.update(cx, |this, cx| {
                 this.signing_in = None;
                 this.track_note = match result {
@@ -1105,12 +1125,20 @@ impl Render for Settings {
                 .child(small_button("folder-change", "Change", false).on_click(cx.listener(|this, _, _, cx| this.pick_downloads(cx))))
                 .children(custom.then(|| small_button("folder-reset", "Default", false).on_click({ let store = self.store.clone(); move |_, _, cx| set_downloads(&store, cx, |p| p.download_dir.clear()) }))),
         );
-        let (dl_conc, auto_del, auto_del_keep) = {
+        let (dl_conc, dl_page_conc, dl_skip_retry, dl_group_src, auto_del, auto_del_keep, auto_del_remove) = {
             let p = self.store.read(cx).prefs();
-            (if p.download_concurrency == 0 { 2 } else { p.download_concurrency }, p.auto_delete_read, p.auto_delete_keep_bookmarked)
+            (
+                if p.download_concurrency == 0 { 2 } else { p.download_concurrency },
+                if p.download_page_concurrency == 0 { 2 } else { p.download_page_concurrency },
+                p.download_skip_queue_retry,
+                p.download_group_by_source,
+                p.auto_delete_read,
+                p.auto_delete_keep_bookmarked,
+                p.auto_delete_on_remove,
+            )
         };
         let concurrency_row = row(
-            "Parallel downloads",
+            "Parallel chapter downloads",
             "How many chapters download simultaneously.",
             div().children([1u32, 2, 3, 4].map(|n| {
                 let store = self.store.clone();
@@ -1119,6 +1147,50 @@ impl Render for Settings {
                         crate::downloads::set_concurrency(n);
                         store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.download_concurrency = n));
                     })
+            })),
+        );
+        let page_conc_row = row(
+            "Concurrent page downloads",
+            "How many pages inside each chapter download at once.",
+            div().children([1u32, 2, 3].map(|n| {
+                let store = self.store.clone();
+                small_button(("dl-pconc", n as usize), n.to_string(), dl_page_conc == n)
+                    .on_click(move |_, _, cx| {
+                        crate::downloads::set_page_concurrency(n);
+                        store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.download_page_concurrency = n));
+                    })
+            })),
+        );
+        let skip_retry_row = row(
+            "Skip queue on retry",
+            "Move retried failed downloads straight to the front of the waiting queue.",
+            div().child(crate::ui::toggle_switch("dl-skip-retry-sw", dl_skip_retry, None).on_click({
+                let store = self.store.clone();
+                move |_, _, cx| {
+                    let next = !dl_skip_retry;
+                    crate::downloads::set_skip_queue_retry(next);
+                    store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.download_skip_queue_retry = next));
+                }
+            })),
+        );
+        let group_src_row = row(
+            "Group queue by source",
+            "Show download queue entries grouped under uppercase source headers.",
+            div().child(crate::ui::toggle_switch("dl-group-src-sw", dl_group_src, None).on_click({
+                let store = self.store.clone();
+                move |_, _, cx| {
+                    let next = !dl_group_src;
+                    crate::downloads::get(cx).update(cx, |d, cx| d.set_group_by_source(next, cx));
+                    store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.download_group_by_source = next));
+                }
+            })),
+        );
+        let auto_del_remove_row = row(
+            "Auto-delete on library removal",
+            "Remove a series' downloaded files after removing it from your library (once Undo expires).",
+            div().child(crate::ui::toggle_switch("adel-rm-sw", auto_del_remove, None).on_click({
+                let store = self.store.clone();
+                move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.auto_delete_on_remove = !auto_del_remove))
             })),
         );
         let auto_delete_row = row(
@@ -1367,13 +1439,27 @@ impl Render for Settings {
         );
         let paged_mode = !prefs.vertical_reader;
         let double = prefs.double_page;
-        let layout_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
-            small_button(id, label, double == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.double_page = value)))
+        let layout_auto = prefs.reader_page_layout == "auto";
+        let layout_chip = |id: &'static str, label: &'static str, auto: bool, value: bool, store: Entity<Store>| {
+            let active = if auto { layout_auto } else { !layout_auto && double == value };
+            small_button(id, label, active).on_click(move |_, _, cx| {
+                store.update(cx, |s, cx| s.edit_prefs(cx, |p| {
+                    if auto {
+                        p.reader_page_layout = "auto".into();
+                    } else {
+                        p.reader_page_layout.clear();
+                        p.double_page = value;
+                    }
+                }))
+            })
         };
         let page_layout = row(
             "Page layout",
-            "Show one page or two pages side by side in paged mode. Press D in the reader to toggle.",
-            div().child(layout_chip("layout-single", "Single", false, self.store.clone())).child(layout_chip("layout-double", "Double", true, self.store.clone())),
+            "Show one page, two side by side, or switch automatically on wide windows. Press D in the reader to toggle.",
+            div()
+                .child(layout_chip("layout-single", "Single", false, false, self.store.clone()))
+                .child(layout_chip("layout-double", "Double", false, true, self.store.clone()))
+                .child(layout_chip("layout-auto", "Auto", true, false, self.store.clone())),
         );
         let shifted = prefs.shift_pages;
         let page_offset = row(
@@ -1503,10 +1589,88 @@ impl Render for Settings {
         );
         let split_row = row(
             "Split wide spreads",
-            "Show double-page scans as two separate halves in single-page mode, respecting RTL/LTR.",
+            "Split landscape double-page scans into two halves in single-page and vertical modes, respecting RTL/LTR.",
             div().child(crate::ui::toggle_switch("split-sw", split_w, None).on_click({
                 let store = self.store.clone();
                 move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_split_wide = !split_w))
+            })),
+        );
+        let (rot_wide, dis_zin, dis_zout, tap_inv, tap_sml, v_zones, always_tr, force_hseek) = {
+            let p = self.store.read(cx).prefs();
+            (
+                p.reader_rotate_wide,
+                p.reader_disable_zoom_in,
+                p.reader_disable_zoom_out,
+                p.reader_tap_invert,
+                p.reader_tap_smaller,
+                p.reader_vertical_tap_zones.clone(),
+                p.reader_always_transition,
+                p.reader_force_horizontal_seekbar,
+            )
+        };
+        let rotate_row = row(
+            "Rotate wide pages",
+            "Rotate landscape spreads 90° clockwise to fill narrow or portrait windows better.",
+            div().child(crate::ui::toggle_switch("rot-wide-sw", rot_wide, None).on_click({
+                let store = self.store.clone();
+                move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_rotate_wide = !rot_wide))
+            })),
+        );
+        let zoom_in_lock_row = row(
+            "Disable zoom in",
+            "Prevent zooming pages above 100% (wheel, keys, pinch, or double-click).",
+            div().child(crate::ui::toggle_switch("zin-sw", dis_zin, None).on_click({
+                let store = self.store.clone();
+                move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_disable_zoom_in = !dis_zin))
+            })),
+        );
+        let zoom_out_lock_row = row(
+            "Disable zoom out",
+            "Prevent shrinking pages below 100%.",
+            div().child(crate::ui::toggle_switch("zout-sw", dis_zout, None).on_click({
+                let store = self.store.clone();
+                move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_disable_zoom_out = !dis_zout))
+            })),
+        );
+        let v_tap_row = row(
+            "Vertical tap zones",
+            "Optional click zones for scrolling up/down in vertical mode.",
+            div().children([("", "Off"), ("standard", "Standard"), ("kindle", "Kindle")].map(|(val, lbl)| {
+                let store = self.store.clone();
+                small_button(SharedString::from(format!("vtz-set-{lbl}")), lbl, v_zones == val)
+                    .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_vertical_tap_zones = val.to_string())))
+            })),
+        );
+        let tap_inv_row = row(
+            "Invert tap zones",
+            "Swap Prev and Next click directions in both paged and vertical modes.",
+            div().child(crate::ui::toggle_switch("tinv-sw", tap_inv, None).on_click({
+                let store = self.store.clone();
+                move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_tap_invert = !tap_inv))
+            })),
+        );
+        let tap_sml_row = row(
+            "Smaller tap zones",
+            "Shrink outer turn/scroll edges and enlarge the center Menu tap area.",
+            div().child(crate::ui::toggle_switch("tsml-sw", tap_sml, None).on_click({
+                let store = self.store.clone();
+                move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_tap_smaller = !tap_sml))
+            })),
+        );
+        let always_tr_row = row(
+            "Always show chapter transition",
+            "Show chapter transition cards with adjacent page previews instead of seamlessly appending next chapters.",
+            div().child(crate::ui::toggle_switch("alw-tr-sw", always_tr, None).on_click({
+                let store = self.store.clone();
+                move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_always_transition = !always_tr))
+            })),
+        );
+        let force_hseek_row = row(
+            "Force horizontal seekbar",
+            "Show the page scrubber horizontally along the bottom even in vertical scroll mode.",
+            div().child(crate::ui::toggle_switch("hseek-sw", force_hseek, None).on_click({
+                let store = self.store.clone();
+                move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_force_horizontal_seekbar = !force_hseek))
             })),
         );
         let zoom_start_row = row(
@@ -2139,7 +2303,7 @@ impl Render for Settings {
             let waiting = self.signing_in == Some(tracker);
             let (note, dot) = match &user {
                 Some(name) => (format!("Signed in as {name}"), OK),
-                None if waiting && crate::track::uses_password(tracker) => ("Signing in…".into(), BUSY),
+                None if waiting && (crate::track::uses_password(tracker) || crate::track::uses_token(tracker)) => ("Signing in…".into(), BUSY),
                 None if waiting => ("Waiting for the browser…".into(), BUSY),
                 None => ("Not signed in".to_string(), theme::faint()),
             };
@@ -2168,6 +2332,15 @@ impl Render for Settings {
                             i.placeholder = hint.into();
                             i.focus(window, cx)
                         });
+                        this.login_pass.update(cx, |i, _| i.placeholder = "Password".into());
+                        cx.notify();
+                    } else if crate::track::uses_token(tracker) {
+                        this.login_open = Some(tracker);
+                        this.track_note.clear();
+                        this.login_pass.update(cx, |i, cx| {
+                            i.placeholder = "Access / Bearer token".into();
+                            i.focus(window, cx)
+                        });
                         cx.notify();
                     } else {
                         this.sign_in(tracker, cx)
@@ -2175,13 +2348,19 @@ impl Render for Settings {
                 })),
             };
             let form = (self.login_open == Some(tracker) && user.is_none()).then(|| {
+                let is_token = crate::track::uses_token(tracker);
+                let help = crate::track::token_help(tracker);
                 div()
                     .pb(u(12.))
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(u(10.))
-                    .child(div().flex_1().min_w_0().child(self.login_user.clone()))
-                    .child(div().flex_1().min_w_0().child(self.login_pass.clone()))
+                    .when(!is_token, |d| d.child(div().flex_1().min_w(u(160.)).child(self.login_user.clone())))
+                    .child(div().flex_1().min_w(u(220.)).child(self.login_pass.clone()))
+                    .when_some(help, |d, (url, lbl)| {
+                        d.child(small_button(("tracker-help", tracker as usize), lbl, false).on_click(move |_, _, cx| cx.open_url(url)))
+                    })
                     .child(small_button("tracker-submit", "Sign in", true).on_click(cx.listener(|this, _, _, cx| this.password_sign_in(cx))))
                     .child(small_button("tracker-cancel", "Cancel", false).on_click(cx.listener(|this, _, _, cx| {
                         this.login_open = None;
@@ -2463,7 +2642,7 @@ impl Render for Settings {
                 })
             })),
         );
-        let tap_overlay_row = toggle("Show tap zones overlay", "Show subtle guides for left, center, and right click zones in paged mode.", prefs.reader_show_tap_zones, |p, v| p.reader_show_tap_zones = v);
+        let tap_overlay_row = toggle("Show tap zones overlay", "Show subtle guides for active click zones in paged and vertical modes.", prefs.reader_show_tap_zones, |p, v| p.reader_show_tap_zones = v);
         let time_fmt_row = row(
             "Time format",
             "Show clock times in History using 12-hour or 24-hour format.",
@@ -2562,9 +2741,9 @@ impl Render for Settings {
             );
         let sections: Vec<gpui::Div> = match self.page {
             0 => {
-                let paged = [Some(reading), paged_mode.then_some(page_layout), (paged_mode && double).then_some(page_offset), (paged_mode && double).then_some(invert_double_row), (paged_mode && double).then_some(center_margin_row), Some(page_spacing), paged_mode.then_some(split_row), Some(crop_row)];
+                let paged = [Some(reading), paged_mode.then_some(page_layout), (paged_mode && (double || layout_auto)).then_some(page_offset), (paged_mode && (double || layout_auto)).then_some(invert_double_row), (paged_mode && (double || layout_auto)).then_some(center_margin_row), Some(page_spacing), Some(split_row), Some(rotate_row), Some(crop_row)];
                 let display = [Some(reader_bg), paged_mode.then_some(reader_scale), (!paged_mode).then_some(column_width), (!paged_mode).then_some(smart_scale_row), (!paged_mode).then_some(side_pad_row), Some(reader_brightness), Some(reader_tint), warm_row];
-                let controls = [Some(tap_zones), paged_mode.then_some(tap_overlay_row), paged_mode.then_some(zoom_start_row), Some(keep_zoom_row), (!paged_mode).then_some(auto_scroll), (!paged_mode).then_some(vzoom_row), Some(preload_row), Some(mark_pct_row), Some(skip_row), Some(reader_skip_duplicates), Some(preserve_pos), Some(bottom_btns_row), Some(reader_hud)];
+                let controls = [Some(tap_zones), Some(v_tap_row), Some(tap_inv_row), Some(tap_sml_row), Some(tap_overlay_row), paged_mode.then_some(zoom_start_row), Some(keep_zoom_row), Some(zoom_in_lock_row), Some(zoom_out_lock_row), (!paged_mode).then_some(auto_scroll), (!paged_mode).then_some(vzoom_row), Some(preload_row), Some(mark_pct_row), Some(skip_row), Some(reader_skip_duplicates), Some(preserve_pos), Some(always_tr_row), Some(force_hseek_row), Some(bottom_btns_row), Some(reader_hud)];
                 vec![
                     section("Pages", "", many(paged.into_iter().flatten().collect())),
                     section("Webtoons & preloading", "", many(vec![webtoon, split_tall, aggressive, ahead])),
@@ -2587,7 +2766,7 @@ impl Render for Settings {
                 section("NSFW", "Based on the content warning each extension repo gives its extensions. A source the repo doesn't flag isn't hidden.", many(vec![nsfw_rows, nsfw_categories])),
             ],
             3 => {
-                let mut dl_rows = vec![downloads, location, kind, concurrency_row, auto_delete_row, del_manual_row, auto_delete_keep_row];
+                let mut dl_rows = vec![downloads, location, kind, concurrency_row, page_conc_row, skip_retry_row, group_src_row, auto_delete_row, del_manual_row, auto_delete_keep_row, auto_del_remove_row];
                 if let Some(ex) = excluded_cats_row {
                     dl_rows.push(ex);
                 }

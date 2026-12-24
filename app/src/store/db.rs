@@ -119,6 +119,8 @@ CREATE TABLE IF NOT EXISTS reader_prefs (
     key TEXT PRIMARY KEY REFERENCES series(key) ON DELETE CASCADE, mode TEXT NOT NULL, double_page INTEGER, shift_pages INTEGER, page_gap INTEGER, bg TEXT NOT NULL, scale TEXT NOT NULL, column_w INTEGER) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS reader_prefs_ext (
     key TEXT PRIMARY KEY REFERENCES series(key) ON DELETE CASCADE, crop_borders INTEGER, split_wide INTEGER, side_padding INTEGER, warm_strength INTEGER) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS reader_prefs_ext2 (
+    key TEXT PRIMARY KEY REFERENCES series(key) ON DELETE CASCADE, page_layout TEXT NOT NULL DEFAULT '', rotate_wide INTEGER) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS read_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, url TEXT NOT NULL, chapter_url TEXT NOT NULL, chapter_name TEXT NOT NULL, page INTEGER NOT NULL, pages INTEGER NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS read_events_at ON read_events(at DESC);
@@ -333,6 +335,19 @@ fn settings(d: &Data) -> Settings {
             ("webdav_url", text(&p.webdav_url)),
             ("webdav_user", text(&p.webdav_user)),
             ("webdav_pass", text(&p.webdav_pass)),
+            ("reader_page_layout", text(&p.reader_page_layout)),
+            ("reader_rotate_wide", flag(p.reader_rotate_wide)),
+            ("reader_disable_zoom_in", flag(p.reader_disable_zoom_in)),
+            ("reader_disable_zoom_out", flag(p.reader_disable_zoom_out)),
+            ("reader_tap_invert", flag(p.reader_tap_invert)),
+            ("reader_tap_smaller", flag(p.reader_tap_smaller)),
+            ("reader_vertical_tap_zones", text(&p.reader_vertical_tap_zones)),
+            ("reader_always_transition", flag(p.reader_always_transition)),
+            ("reader_force_horizontal_seekbar", flag(p.reader_force_horizontal_seekbar)),
+            ("download_page_concurrency", int(p.download_page_concurrency as i64)),
+            ("download_skip_queue_retry", flag(p.download_skip_queue_retry)),
+            ("download_group_by_source", flag(p.download_group_by_source)),
+            ("auto_delete_on_remove", flag(p.auto_delete_on_remove)),
             ("zoom", d.zoom.map_or(Sql::Null, |z| Sql::Real(z as f64))),
             ("solver_url", text(&d.solver_url)),
             ("page_cache_mb", opt(d.page_cache_mb)),
@@ -529,6 +544,19 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.webdav_url = txt("webdav_url", &p.webdav_url);
     p.webdav_user = txt("webdav_user", &p.webdav_user);
     p.webdav_pass = txt("webdav_pass", &p.webdav_pass);
+    p.reader_page_layout = txt("reader_page_layout", &p.reader_page_layout);
+    p.reader_rotate_wide = on("reader_rotate_wide", p.reader_rotate_wide);
+    p.reader_disable_zoom_in = on("reader_disable_zoom_in", p.reader_disable_zoom_in);
+    p.reader_disable_zoom_out = on("reader_disable_zoom_out", p.reader_disable_zoom_out);
+    p.reader_tap_invert = on("reader_tap_invert", p.reader_tap_invert);
+    p.reader_tap_smaller = on("reader_tap_smaller", p.reader_tap_smaller);
+    p.reader_vertical_tap_zones = txt("reader_vertical_tap_zones", &p.reader_vertical_tap_zones);
+    p.reader_always_transition = on("reader_always_transition", p.reader_always_transition);
+    p.reader_force_horizontal_seekbar = on("reader_force_horizontal_seekbar", p.reader_force_horizontal_seekbar);
+    p.download_page_concurrency = num("download_page_concurrency", p.download_page_concurrency as i64).clamp(0, 3) as u32;
+    p.download_skip_queue_retry = on("download_skip_queue_retry", p.download_skip_queue_retry);
+    p.download_group_by_source = on("download_group_by_source", p.download_group_by_source);
+    p.auto_delete_on_remove = on("auto_delete_on_remove", p.auto_delete_on_remove);
     d.zoom = match scalars.get("zoom") {
         Some(Sql::Real(z)) => Some(*z as f32),
         Some(Sql::Null) => None,
@@ -649,7 +677,7 @@ fn write_series(tx: &Transaction, key: &str, pos: usize, s: &Series) -> Res<()> 
         read.map(|p| p.pages as i64),
         read.map(|p| p.at),
     ])?;
-    for table in ["hidden_scanlators", "sent", "marks", "bookmarks", "chapter_progress", "series_categories", "sent_category_orders", "tracks", "reader_prefs", "reader_prefs_ext"] {
+    for table in ["hidden_scanlators", "sent", "marks", "bookmarks", "chapter_progress", "series_categories", "sent_category_orders", "tracks", "reader_prefs", "reader_prefs_ext", "reader_prefs_ext2"] {
         tx.prepare_cached(&format!("DELETE FROM {table} WHERE key = ?1"))?.execute([key])?;
     }
     let mut hidden = tx.prepare_cached("INSERT INTO hidden_scanlators(key, pos, name) VALUES(?1, ?2, ?3)")?;
@@ -723,6 +751,12 @@ fn write_series(tx: &Transaction, key: &str, pos: usize, s: &Series) -> Res<()> 
                 r.side_padding.map(i64::from),
                 r.warm_strength.map(i64::from),
             ])?;
+        }
+        if !r.page_layout.is_empty() || r.rotate_wide.is_some() {
+            tx.prepare_cached(
+                "INSERT INTO reader_prefs_ext2(key, page_layout, rotate_wide) VALUES(?1, ?2, ?3)",
+            )?
+            .execute(params![key, r.page_layout, r.rotate_wide.map(i64::from)])?;
         }
     }
     Ok(())
@@ -1006,6 +1040,8 @@ impl Db {
                         split_wide: None,
                         side_padding: None,
                         warm_strength: None,
+                        page_layout: String::new(),
+                        rotate_wide: None,
                     },
                 ))
             })?
@@ -1034,6 +1070,23 @@ impl Db {
                 rp.split_wide = split_wide;
                 rp.side_padding = side_padding;
                 rp.warm_strength = warm_strength;
+            }
+        }
+        for row in conn
+            .prepare("SELECT key, page_layout, rotate_wide FROM reader_prefs_ext2")?
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<i64>>(2)?.map(|v| v != 0),
+                ))
+            })?
+        {
+            let (key, page_layout, rotate_wide) = row?;
+            if let Some(&i) = index.get(key.as_str()) {
+                let rp = data.series[i].reader.get_or_insert_with(ReaderPrefs::default);
+                rp.page_layout = page_layout;
+                rp.rotate_wide = rotate_wide;
             }
         }
         let mut saved = HashMap::new();
@@ -1481,7 +1534,7 @@ mod tests {
             independent_chapters: false,
             history_cleared_at: 13,
             chapter_progress: [("/full/c1".to_string(), ChapterProgress { page: 4, pages: 20 })].into(),
-            reader: Some(ReaderPrefs { mode: "rtl".into(), double_page: Some(true), shift_pages: Some(false), page_gap: Some(8), bg: "black".into(), scale: "width".into(), column_w: Some(1100), crop_borders: Some(true), split_wide: Some(true), side_padding: Some(10), warm_strength: Some(40) }),
+            reader: Some(ReaderPrefs { mode: "rtl".into(), double_page: Some(true), shift_pages: Some(false), page_gap: Some(8), bg: "black".into(), scale: "width".into(), column_w: Some(1100), crop_borders: Some(true), split_wide: Some(true), side_padding: Some(10), warm_strength: Some(40), page_layout: "auto".into(), rotate_wide: Some(true) }),
         };
         Data {
             series: vec![series],
@@ -1621,6 +1674,19 @@ mod tests {
                 auto_link_tracker: true,
                 privacy_pin_hash: "abc".into(),
                 custom_themes_json: "[{\"id\":\"c\"}]".into(),
+                reader_page_layout: "auto".into(),
+                reader_rotate_wide: true,
+                reader_disable_zoom_in: true,
+                reader_disable_zoom_out: true,
+                reader_tap_invert: true,
+                reader_tap_smaller: true,
+                reader_vertical_tap_zones: "kindle".into(),
+                reader_always_transition: true,
+                reader_force_horizontal_seekbar: true,
+                download_page_concurrency: 3,
+                download_skip_queue_retry: true,
+                download_group_by_source: true,
+                auto_delete_on_remove: true,
             },
             sync: Config { host: "http://sync".into(), key: "k".into(), device_id: "d".into(), cursor: 15, v1_etag: "e".into() },
             repos: vec![Repo { url: "https://r.example/index.json".into(), name: "R".into(), key: "ab".repeat(32) }],
@@ -1845,6 +1911,19 @@ mod tests {
         expected.prefs.auto_link_tracker = false;
         expected.prefs.privacy_pin_hash.clear();
         expected.prefs.custom_themes_json.clear();
+        expected.prefs.reader_page_layout.clear();
+        expected.prefs.reader_rotate_wide = false;
+        expected.prefs.reader_disable_zoom_in = false;
+        expected.prefs.reader_disable_zoom_out = false;
+        expected.prefs.reader_tap_invert = false;
+        expected.prefs.reader_tap_smaller = false;
+        expected.prefs.reader_vertical_tap_zones.clear();
+        expected.prefs.reader_always_transition = false;
+        expected.prefs.reader_force_horizontal_seekbar = false;
+        expected.prefs.download_page_concurrency = 0;
+        expected.prefs.download_skip_queue_retry = false;
+        expected.prefs.download_group_by_source = false;
+        expected.prefs.auto_delete_on_remove = false;
         expected.series[0].reader = None;
         expected.categories[0].modified = 0;
         (expected.prefs.migrate_skip_chapters, expected.prefs.migrate_skip_categories, expected.prefs.migrate_delete_downloads) = (false, false, false);
