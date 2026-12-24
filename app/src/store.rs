@@ -1143,11 +1143,11 @@ pub struct Prefs {
     /// Windows Media OCR language tag ("", "ja", "ko", "en-US").
     #[serde(default)]
     pub ocr_lang: String,
-    /// App icon mode: "" (auto match theme dark/light), "dark" (True Black / dark glyph), "light" (Crisp Pearl / deep glyph).
+    /// App icon mode: "" (auto match theme dark/light), "dark", "light".
     #[serde(default)]
     pub app_icon_mode: String,
-    /// App icon style: "" (borderless rounded square), "glyph" (full-size gradient glyph), "glyph_flat" (full-size flat glyph).
-    /// Legacy `"round"` values fall back to borderless square.
+    /// App icon style: "" (borderless square), "bordered" (square with crisp rim), "glyph" (transparent text), "filled" (Violet Bloom).
+    /// Legacy `"round"` falls back to borderless square; legacy `"glyph_flat"` maps to `"glyph"`.
     #[serde(default)]
     pub app_icon_shape: String,
     /// When true, keeps the signature Violet palette instead of tinting the icon to match the app accent.

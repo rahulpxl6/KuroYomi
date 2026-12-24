@@ -1,4 +1,4 @@
-//! Dynamic Nano+ app icon renderer (`True Black` dark & `Crisp Pearl` light, borderless square & full-size transparent glyphs).
+//! Dynamic Nano+ app icon renderer (`Borderless`, `Bordered`, `Glyph Only`, and `Violet Bloom`).
 //!
 //! Renders crisp BGRA bitmaps from a single embedded `読` alpha mask (ink-normalized to `92%` fill)
 //! so the sidebar brand mark, About hero card, App Lock emblem, Appearance preview cards, and
@@ -12,13 +12,15 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 const GLYPH_MASK_PNG: &[u8] = include_bytes!("../assets/icons/yomi_glyph_mask.png");
 
-/// Default signature Violet palettes matching `#27B` (True Black), `#34B` (Crisp Pearl), and `G1`–`G4`.
+/// Default signature Violet palettes for dark, light, and bonus filled icons.
+pub const VIOLET_DARK_BORDER: u32 = 0x7256C4;
 pub const VIOLET_DARK_GLYPH_TOP: u32 = 0xC4B5FD;
 pub const VIOLET_DARK_GLYPH_BOT: u32 = 0x7C3AED;
-pub const VIOLET_DARK_FLAT: u32 = 0xA78BFA;
+pub const VIOLET_LIGHT_BORDER: u32 = 0xA78BFA;
 pub const VIOLET_LIGHT_GLYPH_TOP: u32 = 0x6D28D9;
 pub const VIOLET_LIGHT_GLYPH_BOT: u32 = 0x3B0764;
-pub const VIOLET_LIGHT_FLAT: u32 = 0x6D28D9;
+pub const VIOLET_FILLED_TOP: u32 = 0x7C3AED;
+pub const VIOLET_FILLED_BOT: u32 = 0x4C1D95;
 pub const VIOLET_ACCENT_ID: &str = "violet";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -62,49 +64,54 @@ impl IconMode {
     }
 }
 
-/// Icon presentation style (circle/round variants removed).
-/// Stored in the existing `app_icon_shape` pref; any legacy `"round"` value falls back to `Square`.
+/// Icon presentation style. Stored in the existing `app_icon_shape` pref for zero DB migration.
+/// Legacy `"round"` falls back to `Borderless`; legacy `"glyph_flat"` maps to `GlyphOnly`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum IconStyle {
-    Square,
-    GlyphGrad,
-    GlyphFlat,
+    Borderless,
+    Bordered,
+    GlyphOnly,
+    Filled,
 }
 
 impl IconStyle {
     pub fn from_pref(s: &str) -> Self {
         match s {
-            "glyph" => Self::GlyphGrad,
-            "glyph_flat" => Self::GlyphFlat,
-            _ => Self::Square,
+            "bordered" => Self::Bordered,
+            "glyph" | "glyph_flat" => Self::GlyphOnly,
+            "filled" => Self::Filled,
+            _ => Self::Borderless,
         }
     }
 
     pub fn pref_key(self) -> &'static str {
         match self {
-            Self::Square => "",
-            Self::GlyphGrad => "glyph",
-            Self::GlyphFlat => "glyph_flat",
+            Self::Borderless => "",
+            Self::Bordered => "bordered",
+            Self::GlyphOnly => "glyph",
+            Self::Filled => "filled",
         }
     }
 
-    pub fn is_glyph(self) -> bool {
-        !matches!(self, Self::Square)
+    pub fn is_universal(self) -> bool {
+        matches!(self, Self::GlyphOnly | Self::Filled)
     }
 
     fn as_u8(self) -> u8 {
         match self {
-            Self::Square => 0,
-            Self::GlyphGrad => 1,
-            Self::GlyphFlat => 2,
+            Self::Borderless => 0,
+            Self::Bordered => 1,
+            Self::GlyphOnly => 2,
+            Self::Filled => 3,
         }
     }
 
     fn from_u8(v: u8) -> Self {
         match v {
-            1 => Self::GlyphGrad,
-            2 => Self::GlyphFlat,
-            _ => Self::Square,
+            1 => Self::Bordered,
+            2 => Self::GlyphOnly,
+            3 => Self::Filled,
+            _ => Self::Borderless,
         }
     }
 }
@@ -113,19 +120,23 @@ impl IconStyle {
 pub struct IconPalette {
     pub bg_top: u32,
     pub bg_bot: u32,
+    pub border: u32,
     pub glyph_top: u32,
     pub glyph_bot: u32,
-    pub glyph_flat: u32,
+    pub filled_top: u32,
+    pub filled_bot: u32,
 }
 
-/// The 6 user-selected icon presets shown in Settings -> Appearance -> App icon (3 dark, 3 light).
+/// The 6 distinct icon presets arranged in a 3×2 grid in Settings -> Appearance -> App icon:
+/// - Row 1: `True Black` (borderless dark), `Crisp Pearl` (borderless light), `Glyph Only` (no bg)
+/// - Row 2: `True Black Rim` (bordered dark), `Crisp Pearl Rim` (bordered light), `Violet Bloom` (bonus filled)
 pub const PRESETS: &[(IconMode, IconStyle, &str, &str)] = &[
-    (IconMode::Dark, IconStyle::Square, "True Black", "Borderless"),
-    (IconMode::Dark, IconStyle::GlyphGrad, "Dark Gradient", "No bg · Grad"),
-    (IconMode::Dark, IconStyle::GlyphFlat, "Dark Flat", "No bg · Flat"),
-    (IconMode::Light, IconStyle::Square, "Crisp Pearl", "Borderless"),
-    (IconMode::Light, IconStyle::GlyphGrad, "Deep Gradient", "No bg · Grad"),
-    (IconMode::Light, IconStyle::GlyphFlat, "Deep Flat", "No bg · Flat"),
+    (IconMode::Dark, IconStyle::Borderless, "True Black", "Borderless"),
+    (IconMode::Light, IconStyle::Borderless, "Crisp Pearl", "Borderless"),
+    (IconMode::Auto, IconStyle::GlyphOnly, "Glyph Only", "No bg · Text"),
+    (IconMode::Dark, IconStyle::Bordered, "True Black Rim", "Bordered"),
+    (IconMode::Light, IconStyle::Bordered, "Crisp Pearl Rim", "Bordered"),
+    (IconMode::Auto, IconStyle::Filled, "Violet Bloom", "Bonus · Filled"),
 ];
 
 static MODE: AtomicU8 = AtomicU8::new(0);
@@ -170,54 +181,43 @@ pub fn active_accent_override() -> Option<u32> {
     }
 }
 
-/// Returns a subtle contrasting backing colour when a transparent glyph's polarity clashes
-/// with the active UI theme (so e.g. Deep Glyph never disappears on a dark About/Lock card).
-pub fn mismatch_backing() -> Option<u32> {
-    if !active_style().is_glyph() {
-        return None;
-    }
-    let ui_light = theme::is_light();
-    let icon_dark = resolved_is_dark();
-    if icon_dark && ui_light {
-        Some(0x14121C)
-    } else if !icon_dark && !ui_light {
-        Some(0xF4F1FA)
-    } else {
-        None
-    }
-}
-
 pub fn palette(is_dark: bool, accent_override: Option<u32>) -> IconPalette {
     match (is_dark, accent_override) {
         (true, None) => IconPalette {
             bg_top: 0x09070F,
             bg_bot: 0x020204,
+            border: VIOLET_DARK_BORDER,
             glyph_top: VIOLET_DARK_GLYPH_TOP,
             glyph_bot: VIOLET_DARK_GLYPH_BOT,
-            glyph_flat: VIOLET_DARK_FLAT,
+            filled_top: VIOLET_FILLED_TOP,
+            filled_bot: VIOLET_FILLED_BOT,
         },
         (false, None) => IconPalette {
             bg_top: 0xFFFFFF,
             bg_bot: 0xF3EFFF,
+            border: VIOLET_LIGHT_BORDER,
             glyph_top: VIOLET_LIGHT_GLYPH_TOP,
             glyph_bot: VIOLET_LIGHT_GLYPH_BOT,
-            glyph_flat: VIOLET_LIGHT_FLAT,
+            filled_top: VIOLET_FILLED_TOP,
+            filled_bot: VIOLET_FILLED_BOT,
         },
         (true, Some(accent)) => IconPalette {
-            // True-black AMOLED surface with a whisper of the active accent.
             bg_top: theme::mix(0x09080B, accent, 0.04),
             bg_bot: 0x020204,
+            border: theme::darken(accent, 0.25),
             glyph_top: theme::lighten(accent, 0.28),
             glyph_bot: theme::darken(accent, 0.26),
-            glyph_flat: accent,
+            filled_top: theme::darken(accent, 0.14),
+            filled_bot: theme::darken(accent, 0.44),
         },
         (false, Some(accent)) => IconPalette {
-            // Airy Crisp Pearl light surface with a high-contrast glyph.
             bg_top: 0xFFFFFF,
             bg_bot: theme::mix(0xFFFFFF, accent, 0.08),
+            border: theme::lighten(accent, 0.20),
             glyph_top: theme::darken(accent, 0.20),
             glyph_bot: theme::darken(accent, 0.52),
-            glyph_flat: theme::darken(accent, 0.20),
+            filled_top: theme::darken(accent, 0.14),
+            filled_bot: theme::darken(accent, 0.44),
         },
     }
 }
@@ -277,28 +277,36 @@ fn sdf_rounded_box(px: f32, py: f32, half: f32, radius: f32) -> f32 {
 }
 
 /// Renders an anti-aliased BGRA image (native order for both GPUI `RenderImage` and Win32 `HICON`).
-/// Mask is ink-normalized to `92%` of the canvas so transparent glyphs match Windows 11 taskbar
-/// icon height, while borderless squares downscale cleanly to `~70%` ink fill (`0.76`).
+/// Uses an extra-bold glyph scale (`0.86`) at small sizes (`<= 48px`) so Windows taskbar hover
+/// previews and title bars stay bold and legible.
 pub fn render_bgra(size: u32, is_dark: bool, style: IconStyle, accent_override: Option<u32>) -> Vec<u8> {
     let size = size.max(8);
     let pal = palette(is_dark, accent_override);
-    let bg_t = rgb_f(pal.bg_top);
-    let bg_b = rgb_f(pal.bg_bot);
-    let (gl_t, gl_b) = match style {
-        IconStyle::GlyphFlat => {
-            let flat = rgb_f(pal.glyph_flat);
-            (flat, flat)
-        }
-        IconStyle::Square | IconStyle::GlyphGrad => (rgb_f(pal.glyph_top), rgb_f(pal.glyph_bot)),
+    let (bg_t, bg_b, gl_t, gl_b, has_border) = match style {
+        IconStyle::Borderless => (rgb_f(pal.bg_top), rgb_f(pal.bg_bot), rgb_f(pal.glyph_top), rgb_f(pal.glyph_bot), false),
+        IconStyle::Bordered => (rgb_f(pal.bg_top), rgb_f(pal.bg_bot), rgb_f(pal.glyph_top), rgb_f(pal.glyph_bot), true),
+        IconStyle::GlyphOnly => (rgb_f(0), rgb_f(0), rgb_f(pal.glyph_top), rgb_f(pal.glyph_bot), false),
+        IconStyle::Filled => (rgb_f(pal.filled_top), rgb_f(pal.filled_bot), rgb_f(0xFFFFFF), rgb_f(0xFFFFFF), false),
     };
+    let bdr = rgb_f(pal.border);
     let mask = glyph_mask();
 
     let s = size as f32;
     let half = s * 0.5;
     let radius = 236.0 / 1024.0 * s;
+    let border_w = if has_border {
+        (30.0 / 1024.0 * s).max(1.5)
+    } else {
+        0.0
+    };
     let glyph_scale = match style {
-        IconStyle::Square => 0.76,
-        IconStyle::GlyphGrad | IconStyle::GlyphFlat => 1.0,
+        IconStyle::GlyphOnly => 1.0,
+        IconStyle::Borderless | IconStyle::Filled => {
+            if size <= 48 { 0.86 } else { 0.76 }
+        }
+        IconStyle::Bordered => {
+            if size <= 48 { 0.80 } else { 0.71 }
+        }
     };
 
     let mut out = vec![0u8; (size * size * 4) as usize];
@@ -313,23 +321,27 @@ pub fn render_bgra(size: u32, is_dark: bool, style: IconStyle, accent_override: 
             let mu = (vx - 0.5) / glyph_scale + 0.5;
             let g_a = sample_mask(mask, mu, mv);
 
-            let (rgb, alpha) = match style {
-                IconStyle::Square => {
-                    let dx = (x as f32 + 0.5) - half;
-                    let dist = sdf_rounded_box(dx, dy, half - 0.5, radius);
-                    let shape_a = (0.5 - dist).clamp(0.0, 1.0);
-                    if shape_a <= 0.001 {
-                        continue;
-                    }
-                    let c = if g_a > 0.001 { lerp3(bg_c, gl_c, g_a) } else { bg_c };
-                    (c, shape_a)
+            let (rgb, alpha) = if style == IconStyle::GlyphOnly {
+                if g_a <= 0.001 {
+                    continue;
                 }
-                IconStyle::GlyphGrad | IconStyle::GlyphFlat => {
-                    if g_a <= 0.001 {
-                        continue;
-                    }
-                    (gl_c, g_a)
+                (gl_c, g_a)
+            } else {
+                let dx = (x as f32 + 0.5) - half;
+                let dist = sdf_rounded_box(dx, dy, half - 0.5, radius);
+                let shape_a = (0.5 - dist).clamp(0.0, 1.0);
+                if shape_a <= 0.001 {
+                    continue;
                 }
+                let mut c = bg_c;
+                if has_border {
+                    let bdr_a = (dist + border_w + 0.5).clamp(0.0, 1.0);
+                    c = lerp3(c, bdr, bdr_a);
+                }
+                if g_a > 0.001 {
+                    c = lerp3(c, gl_c, g_a);
+                }
+                (c, shape_a)
             };
 
             let idx = ((y * size + x) * 4) as usize;
@@ -367,14 +379,10 @@ pub fn active_image(size: u32) -> Arc<RenderImage> {
     preview_image(size, resolved_is_dark(), active_style(), active_accent_override())
 }
 
-/// Borderless glyph image for the sidebar top header: matches the active flat/gradient glyph feel
-/// while always staying high-contrast against the live UI theme (dark or light).
+/// Borderless glyph image for the sidebar top header: always transparent and high-contrast
+/// against the live UI theme (dark or light).
 pub fn sidebar_image(size: u32) -> Arc<RenderImage> {
-    let style = match active_style() {
-        IconStyle::GlyphFlat => IconStyle::GlyphFlat,
-        IconStyle::Square | IconStyle::GlyphGrad => IconStyle::GlyphGrad,
-    };
-    preview_image(size, !theme::is_light(), style, active_accent_override())
+    preview_image(size, !theme::is_light(), IconStyle::GlyphOnly, active_accent_override())
 }
 
 #[cfg(windows)]
@@ -427,7 +435,6 @@ fn make_hicon(size: u32, is_dark: bool, style: IconStyle, accent: Option<u32>) -
         bmiHeader: BITMAPINFOHEADER {
             biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
             biWidth: size as i32,
-            // Negative height creates a top-down DIB so row 0 matches our pixel buffer.
             biHeight: -(size as i32),
             biPlanes: 1,
             biBitCount: 32,
@@ -444,7 +451,6 @@ fn make_hicon(size: u32, is_dark: bool, style: IconStyle, accent: Option<u32>) -
             return None;
         }
         std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits as *mut u8, pixels.len());
-        // Zeroed 1-bpp AND mask lets Windows DWM composite strictly using the 32-bit alpha channel.
         let mask_stride = (size.div_ceil(16) * 2) as usize;
         let zeros = vec![0u8; mask_stride * size as usize];
         let hbm_mask = CreateBitmap(size as i32, size as i32, 1, 1, Some(zeros.as_ptr() as *const _));
@@ -467,57 +473,54 @@ mod tests {
     use super::*;
 
     #[test]
-    fn borderless_square_and_glyphs_render_expected_alpha() {
-        for style in [IconStyle::Square, IconStyle::GlyphGrad, IconStyle::GlyphFlat] {
-            let buf = render_bgra(64, true, style, None);
-            assert_eq!(buf.len(), 64 * 64 * 4);
-            // Outer top-left corner must be transparent for every style.
+    fn all_four_styles_render_expected_edges_and_alpha() {
+        for style in [IconStyle::Borderless, IconStyle::Bordered, IconStyle::GlyphOnly, IconStyle::Filled] {
+            let buf = render_bgra(128, true, style, None);
+            assert_eq!(buf.len(), 128 * 128 * 4);
+            // Outer top-left corner must always be transparent.
             assert_eq!(buf[3], 0, "corner alpha should be 0 for {:?}", style);
-            // Center of canvas should hit either the solid glyph or opaque card fill.
-            let c = ((32 * 64 + 32) * 4) as usize;
-            if style == IconStyle::Square {
-                assert_eq!(buf[c + 3], 255);
-            }
         }
-        // Borderless square must not have a bright violet border pixel near its left middle edge.
-        let sq = render_bgra(128, true, IconStyle::Square, None);
-        let edge = ((64 * 128 + 2) * 4) as usize;
-        assert_eq!(sq[edge + 3], 255);
-        assert!(sq[edge] < 32 && sq[edge + 1] < 32 && sq[edge + 2] < 32, "square edge should be borderless black");
-        // Glyph-only must have transparent background inside the rounded box margin too.
-        let gl = render_bgra(128, true, IconStyle::GlyphGrad, None);
-        assert_eq!(gl[edge + 3], 0, "glyph-only margin must stay transparent");
-        // At least one pixel in the glyph must be opaque violet.
+        // Borderless edge stays dark black; Bordered edge carries the violet rim.
+        let edge = ((64 * 128 + 1) * 4) as usize;
+        let bl = render_bgra(128, true, IconStyle::Borderless, None);
+        assert_eq!(bl[edge + 3], 255);
+        assert!(bl[edge] < 32 && bl[edge + 1] < 32 && bl[edge + 2] < 32);
+
+        let bd = render_bgra(128, true, IconStyle::Bordered, None);
+        assert_eq!(bd[edge + 3], 255);
+        assert!(bd[edge] > 120, "bordered edge should show violet rim, got B={}", bd[edge]);
+
+        // Glyph-only stays transparent in margin and opaque in ink.
+        let gl = render_bgra(128, true, IconStyle::GlyphOnly, None);
+        assert_eq!(gl[edge + 3], 0);
         assert!(gl.chunks_exact(4).any(|p| p[3] == 255 && p[0] > 100));
+
+        // Filled Violet Bloom renders opaque purple with white glyph pixels.
+        let fl = render_bgra(128, true, IconStyle::Filled, None);
+        assert_eq!(fl[edge + 3], 255);
+        assert!(fl.chunks_exact(4).any(|p| p[3] == 255 && p[0] > 240 && p[1] > 240 && p[2] > 240));
     }
 
     #[test]
     fn fixed_and_accent_palettes_differ_cleanly() {
         let violet_dark = palette(true, None);
-        assert_eq!(violet_dark.bg_top, 0x09070F);
-        assert_eq!(violet_dark.glyph_flat, VIOLET_DARK_FLAT);
-        let emerald_dark = palette(true, Some(0x34D399));
-        assert_ne!(emerald_dark.glyph_flat, violet_dark.glyph_flat);
-        let violet_light = palette(false, None);
-        assert_eq!(violet_light.bg_top, 0xFFFFFF);
-        assert_eq!(violet_light.glyph_flat, VIOLET_LIGHT_FLAT);
+        assert_eq!(violet_dark.border, VIOLET_DARK_BORDER);
+        assert_eq!(violet_dark.filled_top, VIOLET_FILLED_TOP);
+        let emerald = palette(true, Some(0x34D399));
+        assert_ne!(emerald.border, violet_dark.border);
+        assert_ne!(emerald.filled_top, violet_dark.filled_top);
     }
 
     #[test]
-    fn presets_and_legacy_round_pref_map_cleanly() {
+    fn presets_and_legacy_prefs_map_cleanly() {
         assert_eq!(PRESETS.len(), 6);
-        assert_eq!(IconStyle::from_pref("round"), IconStyle::Square);
-        configure("", "round", false);
+        assert_eq!(IconStyle::from_pref("round"), IconStyle::Borderless);
+        assert_eq!(IconStyle::from_pref("glyph_flat"), IconStyle::GlyphOnly);
+        configure("", "bordered", false);
         assert_eq!(active_mode(), IconMode::Auto);
-        assert_eq!(active_style(), IconStyle::Square);
-        assert!(!uses_fixed_accent());
-        configure("light", "glyph_flat", true);
-        assert_eq!(active_mode(), IconMode::Light);
-        assert_eq!(active_style(), IconStyle::GlyphFlat);
+        assert_eq!(active_style(), IconStyle::Bordered);
+        configure("", "filled", true);
+        assert_eq!(active_style(), IconStyle::Filled);
         assert!(uses_fixed_accent());
-        assert!(!resolved_is_dark());
-        configure("dark", "glyph", true);
-        assert_eq!(active_style(), IconStyle::GlyphGrad);
-        assert!(resolved_is_dark());
     }
 }

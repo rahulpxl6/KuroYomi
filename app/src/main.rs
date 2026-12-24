@@ -1804,24 +1804,11 @@ impl Root {
                                         .flex_col()
                                         .items_center()
                                         .gap(u(10.))
-                                        .child({
-                                            let img = gpui::img(app_icon::active_image(128))
+                                        .child(
+                                            gpui::img(app_icon::active_image(128))
                                                 .flex_none()
-                                                .size(u(56.));
-                                            if let Some(bg) = app_icon::mismatch_backing() {
-                                                div()
-                                                    .size(u(66.))
-                                                    .rounded(u(14.))
-                                                    .bg(rgb(bg))
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .child(img)
-                                                    .into_any_element()
-                                            } else {
-                                                img.into_any_element()
-                                            }
-                                        })
+                                                .size(u(60.)),
+                                        )
                                         .child(
                                             div()
                                                 .flex()
