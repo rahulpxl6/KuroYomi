@@ -462,7 +462,7 @@ impl Root {
                     .child(
                         gpui::img(crate::app_icon::sidebar_image(64))
                             .flex_none()
-                            .size(u(24.)),
+                            .size(u(21.)),
                     )
                     .when(!narrow, |d| {
                         d.child(

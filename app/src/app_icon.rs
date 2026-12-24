@@ -1,6 +1,6 @@
 //! Dynamic Nano+ app icon renderer (`True Black` dark & `Crisp Pearl` light, borderless square & full-size transparent glyphs).
 //!
-//! Renders crisp BGRA bitmaps from a single embedded `読` alpha mask (`880px` on `1024×1024`)
+//! Renders crisp BGRA bitmaps from a single embedded `読` alpha mask (ink-normalized to `92%` fill)
 //! so the sidebar brand mark, About hero card, App Lock emblem, Appearance preview cards, and
 //! live Windows window/taskbar icon (`WM_SETICON`) stay pixel-accurate and switch instantaneously.
 
@@ -277,8 +277,8 @@ fn sdf_rounded_box(px: f32, py: f32, half: f32, radius: f32) -> f32 {
 }
 
 /// Renders an anti-aliased BGRA image (native order for both GPUI `RenderImage` and Win32 `HICON`).
-/// Mask is generated at `880px` on `1024×1024`, so glyph-only renders at 1:1 and borderless square
-/// downscales crisply to `600px` with zero upscaling blur.
+/// Mask is ink-normalized to `92%` of the canvas so transparent glyphs match Windows 11 taskbar
+/// icon height, while borderless squares downscale cleanly to `~70%` ink fill (`0.76`).
 pub fn render_bgra(size: u32, is_dark: bool, style: IconStyle, accent_override: Option<u32>) -> Vec<u8> {
     let size = size.max(8);
     let pal = palette(is_dark, accent_override);
@@ -297,7 +297,7 @@ pub fn render_bgra(size: u32, is_dark: bool, style: IconStyle, accent_override: 
     let half = s * 0.5;
     let radius = 236.0 / 1024.0 * s;
     let glyph_scale = match style {
-        IconStyle::Square => 600.0 / 880.0,
+        IconStyle::Square => 0.76,
         IconStyle::GlyphGrad | IconStyle::GlyphFlat => 1.0,
     };
 

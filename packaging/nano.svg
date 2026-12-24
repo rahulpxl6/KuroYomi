@@ -10,5 +10,5 @@
     </linearGradient>
   </defs>
   <rect x="0" y="0" width="512" height="512" rx="118" fill="url(#bg)"/>
-  <text x="256" y="256" dy="0.35em" text-anchor="middle" font-family="'Yu Gothic UI', 'Yu Gothic', 'Noto Sans CJK JP', 'Hiragino Sans', sans-serif" font-weight="700" font-size="300" fill="url(#glyph)">&#x8AAD;</text>
+  <text x="256" y="256" dy="0.35em" text-anchor="middle" font-family="'Yu Gothic UI', 'Yu Gothic', 'Noto Sans CJK JP', 'Hiragino Sans', sans-serif" font-weight="700" font-size="390" fill="url(#glyph)">&#x8AAD;</text>
 </svg>
