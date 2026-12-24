@@ -60,7 +60,7 @@ impl Segmented {
         let indicator = measured.then(|| {
             let to = spots[self.selected.min(spots.len() - 1)];
             let from = origin.unwrap_or(to);
-            div().absolute().top_0().bottom_0().rounded(u(16.)).bg(rgb(theme::text())).with_animation(
+            div().absolute().top_0().bottom_0().rounded(u(crate::ui::SEG_INNER_H / 2.)).bg(rgb(theme::text())).with_animation(
                 SharedString::from(format!("{id}-slide-{}", self.moves)),
                 Animation::new(MOVE).with_easing(gpui::ease_out_quint()),
                 move |d, t| d.left(px(from.0 + (to.0 - from.0) * t)).w(px(from.1 + (to.1 - from.1) * t)),
@@ -77,13 +77,14 @@ impl Segmented {
             let on_pick = on_pick.clone();
             let item = div()
                 .id(SharedString::from(format!("{id}-option-{i}")))
-                .h(u(32.))
-                .px(u(14.))
-                .rounded(u(16.))
+                .h(u(crate::ui::SEG_INNER_H))
+                .px(u(12.))
+                .rounded(u(crate::ui::SEG_INNER_H / 2.))
                 .flex()
                 .items_center()
                 .flex_none()
-                .text_size(u(13.))
+                .font_family(crate::fonts::sans())
+                .text_size(u(12.5))
                 .cursor_pointer()
                 .when(on, |d| d.font_weight(FontWeight::SEMIBOLD))
                 // Until the first layout is measured, the chosen option paints its own highlight.
@@ -104,7 +105,7 @@ impl Segmented {
         });
         let store = self.spots.clone();
         let has_indicator = indicator.is_some();
-        div().flex_none().p_1().rounded(u(20.)).border_1().border_color(rgb(theme::line())).child(
+        div().flex_none().p(u(3.)).rounded(u(crate::ui::CTRL_H / 2.)).bg(rgb(theme::surface())).border_1().border_color(rgb(theme::rule())).child(
             div()
                 .relative()
                 .flex()

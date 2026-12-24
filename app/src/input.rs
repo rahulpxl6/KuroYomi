@@ -924,9 +924,9 @@ impl Render for TextInput {
                 cx.notify();
             }))
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.focus(window, cx)))
-            .h(u(if self.compact { 30. } else { 40. }))
-            .px(u(if self.compact { 12. } else { 16. }))
-            .rounded(u(if self.compact { 15. } else { 20. }))
+            .h(u(if self.compact { crate::ui::BTN_H } else { crate::ui::CTRL_H }))
+            .px(u(if self.compact { 12. } else { 14. }))
+            .rounded(u(if self.compact { crate::ui::BTN_H / 2. } else { crate::ui::CTRL_H / 2. }))
             .border_1()
             .border_color(rgb(if focused { theme::mix(theme::line(), theme::text(), 0.35) } else { theme::line() }))
             .bg(rgb(theme::mix(theme::bg(), theme::surface(), 0.45)))

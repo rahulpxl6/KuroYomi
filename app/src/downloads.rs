@@ -573,7 +573,7 @@ impl gpui::Render for Downloads {
             (n, f, false) => format!("{n} in queue · {f} failed"),
         };
         let button = |id: &'static str, label: &'static str| {
-            div().id(id).h(u(32.)).px(u(14.)).rounded(u(16.)).border_1().border_color(rgb(theme::line())).flex().items_center().text_size(u(13.)).text_color(rgb(theme::muted())).cursor_pointer().hover(|s| s.bg(rgb(theme::hover())).text_color(rgb(theme::text()))).child(label)
+            ui::action_button(id, label, ui::ButtonTone::Secondary)
         };
         let running_front = self.running;
         let rows = self.queue.iter().enumerate().map(|(i, job)| {

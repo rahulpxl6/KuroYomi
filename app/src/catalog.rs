@@ -354,12 +354,13 @@ impl Catalog {
         let errors = self.registry.read(cx).index_errors.clone();
         let rows = repos.into_iter().map(|repo| {
             let url = repo.url.clone();
+            let copy_url = repo.url.clone();
             let error = errors.iter().find(|e| e.starts_with(&format!("{}: ", repo.name))).cloned();
             div()
                 .py(u(10.))
                 .flex()
                 .items_center()
-                .gap_4()
+                .gap_3()
                 .border_b_1()
                 .border_color(rgb(theme::rule()))
                 .child(
@@ -375,7 +376,10 @@ impl Catalog {
                         .child(div().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child(format!("signed by {}…", &repo.key[..16])))
                         .children(error.map(|e| div().text_size(u(13.)).text_color(rgb(theme::accent_text())).child(e))),
                 )
-                .child(small_button(SharedString::from(format!("rm-repo-{url}")), "Remove", false).on_click(cx.listener(move |this, _, _, cx| {
+                .child(crate::ui::action_button_compact(SharedString::from(format!("cp-repo-{url}")), "Copy URL", crate::ui::ButtonTone::Secondary).on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_url.clone()));
+                }))
+                .child(crate::ui::action_button_compact(SharedString::from(format!("rm-repo-{url}")), "Remove", crate::ui::ButtonTone::Danger).on_click(cx.listener(move |this, _, _, cx| {
                     let url = url.clone();
                     this.store.update(cx, |s, cx| s.remove_repo(&url, cx));
                     this.refresh(cx);
@@ -745,40 +749,12 @@ impl Catalog {
 }
 
 pub fn chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, on: bool) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .h(u(26.))
-        .px(u(10.))
-        .rounded(u(13.))
-        .flex()
-        .items_center()
-        .border_1()
-        .font_family(crate::fonts::mono())
-        .text_size(u(12.))
-        .cursor_pointer()
-        .when(on, |d| d.bg(rgb(theme::text())).border_color(rgb(theme::text())).text_color(rgb(theme::on(theme::text()))))
-        .when(!on, |d| d.border_color(rgb(theme::line())).text_color(rgb(theme::muted())).hover(|s| s.bg(rgb(theme::hover()))))
-        .child(label.into())
+    crate::ui::filter_chip(id, label, on)
 }
 
 pub fn small_button(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>, primary: bool) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .h(u(30.))
-        .px(u(14.))
-        .rounded(u(15.))
-        .flex()
-        .items_center()
-        .text_size(u(13.))
-        .cursor_pointer()
-        .border_1()
-        .border_color(rgb(theme::line()))
-        .text_color(rgb(if primary { theme::accent_text() } else { theme::muted() }))
-        .font_weight(if primary { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
-        .hover(|s| s.bg(rgb(theme::hover())))
-        .child(label.into())
+    let tone = if primary { crate::ui::ButtonTone::AccentText } else { crate::ui::ButtonTone::Secondary };
+    crate::ui::action_button(id, label, tone)
 }
 
 fn row_key(e: &Ext) -> String {
@@ -863,9 +839,9 @@ impl Render for Catalog {
 
         let repos = self.store.read(cx).repos().len();
         let note = match repos {
-            0 => format!("{} installed · no repos yet", self.installed.len()),
-            1 => format!("{} installed · {} in 1 repo", self.installed.len(), self.index_len),
-            n => format!("{} installed · {} in {n} repos", self.installed.len(), self.index_len),
+            0 => "no repos yet".into(),
+            1 => format!("{} available in 1 repo", self.index_len),
+            n => format!("{} available in {n} repos", self.index_len),
         };
 
         let mut items = vec![];
@@ -928,21 +904,21 @@ impl Render for Catalog {
                         .pt(u(16.))
                         .flex()
                         .flex_wrap()
-                        .gap(u(6.))
-                        .child(chip("lang-any", "all languages", lang.is_none()).on_click(cx.listener(|this, _, _, cx| {
+                        .gap(u(4.))
+                        .child(crate::ui::scope_tab("lang-any", "All languages", None, lang.is_none()).on_click(cx.listener(|this, _, _, cx| {
                             this.lang = None;
                             cx.notify();
                         })))
                         .children(top.iter().map(|l| {
                             let on = lang.as_deref() == Some(l.as_str());
                             let l_click = l.clone();
-                            chip(SharedString::from(format!("filter-{l}")), l.clone(), on).on_click(cx.listener(move |this, _, _, cx| {
+                            crate::ui::scope_tab(SharedString::from(format!("filter-{l}")), l.clone(), None, on).on_click(cx.listener(move |this, _, _, cx| {
                                 this.lang = if on { None } else { Some(l_click.clone()) };
                                 cx.notify();
                             }))
                         }))
-                        .child(div().w(u(12.)))
-                        .child(chip("nsfw", "show 18+", nsfw).on_click(cx.listener(|this, _, _, cx| {
+                        .child(div().w(u(10.)))
+                        .child(chip("nsfw", "Show 18+", nsfw).on_click(cx.listener(|this, _, _, cx| {
                             this.nsfw = !this.nsfw;
                             cx.notify();
                         }))),
