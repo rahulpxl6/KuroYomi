@@ -43,18 +43,30 @@ class NetworkHelper(context: Context) {
     /** cf_clearance only works with the user agent that earned it. */
     val userAgents = UserAgentOverrides(File(context.filesDir, "useragents.txt"))
 
+    val doh = DynamicDohDns()
+    val dataSaver = DataSaverInterceptor()
+    private val httpCache = Cache(File(context.cacheDir, "network"), 5L * 1024 * 1024)
+
     // keiyoushi's shared code looks for these three interceptors by name and adds its own gzip and brotli handling.
     val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .callTimeout(2, TimeUnit.MINUTES)
-        .cache(Cache(File(context.cacheDir, "network"), 5L * 1024 * 1024))
+        .dns(doh)
+        .cache(httpCache)
         .addInterceptor(UncaughtExceptionInterceptor())
         .addInterceptor(UserAgentInterceptor())
+        .addInterceptor(dataSaver)
         .addInterceptor(CloudflareInterceptor())
         .addNetworkInterceptor(userAgents) // last, so it wins over whatever the extension set
         .cookieJar(cookieJar)
         .build()
+
+    fun clearAll() {
+        cookieJar.clear()
+        userAgents.clear()
+        runCatching { httpCache.evictAll() }
+    }
 
     companion object {
         const val USER_AGENT =
@@ -101,6 +113,11 @@ class UserAgentOverrides(private val file: File) : okhttp3.Interceptor {
 
     fun forHost(host: String): String? =
         generateSequence(host) { h -> h.substringAfter('.', "").takeIf { it.contains('.') } }.firstNotNullOfOrNull { byHost[it] }
+
+    fun clear() {
+        byHost.clear()
+        runCatching { file.delete() }
+    }
 
     override fun intercept(chain: okhttp3.Interceptor.Chain): okhttp3.Response {
         val req = chain.request()
@@ -170,6 +187,12 @@ class HostCookieJar(private val file: File) : okhttp3.CookieJar {
     fun add(url: HttpUrl, setCookies: List<String>) =
         saveFromResponse(url, setCookies.map { okhttp3.Cookie.parse(url, it) ?: throw IllegalArgumentException("bad cookie: $it") })
 
+    @Synchronized
+    fun clear() {
+        cookies.clear()
+        runCatching { file.delete() }
+    }
+
     private fun persist() {
         val tmp = File(file.path + ".tmp")
         tmp.writeText(
@@ -177,6 +200,78 @@ class HostCookieJar(private val file: File) : okhttp3.CookieJar {
                 .joinToString("") { "${if (it.secure) "https" else "http"}://${it.domain}${it.path}\t$it\n" },
         )
         java.nio.file.Files.move(tmp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+    }
+}
+
+class DynamicDohDns : okhttp3.Dns {
+    @Volatile
+    var endpoint: String? = null
+    private val resolverClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .build()
+    }
+    private val answerRe = Regex(""""data"\s*:\s*"([0-9a-fA-F:.]+)"""")
+
+    override fun lookup(hostname: String): List<java.net.InetAddress> {
+        val url = endpoint?.takeIf { it.startsWith("https://") } ?: return okhttp3.Dns.SYSTEM.lookup(hostname)
+        if (hostname == "localhost" || hostname.startsWith("127.") || hostname == "::1") {
+            return okhttp3.Dns.SYSTEM.lookup(hostname)
+        }
+        return runCatching {
+            val sep = if ('?' in url) '&' else '?'
+            val req = Request.Builder()
+                .url("$url${sep}name=${java.net.URLEncoder.encode(hostname, "UTF-8")}&type=A")
+                .header("Accept", "application/dns-json")
+                .build()
+            resolverClient.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return okhttp3.Dns.SYSTEM.lookup(hostname)
+                val body = res.body.string()
+                val ips = answerRe.findAll(body)
+                    .mapNotNull { runCatching { java.net.InetAddress.getByName(it.groupValues[1]) }.getOrNull() }
+                    .toList()
+                ips.ifEmpty { okhttp3.Dns.SYSTEM.lookup(hostname) }
+            }
+        }.getOrElse { okhttp3.Dns.SYSTEM.lookup(hostname) }
+    }
+}
+
+class DataSaverInterceptor : okhttp3.Interceptor {
+    @Volatile
+    var enabled: Boolean = false
+    @Volatile
+    var quality: Int = 65
+    @Volatile
+    var proxyPrefix: String = ""
+
+    override fun intercept(chain: okhttp3.Interceptor.Chain): okhttp3.Response {
+        val req = chain.request()
+        if (!enabled || req.method != "GET") return chain.proceed(req)
+        val accept = req.header("Accept").orEmpty()
+        val path = req.url.encodedPath.lowercase()
+        val looksImage = accept.contains("image/") ||
+            path.endsWith(".jpg") || path.endsWith(".jpeg") || path.endsWith(".png") || path.endsWith(".webp")
+        if (!looksImage) return chain.proceed(req)
+        val prefix = proxyPrefix.trim()
+        if (prefix.isEmpty() || !prefix.startsWith("http")) return chain.proceed(req)
+        val target = req.url.toString()
+        if (target.startsWith(prefix)) return chain.proceed(req)
+        val rewritten = if (prefix.contains("{url}")) {
+            prefix.replace("{url}", java.net.URLEncoder.encode(target, "UTF-8"))
+                .replace("{q}", quality.coerceIn(40, 90).toString())
+        } else {
+            val sep = if (prefix.contains('?')) '&' else '?'
+            "$prefix${sep}url=${java.net.URLEncoder.encode(target, "UTF-8")}&q=${quality.coerceIn(40, 90)}&output=webp"
+        }
+        return runCatching {
+            val next = req.newBuilder().url(rewritten).build()
+            val res = chain.proceed(next)
+            if (res.isSuccessful) res else {
+                res.close()
+                chain.proceed(req)
+            }
+        }.getOrElse { chain.proceed(req) }
     }
 }
 

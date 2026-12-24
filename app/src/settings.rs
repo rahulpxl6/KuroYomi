@@ -157,6 +157,18 @@ const SETTING_INDEX: &[(&str, &str, usize)] = &[
     ("Discord Rich Presence", "rpc ipc local status reading application id client id", 4),
     ("SyncYomi", "sync devices server host api key", 4),
     ("Backup & restore", "tachibk mihon json native versioned export import auto schedule", 4),
+    ("Windows Hello & App Lock", "fingerprint biometric pin lock idle dpapi encryption security", 2),
+    ("CBZ archive password", "aes encryption password cbz download security", 3),
+    ("Google Drive backup", "cloud oauth token drive upload restore backup", 4),
+    ("Self-hosted Komga Kavita Suwayomi", "server enhanced tracker api key connect", 4),
+    ("SyncYomi QR pairing", "qr code scan pair mobile phone json", 4),
+    ("Continuous WebDAV sync", "auto sync background cloud nextcloud", 4),
+    ("DNS-over-HTTPS (DoH)", "cloudflare google quad9 adguard dns privacy", 5),
+    ("Data Saver compression", "bandwidth jpeg quality proxy wsrv images", 5),
+    ("Clear cookies & WebView data", "cookies cache reset logout cloudflare", 5),
+    ("Diagnostic bundle & log level", "zip logs debug warn error redact export", 5),
+    ("MangaDex auto-renew auth", "oauth refresh token mangadex renew", 5),
+    ("OCR language (Windows Media OCR)", "japanese korean english yomitan jisho naver guided panels", 0),
     ("Dynamic & source categories", "smart category query tracker status filter reading completed plan to read on hold dropped", 2),
     ("Trusted unknown extensions", "sideload revoke jar extension security", 5),
     ("Year in Review & Downloaded KPI", "stats recap 2026 share copy downloaded", 2),
@@ -247,6 +259,21 @@ pub struct Settings {
     custom_note: String,
     pin_input: Entity<TextInput>,
     pin_note: String,
+    hello_status: Option<crate::security::HelloAvailability>,
+    hello_note: String,
+    cbz_pw_input: Entity<TextInput>,
+    gdrive_token_input: Entity<TextInput>,
+    gdrive_note: String,
+    sh_url_input: Entity<TextInput>,
+    sh_user_input: Entity<TextInput>,
+    sh_key_input: Entity<TextInput>,
+    sh_note: String,
+    doh_url_input: Entity<TextInput>,
+    ds_proxy_input: Entity<TextInput>,
+    md_rt_input: Entity<TextInput>,
+    md_note: String,
+    cookie_note: String,
+    qr_open: bool,
     auto_backup_note: String,
     scroll: gpui::ScrollHandle,
     font_scroll: gpui::UniformListScrollHandle,
@@ -355,6 +382,59 @@ impl Settings {
         let custom_import = plain("Paste theme JSON…", "", cx);
         let pin_input = plain("Enter PIN", "", cx);
         pin_input.update(cx, |i, _| i.secret = true);
+        let p_init = store.read(cx).prefs().clone();
+        let cbz_pw_input = plain("Optional CBZ AES-256 password", &p_init.cbz_password, cx);
+        cbz_pw_input.update(cx, |i, _| i.secret = true);
+        cx.observe(&cbz_pw_input, |this, input, cx| {
+            if input.read(cx).is_composing() { return }
+            let v = input.read(cx).text.clone();
+            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.cbz_password = v));
+        }).detach();
+        let gdrive_token_input = plain("OAuth access token (drive.appdata scope)", &p_init.gdrive_token, cx);
+        gdrive_token_input.update(cx, |i, _| i.secret = true);
+        cx.observe(&gdrive_token_input, |this, input, cx| {
+            if input.read(cx).is_composing() { return }
+            let v = input.read(cx).text.clone();
+            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.gdrive_token = v));
+        }).detach();
+        let sh_url_input = plain("https://komga.example.com", &p_init.self_hosted_url, cx);
+        let sh_user_input = plain("Username (optional)", &p_init.self_hosted_user, cx);
+        let sh_key_input = plain("API key / password / token", &p_init.self_hosted_key, cx);
+        sh_key_input.update(cx, |i, _| i.secret = true);
+        cx.observe(&sh_url_input, |this, input, cx| {
+            if input.read(cx).is_composing() { return }
+            let v = input.read(cx).text.clone();
+            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.self_hosted_url = v));
+        }).detach();
+        cx.observe(&sh_user_input, |this, input, cx| {
+            if input.read(cx).is_composing() { return }
+            let v = input.read(cx).text.clone();
+            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.self_hosted_user = v));
+        }).detach();
+        cx.observe(&sh_key_input, |this, input, cx| {
+            if input.read(cx).is_composing() { return }
+            let v = input.read(cx).text.clone();
+            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.self_hosted_key = v));
+        }).detach();
+        let doh_url_input = plain("https://dns.example.com/dns-query", &p_init.doh_url, cx);
+        cx.observe(&doh_url_input, |this, input, cx| {
+            if input.read(cx).is_composing() { return }
+            let v = input.read(cx).text.clone();
+            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.doh_url = v));
+        }).detach();
+        let ds_proxy_input = plain("Optional proxy (e.g. https://wsrv.nl/)", &p_init.data_saver_proxy, cx);
+        cx.observe(&ds_proxy_input, |this, input, cx| {
+            if input.read(cx).is_composing() { return }
+            let v = input.read(cx).text.clone();
+            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.data_saver_proxy = v));
+        }).detach();
+        let md_rt_input = plain("Optional MangaDex refresh token", &p_init.mangadex_refresh_token, cx);
+        md_rt_input.update(cx, |i, _| i.secret = true);
+        cx.observe(&md_rt_input, |this, input, cx| {
+            if input.read(cx).is_composing() { return }
+            let v = input.read(cx).text.clone();
+            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.mangadex_refresh_token = v));
+        }).detach();
         let search = cx.new(|cx| TextInput::new("Search settings…", cx));
         cx.observe(&search, |this, input, cx| {
             let q = input.read(cx).text.trim().to_lowercase();
@@ -417,6 +497,21 @@ impl Settings {
             custom_note: String::new(),
             pin_input,
             pin_note: String::new(),
+            hello_status: None,
+            hello_note: String::new(),
+            cbz_pw_input,
+            gdrive_token_input,
+            gdrive_note: String::new(),
+            sh_url_input,
+            sh_user_input,
+            sh_key_input,
+            sh_note: String::new(),
+            doh_url_input,
+            ds_proxy_input,
+            md_rt_input,
+            md_note: String::new(),
+            cookie_note: String::new(),
+            qr_open: false,
             auto_backup_note: String::new(),
         }
     }
@@ -1425,28 +1520,94 @@ impl Render for Settings {
                 .child(small_button("local-change", "Change", false).on_click(cx.listener(|this, _, _, cx| this.pick_local_dir(cx))))
                 .children(local_custom.then(|| small_button("local-reset", "Default", false).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.local_dir.clear())) }))),
         );
-        let privacy_pin_row = div()
-            .w_full()
-            .py(u(14.))
-            .flex()
-            .flex_col()
-            .gap(u(10.))
-            .child(label("Hidden categories PIN", if pin_set { "PIN protection is enabled when revealing hidden categories." } else { "Optional PIN required before revealing hidden categories in the Library." }))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(u(8.))
-                    .child(div().w(u(200.)).child(self.pin_input.clone()))
-                    .child(small_button("pin-save", if pin_set { "Update PIN" } else { "Set PIN" }, true).on_click(cx.listener(|this, _, _, cx| this.set_pin(cx))))
-                    .children(pin_set.then(|| small_button("pin-clear", "Remove PIN", false).on_click(cx.listener(|this, _, _, cx| {
-                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.privacy_pin_hash.clear()));
-                        this.pin_note = "Privacy PIN removed.".into();
+        let privacy_pin_row = {
+            if self.hello_status.is_none() {
+                self.hello_status = Some(crate::security::HelloAvailability::NotAvailable);
+                cx.spawn(async move |this, cx| {
+                    let av = cx.background_executor().spawn(async move { crate::security::hello_availability() }).await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.hello_status = Some(av);
                         cx.notify();
-                    })))),
-            )
-            .when(!self.pin_note.is_empty(), |d| d.child(div().text_size(u(12.5)).text_color(rgb(theme::accent_text())).child(self.pin_note.clone())));
+                    });
+                }).detach();
+            }
+            let p_sec = self.store.read(cx).prefs().clone();
+            let hello_av = self.hello_status.unwrap_or(crate::security::HelloAvailability::NotAvailable);
+            let idle_mins = p_sec.app_lock_idle_mins;
+            div()
+                .w_full()
+                .py(u(14.))
+                .flex()
+                .flex_col()
+                .gap(u(10.))
+                .child(label("Security, PIN & Windows Hello", "Hardened PBKDF2-HMAC-SHA256 PIN, Windows DPAPI secret storage for tokens/keys, optional App Lock, and Windows Hello biometric/PIN unlock."))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(u(8.))
+                        .child(div().w(u(200.)).child(self.pin_input.clone()))
+                        .child(small_button("pin-save", if pin_set { "Update PIN" } else { "Set PIN" }, true).on_click(cx.listener(|this, _, _, cx| this.set_pin(cx))))
+                        .children(pin_set.then(|| small_button("pin-clear", "Remove PIN", false).on_click(cx.listener(|this, _, _, cx| {
+                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.privacy_pin_hash.clear()));
+                            this.pin_note = "Privacy PIN removed.".into();
+                            cx.notify();
+                        }))))
+                        .when(pin_set || p_sec.app_lock_hello, |d| {
+                            d.child(small_button("lock-now-btn", "Lock now", false).on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(crate::LockApp), cx);
+                            }))
+                        }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(u(10.))
+                        .child(crate::ui::toggle_switch("app-lock-sw", p_sec.app_lock_enabled, Some("Lock app on launch".into())).on_click(cx.listener(|this, _, _, cx| {
+                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.app_lock_enabled = !p.app_lock_enabled));
+                        })))
+                        .child(crate::ui::toggle_switch("app-hello-sw", p_sec.app_lock_hello, Some("Use Windows Hello (fingerprint / PIN)".into())).on_click(cx.listener(|this, _, _, cx| {
+                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.app_lock_hello = !p.app_lock_hello));
+                        })))
+                        .child(small_button("hello-test-btn", "Test Windows Hello", false).on_click(cx.listener(|this, _, _, cx| {
+                            this.hello_note = "Checking Windows Hello…".into();
+                            cx.notify();
+                            cx.spawn(async move |this, cx| {
+                                let res = cx.background_executor().spawn(async move {
+                                    crate::security::verify_windows_hello("Verify Windows Hello for Nano+", None)
+                                }).await;
+                                let _ = this.update(cx, |this, cx| {
+                                    this.hello_note = match res {
+                                        crate::security::HelloResult::Verified => "Windows Hello verified ✓".into(),
+                                        crate::security::HelloResult::Cancelled => "Cancelled.".into(),
+                                        crate::security::HelloResult::Failed(e) => e,
+                                    };
+                                    cx.notify();
+                                });
+                            }).detach();
+                        }))),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(u(6.))
+                        .child(div().text_size(u(12.)).text_color(rgb(theme::muted())).child("Auto-lock after idle:"))
+                        .children([(0u32, "Launch only"), (5, "5 min"), (15, "15 min"), (30, "30 min"), (60, "60 min")].into_iter().map(|(m, lbl)| {
+                            let store = self.store.clone();
+                            small_button(SharedString::from(format!("idle-lk-{m}")), lbl, idle_mins == m).on_click(move |_, _, cx| {
+                                store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.app_lock_idle_mins = m));
+                            })
+                        })),
+                )
+                .child(div().text_size(u(11.5)).text_color(rgb(if hello_av.is_available() { OK } else { theme::faint() })).child(hello_av.label()))
+                .when(!self.hello_note.is_empty(), |d| d.child(div().text_size(u(12.)).text_color(rgb(theme::accent_text())).child(self.hello_note.clone())))
+                .when(!self.pin_note.is_empty(), |d| d.child(div().text_size(u(12.5)).text_color(rgb(theme::accent_text())).child(self.pin_note.clone())))
+        };
         let prefs = self.store.read(cx).prefs();
         let current = (prefs.vertical_reader, prefs.right_to_left && !prefs.vertical_reader);
         let mode_chip = |id: &'static str, label: &'static str, value: (bool, bool), store: Entity<Store>| {
@@ -2241,8 +2402,66 @@ impl Render for Settings {
                     .gap(u(12.))
                     .child(named("Server URL").child(self.sync_host.clone()))
                     .child(named("API key").child(div().flex().items_center().gap(u(6.)).child(div().flex_1().min_w_0().child(self.sync_key.clone())).child(eye)))
-                    .child(action("sync-now", "icons/refresh.svg", "Sync now", true).h(u(40.)).on_click(cx.listener(|this, _, _, cx| this.sync_now(cx)))),
+                    .child(action("sync-now", "icons/refresh.svg", "Sync now", true).h(u(40.)).on_click(cx.listener(|this, _, _, cx| this.sync_now(cx))))
+                    .child(small_button("sync-qr-btn", if self.qr_open { "Hide QR" } else { "QR pair" }, self.qr_open).h(u(40.)).on_click(cx.listener(|this, _, _, cx| {
+                        this.qr_open = !this.qr_open;
+                        cx.notify();
+                    }))),
             )
+            .when(self.qr_open, |d| {
+                let payload = serde_json::json!({
+                    "host": self.sync_host.read(cx).text.trim(),
+                    "key": self.sync_key.read(cx).text.trim(),
+                }).to_string();
+                let copy_payload = payload.clone();
+                let qr_view = match crate::qr::encode(&payload) {
+                    Ok(mat) => {
+                        let cell = 4.0f32;
+                        let side = mat.size as f32 * cell;
+                        let rows = (0..mat.size).map(|y| {
+                            div().flex().children((0..mat.size).map(|x| {
+                                div().size(gpui::px(cell)).bg(rgb(if mat.get(x, y) { 0x000000 } else { 0xFFFFFF }))
+                            }))
+                        });
+                        div()
+                            .p(u(10.))
+                            .rounded(u(8.))
+                            .bg(rgb(0xFFFFFF))
+                            .w(gpui::px(side + 20.))
+                            .flex()
+                            .flex_col()
+                            .children(rows)
+                            .into_any_element()
+                    }
+                    Err(e) => div().text_size(u(12.)).text_color(rgb(theme::accent_text())).child(e).into_any_element(),
+                };
+                d.child(
+                    div()
+                        .p(u(12.))
+                        .rounded(u(10.))
+                        .bg(rgb(theme::bg()))
+                        .border_1()
+                        .border_color(rgb(theme::rule()))
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(u(14.))
+                        .child(qr_view)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(u(200.))
+                                .flex()
+                                .flex_col()
+                                .gap(u(8.))
+                                .child(div().text_size(u(13.)).font_weight(FontWeight::MEDIUM).child("Pair another device"))
+                                .child(div().text_size(u(12.)).text_color(rgb(theme::muted())).child("Scan this QR code or copy the pairing JSON into your other device."))
+                                .child(small_button("sync-qr-copy", "Copy pairing JSON", false).self_start().on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_payload.clone()));
+                                })),
+                        ),
+                )
+            })
             .when(insecure_http_url(&self.sync_host.read(cx).text), |d| {
                 d.child(div().text_size(u(12.)).text_color(rgb(0xF59E0B)).child("Warning: plain http:// sends your X-API-Token unencrypted. Use https:// outside localhost."))
             });
@@ -2765,15 +2984,262 @@ impl Render for Settings {
                             });
                         }).detach();
                     })))
+                    .child(crate::ui::toggle_switch("wd-auto-sync", prefs.webdav_auto_sync, Some("Continuous sync (15m)".into())).on_click(cx.listener(|this, _, _, cx| {
+                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.webdav_auto_sync = !p.webdav_auto_sync));
+                    })))
                     .when(!self.webdav_note.is_empty(), |d| {
                         d.child(div().text_size(u(12.)).text_color(rgb(theme::accent_text())).child(self.webdav_note.clone()))
                     }),
             );
+        let gdrive_card = div()
+            .w_full()
+            .py(u(14.))
+            .flex()
+            .flex_col()
+            .gap(u(10.))
+            .child(label("Google Drive backup", "Uses appDataFolder with your own OAuth access token (stored encrypted with Windows DPAPI)."))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(u(8.))
+                    .child(div().flex_1().min_w(u(260.)).child(self.gdrive_token_input.clone()))
+                    .child(small_button("gd-oauth-help", "Get token", false).on_click(|_, _, cx| cx.open_url(crate::gdrive::OAUTH_HELP_URL)))
+                    .child(small_button("gd-upload", "Upload", true).on_click(cx.listener(|this, _, _, cx| {
+                        let tok = this.store.read(cx).prefs().gdrive_token.clone();
+                        match this.store.read(cx).backup().map(|(b, _)| b) {
+                            Ok(bytes) => {
+                                this.gdrive_note = "Uploading…".into();
+                                cx.notify();
+                                cx.spawn(async move |this, cx| {
+                                    let res = cx.background_executor().spawn(async move { crate::gdrive::upload(&tok, bytes) }).await;
+                                    let _ = this.update(cx, |this, cx| {
+                                        this.gdrive_note = res.unwrap_or_else(|e| e);
+                                        cx.notify();
+                                    });
+                                }).detach();
+                            }
+                            Err(e) => { this.gdrive_note = e; cx.notify(); }
+                        }
+                    })))
+                    .child(small_button("gd-restore", "Restore", false).on_click(cx.listener(|this, _, _, cx| {
+                        let tok = this.store.read(cx).prefs().gdrive_token.clone();
+                        this.gdrive_note = "Downloading…".into();
+                        cx.notify();
+                        cx.spawn(async move |this, cx| {
+                            let res = cx.background_executor().spawn(async move { crate::gdrive::download(&tok) }).await;
+                            let _ = this.update(cx, |this, cx| {
+                                this.gdrive_note = match res.and_then(|b| this.store.update(cx, |s, cx| s.restore(b, cx))) {
+                                    Ok(n) => format!("Restored {n} series from Google Drive."),
+                                    Err(e) => e,
+                                };
+                                cx.notify();
+                            });
+                        }).detach();
+                    }))),
+            )
+            .when(!self.gdrive_note.is_empty(), |d| d.child(div().text_size(u(12.)).text_color(rgb(theme::accent_text())).child(self.gdrive_note.clone())));
+        let sh_kind = crate::selfhosted::ServerKind::from_key(&prefs.self_hosted_kind);
+        let selfhosted_card = div()
+            .w_full()
+            .py(u(14.))
+            .flex()
+            .flex_col()
+            .gap(u(10.))
+            .child(label("Self-hosted server", "Connect Komga, Kavita, or Suwayomi-Server (credentials encrypted with Windows DPAPI)."))
+            .child(
+                div().flex().flex_wrap().gap(u(6.)).children([
+                    crate::selfhosted::ServerKind::Komga,
+                    crate::selfhosted::ServerKind::Kavita,
+                    crate::selfhosted::ServerKind::Suwayomi,
+                ].into_iter().map(|k| {
+                    let store = self.store.clone();
+                    small_button(SharedString::from(format!("sh-kind-{}", k.key())), k.label(), sh_kind == k).on_click(move |_, _, cx| {
+                        store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.self_hosted_kind = k.key().into()));
+                    })
+                })),
+            )
+            .child(
+                div().flex().flex_wrap().gap(u(8.))
+                    .child(div().w(u(260.)).child(self.sh_url_input.clone()))
+                    .child(div().w(u(185.)).child(self.sh_user_input.clone()))
+                    .child(div().w(u(210.)).child(self.sh_key_input.clone()))
+                    .child(small_button("sh-test", "Test connection", true).on_click(cx.listener(|this, _, _, cx| {
+                        let p = this.store.read(cx).prefs().clone();
+                        let kind = crate::selfhosted::ServerKind::from_key(&p.self_hosted_kind);
+                        this.sh_note = "Testing…".into();
+                        cx.notify();
+                        cx.spawn(async move |this, cx| {
+                            let res = cx.background_executor().spawn(async move {
+                                crate::selfhosted::test_connection(kind, &p.self_hosted_url, &p.self_hosted_user, &p.self_hosted_key)
+                            }).await;
+                            let _ = this.update(cx, |this, cx| {
+                                this.sh_note = res.unwrap_or_else(|e| e);
+                                cx.notify();
+                            });
+                        }).detach();
+                    }))),
+            )
+            .when(insecure_http_url(&self.sh_url_input.read(cx).text), |d| {
+                d.child(div().text_size(u(12.)).text_color(rgb(0xF59E0B)).child("Warning: plain http:// sends credentials unencrypted outside localhost."))
+            })
+            .when(!self.sh_note.is_empty(), |d| d.child(div().text_size(u(12.)).text_color(rgb(theme::accent_text())).child(self.sh_note.clone())));
+        let cbz_pw_row = div()
+            .w_full()
+            .py(u(14.))
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(label("CBZ archive password", "Optional AES-256 password for newly downloaded and opened CBZ archives (encrypted with DPAPI)."))
+            .child(div().flex_none().w(u(260.)).child(self.cbz_pw_input.clone()));
+        let ocr_lang_row = row(
+            "OCR language (Windows Media OCR)",
+            "Language pack used when pressing T / OCR in the reader for Japanese/Korean raws.",
+            div().flex().flex_wrap().gap(u(6.)).children([("", "Auto"), ("ja", "Japanese"), ("ko", "Korean"), ("en-US", "English")].into_iter().map(|(k, lbl)| {
+                let store = self.store.clone();
+                small_button(SharedString::from(format!("ocr-lang-{k}")), lbl, prefs.ocr_lang == k).on_click(move |_, _, cx| {
+                    store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.ocr_lang = k.into()));
+                })
+            })),
+        );
+        let doh_row = div()
+            .w_full()
+            .py(u(14.))
+            .flex()
+            .flex_col()
+            .gap(u(8.))
+            .child(row(
+                "DNS-over-HTTPS (DoH)",
+                "Resolve extension domains over encrypted HTTPS DNS queries.",
+                div().flex().flex_wrap().gap(u(6.)).children([("", "Off"), ("cloudflare", "Cloudflare"), ("google", "Google"), ("quad9", "Quad9"), ("adguard", "AdGuard"), ("custom", "Custom")].into_iter().map(|(k, lbl)| {
+                    let store = self.store.clone();
+                    small_button(SharedString::from(format!("doh-{k}")), lbl, prefs.doh_provider == k).on_click(move |_, window, cx| {
+                        store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.doh_provider = k.into()));
+                        window.dispatch_action(Box::new(crate::ApplyNetwork), cx);
+                    })
+                })),
+            ))
+            .when(prefs.doh_provider == "custom", |d| {
+                d.child(div().w(u(380.)).child(self.doh_url_input.clone()))
+            });
+        let data_saver_row = div()
+            .w_full()
+            .py(u(14.))
+            .flex()
+            .flex_col()
+            .gap(u(8.))
+            .child(row(
+                "Data Saver compression",
+                "Re-compress large downloaded pages (>180 KB) and optionally route image requests through a WebP proxy.",
+                div().flex().flex_wrap().items_center().gap(u(8.))
+                    .child(crate::ui::toggle_switch("ds-toggle", prefs.data_saver, None).on_click(cx.listener(|this, _, window, cx| {
+                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.data_saver = !p.data_saver));
+                        window.dispatch_action(Box::new(crate::ApplyNetwork), cx);
+                    })))
+                    .children([(50u32, "50%"), (65, "65%"), (80, "80%")].into_iter().map(|(q, lbl)| {
+                        let store = self.store.clone();
+                        let cur_q = if prefs.data_saver_quality == 0 { 65 } else { prefs.data_saver_quality };
+                        small_button(SharedString::from(format!("ds-q-{q}")), lbl, cur_q == q).on_click(move |_, window, cx| {
+                            store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.data_saver_quality = q));
+                            window.dispatch_action(Box::new(crate::ApplyNetwork), cx);
+                        })
+                    })),
+            ))
+            .when(prefs.data_saver, |d| d.child(div().w(u(380.)).child(self.ds_proxy_input.clone())));
+        let clear_cookies_row = row(
+            "Cookies & WebView data",
+            "Wipes extension host cookies, per-site User-Agents, OkHttp cache, and WebView2 cache.",
+            div().flex().items_center().gap(u(8.))
+                .when(!self.cookie_note.is_empty(), |d| d.child(div().text_size(u(12.)).text_color(rgb(theme::accent_text())).child(self.cookie_note.clone())))
+                .child(small_button("clear-cookies-btn", if self.confirm_maint == Some("cookies") { "Confirm clear?" } else { "Clear cookies" }, self.confirm_maint == Some("cookies")).on_click(cx.listener(|this, _, window, cx| {
+                    if this.confirm_maint != Some("cookies") {
+                        this.confirm_maint = Some("cookies");
+                        return cx.notify();
+                    }
+                    this.confirm_maint = None;
+                    window.dispatch_action(Box::new(crate::ClearHostCookies), cx);
+                    this.cookie_note = "Cookies & WebView cache cleared.".into();
+                    cx.notify();
+                }))),
+        );
+        let mangadex_auth_row = div()
+            .w_full()
+            .py(u(14.))
+            .flex()
+            .flex_col()
+            .gap(u(8.))
+            .child(label("MangaDex auto-renew auth", "Optional personal OAuth refresh token auto-renewed at launch (encrypted with DPAPI)."))
+            .child(
+                div().flex().flex_wrap().items_center().gap(u(8.))
+                    .child(div().flex_1().min_w(u(260.)).child(self.md_rt_input.clone()))
+                    .child(small_button("md-renew-btn", "Renew now", false).on_click(cx.listener(|this, _, _, cx| {
+                        let rt = this.store.read(cx).prefs().mangadex_refresh_token.clone();
+                        this.md_note = "Renewing…".into();
+                        cx.notify();
+                        cx.spawn(async move |this, cx| {
+                            let res = cx.background_executor().spawn(async move { crate::track::refresh_mangadex_auth(&rt) }).await;
+                            let _ = this.update(cx, |this, cx| {
+                                match res {
+                                    Ok((_, new_rt, _)) => {
+                                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.mangadex_refresh_token = new_rt));
+                                        this.md_note = "MangaDex token renewed ✓".into();
+                                    }
+                                    Err(e) => this.md_note = e,
+                                }
+                                cx.notify();
+                            });
+                        }).detach();
+                    })))
+                    .when(!self.md_note.is_empty(), |d| d.child(div().text_size(u(12.)).text_color(rgb(theme::accent_text())).child(self.md_note.clone()))),
+            );
+        let log_diag_row = row(
+            "Log level & diagnostics",
+            "Control in-memory log verbosity and export a redacted diagnostic .zip bundle.",
+            div().flex().flex_wrap().items_center().gap(u(6.))
+                .children(crate::diag::LEVELS.into_iter().map(|(k, lbl)| {
+                    let store = self.store.clone();
+                    let cur = if prefs.log_level.is_empty() { "info" } else { prefs.log_level.as_str() };
+                    small_button(SharedString::from(format!("loglvl-{k}")), lbl, cur == k).on_click(move |_, _, cx| {
+                        store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.log_level = k.into()));
+                    })
+                }))
+                .child(small_button("diag-export-btn", "Export bundle", true).on_click(cx.listener(|this, _, _, cx| {
+                    let rx = cx.prompt_for_new_path(&std::env::home_dir().unwrap_or_default(), Some("nanoyomi-plus-diagnostics.zip"));
+                    let sys = serde_json::json!({
+                        "os": std::env::consts::OS,
+                        "arch": std::env::consts::ARCH,
+                        "version": env!("CARGO_PKG_VERSION"),
+                        "library_count": this.store.read(cx).library().len(),
+                        "theme": this.store.read(cx).prefs().theme,
+                        "host_heap_mb": this.store.read(cx).prefs().host_heap_mb,
+                    }).to_string();
+                    let mut p = this.store.read(cx).prefs().clone();
+                    p.webdav_pass.clear();
+                    p.gdrive_token.clear();
+                    p.self_hosted_key.clear();
+                    p.cbz_password.clear();
+                    p.mangadex_refresh_token.clear();
+                    p.privacy_pin_hash.clear();
+                    let p_json = serde_json::to_string_pretty(&p).unwrap_or_default();
+                    cx.spawn(async move |this, cx| {
+                        let Ok(Ok(Some(path))) = rx.await else { return };
+                        let note = match crate::diag::export_bundle(&path, &sys, &p_json) {
+                            Ok(()) => format!("Saved diagnostics to {}", path.display()),
+                            Err(e) => format!("Couldn't export diagnostics: {e}"),
+                        };
+                        let _ = this.update(cx, |this, cx| {
+                            this.maint_note = note;
+                            cx.notify();
+                        });
+                    }).detach();
+                }))),
+        );
         let sections: Vec<gpui::Div> = match self.page {
             0 => {
                 let paged = [Some(reading), paged_mode.then_some(page_layout), (paged_mode && (double || layout_auto)).then_some(page_offset), (paged_mode && (double || layout_auto)).then_some(invert_double_row), (paged_mode && (double || layout_auto)).then_some(center_margin_row), Some(page_spacing), Some(split_row), Some(rotate_row), Some(crop_row)];
                 let display = [Some(reader_bg), paged_mode.then_some(reader_scale), (!paged_mode).then_some(column_width), (!paged_mode).then_some(smart_scale_row), (!paged_mode).then_some(side_pad_row), Some(reader_brightness), Some(reader_tint), warm_row];
-                let controls = [Some(tap_zones), Some(v_tap_row), Some(tap_inv_row), Some(tap_sml_row), Some(tap_overlay_row), paged_mode.then_some(zoom_start_row), Some(keep_zoom_row), Some(zoom_in_lock_row), Some(zoom_out_lock_row), (!paged_mode).then_some(auto_scroll), (!paged_mode).then_some(vzoom_row), Some(preload_row), Some(mark_pct_row), Some(skip_row), Some(reader_skip_duplicates), Some(preserve_pos), Some(always_tr_row), Some(force_hseek_row), Some(bottom_btns_row), Some(reader_hud)];
+                let controls = [Some(tap_zones), Some(v_tap_row), Some(tap_inv_row), Some(tap_sml_row), Some(tap_overlay_row), paged_mode.then_some(zoom_start_row), Some(keep_zoom_row), Some(zoom_in_lock_row), Some(zoom_out_lock_row), (!paged_mode).then_some(auto_scroll), (!paged_mode).then_some(vzoom_row), Some(preload_row), Some(mark_pct_row), Some(skip_row), Some(reader_skip_duplicates), Some(preserve_pos), Some(always_tr_row), Some(force_hseek_row), Some(bottom_btns_row), Some(ocr_lang_row), Some(reader_hud)];
                 vec![
                     section("Pages", "", many(paged.into_iter().flatten().collect())),
                     section("Webtoons & preloading", "", many(vec![webtoon, split_tall, aggressive, ahead])),
@@ -2796,7 +3262,7 @@ impl Render for Settings {
                 section("NSFW", "Based on the content warning each extension repo gives its extensions. A source the repo doesn't flag isn't hidden.", many(vec![nsfw_rows, nsfw_categories])),
             ],
             3 => {
-                let mut dl_rows = vec![downloads, location, kind, concurrency_row, page_conc_row, skip_retry_row, group_src_row, auto_delete_row, del_manual_row, auto_delete_keep_row, auto_del_remove_row];
+                let mut dl_rows = vec![downloads, location, kind, cbz_pw_row, concurrency_row, page_conc_row, skip_retry_row, group_src_row, auto_delete_row, del_manual_row, auto_delete_keep_row, auto_del_remove_row];
                 if let Some(ex) = excluded_cats_row {
                     dl_rows.push(ex);
                 }
@@ -2810,7 +3276,8 @@ impl Render for Settings {
                 section("Tracking services", format!("Link a series from its page under Tracking. Chapters you read in {} then count on your list there.", crate::ui::APP_NAME), tracking),
                 section("Tracking sync & Discord", "Optional progress syncing and local Discord Rich Presence.", many(vec![track_mark_row, track_sync_row, discord_row, discord_id_row])),
                 div().w_full().child(one(sync)),
-                section("Backups", "Export/import Mihon .tachibk files, upload to WebDAV, or schedule automatic local backups.", many(vec![backup, webdav_card, auto_backup_card])),
+                section("Self-hosted servers", "Optional Komga, Kavita, or Suwayomi-Server connection.", one(selfhosted_card)),
+                section("Backups", "Export/import Mihon .tachibk or JSON files, sync with WebDAV or Google Drive, or schedule automatic local backups.", many(vec![backup, webdav_card, gdrive_card, auto_backup_card])),
             ],
             _ => {
                 let mut v = vec![if crate::update::current().is_some() {
@@ -2818,9 +3285,9 @@ impl Render for Settings {
                 } else {
                     section("Updates", "", one(dev_version))
                 }];
-                v.push(section("Network & privacy", "", many(vec![solver, ua_row, redact_row])));
+                v.push(section("Network & privacy", "", many(vec![solver, ua_row, doh_row, data_saver_row, mangadex_auth_row, clear_cookies_row, redact_row])));
                 v.push(section("Extensions", "", one(heap)));
-                v.push(section("Maintenance & tools", "", many(vec![maint_row, adv_tools])));
+                v.push(section("Maintenance & tools", "", many(vec![log_diag_row, maint_row, adv_tools])));
                 v
             }
         };

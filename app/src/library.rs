@@ -956,7 +956,12 @@ impl Library {
     fn submit_pin(&mut self, cx: &mut Context<Self>) {
         let entered = self.pin_input.read(cx).text.clone();
         let expected = self.store.read(cx).prefs().privacy_pin_hash.clone();
-        if crate::store::pin_hash(&entered) == expected {
+        let (ok, needs_rehash) = crate::store::verify_pin(&entered, &expected);
+        if ok {
+            if needs_rehash {
+                let upgraded = crate::store::pin_hash(&entered);
+                self.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.privacy_pin_hash = upgraded));
+            }
             self.pin_open = false;
             self.pin_err.clear();
             self.pin_input.update(cx, |i, cx| i.clear(cx));
@@ -967,6 +972,35 @@ impl Library {
             self.pin_err = "Incorrect PIN.".into();
         }
         cx.notify();
+    }
+
+    fn unlock_hidden_with_hello(&mut self, cx: &mut Context<Self>) {
+        self.pin_err = "Waiting for Windows Hello…".into();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::security::verify_windows_hello("Unlock hidden categories in Nano+", None)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match res {
+                    crate::security::HelloResult::Verified => {
+                        this.pin_open = false;
+                        this.pin_err.clear();
+                        this.pin_input.update(cx, |i, cx| i.clear(cx));
+                        this.show_hidden_cats = true;
+                        this.data_gen += 1;
+                        this.relayout = true;
+                    }
+                    crate::security::HelloResult::Cancelled => this.pin_err.clear(),
+                    crate::security::HelloResult::Failed(msg) => this.pin_err = msg,
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn toggle_hidden_cats(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
@@ -4227,8 +4261,12 @@ impl Render for Library {
                         .child(
                             div()
                                 .flex()
+                                .flex_wrap()
                                 .justify_end()
                                 .gap(u(8.))
+                                .when(self.store.read(cx).prefs().app_lock_hello, |d| {
+                                    d.child(small_button("pin-hello", "Windows Hello", false).on_click(cx.listener(|this, _, _, cx| this.unlock_hidden_with_hello(cx))))
+                                })
                                 .child(small_button("pin-cancel", "Cancel", false).on_click(cx.listener(|this, _, _, cx| {
                                     this.pin_open = false;
                                     this.pin_err.clear();

@@ -6,6 +6,7 @@ mod catalog;
 mod challenge;
 mod cache_db;
 mod covers;
+mod diag;
 mod dial;
 mod discord;
 mod downloads;
@@ -14,6 +15,7 @@ mod extensions;
 mod feed;
 mod filters;
 mod fonts;
+mod gdrive;
 mod global;
 mod history;
 mod host;
@@ -24,16 +26,20 @@ mod local;
 mod manga;
 mod menu;
 mod migrate;
+mod ocr;
 mod page_cache;
 mod palette;
 mod portable;
+mod qr;
 mod reader;
 mod recs;
 mod registry;
 mod rich;
 mod saved;
 mod scrollbar;
+mod security;
 mod segmented;
+mod selfhosted;
 mod settings;
 mod sidebar;
 mod solver;
@@ -560,7 +566,7 @@ pub fn drop_images(cx: &mut App, mut window: Option<&mut Window>, images: Vec<Ar
     }
 }
 
-gpui::actions!(yomi, [Quit, ShowLibrary, ShowUpdates, ShowFeed, ShowSaved, ShowDownloads, ShowBrowse, ShowExtensions, ShowHistory, ShowStats, ShowGlobalSearch, ShowShortcuts, ShowSettings, Search, ToggleSidebar, ZoomIn, ZoomOut, ZoomReset]);
+gpui::actions!(yomi, [Quit, ShowLibrary, ShowUpdates, ShowFeed, ShowSaved, ShowDownloads, ShowBrowse, ShowExtensions, ShowHistory, ShowStats, ShowGlobalSearch, ShowShortcuts, ShowSettings, Search, ToggleSidebar, ZoomIn, ZoomOut, ZoomReset, LockApp, ApplyNetwork, ClearHostCookies]);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
@@ -644,8 +650,40 @@ struct Root {
     side_scroll: gpui::ScrollHandle,
     /// Extension icons shown in the sidebar.
     icons: covers::Covers,
+    /// App Lock state (launch + optional idle auto-lock with PIN / Windows Hello).
+    locked: bool,
+    last_activity: std::time::Instant,
+    lock_pin: Entity<input::TextInput>,
+    lock_err: String,
+    lock_busy: bool,
+    host_handle: Arc<Host>,
+    data_dir: PathBuf,
     focus: gpui::FocusHandle,
     _subs: Vec<Subscription>,
+}
+
+fn resolve_doh_url(provider: &str, custom: &str) -> String {
+    match provider {
+        "cloudflare" => "https://cloudflare-dns.com/dns-query".into(),
+        "google" => "https://dns.google/resolve".into(),
+        "quad9" => "https://dns.quad9.net:5053/dns-query".into(),
+        "adguard" => "https://dns.adguard-dns.com/dns-query".into(),
+        "custom" => custom.trim().to_string(),
+        _ => String::new(),
+    }
+}
+
+pub(crate) fn apply_network_prefs(host: &Arc<Host>, prefs: &store::Prefs, cx: &mut App) {
+    let doh = resolve_doh_url(&prefs.doh_provider, &prefs.doh_url);
+    let enabled = prefs.data_saver;
+    let quality = if prefs.data_saver_quality == 0 { 65 } else { prefs.data_saver_quality.clamp(40, 90) };
+    let proxy = prefs.data_saver_proxy.clone();
+    let host = host.clone();
+    cx.spawn(async move |_| {
+        let _ = host.set_doh(&doh).await;
+        let _ = host.set_data_saver(enabled, quality, &proxy).await;
+    })
+    .detach();
 }
 
 impl Root {
@@ -667,6 +705,26 @@ impl Root {
         solver::set_url(store.read(cx).solver_url());
         set_custom_user_agent(&store.read(cx).prefs().custom_user_agent);
         set_sidebar_width(if store.read(cx).prefs().sidebar_collapsed { sidebar::NARROW } else { sidebar::WIDE });
+        let host_handle = host.clone();
+        let prefs_net = store.read(cx).prefs().clone();
+        apply_network_prefs(&host_handle, &prefs_net, cx);
+        let md_rt = store.read(cx).prefs().mangadex_refresh_token.clone();
+        if !md_rt.trim().is_empty() {
+            let store_md = store.clone();
+            cx.spawn(async move |_, cx| {
+                let res = cx.background_executor().spawn(async move { track::refresh_mangadex_auth(&md_rt) }).await;
+                match res {
+                    Ok((_, new_rt, _)) => {
+                        diag::record(2, "mangadex", "Renewed MangaDex OAuth token");
+                        let _ = cx.update(|cx| {
+                            store_md.update(cx, |s, cx| s.edit_prefs(cx, |p| p.mangadex_refresh_token = new_rt));
+                        });
+                    }
+                    Err(e) => diag::record(1, "mangadex", &e),
+                }
+            })
+            .detach();
+        }
         let registry = cx.new(|cx| Registry::new(host, data_dir.clone(), cx));
         let repos = store.read(cx).repos().to_vec();
         registry.update(cx, |r, cx| r.load_cached_index(repos, cx));
@@ -762,11 +820,47 @@ impl Root {
                             store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.last_library_update = now));
                             library.update(cx, |l, cx| l.refresh_all(cx));
                         }
+                        let (wd_auto, wd_url, wd_user, wd_pass, wd_last) = {
+                            let p = store.read(cx).prefs();
+                            (p.webdav_auto_sync, p.webdav_url.clone(), p.webdav_user.clone(), p.webdav_pass.clone(), p.webdav_last_sync)
+                        };
+                        if wd_auto && !wd_url.trim().is_empty() && now - wd_last >= 15 * 60_000
+                            && let Ok((bytes, _)) = store.read(cx).backup()
+                        {
+                            let store_wd = store.clone();
+                            cx.spawn(async move |cx| {
+                                let res = cx.background_executor().spawn(async move {
+                                    let _ = webdav::head_etag(&wd_url, &wd_user, &wd_pass);
+                                    webdav::upload(&wd_url, &wd_user, &wd_pass, bytes)
+                                }).await;
+                                match res {
+                                    Ok(msg) => {
+                                        diag::record(2, "webdav", &msg);
+                                        let _ = cx.update(|cx| {
+                                            store_wd.update(cx, |s, cx| s.edit_prefs(cx, |p| p.webdav_last_sync = now));
+                                        });
+                                    }
+                                    Err(e) => diag::record(1, "webdav", &e),
+                                }
+                            }).detach();
+                        }
                     });
                 }
             }
         })
         .detach();
+        let lock_pin = cx.new(|cx| {
+            let mut i = input::TextInput::new("Enter App Lock PIN", cx);
+            i.secret = true;
+            i.icon = false;
+            i
+        });
+        cx.subscribe(&lock_pin, |this: &mut Root, _, _: &input::InputEvent, cx| this.unlock_with_pin(cx)).detach();
+        let start_locked = {
+            let p = store.read(cx).prefs();
+            p.app_lock_enabled && (!p.privacy_pin_hash.is_empty() || p.app_lock_hello)
+        };
+        let hello_auto = start_locked && store.read(cx).prefs().app_lock_hello;
         let mut root = Root {
             cache,
             store,
@@ -805,12 +899,102 @@ impl Root {
             side_moves: Default::default(),
             side_scroll: Default::default(),
             icons: Default::default(),
+            locked: start_locked,
+            last_activity: std::time::Instant::now(),
+            lock_pin,
+            lock_err: String::new(),
+            lock_busy: false,
+            host_handle,
+            data_dir,
             focus,
             _subs: subs,
         };
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_secs(15)).await;
+                let keep = this.update(cx, |this, cx| {
+                    if this.locked {
+                        return;
+                    }
+                    let p = this.store.read(cx).prefs();
+                    if p.app_lock_enabled && p.app_lock_idle_mins > 0 && (!p.privacy_pin_hash.is_empty() || p.app_lock_hello) {
+                        let limit = std::time::Duration::from_secs(p.app_lock_idle_mins as u64 * 60);
+                        if this.last_activity.elapsed() >= limit {
+                            this.locked = true;
+                            this.lock_err.clear();
+                            cx.notify();
+                        }
+                    }
+                });
+                if keep.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        if hello_auto {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(450)).await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.locked {
+                        this.unlock_with_hello(cx);
+                    }
+                });
+            })
+            .detach();
+        }
         // Start the same way tabs switch, so each screen's events are heard
         root.show(tab, window, cx);
         root
+    }
+
+    fn unlock_with_pin(&mut self, cx: &mut Context<Self>) {
+        let entered = self.lock_pin.read(cx).text.clone();
+        let expected = self.store.read(cx).prefs().privacy_pin_hash.clone();
+        let (ok, needs_rehash) = store::verify_pin(&entered, &expected);
+        if ok {
+            if needs_rehash {
+                let upgraded = store::pin_hash(&entered);
+                self.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.privacy_pin_hash = upgraded));
+            }
+            self.locked = false;
+            self.lock_err.clear();
+            self.last_activity = std::time::Instant::now();
+            self.lock_pin.update(cx, |i, cx| i.clear(cx));
+        } else {
+            self.lock_err = "Incorrect PIN.".into();
+        }
+        cx.notify();
+    }
+
+    fn unlock_with_hello(&mut self, cx: &mut Context<Self>) {
+        if self.lock_busy {
+            return;
+        }
+        self.lock_busy = true;
+        self.lock_err = "Waiting for Windows Hello…".into();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { security::verify_windows_hello("Unlock Nano+ library", None) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.lock_busy = false;
+                match res {
+                    security::HelloResult::Verified => {
+                        this.locked = false;
+                        this.lock_err.clear();
+                        this.last_activity = std::time::Instant::now();
+                        this.lock_pin.update(cx, |i, cx| i.clear(cx));
+                    }
+                    security::HelloResult::Cancelled => this.lock_err.clear(),
+                    security::HelloResult::Failed(e) => this.lock_err = e,
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Remembers which sources the repos flag as 18+, or as mixing 18+ in, so they can be hidden.
@@ -1363,6 +1547,25 @@ impl Root {
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom_by(0.1, cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom_by(-0.1, cx)))
             .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.zoom_by(1. - zoom(), cx)))
+            .on_action(cx.listener(|this, _: &LockApp, _, cx| {
+                this.locked = true;
+                this.lock_err.clear();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ApplyNetwork, _, cx| {
+                let p = this.store.read(cx).prefs().clone();
+                apply_network_prefs(&this.host_handle, &p, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ClearHostCookies, _, cx| {
+                let host = this.host_handle.clone();
+                let wv_dir = this.data_dir.join("EBWebView");
+                cx.spawn(async move |_, _| {
+                    let _ = host.clear_cookies().await;
+                    let _ = std::fs::remove_dir_all(&wv_dir);
+                    diag::record(2, "privacy", "Cleared extension cookies and WebView data");
+                })
+                .detach();
+            }))
             .on_mouse_down(gpui::MouseButton::Navigate(gpui::NavigationDirection::Back), cx.listener(|this, _, window, cx| {
                 if this.reader.is_some() {
                     this.close_reader(window, cx);
@@ -1416,8 +1619,12 @@ impl Root {
             PANEL.store(0f32.to_bits(), Ordering::Relaxed);
         }
         root.track_focus(&self.focus)
+            .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, _| {
+                this.last_activity = std::time::Instant::now();
+            }))
             .child(self.sidebar(cx))
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
+                this.last_activity = std::time::Instant::now();
                 if ev.keystroke.key != "escape" {
                     return;
                 }
@@ -1517,6 +1724,53 @@ impl Root {
                                 .bg(rgb(theme::hover()))
                                 .overflow_hidden()
                                 .child(div().h_full().w(gpui::relative(pct)).bg(rgb(theme::accent()))),
+                        ),
+                )
+            })
+            .when(self.locked, |d| {
+                let hello_on = self.store.read(cx).prefs().app_lock_hello;
+                let has_pin = !self.store.read(cx).prefs().privacy_pin_hash.is_empty();
+                d.child(
+                    div()
+                        .id("app-lock-overlay")
+                        .occlude()
+                        .absolute()
+                        .inset_0()
+                        .bg(rgb(theme::bg()))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .w(u(380.))
+                                .p(u(28.))
+                                .rounded(u(14.))
+                                .bg(rgb(theme::surface()))
+                                .border_1()
+                                .border_color(rgb(theme::line()))
+                                .shadow_lg()
+                                .flex()
+                                .flex_col()
+                                .gap(u(14.))
+                                .items_center()
+                                .child(div().font_family(fonts::display()).text_size(u(28.)).font_weight(FontWeight::EXTRA_BOLD).text_color(rgb(theme::text())).child("読 NANO+"))
+                                .child(div().text_size(u(14.)).text_color(rgb(theme::muted())).child("App locked. Authenticate to continue."))
+                                .when(has_pin, |box_| box_.child(div().w_full().child(self.lock_pin.clone())))
+                                .when(!self.lock_err.is_empty(), |box_| box_.child(div().text_size(u(12.5)).text_color(rgb(theme::accent_text())).child(self.lock_err.clone())))
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .flex()
+                                        .flex_wrap()
+                                        .justify_center()
+                                        .gap(u(8.))
+                                        .when(hello_on, |row| {
+                                            row.child(pill("lock-hello", if self.lock_busy { "Checking…" } else { "Windows Hello" }, !has_pin).on_click(cx.listener(|this, _, _, cx| this.unlock_with_hello(cx))))
+                                        })
+                                        .when(has_pin, |row| {
+                                            row.child(pill("lock-unlock", "Unlock", true).on_click(cx.listener(|this, _, _, cx| this.unlock_with_pin(cx))))
+                                        }),
+                                ),
                         ),
                 )
             })

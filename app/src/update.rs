@@ -18,6 +18,8 @@ const EVERY_MS: i64 = 24 * 60 * 60 * 1000;
 pub struct Update {
     pub version: String,
     pub url: String,
+    pub asset_url: Option<String>,
+    pub asset_name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -30,6 +32,8 @@ struct Release {
 #[derive(Deserialize)]
 struct Asset {
     name: String,
+    #[serde(default)]
+    browser_download_url: String,
 }
 
 /// Only release builds know their version, so local builds never check.
@@ -57,8 +61,81 @@ fn platform() -> &'static str {
 fn newer(release: &Release, current: &Version, platform: &str) -> Option<Update> {
     let latest = parse(&release.tag_name)?;
     let prefixes = [format!("nano-{platform}."), format!("nanoyomi-plus-{platform}."), format!("nanoyomi-{platform}.")];
-    let ready = release.assets.iter().any(|a| prefixes.iter().any(|p| a.name.starts_with(p)));
-    (latest > *current && ready && release.html_url.starts_with(RELEASES)).then(|| Update { version: latest.to_string(), url: release.html_url.clone() })
+    let asset = release.assets.iter().find(|a| prefixes.iter().any(|p| a.name.starts_with(p)))?;
+    (latest > *current && release.html_url.starts_with(RELEASES)).then(|| Update {
+        version: latest.to_string(),
+        url: release.html_url.clone(),
+        asset_url: (!asset.browser_download_url.is_empty()).then(|| asset.browser_download_url.clone()),
+        asset_name: Some(asset.name.clone()),
+    })
+}
+
+/// Downloads a Windows release zip/exe, verifies optional SHA-256 checksum, and stages a safe swap script.
+pub fn install_update(update: &Update) -> Result<String, String> {
+    let asset_url = update.asset_url.as_deref().ok_or("No direct download URL attached to this release.")?;
+    let name = update.asset_name.as_deref().unwrap_or("update.zip");
+    if !asset_url.starts_with("https://github.com/rahulpxl6/NanoYomi/") {
+        return Err("Refusing to download update outside rahulpxl6/NanoYomi releases.".into());
+    }
+    let stage = std::env::temp_dir().join(format!("nanoyomi-update-{}", update.version));
+    let _ = std::fs::remove_dir_all(&stage);
+    std::fs::create_dir_all(&stage).map_err(|e| e.to_string())?;
+    let agent = ureq::Agent::new_with_config(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(120))).build());
+    let ua = crate::custom_user_agent().unwrap_or_else(|| "nanoyomi-plus".into());
+    let mut res = agent.get(asset_url).header("User-Agent", &ua).call().map_err(|e| e.to_string())?;
+    let bytes = res.body_mut().with_config().limit(256 * 1024 * 1024).read_to_vec().map_err(|e| e.to_string())?;
+    let file_path = stage.join(name);
+    std::fs::write(&file_path, &bytes).map_err(|e| e.to_string())?;
+
+    // Best-effort SHA-256 verification when `<asset>.sha256` exists.
+    let sha_url = format!("{asset_url}.sha256");
+    if let Ok(mut sr) = agent.get(&sha_url).header("User-Agent", &ua).call()
+        && let Ok(text) = sr.body_mut().read_to_string()
+        && let Some(expected) = text.split_whitespace().next()
+        && expected.len() == 64
+    {
+        use sha2::{Digest, Sha256};
+        let actual: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+        if !actual.eq_ignore_ascii_case(expected) {
+            let _ = std::fs::remove_dir_all(&stage);
+            return Err("Update checksum mismatch — download discarded.".into());
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let exe_dir = exe.parent().ok_or("Cannot determine executable directory")?;
+        let pid = std::process::id();
+        let script = stage.join("apply.ps1");
+        let ps = if name.ends_with(".zip") {
+            format!(
+                "Wait-Process -Id {pid} -ErrorAction SilentlyContinue; Expand-Archive -Path '{}' -DestinationPath '{}' -Force; Copy-Item -Path '{}/*' -Destination '{}' -Recurse -Force; Start-Process -FilePath '{}'",
+                file_path.display(),
+                stage.join("unpacked").display(),
+                stage.join("unpacked").display(),
+                exe_dir.display(),
+                exe.display()
+            )
+        } else {
+            format!(
+                "Wait-Process -Id {pid} -ErrorAction SilentlyContinue; Copy-Item -Path '{}' -Destination '{}' -Force; Start-Process -FilePath '{}'",
+                file_path.display(),
+                exe.display(),
+                exe.display()
+            )
+        };
+        std::fs::write(&script, ps).map_err(|e| e.to_string())?;
+        let mut cmd = std::process::Command::new("powershell");
+        cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]).arg(&script);
+        std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
+        cmd.spawn().map_err(|e| e.to_string())?;
+        Ok("Update staged — restart Nano+ to finish installing.".into())
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(format!("Downloaded update to {}", file_path.display()))
+    }
 }
 
 fn fetch() -> Result<Release, String> {
@@ -125,7 +202,7 @@ impl Render for Banner {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let s = self.store.read(cx);
         let Some(update) = pending(s) else { return div().into_any_element() };
-        let (version, url) = (update.version.clone(), update.url);
+        let (version, url) = (update.version.clone(), update.url.clone());
         let store = self.store.clone();
         div()
             .id("update-banner")
@@ -154,8 +231,28 @@ impl Render for Banner {
                     .text_color(rgb(theme::accent_text()))
                     .cursor_pointer()
                     .hover(|s| s.underline())
-                    .child("Download")
-                    .on_click(move |_, _, cx| cx.open_url(&url)),
+                    .child(if update.asset_url.is_some() { "Install" } else { "Download" })
+                    .on_click(move |_, _, cx| {
+                        if update.asset_url.is_some() {
+                            let up = update.clone();
+                            let url_fb = url.clone();
+                            cx.spawn(async move |cx| {
+                                let res = cx.background_executor().spawn(async move { install_update(&up) }).await;
+                                match res {
+                                    Ok(msg) => {
+                                        crate::diag::record(2, "update", &msg);
+                                        let _ = cx.update(|cx| cx.quit());
+                                    }
+                                    Err(e) => {
+                                        crate::diag::record(0, "update", &e);
+                                        let _ = cx.update(|cx| cx.open_url(&url_fb));
+                                    }
+                                }
+                            }).detach();
+                        } else {
+                            cx.open_url(&url);
+                        }
+                    }),
             )
             .child(
                 div()
@@ -215,7 +312,7 @@ mod tests {
         Release {
             tag_name: tag.into(),
             html_url: format!("{RELEASES}releases/tag/{tag}"),
-            assets: files.iter().map(|f| Asset { name: (*f).into() }).collect(),
+            assets: files.iter().map(|f| Asset { name: (*f).into(), browser_download_url: String::new() }).collect(),
         }
     }
 

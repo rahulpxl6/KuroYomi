@@ -87,6 +87,29 @@ pub fn download(base_url: &str, user: &str, pass: &str) -> Result<Vec<u8>, Strin
         .map_err(|e| format!("Read failed: {}", redact_log(&e.to_string())))
 }
 
+/// Checks remote backup ETag / Content-Length fingerprint via HTTP HEAD for continuous sync.
+pub fn head_etag(base_url: &str, user: &str, pass: &str) -> Result<Option<String>, String> {
+    let url = target_url(base_url)?;
+    let mut req = agent().head(&url);
+    if let Some(ua) = crate::custom_user_agent() {
+        req = req.header("User-Agent", ua);
+    }
+    if !user.trim().is_empty() || !pass.is_empty() {
+        req = req.header("Authorization", auth_header(user.trim(), pass));
+    }
+    let resp = req.call().map_err(|e| format!("HEAD failed: {}", redact_log(&e.to_string())))?;
+    let status = resp.status().as_u16();
+    if status == 404 {
+        return Ok(None);
+    }
+    if !(200..300).contains(&status) {
+        return Err(format!("WebDAV HEAD returned HTTP {status}"));
+    }
+    let etag = resp.headers().get("etag").and_then(|v| v.to_str().ok()).map(str::to_owned);
+    let lm = resp.headers().get("last-modified").and_then(|v| v.to_str().ok()).map(str::to_owned);
+    Ok(etag.or(lm))
+}
+
 /// Redacts Authorization/Cookie/Bearer/API-key/token headers and URL credentials before logging.
 pub fn redact_sensitive(input: &str) -> String {
     let mut out = Vec::new();

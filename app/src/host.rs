@@ -154,6 +154,18 @@ impl Host {
     pub async fn set_cookies(&self, url: &str, cookies: Vec<String>) -> Reply {
         self.call("setCookies", json!({ "url": url, "cookies": cookies })).await
     }
+
+    pub async fn clear_cookies(&self) -> Reply {
+        self.call("clearCookies", json!({})).await
+    }
+
+    pub async fn set_doh(&self, url: &str) -> Reply {
+        self.call("setDoh", json!({ "url": url })).await
+    }
+
+    pub async fn set_data_saver(&self, enabled: bool, quality: u32, proxy: &str) -> Reply {
+        self.call("setDataSaver", json!({ "enabled": enabled, "quality": quality, "proxy": proxy })).await
+    }
 }
 
 impl Drop for Host {

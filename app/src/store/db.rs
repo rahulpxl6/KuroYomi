@@ -209,6 +209,21 @@ fn format_name(f: Format) -> &'static str {
 }
 
 fn settings(d: &Data) -> Settings {
+    settings_inner(d, false)
+}
+
+fn settings_protected(d: &Data) -> Settings {
+    settings_inner(d, true)
+}
+
+fn settings_inner(d: &Data, encrypt: bool) -> Settings {
+    let sec = |v: &str| {
+        if encrypt {
+            text(&crate::security::protect_secret(v))
+        } else {
+            text(v)
+        }
+    };
     let (p, n, s) = (&d.prefs, &d.prefs.nsfw, &d.sync);
     let opt = |v: Option<u32>| v.map_or(Sql::Null, |v| int(v as i64));
     let mut out = Settings {
@@ -334,7 +349,7 @@ fn settings(d: &Data) -> Settings {
             ("allow_unredacted_logs", flag(p.allow_unredacted_logs)),
             ("webdav_url", text(&p.webdav_url)),
             ("webdav_user", text(&p.webdav_user)),
-            ("webdav_pass", text(&p.webdav_pass)),
+            ("webdav_pass", sec(&p.webdav_pass)),
             ("reader_page_layout", text(&p.reader_page_layout)),
             ("reader_rotate_wide", flag(p.reader_rotate_wide)),
             ("reader_disable_zoom_in", flag(p.reader_disable_zoom_in)),
@@ -350,12 +365,31 @@ fn settings(d: &Data) -> Settings {
             ("auto_delete_on_remove", flag(p.auto_delete_on_remove)),
             ("trusted_extensions", Sql::Text(serde_json::to_string(&p.trusted_extensions).expect("serializable trusted extensions"))),
             ("history_panorama", flag(p.history_panorama)),
+            ("app_lock_enabled", flag(p.app_lock_enabled)),
+            ("app_lock_idle_mins", int(p.app_lock_idle_mins as i64)),
+            ("app_lock_hello", flag(p.app_lock_hello)),
+            ("cbz_password", sec(&p.cbz_password)),
+            ("gdrive_token", sec(&p.gdrive_token)),
+            ("webdav_auto_sync", flag(p.webdav_auto_sync)),
+            ("webdav_last_sync", int(p.webdav_last_sync)),
+            ("self_hosted_kind", text(&p.self_hosted_kind)),
+            ("self_hosted_url", text(&p.self_hosted_url)),
+            ("self_hosted_user", text(&p.self_hosted_user)),
+            ("self_hosted_key", sec(&p.self_hosted_key)),
+            ("doh_provider", text(&p.doh_provider)),
+            ("doh_url", text(&p.doh_url)),
+            ("data_saver", flag(p.data_saver)),
+            ("data_saver_quality", int(p.data_saver_quality as i64)),
+            ("data_saver_proxy", text(&p.data_saver_proxy)),
+            ("log_level", text(&p.log_level)),
+            ("mangadex_refresh_token", sec(&p.mangadex_refresh_token)),
+            ("ocr_lang", text(&p.ocr_lang)),
             ("zoom", d.zoom.map_or(Sql::Null, |z| Sql::Real(z as f64))),
             ("solver_url", text(&d.solver_url)),
             ("page_cache_mb", opt(d.page_cache_mb)),
             ("categories_changed", flag(d.categories_changed)),
             ("sync.host", text(&s.host)),
-            ("sync.key", text(&s.key)),
+            ("sync.key", sec(&s.key)),
             ("sync.device_id", text(&s.device_id)),
             ("sync.cursor", int(s.cursor)),
             ("sync.v1_etag", text(&s.v1_etag)),
@@ -545,7 +579,7 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.allow_unredacted_logs = on("allow_unredacted_logs", p.allow_unredacted_logs);
     p.webdav_url = txt("webdav_url", &p.webdav_url);
     p.webdav_user = txt("webdav_user", &p.webdav_user);
-    p.webdav_pass = txt("webdav_pass", &p.webdav_pass);
+    p.webdav_pass = crate::security::unprotect_secret(&txt("webdav_pass", &p.webdav_pass));
     p.reader_page_layout = txt("reader_page_layout", &p.reader_page_layout);
     p.reader_rotate_wide = on("reader_rotate_wide", p.reader_rotate_wide);
     p.reader_disable_zoom_in = on("reader_disable_zoom_in", p.reader_disable_zoom_in);
@@ -561,6 +595,25 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.auto_delete_on_remove = on("auto_delete_on_remove", p.auto_delete_on_remove);
     p.trusted_extensions = serde_json::from_str(&txt("trusted_extensions", "")).unwrap_or_default();
     p.history_panorama = on("history_panorama", p.history_panorama);
+    p.app_lock_enabled = on("app_lock_enabled", p.app_lock_enabled);
+    p.app_lock_idle_mins = num("app_lock_idle_mins", p.app_lock_idle_mins as i64).clamp(0, 240) as u32;
+    p.app_lock_hello = on("app_lock_hello", p.app_lock_hello);
+    p.cbz_password = crate::security::unprotect_secret(&txt("cbz_password", &p.cbz_password));
+    p.gdrive_token = crate::security::unprotect_secret(&txt("gdrive_token", &p.gdrive_token));
+    p.webdav_auto_sync = on("webdav_auto_sync", p.webdav_auto_sync);
+    p.webdav_last_sync = num("webdav_last_sync", p.webdav_last_sync);
+    p.self_hosted_kind = txt("self_hosted_kind", &p.self_hosted_kind);
+    p.self_hosted_url = txt("self_hosted_url", &p.self_hosted_url);
+    p.self_hosted_user = txt("self_hosted_user", &p.self_hosted_user);
+    p.self_hosted_key = crate::security::unprotect_secret(&txt("self_hosted_key", &p.self_hosted_key));
+    p.doh_provider = txt("doh_provider", &p.doh_provider);
+    p.doh_url = txt("doh_url", &p.doh_url);
+    p.data_saver = on("data_saver", p.data_saver);
+    p.data_saver_quality = num("data_saver_quality", p.data_saver_quality as i64).clamp(0, 95) as u32;
+    p.data_saver_proxy = txt("data_saver_proxy", &p.data_saver_proxy);
+    p.log_level = txt("log_level", &p.log_level);
+    p.mangadex_refresh_token = crate::security::unprotect_secret(&txt("mangadex_refresh_token", &p.mangadex_refresh_token));
+    p.ocr_lang = txt("ocr_lang", &p.ocr_lang);
     d.zoom = match scalars.get("zoom") {
         Some(Sql::Real(z)) => Some(*z as f32),
         Some(Sql::Null) => None,
@@ -570,7 +623,7 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     d.page_cache_mb = opt("page_cache_mb", d.page_cache_mb);
     d.categories_changed = on("categories_changed", d.categories_changed);
     d.sync.host = txt("sync.host", &d.sync.host);
-    d.sync.key = txt("sync.key", &d.sync.key);
+    d.sync.key = crate::security::unprotect_secret(&txt("sync.key", &d.sync.key));
     d.sync.device_id = txt("sync.device_id", &d.sync.device_id);
     d.sync.cursor = num("sync.cursor", d.sync.cursor);
     d.sync.v1_etag = txt("sync.v1_etag", &d.sync.v1_etag);
@@ -770,7 +823,7 @@ fn write_series(tx: &Transaction, key: &str, pos: usize, s: &Series) -> Res<()> 
 fn write_group(tx: &Transaction, group: &str, d: &Data) -> Res<()> {
     match group {
         "settings" => {
-            let s = settings(d);
+            let s = settings_protected(d);
             for t in ["settings", "setting_items", "fonts"] {
                 tx.execute(&format!("DELETE FROM {t}"), [])?;
             }
@@ -805,7 +858,7 @@ fn write_group(tx: &Transaction, group: &str, d: &Data) -> Res<()> {
             tx.execute("DELETE FROM trackers", [])?;
             let mut put = tx.prepare_cached("INSERT INTO trackers(tracker, access, refresh, expires, user, user_id, score_format) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)")?;
             for (id, l) in &d.trackers {
-                put.execute(params![id, l.access, l.refresh, l.expires, l.user, l.user_id, l.score_format])?;
+                put.execute(params![id, crate::security::protect_secret(&l.access), crate::security::protect_secret(&l.refresh), l.expires, l.user, l.user_id, l.score_format])?;
             }
         }
     }
@@ -894,7 +947,17 @@ impl Db {
                 .query_map([], |r| Ok(Category {id: r.get(0)?, name: r.get(1)?, order: r.get(2)?, flags: r.get(3)?, uid: r.get(4)?, version: r.get(5)?, modified: r.get(6)? }))?
                 .collect::<Result<_, _>>()?;
             for row in conn.prepare("SELECT tracker, access, refresh, expires, user, user_id, score_format FROM trackers")?.query_map([], |r| {
-                Ok((r.get::<_, i64>(0)?, Login { access: r.get(1)?, refresh: r.get(2)?, expires: r.get(3)?, user: r.get(4)?, user_id: r.get(5)?, score_format: r.get(6)? }))
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    Login {
+                        access: crate::security::unprotect_secret(&r.get::<_, String>(1)?),
+                        refresh: crate::security::unprotect_secret(&r.get::<_, String>(2)?),
+                        expires: r.get(3)?,
+                        user: r.get(4)?,
+                        user_id: r.get(5)?,
+                        score_format: r.get(6)?,
+                    },
+                ))
             })? {
                 let (id, login) = row?;
                 data.trackers.insert(id, login);
@@ -1693,6 +1756,25 @@ mod tests {
                 auto_delete_on_remove: true,
                 trusted_extensions: vec!["eu.kanade.tachiyomi.extension.en.localtest".into()],
                 history_panorama: true,
+                app_lock_enabled: true,
+                app_lock_idle_mins: 15,
+                app_lock_hello: true,
+                cbz_password: "secret-cbz-pw".into(),
+                gdrive_token: "secret-gdrive-tok".into(),
+                webdav_auto_sync: true,
+                webdav_last_sync: 99,
+                self_hosted_kind: "kavita".into(),
+                self_hosted_url: "https://kavita.example.com".into(),
+                self_hosted_user: "reader".into(),
+                self_hosted_key: "secret-sh-key".into(),
+                doh_provider: "cloudflare".into(),
+                doh_url: "https://dns.example.com/dns-query".into(),
+                data_saver: true,
+                data_saver_quality: 70,
+                data_saver_proxy: "https://wsrv.nl/".into(),
+                log_level: "debug".into(),
+                mangadex_refresh_token: "secret-md-rt".into(),
+                ocr_lang: "ja".into(),
             },
             sync: Config { host: "http://sync".into(), key: "k".into(), device_id: "d".into(), cursor: 15, v1_etag: "e".into() },
             repos: vec![Repo { url: "https://r.example/index.json".into(), name: "R".into(), key: "ab".repeat(32) }],
@@ -1712,9 +1794,24 @@ mod tests {
         let back = Db::new(path.clone()).load().unwrap().unwrap();
         assert_eq!(json_of(&back), json_of(&d), "a field was not saved, add it to db.rs");
         // And once more through a library that was already loaded, which saves nothing it didn't change.
-        let mut db = Db::new(path);
+        let mut db = Db::new(path.clone());
         let loaded = db.load().unwrap().unwrap();
         assert_eq!(db.save(loaded).unwrap(), 0);
+
+        #[cfg(windows)]
+        {
+            let raw_bytes = std::fs::read(&path).unwrap();
+            let raw_lossy = String::from_utf8_lossy(&raw_bytes);
+            assert!(!raw_lossy.contains("secret-cbz-pw"));
+            assert!(!raw_lossy.contains("secret-gdrive-tok"));
+            assert!(!raw_lossy.contains("secret-sh-key"));
+            assert!(!raw_lossy.contains("secret-md-rt"));
+            let conn = Connection::open(&path).unwrap();
+            let stored_key: String = conn.query_row("SELECT value FROM settings WHERE key = 'sync.key'", [], |r| r.get(0)).unwrap();
+            assert!(stored_key.starts_with("dpapi:"));
+            let stored_tr: String = conn.query_row("SELECT access FROM trackers LIMIT 1", [], |r| r.get(0)).unwrap();
+            assert!(stored_tr.starts_with("dpapi:"));
+        }
     }
 
     fn json_of(d: &Data) -> Value {
@@ -1932,6 +2029,25 @@ mod tests {
         expected.prefs.auto_delete_on_remove = false;
         expected.prefs.trusted_extensions.clear();
         expected.prefs.history_panorama = false;
+        expected.prefs.app_lock_enabled = false;
+        expected.prefs.app_lock_idle_mins = 0;
+        expected.prefs.app_lock_hello = false;
+        expected.prefs.cbz_password.clear();
+        expected.prefs.gdrive_token.clear();
+        expected.prefs.webdav_auto_sync = false;
+        expected.prefs.webdav_last_sync = 0;
+        expected.prefs.self_hosted_kind.clear();
+        expected.prefs.self_hosted_url.clear();
+        expected.prefs.self_hosted_user.clear();
+        expected.prefs.self_hosted_key.clear();
+        expected.prefs.doh_provider.clear();
+        expected.prefs.doh_url.clear();
+        expected.prefs.data_saver = false;
+        expected.prefs.data_saver_quality = 0;
+        expected.prefs.data_saver_proxy.clear();
+        expected.prefs.log_level.clear();
+        expected.prefs.mangadex_refresh_token.clear();
+        expected.prefs.ocr_lang.clear();
         expected.series[0].reader = None;
         expected.categories[0].modified = 0;
         (expected.prefs.migrate_skip_chapters, expected.prefs.migrate_skip_categories, expected.prefs.migrate_delete_downloads) = (false, false, false);

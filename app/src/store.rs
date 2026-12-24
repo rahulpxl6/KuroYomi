@@ -156,15 +156,11 @@ pub struct SavedSearch {
 }
 
 pub fn pin_hash(pin: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let trimmed = pin.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    let mut h = Sha256::new();
-    h.update(b"nanoyomi-plus-pin-v1:");
-    h.update(trimmed.as_bytes());
-    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    crate::security::pin_hash(pin)
+}
+
+pub fn verify_pin(pin: &str, stored: &str) -> (bool, bool) {
+    crate::security::verify_pin(pin, stored)
 }
 
 impl ReaderPrefs {
@@ -1095,6 +1091,58 @@ pub struct Prefs {
     /// Show History entries in wide Panorama cover cards instead of vertical Grid/List.
     #[serde(default)]
     pub history_panorama: bool,
+    /// Require PIN or Windows Hello on launch (and optionally after idle).
+    #[serde(default)]
+    pub app_lock_enabled: bool,
+    /// Minutes of inactivity before auto-locking (0 = launch only).
+    #[serde(default)]
+    pub app_lock_idle_mins: u32,
+    /// Allow Windows Hello (fingerprint / face / Windows PIN) to unlock App Lock & hidden categories.
+    #[serde(default)]
+    pub app_lock_hello: bool,
+    /// Optional AES-256 password for newly packed and opened CBZ archives (DPAPI-encrypted in DB).
+    #[serde(default)]
+    pub cbz_password: String,
+    /// Optional Google Drive OAuth Bearer token (DPAPI-encrypted in DB).
+    #[serde(default)]
+    pub gdrive_token: String,
+    /// Continuously sync backup snapshots to WebDAV in the background.
+    #[serde(default)]
+    pub webdav_auto_sync: bool,
+    #[serde(default)]
+    pub webdav_last_sync: i64,
+    /// Self-hosted server type: "komga", "kavita", or "suwayomi".
+    #[serde(default)]
+    pub self_hosted_kind: String,
+    #[serde(default)]
+    pub self_hosted_url: String,
+    #[serde(default)]
+    pub self_hosted_user: String,
+    /// API key / password / Bearer token (DPAPI-encrypted in DB).
+    #[serde(default)]
+    pub self_hosted_key: String,
+    /// DNS-over-HTTPS provider: "", "cloudflare", "google", "quad9", "adguard", or "custom".
+    #[serde(default)]
+    pub doh_provider: String,
+    #[serde(default)]
+    pub doh_url: String,
+    /// Data Saver image compression/proxy mode.
+    #[serde(default)]
+    pub data_saver: bool,
+    /// Compression quality 40..=90 (0 = 65).
+    #[serde(default)]
+    pub data_saver_quality: u32,
+    #[serde(default)]
+    pub data_saver_proxy: String,
+    /// Session diagnostic log level: "" (info), "error", "warn", "debug".
+    #[serde(default)]
+    pub log_level: String,
+    /// Optional MangaDex OAuth refresh token for auto-renewal (DPAPI-encrypted in DB).
+    #[serde(default)]
+    pub mangadex_refresh_token: String,
+    /// Windows Media OCR language tag ("", "ja", "ko", "en-US").
+    #[serde(default)]
+    pub ocr_lang: String,
     /// off again on next launch
     #[serde(skip)]
     pub incognito: bool,
@@ -1420,6 +1468,9 @@ impl Store {
         let overrides = db.load_overrides().unwrap_or_default();
         let saved_searches = db.load_saved_searches().unwrap_or_default();
         crate::webdav::set_redact_logs(!data.prefs.allow_unredacted_logs);
+        crate::downloads::set_cbz_password(&data.prefs.cbz_password);
+        crate::downloads::set_data_saver(data.prefs.data_saver, data.prefs.data_saver_quality);
+        crate::diag::set_level(&data.prefs.log_level);
         Store {
             library_urls: Default::default(),
             history_undo_gen: 0,
@@ -2523,6 +2574,9 @@ impl Store {
             self.library_gen = self.library_gen.wrapping_add(1);
         }
         crate::webdav::set_redact_logs(!self.data.prefs.allow_unredacted_logs);
+        crate::downloads::set_cbz_password(&self.data.prefs.cbz_password);
+        crate::downloads::set_data_saver(self.data.prefs.data_saver, self.data.prefs.data_saver_quality);
+        crate::diag::set_level(&self.data.prefs.log_level);
         self.save_meta(cx);
         cx.notify();
     }

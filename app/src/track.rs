@@ -17,7 +17,10 @@ pub const ANILIST: i64 = 2;
 pub const KITSU: i64 = 3;
 pub const SHIKIMORI: i64 = 4;
 pub const BANGUMI: i64 = 5;
+pub const KOMGA: i64 = 6;
 pub const MANGAUPDATES: i64 = 7;
+pub const KAVITA: i64 = 8;
+pub const SUWAYOMI: i64 = 9;
 pub const HIKKA: i64 = 10;
 pub const MANGABAKA: i64 = 11;
 pub const COMICK: i64 = 12;
@@ -87,7 +90,10 @@ pub fn name(tracker: i64) -> &'static str {
         KITSU => "Kitsu",
         SHIKIMORI => "Shikimori",
         BANGUMI => "Bangumi",
+        KOMGA => "Komga",
         MANGAUPDATES => "MangaUpdates",
+        KAVITA => "Kavita",
+        SUWAYOMI => "Suwayomi",
         HIKKA => "Hikka",
         MANGABAKA => "MangaBaka",
         COMICK => "Comick",
@@ -2116,5 +2122,32 @@ mod tests {
         assert_eq!((h.status, h.started), (0, 100));
         assert!(advance(&mut h, 5., 200));
         assert_eq!((h.status, h.finished), (1, 200));
+        assert_eq!(name(KOMGA), "Komga");
+        assert_eq!(name(KAVITA), "Kavita");
+        assert_eq!(name(SUWAYOMI), "Suwayomi");
     }
+}
+
+/// Auto-renews a MangaDex OAuth access token using a user-supplied personal refresh token.
+/// Returns `(access_token, new_refresh_token, expires_epoch_ms)`.
+pub fn refresh_mangadex_auth(refresh_token: &str) -> Result<(String, String, i64), String> {
+    let rt = refresh_token.trim();
+    if rt.is_empty() {
+        return Err("Enter a MangaDex refresh token first.".into());
+    }
+    let ag = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(15)))
+        .build()
+        .new_agent();
+    let form = [("grant_type", "refresh_token"), ("refresh_token", rt), ("client_id", "personal-client")];
+    let mut res = ag
+        .post("https://auth.mangadex.org/realms/mangadex/protocol/openid-connect/token")
+        .header("User-Agent", USER_AGENT)
+        .send_form(form)
+        .map_err(|e| format!("MangaDex auth renewal failed: {}", crate::webdav::redact_log(&e.to_string())))?;
+    let val: Value = serde_json::from_str(&res.body_mut().read_to_string().map_err(|e| e.to_string())?).unwrap_or(Value::Null);
+    let access = val["access_token"].as_str().ok_or("MangaDex response omitted access_token")?.to_string();
+    let new_rt = val["refresh_token"].as_str().unwrap_or(rt).to_string();
+    let expires_in = val["expires_in"].as_i64().unwrap_or(900);
+    Ok((access, new_rt, now_ms() + expires_in * 1000))
 }

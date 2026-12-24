@@ -17,6 +17,9 @@ static CBZ: AtomicBool = AtomicBool::new(false);
 static CONCURRENCY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(2);
 static PAGE_CONCURRENCY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(2);
 static SKIP_QUEUE_RETRY: AtomicBool = AtomicBool::new(false);
+static DATA_SAVER: AtomicBool = AtomicBool::new(false);
+static DATA_SAVER_QUALITY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(65);
+static CBZ_PASSWORD: std::sync::LazyLock<RwLock<String>> = std::sync::LazyLock::new(|| RwLock::new(String::new()));
 static DISK_GEN: AtomicU64 = AtomicU64::new(0);
 const TMP: &str = "_tmp";
 const SIDECAR: &str = "nano.json";
@@ -61,6 +64,35 @@ pub fn set_page_concurrency(n: u32) {
 
 pub fn set_skip_queue_retry(on: bool) {
     SKIP_QUEUE_RETRY.store(on, Ordering::Relaxed);
+}
+
+pub fn set_cbz_password(pw: &str) {
+    *CBZ_PASSWORD.write().unwrap_or_else(|e| e.into_inner()) = pw.to_owned();
+}
+
+pub fn cbz_password() -> String {
+    CBZ_PASSWORD.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+pub fn set_data_saver(on: bool, quality: u32) {
+    DATA_SAVER.store(on, Ordering::Relaxed);
+    let q = if quality == 0 { 65 } else { quality.clamp(40, 90) } as u8;
+    DATA_SAVER_QUALITY.store(q, Ordering::Relaxed);
+}
+
+fn maybe_compress_page(bytes: Vec<u8>) -> Vec<u8> {
+    if !DATA_SAVER.load(Ordering::Relaxed) || bytes.len() < 180 * 1024 {
+        return bytes;
+    }
+    let quality = DATA_SAVER_QUALITY.load(Ordering::Relaxed).clamp(40, 90);
+    let Ok(img) = image::load_from_memory(&bytes) else { return bytes };
+    let mut out = Vec::new();
+    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality);
+    if enc.encode_image(&img.to_rgb8()).is_ok() && out.len() + 16 * 1024 < bytes.len() {
+        out
+    } else {
+        bytes
+    }
 }
 
 /// Goes up when the chapters on disk may have changed.
@@ -252,17 +284,35 @@ fn extract(archive: &Path) -> Option<Vec<PathBuf>> {
     for (n, (name, i)) in entries.iter().enumerate() {
         let ext = Path::new(name).extension()?.to_str()?;
         let mut file = std::fs::File::create(part.join(format!("{n:05}.{ext}"))).ok()?;
-        std::io::copy(&mut zip.by_index(*i).ok()?, &mut file).ok()?;
+        let pw = cbz_password();
+        let plain_ok = if let Ok(mut zf) = zip.by_index(*i) {
+            std::io::copy(&mut zf, &mut file).is_ok()
+        } else {
+            false
+        };
+        if !plain_ok {
+            if pw.is_empty() {
+                return None;
+            }
+            let mut zf = zip.by_index_decrypt(*i, pw.as_bytes()).ok()?;
+            std::io::copy(&mut zf, &mut file).ok()?;
+        }
     }
     std::fs::rename(&part, &out).ok()?;
     images_in(&out)
 }
 
-/// Packs a chapter's pages into an archive. Images are already compressed, so they're stored as they are.
+/// Packs a chapter's pages into an archive (optionally AES-256 encrypted when `cbz_password` is configured).
 fn pack(pages: &Path, archive: &Path) -> Result<(), String> {
     let files = images_in(pages).ok_or("no pages to pack")?;
     let mut zip = zip::ZipWriter::new(std::fs::File::create(archive).map_err(|e| e.to_string())?);
-    let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    let pw = cbz_password();
+    let base_opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    let options = if !pw.is_empty() {
+        base_opts.with_aes_encryption(zip::AesMode::Aes256, &pw)
+    } else {
+        base_opts
+    };
     for path in files {
         zip.start_file(path.file_name().and_then(|n| n.to_str()).unwrap_or("page"), options).map_err(|e| e.to_string())?;
         std::io::copy(&mut std::fs::File::open(&path).map_err(|e| e.to_string())?, &mut zip).map_err(|e| e.to_string())?;
@@ -758,6 +808,7 @@ async fn download(job: &Job, this: &gpui::WeakEntity<Downloads>, cx: &mut AsyncA
                                     .await?
                             }
                         };
+                        let bytes = wcx.background_executor().spawn(async move { maybe_compress_page(bytes) }).await;
                         let ext = image::guess_format(&bytes).ok().and_then(|f| f.extensions_str().first().copied()).ok_or("A page isn't an image")?;
                         let file = wtmp.join(format!("{stem}.{ext}"));
                         wcx.background_executor().spawn(async move { std::fs::write(file, bytes) }).await.map_err(|e| e.to_string())

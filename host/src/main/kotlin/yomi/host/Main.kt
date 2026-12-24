@@ -232,6 +232,22 @@ class Host {
             "settings" -> settingsOf(source())
             "setSetting" -> setSetting(source(), str("key"), req["value"] ?: JsonNull)
             "cookies" -> JsonArray(Injekt.get<NetworkHelper>().cookieJar.loadForRequest(str("url").toHttpUrl()).map { JsonPrimitive("${it.name}=${it.value}") })
+            "clearCookies" -> {
+                Injekt.get<NetworkHelper>().clearAll()
+                JsonPrimitive(true)
+            }
+            "setDoh" -> {
+                val url = req["url"]?.jsonPrimitive?.content?.trim().orEmpty()
+                Injekt.get<NetworkHelper>().doh.endpoint = url.ifEmpty { null }
+                JsonPrimitive(true)
+            }
+            "setDataSaver" -> {
+                val ds = Injekt.get<NetworkHelper>().dataSaver
+                ds.enabled = req["enabled"]?.jsonPrimitive?.booleanOrNull ?: false
+                ds.quality = (req["quality"]?.jsonPrimitive?.int ?: 65).coerceIn(40, 90)
+                ds.proxyPrefix = req["proxy"]?.jsonPrimitive?.content.orEmpty()
+                JsonPrimitive(true)
+            }
             else -> throw IllegalArgumentException("unknown op")
         }
     }
