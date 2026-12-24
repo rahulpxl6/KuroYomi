@@ -12,7 +12,7 @@ use gpui::{
     ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledImage,
     Subscription, Window, div, img, prelude::FluentBuilder, rgb,
 };
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub struct SelectSource {
     pub id: String,
@@ -44,6 +44,11 @@ pub struct SourcesView {
     pub migrate_mode: bool,
     missing_only: bool,
     sort_by_count: bool,
+    migrate_source: Option<(String, String)>,
+    migrate_selected: BTreeSet<String>,
+    migrate_last_idx: Option<usize>,
+    migrate_search: Entity<TextInput>,
+    migrate_query: String,
     _subs: Vec<Subscription>,
 }
 
@@ -136,6 +141,7 @@ impl SourcesView {
     pub fn new(registry: Entity<Registry>, store: Entity<Store>, cache: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| TextInput::new("Filter sources…", cx));
         let filter_search = cx.new(|cx| TextInput::new("Search languages or sources…", cx));
+        let migrate_search = cx.new(|cx| TextInput::new("Filter series…", cx));
         let subs = vec![
             cx.subscribe(&search, |this, input, _: &InputEvent, cx| {
                 this.query = input.read(cx).text.trim().to_lowercase();
@@ -143,6 +149,11 @@ impl SourcesView {
             }),
             cx.subscribe(&filter_search, |this, input, _: &InputEvent, cx| {
                 this.filter_query = input.read(cx).text.trim().to_lowercase();
+                cx.notify();
+            }),
+            cx.subscribe(&migrate_search, |this, input, _: &InputEvent, cx| {
+                this.migrate_query = input.read(cx).text.trim().to_lowercase();
+                this.migrate_last_idx = None;
                 cx.notify();
             }),
             cx.observe(&registry, |_, _, cx| cx.notify()),
@@ -163,6 +174,11 @@ impl SourcesView {
             migrate_mode: false,
             missing_only: false,
             sort_by_count: true,
+            migrate_source: None,
+            migrate_selected: BTreeSet::new(),
+            migrate_last_idx: None,
+            migrate_search,
+            migrate_query: String::new(),
             _subs: subs,
         }
     }
@@ -171,9 +187,32 @@ impl SourcesView {
         if self.migrate_mode != migrate {
             self.migrate_mode = migrate;
             self.filter_open = false;
+            self.migrate_source = None;
+            self.migrate_selected.clear();
+            self.migrate_last_idx = None;
+            self.migrate_query.clear();
             self.scroll.set_offset(Default::default());
             cx.notify();
         }
+    }
+
+    pub fn close_overlay(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.filter_open {
+            self.filter_open = false;
+            cx.notify();
+            return true;
+        }
+        if self.migrate_mode && self.migrate_source.is_some() {
+            self.migrate_source = None;
+            self.migrate_selected.clear();
+            self.migrate_last_idx = None;
+            self.migrate_query.clear();
+            self.migrate_search.update(cx, |t, cx| t.set_text(String::new(), cx));
+            self.scroll.set_offset(Default::default());
+            cx.notify();
+            return true;
+        }
+        false
     }
 
     fn source_icon(&mut self, s: &SourceInfo, size: f32, cx: &mut Context<Self>) -> AnyElement {
@@ -543,7 +582,240 @@ impl SourcesView {
         wrap
     }
 
+    fn render_migrate_entries(&mut self, src_id: String, src_name: String, cx: &mut Context<Self>) -> AnyElement {
+        let mut entries: Vec<Series> = {
+            let store = self.store.read(cx);
+            let q = &self.migrate_query;
+            store
+                .library()
+                .into_iter()
+                .filter(|s| s.source == src_id && !store.hides_series(Area::Library, s))
+                .filter(|s| q.is_empty() || s.title().to_lowercase().contains(q))
+                .cloned()
+                .collect()
+        };
+        entries.sort_by_cached_key(|s| s.title().to_lowercase());
+        let visible_urls: Vec<String> = entries.iter().map(|s| s.url().to_string()).collect();
+        let all_selected = !visible_urls.is_empty() && visible_urls.iter().all(|u| self.migrate_selected.contains(u));
+        let sel_count = self.migrate_selected.len();
+        let total = entries.len();
+        let to_migrate: Vec<Series> = {
+            let store = self.store.read(cx);
+            store
+                .library()
+                .into_iter()
+                .filter(|s| s.source == src_id && !store.hides_series(Area::Library, s) && self.migrate_selected.contains(s.url()))
+                .cloned()
+                .collect()
+        };
+        let rows: Vec<AnyElement> = entries
+            .iter()
+            .enumerate()
+            .map(|(idx, s)| {
+                let url = s.url().to_string();
+                let checked = self.migrate_selected.contains(&url);
+                let title = s.title().to_string();
+                let ch_total = s.chapters.len();
+                let unread = s.stats().unread;
+                let progress_note = s
+                    .progress
+                    .as_ref()
+                    .map(|p| format!("Last: {} (p.{}/{})", p.chapter_name, p.page + 1, p.pages.max(1)))
+                    .unwrap_or_else(|| "Not started".into());
+                let meta = format!("{ch_total} ch · {unread} unread · {progress_note}");
+                let visible_for_click = visible_urls.clone();
+                let row_url = url.clone();
+                let img_src = s.manga["thumbnailUrl"].as_str().map(str::to_string);
+                let thumb = self.covers.get(
+                    &self.cache,
+                    self.registry.read(cx).source(&src_id).map(Fetch::Cover),
+                    img_src.as_deref(),
+                    |v: &mut SourcesView| &mut v.covers,
+                    cx,
+                );
+                let initial = title.chars().next().unwrap_or('?').to_uppercase().to_string();
+                div()
+                    .id(SharedString::from(format!("mig-entry-{idx}")))
+                    .h(u(64.))
+                    .px(u(12.))
+                    .rounded(u(ui::CARD_RADIUS))
+                    .bg(rgb(if checked { theme::hover() } else { theme::surface() }))
+                    .border_1()
+                    .border_color(rgb(if checked { theme::accent() } else { theme::rule() }))
+                    .flex()
+                    .items_center()
+                    .gap(u(12.))
+                    .cursor_pointer()
+                    .hover(|st| st.bg(rgb(theme::hover())).border_color(rgb(if checked { theme::accent() } else { theme::line() })))
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(u(18.))
+                            .rounded(u(5.))
+                            .border_1()
+                            .border_color(rgb(if checked { theme::accent() } else { theme::line() }))
+                            .bg(rgb(if checked { theme::accent() } else { theme::bg() }))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(u(11.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(theme::on(theme::accent())))
+                            .when(checked, |d| d.child("✓")),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(u(34.))
+                            .h(u(46.))
+                            .rounded(u(5.))
+                            .overflow_hidden()
+                            .bg(rgb(theme::bg()))
+                            .border_1()
+                            .border_color(rgb(theme::rule()))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .map(|d| match thumb {
+                                Some(image) => d.child(img(image).size_full().object_fit(gpui::ObjectFit::Cover)),
+                                None => d.text_size(u(12.)).text_color(rgb(theme::muted())).child(initial),
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(u(2.))
+                            .child(div().text_size(u(13.5)).font_weight(FontWeight::MEDIUM).text_color(rgb(theme::text())).truncate().child(title))
+                            .child(div().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::muted())).truncate().child(meta)),
+                    )
+                    .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
+                        let shift = ev.modifiers().shift;
+                        if shift {
+                            if let Some(anchor) = this.migrate_last_idx {
+                                let (lo, hi) = (anchor.min(idx), anchor.max(idx));
+                                for u_str in visible_for_click.iter().take(hi + 1).skip(lo) {
+                                    this.migrate_selected.insert(u_str.clone());
+                                }
+                                this.migrate_last_idx = Some(idx);
+                                cx.notify();
+                                return;
+                            }
+                        }
+                        if !this.migrate_selected.remove(&row_url) {
+                            this.migrate_selected.insert(row_url.clone());
+                        }
+                        this.migrate_last_idx = Some(idx);
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+
+        let vis_for_all = visible_urls.clone();
+        let vis_for_inv = visible_urls;
+        let can_migrate = !to_migrate.is_empty();
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .px(u(ui::PAGE_PAD))
+                    .pt(u(14.))
+                    .pb(u(8.))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(u(8.))
+                    .child(ui::action_button("mig-back", "← Sources", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                        this.migrate_source = None;
+                        this.migrate_selected.clear();
+                        this.migrate_last_idx = None;
+                        this.migrate_query.clear();
+                        this.migrate_search.update(cx, |t, cx| t.set_text(String::new(), cx));
+                        this.scroll.set_offset(Default::default());
+                        cx.notify();
+                    })))
+                    .child(div().text_size(u(16.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).child(src_name))
+                    .child(div().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(theme::muted())).child(format!("{total} series")))
+                    .when(sel_count > 0, |d| d.child(ui::badge_count(format!("{sel_count} selected"), true)))
+                    .child(div().ml_auto().flex().flex_wrap().items_center().gap(u(8.))
+                        .child(div().w(u(220.)).child(self.migrate_search.clone()))
+                        .child(ui::action_button("mig-sel-all", if all_selected { "Select none" } else { "Select all" }, ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
+                            if all_selected {
+                                for u_str in &vis_for_all {
+                                    this.migrate_selected.remove(u_str);
+                                }
+                            } else {
+                                for u_str in &vis_for_all {
+                                    this.migrate_selected.insert(u_str.clone());
+                                }
+                            }
+                            cx.notify();
+                        })))
+                        .child(ui::action_button("mig-sel-inv", "Invert", ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
+                            for u_str in &vis_for_inv {
+                                if !this.migrate_selected.remove(u_str) {
+                                    this.migrate_selected.insert(u_str.clone());
+                                }
+                            }
+                            cx.notify();
+                        })))
+                        .child(
+                            ui::action_button(
+                                "mig-run-sel",
+                                if sel_count > 0 { format!("Migrate ({sel_count})") } else { "Migrate".into() },
+                                ui::ButtonTone::Primary,
+                            )
+                            .when(!can_migrate, |d| d.opacity(0.45))
+                            .when(can_migrate, |d| {
+                                d.on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.emit(MigrateSource(to_migrate.clone()));
+                                }))
+                            }),
+                        )),
+            )
+            .child(
+                div()
+                    .px(u(ui::PAGE_PAD))
+                    .pb(u(10.))
+                    .text_size(u(12.))
+                    .text_color(rgb(theme::faint()))
+                    .child("Click to toggle · Shift+click to select a range · Esc returns to sources"),
+            )
+            .child(
+                div()
+                    .id("mig-entry-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .px(u(ui::PAGE_PAD))
+                    .pb(u(32.))
+                    .flex()
+                    .flex_col()
+                    .gap(u(8.))
+                    .when(rows.is_empty(), |d| {
+                        d.child(ui::empty_state(
+                            "icons/icon-folder.svg",
+                            "No matching series",
+                            "Try clearing your series filter.",
+                            None,
+                        ))
+                    })
+                    .children(rows),
+            )
+            .child(crate::scrollbar(self.scroll.clone()))
+            .into_any_element()
+    }
+
     fn render_migrate(&mut self, src_cols: usize, cx: &mut Context<Self>) -> AnyElement {
+        if let Some((src_id, src_name)) = self.migrate_source.clone() {
+            return self.render_migrate_entries(src_id, src_name, cx);
+        }
         let mut by_source: HashMap<String, Vec<Series>> = HashMap::new();
         {
             let store = self.store.read(cx);
@@ -588,7 +860,8 @@ impl SourcesView {
                 let count = g.series.len();
                 let icon = self.covers.get(&self.cache, Some(Fetch::Icon), g.icon_url.as_deref(), |v: &mut SourcesView| &mut v.covers, cx);
                 let initial = g.name.chars().next().unwrap_or('?').to_uppercase().to_string();
-                let list = g.series;
+                let src_id = g.series[0].source.clone();
+                let src_name = g.name.clone();
                 div()
                     .id(SharedString::from(format!("mig-src-{idx}")))
                     .h(u(56.))
@@ -630,8 +903,14 @@ impl SourcesView {
                             .child(div().text_size(u(12.)).text_color(rgb(if g.missing { theme::accent_text() } else { theme::faint() })).child(g.lang)),
                     )
                     .child(ui::badge_count(count.to_string(), g.missing))
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(MigrateSource(list.clone()));
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.migrate_source = Some((src_id.clone(), src_name.clone()));
+                        this.migrate_selected.clear();
+                        this.migrate_last_idx = None;
+                        this.migrate_query.clear();
+                        this.migrate_search.update(cx, |t, cx| t.set_text(String::new(), cx));
+                        this.scroll.set_offset(Default::default());
+                        cx.notify();
                     }))
                     .into_any_element()
             })
@@ -652,14 +931,22 @@ impl SourcesView {
                     .items_center()
                     .gap(u(10.))
                     .child(div().flex_1().min_w(u(200.)).max_w(u(360.)).child(self.search.clone()))
-                    .child(small_button("mig-missing", "Missing only", self.missing_only).on_click(cx.listener(|this, _, _, cx| {
+                    .child(ui::filter_chip("mig-missing", "Missing only", self.missing_only).on_click(cx.listener(|this, _, _, cx| {
                         this.missing_only = !this.missing_only;
                         cx.notify();
                     })))
-                    .child(small_button("mig-sort", if self.sort_by_count { "Sort: Count" } else { "Sort: A–Z" }, false).on_click(cx.listener(|this, _, _, cx| {
+                    .child(ui::action_button("mig-sort", if self.sort_by_count { "Sort: Count" } else { "Sort: A–Z" }, ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                         this.sort_by_count = !this.sort_by_count;
                         cx.notify();
                     }))),
+            )
+            .child(
+                div()
+                    .px(u(ui::PAGE_PAD))
+                    .pb(u(8.))
+                    .text_size(u(12.))
+                    .text_color(rgb(theme::faint()))
+                    .child("Select a source to pick specific entries to migrate (multi-select & Shift+click range)."),
             )
             .child(
                 div()

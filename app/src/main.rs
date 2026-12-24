@@ -823,11 +823,11 @@ impl Root {
     }
 
     fn open_source_view(&mut self, id: &str, latest: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.show(Tab::Browse, window, cx);
         self.browse_sub = BrowseSub::Sources;
         self.browse_in_source = true;
         self.browse_tabs.pick(0);
         self.sources_view.update(cx, |s, cx| s.set_migrate_mode(false, cx));
-        self.show(Tab::Browse, window, cx);
         self.browse.update(cx, |b, cx| {
             if latest {
                 b.select_latest(id, cx);
@@ -838,11 +838,11 @@ impl Root {
     }
 
     fn open_source_search(&mut self, id: &str, query: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.show(Tab::Browse, window, cx);
         self.browse_sub = BrowseSub::Sources;
         self.browse_in_source = true;
         self.browse_tabs.pick(0);
         self.sources_view.update(cx, |s, cx| s.set_migrate_mode(false, cx));
-        self.show(Tab::Browse, window, cx);
         self.browse.update(cx, |b, cx| b.search_for(id, query, cx));
     }
 
@@ -1124,7 +1124,7 @@ impl Root {
                         .flex()
                         .items_center()
                         .child(
-                            crate::catalog::small_button("back-to-sources", "‹ Sources", false).h(u(32.)).rounded(u(16.)).on_click(cx.listener(|this, _, _, cx| {
+                            ui::action_button("back-to-sources", "← Sources", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                                 this.browse_in_source = false;
                                 cx.notify();
                             })),
@@ -1376,6 +1376,8 @@ impl Root {
                         this.close_manga(cx);
                     }
                 } else if matches!(this.tab, Tab::Library | Tab::Updates) && this.library.update(cx, |l, cx| l.close_errors(cx)) {
+                    cx.stop_propagation();
+                } else if matches!(this.tab, Tab::Browse) && matches!(this.browse_sub, BrowseSub::Sources | BrowseSub::Migrate) && this.sources_view.update(cx, |s, cx| s.close_overlay(cx)) {
                     cx.stop_propagation();
                 }
             }))

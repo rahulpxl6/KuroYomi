@@ -364,7 +364,7 @@ impl Root {
                         .into_any_element(),
                     (false, None) => div().flex_none().size(u(6.)).rounded(u(3.)).bg(rgb(if on { theme::accent() } else { theme::line() })).into_any_element(),
                 };
-                let name = if s.lang.is_empty() || s.lang == "all" || s.lang == "en" { s.name.clone() } else { format!("{} · {}", s.name, s.lang) };
+                let name = if s.lang.is_empty() || s.lang == "all" || s.lang == "en" || s.lang == "local" { s.name.clone() } else { format!("{} · {}", s.name, s.lang) };
                 let id = s.id.clone();
                 let name: SharedString = name.into();
                 let (grab, target, ids) = (s.id.clone(), s.id.clone(), order.clone());
