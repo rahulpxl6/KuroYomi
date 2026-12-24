@@ -5,11 +5,11 @@
       <stop offset="100%" stop-color="#11100F"/>
     </linearGradient>
     <radialGradient id="glow" cx="50%" cy="50%" r="42%">
-      <stop offset="0%" stop-color="#FF4A2B" stop-opacity="0.16"/>
-      <stop offset="100%" stop-color="#FF4A2B" stop-opacity="0"/>
+      <stop offset="0%" stop-color="#A78BFA" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#A78BFA" stop-opacity="0"/>
     </radialGradient>
   </defs>
   <rect x="6" y="6" width="500" height="500" rx="112" fill="url(#bg)" stroke="#3A352F" stroke-width="11"/>
   <rect x="14" y="14" width="484" height="484" rx="104" fill="url(#glow)"/>
-  <text x="256" y="256" dy="0.35em" text-anchor="middle" font-family="'Yu Gothic UI', 'Yu Gothic', 'Noto Sans CJK JP', 'Hiragino Sans', sans-serif" font-weight="700" font-size="300" fill="#FF5638">&#x8AAD;</text>
+  <text x="256" y="256" dy="0.35em" text-anchor="middle" font-family="'Yu Gothic UI', 'Yu Gothic', 'Noto Sans CJK JP', 'Hiragino Sans', sans-serif" font-weight="700" font-size="300" fill="#A78BFA">&#x8AAD;</text>
 </svg>
