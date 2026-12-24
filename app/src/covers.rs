@@ -50,10 +50,17 @@ pub fn cache_dir() -> Option<&'static Path> {
     CACHE_DIR.get().map(PathBuf::as_path)
 }
 
+static COVERS_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn covers_gen() -> u64 {
+    COVERS_GEN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn clear_cache() {
     if let Some(dir) = CACHE_DIR.get() {
         let _ = std::fs::remove_dir_all(dir);
     }
+    COVERS_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
 fn cache_path(url: &str) -> Option<PathBuf> {
@@ -242,6 +249,7 @@ async fn fetch(how: Fetch, cx: &mut gpui::AsyncApp, url: &str) -> Result<Picture
 
 #[derive(Default)]
 pub struct Covers {
+    cache_gen: u64,
     requested: HashSet<String>,
     failed: HashSet<String>,
     /// Not on disk while its extension isn't loaded. Tried again once there's a source to fetch from.
@@ -277,6 +285,13 @@ impl Covers {
         field: fn(&mut V) -> &mut Covers,
         cx: &mut Context<V>,
     ) -> Option<Arc<RenderImage>> {
+        let cur_gen = covers_gen();
+        if self.cache_gen != cur_gen {
+            self.cache_gen = cur_gen;
+            self.requested.clear();
+            self.failed.clear();
+            self.missing.clear();
+        }
         let url = url?;
         if let Some(picture) = cache.update(cx, |c, _| c.get(url)) {
             return picture.first().cloned();

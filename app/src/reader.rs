@@ -1261,7 +1261,22 @@ impl Reader {
         if self.store.read(cx).prefs().incognito {
             return;
         }
-        let done = finished_chapters(&self.segments, self.page, last_on_screen);
+        let mark_pct = {
+            let p = self.store.read(cx).prefs();
+            if p.reader_mark_read_pct == 0 { 100 } else { p.reader_mark_read_pct.clamp(1, 100) }
+        };
+        let mut done = finished_chapters(&self.segments, self.page, last_on_screen);
+        // Also count the active vertical segment once the user has scrolled past `mark_pct`.
+        if mark_pct < 100
+            && let Some(seg) = self.segments.iter().rev().find(|s| last_on_screen >= s.start)
+            && seg.len > 0
+            && !done.contains(&seg.chapter)
+        {
+            let seen = (last_on_screen - seg.start + 1).min(seg.len);
+            if seen * 100 >= seg.len * mark_pct as usize {
+                done.push(seg.chapter);
+            }
+        }
         if done.is_empty() {
             return;
         }
@@ -1274,15 +1289,9 @@ impl Reader {
             return;
         }
         let (source, manga, chapters) = (self.source.clone(), self.manga.clone(), self.chapters.clone());
-        let mark_pct = {
-            let p = self.store.read(cx).prefs();
-            if p.reader_mark_read_pct == 0 { 100 } else { p.reader_mark_read_pct }
-        };
         let to_delete: Vec<(crate::Source, Value)> = self.store.update(cx, |store, cx| {
             let duplicates = store.prefs().mark_duplicates_read;
             let url = manga["url"].as_str().unwrap_or_default();
-            // Skip auto-marking/deleting when threshold is > 100% or chapter isn't past threshold.
-            let _ = mark_pct;
             let already_marked = store
                 .get(&source.id, url)
                 .is_some_and(|s| urls.iter().all(|u| s.marks.get(u) == Some(&true)));
@@ -2820,6 +2829,8 @@ impl Render for Reader {
             if show_hud && seg.len > 0 {
                 let frac = ((last_local + 1) as f32 / seg.len as f32).clamp(0., 1.);
                 let pct = (frac * 100.).round() as usize;
+                let time_fmt = self.store.read(cx).prefs().time_format.clone();
+                let clock = crate::manga::format_clock(now_ms(), if time_fmt.is_empty() { "24h" } else { &time_fmt });
                 root = root
                     .child(
                         div()
@@ -2845,7 +2856,7 @@ impl Render for Reader {
                             .font_family(crate::fonts::mono())
                             .text_size(crate::u(11.))
                             .text_color(rgb(theme::text()))
-                            .child(format!("{chapter} · {position} · {pct}%")),
+                            .child(format!("{chapter} · {position} · {pct}% · {clock}")),
                     );
             }
             return root;

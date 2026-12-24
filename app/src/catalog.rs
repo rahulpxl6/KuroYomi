@@ -75,6 +75,7 @@ pub struct Catalog {
     moves: crate::sidebar::Reflow,
     local_scroll: gpui::ScrollHandle,
     repos_scroll: gpui::ScrollHandle,
+    confirm_rm: Option<String>,
     _subs: Vec<Subscription>,
 }
 
@@ -129,6 +130,7 @@ impl Catalog {
         Catalog {
             local_scroll: Default::default(),
             repos_scroll: Default::default(),
+            confirm_rm: None,
             registry,
             store,
             cache,
@@ -379,7 +381,18 @@ impl Catalog {
                 .child(crate::ui::action_button_compact(SharedString::from(format!("cp-repo-{url}")), "Copy URL", crate::ui::ButtonTone::Secondary).on_click(move |_, _, cx| {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_url.clone()));
                 }))
-                .child(crate::ui::action_button_compact(SharedString::from(format!("rm-repo-{url}")), "Remove", crate::ui::ButtonTone::Danger).on_click(cx.listener(move |this, _, _, cx| {
+                .child(crate::ui::action_button_compact(
+                    SharedString::from(format!("rm-repo-{url}")),
+                    if self.confirm_rm.as_deref() == Some(&format!("repo:{url}")) { "Confirm?" } else { "Remove" },
+                    crate::ui::ButtonTone::Danger,
+                ).on_click(cx.listener(move |this, _, _, cx| {
+                    let key = format!("repo:{url}");
+                    if this.confirm_rm.as_deref() != Some(key.as_str()) {
+                        this.confirm_rm = Some(key);
+                        cx.notify();
+                        return;
+                    }
+                    this.confirm_rm = None;
                     let url = url.clone();
                     this.store.update(cx, |s, cx| s.remove_repo(&url, cx));
                     this.refresh(cx);
@@ -560,7 +573,18 @@ impl Catalog {
                 None => base,
             }
         };
-        let remove = small_button(SharedString::from(format!("rm-{}", row_key(&e))), "Remove", false).h(u(26.)).px(u(10.)).text_size(u(12.)).on_click(cx.listener(move |this, _, _, cx| this.remove(&row, cx)));
+        let rk = row_key(&e);
+        let armed = self.confirm_rm.as_deref() == Some(&format!("ext:{rk}"));
+        let remove = small_button(SharedString::from(format!("rm-{rk}")), if armed { "Confirm?" } else { "Remove" }, armed).h(u(26.)).px(u(10.)).text_size(u(12.)).on_click(cx.listener(move |this, _, _, cx| {
+            let key = format!("ext:{rk}");
+            if this.confirm_rm.as_deref() != Some(key.as_str()) {
+                this.confirm_rm = Some(key);
+                cx.notify();
+                return;
+            }
+            this.confirm_rm = None;
+            this.remove(&row, cx);
+        }));
         div()
             .w(u(self.card_w))
             .p(u(12.))

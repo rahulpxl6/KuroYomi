@@ -456,6 +456,7 @@ pub struct Library {
     bulk_mode: bool,
     selected: BTreeSet<(String, String)>,
     bulk_cat_open: bool,
+    bulk_confirm: Option<&'static str>,
     kept: usize,
     shown: Vec<usize>,
     shelf: Vec<usize>,
@@ -695,6 +696,7 @@ impl Library {
             bulk_mode: false,
             selected: BTreeSet::new(),
             bulk_cat_open: false,
+            bulk_confirm: None,
             kept: 0,
             shown: vec![],
             shelf: vec![],
@@ -1178,9 +1180,12 @@ impl Library {
                         }
                         let batch = queues.lock().unwrap().pop_front();
                         let Some(batch) = batch else { break };
-                        for (source, manga, existing_chapters) in batch {
+                        for (idx_in_batch, (source, manga, existing_chapters)) in batch.into_iter().enumerate() {
                             if cancel_flag.load(std::sync::atomic::Ordering::Relaxed) {
                                 break;
+                            }
+                            if idx_in_batch > 0 && source.id != crate::local::SOURCE_ID {
+                                cx.background_executor().timer(Duration::from_millis(200)).await;
                             }
                             let result = if source.installed {
                                 source.call(&mut cx, "update", json!({
@@ -2668,7 +2673,16 @@ impl Library {
                                 .child(small_button("bulk-upd", "Update", false).on_click(cx.listener(|this, _, _, cx| this.bulk_update(cx))))
                                 .child(small_button("bulk-mig", "Migrate", false).on_click(cx.listener(|this, _, _, cx| this.bulk_migrate(cx))))
                                 .when(n >= 2, |d| {
-                                    d.child(small_button("bulk-merge", "Merge", false).on_click(cx.listener(|this, _, _, cx| this.bulk_merge(cx))))
+                                    let armed = self.bulk_confirm == Some("merge");
+                                    d.child(small_button("bulk-merge", if armed { "Confirm merge?" } else { "Merge" }, armed).on_click(cx.listener(|this, _, _, cx| {
+                                        if this.bulk_confirm != Some("merge") {
+                                            this.bulk_confirm = Some("merge");
+                                            cx.notify();
+                                            return;
+                                        }
+                                        this.bulk_confirm = None;
+                                        this.bulk_merge(cx);
+                                    })))
                                 })
                                 .when(has_cats, |d| {
                                     d.child(small_button("bulk-cats", "Categories", self.bulk_cat_open).on_click(cx.listener(|this, _, _, cx| {
@@ -2676,7 +2690,18 @@ impl Library {
                                         cx.notify();
                                     })))
                                 })
-                                .child(small_button("bulk-rm", "Remove", true).on_click(cx.listener(|this, _, _, cx| this.bulk_remove(cx))))
+                                .child({
+                                    let armed = self.bulk_confirm == Some("remove");
+                                    small_button("bulk-rm", if armed { "Confirm remove?" } else { "Remove" }, true).on_click(cx.listener(|this, _, _, cx| {
+                                        if this.bulk_confirm != Some("remove") {
+                                            this.bulk_confirm = Some("remove");
+                                            cx.notify();
+                                            return;
+                                        }
+                                        this.bulk_confirm = None;
+                                        this.bulk_remove(cx);
+                                    }))
+                                })
                         })
                         .child(small_button("bulk-cancel", "Done", false).on_click(cx.listener(|this, _, _, cx| this.clear_bulk(cx))))
                         .children(cat_menu),
@@ -3248,13 +3273,14 @@ fn select_box(on: bool) -> impl IntoElement {
         .when(on, |d| d.child(crate::check(12., theme::on(theme::accent()))))
 }
 
-/// "SUN 16 NOV" for a date in milliseconds.
+/// "SUN 16 NOV" for a date in milliseconds (local timezone).
 pub(crate) fn day_label(ms: i64) -> String {
     const DAYS: [&str; 7] = ["THU", "FRI", "SAT", "SUN", "MON", "TUE", "WED"];
     const MONTHS: [&str; 12] = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
     let ymd = crate::manga::ymd(ms);
     let (month, day) = (ymd[5..7].parse::<usize>().unwrap_or(1), ymd[8..10].trim_start_matches('0').to_string());
-    format!("{} {day} {}", DAYS[ms.div_euclid(86_400_000).rem_euclid(7) as usize], MONTHS[month - 1])
+    let idx = crate::manga::local_day(ms).rem_euclid(7) as usize;
+    format!("{} {day} {}", DAYS[idx], MONTHS[month - 1])
 }
 
 /// A cover with a READING or CAUGHT UP label and a thin progress line along the bottom.
@@ -3363,8 +3389,8 @@ impl Render for Library {
                             .filter_map(move |(ci, c)| Some((si, ci, c["dateUpload"].as_i64().filter(|d| *d > 0)?)))
                     })
                     .collect();
-                let today = now_ms() / forecast::DAY;
-                self.today_count = updates.iter().filter(|u| u.2 / forecast::DAY == today).count();
+                let today = crate::manga::local_day(now_ms());
+                self.today_count = updates.iter().filter(|u| crate::manga::local_day(u.2) == today).count();
                 if updates.len() > UPDATES {
                     updates.select_nth_unstable_by_key(UPDATES, |u| (-u.2, u.0, u.1));
                     updates.truncate(UPDATES);
@@ -3468,7 +3494,11 @@ impl Render for Library {
                     }
                     self.category.is_none_or(|o| s.categories.contains(&o)) && self.group.matches(&self.group_key, s)
                 })
-                .filter(|&i| matches_smart_query(&self.series[i], q))
+                .filter(|&i| {
+                    let s = &self.series[i];
+                    let ov_genre = self.store.read(cx).override_for(&s.source, s.url()).map(|o| o.genre.as_str());
+                    matches_smart_query(s, ov_genre, q)
+                })
                 .filter(|&i| self.filter.active().all(|(f, include)| include == match f {
                     Filter::All => true,
                     Filter::New => self.stats[i].unread > 0,
@@ -3512,8 +3542,10 @@ impl Render for Library {
                         .filter(|t| !t.is_empty())
                         .collect();
                     shown.sort_by_cached_key(|&i| {
-                        let score = tag_priority_score(&self.series[i], &tags);
-                        (std::cmp::Reverse(score), self.series[i].title().to_lowercase())
+                        let s = &self.series[i];
+                        let ov_genre = self.store.read(cx).override_for(&s.source, s.url()).map(|o| o.genre.as_str());
+                        let score = tag_priority_score(s, ov_genre, &tags);
+                        (std::cmp::Reverse(score), s.title().to_lowercase())
                     });
                 }
                 Sort::Random => shown.sort_by_cached_key(|&i| {

@@ -39,8 +39,12 @@ pub struct Solved {
 pub fn solve(base: &str, url: &str) -> Result<Solved, String> {
     let body = json!({ "cmd": "request.get", "url": url, "maxTimeout": 60000, "returnOnlyCookies": true });
     let config = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(120))).http_status_as_error(false).build();
-    let mut res = ureq::Agent::new_with_config(config).post(&format!("{base}/v1"))
-        .header("Content-Type", "application/json")
+    let mut req = ureq::Agent::new_with_config(config).post(&format!("{base}/v1"))
+        .header("Content-Type", "application/json");
+    if let Some(ua) = crate::custom_user_agent() {
+        req = req.header("User-Agent", ua);
+    }
+    let mut res = req
         .send(body.to_string())
         .map_err(|e| format!("Solver: {e}"))?;
     let status = res.status().as_u16();

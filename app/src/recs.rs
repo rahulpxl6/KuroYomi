@@ -129,9 +129,10 @@ pub fn fetch(title: &str) -> Result<Vec<Rec>, String> {
         "variables": { "search": title.trim() }
     })
     .to_string();
+    let ua = crate::custom_user_agent().unwrap_or_else(|| "nanoyomi-plus".into());
     let mut res = agent
         .post(ENDPOINT)
-        .header("User-Agent", "nanoyomi-plus")
+        .header("User-Agent", ua)
         .header("Content-Type", "application/json")
         .header("Accept", "application/json")
         .send(body)

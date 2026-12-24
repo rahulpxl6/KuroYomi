@@ -819,23 +819,35 @@ struct Reply {
     full_requested: bool,
 }
 
+fn sync_agent() -> ureq::Agent {
+    ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .timeout_connect(Some(std::time::Duration::from_secs(15)))
+            .timeout_global(Some(std::time::Duration::from_secs(45)))
+            .build(),
+    )
+}
+
 fn status_error(e: ureq::Error) -> String {
     match e {
         ureq::Error::StatusCode(401) => "The server didn't accept the API key".to_string(),
         ureq::Error::StatusCode(404) => "No SyncYomi v2 server at that address".to_string(),
-        e => e.to_string(),
+        e => crate::webdav::redact_log(&e.to_string()),
     }
 }
 
 /// The full library, or None if unchanged since `cursor`. Much faster than a merge.
 fn snapshot(cfg: &Config, cursor: i64) -> Result<Option<Reply>, String> {
     let host = cfg.host.trim().trim_end_matches('/');
-    let res = ureq::get(format!("{host}/api/sync/v2/snapshot"))
+    let mut req = sync_agent().get(format!("{host}/api/sync/v2/snapshot"))
         .header("X-API-Token", cfg.key.trim())
         .header("X-Device-ID", &cfg.device_id)
         .header("X-Device-Name", crate::ui::APP_NAME)
-        .header("X-Sync-Cursor", cursor.to_string())
-        .call();
+        .header("X-Sync-Cursor", cursor.to_string());
+    if let Some(ua) = crate::custom_user_agent() {
+        req = req.header("User-Agent", ua);
+    }
+    let res = req.call();
     // A fresh server 404s until the first upload. Treat that as an empty library.
     let mut res = match res {
         Err(ureq::Error::StatusCode(404)) => return Ok(Some(Reply { mangas: vec![], categories: vec![], sources: HashMap::new(), cursor: 0, full_requested: false })),
@@ -853,7 +865,7 @@ fn snapshot(cfg: &Config, cursor: i64) -> Result<Option<Reply>, String> {
 fn merge(cfg: &Config, body: &Msg, full: bool, deleted: &[i64]) -> Result<Reply, String> {
     let gz = gzip(&body.encode())?;
     let host = cfg.host.trim().trim_end_matches('/');
-    let mut req = ureq::post(format!("{host}/api/sync/v2/merge"))
+    let mut req = sync_agent().post(format!("{host}/api/sync/v2/merge"))
         .header("X-API-Token", cfg.key.trim())
         .header("X-Device-ID", &cfg.device_id)
         .header("X-Device-Name", crate::ui::APP_NAME)
@@ -863,6 +875,9 @@ fn merge(cfg: &Config, body: &Msg, full: bool, deleted: &[i64]) -> Result<Reply,
         .header("X-Sync-Known-Fields", "manga=1-17,19-536870911")
         .header("Content-Type", "application/octet-stream")
         .header("Content-Encoding", "gzip");
+    if let Some(ua) = crate::custom_user_agent() {
+        req = req.header("User-Agent", ua);
+    }
     if !deleted.is_empty() {
         req = req.header("X-Sync-Deleted-Categories", deleted.iter().map(i64::to_string).collect::<Vec<_>>().join(","));
     }
@@ -883,7 +898,10 @@ enum V1Get {
 /// The old protocol keeps the whole library in one ETag-guarded file.
 fn v1_get(cfg: &Config, etag: &str) -> Result<V1Get, String> {
     let host = cfg.host.trim().trim_end_matches('/');
-    let mut req = ureq::get(format!("{host}/api/sync/content")).header("X-API-Token", cfg.key.trim()).header("X-Device-ID", &cfg.device_id).header("X-Device-Name", crate::ui::APP_NAME);
+    let mut req = sync_agent().get(format!("{host}/api/sync/content")).header("X-API-Token", cfg.key.trim()).header("X-Device-ID", &cfg.device_id).header("X-Device-Name", crate::ui::APP_NAME);
+    if let Some(ua) = crate::custom_user_agent() {
+        req = req.header("User-Agent", ua);
+    }
     if !etag.is_empty() {
         req = req.header("If-None-Match", etag);
     }
@@ -903,14 +921,17 @@ fn v1_get(cfg: &Config, etag: &str) -> Result<V1Get, String> {
 fn v1_put(cfg: &Config, body: &Msg, etag: &str) -> Result<Option<String>, String> {
     let gz = gzip(&body.encode())?;
     let host = cfg.host.trim().trim_end_matches('/');
-    let res = ureq::put(format!("{host}/api/sync/content"))
+    let mut req = sync_agent().put(format!("{host}/api/sync/content"))
         .header("X-API-Token", cfg.key.trim())
         .header("X-Device-ID", &cfg.device_id)
         .header("X-Device-Name", crate::ui::APP_NAME)
         .header("If-Match", etag)
         .header("Content-Type", "application/octet-stream")
-        .header("Content-Encoding", "gzip")
-        .send(&gz[..]);
+        .header("Content-Encoding", "gzip");
+    if let Some(ua) = crate::custom_user_agent() {
+        req = req.header("User-Agent", ua);
+    }
+    let res = req.send(&gz[..]);
     match res {
         Err(ureq::Error::StatusCode(412)) => Ok(None),
         r => {
@@ -1008,7 +1029,7 @@ pub fn run(store: Entity<Store>, cx: &mut App) {
             }
             // The old file can't fail the sync.
             taken += v1_pass(&store, &mut cfg, cx).await.unwrap_or_else(|e| {
-                eprintln!("sync: old library file: {e}");
+                eprintln!("sync: old library file: {}", crate::webdav::redact_log(&e));
                 0
             });
             Ok(taken)

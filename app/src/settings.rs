@@ -4,10 +4,25 @@ use crate::sidebar::{item, ja};
 use crate::store::{Store, SyncStatus};
 use crate::{fonts, heading, theme, u};
 use gpui::{
-    Animation, AnimationExt, AnyElement, AppContext, Context, DragMoveEvent, Entity, FontWeight, InteractiveElement, IntoElement,
+    Animation, AnimationExt, AnyElement, AppContext, Context, DragMoveEvent, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, img, prelude::FluentBuilder, rgb,
     uniform_list,
 };
+
+pub enum SettingsEvent {
+    ClearCovers,
+}
+
+impl EventEmitter<SettingsEvent> for Settings {}
+
+fn insecure_http_url(raw: &str) -> bool {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    let Some(rest) = trimmed.strip_prefix("http://") else {
+        return false;
+    };
+    let host = rest.split(['/', ':', '?']).next().unwrap_or_default();
+    !matches!(host, "" | "localhost" | "127.0.0.1" | "::1" | "[::1]")
+}
 use std::time::{Duration, Instant};
 use std::rc::Rc;
 use std::cell::Cell;
@@ -130,11 +145,12 @@ const SETTING_INDEX: &[(&str, &str, usize)] = &[
     ("Download badge", "show count cover", 3),
     ("Disk usage & caches", "covers pages clear storage breakdown", 3),
     ("Trackers", "mal myanimelist anilist kitsu mangaupdates mangabaka sign in two-way marked read", 4),
-    ("Discord Rich Presence", "rpc ipc local status reading", 4),
+    ("Discord Rich Presence", "rpc ipc local status reading application id client id", 4),
     ("SyncYomi", "sync devices server host api key", 4),
     ("Backup & restore", "tachibk mihon export import auto schedule", 4),
     ("Updates", "check release version github", 5),
-    ("Cloudflare solver", "flaresolverr bypass url network user-agent ua", 5),
+    ("Cloudflare solver", "flaresolverr bypass url network", 5),
+    ("Custom User-Agent", "user-agent ua browser header network", 5),
     ("Redact logs", "privacy headers tokens cookies", 5),
     ("Maintenance", "reindex downloads clear database non-library reset reader export csv markdown refresh covers", 5),
     ("Tag priority sorting", "tags genres sort library", 2),
@@ -727,6 +743,15 @@ impl Settings {
             self.custom_note = "Theme JSON must include non-empty \"id\" and \"name\".".into();
             return cx.notify();
         }
+        let colors = [
+            parsed.bg, parsed.panel_bg, parsed.surface, parsed.hover, parsed.border,
+            parsed.rule, parsed.line, parsed.text, parsed.body, parsed.muted,
+            parsed.faint, parsed.accent, parsed.accent_text, parsed.wash,
+        ];
+        if colors.iter().any(|&c| c > 0xFF_FFFF) {
+            self.custom_note = "Theme JSON colors must be 24-bit RGB values (0x000000–0xFFFFFF).".into();
+            return cx.notify();
+        }
         let mut parsed = parsed;
         parsed.id = id.clone();
         let mut list = theme::custom_themes();
@@ -843,6 +868,7 @@ impl Render for Settings {
         };
         let clear = small_button("covers-clear", if self.covers_cleared { "Cleared" } else { "Clear" }, false).on_click(cx.listener(|this, _, _, cx| {
             crate::covers::clear_cache();
+            cx.emit(SettingsEvent::ClearCovers);
             this.covers_cleared = true;
             this.disk_usage = None;
             cx.notify();
@@ -2023,7 +2049,10 @@ impl Render for Settings {
                     .child(named("Server URL").child(self.sync_host.clone()))
                     .child(named("API key").child(div().flex().items_center().gap(u(6.)).child(div().flex_1().min_w_0().child(self.sync_key.clone())).child(eye)))
                     .child(action("sync-now", "icons/refresh.svg", "Sync now", true).h(u(40.)).on_click(cx.listener(|this, _, _, cx| this.sync_now(cx)))),
-            );
+            )
+            .when(insecure_http_url(&self.sync_host.read(cx).text), |d| {
+                d.child(div().text_size(u(12.)).text_color(rgb(0xF59E0B)).child("Warning: plain http:// sends your X-API-Token unencrypted. Use https:// outside localhost."))
+            });
 
         let backup = div()
             .w_full()
@@ -2411,7 +2440,9 @@ impl Render for Settings {
                                 } else {
                                     this.confirm_maint = None;
                                     crate::covers::clear_cache();
-                                    this.maint_note = "Cleared cached covers. Reopen Library to refetch fresh artwork.".into();
+                                    cx.emit(SettingsEvent::ClearCovers);
+                                    this.disk_usage = None;
+                                    this.maint_note = "Cleared cached covers and in-memory images. Reopen Library to refetch fresh artwork.".into();
                                 }
                                 cx.notify();
                             }))),
@@ -2474,6 +2505,9 @@ impl Render for Settings {
                     .child(div().w(u(170.)).child(self.webdav_user.clone()))
                     .child(div().w(u(170.)).child(self.webdav_pass.clone())),
             )
+            .when(insecure_http_url(&self.webdav_url.read(cx).text), |d| {
+                d.child(div().text_size(u(12.)).text_color(rgb(0xF59E0B)).child("Warning: plain http:// sends Basic Auth credentials unencrypted. Use https:// outside localhost."))
+            })
             .child(
                 div().flex().items_center().gap(u(8.))
                     .child(small_button("wd-upload", "Upload backup", true).on_click(cx.listener(|this, _, _, cx| {

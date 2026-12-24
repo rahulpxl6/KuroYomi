@@ -625,13 +625,17 @@ fn read(res: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Va
     let mut res = res.map_err(|e| match e {
         ureq::Error::StatusCode(401) => "Signed out. Sign in again in Settings.".to_string(),
         ureq::Error::StatusCode(429) => "Too many requests. Try again in a minute.".to_string(),
-        e => e.to_string(),
+        e => crate::webdav::redact_log(&e.to_string()),
     })?;
-    let text = res.body_mut().read_to_string().map_err(|e| e.to_string())?;
+    let text = res.body_mut().read_to_string().map_err(|e| crate::webdav::redact_log(&e.to_string()))?;
     if text.trim().is_empty() {
         return Ok(Value::Null);
     }
     serde_json::from_str(&text).map_err(|e| e.to_string())
+}
+
+fn ua() -> String {
+    crate::custom_user_agent().unwrap_or_else(|| USER_AGENT.to_owned())
 }
 
 fn agent() -> ureq::Agent {
@@ -736,41 +740,50 @@ pub fn search(tracker: i64, login: &Login, query: &str) -> Result<Vec<Found>, St
     }
 }
 
+/// Fetches the user's current remote entry for `t` into `t` without pushing anything.
+pub fn fetch_progress(login: &Login, t: &mut Track) -> Result<Option<()>, String> {
+    match t.tracker {
+        KITSU => kitsu_entry(login, t),
+        MANGAUPDATES => mu_entry(login, t),
+        MANGABAKA => mb_entry(login, t),
+        MAL => {
+            let v = mal_get(login, &format!("https://api.myanimelist.net/v2/manga/{}", t.media_id), &[("fields", "num_chapters,my_list_status{start_date,finish_date}")])?;
+            let s = &v["my_list_status"];
+            Ok(s.is_object().then(|| {
+                t.status = if s["is_rereading"].as_bool() == Some(true) { 7 } else { mal_status_from(s["status"].as_str().unwrap_or("")) };
+                t.last_read = s["num_chapters_read"].as_f64().unwrap_or(0.) as f32;
+                t.score = s["score"].as_f64().unwrap_or(0.) as f32;
+                t.started = s["start_date"].as_str().map_or(0, ms_of);
+                t.finished = s["finish_date"].as_str().map_or(0, ms_of);
+            }))
+        }
+        _ => {
+            let v = graphql(
+                ANILIST_GRAPHQL,
+                login,
+                "query ($u: Int, $m: Int) { Page { mediaList(userId: $u, type: MANGA, mediaId: $m) { id status scoreRaw: score(format: POINT_100) progress private startedAt { year month day } completedAt { year month day } } } }",
+                json!({ "u": login.user_id, "m": t.media_id }),
+            )?;
+            Ok(v["Page"]["mediaList"].as_array().and_then(|a| a.first()).map(|e| {
+                t.library_id = e["id"].as_i64().unwrap_or(0);
+                t.status = anilist_status_from(e["status"].as_str().unwrap_or(""));
+                t.last_read = e["progress"].as_f64().unwrap_or(0.) as f32;
+                t.score = e["scoreRaw"].as_f64().unwrap_or(0.) as f32;
+                t.private = e["private"].as_bool().unwrap_or(false);
+                t.started = fuzzy_ms(&e["startedAt"]);
+                t.finished = fuzzy_ms(&e["completedAt"]);
+            }))
+        }
+    }
+}
+
 /// Links a series to `found`, keeping your entry there or adding one, and catches it up to `read`.
 pub fn bind(tracker: i64, login: &Login, found: &Found, read: f32) -> Result<Track, String> {
     let mut t = Track { tracker, media_id: found.id, url: found.url.clone(), title: found.title.clone(), total: found.chapters, ..Track::default() };
-    let listed = if tracker == KITSU {
-        kitsu_entry(login, &mut t)?
-    } else if tracker == MANGAUPDATES {
-        mu_entry(login, &mut t)
-    } else if tracker == MANGABAKA {
-        mb_entry(login, &mut t)?
-    } else if tracker == MAL {
-        let v = mal_get(login, &format!("https://api.myanimelist.net/v2/manga/{}", found.id), &[("fields", "num_chapters,my_list_status{start_date,finish_date}")])?;
-        let s = &v["my_list_status"];
-        s.is_object().then(|| {
-            t.status = if s["is_rereading"].as_bool() == Some(true) { 7 } else { mal_status_from(s["status"].as_str().unwrap_or("")) };
-            t.last_read = s["num_chapters_read"].as_f64().unwrap_or(0.) as f32;
-            t.score = s["score"].as_f64().unwrap_or(0.) as f32;
-            t.started = s["start_date"].as_str().map_or(0, ms_of);
-            t.finished = s["finish_date"].as_str().map_or(0, ms_of);
-        })
+    let listed = if tracker == MANGAUPDATES {
+        fetch_progress(login, &mut t).unwrap_or(None)
     } else {
-        let v = graphql(
-            ANILIST_GRAPHQL,
-            login,
-            "query ($u: Int, $m: Int) { Page { mediaList(userId: $u, type: MANGA, mediaId: $m) { id status scoreRaw: score(format: POINT_100) progress private startedAt { year month day } completedAt { year month day } } } }",
-            json!({ "u": login.user_id, "m": found.id }),
-        )?;
-        v["Page"]["mediaList"].as_array().and_then(|a| a.first()).map(|e| {
-            t.library_id = e["id"].as_i64().unwrap_or(0);
-            t.status = anilist_status_from(e["status"].as_str().unwrap_or(""));
-            t.last_read = e["progress"].as_f64().unwrap_or(0.) as f32;
-            t.score = e["scoreRaw"].as_f64().unwrap_or(0.) as f32;
-            t.private = e["private"].as_bool().unwrap_or(false);
-            t.started = fuzzy_ms(&e["startedAt"]);
-            t.finished = fuzzy_ms(&e["completedAt"]);
-        })
+        fetch_progress(login, &mut t)?
     };
     if listed.is_none() {
         t.status = plan(tracker);
@@ -798,7 +811,7 @@ pub fn push(login: &Login, t: &mut Track) -> Result<(), String> {
         MANGABAKA => return mb_push(login, t),
         _ => {}
     }
-    let date = |ms: i64| if ms == 0 { String::new() } else { crate::manga::ymd(ms) };
+    let date = |ms: i64| if ms == 0 { String::new() } else { crate::manga::ymd_utc(ms) };
     if t.tracker == MAL {
         let (started, finished) = (date(t.started), date(t.finished));
         let status = mal_status_to(t.status);
@@ -902,7 +915,7 @@ fn kitsu_push(login: &Login, t: &mut Track) -> Result<(), String> {
         fail(&v, "create").unwrap_or(Ok(()))?;
         t.library_id = v["libraryEntry"]["create"]["libraryEntry"]["id"].as_str().and_then(|s| s.parse().ok()).ok_or("Kitsu didn't add it")?;
     }
-    let iso = |ms: i64| if ms == 0 { Value::Null } else { json!(format!("{}T00:00:00Z", crate::manga::ymd(ms))) };
+    let iso = |ms: i64| if ms == 0 { Value::Null } else { json!(format!("{}T00:00:00Z", crate::manga::ymd_utc(ms))) };
     let v = graphql(
         KITSU_GRAPHQL,
         login,
@@ -934,14 +947,21 @@ fn mu_search(login: &Login, query: &str) -> Result<Vec<Found>, String> {
         .collect())
 }
 
-/// Fills `t` from your MangaUpdates lists. Any failure counts as not listed, as in Mihon.
-fn mu_entry(login: &Login, t: &mut Track) -> Option<()> {
-    let v = call(login, "GET", &format!("{MU}/lists/series/{}", t.media_id), None).ok()?;
+/// Fills `t` from your MangaUpdates lists. A 404 counts as not listed; transport/auth errors bubble up.
+fn mu_entry(login: &Login, t: &mut Track) -> Result<Option<()>, String> {
+    let res = agent()
+        .get(&format!("{MU}/lists/series/{}", t.media_id))
+        .header("Authorization", format!("Bearer {}", login.access))
+        .call();
+    let v = match res {
+        Err(ureq::Error::StatusCode(404)) => return Ok(None),
+        other => read(other)?,
+    };
     t.status = v["list_id"].as_i64().unwrap_or(0);
     t.last_read = v["status"]["chapter"].as_f64().unwrap_or(0.) as f32;
     let rating = call(login, "GET", &format!("{MU}/series/{}/rating", t.media_id), None).ok();
     t.score = rating.and_then(|r| r["rating"].as_f64()).unwrap_or(0.) as f32;
-    Some(())
+    Ok(Some(()))
 }
 
 fn mu_push(login: &Login, t: &mut Track) -> Result<(), String> {
@@ -984,7 +1004,7 @@ fn mb_status_to(s: i64) -> &'static str {
 }
 
 fn mb_get(login: Option<&Login>, url: &str, query: &[(&str, &str)]) -> Result<Value, String> {
-    let mut req = agent().get(url).header("User-Agent", USER_AGENT).query_pairs(query.iter().copied());
+    let mut req = agent().get(url).header("User-Agent", ua()).query_pairs(query.iter().copied());
     if let Some(l) = login {
         req = req.header("Authorization", format!("Bearer {}", l.access));
     }
@@ -1018,7 +1038,7 @@ fn mb_found(m: &Value) -> Found {
 
 fn mb_search(query: &str) -> Result<Vec<Found>, String> {
     if let Some(id) = query.strip_prefix("id:").and_then(|s| s.trim().parse::<i64>().ok()) {
-        let res = agent().get(&format!("{MANGABAKA_API}/series/{id}")).header("User-Agent", USER_AGENT).call();
+        let res = agent().get(&format!("{MANGABAKA_API}/series/{id}")).header("User-Agent", ua()).call();
         return match res {
             Err(ureq::Error::StatusCode(404)) => Ok(vec![]),
             other => {
@@ -1035,7 +1055,7 @@ fn mb_search(query: &str) -> Result<Vec<Found>, String> {
 fn mb_entry(login: &Login, t: &mut Track) -> Result<Option<()>, String> {
     let res = agent()
         .get(&format!("{MANGABAKA_API}/my/library/{}", t.media_id))
-        .header("User-Agent", USER_AGENT)
+        .header("User-Agent", ua())
         .header("Authorization", format!("Bearer {}", login.access))
         .call();
     let v = match res {
@@ -1071,12 +1091,12 @@ fn mb_body(t: &Track, include_nulls: bool) -> Value {
         map.insert("rating".into(), Value::Null);
     }
     if t.started > 0 {
-        map.insert("start_date".into(), json!(crate::manga::ymd(t.started)));
+        map.insert("start_date".into(), json!(crate::manga::ymd_utc(t.started)));
     } else if include_nulls {
         map.insert("start_date".into(), Value::Null);
     }
     if t.finished > 0 {
-        map.insert("finish_date".into(), json!(crate::manga::ymd(t.finished)));
+        map.insert("finish_date".into(), json!(crate::manga::ymd_utc(t.finished)));
     } else if include_nulls {
         map.insert("finish_date".into(), Value::Null);
     }
@@ -1088,7 +1108,7 @@ fn mb_add(login: &Login, t: &Track) -> Result<(), String> {
     let body = mb_body(t, false).to_string();
     let res = agent()
         .post(&url)
-        .header("User-Agent", USER_AGENT)
+        .header("User-Agent", ua())
         .header("Authorization", format!("Bearer {}", login.access))
         .header("Content-Type", "application/json")
         .send(body);
@@ -1100,7 +1120,7 @@ fn mb_push(login: &Login, t: &mut Track) -> Result<(), String> {
     let body = mb_body(t, true).to_string();
     let res = agent()
         .put(&url)
-        .header("User-Agent", USER_AGENT)
+        .header("User-Agent", ua())
         .header("Authorization", format!("Bearer {}", login.access))
         .header("Content-Type", "application/json")
         .send(body);

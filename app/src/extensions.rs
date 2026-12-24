@@ -82,7 +82,11 @@ pub fn fetch_icon(url: &str) -> Result<Vec<u8>, String> {
     if !url.starts_with("http") {
         return std::fs::read(url).map_err(|e| format!("{url}: {e}"));
     }
-    let mut res = ureq::get(url).call().map_err(|e| format!("{url}: {e}"))?;
+    let mut req = ureq::get(url);
+    if let Some(ua) = crate::custom_user_agent() {
+        req = req.header("User-Agent", ua);
+    }
+    let mut res = req.call().map_err(|e| format!("{url}: {e}"))?;
     res.body_mut().with_config().limit(1024 * 1024).read_to_vec().map_err(|e| e.to_string())
 }
 
@@ -400,7 +404,11 @@ fn check_key(listed: Option<&str>, pinned: &str) -> Result<(), String> {
 }
 
 fn get(url: &str) -> Result<Body, String> {
-    ureq::get(url).call().map(Body).map_err(|e| format!("{url}: {e}"))
+    let mut req = ureq::get(url);
+    if let Some(ua) = crate::custom_user_agent() {
+        req = req.header("User-Agent", ua);
+    }
+    req.call().map(Body).map_err(|e| format!("{url}: {e}"))
 }
 
 struct Body(ureq::http::Response<ureq::Body>);

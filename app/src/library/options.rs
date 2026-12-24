@@ -237,7 +237,7 @@ fn split_query_tokens(input: &str) -> Vec<(bool, String)> {
 }
 
 /// Matches plain text plus Komikku/Mihon smart tokens (`src:`, `id:`, `author:`, `genre:`, `status:`, `tracked:`, `-exclude`, `"phrase"`).
-pub(super) fn matches_smart_query(s: &Series, raw_query: &str) -> bool {
+pub(super) fn matches_smart_query(s: &Series, override_genre: Option<&str>, raw_query: &str) -> bool {
     let tokens = split_query_tokens(raw_query);
     if tokens.is_empty() {
         return true;
@@ -261,7 +261,7 @@ pub(super) fn matches_smart_query(s: &Series, raw_query: &str) -> bool {
             let artist = s.manga["artist"].as_str().unwrap_or("").to_lowercase();
             author.contains(val) || artist.contains(val)
         } else if let Some(val) = tok.strip_prefix("genre:") {
-            series_genres(s).iter().any(|g| g.contains(val))
+            series_genres(s, override_genre).iter().any(|g| g.contains(val))
         } else if let Some(val) = tok.strip_prefix("status:") {
             let st = match s.manga["status"].as_i64() {
                 Some(1) => "ongoing",
@@ -283,8 +283,15 @@ pub(super) fn matches_smart_query(s: &Series, raw_query: &str) -> bool {
     true
 }
 
-/// Extracts lowercase genres whether serialized as a JSON array or comma-separated string.
-fn series_genres(s: &Series) -> Vec<String> {
+/// Extracts lowercase genres from `SeriesOverride.genre` (when non-empty) or `s.manga["genre"]`.
+pub(super) fn series_genres(s: &Series, override_genre: Option<&str>) -> Vec<String> {
+    if let Some(raw) = override_genre.map(str::trim).filter(|g| !g.is_empty()) {
+        return raw
+            .split(',')
+            .map(|x| x.trim().to_lowercase())
+            .filter(|x| !x.is_empty())
+            .collect();
+    }
     match &s.manga["genre"] {
         serde_json::Value::Array(arr) => arr
             .iter()
@@ -301,11 +308,11 @@ fn series_genres(s: &Series) -> Vec<String> {
 }
 
 /// Higher weight for series matching earlier tags in `prefs.tag_sort_tags`.
-pub(super) fn tag_priority_score(s: &Series, tags: &[String]) -> usize {
+pub(super) fn tag_priority_score(s: &Series, override_genre: Option<&str>, tags: &[String]) -> usize {
     if tags.is_empty() {
         return 0;
     }
-    let genres = series_genres(s);
+    let genres = series_genres(s, override_genre);
     let n = tags.len();
     tags.iter()
         .enumerate()
@@ -342,10 +349,13 @@ fn smart_query_and_tag_priority_work_with_comma_separated_strings() {
         chapter_progress: Default::default(),
         reader: None,
     };
-    assert!(matches_smart_query(&s, "genre:manhwa status:ongoing"));
-    assert!(!matches_smart_query(&s, "genre:romance"));
+    assert!(matches_smart_query(&s, None, "genre:manhwa status:ongoing"));
+    assert!(!matches_smart_query(&s, None, "genre:romance"));
+    assert!(matches_smart_query(&s, Some("Romance, Drama"), "genre:romance"));
+    assert!(!matches_smart_query(&s, Some("Romance, Drama"), "genre:manhwa"));
     let tags = vec!["manhwa".into(), "fantasy".into()];
-    assert_eq!(tag_priority_score(&s, &tags), 3);
+    assert_eq!(tag_priority_score(&s, None, &tags), 3);
+    assert_eq!(tag_priority_score(&s, Some("Fantasy"), &tags), 1);
 }
 
 #[test]
@@ -376,12 +386,12 @@ fn smart_query_and_tag_priority_work() {
         chapter_progress: Default::default(),
         reader: None,
     };
-    assert!(matches_smart_query(&s, "src:local \"solo leveling\""));
-    assert!(matches_smart_query(&s, "author:chugong status:completed genre:manhwa tracked:no"));
-    assert!(!matches_smart_query(&s, "-genre:manhwa solo"));
-    assert!(!matches_smart_query(&s, "tracked:yes"));
-    assert!(!matches_smart_query(&s, "status:ongoing"));
-    assert_eq!(tag_priority_score(&s, &["manhwa".into(), "drama".into(), "action".into()]), 4);
+    assert!(matches_smart_query(&s, None, "src:local \"solo leveling\""));
+    assert!(matches_smart_query(&s, None, "author:chugong status:completed genre:manhwa tracked:no"));
+    assert!(!matches_smart_query(&s, None, "-genre:manhwa solo"));
+    assert!(!matches_smart_query(&s, None, "tracked:yes"));
+    assert!(!matches_smart_query(&s, None, "status:ongoing"));
+    assert_eq!(tag_priority_score(&s, None, &["manhwa".into(), "drama".into(), "action".into()]), 4);
 }
 
 #[test]

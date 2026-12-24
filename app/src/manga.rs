@@ -175,6 +175,7 @@ pub struct MangaView {
     recs_open: bool,
     recs_loading: bool,
     recs: Option<Result<Vec<crate::recs::Rec>, String>>,
+    confirm_action: Option<&'static str>,
     _subs: Vec<Subscription>,
 }
 
@@ -316,6 +317,7 @@ impl MangaView {
             recs_open: false,
             recs_loading: false,
             recs: None,
+            confirm_action: None,
             updating: false,
             failed: false,
             _subs: subs,
@@ -581,10 +583,11 @@ impl MangaView {
     }
 
     fn mark(&mut self, urls: &[String], read: bool, cx: &mut Context<Self>) {
-        let (duplicates, push_track, del_manual) = {
+        let (duplicates, del_manual) = {
             let p = self.store.read(cx).prefs();
-            (p.mark_duplicates_read, p.track_on_mark_read, p.auto_delete_on_manual_mark)
+            (p.mark_duplicates_read, p.auto_delete_on_manual_mark)
         };
+        // Store::update owns track_on_mark_read pushing via track::advance + Store::push_track (token refresh + error surfacing).
         self.edit(cx, |s| s.mark_chapters(urls, read, duplicates));
         if read && del_manual {
             let src_id = self.source.id.clone();
@@ -608,58 +611,6 @@ impl MangaView {
                 });
             }
         }
-        if read && push_track {
-            let max_num = self
-                .visible
-                .iter()
-                .filter(|c| c["url"].as_str().is_some_and(|u| urls.iter().any(|k| k == u)))
-                .filter_map(crate::migrate::chapter_number)
-                .fold(0.0_f64, f64::max) as f32;
-            if max_num > 0.0 {
-                let (src_id, m_url) = (self.source.id.clone(), self.url().to_string());
-                let tracks: Vec<_> = self
-                    .store
-                    .read(cx)
-                    .get(&src_id, &m_url)
-                    .map(|s| {
-                        s.tracks
-                            .iter()
-                            .filter(|t| t.last_read < max_num)
-                            .cloned()
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                if !tracks.is_empty() {
-                    let store = self.store.clone();
-                    cx.spawn(async move |_, cx| {
-                        for mut t in tracks {
-                            let Some(login) = store.read_with(cx, |s, _| s.login(t.tracker).cloned()) else {
-                                continue;
-                            };
-                            t.last_read = max_num;
-                            let updated = cx.background_executor().spawn(async move {
-                                let res = crate::track::push(&login, &mut t);
-                                (res, t)
-                            }).await;
-                            if updated.0.is_ok() {
-                                let t = updated.1;
-                                let (src_id, m_url) = (src_id.clone(), m_url.clone());
-                                store.update(cx, |s, cx| {
-                                    s.edit_series(cx, |all| {
-                                        if let Some(series) = all.iter_mut().find(|x| x.source == src_id && x.url() == m_url)
-                                            && let Some(slot) = series.tracks.iter_mut().find(|x| x.tracker == t.tracker)
-                                        {
-                                            *slot = t;
-                                        }
-                                    });
-                                });
-                            }
-                        }
-                    })
-                    .detach();
-                }
-            }
-        }
     }
 
     /// Changes the saved record, creating it if needed.
@@ -677,12 +628,14 @@ impl MangaView {
         self._subs.push(cx.subscribe(&view, |this, _, _: &crate::tracking::Close, cx| {
             this.tracking = None;
             let (src, url) = (this.source.id.clone(), this.url().to_string());
-            let synced = this.store.update(cx, |s, cx| s.sync_tracks_to_local(&src, &url, cx));
-            if synced > 0 {
-                this.changed(cx);
-            } else {
-                cx.notify();
-            }
+            this.store.update(cx, |s, cx| {
+                s.sync_tracks_from_remote(&src, &url, cx);
+                let synced = s.sync_tracks_to_local(&src, &url, cx);
+                if synced > 0 {
+                    cx.notify();
+                }
+            });
+            this.changed(cx);
         }));
         self.tracking = Some(view);
         cx.notify();
@@ -1028,6 +981,7 @@ impl MangaView {
             }
             if !dl_read.is_empty() {
                 let n = dl_read.len();
+                let armed = self.confirm_action == Some("dl-delete-read");
                 choices.push(
                     div()
                         .id("dl-delete-read")
@@ -1045,9 +999,15 @@ impl MangaView {
                         .text_color(rgb(theme::accent_text()))
                         .cursor_pointer()
                         .hover(|s| s.bg(rgb(theme::hover())))
-                        .child("Delete read")
+                        .child(if armed { "Confirm delete read?" } else { "Delete read" })
                         .child(mono(div()).text_color(rgb(theme::faint())).child(n.to_string()))
                         .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.confirm_action != Some("dl-delete-read") {
+                                this.confirm_action = Some("dl-delete-read");
+                                cx.notify();
+                                return;
+                            }
+                            this.confirm_action = None;
                             this.dl_menu = false;
                             let jobs: Vec<_> = dl_read.iter().map(|&i| this.job(i)).collect();
                             cx.spawn(async move |this, cx| {
@@ -1207,7 +1167,13 @@ impl MangaView {
                             this.clear_chapter_selection(cx);
                         })))
                     })
-                    .child(crate::catalog::small_button("ch-sel-del", "Delete dl", false).on_click(cx.listener(|this, _, _, cx| {
+                    .child(crate::catalog::small_button("ch-sel-del", if self.confirm_action == Some("ch-sel-del") { "Confirm?" } else { "Delete dl" }, self.confirm_action == Some("ch-sel-del")).on_click(cx.listener(|this, _, _, cx| {
+                        if this.confirm_action != Some("ch-sel-del") {
+                            this.confirm_action = Some("ch-sel-del");
+                            cx.notify();
+                            return;
+                        }
+                        this.confirm_action = None;
                         let jobs: Vec<_> = this.selected_indices().into_iter().filter(|&i| this.is_downloaded(i)).map(|i| this.job(i)).collect();
                         this.clear_chapter_selection(cx);
                         if jobs.is_empty() {
@@ -2591,7 +2557,13 @@ impl Render for MangaView {
                                 .flex()
                                 .justify_between()
                                 .gap(u(8.))
-                                .child(crate::catalog::small_button("ov-reset", "Reset", false).on_click(cx.listener(|this, _, _, cx| {
+                                .child(crate::catalog::small_button("ov-reset", if self.confirm_action == Some("ov-reset") { "Confirm reset?" } else { "Reset" }, self.confirm_action == Some("ov-reset")).on_click(cx.listener(|this, _, _, cx| {
+                                    if this.confirm_action != Some("ov-reset") {
+                                        this.confirm_action = Some("ov-reset");
+                                        cx.notify();
+                                        return;
+                                    }
+                                    this.confirm_action = None;
                                     let (src, url) = (this.source.id.clone(), this.url().to_string());
                                     this.store.update(cx, |s, cx| s.set_override(&src, &url, crate::store::SeriesOverride::default(), cx));
                                     this.edit_open = false;
@@ -2628,9 +2600,35 @@ impl Render for MangaView {
     }
 }
 
-/// Epoch milliseconds to YYYY-MM-DD (UTC) without a date library.
-pub fn ymd(ms: i64) -> String {
-    // Howard Hinnant's civil_from_days.
+/// Converts UTC epoch ms to local civil (year, month, day, hour, minute).
+#[cfg(windows)]
+fn local_parts(ms: i64) -> (i64, i64, i64, i64, i64) {
+    use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+    // Unix epoch (1970-01-01) in Windows FILETIME 100ns ticks since 1601-01-01.
+    let ticks = ms.saturating_mul(10_000).saturating_add(116_444_736_000_000_000);
+    if ticks >= 0 {
+        let ticks = ticks as u64;
+        let ft = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+        let mut utc = SYSTEMTIME::default();
+        let mut loc = SYSTEMTIME::default();
+        unsafe {
+            if FileTimeToSystemTime(&ft, &mut utc).is_ok()
+                && SystemTimeToTzSpecificLocalTime(None, &utc, &mut loc).is_ok()
+            {
+                return (loc.wYear as i64, loc.wMonth as i64, loc.wDay as i64, loc.wHour as i64, loc.wMinute as i64);
+            }
+        }
+    }
+    utc_parts(ms)
+}
+
+#[cfg(not(windows))]
+fn local_parts(ms: i64) -> (i64, i64, i64, i64, i64) {
+    utc_parts(ms)
+}
+
+fn utc_parts(ms: i64) -> (i64, i64, i64, i64, i64) {
     let z = ms.div_euclid(86_400_000) + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;
@@ -2640,19 +2638,34 @@ pub fn ymd(ms: i64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
+    let secs = ms.div_euclid(1000).rem_euclid(86_400);
+    (y, m, d, secs / 3600, (secs % 3600) / 60)
+}
+
+/// Epoch milliseconds to YYYY-MM-DD in UTC (for tracker API dates and deterministic formatting).
+pub fn ymd_utc(ms: i64) -> String {
+    let (y, m, d, _, _) = utc_parts(ms);
     format!("{y:04}-{m:02}-{d:02}")
 }
 
-/// Formats a Unix millisecond timestamp respecting relative-timestamp and date-format prefs.
-pub fn format_date(ms: i64, relative: bool, fmt: &str) -> String {
-    if relative {
-        let now = crate::store::now_ms();
-        let diff = now.saturating_sub(ms);
-        if (0..30 * 86_400_000).contains(&diff) {
-            return crate::store::ago(ms, now);
-        }
-    }
-    let iso = ymd(ms);
+/// Epoch milliseconds to YYYY-MM-DD in the user's local timezone (DST-aware on Windows).
+pub fn ymd(ms: i64) -> String {
+    let (y, m, d, _, _) = local_parts(ms);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// Local civil day index since 1970-01-01 (Howard Hinnant's days_from_civil).
+pub fn local_day(ms: i64) -> i64 {
+    let (y, m, d, _, _) = local_parts(ms);
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn format_iso_date(iso: &str, fmt: &str) -> String {
     let (y, m, d) = (&iso[..4], &iso[5..7], &iso[8..10]);
     match fmt {
         "dmy" => format!("{d}/{m}/{y}"),
@@ -2662,15 +2675,25 @@ pub fn format_date(ms: i64, relative: bool, fmt: &str) -> String {
             let name = MONTHS[m.parse::<usize>().unwrap_or(1).clamp(1, 12) - 1];
             format!("{} {name} {y}", d.trim_start_matches('0'))
         }
-        _ => iso,
+        _ => iso.to_owned(),
     }
 }
 
-/// Formats UTC clock time in 12h or 24h style when `time_format` is set.
+/// Formats a Unix millisecond timestamp in local time, respecting relative-timestamp and date-format prefs.
+pub fn format_date(ms: i64, relative: bool, fmt: &str) -> String {
+    if relative {
+        let now = crate::store::now_ms();
+        let diff = now.saturating_sub(ms);
+        if (0..30 * 86_400_000).contains(&diff) {
+            return crate::store::ago(ms, now);
+        }
+    }
+    format_iso_date(&ymd(ms), fmt)
+}
+
+/// Formats local clock time in 12h or 24h style.
 pub fn format_clock(ms: i64, mode: &str) -> String {
-    let secs = ms.div_euclid(1000).rem_euclid(86_400);
-    let h = secs / 3600;
-    let m = (secs % 3600) / 60;
+    let (_, _, _, h, m) = local_parts(ms);
     if mode == "12h" {
         let suffix = if h < 12 { "AM" } else { "PM" };
         let h12 = match h % 12 { 0 => 12, x => x };
@@ -2724,13 +2747,14 @@ mod tests {
 
     #[test]
     fn formats_dates() {
-        assert_eq!(super::ymd(0), "1970-01-01");
-        assert_eq!(super::ymd(951_782_400_000), "2000-02-29");
-        assert_eq!(super::ymd(1_763_337_600_000), "2025-11-17");
-        assert_eq!(super::format_date(1_763_337_600_000, false, ""), "2025-11-17");
-        assert_eq!(super::format_date(1_763_337_600_000, false, "dmy"), "17/11/2025");
-        assert_eq!(super::format_date(1_763_337_600_000, false, "mdy"), "11/17/2025");
-        assert_eq!(super::format_date(1_763_337_600_000, false, "short"), "17 Nov 2025");
+        assert_eq!(super::ymd_utc(0), "1970-01-01");
+        assert_eq!(super::ymd_utc(951_782_400_000), "2000-02-29");
+        assert_eq!(super::ymd_utc(1_763_337_600_000), "2025-11-17");
+        assert_eq!(super::format_iso_date("2025-11-17", ""), "2025-11-17");
+        assert_eq!(super::format_iso_date("2025-11-17", "dmy"), "17/11/2025");
+        assert_eq!(super::format_iso_date("2025-11-17", "mdy"), "11/17/2025");
+        assert_eq!(super::format_iso_date("2025-11-17", "short"), "17 Nov 2025");
+        assert_eq!(super::ymd(1_763_337_600_000).len(), 10);
     }
 
     #[test]

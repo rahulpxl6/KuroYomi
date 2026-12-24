@@ -939,7 +939,15 @@ impl Root {
             }
             Tab::Settings if self.settings.is_none() => {
                 let store = self.store.clone();
-                self.settings = Some(cx.new(|cx| settings::Settings::new(store, cx)));
+                let settings = cx.new(|cx| settings::Settings::new(store, cx));
+                self._subs.push(cx.subscribe(&settings, |this, _, ev: &settings::SettingsEvent, cx| match ev {
+                    settings::SettingsEvent::ClearCovers => {
+                        let evicted = this.cache.update(cx, |c, _| c.clear());
+                        drop_images(cx, None, evicted);
+                        cx.notify();
+                    }
+                }));
+                self.settings = Some(settings);
             }
             _ => {}
         }

@@ -197,14 +197,18 @@ pub fn summarize(store: &Store, sessions: &[SessionStat], today_ms: i64) -> Summ
             5 => status_map[3] += 1,
             _ => status_map[4] += 1,
         }
-        let g_str = store
-            .override_for(&s.source, s.url())
-            .map(|o| o.genre.as_str())
-            .filter(|g| !g.is_empty())
-            .or_else(|| s.manga["genre"].as_str())
-            .unwrap_or_default();
-        for g in g_str.split(',').map(str::trim).filter(|g| !g.is_empty()) {
-            *genres.entry(g.to_string()).or_insert(0) += 1;
+        let ov_genre = store.override_for(&s.source, s.url()).map(|o| o.genre.as_str()).filter(|g| !g.is_empty());
+        let genre_list: Vec<String> = if let Some(raw) = ov_genre {
+            raw.split(',').map(str::trim).filter(|g| !g.is_empty()).map(str::to_string).collect()
+        } else {
+            match &s.manga["genre"] {
+                serde_json::Value::Array(arr) => arr.iter().filter_map(|v| v.as_str()).map(str::trim).filter(|g| !g.is_empty()).map(str::to_string).collect(),
+                serde_json::Value::String(raw) => raw.split(',').map(str::trim).filter(|g| !g.is_empty()).map(str::to_string).collect(),
+                _ => vec![],
+            }
+        };
+        for g in genre_list {
+            *genres.entry(g).or_insert(0) += 1;
         }
         *sources.entry(s.source_name.clone()).or_insert(0) += 1;
     }
@@ -333,7 +337,7 @@ fn bar_section(title: &'static str, items: Vec<(String, usize)>, color: u32) -> 
 impl Render for StatsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = now_ms();
-        let day = now / 86_400_000;
+        let day = crate::manga::local_day(now);
         if self.snapshot.as_ref().is_none_or(|(_, _, d)| *d != day) {
             if self.loading.is_none() {
                 let sessions = self.store.read(cx).session_stats(cx);

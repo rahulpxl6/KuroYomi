@@ -1359,6 +1359,7 @@ impl Store {
         }
         let overrides = db.load_overrides().unwrap_or_default();
         let saved_searches = db.load_saved_searches().unwrap_or_default();
+        crate::webdav::set_redact_logs(!data.prefs.allow_unredacted_logs);
         Store {
             library_urls: Default::default(),
             history_undo_gen: 0,
@@ -1490,7 +1491,7 @@ impl Store {
             s.set_progress(p);
         }
         let after_progress = s.progress.clone();
-        if has_tracks && !s.tracks.is_empty() {
+        if self.data.prefs.track_on_mark_read && has_tracks && !s.tracks.is_empty() {
             let after = s.read_number();
             if after > before {
                 let now = now_ms();
@@ -2031,7 +2032,7 @@ impl Store {
     pub fn finish_sync(&mut self, result: Result<usize, String>, cx: &mut Context<Self>) -> bool {
         self.sync_status = match result {
             Ok(_) => SyncStatus::Done(now_ms()),
-            Err(e) => SyncStatus::Failed(e),
+            Err(e) => SyncStatus::Failed(crate::webdav::redact_log(&e)),
         };
         cx.notify();
         std::mem::take(&mut self.sync_again)
@@ -2330,6 +2331,7 @@ impl Store {
                         store.track_error = None;
                     }
                     Err(e) => {
+                        let e = crate::webdav::redact_log(&e);
                         eprintln!("{}: {e}", crate::track::name(tracker));
                         store.track_error = Some(format!("{}: {e}", crate::track::name(tracker)));
                         cx.notify();
@@ -2365,8 +2367,57 @@ impl Store {
         self.save_meta(cx);
     }
 
+    /// Pulls latest remote progress for every linked tracker on a series, then marks local chapters read if two-way sync is enabled.
+    pub fn sync_tracks_from_remote(&mut self, source: &str, url: &str, cx: &mut Context<Self>) {
+        if !self.data.prefs.track_two_way_sync {
+            return;
+        }
+        let Some(tracks) = self.get(source, url).map(|s| s.tracks.clone()) else { return };
+        let jobs: Vec<(Track, crate::track::Login)> = tracks
+            .into_iter()
+            .filter_map(|t| self.login(t.tracker).cloned().map(|l| (t, l)))
+            .collect();
+        if jobs.is_empty() {
+            return;
+        }
+        let key = (source.to_owned(), url.to_owned());
+        cx.spawn(async move |this, cx| {
+            let mut updated_tracks = Vec::new();
+            let mut fresh_logins = Vec::new();
+            for (mut t, login) in jobs {
+                let tracker = t.tracker;
+                let (fresh, res) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        crate::track::signed_in(tracker, login, move |l| {
+                            let found = crate::track::fetch_progress(l, &mut t)?;
+                            Ok(found.map(|()| t))
+                        })
+                    })
+                    .await;
+                if let Some(l) = fresh {
+                    fresh_logins.push((tracker, l));
+                }
+                if let Ok(Some(remote)) = res {
+                    updated_tracks.push(remote);
+                }
+            }
+            let _ = this.update(cx, |store, cx| {
+                for (tracker, l) in fresh_logins {
+                    store.set_login(tracker, Some(l), cx);
+                }
+                for t in updated_tracks {
+                    store.put_track(&key, t, cx);
+                }
+                store.sync_tracks_to_local(&key.0, &key.1, cx);
+            });
+        })
+        .detach();
+    }
+
     pub fn edit_prefs(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Prefs)) {
         f(&mut self.data.prefs);
+        crate::webdav::set_redact_logs(!self.data.prefs.allow_unredacted_logs);
         self.save_meta(cx);
         cx.notify();
     }
