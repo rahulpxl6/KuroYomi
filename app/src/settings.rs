@@ -167,6 +167,7 @@ pub struct Settings {
     webdav_pass: Entity<TextInput>,
     webdav_note: String,
     maint_note: String,
+    confirm_maint: Option<&'static str>,
     new_category: Entity<TextInput>,
     editing_cat: Option<i64>,
     rename_cat: Entity<TextInput>,
@@ -231,7 +232,7 @@ impl Settings {
         let sync_key = field("Enter API key", &cfg.key, cx);
         sync_key.update(cx, |i, _| i.secret = true);
         let url = store.read(cx).solver_url().to_string();
-        let solver = plain("Optional, e.g. http://192.168.0.5:8191", &url, cx);
+        let solver = plain("Optional, e.g. http://your-server:8191", &url, cx);
         let ua_text = store.read(cx).prefs().custom_user_agent.clone();
         let ua_input = plain("Optional custom User-Agent string", &ua_text, cx);
         cx.observe(&ua_input, |this, input, cx| {
@@ -342,6 +343,7 @@ impl Settings {
             webdav_pass,
             webdav_note: String::new(),
             maint_note: String::new(),
+            confirm_maint: None,
             new_category,
             editing_cat: None,
             rename_cat,
@@ -2293,6 +2295,7 @@ impl Render for Settings {
             .gap_4()
             .child(label("Custom User-Agent", "Optional User-Agent header override for site requests and challenges."))
             .child(div().flex_none().w(u(340.)).child(self.ua_input.clone()));
+        let confirm_key = self.confirm_maint;
         let maint_row = div()
             .w_full()
             .py(u(14.))
@@ -2302,48 +2305,79 @@ impl Render for Settings {
             .child(
                 div()
                     .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
+                    .flex_col()
                     .gap(u(10.))
-                    .child(label("Maintenance", "Reindex downloads, clean cached non-library entries, reset per-series reader overrides, or export your library."))
+                    .child(label("Maintenance", "Reindex downloads, clean cached non-library entries, reset per-series reader overrides, or export your library. Destructive actions ask for a second click."))
                     .child(
                         div()
                             .flex()
                             .flex_wrap()
-                            .gap(u(6.))
-                            .child(small_button("maint-reindex", "Reindex downloads", false).on_click(cx.listener(|this, _, _, cx| {
+                            .gap(u(8.))
+                            .child(crate::ui::action_button_compact("maint-reindex", "Reindex downloads", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                                this.confirm_maint = None;
                                 let count = crate::downloads::reindex();
                                 this.maint_note = format!("Reindexed downloads: {count} chapter(s) found on disk.");
                                 cx.notify();
                             })))
-                            .child(small_button("maint-clear-db", "Clear non-library DB", false).on_click(cx.listener(|this, _, _, cx| {
-                                let removed = this.store.update(cx, |s, cx| s.clear_non_library(cx));
-                                this.maint_note = format!("Removed {removed} cached non-library series.");
-                                cx.notify();
-                            })))
-                            .child(small_button("maint-reset-reader", "Reset reader overrides", false).on_click(cx.listener(|this, _, _, cx| {
-                                let count = this.store.update(cx, |s, cx| s.reset_reader_overrides(cx));
-                                this.maint_note = format!("Reset per-series reader settings on {count} series.");
-                                cx.notify();
-                            })))
-                            .child(small_button("maint-export-csv", "Export CSV", false).on_click(cx.listener(|this, _, _, cx| {
+                            .child(crate::ui::action_button_compact("maint-export-csv", "Export CSV", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                                this.confirm_maint = None;
                                 this.maint_note = match this.store.read(cx).export_library_list(false) {
                                     Ok(p) => format!("Exported CSV to {}", p.display()),
                                     Err(e) => format!("Export failed: {e}"),
                                 };
                                 cx.notify();
                             })))
-                            .child(small_button("maint-refresh-covers", "Refresh covers", false).on_click(cx.listener(|this, _, _, cx| {
-                                crate::covers::clear_cache();
-                                this.maint_note = "Cleared cached covers. Reopen Library to refetch fresh artwork.".into();
-                                cx.notify();
-                            })))
-                            .child(small_button("maint-export-md", "Export Markdown", false).on_click(cx.listener(|this, _, _, cx| {
+                            .child(crate::ui::action_button_compact("maint-export-md", "Export Markdown", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                                this.confirm_maint = None;
                                 this.maint_note = match this.store.read(cx).export_library_list(true) {
                                     Ok(p) => format!("Exported Markdown to {}", p.display()),
                                     Err(e) => format!("Export failed: {e}"),
                                 };
+                                cx.notify();
+                            })))
+                            .child(crate::ui::action_button_compact(
+                                "maint-clear-db",
+                                if confirm_key == Some("clear-db") { "Confirm clear DB?" } else { "Clear non-library DB" },
+                                if confirm_key == Some("clear-db") { crate::ui::ButtonTone::Danger } else { crate::ui::ButtonTone::Secondary },
+                            ).on_click(cx.listener(|this, _, _, cx| {
+                                if this.confirm_maint != Some("clear-db") {
+                                    this.confirm_maint = Some("clear-db");
+                                    this.maint_note = "Click again to remove cached non-library series from the database.".into();
+                                } else {
+                                    this.confirm_maint = None;
+                                    let removed = this.store.update(cx, |s, cx| s.clear_non_library(cx));
+                                    this.maint_note = format!("Removed {removed} cached non-library series.");
+                                }
+                                cx.notify();
+                            })))
+                            .child(crate::ui::action_button_compact(
+                                "maint-reset-reader",
+                                if confirm_key == Some("reset-reader") { "Confirm reset overrides?" } else { "Reset reader overrides" },
+                                if confirm_key == Some("reset-reader") { crate::ui::ButtonTone::Danger } else { crate::ui::ButtonTone::Secondary },
+                            ).on_click(cx.listener(|this, _, _, cx| {
+                                if this.confirm_maint != Some("reset-reader") {
+                                    this.confirm_maint = Some("reset-reader");
+                                    this.maint_note = "Click again to reset per-series reader settings across your library.".into();
+                                } else {
+                                    this.confirm_maint = None;
+                                    let count = this.store.update(cx, |s, cx| s.reset_reader_overrides(cx));
+                                    this.maint_note = format!("Reset per-series reader settings on {count} series.");
+                                }
+                                cx.notify();
+                            })))
+                            .child(crate::ui::action_button_compact(
+                                "maint-refresh-covers",
+                                if confirm_key == Some("refresh-covers") { "Confirm clear covers?" } else { "Refresh covers" },
+                                if confirm_key == Some("refresh-covers") { crate::ui::ButtonTone::Danger } else { crate::ui::ButtonTone::Secondary },
+                            ).on_click(cx.listener(|this, _, _, cx| {
+                                if this.confirm_maint != Some("refresh-covers") {
+                                    this.confirm_maint = Some("refresh-covers");
+                                    this.maint_note = "Click again to clear cached covers and refetch artwork on next Library open.".into();
+                                } else {
+                                    this.confirm_maint = None;
+                                    crate::covers::clear_cache();
+                                    this.maint_note = "Cleared cached covers. Reopen Library to refetch fresh artwork.".into();
+                                }
                                 cx.notify();
                             }))),
                     ),

@@ -1,4 +1,4 @@
-Nano portable for Linux
+NanoYomi+ (Nano+) portable for Linux
 
 RUNNING
 Run ./nano-reader from this folder.
