@@ -318,6 +318,10 @@ impl WebViewHost {
         }
         if op == "destroy" {
             native::cleanup(view);
+            if let Some(wv) = self.views.get(&view) {
+                native::stop(wv);
+                let _ = wv.load_url("about:blank");
+            }
             #[cfg(target_os = "linux")]
             if let Some(wv) = self.views.get(&view) {
                 native::close(wv);
@@ -846,7 +850,8 @@ pub(crate) mod native {
     }
 
     /// Chromium otherwise slows or pauses pages in a hidden or covered window.
-    pub const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion \
+    /// Mute audio at the engine level so maintenance pages or embeds never play sound.
+    pub const BROWSER_ARGS: &str = "--mute-audio --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion \
         --disable-background-timer-throttling --disable-backgrounding-occluded-windows --disable-renderer-backgrounding";
 
     /// The host claims Mac Safari by default, which Turnstile rejects next to Chromium's real platform.
@@ -915,6 +920,11 @@ pub(crate) mod native {
 
     pub fn keep_running_hidden(wv: &WebView) {
         let _ = unsafe { wv.controller().SetIsVisible(true) };
+        unsafe {
+            if let Ok(wv8) = wv.webview().cast::<ICoreWebView2_8>() {
+                let _ = wv8.SetIsMuted(true);
+            }
+        }
     }
 
     /// Runs `js` at document start in every frame of every later page.

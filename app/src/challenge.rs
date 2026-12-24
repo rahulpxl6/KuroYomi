@@ -86,6 +86,11 @@ pub struct Check {
 
 impl Drop for Check {
     fn drop(&mut self) {
+        // Tear down non-extension pages immediately so embedded iframes (like YouTube) stop and free memory.
+        if !self.extension {
+            crate::webviews::native::stop(&self.webview);
+            let _ = self.webview.load_url("about:blank");
+        }
         #[cfg(target_os = "linux")]
         crate::webviews::native::close(&self.webview);
         // Destroying a view that has the keyboard leaves macOS delivering each unused key up to three times
