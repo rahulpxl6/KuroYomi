@@ -41,6 +41,9 @@ pub struct SourcesView {
     scroll: ScrollHandle,
     filter_open: bool,
     filter_scroll: ScrollHandle,
+    source_cat_input: Entity<TextInput>,
+    active_source_cat: Option<String>,
+    manage_cat: Option<String>,
     pub migrate_mode: bool,
     missing_only: bool,
     sort_by_count: bool,
@@ -142,6 +145,11 @@ impl SourcesView {
     pub fn new(registry: Entity<Registry>, store: Entity<Store>, cache: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| TextInput::new("Filter sources…", cx));
         let filter_search = cx.new(|cx| TextInput::new("Search languages or sources…", cx));
+        let source_cat_input = cx.new(|cx| {
+            let mut t = TextInput::new("New source category (e.g. Manhwa)…", cx);
+            t.icon = false;
+            t
+        });
         let migrate_search = cx.new(|cx| TextInput::new("Filter series…", cx));
         let subs = vec![
             cx.subscribe(&search, |this, input, _: &InputEvent, cx| {
@@ -151,6 +159,19 @@ impl SourcesView {
             cx.subscribe(&filter_search, |this, input, _: &InputEvent, cx| {
                 this.filter_query = input.read(cx).text.trim().to_lowercase();
                 cx.notify();
+            }),
+            cx.subscribe(&source_cat_input, |this, input, _: &InputEvent, cx| {
+                let name = input.read(cx).text.trim().to_string();
+                if !name.is_empty() {
+                    this.store.update(cx, |s, cx| {
+                        s.edit_prefs(cx, |p| {
+                            p.library_options.source_categories.entry(name.clone()).or_default();
+                        });
+                    });
+                    this.manage_cat = Some(name);
+                    input.update(cx, |i, cx| i.clear(cx));
+                    cx.notify();
+                }
             }),
             cx.subscribe(&migrate_search, |this, input, _: &InputEvent, cx| {
                 this.migrate_query = input.read(cx).text.trim().to_lowercase();
@@ -176,6 +197,9 @@ impl SourcesView {
             scroll: ScrollHandle::default(),
             filter_open: false,
             filter_scroll: ScrollHandle::default(),
+            source_cat_input,
+            active_source_cat: None,
+            manage_cat: None,
             migrate_mode: false,
             missing_only: false,
             sort_by_count: true,
@@ -472,7 +496,109 @@ impl SourcesView {
                                 this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.hide_library_browse = !p.hide_library_browse));
                                 cx.notify();
                             }))),
-                    ),
+                    )
+                    .child({
+                        let cat_names: Vec<String> = self.store.read(cx).prefs().library_options.source_categories.keys().cloned().collect();
+                        let managing = self.manage_cat.clone().filter(|m| cat_names.contains(m));
+                        let all_srcs: Vec<(String, String)> = {
+                            let reg = self.registry.read(cx);
+                            reg.browsable(self.store.read(cx)).into_iter().map(|s| (s.id, s.name)).collect()
+                        };
+                        let assigned: Vec<String> = managing
+                            .as_ref()
+                            .and_then(|m| self.store.read(cx).prefs().library_options.source_categories.get(m).cloned())
+                            .unwrap_or_default();
+                        div()
+                            .pt(u(6.))
+                            .border_t_1()
+                            .border_color(rgb(theme::rule()))
+                            .flex()
+                            .flex_col()
+                            .gap(u(8.))
+                            .child(ui::section_label("SOURCE CATEGORIES", Some(cat_names.len())))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(u(6.))
+                                    .child(div().flex_1().min_w_0().child(self.source_cat_input.clone()))
+                                    .child(ui::action_button_compact("sf-cat-add", "Add", ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
+                                        let name = this.source_cat_input.read(cx).text.trim().to_string();
+                                        if !name.is_empty() {
+                                            this.store.update(cx, |s, cx| {
+                                                s.edit_prefs(cx, |p| {
+                                                    p.library_options.source_categories.entry(name.clone()).or_default();
+                                                });
+                                            });
+                                            this.manage_cat = Some(name);
+                                            this.source_cat_input.update(cx, |i, cx| i.clear(cx));
+                                            cx.notify();
+                                        }
+                                    }))),
+                            )
+                            .when(!cat_names.is_empty(), |d| {
+                                d.child(
+                                    div().flex().flex_wrap().gap(u(4.)).children(cat_names.iter().enumerate().map(|(ci, cname)| {
+                                        let on = managing.as_deref() == Some(cname.as_str());
+                                        let cname_c = cname.clone();
+                                        ui::filter_chip_compact(("sf-cat-pick", ci), cname.clone(), on).on_click(cx.listener(move |this, _, _, cx| {
+                                            this.manage_cat = if on { None } else { Some(cname_c.clone()) };
+                                            cx.notify();
+                                        }))
+                                    })),
+                                )
+                            })
+                            .when_some(managing, |d, mname| {
+                                let m_rm = mname.clone();
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(u(6.))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .child(div().text_size(u(11.5)).text_color(rgb(theme::muted())).child(format!("Assign sources to \"{mname}\"")))
+                                                .child(ui::action_button_compact("sf-cat-del", "Delete", ui::ButtonTone::Danger).h(u(22.)).on_click(cx.listener(move |this, _, _, cx| {
+                                                    let m_rm = m_rm.clone();
+                                                    this.store.update(cx, |s, cx| {
+                                                        s.edit_prefs(cx, |p| {
+                                                            p.library_options.source_categories.remove(&m_rm);
+                                                        });
+                                                    });
+                                                    if this.active_source_cat.as_deref() == Some(m_rm.as_str()) {
+                                                        this.active_source_cat = None;
+                                                    }
+                                                    this.manage_cat = None;
+                                                    cx.notify();
+                                                }))),
+                                        )
+                                        .child(
+                                            div().flex().flex_wrap().gap(u(4.)).children(all_srcs.into_iter().enumerate().map(|(si, (sid, sname))| {
+                                                let has = assigned.contains(&sid);
+                                                let m_tg = mname.clone();
+                                                ui::filter_chip_compact(("sf-cat-src", si), sname, has).on_click(cx.listener(move |this, _, _, cx| {
+                                                    let (m_tg, sid) = (m_tg.clone(), sid.clone());
+                                                    this.store.update(cx, |s, cx| {
+                                                        s.edit_prefs(cx, |p| {
+                                                            let entry = p.library_options.source_categories.entry(m_tg).or_default();
+                                                            if let Some(pos) = entry.iter().position(|x| x == &sid) {
+                                                                entry.remove(pos);
+                                                            } else {
+                                                                entry.push(sid);
+                                                                entry.sort();
+                                                            }
+                                                        });
+                                                    });
+                                                    cx.notify();
+                                                }))
+                                            })),
+                                        ),
+                                )
+                            })
+                    }),
             )
             .child(
                 div()
@@ -1020,11 +1146,14 @@ impl Render for SourcesView {
                 reg.status.clone(),
             )
         };
+        let source_cats = self.store.read(cx).prefs().library_options.source_categories.clone();
+        let active_cat_srcs: Option<Vec<String>> = self.active_source_cat.as_ref().and_then(|c| source_cats.get(c).cloned());
         let lib_counts = self.lib_counts.clone();
         let q = self.query.clone();
         let filtered: Vec<SourceInfo> = all
             .into_iter()
             .filter(|s| q.is_empty() || s.name.to_lowercase().contains(&q) || s.lang.to_lowercase().contains(&q))
+            .filter(|s| active_cat_srcs.as_ref().is_none_or(|ids| ids.contains(&s.id)))
             .collect();
         let recent: Vec<SourceInfo> = if incognito || !q.is_empty() {
             vec![]
@@ -1096,6 +1225,28 @@ impl Render for SourcesView {
                         cx.notify();
                     }))),
             )
+            .when(!source_cats.is_empty(), |d| {
+                d.child(
+                    div()
+                        .px(u(ui::PAGE_PAD))
+                        .pb(u(8.))
+                        .flex()
+                        .flex_wrap()
+                        .gap(u(4.))
+                        .child(ui::scope_tab("src-cat-all", "All sources", None, self.active_source_cat.is_none()).on_click(cx.listener(|this, _, _, cx| {
+                            this.active_source_cat = None;
+                            cx.notify();
+                        })))
+                        .children(source_cats.keys().enumerate().map(|(ci, cname)| {
+                            let on = self.active_source_cat.as_deref() == Some(cname.as_str());
+                            let cname_c = cname.clone();
+                            ui::scope_tab(("src-cat", ci), cname.clone(), None, on).on_click(cx.listener(move |this, _, _, cx| {
+                                this.active_source_cat = if on { None } else { Some(cname_c.clone()) };
+                                cx.notify();
+                            }))
+                        })),
+                )
+            })
             .child(
                 div()
                     .id("sources-scroll")

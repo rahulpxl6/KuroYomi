@@ -348,6 +348,8 @@ fn settings(d: &Data) -> Settings {
             ("download_skip_queue_retry", flag(p.download_skip_queue_retry)),
             ("download_group_by_source", flag(p.download_group_by_source)),
             ("auto_delete_on_remove", flag(p.auto_delete_on_remove)),
+            ("trusted_extensions", Sql::Text(serde_json::to_string(&p.trusted_extensions).expect("serializable trusted extensions"))),
+            ("history_panorama", flag(p.history_panorama)),
             ("zoom", d.zoom.map_or(Sql::Null, |z| Sql::Real(z as f64))),
             ("solver_url", text(&d.solver_url)),
             ("page_cache_mb", opt(d.page_cache_mb)),
@@ -557,6 +559,8 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.download_skip_queue_retry = on("download_skip_queue_retry", p.download_skip_queue_retry);
     p.download_group_by_source = on("download_group_by_source", p.download_group_by_source);
     p.auto_delete_on_remove = on("auto_delete_on_remove", p.auto_delete_on_remove);
+    p.trusted_extensions = serde_json::from_str(&txt("trusted_extensions", "")).unwrap_or_default();
+    p.history_panorama = on("history_panorama", p.history_panorama);
     d.zoom = match scalars.get("zoom") {
         Some(Sql::Real(z)) => Some(*z as f32),
         Some(Sql::Null) => None,
@@ -1687,6 +1691,8 @@ mod tests {
                 download_skip_queue_retry: true,
                 download_group_by_source: true,
                 auto_delete_on_remove: true,
+                trusted_extensions: vec!["eu.kanade.tachiyomi.extension.en.localtest".into()],
+                history_panorama: true,
             },
             sync: Config { host: "http://sync".into(), key: "k".into(), device_id: "d".into(), cursor: 15, v1_etag: "e".into() },
             repos: vec![Repo { url: "https://r.example/index.json".into(), name: "R".into(), key: "ab".repeat(32) }],
@@ -1924,6 +1930,8 @@ mod tests {
         expected.prefs.download_skip_queue_retry = false;
         expected.prefs.download_group_by_source = false;
         expected.prefs.auto_delete_on_remove = false;
+        expected.prefs.trusted_extensions.clear();
+        expected.prefs.history_panorama = false;
         expected.series[0].reader = None;
         expected.categories[0].modified = 0;
         (expected.prefs.migrate_skip_chapters, expected.prefs.migrate_skip_categories, expected.prefs.migrate_delete_downloads) = (false, false, false);

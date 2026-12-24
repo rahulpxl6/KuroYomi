@@ -79,6 +79,20 @@ pub struct Catalog {
     _subs: Vec<Subscription>,
 }
 
+fn repo_owner_avatar(url: &str) -> Option<String> {
+    let trimmed = url.trim();
+    let rest = trimmed
+        .strip_prefix("https://raw.githubusercontent.com/")
+        .or_else(|| trimmed.strip_prefix("http://raw.githubusercontent.com/"))
+        .or_else(|| trimmed.strip_prefix("https://github.com/"))
+        .or_else(|| trimmed.strip_prefix("http://github.com/"))?;
+    let owner = rest.split('/').next()?.trim();
+    if owner.is_empty() || owner.contains('.') || !owner.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return None;
+    }
+    Some(format!("https://github.com/{owner}.png?size=64"))
+}
+
 fn repo_tag(repos: &[extensions::Repo], key: &str) -> Option<String> {
     if key.is_empty() {
         return None;
@@ -238,6 +252,16 @@ impl Catalog {
         });
         // One icon can't fit several extensions
         let icon = if jars.len() == 1 { icon } else { String::new() };
+        let pkgs: Vec<String> = jars.iter().map(|l| l.pkg.clone()).collect();
+        self.store.update(cx, |s, cx| {
+            s.edit_prefs(cx, |p| {
+                for pkg in &pkgs {
+                    if !p.trusted_extensions.contains(pkg) {
+                        p.trusted_extensions.push(pkg.clone());
+                    }
+                }
+            });
+        });
         for local in jars {
             self.registry.update(cx, |r, cx| r.install_local(local, icon.clone(), cx));
         }
@@ -354,10 +378,32 @@ impl Catalog {
     fn repos(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let repos = self.store.read(cx).repos().to_vec();
         let errors = self.registry.read(cx).index_errors.clone();
-        let rows = repos.into_iter().map(|repo| {
+        let rows: Vec<AnyElement> = repos.into_iter().map(|repo| {
             let url = repo.url.clone();
             let copy_url = repo.url.clone();
             let error = errors.iter().find(|e| e.starts_with(&format!("{}: ", repo.name))).cloned();
+            let avatar_url = repo_owner_avatar(&repo.url);
+            let avatar_img = avatar_url
+                .as_deref()
+                .and_then(|u| self.icons.get(&self.cache, Some(Fetch::Icon), Some(u), |c: &mut Catalog| &mut c.icons, cx));
+            let avatar = div()
+                .size(u(32.))
+                .flex_none()
+                .rounded(u(16.))
+                .overflow_hidden()
+                .bg(rgb(theme::surface()))
+                .border_1()
+                .border_color(rgb(theme::rule()))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(u(12.))
+                .font_weight(FontWeight::BOLD)
+                .text_color(rgb(theme::muted()))
+                .map(|d| match avatar_img {
+                    Some(im) => d.child(img(im).size_full().object_fit(ObjectFit::Cover)),
+                    None => d.child(repo.name.chars().next().unwrap_or('?').to_uppercase().to_string()),
+                });
             div()
                 .py(u(10.))
                 .flex()
@@ -365,6 +411,7 @@ impl Catalog {
                 .gap_3()
                 .border_b_1()
                 .border_color(rgb(theme::rule()))
+                .child(avatar)
                 .child(
                     div()
                         .flex_1()
@@ -397,11 +444,77 @@ impl Catalog {
                     this.store.update(cx, |s, cx| s.remove_repo(&url, cx));
                     this.refresh(cx);
                 })))
-        });
+                .into_any_element()
+        }).collect();
+        let trusted: Vec<String> = self.store.read(cx).prefs().trusted_extensions.clone();
+        let installed_set = self.registry.read(cx).installed.clone();
+        let trusted_rows: Vec<AnyElement> = trusted.into_iter().map(|pkg| {
+            let is_inst = installed_set.contains(&pkg);
+            let pkg_rev = pkg.clone();
+            let pkg_un = pkg.clone();
+            let rev_key = format!("trust:{pkg}");
+            let rev_armed = self.confirm_rm.as_deref() == Some(rev_key.as_str());
+            let un_key = format!("trust-un:{pkg}");
+            let un_armed = self.confirm_rm.as_deref() == Some(un_key.as_str());
+            div()
+                .py(u(8.))
+                .flex()
+                .items_center()
+                .gap(u(10.))
+                .border_b_1()
+                .border_color(rgb(theme::rule()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(u(2.))
+                        .child(div().truncate().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(theme::text())).child(pkg.clone()))
+                        .child(div().text_size(u(11.)).text_color(rgb(theme::faint())).child(if is_inst { "Installed from file" } else { "Not currently installed" })),
+                )
+                .child(crate::ui::action_button_compact(
+                    SharedString::from(format!("rev-trust-{pkg}")),
+                    if rev_armed { "Confirm?" } else { "Revoke" },
+                    crate::ui::ButtonTone::Secondary,
+                ).on_click(cx.listener(move |this, _, _, cx| {
+                    let key = format!("trust:{pkg_rev}");
+                    if this.confirm_rm.as_deref() != Some(key.as_str()) {
+                        this.confirm_rm = Some(key);
+                        cx.notify();
+                        return;
+                    }
+                    this.confirm_rm = None;
+                    let target = pkg_rev.clone();
+                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.trusted_extensions.retain(|x| x != &target)));
+                    cx.notify();
+                })))
+                .when(is_inst, |d| {
+                    d.child(crate::ui::action_button_compact(
+                        SharedString::from(format!("rev-un-{pkg}")),
+                        if un_armed { "Confirm?" } else { "Revoke & uninstall" },
+                        crate::ui::ButtonTone::Danger,
+                    ).on_click(cx.listener(move |this, _, _, cx| {
+                        let key = format!("trust-un:{pkg_un}");
+                        if this.confirm_rm.as_deref() != Some(key.as_str()) {
+                            this.confirm_rm = Some(key);
+                            cx.notify();
+                            return;
+                        }
+                        this.confirm_rm = None;
+                        let target = pkg_un.clone();
+                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.trusted_extensions.retain(|x| x != &target)));
+                        this.registry.update(cx, |r, cx| r.uninstall(&target, cx));
+                        cx.notify();
+                    })))
+                })
+                .into_any_element()
+        }).collect();
         div()
             .w_full()
             .px(u(PAD))
             .pt(u(24.))
+            .pb(u(32.))
             .flex()
             .flex_col()
             .child(
@@ -421,6 +534,18 @@ impl Catalog {
                 self.repo_error.clone().unwrap_or_else(|| format!("The same repo addresses Mihon uses. {} only installs extensions signed with the key a repo had when you added it.", crate::ui::APP_NAME)),
             ))
             .child(div().mt(u(20.)).flex().flex_col().border_t_1().border_color(rgb(theme::rule())).children(rows))
+            .when(!trusted_rows.is_empty(), |d| {
+                d.child(
+                    div()
+                        .mt(u(28.))
+                        .flex()
+                        .flex_col()
+                        .gap(u(8.))
+                        .child(div().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child("TRUSTED UNKNOWN EXTENSIONS"))
+                        .child(div().text_size(u(12.5)).text_color(rgb(theme::muted())).child("Sideloaded extension jars installed outside an added repo. Revoking removes trust from future audits."))
+                        .child(div().flex().flex_col().border_t_1().border_color(rgb(theme::rule())).children(trusted_rows)),
+                )
+            })
             .into_any_element()
     }
 
@@ -608,7 +733,27 @@ impl Catalog {
                             .flex()
                             .flex_col()
                             .gap(u(2.))
-                            .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(e.name.clone()))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(u(6.))
+                                    .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(e.name.clone()))
+                                    .when(e.nsfw, |d| {
+                                        d.child(
+                                            div()
+                                                .flex_none()
+                                                .px(u(5.))
+                                                .rounded(u(4.))
+                                                .border_1()
+                                                .border_color(rgb(theme::line()))
+                                                .font_family(crate::fonts::mono())
+                                                .text_size(u(10.))
+                                                .text_color(rgb(theme::muted()))
+                                                .child("18+"),
+                                        )
+                                    }),
+                            )
                             .child(
                                 div()
                                     .truncate()
@@ -987,6 +1132,19 @@ impl Render for Catalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_github_owner_avatars() {
+        assert_eq!(
+            repo_owner_avatar("https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.min.json").as_deref(),
+            Some("https://github.com/keiyoushi.png?size=64")
+        );
+        assert_eq!(
+            repo_owner_avatar("https://github.com/Some-Org/repo/releases/latest").as_deref(),
+            Some("https://github.com/Some-Org.png?size=64")
+        );
+        assert_eq!(repo_owner_avatar("https://example.com/index.min.json"), None);
+    }
 
     #[test]
     fn formats_repo_store_tags() {

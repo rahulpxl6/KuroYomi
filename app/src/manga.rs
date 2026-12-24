@@ -178,6 +178,10 @@ pub struct MangaView {
     ov_cover: Entity<TextInput>,
     ov_status: Option<i64>,
     ov_notes: Entity<TextInput>,
+    ov_year: Entity<TextInput>,
+    ov_month: Entity<TextInput>,
+    ov_day: Entity<TextInput>,
+    ov_note: String,
     merge_open: bool,
     merge_search: Entity<TextInput>,
     merge_scroll: ScrollHandle,
@@ -272,6 +276,9 @@ impl MangaView {
         let ov_artist = plain("Custom artist", cx);
         let ov_genre = plain("Custom genres (comma-separated)", cx);
         let ov_cover = plain("Local image path (blank = default)", cx);
+        let ov_year = plain("Year", cx);
+        let ov_month = plain("Month", cx);
+        let ov_day = plain("Day", cx);
         let ov_desc = cx.new(|cx| {
             let mut t = TextInput::new("Custom description (blank = default)…", cx);
             t.icon = false;
@@ -377,6 +384,10 @@ impl MangaView {
             ov_cover,
             ov_status: None,
             ov_notes,
+            ov_year,
+            ov_month,
+            ov_day,
+            ov_note: String::new(),
             merge_open: false,
             merge_search,
             merge_scroll: ScrollHandle::new(),
@@ -529,8 +540,78 @@ impl MangaView {
         self.ov_cover.update(cx, |i, cx| i.set_text(ov.cover_path, cx));
         self.ov_status = ov.status;
         self.ov_notes.update(cx, |i, cx| i.set_text(ov.notes, cx));
+        self.ov_note.clear();
+        if let Some(folder) = &self.folder {
+            let xml_path = folder.dir.join("ComicInfo.xml");
+            let parsed = std::fs::read_to_string(&xml_path).ok().map(|x| crate::local::parse_comic_info(&x)).unwrap_or_default();
+            self.ov_year.update(cx, |i, cx| i.set_text(parsed.year.map_or_else(String::new, |v| v.to_string()), cx));
+            self.ov_month.update(cx, |i, cx| i.set_text(parsed.month.map_or_else(String::new, |v| v.to_string()), cx));
+            self.ov_day.update(cx, |i, cx| i.set_text(parsed.day.map_or_else(String::new, |v| v.to_string()), cx));
+        } else {
+            self.ov_year.update(cx, |i, cx| i.clear(cx));
+            self.ov_month.update(cx, |i, cx| i.clear(cx));
+            self.ov_day.update(cx, |i, cx| i.clear(cx));
+        }
         self.confirm_action = None;
         self.edit_open = true;
+        cx.notify();
+    }
+
+    fn pick_cover_image(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose cover image".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            let _ = this.update(cx, |this, cx| {
+                this.ov_cover.update(cx, |i, cx| i.set_text(path.to_string_lossy().into_owned(), cx));
+                if let Some(dir) = this.folder.as_ref().map(|f| f.dir.clone()) {
+                    match crate::local::save_custom_cover(&dir, &path) {
+                        Ok(dest) => {
+                            this.ov_cover.update(cx, |i, cx| i.set_text(dest.to_string_lossy().into_owned(), cx));
+                            this.ov_note = format!("Saved local cover as {}", dest.file_name().unwrap_or_default().to_string_lossy());
+                        }
+                        Err(e) => this.ov_note = format!("Cover override set (local copy skipped: {e})"),
+                    }
+                } else {
+                    this.ov_note = "Cover override path selected. Click Save to apply.".into();
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn save_local_comic_info(&mut self, cx: &mut Context<Self>) {
+        let Some(dir) = self.folder.as_ref().map(|f| f.dir.clone()) else { return };
+        let opt_txt = |s: &Entity<TextInput>, cx: &gpui::App| {
+            let t = s.read(cx).text.trim().to_string();
+            (!t.is_empty()).then_some(t)
+        };
+        let opt_num = |s: &Entity<TextInput>, cx: &gpui::App| {
+            s.read(cx).text.trim().parse::<i64>().ok()
+        };
+        let info = crate::local::ComicInfo {
+            title: opt_txt(&self.ov_title, cx).or_else(|| Some(self.title())),
+            author: opt_txt(&self.ov_author, cx),
+            artist: opt_txt(&self.ov_artist, cx),
+            summary: opt_txt(&self.ov_desc, cx),
+            genre: opt_txt(&self.ov_genre, cx),
+            status: self.ov_status,
+            number: None,
+            scanlator: None,
+            year: opt_num(&self.ov_year, cx),
+            month: opt_num(&self.ov_month, cx),
+            day: opt_num(&self.ov_day, cx),
+        };
+        self.ov_note = match crate::local::write_comic_info_xml(&dir, &info) {
+            Ok(p) => format!("Saved {}", p.file_name().unwrap_or_default().to_string_lossy()),
+            Err(e) => format!("Couldn't save ComicInfo.xml: {e}"),
+        };
         cx.notify();
     }
 
@@ -2933,10 +3014,31 @@ impl Render for MangaView {
                                 .items_center()
                                 .gap(u(6.))
                                 .child(div().flex_1().min_w_0().child(self.ov_cover.clone()))
+                                .child(crate::catalog::small_button("ov-cover-pick", "Choose…", false).on_click(cx.listener(|this, _, _, cx| {
+                                    this.pick_cover_image(cx);
+                                })))
                                 .child(crate::catalog::small_button("ov-cover-clear", "Clear", false).on_click(cx.listener(|this, _, _, cx| {
                                     this.ov_cover.update(cx, |i, cx| i.clear(cx));
                                 }))),
                         )
+                        .when(self.folder.is_some(), |d| {
+                            d.child(field_lbl("LOCAL COMICINFO.XML DATE (YEAR / MONTH / DAY)"))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(u(6.))
+                                        .child(div().flex_1().child(self.ov_year.clone()))
+                                        .child(div().flex_1().child(self.ov_month.clone()))
+                                        .child(div().flex_1().child(self.ov_day.clone()))
+                                        .child(crate::catalog::small_button("ov-comicinfo-save", "Save XML", false).on_click(cx.listener(|this, _, _, cx| {
+                                            this.save_local_comic_info(cx);
+                                        }))),
+                                )
+                        })
+                        .when(!self.ov_note.is_empty(), |d| {
+                            d.child(div().text_size(u(11.5)).text_color(rgb(theme::accent_text())).child(self.ov_note.clone()))
+                        })
                         .child(field_lbl("DESCRIPTION"))
                         .child(self.ov_desc.clone())
                         .child(field_lbl("NOTES"))

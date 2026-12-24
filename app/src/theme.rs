@@ -283,6 +283,63 @@ pub const THEMES: &[Theme] = &[
         accent_text: 0xFF8AAA,
         wash: 0x331823,
     },
+    Theme {
+        id: "tokyo-night",
+        name: "Tokyo Night",
+        is_light: false,
+        bg: 0x1A1B26,
+        panel_bg: 0x16161E,
+        surface: 0x24283B,
+        hover: 0x2F354D,
+        border: 0x2F354D,
+        rule: 0x24273A,
+        line: 0x414868,
+        text: 0xC0CAF5,
+        body: 0xA9B1D6,
+        muted: 0x8F9BB3,
+        faint: 0x6F7A99,
+        accent: 0x7AA2F7,
+        accent_text: 0x99B8FF,
+        wash: 0x232B45,
+    },
+    Theme {
+        id: "cotton-candy",
+        name: "Cotton Candy",
+        is_light: true,
+        bg: 0xFFF5F8,
+        panel_bg: 0xFCEBF1,
+        surface: 0xFFFFFF,
+        hover: 0xF7DFEA,
+        border: 0xEED0DF,
+        rule: 0xF0DCE5,
+        line: 0xDFBDCE,
+        text: 0x3B2335,
+        body: 0x56394E,
+        muted: 0x785B70,
+        faint: 0x967A8E,
+        accent: 0xEC4899,
+        accent_text: 0xBE185D,
+        wash: 0xFDE2F0,
+    },
+    Theme {
+        id: "lavender",
+        name: "Lavender",
+        is_light: false,
+        bg: 0x181523,
+        panel_bg: 0x13101D,
+        surface: 0x211D30,
+        hover: 0x2B253E,
+        border: 0x2B253E,
+        rule: 0x241F35,
+        line: 0x3D3559,
+        text: 0xEFEAFE,
+        body: 0xD2C8F0,
+        muted: 0xA99DC9,
+        faint: 0x8578A6,
+        accent: 0xB388FF,
+        accent_text: 0xC9A8FF,
+        wash: 0x2A2044,
+    },
 ];
 
 pub const ACCENTS: &[(&str, &str, u32)] = &[
@@ -527,6 +584,9 @@ mod tests {
         assert!(find("paper").is_light);
         assert!(find("catppuccin-latte").is_light);
         assert!(!find("amoled").is_light);
+        assert_eq!(find("tokyo-night").name, "Tokyo Night");
+        assert!(find("cotton-candy").is_light);
+        assert_eq!(find("lavender").name, "Lavender");
         assert_eq!(find("unknown").id, "nano");
     }
 

@@ -19,6 +19,20 @@ fn is_archive(path: &Path) -> bool {
         .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "cbz" | "zip"))
 }
 
+fn is_hidden_entry(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    name.starts_with('.')
+        || lower == "__macosx"
+        || lower == "thumbs.db"
+        || lower == "desktop.ini"
+}
+
+fn is_hidden_path(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(is_hidden_entry)
+}
+
 fn is_cover_name(path: &Path) -> bool {
     path.file_stem()
         .and_then(|s| s.to_str())
@@ -83,7 +97,30 @@ fn xml_tag(xml: &str, tag: &str) -> Option<String> {
     )
 }
 
-#[derive(Default, Debug, PartialEq)]
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+fn ymd_to_epoch_ms(year: i64, month: i64, day: i64) -> Option<i64> {
+    if !(1900..=2200).contains(&year) {
+        return None;
+    }
+    let m = month.clamp(1, 12);
+    let d = day.clamp(1, 31);
+    let y = year - i64::from(m <= 2);
+    let era = y.div_euclid(400);
+    let yoe = (y - era * 400) as u64;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy as u64;
+    let days = era * 146_097 + doe as i64 - 719_468;
+    Some(days * 86_400_000)
+}
+
+#[derive(Default, Debug, PartialEq, Clone)]
 pub struct ComicInfo {
     pub title: Option<String>,
     pub author: Option<String>,
@@ -93,6 +130,15 @@ pub struct ComicInfo {
     pub status: Option<i64>,
     pub number: Option<f64>,
     pub scanlator: Option<String>,
+    pub year: Option<i64>,
+    pub month: Option<i64>,
+    pub day: Option<i64>,
+}
+
+impl ComicInfo {
+    pub fn date_upload_ms(&self) -> Option<i64> {
+        ymd_to_epoch_ms(self.year?, self.month.unwrap_or(1), self.day.unwrap_or(1))
+    }
 }
 
 pub fn parse_comic_info(xml: &str) -> ComicInfo {
@@ -112,7 +158,75 @@ pub fn parse_comic_info(xml: &str) -> ComicInfo {
         status,
         number: xml_tag(xml, "Number").and_then(|s| s.parse::<f64>().ok()),
         scanlator: xml_tag(xml, "ScanInformation").or_else(|| xml_tag(xml, "Translator")),
+        year: xml_tag(xml, "Year").and_then(|s| s.parse::<i64>().ok()),
+        month: xml_tag(xml, "Month").and_then(|s| s.parse::<i64>().ok()),
+        day: xml_tag(xml, "Day").and_then(|s| s.parse::<i64>().ok()),
     }
+}
+
+/// Writes a series- or chapter-level `ComicInfo.xml`, preserving dates (`Year`/`Month`/`Day`).
+pub fn write_comic_info_xml(dir: &Path, info: &ComicInfo) -> Result<PathBuf, String> {
+    if !dir.is_dir() {
+        return Err("Folder does not exist".into());
+    }
+    let mut xml = String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<ComicInfo>\n");
+    let mut push = |tag: &str, val: Option<&str>| {
+        if let Some(v) = val.map(str::trim).filter(|s| !s.is_empty()) {
+            xml.push_str(&format!("  <{tag}>{}</{tag}>\n", xml_escape(v)));
+        }
+    };
+    push("Series", info.title.as_deref());
+    push("Writer", info.author.as_deref());
+    push("Penciller", info.artist.as_deref());
+    push("Summary", info.summary.as_deref());
+    push("Genre", info.genre.as_deref());
+    let status_text = match info.status {
+        Some(1) => Some("Ongoing"),
+        Some(2) => Some("Completed"),
+        Some(5) => Some("Cancelled"),
+        Some(6) => Some("Hiatus"),
+        _ => None,
+    };
+    push("Manga", status_text);
+    let num_str = info.number.map(|n| n.to_string());
+    push("Number", num_str.as_deref());
+    push("ScanInformation", info.scanlator.as_deref());
+    let year_str = info.year.map(|v| v.to_string());
+    let month_str = info.month.map(|v| v.to_string());
+    let day_str = info.day.map(|v| v.to_string());
+    push("Year", year_str.as_deref());
+    push("Month", month_str.as_deref());
+    push("Day", day_str.as_deref());
+    xml.push_str("</ComicInfo>\n");
+    let path = dir.join("ComicInfo.xml");
+    std::fs::write(&path, xml).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+/// Copies a chosen image into a local series folder as `cover.<ext>` (replacing any prior cover.*).
+pub fn save_custom_cover(series_dir: &Path, source_image: &Path) -> Result<PathBuf, String> {
+    if !series_dir.is_dir() {
+        return Err("Local series folder does not exist".into());
+    }
+    if !is_image(source_image) {
+        return Err("Selected file is not a supported image".into());
+    }
+    let ext = source_image
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_else(|| "jpg".into());
+    if let Ok(entries) = std::fs::read_dir(series_dir) {
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_file() && is_cover_name(&p) {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
+    let dest = series_dir.join(format!("cover.{ext}"));
+    std::fs::copy(source_image, &dest).map_err(|e| e.to_string())?;
+    Ok(dest)
 }
 
 fn read_archive_comic_info(archive_path: &Path) -> Option<ComicInfo> {
@@ -131,7 +245,7 @@ fn find_cover_in_dir(dir: &Path) -> Option<PathBuf> {
     let entries = std::fs::read_dir(dir).ok()?;
     for entry in entries.flatten() {
         let p = entry.path();
-        if p.is_file() && is_cover_name(&p) {
+        if p.is_file() && !is_hidden_path(&p) && is_cover_name(&p) {
             return Some(p);
         }
     }
@@ -153,7 +267,11 @@ pub fn read_cover_bytes(series_dir: &Path) -> Option<Vec<u8>> {
 /// Scans `root` where each immediate subdirectory is a series containing .cbz/.zip files or image subfolders.
 pub fn list_series(root: &Path) -> Vec<Value> {
     let Ok(entries) = std::fs::read_dir(root) else { return vec![] };
-    let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    let mut dirs: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir() && !is_hidden_path(p))
+        .collect();
     dirs.sort_by(|a, b| {
         natural_cmp(
             &a.file_name().unwrap_or_default().to_string_lossy(),
@@ -200,6 +318,9 @@ pub fn chapters(series_dir: &Path) -> Vec<Value> {
         .flatten()
         .filter_map(|e| {
             let p = e.path();
+            if is_hidden_path(&p) {
+                return None;
+            }
             if p.is_file() && is_archive(&p) {
                 let name = p.file_stem()?.to_string_lossy().to_string();
                 Some((name, p, true))
@@ -228,6 +349,10 @@ pub fn chapters(series_dir: &Path) -> Vec<Value> {
             } else {
                 std::fs::read_to_string(path.join("ComicInfo.xml")).ok().map(|s| parse_comic_info(&s))
             };
+            let date_upload = info
+                .as_ref()
+                .and_then(ComicInfo::date_upload_ms)
+                .unwrap_or(modified);
             let number = info
                 .as_ref()
                 .and_then(|i| i.number)
@@ -239,7 +364,7 @@ pub fn chapters(series_dir: &Path) -> Vec<Value> {
             json!({
                 "url": path.to_string_lossy().to_string(),
                 "name": name,
-                "dateUpload": modified,
+                "dateUpload": date_upload,
                 "chapterNumber": number,
                 "scanlator": scanlator,
             })
@@ -262,6 +387,7 @@ pub fn page_files(chapter_path: &Path) -> Vec<String> {
         for i in 0..zip.len() {
             if let Ok(entry) = zip.by_index(i)
                 && !entry.is_dir()
+                && !entry.name().split('/').any(is_hidden_entry)
                 && is_image(Path::new(entry.name()))
             {
                 names.push(entry.name().to_string());
@@ -275,7 +401,7 @@ pub fn page_files(chapter_path: &Path) -> Vec<String> {
             .flatten()
             .filter_map(|e| {
                 let p = e.path();
-                if p.is_file() && is_image(&p) {
+                if p.is_file() && !is_hidden_path(&p) && is_image(&p) {
                     p.file_name().map(|n| n.to_string_lossy().to_string())
                 } else {
                     None
@@ -321,7 +447,7 @@ mod tests {
 
     #[test]
     fn parses_comic_info_xml_fields() {
-        let xml = r#"<ComicInfo><Series>Dungeon &amp; Tea</Series><Writer>Alice</Writer><Penciller>Bob</Penciller><Genre>Action, Comedy</Genre><Manga>Ongoing</Manga><Number>12.5</Number><Summary>Fun story</Summary></ComicInfo>"#;
+        let xml = r#"<ComicInfo><Series>Dungeon &amp; Tea</Series><Writer>Alice</Writer><Penciller>Bob</Penciller><Genre>Action, Comedy</Genre><Manga>Ongoing</Manga><Number>12.5</Number><Year>2025</Year><Month>6</Month><Day>15</Day><Summary>Fun story</Summary></ComicInfo>"#;
         let info = parse_comic_info(xml);
         assert_eq!(info.title.as_deref(), Some("Dungeon & Tea"));
         assert_eq!(info.author.as_deref(), Some("Alice"));
@@ -329,7 +455,23 @@ mod tests {
         assert_eq!(info.genre.as_deref(), Some("Action, Comedy"));
         assert_eq!(info.status, Some(1));
         assert_eq!(info.number, Some(12.5));
+        assert_eq!(info.year, Some(2025));
+        assert_eq!(info.month, Some(6));
+        assert_eq!(info.day, Some(15));
+        assert!(info.date_upload_ms().is_some());
         assert_eq!(info.summary.as_deref(), Some("Fun story"));
+
+        let root = std::env::temp_dir().join(format!("nano-comicinfo-rw-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let path = write_comic_info_xml(&root, &info).unwrap();
+        let reread = parse_comic_info(&std::fs::read_to_string(path).unwrap());
+        assert_eq!(reread, info);
+        assert!(is_hidden_entry(".hidden"));
+        assert!(is_hidden_entry("__MACOSX"));
+        assert!(is_hidden_entry("Thumbs.db"));
+        assert!(!is_hidden_entry("Chapter 1"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

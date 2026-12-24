@@ -120,7 +120,7 @@ const SETTING_INDEX: &[(&str, &str, usize)] = &[
     ("Reader HUD", "overlay chapter page percent bar", 0),
     ("Fullscreen", "f11 hide chrome borderless", 0),
     ("Incognito mode", "private history tracking pause", 0),
-    ("Theme palette", "nano amoled paper catppuccin nord mihon green strawberry", 1),
+    ("Theme palette", "nano amoled paper catppuccin nord mihon green strawberry tokyo night cotton candy lavender", 1),
     ("Pure black dark mode", "amoled oled true black overlay", 1),
     ("Date format & timestamps", "relative date iso dmy mdy short", 1),
     ("Accent colour", "highlight preset hex", 1),
@@ -156,7 +156,12 @@ const SETTING_INDEX: &[(&str, &str, usize)] = &[
     ("Auto-delete on library removal", "delete downloads remove library", 3),
     ("Discord Rich Presence", "rpc ipc local status reading application id client id", 4),
     ("SyncYomi", "sync devices server host api key", 4),
-    ("Backup & restore", "tachibk mihon export import auto schedule", 4),
+    ("Backup & restore", "tachibk mihon json native versioned export import auto schedule", 4),
+    ("Dynamic & source categories", "smart category query tracker status filter reading completed plan to read on hold dropped", 2),
+    ("Trusted unknown extensions", "sideload revoke jar extension security", 5),
+    ("Year in Review & Downloaded KPI", "stats recap 2026 share copy downloaded", 2),
+    ("Local ComicInfo dates & custom cover", "xml year month day cover upload hidden folder", 2),
+    ("Panorama view & Timeline pagination", "updates history panorama started load more", 2),
     ("Updates", "check release version github", 5),
     ("Cloudflare solver", "flaresolverr bypass url network", 5),
     ("Custom User-Agent", "user-agent ua browser header network", 5),
@@ -583,6 +588,30 @@ impl Settings {
             let Ok(Ok(Some(path))) = rx.await else { return };
             let note = match std::fs::write(&path, bytes) {
                 Ok(()) => format!("Saved {count} series to {}", path.display()),
+                Err(e) => format!("Couldn't save the backup: {e}"),
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.backup_note = note;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn export_backup_json(&mut self, cx: &mut Context<Self>) {
+        let (bytes, count) = match self.store.read(cx).backup_json() {
+            Ok(x) => x,
+            Err(e) => {
+                self.backup_note = e;
+                return cx.notify();
+            }
+        };
+        let home = std::env::home_dir().unwrap_or_default();
+        let rx = cx.prompt_for_new_path(&home, Some("nanoyomi-plus-backup.json"));
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = rx.await else { return };
+            let note = match std::fs::write(&path, bytes) {
+                Ok(()) => format!("Saved {count} series (JSON v1, no secrets) to {}", path.display()),
                 Err(e) => format!("Couldn't save the backup: {e}"),
             };
             let _ = this.update(cx, |this, cx| {
@@ -2226,10 +2255,11 @@ impl Render for Settings {
             .gap(u(12.))
             .child(tile("icons/archive.svg", 18.))
             .child(
-                label("Backup", "Library, categories, progress and tracking as a Mihon .tachibk file.")
+                label("Backup", "Mihon .tachibk or versioned NanoYomi+ JSON (excludes secrets). Import auto-detects both.")
                     .when(!self.backup_note.is_empty(), |d| d.child(div().text_size(u(13.)).text_color(rgb(theme::accent_text())).child(self.backup_note.clone()))),
             )
             .child(action("backup-export", "icons/upload.svg", "Export", false).on_click(cx.listener(|this, _, _, cx| this.export_backup(cx))))
+            .child(action("backup-export-json", "icons/upload.svg", "Export JSON", false).on_click(cx.listener(|this, _, _, cx| this.export_backup_json(cx))))
             .child(action("backup-import", "icons/download.svg", "Import", false).on_click(cx.listener(|this, _, _, cx| this.import_backup(cx))));
         let (bk_h, bk_keep, bk_last, bk_custom) = {
             let p = self.store.read(cx).prefs();
@@ -2754,7 +2784,7 @@ impl Render for Settings {
                 ]
             }
             1 => vec![
-                section("Theme", "Apply a built-in palette in a clean 3×3 grid, toggle Pure black overlay, override the accent, or create custom JSON themes.", many(vec![theme_picker, pure_black_row, accent_picker, custom_editor])),
+                section("Theme", "Apply a built-in palette in a clean 3×4 grid, toggle Pure black overlay, override the accent, or create custom JSON themes.", many(vec![theme_picker, pure_black_row, accent_picker, custom_editor])),
                 section("Dates & timestamps", "", many(vec![rel_ts_row, date_fmt_row, time_fmt_row])),
                 section("Navigation & series page", "", many(vec![sidebar_row, series_page, adaptive_row])),
                 section("Fonts", format!("Search all of Google Fonts, then click a font’s download icon before using it. It saves to the {} fonts folder.", crate::ui::APP_NAME), card(font_rows.collect())),

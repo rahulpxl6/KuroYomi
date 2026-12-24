@@ -118,6 +118,7 @@ private val PKG_RE = Regex("""package="([^"]+)"""")
 private val VERSION_RE = Regex("""android:versionName="([^"]+)"""")
 private val LABEL_RE = Regex("""android:label="([^"]+)"""")
 private val ENTRY_RE = Regex("""android:name="tachiyomi\.extension\.class"\s+android:value="([^"]+)"""")
+private val EXT_LIB_MANIFEST_RE = Regex("""android:name="(?:tachiyomi|mihon)\.extension\.lib\.version"\s+android:value="([^"]+)"""")
 
 class Host {
     private val sources = ConcurrentHashMap<String, Source>()
@@ -235,7 +236,7 @@ class Host {
         }
     }
 
-    private fun readJar(jar: File): Pair<Set<String>, String> = JarFile(jar, true).use { jf ->
+    private fun readJar(jar: File): Triple<Set<String>, String, String?> = JarFile(jar, true).use { jf ->
         val signers = mutableSetOf<String>()
         val seenCerts = HashSet<java.security.cert.Certificate>()
         val buf = ByteArray(8192)
@@ -250,23 +251,44 @@ class Host {
         }
         val manifest = jf.getInputStream(jf.getEntry("AndroidManifest.xml") ?: throw IllegalArgumentException("no AndroidManifest.xml"))
             .use { it.readAllBytes().toString(Charsets.UTF_8) }
-        signers to manifest
+        val attrs = runCatching { jf.manifest?.mainAttributes }.getOrNull()
+        val extLib = attrs?.getValue("Tachiyomi-Lib-Version")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: attrs?.getValue("Extension-Lib-Version")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: EXT_LIB_MANIFEST_RE.find(manifest)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotEmpty() }
+        Triple(signers, manifest, extLib)
+    }
+
+    private fun extLibWarning(extLib: String?): String? {
+        if (extLib.isNullOrBlank()) return null
+        val parts = extLib.split('.').mapNotNull { it.toIntOrNull() }
+        if (parts.isEmpty()) return "Unknown extension lib version '$extLib'"
+        val major = parts[0]
+        val minor = parts.getOrElse(1) { 0 }
+        return if (major > 1 || (major == 1 && minor >= 6)) {
+            "Extension targets lib $extLib (NanoYomi+ host targets 1.4/1.5; some APIs may not work)"
+        } else {
+            null
+        }
     }
 
     private fun inspect(jar: File): JsonObject {
-        val (signers, manifest) = readJar(jar)
+        val (signers, manifest, extLib) = readJar(jar)
         val key = signers.singleOrNull() ?: throw SecurityException("expected one signing certificate, found ${signers.size}")
+        val warning = extLibWarning(extLib)
         return buildJsonObject {
             put("key", key)
             put("pkg", PKG_RE.find(manifest)?.groupValues?.get(1) ?: throw IllegalArgumentException("no package in manifest"))
             put("version", VERSION_RE.find(manifest)?.groupValues?.get(1) ?: "0")
             put("name", LABEL_RE.find(manifest)?.groupValues?.get(1)?.removePrefix("Tachiyomi: "))
+            if (extLib != null) put("extLibVersion", extLib)
+            if (warning != null) put("extLibWarning", warning)
         }
     }
 
     /** Loads a jar after checking it's signed by [signingKey]. */
     private fun load(jar: File, signingKey: String): List<Source> {
-        val (signers, manifest) = readJar(jar)
+        val (signers, manifest, extLib) = readJar(jar)
+        extLibWarning(extLib)?.let { System.err.println("compat warning (${jar.name}): $it") }
         if (signers != setOf(signingKey.lowercase())) throw SecurityException("signer $signers does not match $signingKey")
         val pkg = PKG_RE.find(manifest)?.groupValues?.get(1)
         val entry = ENTRY_RE.find(manifest)?.groupValues?.get(1)

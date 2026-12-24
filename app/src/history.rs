@@ -12,7 +12,7 @@ use crate::{heading, theme, u};
 use gpui::{
     AnyElement, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement,
     ListAlignment, ListState, MouseButton, MouseDownEvent, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, list, prelude::FluentBuilder, relative, rgb,
+    StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, div, list, prelude::FluentBuilder, relative, rgb,
 };
 use std::sync::Arc;
 use std::collections::{HashMap, HashSet};
@@ -28,6 +28,7 @@ enum Item {
     Day(usize),
     Row(usize, usize),
     Line(usize),
+    LoadMore,
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +59,7 @@ pub struct History {
     view_mode: Segmented,
     rows: Vec<Series>,
     events: Vec<crate::store::ReadEvent>,
+    timeline_limit: usize,
     use_events: bool,
     shown: Vec<usize>,
     items: Vec<Item>,
@@ -82,8 +84,9 @@ impl EventEmitter<OpenManga> for History {}
 impl History {
     pub fn new(store: Entity<Store>, registry: Entity<Registry>, cache: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| TextInput::new("Search history…", cx));
-        let as_list = store.read(cx).prefs().history_list;
-        let layout = Segmented::new(&["Grid", "List"], usize::from(as_list));
+        let prefs = store.read(cx).prefs();
+        let layout_idx = if prefs.history_list { 2 } else if prefs.history_panorama { 1 } else { 0 };
+        let layout = Segmented::new(&["Grid", "Panorama", "List"], layout_idx);
         let view_mode = Segmented::new(&["Series", "Timeline"], 0);
         let subs = vec![
             cx.observe(&store, |this, _, cx| {
@@ -112,6 +115,7 @@ impl History {
             view_mode,
             rows: vec![],
             events: vec![],
+            timeline_limit: 200,
             use_events: false,
             shown: vec![],
             items: vec![],
@@ -575,6 +579,90 @@ impl History {
             .into_any_element()
     }
 
+    fn panorama_card(&mut self, i: usize, now: i64, cx: &mut Context<Self>) -> AnyElement {
+        let source = self.registry.read(cx).source(&self.rows[i].source);
+        let url = self.rows[i].manga["thumbnailUrl"].as_str().map(str::to_string);
+        let image = self.covers.get(&self.cache, source.map(Fetch::Cover), url.as_deref(), |h: &mut History| &mut h.covers, cx);
+        let s = &self.rows[i];
+        let Some(p) = s.progress.clone() else { return div().into_any_element() };
+        let w = self.card_w;
+        let h = (w * 0.56).clamp(118., 190.);
+        let pct = if p.pages > 0 { ((p.page + 1) as f32 / p.pages as f32).min(1.) } else { 0. };
+        let title = s.title().to_string();
+        let meta = if p.pages > 0 {
+            format!("{} · p.{}/{} · {}", p.chapter_name, p.page + 1, p.pages, self.format_when(p.at, now, cx))
+        } else {
+            format!("{} · {}", p.chapter_name, self.format_when(p.at, now, cx))
+        };
+        div()
+            .id(("history-pano", i))
+            .group("history-card")
+            .w(u(w))
+            .rounded(u(10.))
+            .overflow_hidden()
+            .border_1()
+            .border_color(rgb(if self.selecting && self.selected.contains(&i) { theme::accent() } else { theme::rule() }))
+            .bg(rgb(theme::surface()))
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                let s = &this.rows[i];
+                let source = this.registry.read(cx).source_or_saved(&s.source, &s.source_name);
+                crate::menu::show(source, s.manga.clone(), None, ev.position, cx);
+            }))
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .h(u(h))
+                    .overflow_hidden()
+                    .bg(rgb(theme::bg()))
+                    .when_some(image, |d, img_data| d.child(gpui::img(img_data).size_full().object_fit(gpui::ObjectFit::Cover)))
+                    .child(div().absolute().inset_0().bg(gpui::rgba(0x00000028)))
+                    .child(
+                        crate::remove_history_button(("history-pano-rm", i), "history-card", true)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                if this.selecting { return this.toggle(i, cx) }
+                                let (source, url) = {
+                                    let s = &this.rows[i];
+                                    (s.source.clone(), s.url().to_string())
+                                };
+                                this.store.update(cx, |store, cx| store.remove_from_history(&source, &url, cx));
+                            })),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .bottom_0()
+                            .px(u(10.))
+                            .pt(u(10.))
+                            .pb(u(10.))
+                            .bg(gpui::rgba(0x0B0B0CCC))
+                            .flex()
+                            .flex_col()
+                            .gap(u(2.))
+                            .child(div().truncate().text_size(u(14.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(0xFFFFFF)).child(title))
+                            .child(div().truncate().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(gpui::rgba(0xFFFFFFDD)).child(meta)),
+                    )
+                    .when(p.pages > 0, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .bottom_0()
+                                .left_0()
+                                .right_0()
+                                .h(u(3.))
+                                .bg(theme::with_alpha(theme::bg(), 0x80))
+                                .child(div().h_full().w(relative(pct)).bg(rgb(theme::accent()))),
+                        )
+                    }),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.resume(i, cx)))
+            .into_any_element()
+    }
+
     fn item(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let now = now_ms();
         match self.items.get(ix).copied() {
@@ -597,10 +685,31 @@ impl History {
                     .into_any_element()
             }
             Some(Item::Row(start, end)) => {
-                let cards: Vec<AnyElement> = (start..end).map(|k| self.card(self.shown[k], now, cx)).collect();
+                let pano = !self.use_events && self.store.read(cx).prefs().history_panorama && !self.store.read(cx).prefs().history_list;
+                let cards: Vec<AnyElement> = (start..end)
+                    .map(|k| {
+                        if pano {
+                            self.panorama_card(self.shown[k], now, cx)
+                        } else {
+                            self.card(self.shown[k], now, cx)
+                        }
+                    })
+                    .collect();
                 div().flex().gap(u(GAP)).px(u(PAD)).pb(u(GAP)).children(cards).into_any_element()
             }
             Some(Item::Line(pos)) => self.line(self.shown[pos], now, cx),
+            Some(Item::LoadMore) => div()
+                .w_full()
+                .px(u(PAD))
+                .py(u(16.))
+                .flex()
+                .justify_center()
+                .child(small_button("hist-load-more", "Load more entries", false).on_click(cx.listener(|this, _, _, cx| {
+                    this.timeline_limit += 300;
+                    this.loaded = None;
+                    cx.notify();
+                })))
+                .into_any_element(),
             None => div().into_any_element(),
         }
     }
@@ -616,14 +725,18 @@ impl Render for History {
             self.confirm_clear = None;
         }
         let undo_count = self.store.read(cx).history_undo().len();
-        let as_list = self.store.read(cx).prefs().history_list;
-        self.layout.pick(usize::from(as_list));
+        let (as_list, as_pano) = {
+            let p = self.store.read(cx).prefs();
+            (p.history_list, p.history_panorama)
+        };
+        self.layout.pick(if as_list { 2 } else if as_pano { 1 } else { 0 });
         let key = (self.data_gen, self.query.clone(), self.filters);
         if self.loaded != Some(self.data_gen) {
             if !self.loading {
                 self.loading = true;
                 let generation = self.data_gen;
-                let events = self.store.read(cx).read_events(500, cx);
+                let limit = self.timeline_limit;
+                let events = self.store.read(cx).read_events(limit, cx);
                 cx.spawn(async move |this, cx| {
                     let events = events.await;
                     let _ = this.update(cx, |this, cx| {
@@ -669,7 +782,8 @@ impl Render for History {
             };
             self.built = Some(key);
         }
-        (self.cols, self.card_w) = grid(crate::content_width(window), PAD, GAP, CARD_W);
+        let pano = !as_list && as_pano && !self.use_events;
+        (self.cols, self.card_w) = grid(crate::content_width(window), PAD, GAP, if pano { 320. } else { CARD_W });
         let effective_list = as_list || self.use_events;
         let mut items = Vec::new();
         let mut pos = 0;
@@ -688,8 +802,17 @@ impl Render for History {
             }
             pos = end;
         }
+        if self.use_events && self.events.len() >= self.timeline_limit {
+            items.push(Item::LoadMore);
+        }
         if items.len() != self.list.item_count() {
-            let h = u(if effective_list { 76. } else { self.card_w * CARD_H / CARD_W + 78. });
+            let h = u(if effective_list {
+                76.
+            } else if pano {
+                (self.card_w * 0.56).clamp(118., 190.) + 24.
+            } else {
+                self.card_w * CARD_H / CARD_W + 78.
+            });
             self.list.reset_with_uniform_height(items.len(), h);
         }
         self.items = items;
@@ -734,8 +857,11 @@ impl Render for History {
                             .when(!self.use_events, |d| {
                                 d.child(self.layout.render("history-layout", cx.listener(|this, i: &usize, _, cx| {
                                     this.layout.pick(*i);
-                                    let list_mode = *i == 1;
-                                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.history_list = list_mode));
+                                    let (list_mode, pano_mode) = (*i == 2, *i == 1);
+                                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| {
+                                        p.history_list = list_mode;
+                                        p.history_panorama = pano_mode;
+                                    }));
                                     this.list.reset_with_uniform_height(0, u(80.));
                                     cx.notify();
                                 })))

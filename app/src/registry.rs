@@ -298,6 +298,9 @@ impl Registry {
         let host = self.host.clone();
         cx.spawn(async move |_, cx| {
             let info = call(&host, cx, "inspect", json!({ "jar": path })).await?;
+            if let Some(w) = info["extLibWarning"].as_str() {
+                eprintln!("compat warning: {w}");
+            }
             extensions::local_from(path, &info)
         })
     }

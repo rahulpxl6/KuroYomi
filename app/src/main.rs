@@ -1451,6 +1451,75 @@ impl Root {
             .children(self.ext_check.as_ref().map(|c| c.1.clone()))
             .children(self.ext_settings.as_ref().map(|c| c.0.clone()))
             .children((!self.check.iter().chain(self.ext_check.iter().map(|c| &c.1)).any(|c| c.read(cx).is_open())).then(|| self.banner.clone()))
+            .when_some(self.library.read(cx).checking(), |d, (done, total)| {
+                let pct = if total > 0 { (done as f32 / total as f32).clamp(0., 1.) } else { 0. };
+                d.child(
+                    div()
+                        .id("global-update-pill")
+                        .absolute()
+                        .right(u(20.))
+                        .bottom(u(20.))
+                        .min_w(u(216.))
+                        .px(u(12.))
+                        .py(u(9.))
+                        .rounded(u(12.))
+                        .bg(rgb(theme::surface()))
+                        .border_1()
+                        .border_color(rgb(theme::line()))
+                        .shadow_lg()
+                        .flex()
+                        .flex_col()
+                        .gap(u(6.))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, window, cx| this.show(Tab::Updates, window, cx)))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(u(8.))
+                                .child(
+                                    div()
+                                        .size(u(7.))
+                                        .rounded(u(4.))
+                                        .bg(rgb(theme::accent())),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .font_family(fonts::mono())
+                                        .text_size(u(11.5))
+                                        .text_color(rgb(theme::text()))
+                                        .child(format!("Updating {done}/{total}")),
+                                )
+                                .child(
+                                    div()
+                                        .id("global-update-stop")
+                                        .size(u(20.))
+                                        .rounded(u(10.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_size(u(13.))
+                                        .text_color(rgb(theme::muted()))
+                                        .hover(|s| s.bg(rgb(theme::hover())).text_color(rgb(theme::text())))
+                                        .child("×")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.library.update(cx, |l, cx| l.stop_updating(cx));
+                                        })),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .h(u(3.))
+                                .rounded(u(2.))
+                                .bg(rgb(theme::hover()))
+                                .overflow_hidden()
+                                .child(div().h_full().w(gpui::relative(pct)).bg(rgb(theme::accent()))),
+                        ),
+                )
+            })
     }
 }
 

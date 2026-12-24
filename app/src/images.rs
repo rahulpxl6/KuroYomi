@@ -315,6 +315,7 @@ pub fn should_rotate_wide((w, h): (u32, u32), (vw, vh): (f32, f32)) -> bool {
 }
 
 /// Optional decode transforms applied off the main thread.
+#[cfg(test)]
 pub fn fit_transformed(w: u32, h: u32, filter: Filter, crop: bool, split_half: Option<bool>) -> impl FnOnce(DynamicImage) -> Vec<DynamicImage> {
     fit_transformed_ex(w, h, filter, crop, split_half, false)
 }
@@ -343,6 +344,7 @@ pub fn fit_transformed_ex(
     }
 }
 
+#[cfg(test)]
 pub fn fit_width_transformed(w: u32, filter: Filter, crop: bool, split_tall: bool) -> impl FnOnce(DynamicImage) -> Vec<DynamicImage> {
     fit_width_transformed_ex(w, filter, crop, split_tall, false, false, false)
 }

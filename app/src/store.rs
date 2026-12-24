@@ -723,6 +723,14 @@ pub struct MergedSource {
     pub title: String,
 }
 
+#[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq, Eq)]
+#[serde(default)]
+pub struct DynamicCategory {
+    pub id: i64,
+    pub name: String,
+    pub query: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(default)]
 pub struct LibraryOptions {
@@ -740,6 +748,12 @@ pub struct LibraryOptions {
     pub recent_global_searches: Vec<String>,
     /// Chapter list sort key: 0 = Source order, 1 = Number, 2 = Upload date, 3 = Alphabetical.
     pub chapter_sort: u8,
+    /// Saved query-driven smart categories shown alongside regular categories.
+    pub dynamic_categories: Vec<DynamicCategory>,
+    /// Custom source categories mapping category name -> sorted source IDs.
+    pub source_categories: std::collections::BTreeMap<String, Vec<String>>,
+    /// Active canonical tracker-status filter buckets (1..=5).
+    pub tracker_statuses: Vec<i64>,
 }
 
 impl LibraryOptions {
@@ -1075,6 +1089,12 @@ pub struct Prefs {
     /// Opt-in: delete downloaded files after a library removal commits past the undo window.
     #[serde(default)]
     pub auto_delete_on_remove: bool,
+    /// Package names of sideloaded extensions explicitly trusted by the user.
+    #[serde(default)]
+    pub trusted_extensions: Vec<String>,
+    /// Show History entries in wide Panorama cover cards instead of vertical Grid/List.
+    #[serde(default)]
+    pub history_panorama: bool,
     /// off again on next launch
     #[serde(skip)]
     pub incognito: bool,

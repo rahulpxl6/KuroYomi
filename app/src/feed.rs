@@ -48,6 +48,7 @@ pub struct Feed {
     slides: HashMap<usize, Task<()>>,
     scroll: ScrollHandle,
     filter_source: Option<String>,
+    filter_category: Option<String>,
     generation: u64,
     loaded_once: bool,
     _subs: Vec<Subscription>,
@@ -73,6 +74,7 @@ impl Feed {
             slides: Default::default(),
             scroll: ScrollHandle::new(),
             filter_source: None,
+            filter_category: None,
             generation: 0,
             loaded_once: false,
             _subs: subs,
@@ -387,9 +389,12 @@ impl Render for Feed {
         } else {
             format!("{} sources", self.rows.len())
         };
+        let source_cats = self.store.read(cx).prefs().library_options.source_categories.clone();
+        let cat_filter = self.filter_category.as_ref().and_then(|c| source_cats.get(c));
         let source_chips: Vec<(String, String)> = self.rows.iter().map(|(s, _)| (s.id.clone(), s.name.clone())).collect();
         let mut order: Vec<usize> = (0..self.rows.len())
             .filter(|&i| self.filter_source.as_deref().is_none_or(|id| self.rows[i].0.id == id))
+            .filter(|&i| cat_filter.is_none_or(|ids| ids.contains(&self.rows[i].0.id)))
             .collect();
         order.sort_by_key(|&i| match &self.rows[i].1 {
             ShelfState::Loaded(d) if !d.items.is_empty() => 0,
@@ -432,20 +437,31 @@ impl Render for Feed {
                         })))
                     .child(small_button("feed-refresh", "Refresh", false).on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))),
             )
-            .when(source_chips.len() > 1, |d| {
+            .when(source_chips.len() > 1 || !source_cats.is_empty(), |d| {
                 d.child(
                     div()
                         .pt(u(14.))
                         .flex()
                         .flex_wrap()
                         .gap(u(4.))
-                        .child(ui::scope_tab("feed-src-all", "All sources", None, self.filter_source.is_none()).on_click(cx.listener(|this, _, _, cx| {
+                        .child(ui::scope_tab("feed-src-all", "All sources", None, self.filter_source.is_none() && self.filter_category.is_none()).on_click(cx.listener(|this, _, _, cx| {
                             this.filter_source = None;
+                            this.filter_category = None;
                             cx.notify();
                         })))
+                        .children(source_cats.keys().enumerate().map(|(ci, cname)| {
+                            let on = self.filter_category.as_deref() == Some(cname.as_str());
+                            let cname_c = cname.clone();
+                            ui::scope_tab(("feed-scat", ci), format!("#{cname}"), None, on).on_click(cx.listener(move |this, _, _, cx| {
+                                this.filter_source = None;
+                                this.filter_category = if on { None } else { Some(cname_c.clone()) };
+                                cx.notify();
+                            }))
+                        }))
                         .children(source_chips.into_iter().enumerate().map(|(ci, (sid, sname))| {
                             let on = self.filter_source.as_deref() == Some(sid.as_str());
                             ui::scope_tab(("feed-src", ci), sname, None, on).on_click(cx.listener(move |this, _, _, cx| {
+                                this.filter_category = None;
                                 this.filter_source = if on { None } else { Some(sid.clone()) };
                                 cx.notify();
                             }))

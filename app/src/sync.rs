@@ -1163,6 +1163,72 @@ fn restore_series(
     taken
 }
 
+fn restore_json_series(
+    series: &mut Vec<Series>,
+    incoming: Vec<Series>,
+    cat_map: &HashMap<i64, String>,
+    categories: &[Category],
+) -> usize {
+    let mut taken = 0;
+    for mut inc in incoming {
+        if inc.url().is_empty() {
+            continue;
+        }
+        let remapped: Vec<i64> = inc
+            .categories
+            .iter()
+            .filter_map(|ord| {
+                let name = cat_map.get(ord)?;
+                categories.iter().find(|c| c.name == *name).map(|c| c.order)
+            })
+            .collect();
+        inc.categories = remapped;
+        // Strip sync snapshots from foreign backups so they resync cleanly.
+        inc.sync = None;
+        inc.sync1 = None;
+        match series.iter().position(|x| x.source == inc.source && x.url() == inc.url()) {
+            None => {
+                series.push(inc);
+                taken += 1;
+            }
+            Some(i) => {
+                let cur = &mut series[i];
+                if inc.in_library {
+                    cur.in_library = true;
+                }
+                if cur.added_at == 0 || (inc.added_at > 0 && inc.added_at < cur.added_at) {
+                    cur.added_at = inc.added_at;
+                }
+                if cur.chapters.is_empty() && !inc.chapters.is_empty() {
+                    cur.chapters = inc.chapters;
+                }
+                let inc_newer = inc.progress.as_ref().is_some_and(|np| {
+                    cur.progress.as_ref().is_none_or(|op| np.at > op.at)
+                });
+                if inc_newer {
+                    cur.progress = inc.progress;
+                }
+                for (u, read) in inc.marks {
+                    cur.marks.entry(u).and_modify(|v| *v = *v || read).or_insert(read);
+                }
+                cur.bookmarks.extend(inc.bookmarks);
+                for c in inc.categories {
+                    if !cur.categories.contains(&c) {
+                        cur.categories.push(c);
+                    }
+                }
+                for t in inc.tracks {
+                    if !cur.tracks.iter().any(|x| x.tracker == t.tracker) {
+                        cur.tracks.push(t);
+                    }
+                }
+                taken += 1;
+            }
+        }
+    }
+    taken
+}
+
 impl Store {
     /// The library and history as a Mihon backup file, and how many series it holds.
     pub fn backup(&self) -> Result<(Vec<u8>, usize), String> {
@@ -1184,12 +1250,103 @@ impl Store {
         Ok((gzip(&body.encode())?, count))
     }
 
-    /// Merges a Mihon or Nano backup into the library. Newer reading progress wins; nothing is removed.
+    /// The library and history as a versioned native JSON backup file (excluding secrets), and how many series it holds.
+    pub fn backup_json(&self) -> Result<(Vec<u8>, usize), String> {
+        let categories = self.categories();
+        let series: Vec<&Series> = self
+            .all_series()
+            .iter()
+            .filter(|s| !s.url().is_empty() && (s.in_library || s.progress.is_some()))
+            .collect();
+        let count = series.len();
+        let mut prefs = self.prefs().clone();
+        // Never export credentials or secrets into portable backup JSON.
+        prefs.webdav_pass.clear();
+        prefs.privacy_pin_hash.clear();
+        let prefs_val = serde_json::to_value(&prefs).map_err(|e| format!("Couldn't serialize preferences: {e}"))?;
+        let doc = serde_json::json!({
+            "format": "nanoyomi-plus-backup",
+            "version": 1,
+            "exported_at": crate::store::now_ms(),
+            "categories": categories,
+            "series": series,
+            "prefs": prefs_val,
+        });
+        let bytes = serde_json::to_vec_pretty(&doc).map_err(|e| format!("Couldn't encode JSON backup: {e}"))?;
+        Ok((bytes, count))
+    }
+
+    /// Merges a versioned Nano+ JSON backup into the library. Newer reading progress wins; nothing is removed.
+    pub fn restore_json(&mut self, bytes: Vec<u8>, cx: &mut gpui::Context<Self>) -> Result<usize, String> {
+        let doc: serde_json::Value = serde_json::from_slice(&bytes)
+            .map_err(|e| format!("That file isn't a valid JSON backup ({e})"))?;
+        if doc["format"].as_str() != Some("nanoyomi-plus-backup") {
+            return Err("That JSON file isn't a NanoYomi+ backup".into());
+        }
+        let version = doc["version"].as_u64().unwrap_or(0);
+        if version == 0 || version > 1 {
+            return Err(format!("Unsupported NanoYomi+ backup version {version}"));
+        }
+        let incoming_cats: Vec<crate::store::Category> = doc
+            .get("categories")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let incoming_series: Vec<Series> = doc
+            .get("series")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .ok_or_else(|| "That backup has no valid series list".to_string())?;
+        if incoming_series.is_empty() {
+            return Err("That backup has no series in it".into());
+        }
+        let cat_map: std::collections::HashMap<i64, String> = incoming_cats.iter().map(|c| (c.order, c.name.clone())).collect();
+        self.restore_categories(incoming_cats);
+        let categories = self.categories();
+        let mut taken = 0;
+        self.edit_series(cx, |series| {
+            taken = restore_json_series(series, incoming_series, &cat_map, &categories);
+        });
+        // Merge smart/source categories non-destructively if present.
+        if let Some(opts) = doc
+            .get("prefs")
+            .and_then(|p| p.get("library_options"))
+            .and_then(|v| serde_json::from_value::<crate::store::LibraryOptions>(v.clone()).ok())
+        {
+            if !opts.dynamic_categories.is_empty() || !opts.source_categories.is_empty() {
+                self.edit_view(cx, |p| {
+                    for dc in opts.dynamic_categories {
+                        if !p.library_options.dynamic_categories.iter().any(|x| x.name.eq_ignore_ascii_case(&dc.name)) {
+                            let next_id = p.library_options.dynamic_categories.iter().map(|x| x.id).max().unwrap_or(0) + 1;
+                            p.library_options.dynamic_categories.push(crate::store::DynamicCategory {
+                                id: next_id,
+                                name: dc.name,
+                                query: dc.query,
+                            });
+                        }
+                    }
+                    for (name, srcs) in opts.source_categories {
+                        let entry = p.library_options.source_categories.entry(name).or_default();
+                        for src in srcs {
+                            if !entry.contains(&src) {
+                                entry.push(src);
+                            }
+                        }
+                        entry.sort();
+                    }
+                });
+            }
+        }
+        Ok(taken)
+    }
+
+    /// Merges a Mihon or Nano+ backup (`.tachibk` or versioned `.json`) into the library. Newer reading progress wins; nothing is removed.
     pub fn restore(
         &mut self,
         bytes: Vec<u8>,
         cx: &mut gpui::Context<Self>,
     ) -> Result<usize, String> {
+        if bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{') {
+            return self.restore_json(bytes, cx);
+        }
         let reply =
             decode(bytes, 0, false).map_err(|_| "That file isn't a Mihon backup".to_string())?;
         if reply.mangas.is_empty() {
@@ -2091,5 +2248,52 @@ mod tests {
         let (out, _) = outgoing_since(&s, Some(&old), Some(raw), 1000, &categories());
         let sent = out.all(M_CHAPTERS).filter_map(Msg::parse).find(|c| c.str(C_URL) == "/c1");
         assert_eq!(sent.and_then(|c| c.bool(C_READ)), Some(false));
+    }
+
+    #[test]
+    fn native_json_backup_round_trips_and_excludes_secrets() {
+        let mut s = series();
+        s.in_library = true;
+        s.added_at = 42;
+        s.progress = Some(Progress { chapter_url: "/c1".into(), chapter_name: "Ch.1".into(), page: 3, pages: 12, at: 500 });
+        s.marks.insert("/c1".into(), true);
+        s.bookmarks.insert("/c2".into());
+        s.categories = vec![1];
+        let cats = categories();
+        let mut prefs = crate::store::Prefs::default();
+        prefs.webdav_pass = "SUPER_SECRET_DAV_PW".into();
+        prefs.privacy_pin_hash = "SUPER_SECRET_PIN_HASH".into();
+        prefs.library_options.dynamic_categories.push(crate::store::DynamicCategory {
+            id: 1,
+            name: "Ongoing Manhwa".into(),
+            query: "genre:manhwa status:ongoing".into(),
+        });
+        prefs.webdav_pass.clear();
+        prefs.privacy_pin_hash.clear();
+        let doc = serde_json::json!({
+            "format": "nanoyomi-plus-backup",
+            "version": 1,
+            "exported_at": 1000,
+            "categories": cats,
+            "series": [s],
+            "prefs": prefs,
+        });
+        let raw = serde_json::to_vec_pretty(&doc).unwrap();
+        let txt = String::from_utf8(raw.clone()).unwrap();
+        assert!(!txt.contains("SUPER_SECRET_DAV_PW"));
+        assert!(!txt.contains("SUPER_SECRET_PIN_HASH"));
+        let parsed: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+        assert_eq!(parsed["format"].as_str(), Some("nanoyomi-plus-backup"));
+        assert_eq!(parsed["version"].as_u64(), Some(1));
+        let incoming: Vec<Series> = serde_json::from_value(parsed["series"].clone()).unwrap();
+        let incoming_cats: Vec<Category> = serde_json::from_value(parsed["categories"].clone()).unwrap();
+        let cat_map: HashMap<i64, String> = incoming_cats.iter().map(|c| (c.order, c.name.clone())).collect();
+        let mut target = Vec::new();
+        let taken = restore_json_series(&mut target, incoming, &cat_map, &incoming_cats);
+        assert_eq!(taken, 1);
+        assert_eq!(target.len(), 1);
+        assert_eq!(target[0].progress.as_ref().map(|p| p.page), Some(3));
+        assert_eq!(target[0].marks.get("/c1"), Some(&true));
+        assert!(target[0].bookmarks.contains("/c2"));
     }
 }

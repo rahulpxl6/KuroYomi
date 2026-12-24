@@ -165,6 +165,53 @@ pub fn statuses(tracker: i64) -> Vec<(i64, &'static str)> {
     list
 }
 
+/// Maps any tracker's native status id to canonical filter buckets:
+/// `1` Reading/Rereading, `2` Completed, `3` On hold, `4` Dropped, `5` Plan to read.
+pub fn status_bucket(tracker: i64, status: i64) -> Option<i64> {
+    Some(match tracker {
+        BANGUMI => match status {
+            3 => 1,
+            2 => 2,
+            4 => 3,
+            5 => 4,
+            1 => 5,
+            _ => return None,
+        },
+        HIKKA => match status {
+            0 | 5 => 1,
+            1 => 2,
+            2 => 3,
+            3 => 4,
+            4 => 5,
+            _ => return None,
+        },
+        MANGAUPDATES => match status {
+            0 => 1,
+            2 => 2,
+            4 => 3,
+            3 => 4,
+            1 => 5,
+            _ => return None,
+        },
+        MAL => match status {
+            1 | 7 => 1,
+            2 => 2,
+            3 => 3,
+            4 => 4,
+            6 => 5,
+            _ => return None,
+        },
+        _ => match status {
+            1 | 6 => 1,
+            2 => 2,
+            3 => 3,
+            4 => 4,
+            5 | 7 => 5,
+            _ => return None,
+        },
+    })
+}
+
 /// How a tracker lets the user pick a score, matching its site setting and Mihon's stored units.
 #[derive(Clone, PartialEq, Debug)]
 pub enum ScoreScale {

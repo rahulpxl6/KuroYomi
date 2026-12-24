@@ -10,6 +10,9 @@ pub struct StatsView {
     scroll: ScrollHandle,
     snapshot: Option<(Summary, bool, i64)>,
     loading: Option<gpui::Task<()>>,
+    downloaded_info: Option<(usize, u64)>,
+    dl_loading: bool,
+    recap_copied: Option<std::time::Instant>,
 }
 
 impl StatsView {
@@ -17,9 +20,18 @@ impl StatsView {
         cx.observe(&store, |this, _, cx| {
             this.snapshot = None;
             this.loading = None;
+            this.downloaded_info = None;
             cx.notify();
         }).detach();
-        StatsView { store, snapshot: None, loading: None, scroll: ScrollHandle::default() }
+        StatsView {
+            store,
+            snapshot: None,
+            loading: None,
+            downloaded_info: None,
+            dl_loading: false,
+            recap_copied: None,
+            scroll: ScrollHandle::default(),
+        }
     }
 }
 
@@ -41,6 +53,11 @@ pub struct Summary {
     pub top_genres: Vec<(String, usize)>,
     pub top_sources: Vec<(String, usize)>,
     pub daily_activity: BTreeMap<String, u64>,
+    pub year_pages: u64,
+    pub year_chapters: u64,
+    pub year_seconds: u64,
+    pub year_days: usize,
+    pub year_label: String,
 }
 
 fn fmt_num(n: u64) -> String {
@@ -223,14 +240,27 @@ pub fn summarize(store: &Store, sessions: &[SessionStat], today_ms: i64) -> Summ
     category_counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     category_counts.truncate(8);
 
+    let year_label = crate::manga::ymd(today_ms).get(0..4).unwrap_or("2026").to_string();
+    let year_prefix = format!("{year_label}-");
     let mut total_pages_read = 0u64;
     let mut total_seconds = 0u64;
+    let mut year_pages = 0u64;
+    let mut year_chapters = 0u64;
+    let mut year_seconds = 0u64;
+    let mut year_days_set = std::collections::HashSet::new();
     let mut daily_activity: BTreeMap<String, u64> = BTreeMap::new();
     for st in sessions {
         total_pages_read += st.pages;
         total_seconds += st.seconds;
+        if st.day.starts_with(&year_prefix) {
+            year_pages += st.pages;
+            year_chapters += st.chapters;
+            year_seconds += st.seconds;
+            year_days_set.insert(st.day.clone());
+        }
         *daily_activity.entry(st.day.clone()).or_insert(0) += st.pages.max(st.chapters * 10).max(1);
     }
+    let year_days = year_days_set.len();
 
     let days: Vec<String> = daily_activity.keys().cloned().collect();
     let today = crate::manga::ymd(today_ms);
@@ -267,6 +297,11 @@ pub fn summarize(store: &Store, sessions: &[SessionStat], today_ms: i64) -> Summ
         top_genres,
         top_sources,
         daily_activity,
+        year_pages,
+        year_chapters,
+        year_seconds,
+        year_days,
+        year_label,
     }
 }
 
@@ -354,6 +389,56 @@ impl Render for StatsView {
             return div().p(u(32.)).child("Loading statistics…");
         }
         let (summary, has_sessions, _) = self.snapshot.clone().unwrap();
+        if self.downloaded_info.is_none() && !self.dl_loading {
+            self.dl_loading = true;
+            cx.spawn(async move |this, cx| {
+                let info = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let chs = crate::downloads::scan().len();
+                        let bytes = crate::downloads::dir().as_deref().map(crate::downloads::dir_size).unwrap_or(0);
+                        (chs, bytes)
+                    })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    this.dl_loading = false;
+                    this.downloaded_info = Some(info);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        if self.recap_copied.is_some_and(|t| t.elapsed() >= std::time::Duration::from_secs(2)) {
+            self.recap_copied = None;
+        }
+        let (dl_val, dl_sub) = match self.downloaded_info {
+            Some((chs, bytes)) => (
+                format!("{} ch", fmt_num(chs as u64)),
+                crate::downloads::format_bytes(bytes),
+            ),
+            None => ("…".into(), "scanning disk".into()),
+        };
+        let top_genre = summary.top_genres.first().map(|(g, _)| g.clone()).unwrap_or_else(|| "—".into());
+        let top_source = summary.top_sources.first().map(|(s, _)| s.clone()).unwrap_or_else(|| "—".into());
+        let recap_text = format!(
+            "NanoYomi+ {} Year in Review\n• Library: {} series ({} completed)\n• Chapters read: {} ({} in {})\n• Pages read: {} ({} in {})\n• Time read: {} ({} active days in {})\n• Longest streak: {}d\n• Top genre: {}\n• Top source: {}",
+            summary.year_label,
+            fmt_num(summary.series_count as u64),
+            fmt_num(summary.completed_series as u64),
+            fmt_num(summary.total_chapters_read as u64),
+            fmt_num(summary.year_chapters),
+            summary.year_label,
+            fmt_num(summary.total_pages_read),
+            fmt_num(summary.year_pages),
+            summary.year_label,
+            format_duration(summary.year_seconds.max(summary.total_seconds)),
+            summary.year_days,
+            summary.year_label,
+            summary.longest_streak,
+            top_genre,
+            top_source,
+        );
+        let copied = self.recap_copied.is_some();
 
         let weeks = 32usize;
         let max_day = summary.daily_activity.values().copied().max().unwrap_or(1).max(1);
@@ -485,7 +570,69 @@ impl Render for StatsView {
                                     .child(kpi("CHAPTERS READ", fmt_num(summary.total_chapters_read as u64), "marked complete".into()))
                                     .child(kpi("COMPLETION", format!("{completion_pct}%"), format!("{} finished series", fmt_num(summary.completed_series as u64))))
                                     .child(kpi("PAGES READ", fmt_num(summary.total_pages_read), if has_sessions { "tracked in sessions".into() } else { "starts tracking on read".into() }))
-                                    .child(kpi("READING TIME", format_duration(summary.total_seconds), "active reader time".into())),
+                                    .child(kpi("READING TIME", format_duration(summary.total_seconds), "active reader time".into()))
+                                    .child(kpi("DOWNLOADED", dl_val, dl_sub)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .p(u(18.))
+                            .rounded(u(ui::ROW_RADIUS))
+                            .bg(rgb(theme::surface()))
+                            .border_1()
+                            .border_color(rgb(theme::accent()))
+                            .flex()
+                            .flex_col()
+                            .gap(u(12.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(u(10.))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(u(2.))
+                                            .child(ui::section_label(&format!("{} YEAR IN REVIEW", summary.year_label), None))
+                                            .child(div().text_size(u(13.)).text_color(rgb(theme::muted())).child("A shareable recap of your reading year.")),
+                                    )
+                                    .child(
+                                        ui::action_button(
+                                            "stats-copy-recap",
+                                            if copied { "Copied ✓" } else { "Copy recap" },
+                                            if copied { ui::ButtonTone::Primary } else { ui::ButtonTone::Secondary },
+                                        )
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(recap_text.clone()));
+                                            this.recap_copied = Some(std::time::Instant::now());
+                                            cx.spawn(async move |this, cx| {
+                                                cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
+                                                let _ = this.update(cx, |this, cx| {
+                                                    if this.recap_copied.is_some_and(|t| t.elapsed() >= std::time::Duration::from_secs(2)) {
+                                                        this.recap_copied = None;
+                                                        cx.notify();
+                                                    }
+                                                });
+                                            })
+                                            .detach();
+                                            cx.notify();
+                                        })),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap(u(18.))
+                                    .child(div().flex().flex_col().gap(u(2.)).child(div().font_family(fonts::display()).text_size(u(24.)).font_weight(FontWeight::BOLD).child(fmt_num(summary.year_chapters))).child(div().text_size(u(11.5)).text_color(rgb(theme::muted())).child(format!("chapters in {}", summary.year_label))))
+                                    .child(div().flex().flex_col().gap(u(2.)).child(div().font_family(fonts::display()).text_size(u(24.)).font_weight(FontWeight::BOLD).child(fmt_num(summary.year_pages))).child(div().text_size(u(11.5)).text_color(rgb(theme::muted())).child("pages logged")))
+                                    .child(div().flex().flex_col().gap(u(2.)).child(div().font_family(fonts::display()).text_size(u(24.)).font_weight(FontWeight::BOLD).child(format_duration(summary.year_seconds))).child(div().text_size(u(11.5)).text_color(rgb(theme::muted())).child(format!("{} active days", summary.year_days))))
+                                    .child(div().flex().flex_col().gap(u(2.)).child(div().font_family(fonts::display()).text_size(u(24.)).font_weight(FontWeight::BOLD).child(format!("{}d", summary.longest_streak))).child(div().text_size(u(11.5)).text_color(rgb(theme::muted())).child("longest streak")))
+                                    .child(div().flex().flex_col().gap(u(2.)).child(div().font_family(fonts::display()).text_size(u(24.)).font_weight(FontWeight::BOLD).child(top_genre)).child(div().text_size(u(11.5)).text_color(rgb(theme::muted())).child("top genre")))
+                                    .child(div().flex().flex_col().gap(u(2.)).child(div().font_family(fonts::display()).text_size(u(24.)).font_weight(FontWeight::BOLD).child(top_source)).child(div().text_size(u(11.5)).text_color(rgb(theme::muted())).child("top source"))),
                             ),
                     )
                     .child(

@@ -5,8 +5,8 @@ use crate::browse::Browse;
 use crate::input::TextInput;
 use crate::{theme, u};
 use gpui::{
-    AnyElement, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, rgb,
+    AnyElement, AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, div, rgb,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -71,22 +71,12 @@ pub fn next_state(f: &Value, value: usize) -> Value {
 }
 
 fn chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, on: bool, mark: bool) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .h(u(30.))
-        .px(u(12.))
-        .rounded(u(15.))
-        .flex()
-        .items_center()
-        .flex_none()
-        .text_size(u(13.))
-        .cursor_pointer()
-        .border_1()
-        .when(on, |d| d.bg(rgb(theme::text())).border_color(rgb(theme::text())).text_color(rgb(theme::on(theme::text()))).font_weight(FontWeight::SEMIBOLD))
-        .when(!on, |d| d.border_color(rgb(theme::line())).text_color(rgb(theme::muted())).hover(|s| s.bg(rgb(theme::hover()))))
-        .gap(u(6.))
-        .when(mark, |d| d.child(crate::check(13., theme::on(theme::text()))))
-        .child(label.into())
+    let base = crate::ui::filter_chip(id, label, on);
+    if mark {
+        base.gap(u(6.)).child(crate::check(13., theme::on(theme::text())))
+    } else {
+        base
+    }
 }
 
 fn title(name: &str) -> impl IntoElement {
