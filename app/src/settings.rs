@@ -220,7 +220,7 @@ const SETTING_INDEX: &[(&str, &str, SettingsPage)] = &[
     ("Theme palette", "nano amoled paper catppuccin nord mihon green strawberry tokyo night cotton candy lavender dark light", SettingsPage::Appearance),
     ("Pure black dark mode", "amoled oled true black overlay", SettingsPage::Appearance),
     ("Accent colour", "highlight preset swatch", SettingsPage::Appearance),
-    ("App icon", "icon logo windows taskbar titlebar square round true black crisp pearl violet dark light auto match theme", SettingsPage::Appearance),
+    ("App icon", "icon logo windows taskbar titlebar square borderless glyph transparent flat gradient true black crisp pearl violet dark light auto match theme", SettingsPage::Appearance),
     ("Custom theme creator", "json import export colors", SettingsPage::Appearance),
     ("Cover backdrop", "series page hero blur banner hide", SettingsPage::Appearance),
     ("Cover-adaptive accent", "dynamic color tint series", SettingsPage::Appearance),
@@ -1647,12 +1647,101 @@ impl Settings {
             })
             .collect();
 
-        // App icon section: 4 selected variants (True Black / Crisp Pearl × Square / Round).
+        // App icon section: 6 selected variants (3 dark, 3 light — borderless square & full-size transparent glyphs).
         let icon_mode = crate::app_icon::IconMode::from_pref(&prefs.app_icon_mode);
-        let icon_shape = crate::app_icon::IconShape::from_pref(&prefs.app_icon_shape);
+        let icon_style = crate::app_icon::IconStyle::from_pref(&prefs.app_icon_shape);
         let icon_fixed = prefs.app_icon_fixed_accent;
         let icon_accent = crate::app_icon::active_accent_override();
         let effective_dark = crate::app_icon::resolved_is_dark();
+        let build_icon_card = |i: usize,
+                               pmode: crate::app_icon::IconMode,
+                               pstyle: crate::app_icon::IconStyle,
+                               name: &'static str,
+                               sub: &'static str,
+                               cx: &mut Context<Self>| {
+            let preset_dark = pmode == crate::app_icon::IconMode::Dark;
+            let selected = effective_dark == preset_dark && icon_style == pstyle;
+            let pinned = icon_mode == pmode && icon_style == pstyle;
+            let preview = crate::app_icon::preview_image(128, preset_dark, pstyle, icon_accent);
+            let well_bg = if preset_dark { 0x14121C } else { 0xF4F1FA };
+            let well_border = if preset_dark { 0x282336 } else { 0xDCD5EC };
+            div()
+                .id(("app-icon-card", i))
+                .flex_1()
+                .min_w(u(144.))
+                .p(u(12.))
+                .rounded(u(ui::CARD_RADIUS))
+                .border_1()
+                .border_color(rgb(if selected { theme::accent() } else { theme::line() }))
+                .bg(rgb(if selected { theme::wash() } else { theme::bg() }))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(u(8.))
+                .cursor_pointer()
+                .hover(|s| s.border_color(rgb(if selected { theme::accent() } else { theme::muted() })))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.store.update(cx, |s, cx| {
+                        s.edit_prefs(cx, |p| {
+                            p.app_icon_mode = pmode.pref_key().into();
+                            p.app_icon_shape = pstyle.pref_key().into();
+                        });
+                    });
+                    cx.emit(SettingsEvent::ApplyAppIcon);
+                    cx.refresh_windows();
+                }))
+                .child(
+                    div()
+                        .size(u(72.))
+                        .rounded(u(14.))
+                        .border_1()
+                        .border_color(rgb(well_border))
+                        .bg(rgb(well_bg))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(gpui::img(preview).size(u(54.)).flex_none()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(u(1.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(u(5.))
+                                .text_size(u(12.5))
+                                .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                                .text_color(rgb(theme::text()))
+                                .child(name)
+                                .when(selected, |d| d.child(crate::check(11., theme::accent()))),
+                        )
+                        .child(
+                            div()
+                                .font_family(fonts::mono())
+                                .text_size(u(10.5))
+                                .text_color(rgb(if pinned { theme::accent_text() } else { theme::faint() }))
+                                .child(if selected && icon_mode == crate::app_icon::IconMode::Auto {
+                                    format!("{sub} · Auto")
+                                } else {
+                                    sub.to_string()
+                                }),
+                        ),
+                )
+        };
+        let dark_cards: Vec<_> = crate::app_icon::PRESETS[..3]
+            .iter()
+            .enumerate()
+            .map(|(i, &(pm, ps, name, sub))| build_icon_card(i, pm, ps, name, sub, cx))
+            .collect();
+        let light_cards: Vec<_> = crate::app_icon::PRESETS[3..]
+            .iter()
+            .enumerate()
+            .map(|(i, &(pm, ps, name, sub))| build_icon_card(i + 3, pm, ps, name, sub, cx))
+            .collect();
         let icon_cards = div()
             .w_full()
             .py(u(14.))
@@ -1668,7 +1757,7 @@ impl Settings {
                     .gap(u(10.))
                     .child(label(
                         "App icon style",
-                        "Updates the sidebar mark, About badge, App Lock screen, title bar and Windows taskbar icon immediately.",
+                        "Updates the sidebar glyph, About badge, App Lock screen, title bar and Windows taskbar icon immediately.",
                     ))
                     .when(accent_id != crate::app_icon::VIOLET_ACCENT_ID, |d| {
                         let cur_theme = theme_id.clone();
@@ -1682,75 +1771,40 @@ impl Settings {
             )
             .child(
                 div()
-                    .w_full()
                     .flex()
-                    .flex_wrap()
-                    .gap(u(10.))
-                    .children(crate::app_icon::PRESETS.iter().enumerate().map(|(i, &(pmode, pshape, name, sub))| {
-                        let preset_dark = pmode == crate::app_icon::IconMode::Dark;
-                        let selected = effective_dark == preset_dark && icon_shape == pshape;
-                        let pinned = icon_mode == pmode && icon_shape == pshape;
-                        let preview = crate::app_icon::preview_image(128, preset_dark, pshape, icon_accent);
+                    .flex_col()
+                    .gap(u(6.))
+                    .child(
                         div()
-                            .id(("app-icon-card", i))
-                            .flex_1()
-                            .min_w(u(148.))
-                            .p(u(12.))
-                            .rounded(u(ui::CARD_RADIUS))
-                            .border_1()
-                            .border_color(rgb(if selected { theme::accent() } else { theme::line() }))
-                            .bg(rgb(if selected { theme::wash() } else { theme::bg() }))
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .gap(u(8.))
-                            .cursor_pointer()
-                            .hover(|s| s.border_color(rgb(if selected { theme::accent() } else { theme::muted() })))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.store.update(cx, |s, cx| {
-                                    s.edit_prefs(cx, |p| {
-                                        p.app_icon_mode = pmode.pref_key().into();
-                                        p.app_icon_shape = pshape.pref_key().into();
-                                    });
-                                });
-                                cx.emit(SettingsEvent::ApplyAppIcon);
-                                cx.refresh_windows();
-                            }))
-                            .child(gpui::img(preview).size(u(60.)).flex_none())
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .items_center()
-                                    .gap(u(1.))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(u(5.))
-                                            .text_size(u(12.5))
-                                            .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                                            .text_color(rgb(theme::text()))
-                                            .child(name)
-                                            .when(selected, |d| d.child(crate::check(11., theme::accent()))),
-                                    )
-                                    .child(
-                                        div()
-                                            .font_family(fonts::mono())
-                                            .text_size(u(10.5))
-                                            .text_color(rgb(if pinned { theme::accent_text() } else { theme::faint() }))
-                                            .child(if selected && icon_mode == crate::app_icon::IconMode::Auto {
-                                                format!("{sub} · Auto")
-                                            } else {
-                                                sub.to_string()
-                                            }),
-                                    ),
-                            )
-                    })),
-            );
+                            .font_family(fonts::mono())
+                            .text_size(u(10.5))
+                            .text_color(rgb(theme::faint()))
+                            .child("DARK"),
+                    )
+                    .child(div().w_full().flex().flex_wrap().gap(u(10.)).children(dark_cards)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(u(6.))
+                    .child(
+                        div()
+                            .font_family(fonts::mono())
+                            .text_size(u(10.5))
+                            .text_color(rgb(theme::faint()))
+                            .child("LIGHT"),
+                    )
+                    .child(div().w_full().flex().flex_wrap().gap(u(10.)).children(light_cards)),
+            )
+            .when(crate::app_icon::mismatch_backing().is_some(), |d| {
+                d.child(note_line(
+                    "Note: transparent glyphs with opposite polarity automatically sit on a subtle backing pad inside About and App Lock so they stay legible. Use Match theme for the cleanest look on both.",
+                ))
+            });
         let icon_auto_row = row(
             "Match theme (dark / light)",
-            "Switch automatically between True Black on dark themes and Crisp Pearl on light themes while keeping your shape.",
+            "Switch automatically between dark and light icon finishes when your theme changes, keeping your borderless or glyph style.",
             div().child(
                 ui::toggle_switch("icon-auto-sw", icon_mode == crate::app_icon::IconMode::Auto, None).on_click(cx.listener(move |this, _, _, cx| {
                     let next_mode = if icon_mode == crate::app_icon::IconMode::Auto {
@@ -1768,7 +1822,7 @@ impl Settings {
         );
         let icon_color_row = row(
             "Icon accent colour",
-            "Tint the icon rim and glyph with your active app accent, or keep the original Violet palette.",
+            "Tint the glyph with your active app accent, or keep the original Violet palette.",
             choice_group(vec![
                 choice_item("icon-col-app", "Follow app accent", !icon_fixed)
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1789,7 +1843,7 @@ impl Settings {
 
         vec![
             section("Theme & colours", "", many(vec![theme_picker, pure_black_row, accent_picker, custom_editor])),
-            section("App icon", "Choose between True Black (dark) and Crisp Pearl (light) in Square or Round.", many(vec![icon_cards, icon_auto_row, icon_color_row])),
+            section("App icon", "Borderless rounded squares and full-size transparent glyphs in dark and light finishes.", many(vec![icon_cards, icon_auto_row, icon_color_row])),
             section("Series page & navigation", "", many(vec![series_page, adaptive_row, sidebar_row])),
             section("Dates & timestamps", "", many(vec![rel_ts_row, date_fmt_row, time_fmt_row])),
             section(
@@ -4214,11 +4268,24 @@ impl Settings {
                     .flex()
                     .items_center()
                     .gap(u(14.))
-                    .child(
-                        gpui::img(crate::app_icon::active_image(128))
+                    .child({
+                        let img = gpui::img(crate::app_icon::active_image(128))
                             .flex_none()
-                            .size(u(48.)),
-                    )
+                            .size(u(48.));
+                        if let Some(bg) = crate::app_icon::mismatch_backing() {
+                            div()
+                                .size(u(56.))
+                                .rounded(u(12.))
+                                .bg(rgb(bg))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(img)
+                                .into_any_element()
+                        } else {
+                            img.into_any_element()
+                        }
+                    })
                     .child(
                         div()
                             .flex()

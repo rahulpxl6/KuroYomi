@@ -1782,7 +1782,7 @@ mod tests {
                 mangadex_refresh_token: "secret-md-rt".into(),
                 ocr_lang: "ja".into(),
                 app_icon_mode: "light".into(),
-                app_icon_shape: "round".into(),
+                app_icon_shape: "glyph".into(),
                 app_icon_fixed_accent: true,
             },
             sync: Config { host: "http://sync".into(), key: "k".into(), device_id: "d".into(), cursor: 15, v1_etag: "e".into() },
