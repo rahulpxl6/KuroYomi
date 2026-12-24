@@ -243,6 +243,23 @@ pub fn hello_availability() -> HelloAvailability {
     }
 }
 
+/// Extracts the native Win32 `HWND` for a GPUI window so system modals (like Windows Hello)
+/// attach cleanly as owned dialogs instead of opening a separate taskbar window.
+pub fn window_hwnd(window: &gpui::Window) -> Option<isize> {
+    #[cfg(windows)]
+    {
+        use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        if let Ok(handle) = HasWindowHandle::window_handle(window)
+            && let RawWindowHandle::Win32(win32) = handle.as_raw()
+        {
+            return Some(win32.hwnd.get());
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = window;
+    None
+}
+
 /// Prompts Windows Hello verification (fingerprint / face / Windows PIN). Run off the UI thread.
 pub fn verify_windows_hello(message: &str, hwnd: Option<isize>) -> HelloResult {
     #[cfg(windows)]
@@ -257,8 +274,10 @@ pub fn verify_windows_hello(message: &str, hwnd: Option<isize>) -> HelloResult {
             let outcome = (|| -> Result<UserConsentVerificationResult, windows::core::Error> {
                 let op = if let Some(raw) = hwnd.filter(|&h| h != 0) {
                     let interop: IUserConsentVerifierInterop = windows::core::factory::<UserConsentVerifier, IUserConsentVerifierInterop>()?;
+                    crate::diag::record(3, "hello", &format!("RequestVerificationForWindowAsync hwnd=0x{raw:x}"));
                     interop.RequestVerificationForWindowAsync(HWND(raw as *mut _), &msg)?
                 } else {
+                    crate::diag::record(1, "hello", "Missing owner HWND; falling back to RequestVerificationAsync");
                     UserConsentVerifier::RequestVerificationAsync(&msg)?
                 };
                 op.join()

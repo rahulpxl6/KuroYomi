@@ -974,14 +974,14 @@ impl Library {
         cx.notify();
     }
 
-    fn unlock_hidden_with_hello(&mut self, cx: &mut Context<Self>) {
+    fn unlock_hidden_with_hello(&mut self, hwnd: Option<isize>, cx: &mut Context<Self>) {
         self.pin_err = "Waiting for Windows Hello…".into();
         cx.notify();
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    crate::security::verify_windows_hello("Unlock hidden categories in Nano+", None)
+                    crate::security::verify_windows_hello("Unlock hidden categories in Nano+", hwnd)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -4265,14 +4265,17 @@ impl Render for Library {
                                 .justify_end()
                                 .gap(u(8.))
                                 .when(self.store.read(cx).prefs().app_lock_hello, |d| {
-                                    d.child(small_button("pin-hello", "Windows Hello", false).on_click(cx.listener(|this, _, _, cx| this.unlock_hidden_with_hello(cx))))
+                                    d.child(crate::ui::action_button_compact("pin-hello", "Windows Hello", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, window, cx| {
+                                        let hwnd = crate::security::window_hwnd(window);
+                                        this.unlock_hidden_with_hello(hwnd, cx);
+                                    })))
                                 })
-                                .child(small_button("pin-cancel", "Cancel", false).on_click(cx.listener(|this, _, _, cx| {
+                                .child(crate::ui::action_button_compact("pin-cancel", "Cancel", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                                     this.pin_open = false;
                                     this.pin_err.clear();
                                     cx.notify();
                                 })))
-                                .child(small_button("pin-unlock", "Unlock", true).on_click(cx.listener(|this, _, _, cx| this.submit_pin(cx)))),
+                                .child(crate::ui::action_button_compact("pin-unlock", "Unlock", crate::ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| this.submit_pin(cx)))),
                         ),
                 )
         });

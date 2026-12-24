@@ -3661,12 +3661,13 @@ impl Settings {
                     .child(ui::toggle_switch("app-hello-sw", prefs.app_lock_hello, Some("Use Windows Hello".into())).on_click(cx.listener(|this, _, _, cx| {
                         this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.app_lock_hello = !p.app_lock_hello));
                     })))
-                    .child(ui::action_button_compact("hello-test-btn", "Test Windows Hello", ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                    .child(ui::action_button_compact("hello-test-btn", "Test Windows Hello", ButtonTone::Secondary).on_click(cx.listener(|this, _, window, cx| {
+                        let hwnd = crate::security::window_hwnd(window);
                         this.hello_note = "Checking Windows Hello…".into();
                         cx.notify();
                         cx.spawn(async move |this, cx| {
                             let res = cx.background_executor().spawn(async move {
-                                crate::security::verify_windows_hello("Verify Windows Hello for Nano+", None)
+                                crate::security::verify_windows_hello("Verify Windows Hello for Nano+", hwnd)
                             }).await;
                             let _ = this.update(cx, |this, cx| {
                                 this.hello_note = match res {
