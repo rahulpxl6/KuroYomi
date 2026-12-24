@@ -23,11 +23,14 @@ const MAX_CONCURRENT: usize = 3;
 
 struct ShelfData {
     items: Vec<Value>,
+    shown: usize,
     page: u32,
     has_more: bool,
     loading_more: bool,
     supports_latest: bool,
 }
+
+const SHELF_BATCH: usize = 24;
 
 enum ShelfState {
     Loading,
@@ -124,7 +127,7 @@ impl Feed {
                                 Ok(v) => {
                                     let items = v["mangas"].as_array().cloned().unwrap_or_default();
                                     let has_more = v["hasNextPage"].as_bool().unwrap_or(!items.is_empty());
-                                    ShelfState::Loaded(ShelfData { items, page: 1, has_more, loading_more: false, supports_latest })
+                                    ShelfState::Loaded(ShelfData { items, shown: SHELF_BATCH, page: 1, has_more, loading_more: false, supports_latest })
                                 }
                                 Err(e) => ShelfState::Failed(e),
                             };
@@ -143,6 +146,11 @@ impl Feed {
 
     fn load_more(&mut self, i: usize, cx: &mut Context<Self>) {
         let (source, next_page, op, generation) = match &mut self.rows.get_mut(i).map(|(s, st)| (s, st)) {
+            Some((_, ShelfState::Loaded(data))) if data.shown < data.items.len() => {
+                data.shown += SHELF_BATCH;
+                cx.notify();
+                return;
+            }
             Some((source, ShelfState::Loaded(data))) if data.has_more && !data.loading_more => {
                 data.loading_more = true;
                 let op = if data.supports_latest { "latest" } else { "popular" };
@@ -176,6 +184,7 @@ impl Feed {
                                 }
                             }
                             data.page = next_page;
+                            data.shown += SHELF_BATCH;
                             data.has_more = v["hasNextPage"].as_bool().unwrap_or(added > 0) && added > 0;
                         }
                         Err(_) => {
@@ -195,7 +204,7 @@ impl Feed {
         }
     }
 
-    fn row(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn row(&mut self, i: usize, near_vertical: bool, view_w: f32, cx: &mut Context<Self>) -> AnyElement {
         let source = self.rows[i].0.clone();
         let label = if source.lang.is_empty() || source.lang == "en" {
             source.name.clone()
@@ -229,11 +238,17 @@ impl Feed {
                 .child("No releases returned.")
                 .into_any_element(),
             ShelfState::Loaded(data) => {
-                let (has_more, loading_more) = (data.has_more, data.loading_more);
+                let (shown_limit, has_more, loading_more) = (data.shown, data.has_more || data.items.len() > data.shown, data.loading_more);
                 let store = self.store.read(cx);
                 let list: Vec<_> = data.items.iter().filter(|m| {
                     !store.prefs().hide_library_feed || !store.in_library(&source.id, m["url"].as_str().unwrap_or_default())
-                }).cloned().collect();
+                }).take(shown_limit).cloned().collect();
+                let shelf_x = (-f32::from(self.shelves[i].offset().x) / crate::zoom()).max(0.);
+                let stride = CARD + 14.;
+                let h_first = (shelf_x / stride).floor() as usize;
+                let h_vis = ((view_w / stride).ceil() as usize).max(4);
+                let h_lo = h_first.saturating_sub(4);
+                let h_hi = h_first + h_vis + 8;
                 let mut cards: Vec<AnyElement> = list
                     .into_iter()
                     .enumerate()
@@ -242,7 +257,11 @@ impl Feed {
                         let url = manga["thumbnailUrl"].as_str().map(str::to_string);
                         let murl = manga["url"].as_str().unwrap_or_default();
                         let in_lib = self.store.read(cx).in_library(&source.id, murl);
-                        let image = self.covers.get(&self.cache, Some(Fetch::Cover(source.clone())), url.as_deref(), |f: &mut Feed| &mut f.covers, cx);
+                        let image = if near_vertical && j >= h_lo && j <= h_hi {
+                            self.covers.get(&self.cache, Some(Fetch::Cover(source.clone())), url.as_deref(), |f: &mut Feed| &mut f.covers, cx)
+                        } else {
+                            self.covers.peek(&self.cache, url.as_deref(), cx)
+                        };
                         let (open_src, open_manga) = (source.clone(), manga.clone());
                         let (menu_src, menu_manga) = (source.clone(), manga.clone());
                         div()
@@ -315,6 +334,7 @@ impl Feed {
                                 .overflow_x_scroll()
                                 .restrict_scroll_to_axis()
                                 .track_scroll(&self.shelves[i])
+                                .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
                                 .pb(u(6.))
                                 .children(cards),
                         )
@@ -358,7 +378,7 @@ impl Feed {
 }
 
 impl Render for Feed {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let done = self.rows.iter().filter(|(_, r)| !matches!(r, ShelfState::Loading)).count();
         let note = if self.rows.is_empty() {
             "no sources yet".to_string()
@@ -376,13 +396,25 @@ impl Render for Feed {
             ShelfState::Loading => 1,
             _ => 2,
         });
-        let rows: Vec<AnyElement> = order.into_iter().map(|i| self.row(i, cx)).collect();
+        let vp = window.viewport_size();
+        let view_h = f32::from(vp.height) / crate::zoom();
+        let view_w = f32::from(vp.width) / crate::zoom();
+        let scroll_y = (-f32::from(self.scroll.offset().y) / crate::zoom()).max(0.);
+        let est_row_h = 290.;
+        let r_lo = ((scroll_y / est_row_h).floor() as isize - 1).max(0) as usize;
+        let r_hi = ((scroll_y + view_h) / est_row_h).ceil() as usize + 1;
+        let rows: Vec<AnyElement> = order
+            .into_iter()
+            .enumerate()
+            .map(|(pos, i)| self.row(i, pos >= r_lo && pos <= r_hi, view_w, cx))
+            .collect();
         let page = div()
             .id("feed-scroll")
             .size_full()
             .overflow_y_scroll()
             .restrict_scroll_to_axis()
             .track_scroll(&self.scroll)
+            .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
             .px(u(PAD))
             .pt(u(28.))
             .pb(u(40.))

@@ -1169,6 +1169,7 @@ pub struct Store {
     meta_dirty: bool,
     series_dirty_all: bool,
     dirty_series_keys: std::collections::HashSet<(String, String)>,
+    library_gen: u64,
     pub sync_status: SyncStatus,
     /// A sync was asked for while one was running
     sync_again: bool,
@@ -1379,6 +1380,7 @@ impl Store {
             meta_dirty: false,
             series_dirty_all: false,
             dirty_series_keys: Default::default(),
+            library_gen: 1,
             sync_again: false,
             sync_status: SyncStatus::Idle,
             track_error: None,
@@ -1692,6 +1694,7 @@ impl Store {
             } else {
                 self.overrides.insert(key, ov);
             }
+            self.library_gen = self.library_gen.wrapping_add(1);
             cx.notify();
         }
     }
@@ -2421,8 +2424,34 @@ impl Store {
         .detach();
     }
 
+    pub fn library_gen(&self) -> u64 {
+        self.library_gen
+    }
+
     pub fn edit_prefs(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Prefs)) {
+        let before = (
+            self.data.prefs.nsfw.clone(),
+            self.data.prefs.nsfw_sources.clone(),
+            self.data.prefs.nsfw_categories.clone(),
+            self.data.prefs.hidden_categories.clone(),
+            self.data.prefs.show_excluded_updates,
+        );
         f(&mut self.data.prefs);
+        let after = (
+            &self.data.prefs.nsfw,
+            &self.data.prefs.nsfw_sources,
+            &self.data.prefs.nsfw_categories,
+            &self.data.prefs.hidden_categories,
+            self.data.prefs.show_excluded_updates,
+        );
+        if before.0 != *after.0
+            || before.1 != *after.1
+            || before.2 != *after.2
+            || before.3 != *after.3
+            || before.4 != after.4
+        {
+            self.library_gen = self.library_gen.wrapping_add(1);
+        }
         crate::webdav::set_redact_logs(!self.data.prefs.allow_unredacted_logs);
         self.save_meta(cx);
         cx.notify();
@@ -2473,6 +2502,9 @@ impl Store {
 
     fn save_meta(&mut self, cx: &mut Context<Self>) {
         self.meta_dirty = true;
+        if self.data.categories_changed {
+            self.library_gen = self.library_gen.wrapping_add(1);
+        }
         self.save_soon(cx);
     }
 
@@ -2496,6 +2528,9 @@ impl Store {
     }
 
     fn save_soon(&mut self, cx: &mut Context<Self>) {
+        if self.series_dirty_all || !self.dirty_series_keys.is_empty() {
+            self.library_gen = self.library_gen.wrapping_add(1);
+        }
         self.dirty = true;
         if self.saving {
             return;

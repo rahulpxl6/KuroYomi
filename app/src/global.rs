@@ -155,7 +155,7 @@ impl GlobalSearch {
         }
     }
 
-    fn row(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn row(&mut self, i: usize, near_vertical: bool, view_w: f32, cx: &mut Context<Self>) -> AnyElement {
         let source = self.rows[i].0.clone();
         let label = if source.lang.is_empty() || source.lang == "en" { source.name.clone() } else { format!("{} · {}", source.name, source.lang) };
         let body: AnyElement = match &self.rows[i].1 {
@@ -164,6 +164,12 @@ impl GlobalSearch {
             Results::Found(list) if list.is_empty() => div().text_size(u(13.)).text_color(rgb(theme::faint())).child("Nothing found").into_any_element(),
             Results::Found(list) => {
                 let list = list.clone();
+                let shelf_x = (-f32::from(self.shelves[i].offset().x) / crate::zoom()).max(0.);
+                let stride = CARD + 14.;
+                let h_first = (shelf_x / stride).floor() as usize;
+                let h_vis = ((view_w / stride).ceil() as usize).max(4);
+                let h_lo = h_first.saturating_sub(4);
+                let h_hi = h_first + h_vis + 8;
                 let cards: Vec<AnyElement> = list
                     .into_iter()
                     .enumerate()
@@ -180,7 +186,11 @@ impl GlobalSearch {
                                 || merged.values().any(|list| list.iter().any(|m| m.source == source.id && m.url == murl));
                             (in_lib, is_merged)
                         };
-                        let image = self.covers.get(&self.cache, Some(Fetch::Cover(source.clone())), url.as_deref(), |g: &mut GlobalSearch| &mut g.covers, cx);
+                        let image = if near_vertical && j >= h_lo && j <= h_hi {
+                            self.covers.get(&self.cache, Some(Fetch::Cover(source.clone())), url.as_deref(), |g: &mut GlobalSearch| &mut g.covers, cx)
+                        } else {
+                            self.covers.peek(&self.cache, url.as_deref(), cx)
+                        };
                         let source = source.clone();
                         let (menu_source, menu_manga) = (source.clone(), manga.clone());
                         let cover_el = div()
@@ -234,7 +244,7 @@ impl GlobalSearch {
                     .relative()
                     .flex()
                     .group(group.clone())
-                    .child(div().id(SharedString::from(format!("g-row-{i}"))).flex_1().min_w_0().flex().gap(u(14.)).overflow_x_scroll().restrict_scroll_to_axis().track_scroll(&self.shelves[i]).pb(u(6.)).children(cards))
+                    .child(div().id(SharedString::from(format!("g-row-{i}"))).flex_1().min_w_0().flex().gap(u(14.)).overflow_x_scroll().restrict_scroll_to_axis().track_scroll(&self.shelves[i]).on_scroll(cx.listener(|_, _, _, cx| cx.notify())).pb(u(6.)).children(cards))
                     .child(back)
                     .child(on)
                     .into_any_element()
@@ -262,7 +272,7 @@ impl GlobalSearch {
 }
 
 impl Render for GlobalSearch {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let done = self.rows.iter().filter(|(_, r)| !matches!(r, Results::Loading)).count();
         let note = if self.query.is_empty() {
             String::new()
@@ -281,7 +291,18 @@ impl Render for GlobalSearch {
             Results::Loading => 1,
             _ => 2,
         });
-        let rows: Vec<AnyElement> = order.into_iter().map(|i| self.row(i, cx)).collect();
+        let vp = window.viewport_size();
+        let view_h = f32::from(vp.height) / crate::zoom();
+        let view_w = f32::from(vp.width) / crate::zoom();
+        let scroll_y = (-f32::from(self.scroll.offset().y) / crate::zoom()).max(0.);
+        let est_row_h = 270.;
+        let r_lo = ((scroll_y / est_row_h).floor() as isize - 1).max(0) as usize;
+        let r_hi = ((scroll_y + view_h) / est_row_h).ceil() as usize + 1;
+        let rows: Vec<AnyElement> = order
+            .into_iter()
+            .enumerate()
+            .map(|(pos, i)| self.row(i, pos >= r_lo && pos <= r_hi, view_w, cx))
+            .collect();
         let recent = self.recent.clone();
         let (total_sources, pinned_count, all_src_list) = {
             let reg = self.registry.read(cx);
@@ -389,6 +410,7 @@ impl Render for GlobalSearch {
             // Without this a sideways swipe over a row also moves the page up and down
             .restrict_scroll_to_axis()
             .track_scroll(&self.scroll)
+            .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
             .px(u(PAD))
             .pt(u(28.))
             .pb(u(40.))

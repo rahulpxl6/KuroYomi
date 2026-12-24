@@ -286,6 +286,16 @@ impl Covers {
         }
     }
 
+    /// Returns an already-decoded cover without starting a background fetch (used for off-screen cards).
+    pub fn peek(&self, cache: &Entity<ImageCache>, url: Option<&str>, cx: &gpui::App) -> Option<Arc<RenderImage>> {
+        let url = url?;
+        let cur_gen = covers_gen();
+        if self.cache_gen != cur_gen {
+            return None;
+        }
+        cache.read(cx).peek(url).and_then(|p| p.first().cloned())
+    }
+
     /// The cover if it's decoded, otherwise starts loading it and redraws when it's in.
     pub fn get<V: 'static>(
         &mut self,
@@ -303,7 +313,13 @@ impl Covers {
             self.missing.clear();
         }
         let url = url?;
-        if let Some(picture) = cache.update(cx, |c, _| c.get(url)) {
+        let is_icon = matches!(how, Some(Fetch::Icon));
+        let cached = if is_icon {
+            cache.read(cx).get_icon(url)
+        } else {
+            cache.update(cx, |c, _| c.get(url))
+        };
+        if let Some(picture) = cached {
             return picture.first().cloned();
         }
         let offline = how.is_none();
@@ -325,7 +341,15 @@ impl Covers {
                 covers.requested.remove(&url);
                 match result {
                     Ok(picture) => {
-                        let evicted = cache.update(cx, |c, _| c.insert(url, picture));
+                        let evicted: Vec<Arc<RenderImage>> = if is_icon {
+                            cache
+                                .update(cx, |c, _| c.insert_icon(url, picture))
+                                .into_iter()
+                                .flat_map(|p| p.to_vec())
+                                .collect()
+                        } else {
+                            cache.update(cx, |c, _| c.insert(url, picture))
+                        };
                         drop_images(cx, None, evicted);
                     }
                     Err(_) if offline => {

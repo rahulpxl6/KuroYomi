@@ -468,6 +468,7 @@ pub struct Library {
     shelf_shape: (bool, bool),
     undo_count: usize,
     data_gen: u64,
+    store_gen_seen: u64,
     stats: Vec<crate::store::Stats>,
     built_data: Option<(u64, bool, bool)>,
     on_disk: HashMap<(String, String), HashSet<String>>,
@@ -596,8 +597,12 @@ impl Library {
                 this.relayout = true;
                 cx.notify();
             }),
-            cx.observe(&store, |this, _, cx| {
-                this.data_gen += 1;
+            cx.observe(&store, |this, store, cx| {
+                let g = store.read(cx).library_gen();
+                if g != this.store_gen_seen {
+                    this.store_gen_seen = g;
+                    this.data_gen += 1;
+                }
                 cx.notify();
             }),
             cx.observe(&registry, |this, _, cx| {
@@ -735,6 +740,7 @@ impl Library {
             shelf_shape: (false, false),
             undo_count: 0,
             data_gen: 0,
+            store_gen_seen: 0,
             stats: vec![],
             built_data: None,
             on_disk: Default::default(),

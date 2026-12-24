@@ -9,8 +9,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 /// GPUI also keeps a GPU copy of what's on screen, so the peak is under twice this.
-// Large enough to hold a big manhwa library's covers without thrashing alongside active reader pages.
-pub const BUDGET_BYTES: usize = 256 * 1024 * 1024;
+// Large enough for a big manhwa library's covers alongside active reader pages without LRU thrashing.
+pub const BUDGET_BYTES: usize = 384 * 1024 * 1024;
 
 /// Long webtoon strips are split into tiles no taller than this.
 pub const TILE_H: u32 = 4096;
@@ -27,6 +27,8 @@ pub struct ImageCache {
     used: usize,
     tick: u64,
     entries: HashMap<String, Entry>,
+    /// Tiny source/extension icons kept separately so large covers and reader pages can never evict them.
+    icons: HashMap<String, Picture>,
 }
 
 struct Entry {
@@ -37,7 +39,15 @@ struct Entry {
 
 impl ImageCache {
     pub fn new(budget: usize) -> Self {
-        ImageCache { budget, used: 0, tick: 0, entries: HashMap::new() }
+        ImageCache { budget, used: 0, tick: 0, entries: HashMap::new(), icons: HashMap::new() }
+    }
+
+    pub fn get_icon(&self, key: &str) -> Option<Picture> {
+        self.icons.get(key).cloned()
+    }
+
+    pub fn insert_icon(&mut self, key: String, picture: Picture) -> Option<Picture> {
+        self.icons.insert(key, picture)
     }
 
     pub fn get(&mut self, key: &str) -> Option<Picture> {
@@ -47,6 +57,10 @@ impl ImageCache {
             e.last_used = tick;
             e.picture.clone()
         })
+    }
+
+    pub fn peek(&self, key: &str) -> Option<Picture> {
+        self.entries.get(key).map(|e| e.picture.clone())
     }
 
     pub fn contains(&self, key: &str) -> bool {
@@ -95,10 +109,13 @@ impl ImageCache {
 
     pub fn clear(&mut self) -> Vec<Arc<RenderImage>> {
         self.used = 0;
-        self.entries
+        let mut dropped: Vec<Arc<RenderImage>> = self
+            .entries
             .drain()
             .flat_map(|(_, e)| e.picture.to_vec())
-            .collect()
+            .collect();
+        dropped.extend(self.icons.drain().flat_map(|(_, p)| p.to_vec()));
+        dropped
     }
 
     pub fn used_bytes(&self) -> usize {
@@ -444,5 +461,23 @@ mod tests {
         let right = fit_transformed(500, 500, Filter::None, false, Some(false))(wide);
         assert_eq!(left[0].width(), 100);
         assert_eq!(right[0].width(), 100);
+    }
+
+    #[test]
+    fn icons_are_never_evicted_by_covers() {
+        let mut cache = ImageCache::new(100);
+        let mk = |w: u32, h: u32| -> Picture {
+            let img = image::RgbaImage::new(w, h);
+            Arc::new(vec![Arc::new(gpui::RenderImage::new(vec![image::Frame::new(img)]))])
+        };
+        cache.insert_icon("icon:src1".into(), mk(4, 4));
+        cache.insert("cover:1".into(), mk(16, 16));
+        cache.insert("cover:2".into(), mk(16, 16));
+        assert!(cache.get_icon("icon:src1").is_some());
+        assert!(cache.peek("cover:1").is_none());
+        assert!(cache.peek("cover:2").is_some());
+        let dropped = cache.clear();
+        assert_eq!(dropped.len(), 2);
+        assert!(cache.get_icon("icon:src1").is_none());
     }
 }

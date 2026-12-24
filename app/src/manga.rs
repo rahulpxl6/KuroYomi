@@ -157,6 +157,7 @@ pub struct MangaView {
     /// rebuilt then, since that copies every chapter.
     data_gen: u64,
     built: Option<u64>,
+    series_sig: u64,
     /// The search text the rows are filtered by.
     query: String,
     groups: Vec<(String, usize)>,
@@ -224,7 +225,15 @@ impl MangaView {
                 let large = this.zoom.take().filter(|z| z.full).map(|z| z.image);
                 crate::drop_images(cx, None, backdrop.into_iter().chain(large).collect());
             }),
-            cx.observe(&store, |this, _, cx| this.changed(cx)),
+            cx.observe(&store, |this, _, cx| {
+                let sig = this.compute_series_sig(cx);
+                if sig != this.series_sig {
+                    this.series_sig = sig;
+                    this.changed(cx);
+                } else {
+                    cx.notify();
+                }
+            }),
             cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify()),
             // The input only emits on Enter, and also notifies when just the cursor moves, so compare the text.
             cx.observe(&search, |this, search, cx| {
@@ -262,7 +271,7 @@ impl MangaView {
         let ov_author = plain("Custom author", cx);
         let ov_artist = plain("Custom artist", cx);
         let ov_genre = plain("Custom genres (comma-separated)", cx);
-        let ov_cover = plain("Custom cover image path (blank = default)", cx);
+        let ov_cover = plain("Local image path (blank = default)", cx);
         let ov_desc = cx.new(|cx| {
             let mut t = TextInput::new("Custom description (blank = default)…", cx);
             t.icon = false;
@@ -350,6 +359,7 @@ impl MangaView {
             status: status.into(),
             data_gen: 0,
             built: None,
+            series_sig: 0,
             query: String::new(),
             groups,
             desc_blocks,
@@ -698,6 +708,27 @@ impl MangaView {
     }
 
     /// Something the chapter rows are built from changed.
+    fn compute_series_sig(&self, cx: &App) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        let store = self.store.read(cx);
+        if let Some(s) = store.get(&self.source.id, self.url()) {
+            Arc::as_ptr(&s.chapters).hash(&mut h);
+            s.chapters.len().hash(&mut h);
+            s.marks.hash(&mut h);
+            s.bookmarks.hash(&mut h);
+            s.chapter_progress.len().hash(&mut h);
+            s.hidden_scanlators.hash(&mut h);
+            s.scanlators_chosen.hash(&mut h);
+            s.progress.as_ref().map(|p| (&p.chapter_url, p.page, p.at)).hash(&mut h);
+        }
+        let p = store.prefs();
+        p.chapters_oldest_first.hash(&mut h);
+        p.library_options.chapter_sort.hash(&mut h);
+        p.chapter_numbers.hash(&mut h);
+        h.finish()
+    }
+
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.data_gen += 1;
         cx.notify();
