@@ -36,6 +36,8 @@ pub struct SourcesView {
     covers: Covers,
     search: Entity<TextInput>,
     query: String,
+    filter_search: Entity<TextInput>,
+    filter_query: String,
     scroll: ScrollHandle,
     filter_open: bool,
     filter_scroll: ScrollHandle,
@@ -51,22 +53,80 @@ impl EventEmitter<MigrateSource> for SourcesView {}
 fn lang_label(code: &str) -> String {
     match code {
         "all" => "Multi".into(),
+        "ab" => "Abkhaz".into(),
+        "af" => "Afrikaans".into(),
+        "am" => "Amharic".into(),
+        "ar" => "Arabic".into(),
+        "az" => "Azerbaijani".into(),
+        "be" => "Belarusian".into(),
+        "bg" => "Bulgarian".into(),
+        "bn" => "Bengali".into(),
+        "ca" => "Catalan".into(),
+        "ceb" => "Cebuano".into(),
+        "cs" => "Czech".into(),
+        "da" => "Danish".into(),
+        "de" => "German".into(),
+        "el" => "Greek".into(),
         "en" => "English".into(),
+        "eo" => "Esperanto".into(),
+        "es" | "es-419" => "Spanish".into(),
+        "et" => "Estonian".into(),
+        "eu" => "Basque".into(),
+        "fa" => "Persian".into(),
+        "fi" => "Finnish".into(),
+        "fr" => "French".into(),
+        "ga" => "Irish".into(),
+        "gl" => "Galician".into(),
+        "gu" => "Gujarati".into(),
+        "he" | "iw" => "Hebrew".into(),
+        "hi" => "Hindi".into(),
+        "hr" => "Croatian".into(),
+        "hu" => "Hungarian".into(),
+        "id" | "in" => "Indonesian".into(),
+        "is" => "Icelandic".into(),
+        "it" => "Italian".into(),
         "ja" => "Japanese".into(),
+        "jv" => "Javanese".into(),
+        "ka" => "Georgian".into(),
+        "kk" => "Kazakh".into(),
+        "km" => "Khmer".into(),
+        "kn" => "Kannada".into(),
         "ko" => "Korean".into(),
+        "ku" => "Kurdish".into(),
+        "la" => "Latin".into(),
+        "lt" => "Lithuanian".into(),
+        "lv" => "Latvian".into(),
+        "mk" => "Macedonian".into(),
+        "ml" => "Malayalam".into(),
+        "mn" => "Mongolian".into(),
+        "mr" => "Marathi".into(),
+        "ms" => "Malay".into(),
+        "my" => "Burmese".into(),
+        "ne" => "Nepali".into(),
+        "nl" => "Dutch".into(),
+        "no" | "nb" | "nn" => "Norwegian".into(),
+        "pl" => "Polish".into(),
+        "pt" | "pt-BR" => "Portuguese".into(),
+        "ro" => "Romanian".into(),
+        "ru" => "Russian".into(),
+        "sh" | "sr" => "Serbian".into(),
+        "si" => "Sinhala".into(),
+        "sk" => "Slovak".into(),
+        "sl" => "Slovenian".into(),
+        "sq" => "Albanian".into(),
+        "sv" => "Swedish".into(),
+        "sw" => "Swahili".into(),
+        "ta" => "Tamil".into(),
+        "te" => "Telugu".into(),
+        "th" => "Thai".into(),
+        "tl" | "fil" => "Filipino".into(),
+        "tr" => "Turkish".into(),
+        "uk" => "Ukrainian".into(),
+        "ur" => "Urdu".into(),
+        "uz" => "Uzbek".into(),
+        "vi" => "Vietnamese".into(),
         "zh" | "zh-Hans" => "Chinese (Simplified)".into(),
         "zh-Hant" => "Chinese (Traditional)".into(),
-        "es" | "es-419" => "Spanish".into(),
-        "fr" => "French".into(),
-        "de" => "German".into(),
-        "it" => "Italian".into(),
-        "pt" | "pt-BR" => "Portuguese".into(),
-        "ru" => "Russian".into(),
-        "id" => "Indonesian".into(),
-        "th" => "Thai".into(),
-        "vi" => "Vietnamese".into(),
-        "ar" => "Arabic".into(),
-        "tr" => "Turkish".into(),
         "local" => "Local".into(),
         other => other.to_uppercase(),
     }
@@ -75,9 +135,14 @@ fn lang_label(code: &str) -> String {
 impl SourcesView {
     pub fn new(registry: Entity<Registry>, store: Entity<Store>, cache: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| TextInput::new("Filter sources…", cx));
+        let filter_search = cx.new(|cx| TextInput::new("Search languages or sources…", cx));
         let subs = vec![
             cx.subscribe(&search, |this, input, _: &InputEvent, cx| {
                 this.query = input.read(cx).text.trim().to_lowercase();
+                cx.notify();
+            }),
+            cx.subscribe(&filter_search, |this, input, _: &InputEvent, cx| {
+                this.filter_query = input.read(cx).text.trim().to_lowercase();
                 cx.notify();
             }),
             cx.observe(&registry, |_, _, cx| cx.notify()),
@@ -90,6 +155,8 @@ impl SourcesView {
             covers: Covers::default(),
             search,
             query: String::new(),
+            filter_search,
+            filter_query: String::new(),
             scroll: ScrollHandle::default(),
             filter_open: false,
             filter_scroll: ScrollHandle::default(),
@@ -137,13 +204,14 @@ impl SourcesView {
             .into_any_element()
     }
 
-    fn source_row(&mut self, key: SharedString, s: &SourceInfo, is_pinned: bool, is_nsfw: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn source_row(&mut self, key: SharedString, s: &SourceInfo, is_pinned: bool, is_nsfw: bool, lib_count: usize, cx: &mut Context<Self>) -> AnyElement {
         let icon = self.source_icon(s, 36., cx);
         let id = s.id.clone();
         let id_latest = s.id.clone();
         let pkg = s.pkg.clone();
         let is_local = s.id == crate::local::SOURCE_ID;
         let lang = lang_label(&s.lang);
+        let subtitle = if lib_count > 0 { format!("{lang} · {lib_count} in library") } else { lang };
         let supports_latest = s.supports_latest;
         div()
             .id(key)
@@ -174,7 +242,7 @@ impl SourcesView {
                             .gap(u(6.))
                             .text_size(u(12.))
                             .text_color(rgb(theme::faint()))
-                            .child(lang)
+                            .child(subtitle)
                             .when(is_nsfw, |d| {
                                 d.child(
                                     div()
@@ -249,13 +317,18 @@ impl SourcesView {
         if !self.filter_open {
             return None;
         }
-        let (all_sources, nsfw_hidden) = {
+        let fq = self.filter_query.clone();
+        let (mut ordered_langs, nsfw_hidden) = {
             let reg = self.registry.read(cx);
             let store = self.store.read(cx);
             let mut by_lang: BTreeMap<String, Vec<(String, String, String, bool)>> = BTreeMap::new();
             let mut langs_cache: HashMap<String, Vec<String>> = HashMap::new();
             for s in &reg.sources {
                 if store.hides(Area::Sources, &s.id) {
+                    continue;
+                }
+                let lbl = lang_label(&s.lang).to_lowercase();
+                if !fq.is_empty() && !s.name.to_lowercase().contains(&fq) && !lbl.contains(&fq) && !s.lang.to_lowercase().contains(&fq) {
                     continue;
                 }
                 let enabled = store
@@ -270,12 +343,17 @@ impl SourcesView {
             for list in by_lang.values_mut() {
                 list.sort_by_cached_key(|(_, name, _, _)| name.to_lowercase());
             }
-            (by_lang, store.prefs().nsfw.get(Area::Sources))
+            let mut groups: Vec<(String, Vec<(String, String, String, bool)>)> = by_lang.into_iter().collect();
+            groups.sort_by_key(|(lang, items)| {
+                let any_on = items.iter().any(|(_, _, _, on)| *on);
+                (lang != "en", lang != "all", !any_on, lang_label(lang))
+            });
+            (groups, store.prefs().nsfw.get(Area::Sources))
         };
         let drawer = div()
             .id("sources-filter-drawer")
             .occlude()
-            .w(u(380.))
+            .w(u(400.))
             .max_w_full()
             .h_full()
             .bg(rgb(theme::surface()))
@@ -288,14 +366,14 @@ impl SourcesView {
             .child(
                 div()
                     .px(u(20.))
-                    .py(u(16.))
+                    .py(u(14.))
                     .border_b_1()
                     .border_color(rgb(theme::rule()))
                     .flex()
                     .items_center()
                     .justify_between()
                     .child(div().text_size(u(16.)).font_weight(FontWeight::SEMIBOLD).child("Enabled sources"))
-                    .child(small_button("sf-close", "Close", false).on_click(cx.listener(|this, _, _, cx| {
+                    .child(ui::action_button_compact("sf-close", "Close", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                         this.filter_open = false;
                         cx.notify();
                     }))),
@@ -303,25 +381,32 @@ impl SourcesView {
             .child(
                 div()
                     .px(u(20.))
-                    .py(u(12.))
+                    .py(u(10.))
                     .border_b_1()
                     .border_color(rgb(theme::rule()))
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(div().text_size(u(13.)).text_color(rgb(theme::body())).child("Hide 18+ sources"))
-                    .child(small_button("sf-nsfw", if nsfw_hidden { "Hidden" } else { "Shown" }, nsfw_hidden).on_click(cx.listener(|this, _, _, cx| {
-                        this.store.update(cx, |s, cx| {
-                            s.edit_prefs(cx, |p| {
-                                let next = !p.nsfw.get(Area::Sources);
-                                p.nsfw.sources = next;
-                                if !next {
-                                    p.nsfw.all = false;
-                                }
-                            });
-                        });
-                        cx.notify();
-                    }))),
+                    .flex_col()
+                    .gap(u(10.))
+                    .child(self.filter_search.clone())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(div().text_size(u(13.)).text_color(rgb(theme::body())).child("Hide 18+ sources"))
+                            .child(ui::toggle_switch("sf-nsfw", nsfw_hidden, None).on_click(cx.listener(|this, _, _, cx| {
+                                this.store.update(cx, |s, cx| {
+                                    s.edit_prefs(cx, |p| {
+                                        let next = !p.nsfw.get(Area::Sources);
+                                        p.nsfw.sources = next;
+                                        if !next {
+                                            p.nsfw.all = false;
+                                        }
+                                    });
+                                });
+                                cx.notify();
+                            }))),
+                    ),
             )
             .child(
                 div()
@@ -332,14 +417,53 @@ impl SourcesView {
                     .track_scroll(&self.filter_scroll)
                     .px(u(12.))
                     .py(u(8.))
-                    .children(all_sources.into_iter().map(|(lang, items)| {
+                    .children(ordered_langs.drain(..).map(|(lang, items)| {
+                        let all_on = items.iter().all(|(_, _, _, on)| *on);
+                        let count = items.len();
+                        let pkgs_lg: Vec<(String, String)> = items.iter().map(|(pkg, _, lg, _)| (pkg.clone(), lg.clone())).collect();
+                        let master_id = SharedString::from(format!("sf-all-{lang}"));
                         div()
-                            .pb(u(10.))
+                            .pb(u(12.))
                             .child(
                                 div()
                                     .px(u(8.))
                                     .py(u(6.))
-                                    .child(ui::section_label(lang_label(&lang), None)),
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(ui::section_label(lang_label(&lang), Some(count)))
+                                    .child(
+                                        ui::action_button_compact(master_id, if all_on { "Disable all" } else { "Enable all" }, ui::ButtonTone::Secondary)
+                                            .h(u(22.))
+                                            .px(u(8.))
+                                            .text_size(u(11.))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let targets = pkgs_lg.clone();
+                                                let enable = !all_on;
+                                                let avail_map: HashMap<String, Vec<String>> = {
+                                                    let reg = this.registry.read(cx);
+                                                    targets.iter().map(|(pkg, _)| (pkg.clone(), reg.languages(pkg))).collect()
+                                                };
+                                                this.store.update(cx, |s, cx| {
+                                                    for (pkg, lg) in &targets {
+                                                        let avail = avail_map.get(pkg).cloned().unwrap_or_default();
+                                                        let mut cur = s
+                                                            .languages(pkg)
+                                                            .cloned()
+                                                            .unwrap_or_else(|| if avail.iter().any(|l| l == "en") { vec!["en".into()] } else { avail });
+                                                        if enable {
+                                                            if !cur.contains(lg) {
+                                                                cur.push(lg.clone());
+                                                            }
+                                                        } else {
+                                                            cur.retain(|x| x != lg);
+                                                        }
+                                                        s.set_languages(pkg, cur, cx);
+                                                    }
+                                                });
+                                                cx.notify();
+                                            })),
+                                    ),
                             )
                             .children(items.into_iter().enumerate().map(|(idx, (pkg, name, lg, enabled))| {
                                 div()
@@ -568,10 +692,16 @@ impl Render for SourcesView {
         if self.migrate_mode {
             return div().relative().size_full().child(self.render_migrate(src_cols, cx));
         }
-        let (all, pinned_pkgs, nsfw_ids, recent_ids, incognito, ready, status) = {
+        let (all, pinned_pkgs, nsfw_ids, recent_ids, incognito, ready, status, lib_counts) = {
             let reg = self.registry.read(cx);
             let store = self.store.read(cx);
             let p = store.prefs();
+            let mut counts: HashMap<String, usize> = HashMap::new();
+            for s in store.library() {
+                if !store.hides_series(Area::Library, s) {
+                    *counts.entry(s.source.clone()).or_default() += 1;
+                }
+            }
             (
                 reg.browsable(store),
                 p.pinned.clone(),
@@ -580,6 +710,7 @@ impl Render for SourcesView {
                 p.incognito,
                 reg.ready,
                 reg.status.clone(),
+                counts,
             )
         };
         let q = self.query.clone();
@@ -608,7 +739,8 @@ impl Render for SourcesView {
             body = body.child(Self::section_header("Last used", recent.len()));
             let mut cards = Vec::with_capacity(recent.len());
             for (i, s) in recent.iter().enumerate() {
-                cards.push(self.source_row(format!("rec-src-{i}").into(), s, pinned_pkgs.contains(&s.pkg), nsfw_ids.contains(&s.id), cx));
+                let lc = lib_counts.get(&s.id).copied().unwrap_or(0);
+                cards.push(self.source_row(format!("rec-src-{i}").into(), s, pinned_pkgs.contains(&s.pkg), nsfw_ids.contains(&s.id), lc, cx));
             }
             body = body.child(Self::grid_rows(src_cols, cards));
         }
@@ -616,7 +748,8 @@ impl Render for SourcesView {
             body = body.child(Self::section_header("Pinned", pinned.len()));
             let mut cards = Vec::with_capacity(pinned.len());
             for (i, s) in pinned.iter().enumerate() {
-                cards.push(self.source_row(format!("pin-src-{i}").into(), s, true, nsfw_ids.contains(&s.id), cx));
+                let lc = lib_counts.get(&s.id).copied().unwrap_or(0);
+                cards.push(self.source_row(format!("pin-src-{i}").into(), s, true, nsfw_ids.contains(&s.id), lc, cx));
             }
             body = body.child(Self::grid_rows(src_cols, cards));
         }
@@ -627,7 +760,8 @@ impl Render for SourcesView {
                 body = body.child(Self::section_header(lang_label(&lg), list.len()));
                 let mut cards = Vec::with_capacity(list.len());
                 for (i, s) in list.iter().enumerate() {
-                    cards.push(self.source_row(format!("lg-{lg}-{i}").into(), s, false, nsfw_ids.contains(&s.id), cx));
+                    let lc = lib_counts.get(&s.id).copied().unwrap_or(0);
+                    cards.push(self.source_row(format!("lg-{lg}-{i}").into(), s, false, nsfw_ids.contains(&s.id), lc, cx));
                 }
                 body = body.child(Self::grid_rows(src_cols, cards));
             }
