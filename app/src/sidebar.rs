@@ -448,6 +448,11 @@ impl Root {
             })
             .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx)));
 
+        let brand_color = if crate::app_icon::uses_fixed_accent() {
+            if theme::is_light() { 0x6D28D9 } else { 0xA78BFA }
+        } else {
+            theme::accent()
+        };
         let brand = div()
             .flex()
             .items_center()
@@ -456,20 +461,23 @@ impl Root {
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .gap(u(10.))
-                    .when(!narrow, |d| d.px(u(2.)))
+                    .items_baseline()
+                    .gap_2()
+                    .when(!narrow, |d| d.px(u(8.)))
                     .child(
-                        gpui::img(crate::app_icon::active_image(96))
-                            .flex_none()
-                            .size(u(32.)),
+                        div()
+                            .font_family(crate::fonts::cjk())
+                            .font_weight(FontWeight::BLACK)
+                            .text_size(u(22.))
+                            .text_color(rgb(brand_color))
+                            .child("読"),
                     )
                     .when(!narrow, |d| {
                         d.child(
                             div()
                                 .font_family(crate::fonts::display())
                                 .font_weight(FontWeight::BLACK)
-                                .text_size(u(22.))
+                                .text_size(u(24.))
                                 .child("NANO+"),
                         )
                     }),
