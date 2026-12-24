@@ -1,13 +1,13 @@
 //! Komikku-style universal Feed: latest releases across all enabled sources in one view.
 
 use crate::browse::OpenManga;
-use crate::catalog::{chip, small_button};
+use crate::catalog::small_button;
 use crate::covers::{CARD_H, CARD_W, Covers, Fetch, cover, mark_in_library};
 use crate::global::SeeAll;
 use crate::images::ImageCache;
 use crate::registry::Registry;
 use crate::store::Store;
-use crate::{Source, heading, theme, u};
+use crate::{Source, heading, theme, u, ui};
 use gpui::{
     AnyElement, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement,
     ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
@@ -144,12 +144,17 @@ impl Feed {
         };
         let body: AnyElement = match &self.rows[i].1 {
             ShelfState::Loading => div()
-                .h(u(CARD * CARD_H / CARD_W + 24.))
                 .flex()
-                .items_center()
-                .text_size(u(13.))
-                .text_color(rgb(theme::faint()))
-                .child("Loading latest releases…")
+                .flex_col()
+                .gap(u(10.))
+                .child(div().text_size(u(12.)).font_family(crate::fonts::mono()).text_color(rgb(theme::faint())).child("Loading latest releases…"))
+                .child(
+                    div().flex().gap(u(14.)).overflow_hidden().children((0..6).map(|_| {
+                        div().w(u(CARD)).flex_none().flex().flex_col().gap(u(6.))
+                            .child(div().w(u(CARD)).h(u(CARD * CARD_H / CARD_W)).rounded(u(8.)).bg(rgb(theme::surface())).border_1().border_color(rgb(theme::rule())))
+                            .child(div().w(u(CARD * 0.72)).h(u(11.)).rounded(u(4.)).bg(rgb(theme::surface())))
+                    })),
+                )
                 .into_any_element(),
             ShelfState::Failed(e) => div()
                 .py(u(8.))
@@ -300,10 +305,10 @@ impl Render for Feed {
                 div()
                     .flex()
                     .flex_wrap()
-                    .items_end()
+                    .items_center()
                     .gap(u(12.))
                     .child(div().flex_1().min_w(u(200.)).child(heading("Feed", note)))
-                    .child(crate::catalog::chip("feed-hide", "Hide in library", self.store.read(cx).prefs().hide_library_feed)
+                    .child(ui::toggle_switch("feed-hide", self.store.read(cx).prefs().hide_library_feed, Some("Hide in library".into()))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.shelves = this.rows.iter().map(|_| ScrollHandle::new()).collect();
                             this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.hide_library_feed = !p.hide_library_feed));
@@ -316,14 +321,14 @@ impl Render for Feed {
                         .pt(u(14.))
                         .flex()
                         .flex_wrap()
-                        .gap(u(6.))
-                        .child(chip("feed-src-all", "All sources", self.filter_source.is_none()).on_click(cx.listener(|this, _, _, cx| {
+                        .gap(u(4.))
+                        .child(ui::scope_tab("feed-src-all", "All sources", None, self.filter_source.is_none()).on_click(cx.listener(|this, _, _, cx| {
                             this.filter_source = None;
                             cx.notify();
                         })))
                         .children(source_chips.into_iter().enumerate().map(|(ci, (sid, sname))| {
                             let on = self.filter_source.as_deref() == Some(sid.as_str());
-                            chip(("feed-src", ci), sname, on).on_click(cx.listener(move |this, _, _, cx| {
+                            ui::scope_tab(("feed-src", ci), sname, None, on).on_click(cx.listener(move |this, _, _, cx| {
                                 this.filter_source = if on { None } else { Some(sid.clone()) };
                                 cx.notify();
                             }))

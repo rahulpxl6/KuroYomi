@@ -273,6 +273,21 @@ impl Root {
                                 .when(empty, |d| d.child(div().p(u(24.)).flex().justify_center().text_color(rgb(theme::muted())).child("Nothing matches.")))
                                 .children(rows),
                         )
+                        .child(
+                            div()
+                                .px(u(12.))
+                                .py(u(8.))
+                                .border_t_1()
+                                .border_color(rgb(theme::rule()))
+                                .flex()
+                                .items_center()
+                                .gap(u(14.))
+                                .text_size(u(11.5))
+                                .text_color(rgb(theme::faint()))
+                                .child(div().flex().items_center().gap(u(5.)).child(crate::ui::kbd("↑↓")).child("Navigate"))
+                                .child(div().flex().items_center().gap(u(5.)).child(crate::ui::kbd("Enter")).child("Open"))
+                                .child(div().flex().items_center().gap(u(5.)).child(crate::ui::kbd("Esc")).child("Close")),
+                        )
                         .child(crate::scrollbar(p.scroll.clone())),
                 )
                 // Fades in and rises a little. The state is dropped while closed, so it plays on every open.

@@ -1436,32 +1436,35 @@ impl Library {
                     let exclude = !p.show_excluded_updates;
                     return div()
                         .px(u(PAD))
-                        .pt(u(32.))
+                        .pt(u(crate::ui::TOP_PAD))
+                        .pb(u(6.))
                         .flex()
-                        .flex_wrap()
-                        .items_end()
+                        .flex_col()
                         .gap(u(12.))
-                        .child(div().flex_1().min_w(u(200.)).child(heading("Updates", note)))
-                        .child(self.upcoming(cx))
-                        .child(chip("today-count", format!("Today [{count}]"), true))
-                        .child(chip("exclude-groups", "Filter excluded scanlators", exclude).on_click(cx.listener(move |this, _, _, cx| {
-                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.show_excluded_updates = exclude));
-                            this.relayout = true;
-                            cx.notify();
-                        })))
-                        .when(!self.error_rows.is_empty(), |d| d.child(
-                            small_button("update-errors", format!("Errors · {}", self.error_rows.len()), true)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.errors.open = true;
-                                    cx.notify();
-                                }))
-                        ))
                         .child(
                             div()
                                 .flex()
                                 .flex_wrap()
                                 .items_center()
-                                .gap(u(8.))
+                                .gap(u(10.))
+                                .child(div().flex_1().min_w(u(200.)).child(heading("Updates", note)))
+                                .child(crate::ui::badge_count(format!("Today {count}"), count > 0))
+                                .child(self.upcoming(cx))
+                                .when(!self.error_rows.is_empty(), |d| d.child(
+                                    crate::ui::action_button("update-errors", format!("Errors · {}", self.error_rows.len()), crate::ui::ButtonTone::Primary)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.errors.open = true;
+                                            cx.notify();
+                                        }))
+                                ))
+                                .child(self.update_picker(cx)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(u(10.))
                                 .child(self.updates_view_switch.render("updates-view", cx.listener(|this, i: &usize, _, cx| {
                                     this.updates_view_switch.pick(*i);
                                     let v = [UpdatesView::Compact, UpdatesView::Cards, UpdatesView::Grouped][*i];
@@ -1470,13 +1473,36 @@ impl Library {
                                     this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.updates_view = v.key().into()));
                                     cx.notify();
                                 })))
-                                .child(self.updates_switch.render("updates-filter", cx.listener(|this, i: &usize, _, cx| {
-                                    this.updates_switch.pick(*i);
-                                    this.updates_filter = [UpdatesFilter::All, UpdatesFilter::Unread, UpdatesFilter::Downloaded, UpdatesFilter::Bookmarked][*i];
-                                    this.relayout = true;
-                                    cx.notify();
-                                })))
-                                .child(self.update_picker(cx)),
+                                .child(div().w(px(1.)).h(u(20.)).bg(rgb(theme::rule())))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap(u(6.))
+                                        .children([
+                                            (UpdatesFilter::All, "All"),
+                                            (UpdatesFilter::Unread, "Unread"),
+                                            (UpdatesFilter::Downloaded, "Downloaded"),
+                                            (UpdatesFilter::Bookmarked, "Bookmarked"),
+                                        ].into_iter().enumerate().map(|(i, (f, label))| {
+                                            chip(SharedString::from(format!("upd-f-{label}")), label, self.updates_filter == f).on_click(cx.listener(move |this, _, _, cx| {
+                                                this.updates_switch.pick(i);
+                                                this.updates_filter = f;
+                                                this.relayout = true;
+                                                cx.notify();
+                                            }))
+                                        })),
+                                )
+                                .child(div().flex_1())
+                                .child(
+                                    crate::ui::toggle_switch("exclude-groups", exclude, Some("Filter excluded scanlators".into()))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.show_excluded_updates = exclude));
+                                            this.relayout = true;
+                                            cx.notify();
+                                        })),
+                                ),
                         )
                         .into_any_element();
                 }
@@ -1493,10 +1519,10 @@ impl Library {
                 };
                 div()
                     .px(u(PAD))
-                    .pt(u(32.))
+                    .pt(u(crate::ui::TOP_PAD))
                     .flex()
                     .flex_wrap()
-                    .items_end()
+                    .items_center()
                     .gap(u(12.))
                     .child(div().flex_1().min_w(u(200.)).child(heading("Library", note)))
                     .child(
@@ -1506,14 +1532,11 @@ impl Library {
                             .gap(u(8.))
                             .child(div().w(u(220.)).max_w_full().child(self.search.clone()))
                             .when(!self.shown.is_empty(), |d| {
-                                d.child(small_button("lib-random", "Random", false).h(u(34.)).rounded(u(17.)).on_click(cx.listener(|this, _, _, cx| this.open_random(cx))))
+                                d.child(small_button("lib-random", "Random", false).on_click(cx.listener(|this, _, _, cx| this.open_random(cx))))
                             })
                             .when(self.library_len > 0, |d| {
                                 d.child(
                                     small_button("lib-select", if self.bulk_mode { "Done" } else { "Select" }, self.bulk_mode)
-                                        .h(u(34.))
-                                        .rounded(u(17.))
-                                        .when(self.bulk_mode, |b| b.border_color(rgb(theme::accent())))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             if this.bulk_mode {
                                                 this.clear_bulk(cx);
@@ -1794,9 +1817,7 @@ impl Library {
             }
         }
         let all_on = self.category.is_none();
-        let all_chip = chip("cat-tab-all", format!("All · {}", self.library_len), all_on)
-            .h(u(30.))
-            .rounded(u(15.))
+        let all_chip = crate::ui::scope_tab("cat-tab-all", "All", Some(self.library_len), all_on)
             .on_click(cx.listener(|this, _, _, cx| {
                 this.category = None;
                 this.shelf_dirty = true;
@@ -1812,9 +1833,7 @@ impl Library {
             if filtering && !show_empty && n == 0 && !on {
                 return None;
             }
-            Some(chip(SharedString::from(format!("cat-tab-{i}")), format!("{} · {n}", c.name), on)
-                .h(u(30.))
-                .rounded(u(15.))
+            Some(crate::ui::scope_tab(SharedString::from(format!("cat-tab-{i}")), c.name.clone(), Some(n), on)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.category = Some(id);
                     this.shelf_dirty = true;
@@ -1870,17 +1889,11 @@ impl Library {
         let quick = [Filter::All, Filter::New, Filter::Done].map(|f| {
             let on = self.filter.state(f) != 0;
             chip(SharedString::from(format!("qf-{}", f.key())), self.filter.label(f), on)
-                .h(u(34.))
-                .px(u(14.))
-                .rounded(u(17.))
                 .on_click(cx.listener(move |this, _, _, cx| this.set_filter(f, cx)))
         });
         let dupe_count = self.dupe_count;
         let dupe_chip = (dupe_count > 0 || self.show_dupes).then(|| {
             chip("qf-dupes", format!("Duplicates · {dupe_count}"), self.show_dupes)
-                .h(u(34.))
-                .px(u(14.))
-                .rounded(u(17.))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.show_dupes = !this.show_dupes;
                     this.relayout = true;
@@ -1951,9 +1964,9 @@ impl Library {
         let label = if extra_on { format!("Filters · {count}") } else { "More filters".into() };
         let button = div()
             .id("lib-filter-btn")
-            .h(u(36.))
-            .px(u(14.))
-            .rounded(u(18.))
+            .h(u(crate::ui::CHIP_H))
+            .px(u(12.))
+            .rounded(u(crate::ui::CHIP_H / 2.))
             .border_1()
             .border_color(rgb(if extra_on { theme::accent() } else { theme::line() }))
             .flex()
@@ -2029,10 +2042,10 @@ impl Library {
     fn direction_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id("sort-direction")
-            .h(u(36.))
-            .px(u(14.))
+            .h(u(crate::ui::CHIP_H))
+            .px(u(12.))
             .flex_none()
-            .rounded(u(18.))
+            .rounded(u(crate::ui::CHIP_H / 2.))
             .border_1()
             .border_color(rgb(theme::line()))
             .flex()
@@ -2054,10 +2067,10 @@ impl Library {
         let open = self.sort_open;
         let button = div()
             .id("sort")
-            .h(u(36.))
+            .h(u(crate::ui::CHIP_H))
             .w(u(148.))
-            .px(u(14.))
-            .rounded(u(18.))
+            .px(u(12.))
+            .rounded(u(crate::ui::CHIP_H / 2.))
             .border_1()
             .border_color(rgb(theme::line()))
             .flex()
@@ -2129,9 +2142,9 @@ impl Library {
         let open = self.display_open;
         let button = div()
             .id("display-btn")
-            .h(u(36.))
-            .px(u(14.))
-            .rounded(u(18.))
+            .h(u(crate::ui::CHIP_H))
+            .px(u(12.))
+            .rounded(u(crate::ui::CHIP_H / 2.))
             .border_1()
             .border_color(rgb(theme::line()))
             .flex()
@@ -3252,7 +3265,7 @@ impl Render for Library {
                     }
                 } else {
                     let avail = self.width / crate::zoom() - 2. * PAD;
-                    let cols = ((avail + 12.) / 472.).floor().max(1.) as usize;
+                    let cols = ((avail + 12.) / 380.).floor().max(1.) as usize;
                     self.drop_w = (avail - 12. * (cols - 1) as f32) / cols as f32;
                     let mut pos = 0;
                     while pos < filtered_drop_indices.len() {

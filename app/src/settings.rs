@@ -227,7 +227,7 @@ impl Settings {
             input
         };
         let cfg = store.read(cx).sync_config().clone();
-        let sync_host = field("http://192.168.0.3:8282", &cfg.host, cx);
+        let sync_host = field("http://your-server:8282", &cfg.host, cx);
         let sync_key = field("Enter API key", &cfg.key, cx);
         sync_key.update(cx, |i, _| i.secret = true);
         let url = store.read(cx).solver_url().to_string();
@@ -1033,13 +1033,15 @@ impl Render for Settings {
                     .child(action("add-category", "", "Add", false).on_click(cx.listener(|this, _, _, cx| this.add_category(cx)))),
             );
         let auto = self.store.read(cx).prefs().auto_download;
-        let auto_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
-            small_button(id, label, auto == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.auto_download = value)))
-        };
         let downloads = row(
             "Download new chapters",
-            format!("Downloads new library chapters to {folder}.{}", size_note(usage.map(|u| u.0))),
-            div().child(auto_chip("auto-off", "Off", false, self.store.clone())).child(auto_chip("auto-on", "On", true, self.store.clone())),
+            format!("Save new library chapters for offline reading.{}", size_note(usage.map(|u| u.0))),
+            div().child(
+                crate::ui::toggle_switch("auto-download-sw", auto, None).on_click({
+                    let store = self.store.clone();
+                    move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.auto_download = !auto))
+                }),
+            ),
         );
         let (custom, format) = { let p = self.store.read(cx).prefs(); (!p.download_dir.is_empty(), p.download_format) };
         let format_chip = |id: &'static str, label: &'static str, value: crate::downloads::Format, store: Entity<Store>| {
@@ -1076,16 +1078,18 @@ impl Render for Settings {
         let auto_delete_row = row(
             "Auto-delete read chapters",
             "Remove downloaded chapter files automatically after you finish reading them.",
-            div()
-                .child(small_button("adel-off", "Off", !auto_del).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.auto_delete_read = false)) }))
-                .child(small_button("adel-on", "On", auto_del).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.auto_delete_read = true)) })),
+            div().child(crate::ui::toggle_switch("adel-sw", auto_del, None).on_click({
+                let store = self.store.clone();
+                move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.auto_delete_read = !auto_del))
+            })),
         );
         let auto_delete_keep_row = row(
             "Keep bookmarked chapters",
             "Skip auto-deletion when a chapter is bookmarked.",
-            div()
-                .child(small_button("adel-keep-off", "Off", !auto_del_keep).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.auto_delete_keep_bookmarked = false)) }))
-                .child(small_button("adel-keep-on", "On", auto_del_keep).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.auto_delete_keep_bookmarked = true)) })),
+            div().child(crate::ui::toggle_switch("adel-keep-sw", auto_del_keep, None).on_click({
+                let store = self.store.clone();
+                move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.auto_delete_keep_bookmarked = !auto_del_keep))
+            })),
         );
         let kind = row(
             "Download format",
@@ -1093,14 +1097,13 @@ impl Render for Settings {
             div().child(format_chip("format-pages", "Pages", crate::downloads::Format::Pages, self.store.clone())).child(format_chip("format-cbz", "CBZ", crate::downloads::Format::Cbz, self.store.clone())),
         );
         let badge_on = self.store.read(cx).prefs().download_badge;
-        let badge_chip = |id: &'static str, label: &'static str, value: bool| {
-            let store = self.store.clone();
-            small_button(id, label, badge_on == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.download_badge = value)))
-        };
         let badge = row(
             "Download badge",
             "Show how many chapters are downloaded on each Library cover.",
-            div().child(badge_chip("badge-off", "Off", false)).child(badge_chip("badge-on", "On", true)),
+            div().child(crate::ui::toggle_switch("badge-sw", badge_on, None).on_click({
+                let store = self.store.clone();
+                move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.download_badge = !badge_on))
+            })),
         );
         let nsfw = self.store.read(cx).prefs().nsfw;
         let toggle = |id: &'static str, title: &'static str, note: &'static str, on: bool, locked: bool, nested: bool, flip: fn(&mut crate::store::Nsfw), store: Entity<Store>| {
@@ -1201,21 +1204,22 @@ impl Render for Settings {
             .child(div().flex().flex_wrap().gap(u(8.)).children(start_chips));
         let prefs = self.store.read(cx).prefs();
         let src_badge = prefs.show_source_badge;
+        let mark_dups = prefs.mark_duplicates_read;
         let mark_duplicates_read = row(
             "Mark duplicate chapters read",
             "Mark matching releases by other scanlators when you finish a chapter or mark it read.",
-            div().children([false, true].into_iter().map(|on| {
+            div().child(crate::ui::toggle_switch("mark_duplicates_read", mark_dups, None).on_click({
                 let store = self.store.clone();
-                small_button(("mark_duplicates_read", on as usize), if on { "On" } else { "Off" }, prefs.mark_duplicates_read == on)
-                    .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.mark_duplicates_read = on)))
+                move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.mark_duplicates_read = !mark_dups))
             })),
         );
         let source_badges = row(
             "Source badges",
             "Show a circular source icon on Library covers.",
-            div()
-                .child(small_button("src-badge-off", "Off", !src_badge).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.show_source_badge = false)) }))
-                .child(small_button("src-badge-on", "On", src_badge).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.show_source_badge = true)) })),
+            div().child(crate::ui::toggle_switch("src-badge-sw", src_badge, None).on_click({
+                let store = self.store.clone();
+                move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.show_source_badge = !src_badge))
+            })),
         );
         let (hide_unread, show_lang, show_status, scan_disp, auto_link, auto_up_h, skip_comp, skip_unr, skip_ns, local_custom, pin_set) = {
             let p = self.store.read(cx).prefs();
@@ -1243,9 +1247,10 @@ impl Render for Settings {
         let auto_link_row = row(
             "Auto-link tracker",
             "Open the tracking picker automatically when adding a new series to your library.",
-            div()
-                .child(small_button("alink-off", "Off", !auto_link).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.auto_link_tracker = false)) }))
-                .child(small_button("alink-on", "On", auto_link).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.auto_link_tracker = true)) })),
+            div().child(crate::ui::toggle_switch("alink-sw", auto_link, None).on_click({
+                let store = self.store.clone();
+                move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.auto_link_tracker = !auto_link))
+            })),
         );
         let auto_update_row = row(
             "Automatic library refresh",
@@ -1325,13 +1330,13 @@ impl Render for Settings {
             div().child(layout_chip("layout-single", "Single", false, self.store.clone())).child(layout_chip("layout-double", "Double", true, self.store.clone())),
         );
         let shifted = prefs.shift_pages;
-        let shift_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
-            small_button(id, label, shifted == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.shift_pages = value)))
-        };
         let page_offset = row(
             "Page offset",
             "Show the first page alone in double mode, which moves every pair after it by one. Press O in the reader to toggle.",
-            div().child(shift_chip("offset-off", "Off", false, self.store.clone())).child(shift_chip("offset-on", "On", true, self.store.clone())),
+            div().child(crate::ui::toggle_switch("offset-sw", shifted, None).on_click({
+                let store = self.store.clone();
+                move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.shift_pages = !shifted))
+            })),
         );
         let gap = prefs.page_gap;
         let gap_chips: Vec<_> = crate::reader::PAGE_GAPS
@@ -1432,14 +1437,12 @@ impl Render for Settings {
         let reader_hud = row(
             "Page indicator HUD",
             "Keep a minimal page number and clock pill in the corner while reading. Press H to toggle.",
-            div()
-                .child(small_button("hud-off", "Off", !hud_on).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_hud = false)) }))
-                .child(small_button("hud-on", "On", hud_on).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_hud = true)) })),
+            div().child(crate::ui::toggle_switch("hud-sw", hud_on, None).on_click({
+                let store = self.store.clone();
+                move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_hud = !hud_on))
+            })),
         );
         let full = prefs.reader_fullscreen;
-        let full_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
-            small_button(id, label, full == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_fullscreen = value)))
-        };
         let (crop_b, split_w, keep_z, z_start, preload_n, mark_pct, side_pad, dis_vzoom, warm_str, skip_read_ch, skip_filt_ch) = {
             let p = self.store.read(cx).prefs();
             (p.reader_crop_borders, p.reader_split_wide, p.reader_keep_zoom, p.reader_zoom_start.clone(), p.reader_preload, p.reader_mark_read_pct, p.reader_side_padding, p.reader_disable_vertical_zoom, p.reader_warm_strength, p.reader_skip_read, p.reader_skip_filtered)
@@ -1447,16 +1450,18 @@ impl Render for Settings {
         let crop_row = row(
             "Crop white/black borders",
             "Automatically trim uniform outer margins around manga pages.",
-            div()
-                .child(small_button("crop-off", "Off", !crop_b).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_crop_borders = false)) }))
-                .child(small_button("crop-on", "On", crop_b).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_crop_borders = true)) })),
+            div().child(crate::ui::toggle_switch("crop-sw", crop_b, None).on_click({
+                let store = self.store.clone();
+                move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_crop_borders = !crop_b))
+            })),
         );
         let split_row = row(
             "Split wide spreads",
             "Show double-page scans as two separate halves in single-page mode, respecting RTL/LTR.",
-            div()
-                .child(small_button("split-off", "Off", !split_w).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_split_wide = false)) }))
-                .child(small_button("split-on", "On", split_w).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_split_wide = true)) })),
+            div().child(crate::ui::toggle_switch("split-sw", split_w, None).on_click({
+                let store = self.store.clone();
+                move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_split_wide = !split_w))
+            })),
         );
         let zoom_start_row = row(
             "Zoom start position",
@@ -1470,9 +1475,10 @@ impl Render for Settings {
         let keep_zoom_row = row(
             "Keep zoom across pages",
             "Preserve your current zoom level when turning pages.",
-            div()
-                .child(small_button("kz-off", "Off", !keep_z).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_keep_zoom = false)) }))
-                .child(small_button("kz-on", "On", keep_z).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_keep_zoom = true)) })),
+            div().child(crate::ui::toggle_switch("kz-sw", keep_z, None).on_click({
+                let store = self.store.clone();
+                move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_keep_zoom = !keep_z))
+            })),
         );
         let preload_eff = if preload_n == 0 { 3 } else { preload_n };
         let preload_row = row(
@@ -1506,9 +1512,10 @@ impl Render for Settings {
         let vzoom_row = row(
             "Disable vertical zoom",
             "Ignore accidental zoom keys while reading long strips vertically.",
-            div()
-                .child(small_button("vz-off", "Off", !dis_vzoom).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_disable_vertical_zoom = false)) }))
-                .child(small_button("vz-on", "On", dis_vzoom).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_disable_vertical_zoom = true)) })),
+            div().child(crate::ui::toggle_switch("vz-sw", dis_vzoom, None).on_click({
+                let store = self.store.clone();
+                move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_disable_vertical_zoom = !dis_vzoom))
+            })),
         );
         let warm_eff = if warm_str == 0 { 28 } else { warm_str };
         let warm_row = (r_tint == "warm").then(|| row(
@@ -1521,11 +1528,15 @@ impl Render for Settings {
             })),
         ));
         let toggle = |title: &'static str, note: &'static str, active: bool, edit: fn(&mut crate::store::Prefs, bool)| {
-            row(title, note, div().children([false, true].map(|value| {
-                let store = self.store.clone();
-                small_button((title, value as usize), if value { "On" } else { "Off" }, value == active)
-                    .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| edit(p, value))))
-            })))
+            let store = self.store.clone();
+            row(
+                title,
+                note,
+                div().child(
+                    crate::ui::toggle_switch(title, active, None)
+                        .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| edit(p, !active)))),
+                ),
+            )
         };
         let fetch_metadata = toggle("Fetch metadata", "Load series details when adding from browse.", !prefs.skip_fetch_metadata, |p, v| p.skip_fetch_metadata = !v);
         let fetch_chapters = toggle("Fetch chapters", "Load the chapter list when adding from browse.", !prefs.skip_fetch_chapters, |p, v| p.skip_fetch_chapters = !v);
@@ -1544,13 +1555,13 @@ impl Render for Settings {
                 small_button(("ahead", n as usize), label, prefs.download_ahead == n)
                     .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.download_ahead = n)))
             })));
+        let skip_dups = prefs.reader_skip_duplicates;
         let reader_skip_duplicates = row(
             "Skip duplicate chapters",
             "Follow one scanlator per chapter number when moving through the series.",
-            div().children([false, true].into_iter().map(|on| {
+            div().child(crate::ui::toggle_switch("reader_skip_duplicates", skip_dups, None).on_click({
                 let store = self.store.clone();
-                small_button(("reader_skip_duplicates", on as usize), if on { "On" } else { "Off" }, prefs.reader_skip_duplicates == on)
-                    .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_skip_duplicates = on)))
+                move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_skip_duplicates = !skip_dups))
             })),
         );
         let skip_row = row(
@@ -1563,16 +1574,19 @@ impl Render for Settings {
         let fullscreen = row(
             "Fullscreen reader",
             "Go fullscreen when a chapter opens, and back when it closes. Press F in the reader to toggle it.",
-            div().child(full_chip("full-off", "Off", false, self.store.clone())).child(full_chip("full-on", "On", true, self.store.clone())),
+            div().child(crate::ui::toggle_switch("full-sw", full, None).on_click({
+                let store = self.store.clone();
+                move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_fullscreen = !full))
+            })),
         );
         let incog = self.store.read(cx).prefs().incognito;
-        let incog_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
-            small_button(id, label, incog == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.incognito = value)))
-        };
         let incognito = row(
             "Incognito mode",
             format!("Reading isn't saved to history, progress or trackers. Turns off when {} closes.", crate::ui::APP_NAME),
-            div().child(incog_chip("incog-off", "Off", false, self.store.clone())).child(incog_chip("incog-on", "On", true, self.store.clone())),
+            div().child(crate::ui::toggle_switch("incog-sw", incog, None).on_click({
+                let store = self.store.clone();
+                move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.incognito = !incog))
+            })),
         );
         let (theme_id, accent_id, adaptive_on) = {
             let p = self.store.read(cx).prefs();
@@ -1752,18 +1766,19 @@ impl Render for Settings {
         let adaptive_row = row(
             "Cover-adaptive accent",
             "Tint each series page’s buttons and links with a colour sampled from its cover.",
-            div()
-                .child(small_button("adaptive-off", "Off", !adaptive_on).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.adaptive_accent = false)) }))
-                .child(small_button("adaptive-on", "On", adaptive_on).on_click({ let store = self.store.clone(); move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.adaptive_accent = true)) })),
+            div().child(crate::ui::toggle_switch("adaptive-sw", adaptive_on, None).on_click({
+                let store = self.store.clone();
+                move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.adaptive_accent = !adaptive_on))
+            })),
         );
         let no_hero = self.store.read(cx).prefs().hide_cover_hero;
-        let hero_chip = |id: &'static str, label: &'static str, value: bool, store: Entity<Store>| {
-            small_button(id, label, no_hero == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.hide_cover_hero = value)))
-        };
         let series_page = row(
             "Cover backdrop",
             "Show the cover, blurred and faded, behind the top of a series page.",
-            div().child(hero_chip("hero-off", "Off", true, self.store.clone())).child(hero_chip("hero-on", "On", false, self.store.clone())),
+            div().child(crate::ui::toggle_switch("hero-sw", !no_hero, None).on_click({
+                let store = self.store.clone();
+                move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.hide_cover_hero = !no_hero))
+            })),
         );
 
         let updates = {
@@ -1771,10 +1786,6 @@ impl Render for Settings {
             let off = s.prefs().updates_off;
             let (found, note) = (s.update.clone(), s.update_note);
             let have = crate::update::current().map(|v| v.to_string()).unwrap_or_default();
-            let chip = |id: &'static str, label: &'static str, value: bool| {
-                let store = self.store.clone();
-                small_button(id, label, off == value).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.updates_off = value)))
-            };
             let status = match &found {
                 Some(u) => format!("{} {} is available", crate::ui::APP_NAME, u.version),
                 None if note.is_empty() => format!("You have {} {have}", crate::ui::APP_NAME),
@@ -1785,7 +1796,10 @@ impl Render for Settings {
                 row(
                     "Check for updates",
                     format!("Look for a new {} release when the app starts, at most once a day. A banner links to the download. Nothing is installed for you.", crate::ui::APP_NAME),
-                    div().child(chip("updates-off", "Off", true)).child(chip("updates-on", "On", false)),
+                    div().child(crate::ui::toggle_switch("updates-sw", !off, None).on_click({
+                        let store = self.store.clone();
+                        move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.updates_off = !off))
+                    })),
                 )
                 .into_any_element(),
                 div()
@@ -2157,7 +2171,7 @@ impl Render for Settings {
                     .flex_wrap()
                     .items_center()
                     .gap_4()
-                    .child(label("App folders", "Press Ctrl+/ (or Cmd+/) anytime to view keyboard shortcuts.").min_w(u(240.)))
+                    .child(label("App folders", "Open data, downloads, local source, or fonts folders.").min_w(u(240.)))
                     .child(
                         div()
                             .flex_none()
@@ -2186,17 +2200,18 @@ impl Render for Settings {
         let pure_black_row = row(
             "Pure black dark mode",
             "Use true black (#000000) backgrounds with any dark theme while keeping its accent and text colours.",
-            div().children([false, true].map(|value| {
+            div().child(crate::ui::toggle_switch("pure-black-sw", pure_black_on, None).on_click({
                 let store = self.store.clone();
-                small_button(("pure-black", value as usize), if value { "On" } else { "Off" }, value == pure_black_on).on_click(move |_, _, cx| {
+                move |_, _, cx| {
+                    let next = !pure_black_on;
                     let (t, a) = store.update(cx, |s, cx| {
-                        s.edit_prefs(cx, |p| p.pure_black = value);
+                        s.edit_prefs(cx, |p| p.pure_black = next);
                         (s.prefs().theme.clone(), s.prefs().accent.clone())
                     });
-                    theme::set_pure_black(value);
+                    theme::set_pure_black(next);
                     theme::apply(&t, &a);
                     cx.refresh_windows();
-                })
+                }
             })),
         );
         let rel_ts = self.store.read(cx).prefs().relative_timestamps;

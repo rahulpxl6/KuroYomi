@@ -1089,8 +1089,8 @@ impl Root {
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .child(div().font_family(fonts::display()).text_size(u(20.)).font_weight(FontWeight::SEMIBOLD).child("Keyboard shortcuts"))
-                                .child(div().id("shortcuts-close").px(u(8.)).py(u(3.)).rounded(u(6.)).cursor_pointer().text_color(rgb(theme::muted())).hover(|s| s.bg(rgb(theme::hover()))).child("Esc").on_click(cx.listener(|this, _, _, cx| {
+                                .child(div().font_family(fonts::display()).font_weight(FontWeight::EXTRA_BOLD).text_size(u(22.)).child("KEYBOARD SHORTCUTS"))
+                                .child(div().id("shortcuts-close").cursor_pointer().child(ui::kbd("Esc")).on_click(cx.listener(|this, _, _, cx| {
                                     this.shortcuts_open = false;
                                     cx.notify();
                                 }))),
@@ -1178,9 +1178,9 @@ impl Root {
                     .child(
                         div()
                             .id("browse-global-search")
-                            .h(u(40.))
-                            .px(u(16.))
-                            .rounded(u(20.))
+                            .h(u(ui::CTRL_H))
+                            .px(u(14.))
+                            .rounded(u(ui::CTRL_H / 2.))
                             .border_1()
                             .border_color(rgb(theme::line()))
                             .bg(rgb(theme::surface()))

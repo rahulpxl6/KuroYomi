@@ -173,7 +173,7 @@ impl History {
             ("Unfinished chapter", self.filters.chapter),
             ("Non-library", self.filters.outside),
         ];
-        div().px(u(PAD)).pb(u(12.)).flex().flex_wrap().gap(u(7.)).items_center()
+        div().px(u(PAD)).pb(u(12.)).flex().flex_wrap().gap(u(6.)).items_center()
             .children(filters.into_iter().enumerate().map(|(i, (label, on))| {
                 chip(label, label, on).on_click(cx.listener(move |this, _, _, cx| {
                     match i {
@@ -184,33 +184,27 @@ impl History {
                     cx.notify();
                 }))
             }))
-            .child(small_button("hist-select", if self.selecting { "Cancel" } else { "Select" }, false)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.selected.clear();
-                    this.confirm_clear = None;
-                    this.selecting = !this.selecting;
-                    cx.notify();
-                })))
             .when(self.selecting, |d| {
-                d.child(small_button("hist-all", "Select shown", false)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.selected = this.shown.iter().copied().collect();
-                        this.confirm_clear = None;
-                        cx.notify();
-                    })))
-                .child(small_button("hist-invert", "Invert", false)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let shown = this.shown.clone();
-                        for i in shown {
-                            if !this.selected.remove(&i) {
-                                this.selected.insert(i);
+                d.child(div().w(u(8.)))
+                    .child(crate::ui::action_button_compact("hist-all", "Select shown", crate::ui::ButtonTone::Secondary)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.selected = this.shown.iter().copied().collect();
+                            this.confirm_clear = None;
+                            cx.notify();
+                        })))
+                    .child(crate::ui::action_button_compact("hist-invert", "Invert", crate::ui::ButtonTone::Secondary)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let shown = this.shown.clone();
+                            for i in shown {
+                                if !this.selected.remove(&i) {
+                                    this.selected.insert(i);
+                                }
                             }
-                        }
-                        this.confirm_clear = None;
-                        cx.notify();
-                    })))
+                            this.confirm_clear = None;
+                            cx.notify();
+                        })))
             })
-            .when(self.delete_error, |d| d.child("Could not remove history. Try again."))
+            .when(self.delete_error, |d| d.child(div().text_size(u(12.5)).text_color(rgb(theme::accent_text())).child("Could not remove history. Try again.")))
             .into_any_element()
     }
 
@@ -475,8 +469,11 @@ impl History {
                         .child(div().w(u(140.)).flex_none().truncate().text_size(u(12.5)).text_color(rgb(theme::muted())).child(source_name))
                         .child(
                             div()
-                                .w(u(130.))
+                                .w(u(188.))
                                 .flex_none()
+                                .flex()
+                                .justify_end()
+                                .whitespace_nowrap()
                                 .font_family(crate::fonts::mono())
                                 .text_size(u(12.))
                                 .text_color(rgb(theme::faint()))
@@ -552,8 +549,11 @@ impl History {
                     .child(div().w(u(140.)).flex_none().truncate().text_size(u(12.5)).text_color(rgb(theme::muted())).child(s.source_name.clone()))
                     .child(
                         div()
-                            .w(u(130.))
+                            .w(u(188.))
                             .flex_none()
+                            .flex()
+                            .justify_end()
+                            .whitespace_nowrap()
                             .font_family(crate::fonts::mono())
                             .text_size(u(12.))
                             .text_color(rgb(theme::faint()))
@@ -718,11 +718,11 @@ impl Render for History {
                     .pb(u(12.))
                     .flex()
                     .flex_wrap()
-                    .items_end()
-                    .gap(u(12.))
+                    .items_center()
+                    .gap(u(10.))
                     .child(div().flex_1().min_w(u(180.)).child(heading("History", note)))
                     .when(total > 0, |d| {
-                        d.child(div().w(u(240.)).max_w_full().child(self.search.clone()))
+                        d.child(div().w(u(220.)).max_w_full().child(self.search.clone()))
                             .child(self.view_mode.render("history-view-mode", cx.listener(|this, i: &usize, _, cx| {
                                 this.view_mode.pick(*i);
                                 this.selecting = false;
@@ -740,15 +740,21 @@ impl Render for History {
                                     cx.notify();
                                 })))
                             })
+                            .child(small_button("hist-select", if self.selecting { "Done" } else { "Select" }, self.selecting)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.selected.clear();
+                                    this.confirm_clear = None;
+                                    this.selecting = !this.selecting;
+                                    cx.notify();
+                                })))
                             .when(!self.selecting || !self.selected.is_empty(), |d| d.child(
-                                crate::catalog::small_button(
+                                crate::ui::action_button(
                                     "clear-history",
-                                    if confirming { "Click again to remove".to_owned() }
-                                    else if self.selecting { format!("Delete selected ({})", self.selected.len()) }
-                                    else { "Clear all".to_owned() },
-                                    confirming,
+                                    if confirming { "Click again" }
+                                    else if self.selecting { "Delete selected" }
+                                    else { "Clear all" },
+                                    if confirming { crate::ui::ButtonTone::Primary } else { crate::ui::ButtonTone::Danger },
                                 )
-                                .when(confirming, |d| d.border_color(rgb(theme::accent())))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     if this.confirm_clear.take().is_some_and(|t| t.elapsed() <= CONFIRM_FOR) {
                                         if this.selecting { return this.delete_selection(cx) }

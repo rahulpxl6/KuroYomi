@@ -1540,26 +1540,29 @@ impl MangaView {
         let oldest_first = self.store.read(cx).prefs().chapters_oldest_first;
         let sort = div()
             .id("sort-chapters")
-            .h(u(40.))
-            .px(u(14.))
-            .rounded(u(20.))
+            .h(u(crate::ui::BTN_H))
+            .px(u(12.))
+            .rounded(u(crate::ui::BTN_H / 2.))
             .border_1()
             .border_color(rgb(theme::line()))
+            .bg(rgb(theme::surface()))
             .flex()
             .items_center()
-            .text_size(u(12.5))
+            .text_size(u(12.))
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(theme::surface())))
+            .hover(|s| s.bg(rgb(theme::hover())))
             .child(if oldest_first { "Oldest" } else { "Newest" })
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.chapters_oldest_first = !oldest_first));
                 this.list.remeasure();
             }));
         let select_btn = (!self.visible.is_empty()).then(|| {
-            crate::catalog::small_button("ch-select-toggle", if self.select_mode { "Done" } else { "Select" }, self.select_mode)
-                .h(u(40.))
-                .rounded(u(20.))
-                .on_click(cx.listener(|this, _, _, cx| {
+            crate::ui::action_button_compact(
+                "ch-select-toggle",
+                if self.select_mode { "Done" } else { "Select" },
+                if self.select_mode { crate::ui::ButtonTone::AccentText } else { crate::ui::ButtonTone::Secondary },
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
                     if this.select_mode {
                         this.clear_chapter_selection(cx);
                     } else {
@@ -1569,6 +1572,7 @@ impl MangaView {
                 }))
         });
         let accent = self.accent_color(cx);
+        let accent_text = self.accent_text_color(cx);
         let prefs = self.store.read(cx).prefs();
         let numbers = prefs.chapter_numbers;
         let saved_default = self.ch_filter.label() == prefs.chapter_filter;
@@ -1580,8 +1584,8 @@ impl MangaView {
             .child(
                 div().w_full().flex().flex_wrap().gap(u(6.)).children(ChapterFilter::ALL.map(|f| {
                     let on = self.ch_filter == f;
-                    crate::catalog::chip(SharedString::from(format!("chf-{}", f.label())), f.label(), on)
-                        .when(on, |d| d.bg(rgb(accent)).border_color(rgb(accent)).text_color(rgb(theme::on(accent))))
+                    crate::ui::filter_chip_compact(SharedString::from(format!("chf-{}", f.label())), f.label(), on)
+                        .when(on, |d| d.bg(rgb(theme::mix(theme::bg(), accent, 0.2))).border_color(rgb(accent)).text_color(rgb(accent_text)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.ch_filter = f;
                             this.changed(cx);
@@ -1595,7 +1599,7 @@ impl MangaView {
                     .items_center()
                     .gap(u(6.))
                     .children([(false, "Source title"), (true, "Ch. number")].map(|(value, label)| {
-                        crate::catalog::chip(label, label, value == numbers)
+                        crate::ui::filter_chip_compact(label, label, value == numbers)
                             .px(u(8.))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.chapter_numbers = value));
@@ -1603,14 +1607,14 @@ impl MangaView {
                             }))
                     }))
                     .child(div().flex_1())
-                    .child(crate::catalog::chip("ch-default", "Set default", saved_default)
+                    .child(crate::ui::action_button_compact("ch-default", "Set default", if saved_default { crate::ui::ButtonTone::AccentText } else { crate::ui::ButtonTone::Secondary })
                         .px(u(8.))
                         .on_click(cx.listener(|this, _, _, cx| {
                             let label = this.ch_filter.label();
                             this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.chapter_filter = label.into()));
                             this.changed(cx);
                         })))
-                    .child(crate::catalog::chip("ch-reset", "Reset", false)
+                    .child(crate::ui::action_button_compact("ch-reset", "Reset", crate::ui::ButtonTone::Secondary)
                         .px(u(8.))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.ch_filter = ChapterFilter::All;
@@ -1634,10 +1638,10 @@ impl MangaView {
                         div()
                             .w_full()
                             .flex()
-                            .items_end()
+                            .items_center()
                             .gap_3()
                             .child(div().flex_1().min_w_0().child(heading("Chapters", note)))
-                            .child(div().flex().items_end().gap(u(6.)).children(download).children(select_btn).child(sort)),
+                            .child(div().flex().items_center().gap(u(6.)).children(download).children(select_btn).child(sort)),
                     )
                     .child(div().w_full().flex().items_center().gap(u(8.)).child(div().flex_1().min_w_0().child(self.search.clone())).children(picker))
                     .child(filter_chips),
@@ -1655,10 +1659,10 @@ impl MangaView {
         };
         let button = div()
             .id("scanlators")
-            .h(u(40.))
+            .h(u(crate::ui::CTRL_H))
             .max_w(u(280.))
-            .px(u(16.))
-            .rounded(u(20.))
+            .px(u(14.))
+            .rounded(u(crate::ui::CTRL_H / 2.))
             .border_1()
             .border_color(rgb(theme::line()))
             .flex()

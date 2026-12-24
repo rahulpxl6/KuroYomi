@@ -86,7 +86,7 @@ impl Library {
     pub(super) fn group_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let mut row = div().flex().flex_wrap().items_center().gap(u(6.))
             .child(Self::section_title("GROUP"))
-            .children(Group::ALL.map(|g| chip(g.label(), g.label(), self.group == g)
+            .children(Group::ALL.map(|g| crate::ui::scope_tab(g.label(), g.label(), None, self.group == g)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.group = g;
                     this.shelf_dirty = true;
@@ -109,7 +109,7 @@ impl Library {
             let buttons = std::iter::once((("All", ""), counts.values().sum())).chain(counts)
                 .enumerate().map(|(i, ((label, key), n))| {
                     let key = key.to_owned();
-                    chip(("group-choice", i), format!("{label} · {n}"), self.group_key == key)
+                    crate::ui::scope_tab(("group-choice", i), label, Some(n), self.group_key == key)
                         .flex_none().on_click(cx.listener(move |this, _, _, cx| {
                             this.group_key = key.clone();
                             this.shelf_dirty = true;
@@ -118,7 +118,7 @@ impl Library {
                             cx.notify();
                         }))
                 });
-            row = row.child(div().id("groups").w_full().flex().gap(u(6.)).overflow_x_scroll()
+            row = row.child(div().id("groups").w_full().flex().gap(u(4.)).overflow_x_scroll()
                 .restrict_scroll_to_axis().track_scroll(&self.cat_scroll).children(buttons));
         }
         row.into_any_element()
