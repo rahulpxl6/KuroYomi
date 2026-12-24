@@ -91,33 +91,49 @@ impl GlobalSearch {
         self.scroll = ScrollHandle::new();
         self.shelves = sources.iter().map(|_| ScrollHandle::new()).collect();
         self.slides.clear();
-        // All at once, so slow sites don't hold up the rest.
-        for (i, source) in sources.into_iter().enumerate() {
+        // Bounded concurrency (5 workers) so large extension sets don't spike memory or get rate-limited.
+        let queue = std::sync::Arc::new(std::sync::Mutex::new(
+            sources.into_iter().enumerate().collect::<std::collections::VecDeque<_>>(),
+        ));
+        let workers = queue.lock().unwrap_or_else(|e| e.into_inner()).len().min(5);
+        for _ in 0..workers {
+            let queue = queue.clone();
             let query = query.clone();
             cx.spawn(async move |this, cx| {
-                let result = if source.id == crate::local::SOURCE_ID {
-                    let dir = this.read_with(cx, |this, cx| this.store.read(cx).local_dir()).ok();
-                    let Some(dir) = dir else { return };
-                    let q = query.to_lowercase();
-                    let mangas = cx.background_executor().spawn(async move {
-                        crate::local::list_series(&dir).into_iter()
-                            .filter(|m| m["title"].as_str().unwrap_or_default().to_lowercase().contains(&q))
-                            .collect::<Vec<_>>()
-                    }).await;
-                    Ok(json!({ "mangas": mangas }))
-                } else {
-                    source.call(cx, "search", json!({ "page": 1, "query": query })).await
-                };
-                let _ = this.update(cx, |this, cx| {
-                    if this.generation != generation {
-                        return;
-                    }
-                    this.rows[i].1 = match result {
-                        Ok(v) => Results::Found(v["mangas"].as_array().cloned().unwrap_or_default()),
-                        Err(e) => Results::Failed(e),
+                loop {
+                    let next = {
+                        let Ok(mut q) = queue.lock() else { break };
+                        q.pop_front()
                     };
-                    cx.notify();
-                });
+                    let Some((i, source)) = next else { break };
+                    let stale = this.read_with(cx, |this, _| this.generation != generation).unwrap_or(true);
+                    if stale {
+                        break;
+                    }
+                    let result = if source.id == crate::local::SOURCE_ID {
+                        let dir = this.read_with(cx, |this, cx| this.store.read(cx).local_dir()).ok();
+                        let Some(dir) = dir else { continue };
+                        let q = query.to_lowercase();
+                        let mangas = cx.background_executor().spawn(async move {
+                            crate::local::list_series(&dir).into_iter()
+                                .filter(|m| m["title"].as_str().unwrap_or_default().to_lowercase().contains(&q))
+                                .collect::<Vec<_>>()
+                        }).await;
+                        Ok(json!({ "mangas": mangas }))
+                    } else {
+                        source.call(cx, "search", json!({ "page": 1, "query": query })).await
+                    };
+                    let _ = this.update(cx, |this, cx| {
+                        if this.generation != generation {
+                            return;
+                        }
+                        this.rows[i].1 = match result {
+                            Ok(v) => Results::Found(v["mangas"].as_array().cloned().unwrap_or_default()),
+                            Err(e) => Results::Failed(e),
+                        };
+                        cx.notify();
+                    });
+                }
             })
             .detach();
         }

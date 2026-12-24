@@ -145,6 +145,18 @@ const SETTING_INDEX: &[(&str, &str, usize)] = &[
     ("Time format & sidebar", "12h 24h clock hide updates history feed", 1),
     ("WebDAV backup", "cloud nextcloud owncloud sync tachibk", 4),
     ("Extension host memory", "jvm heap ram", 5),
+    ("Auto Webtoon Mode", "manhwa long strip vertical automatic", 0),
+    ("Split tall webtoon images", "tile gpu tall vertical performance", 0),
+    ("Aggressively load pages", "background prefetch whole chapter", 0),
+    ("Auto download while reading", "download ahead upcoming offline", 0),
+    ("Disable vertical zoom", "lock zoom webtoon scroll", 0),
+    ("Preserve position on read", "keep page reopened read chapter", 0),
+    ("Reader bottom buttons", "toolbar customize bookmark auto-scroll zoom", 0),
+    ("Skip filtered chapters", "scanlator hidden skip", 0),
+    ("Fetch metadata & chapters on add", "skip add library fast", 2),
+    ("Smart Update", "schedule interval predict median skip", 2),
+    ("Download new chapters", "auto download refresh library", 3),
+    ("Automatic backups", "schedule retain count folder daily weekly", 4),
     ("Folders & tools", "data logs crash", 5),
 ];
 
@@ -710,7 +722,13 @@ impl Settings {
                 return cx.notify();
             }
         };
-        let id = parsed.id.clone();
+        let id = parsed.id.trim().to_string();
+        if id.is_empty() || parsed.name.trim().is_empty() {
+            self.custom_note = "Theme JSON must include non-empty \"id\" and \"name\".".into();
+            return cx.notify();
+        }
+        let mut parsed = parsed;
+        parsed.id = id.clone();
         let mut list = theme::custom_themes();
         list.retain(|t| t.id != id);
         list.push(parsed);
@@ -1438,7 +1456,7 @@ impl Render for Settings {
         let hud_on = prefs.reader_hud;
         let reader_hud = row(
             "Page indicator HUD",
-            "Keep a minimal page number and clock pill in the corner while reading. Press H to toggle.",
+            "Keep a minimal page number and progress pill in the corner while reading. Press H to toggle.",
             div().child(crate::ui::toggle_switch("hud-sw", hud_on, None).on_click({
                 let store = self.store.clone();
                 move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_hud = !hud_on))
@@ -2050,14 +2068,31 @@ impl Render for Settings {
                             .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.auto_backup_count = n)))
                     }))
                     .child(small_button("abk-now", "Backup now", true).on_click(cx.listener(|this, _, _, cx| {
-                        match this.store.read(cx).export_auto_backup() {
-                            Ok(p) => {
-                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |pr| pr.last_auto_backup = crate::store::now_ms()));
-                                this.auto_backup_note = format!("Saved {}", p.display());
+                        match this.store.read(cx).prepare_auto_backup() {
+                            Ok((bytes, dir, keep)) => {
+                                this.auto_backup_note = "Saving backup…".into();
+                                cx.notify();
+                                cx.spawn(async move |this, cx| {
+                                    let res = cx.background_executor().spawn(async move {
+                                        crate::store::Store::write_auto_backup(bytes, dir, keep)
+                                    }).await;
+                                    let _ = this.update(cx, |this, cx| {
+                                        match res {
+                                            Ok(p) => {
+                                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |pr| pr.last_auto_backup = crate::store::now_ms()));
+                                                this.auto_backup_note = format!("Saved {}", p.display());
+                                            }
+                                            Err(e) => this.auto_backup_note = e,
+                                        }
+                                        cx.notify();
+                                    });
+                                }).detach();
                             }
-                            Err(e) => this.auto_backup_note = e,
+                            Err(e) => {
+                                this.auto_backup_note = e;
+                                cx.notify();
+                            }
                         }
-                        cx.notify();
                     }))),
             ))
             .child(row(
@@ -2470,10 +2505,19 @@ impl Render for Settings {
                                 crate::webdav::download(&p.webdav_url, &p.webdav_user, &p.webdav_pass)
                             }).await;
                             let _ = this.update(cx, |this, cx| {
-                                this.webdav_note = match res.and_then(|b| this.store.update(cx, |s, cx| s.restore(b, cx))) {
-                                    Ok(n) => format!("Restored {n} series from WebDAV."),
-                                    Err(e) => e,
+                                let ok = match res.and_then(|b| this.store.update(cx, |s, cx| s.restore(b, cx))) {
+                                    Ok(n) => {
+                                        this.webdav_note = format!("Restored {n} series from WebDAV.");
+                                        true
+                                    }
+                                    Err(e) => {
+                                        this.webdav_note = e;
+                                        false
+                                    }
                                 };
+                                if ok {
+                                    crate::sync::run(this.store.clone(), cx);
+                                }
                                 cx.notify();
                             });
                         }).detach();

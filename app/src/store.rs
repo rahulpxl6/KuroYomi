@@ -1546,14 +1546,18 @@ impl Store {
         }
     }
 
-    pub fn export_auto_backup(&self) -> Result<PathBuf, String> {
+    pub fn prepare_auto_backup(&self) -> Result<(Vec<u8>, PathBuf, usize), String> {
         let (bytes, _) = self.backup()?;
         let dir = self.backup_dir();
+        let keep = if self.data.prefs.auto_backup_count == 0 { 5 } else { self.data.prefs.auto_backup_count as usize };
+        Ok((bytes, dir, keep))
+    }
+
+    pub fn write_auto_backup(bytes: Vec<u8>, dir: PathBuf, keep: usize) -> Result<PathBuf, String> {
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let secs = now_ms() / 1000;
         let dest = dir.join(format!("nanoyomi-plus-{secs}.tachibk"));
         std::fs::write(&dest, bytes).map_err(|e| format!("{}: {e}", dest.display()))?;
-        let keep = if self.data.prefs.auto_backup_count == 0 { 5 } else { self.data.prefs.auto_backup_count as usize };
         if let Ok(entries) = std::fs::read_dir(&dir) {
             let mut files: Vec<(std::time::SystemTime, PathBuf)> = entries
                 .filter_map(|e| e.ok())

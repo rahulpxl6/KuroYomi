@@ -32,6 +32,9 @@ fn agent() -> ureq::Agent {
 pub fn upload(base_url: &str, user: &str, pass: &str, data: Vec<u8>) -> Result<String, String> {
     let url = target_url(base_url)?;
     let mut req = agent().put(&url).header("Content-Type", "application/octet-stream");
+    if let Some(ua) = crate::custom_user_agent() {
+        req = req.header("User-Agent", ua);
+    }
     if !user.trim().is_empty() || !pass.is_empty() {
         req = req.header("Authorization", auth_header(user.trim(), pass));
     }
@@ -47,6 +50,9 @@ pub fn upload(base_url: &str, user: &str, pass: &str, data: Vec<u8>) -> Result<S
 pub fn download(base_url: &str, user: &str, pass: &str) -> Result<Vec<u8>, String> {
     let url = target_url(base_url)?;
     let mut req = agent().get(&url);
+    if let Some(ua) = crate::custom_user_agent() {
+        req = req.header("User-Agent", ua);
+    }
     if !user.trim().is_empty() || !pass.is_empty() {
         req = req.header("Authorization", auth_header(user.trim(), pass));
     }

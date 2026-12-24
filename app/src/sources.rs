@@ -49,6 +49,7 @@ pub struct SourcesView {
     migrate_last_idx: Option<usize>,
     migrate_search: Entity<TextInput>,
     migrate_query: String,
+    lib_counts: HashMap<String, usize>,
     _subs: Vec<Subscription>,
 }
 
@@ -157,8 +158,12 @@ impl SourcesView {
                 cx.notify();
             }),
             cx.observe(&registry, |_, _, cx| cx.notify()),
-            cx.observe(&store, |_, _, cx| cx.notify()),
+            cx.observe(&store, |this, store, cx| {
+                this.lib_counts = Self::compute_lib_counts(store.read(cx));
+                cx.notify();
+            }),
         ];
+        let lib_counts = Self::compute_lib_counts(store.read(cx));
         SourcesView {
             registry,
             store,
@@ -179,8 +184,19 @@ impl SourcesView {
             migrate_last_idx: None,
             migrate_search,
             migrate_query: String::new(),
+            lib_counts,
             _subs: subs,
         }
+    }
+
+    fn compute_lib_counts(store: &Store) -> HashMap<String, usize> {
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for s in store.library() {
+            if !store.hides_series(Area::Library, s) {
+                *counts.entry(s.source.clone()).or_default() += 1;
+            }
+        }
+        counts
     }
 
     pub fn set_migrate_mode(&mut self, migrate: bool, cx: &mut Context<Self>) {
@@ -979,16 +995,10 @@ impl Render for SourcesView {
         if self.migrate_mode {
             return div().relative().size_full().child(self.render_migrate(src_cols, cx));
         }
-        let (all, pinned_pkgs, nsfw_ids, recent_ids, incognito, ready, status, lib_counts) = {
+        let (all, pinned_pkgs, nsfw_ids, recent_ids, incognito, ready, status) = {
             let reg = self.registry.read(cx);
             let store = self.store.read(cx);
             let p = store.prefs();
-            let mut counts: HashMap<String, usize> = HashMap::new();
-            for s in store.library() {
-                if !store.hides_series(Area::Library, s) {
-                    *counts.entry(s.source.clone()).or_default() += 1;
-                }
-            }
             (
                 reg.browsable(store),
                 p.pinned.clone(),
@@ -997,9 +1007,9 @@ impl Render for SourcesView {
                 p.incognito,
                 reg.ready,
                 reg.status.clone(),
-                counts,
             )
         };
+        let lib_counts = self.lib_counts.clone();
         let q = self.query.clone();
         let filtered: Vec<SourceInfo> = all
             .into_iter()

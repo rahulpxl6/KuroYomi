@@ -337,6 +337,10 @@ pub fn set_custom_user_agent(ua: &str) {
     }
 }
 
+pub fn custom_user_agent() -> Option<String> {
+    CUSTOM_UA.lock().ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
+}
+
 /// Calls the host, and on a Cloudflare check solves it (with the user's solver if one is set) and retries once.
 pub async fn call(host: &Arc<Host>, cx: &mut AsyncApp, op: &str, params: Value) -> Result<Value, String> {
     call_raw(host, cx, op, params).await.map_err(|e| readable(&e))
@@ -727,9 +731,18 @@ impl Root {
                             (p.auto_backup_hours, p.last_auto_backup, p.auto_update_hours, p.last_library_update)
                         };
                         if bk_h > 0 && now - bk_last >= (bk_h as i64) * 3_600_000 {
-                            let res = store.read(cx).export_auto_backup();
-                            if res.is_ok() {
-                                store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.last_auto_backup = now));
+                            if let Ok((bytes, dir, keep)) = store.read(cx).prepare_auto_backup() {
+                                let store_bg = store.clone();
+                                cx.spawn(async move |cx| {
+                                    let res = cx.background_executor().spawn(async move {
+                                        store::Store::write_auto_backup(bytes, dir, keep)
+                                    }).await;
+                                    if res.is_ok() {
+                                        let _ = cx.update(|cx| {
+                                            store_bg.update(cx, |s, cx| s.edit_prefs(cx, |p| p.last_auto_backup = now));
+                                        });
+                                    }
+                                }).detach();
                             }
                         }
                         if up_h > 0 && now - up_last >= (up_h as i64) * 3_600_000 {
@@ -1051,9 +1064,14 @@ impl Root {
             ("Keyboard shortcuts", format!("{mod_key}/")),
             ("Close overlay / panel / reader", "Esc".into()),
             ("Reader: next / previous page", "← / → · Space".into()),
-            ("Reader: scroll", "↑ / ↓ · J / K".into()),
-            ("Reader: full screen", "F".into()),
-            ("Reader: toggle HUD / controls", "Enter / H".into()),
+            ("Reader: scroll (vertical)", "↑ / ↓ · W / S · Space".into()),
+            ("Reader: home / end", "Home / End".into()),
+            ("Reader: toggle vertical / paged", "V".into()),
+            ("Reader: double page / offset", "D / O".into()),
+            ("Reader: gap / auto-scroll", "G / A".into()),
+            ("Reader: bookmark / browser", "M / B".into()),
+            ("Reader: zoom in / out / reset", "+ / - / 0".into()),
+            ("Reader: fullscreen / HUD", "F / F11 · H".into()),
         ];
         Some(
             div()
