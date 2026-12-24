@@ -5,7 +5,7 @@ use gpui::{
     App, Bounds, ClickEvent, Context, Element, ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
     GlobalElementId, Hsla, InspectorElementId, InteractiveElement, IntoElement, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement, Pixels, Point, Render, ShapedLine, SharedString, StatefulInteractiveElement,
-    Style, Styled, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, canvas, div, fill, point, px, relative, rgb, size,
+    Style, Styled, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, canvas, div, fill, point, prelude::FluentBuilder, px, relative, rgb, size,
 };
 use std::ops::Range;
 use std::time::Duration;
@@ -13,6 +13,9 @@ use std::time::Duration;
 pub enum InputEvent {
     Submit,
 }
+
+/// Emitted on `Tab` when `TextInput::accept_tab` is enabled.
+pub struct TabComplete;
 
 fn clamp_char_boundary(text: &str, byte_offset: usize) -> usize {
     let mut i = byte_offset.min(text.len());
@@ -63,6 +66,22 @@ fn sanitize_single_line(s: &str) -> String {
     s.split(['\r', '\n']).next().unwrap_or("").chars().filter(|c| !c.is_control()).collect()
 }
 
+fn sanitize_multiline(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\r' {
+            if chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            out.push('\n');
+        } else if c == '\n' || !c.is_control() {
+            out.push(c);
+        }
+    }
+    out
+}
+
 fn valid_range(text: &str, range: &Option<Range<usize>>) -> Option<Range<usize>> {
     range
         .clone()
@@ -84,6 +103,7 @@ struct InputBuf<'a> {
     numeric: bool,
     decimal: bool,
     secret: bool,
+    multiline: bool,
 }
 
 impl InputBuf<'_> {
@@ -205,7 +225,7 @@ impl InputBuf<'_> {
 
     fn replace_text_in_range(&mut self, range_utf16: Option<Range<usize>>, text: &str) -> bool {
         let had_marked = self.valid_marked_range();
-        let clean = sanitize_single_line(text);
+        let clean = if self.multiline { sanitize_multiline(text) } else { sanitize_single_line(text) };
         if !text.is_empty() && clean.is_empty() {
             return false;
         }
@@ -232,7 +252,7 @@ impl InputBuf<'_> {
         new_selected_range_utf16: Option<Range<usize>>,
     ) -> bool {
         let had_marked = self.valid_marked_range();
-        let clean = sanitize_single_line(new_text);
+        let clean = if self.multiline { sanitize_multiline(new_text) } else { sanitize_single_line(new_text) };
         if !new_text.is_empty() && clean.is_empty() {
             return false;
         }
@@ -273,6 +293,12 @@ pub struct TextInput {
     pub compact: bool,
     /// Shows dots instead of the text, for passwords.
     pub secret: bool,
+    /// When true, `Tab` emits `TabComplete` instead of leaving the field.
+    pub accept_tab: bool,
+    /// Allows newlines (`Enter` inserts `\n`, `Ctrl+Enter` submits).
+    pub multiline: bool,
+    /// Visible line count when `multiline` is true.
+    pub lines_shown: usize,
     /// Never drawn, so it has no cursor to blink
     unseen: bool,
     back: usize,
@@ -288,6 +314,7 @@ pub struct TextInput {
 }
 
 impl EventEmitter<InputEvent> for TextInput {}
+impl EventEmitter<TabComplete> for TextInput {}
 
 impl TextInput {
     pub fn new(placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
@@ -300,6 +327,9 @@ impl TextInput {
             decimal: false,
             compact: false,
             secret: false,
+            accept_tab: false,
+            multiline: false,
+            lines_shown: 4,
             unseen: false,
             back: 0,
             anchor: None,
@@ -364,6 +394,7 @@ impl TextInput {
             numeric: self.numeric,
             decimal: self.decimal,
             secret: self.secret,
+            multiline: self.multiline,
         }
     }
 
@@ -521,6 +552,16 @@ impl TextInput {
             ("right", false) => self.back = self.back.saturating_sub(1),
             ("left", true) | ("home", _) => self.back = len,
             ("right", true) | ("end", _) => self.back = 0,
+            ("tab", false) if self.accept_tab => {
+                cx.emit(TabComplete);
+                cx.stop_propagation();
+                return;
+            }
+            ("enter", false) if self.multiline => {
+                let at = self.caret();
+                self.text.insert(at, '\n');
+                edited = true;
+            }
             ("enter", _) => cx.emit(InputEvent::Submit),
             ("a", true) => {
                 keep_selection = len > 0;
@@ -704,12 +745,14 @@ struct TextFieldElement {
 }
 
 struct TextPrepaint {
+    lines: Vec<(ShapedLine, Pixels)>,
     line: Option<ShapedLine>,
     empty: bool,
     font: gpui::Font,
     font_size: Pixels,
+    line_height: Pixels,
     cursor: Option<PaintQuad>,
-    selection: Option<PaintQuad>,
+    selection: Vec<PaintQuad>,
 }
 
 impl Element for TextFieldElement {
@@ -733,7 +776,11 @@ impl Element for TextFieldElement {
     ) -> (LayoutId, Self::RequestLayoutState) {
         let mut style = Style::default();
         style.size.width = relative(1.).into();
-        style.size.height = window.line_height().into();
+        let (multiline, rows) = {
+            let input = self.input.read(cx);
+            (input.multiline, input.lines_shown.max(2) as f32)
+        };
+        style.size.height = if multiline { window.line_height() * rows } else { window.line_height() }.into();
         (window.request_layout(style, [], cx), ())
     }
 
@@ -753,6 +800,56 @@ impl Element for TextFieldElement {
         let style = window.text_style();
         let font = style.font();
         let font_size = style.font_size.to_pixels(window.rem_size());
+        let line_height = window.line_height();
+        let highlight: Hsla = rgb(theme::accent()).into();
+
+        if input.multiline {
+            let display_str = if empty { input.placeholder.to_string() } else { shown.clone() };
+            let color = if empty { Hsla::from(rgb(theme::faint())) } else { Hsla::from(rgb(theme::text())) };
+            let raw_lines: Vec<&str> = display_str.split('\n').collect();
+            let mut shaped_lines = Vec::with_capacity(raw_lines.len());
+            let mut line_offsets = Vec::with_capacity(raw_lines.len());
+            let mut offset = 0usize;
+            for (li, seg) in raw_lines.iter().enumerate() {
+                line_offsets.push((offset, offset + seg.len()));
+                let text = SharedString::from((*seg).to_owned());
+                if !text.is_empty() {
+                    let run = TextRun { len: text.len(), font: font.clone(), color, background_color: None, underline: None, strikethrough: None };
+                    shaped_lines.push((window.text_system().shape_line(text, font_size, &[run], None), line_height * (li as f32)));
+                } else {
+                    shaped_lines.push((window.text_system().shape_line(SharedString::from(" "), font_size, &[TextRun { len: 1, font: font.clone(), color: Hsla::transparent_black(), background_color: None, underline: None, strikethrough: None }], None), line_height * (li as f32)));
+                }
+                offset += seg.len() + 1;
+            }
+            let caret_byte = input.caret();
+            let mut cursor = None;
+            let mut selection = Vec::new();
+            if empty {
+                if focused && input.blink_on {
+                    cursor = Some(fill(Bounds::new(point(bounds.left(), bounds.top() + u(2.)), size(u(2.), u(16.).min(line_height))), highlight));
+                }
+            } else if let Some((a, b)) = input.selection() {
+                for (li, &(ls, le)) in line_offsets.iter().enumerate() {
+                    let ov_s = a.max(ls);
+                    let ov_e = b.min(le);
+                    if ov_s < ov_e || (a < ls && b > le) {
+                        let local_s = ov_s.saturating_sub(ls);
+                        let local_e = ov_e.saturating_sub(ls);
+                        let x1 = shaped_lines[li].0.x_for_index(local_s);
+                        let x2 = shaped_lines[li].0.x_for_index(local_e);
+                        let top = bounds.top() + line_height * (li as f32);
+                        selection.push(fill(Bounds::from_corners(point(bounds.left() + x1, top), point(bounds.left() + x2.max(x1 + u(4.)), top + line_height)), highlight.opacity(0.35)));
+                    }
+                }
+            } else if focused && input.blink_on {
+                let li = line_offsets.iter().position(|&(ls, le)| caret_byte >= ls && caret_byte <= le).unwrap_or(line_offsets.len().saturating_sub(1));
+                let local = caret_byte.saturating_sub(line_offsets[li].0);
+                let x = if raw_lines[li].is_empty() { px(0.) } else { shaped_lines[li].0.x_for_index(local) };
+                let top = bounds.top() + line_height * (li as f32) + u(2.);
+                cursor = Some(fill(Bounds::new(point(bounds.left() + x, top), size(u(2.), u(16.).min(line_height))), highlight));
+            }
+            return TextPrepaint { lines: shaped_lines, line: None, empty, font, font_size, line_height, cursor, selection };
+        }
 
         let (display_text, color) = if empty {
             (input.placeholder.clone(), Hsla::from(rgb(theme::faint())))
@@ -806,12 +903,11 @@ impl Element for TextFieldElement {
 
         let caret_h = u(18.).min(bounds.size.height);
         let caret_top = bounds.top() + (bounds.size.height - caret_h) / 2.;
-        let highlight: Hsla = rgb(theme::accent()).into();
         let (selection, cursor) = if empty {
             let caret = (focused && input.blink_on).then(|| {
                 fill(Bounds::new(point(bounds.left(), caret_top), size(u(2.), caret_h)), highlight)
             });
-            (None, caret)
+            (vec![], caret)
         } else if let Some((a, b)) = input.selection() {
             let sel_s = input.text_byte_to_shown_byte(a);
             let sel_e = input.text_byte_to_shown_byte(b);
@@ -824,7 +920,7 @@ impl Element for TextFieldElement {
                     highlight.opacity(0.35),
                 )
             });
-            (quad, None)
+            (quad.into_iter().collect(), None)
         } else {
             let caret = (focused && input.blink_on).then(|| {
                 let x = line
@@ -832,10 +928,10 @@ impl Element for TextFieldElement {
                     .map_or(px(0.), |l| l.x_for_index(input.text_byte_to_shown_byte(input.caret())));
                 fill(Bounds::new(point(bounds.left() + x, caret_top), size(u(2.), caret_h)), highlight)
             });
-            (None, caret)
+            (vec![], caret)
         };
 
-        TextPrepaint { line, empty, font, font_size, cursor, selection }
+        TextPrepaint { lines: vec![], line, empty, font, font_size, line_height, cursor, selection }
     }
 
     fn paint(
@@ -850,11 +946,16 @@ impl Element for TextFieldElement {
     ) {
         let focus = self.input.read(cx).focus.clone();
         window.handle_input(&focus, ElementInputHandler::new(bounds, self.input.clone()), cx);
-        if let Some(selection) = prepaint.selection.take() {
+        for selection in prepaint.selection.drain(..) {
             window.paint_quad(selection);
         }
-        let layout = if let Some(line) = prepaint.line.take() {
-            let _ = line.paint(bounds.origin, window.line_height(), TextAlign::Left, None, window, cx);
+        let layout = if !prepaint.lines.is_empty() {
+            for (l, dy) in prepaint.lines.drain(..) {
+                let _ = l.paint(point(bounds.left(), bounds.top() + dy), prepaint.line_height, TextAlign::Left, None, window, cx);
+            }
+            None
+        } else if let Some(line) = prepaint.line.take() {
+            let _ = line.paint(bounds.origin, prepaint.line_height, TextAlign::Left, None, window, cx);
             (!prepaint.empty).then_some(line)
         } else {
             None
@@ -924,14 +1025,23 @@ impl Render for TextInput {
                 cx.notify();
             }))
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.focus(window, cx)))
-            .h(u(if self.compact { crate::ui::BTN_H } else { crate::ui::CTRL_H }))
-            .px(u(if self.compact { 12. } else { 14. }))
-            .rounded(u(if self.compact { crate::ui::BTN_H / 2. } else { crate::ui::CTRL_H / 2. }))
+            .when(self.multiline, |d| {
+                d.py(u(8.))
+                    .px(u(12.))
+                    .rounded(u(10.))
+                    .items_start()
+                    .overflow_y_scroll()
+            })
+            .when(!self.multiline, |d| {
+                d.h(u(if self.compact { crate::ui::BTN_H } else { crate::ui::CTRL_H }))
+                    .px(u(if self.compact { 12. } else { crate::ui::CTRL_H / 2. }))
+                    .rounded(u(if self.compact { crate::ui::BTN_H / 2. } else { crate::ui::CTRL_H / 2. }))
+                    .items_center()
+            })
             .border_1()
             .border_color(rgb(if focused { theme::mix(theme::line(), theme::text(), 0.35) } else { theme::line() }))
             .bg(rgb(theme::mix(theme::bg(), theme::surface(), 0.45)))
             .flex()
-            .items_center()
             .gap_2()
             .cursor_text()
             .children(self.icon.then(crate::search_icon))
@@ -960,6 +1070,7 @@ mod tests {
         numeric: bool,
         decimal: bool,
         secret: bool,
+        multiline: bool,
     }
 
     impl TestState {
@@ -972,6 +1083,7 @@ mod tests {
                 numeric: false,
                 decimal: false,
                 secret: false,
+                multiline: false,
             }
         }
 
@@ -984,6 +1096,7 @@ mod tests {
                 numeric: self.numeric,
                 decimal: self.decimal,
                 secret: self.secret,
+                multiline: self.multiline,
             }
         }
     }

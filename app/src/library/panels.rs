@@ -10,6 +10,7 @@ pub(super) struct Panels {
     pub(super) migration: bool,
     batch_add: bool,
     batch_input: Option<Entity<crate::input::TextInput>>,
+    batch_running: bool,
     batch_status: String,
     batch_results: Vec<String>,
     missing: bool,
@@ -34,8 +35,10 @@ impl Library {
         self.panels.batch_add = true;
         if self.panels.batch_input.is_none() {
             let input = cx.new(|cx| {
-                let mut t = crate::input::TextInput::new("Paste URLs or titles (separated by ; or new lines)…", cx);
+                let mut t = crate::input::TextInput::new("Paste URLs or titles (one per line or ; separated)…", cx);
                 t.icon = false;
+                t.multiline = true;
+                t.lines_shown = 5;
                 t
             });
             self.panels.batch_input = Some(input);
@@ -47,6 +50,9 @@ impl Library {
     }
 
     fn run_batch_add(&mut self, cx: &mut Context<Self>) {
+        if self.panels.batch_running {
+            return;
+        }
         let raw = self.panels.batch_input.as_ref().map(|i| i.read(cx).text.clone()).unwrap_or_default();
         let entries: Vec<String> = raw
             .split(['\n', '\r', ';'])
@@ -59,56 +65,198 @@ impl Library {
             cx.notify();
             return;
         }
-        let mut results = Vec::new();
-        let mut added = 0usize;
-        let mut skipped = 0usize;
-        let mut missing = 0usize;
-        self.store.update(cx, |store, cx| {
-            let lib_titles: std::collections::HashSet<String> = store
-                .all_series()
-                .iter()
-                .filter(|s| s.in_library)
-                .map(|s| s.title().to_lowercase())
-                .collect();
-            let mut to_enable: Vec<(String, String)> = Vec::new();
-            for q in &entries {
+        let sources: Vec<crate::Source> = {
+            let reg = self.registry.read(cx);
+            let store = self.store.read(cx);
+            reg.browsable(store)
+                .into_iter()
+                .filter(|s| s.id != crate::local::SOURCE_ID)
+                .filter_map(|info| reg.source(&info.id))
+                .collect()
+        };
+        let total = entries.len();
+        self.panels.batch_running = true;
+        self.panels.batch_status = format!("Checking 0 of {total}…");
+        self.panels.batch_results.clear();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let mut results = Vec::with_capacity(total);
+            let mut added = 0usize;
+            let mut skipped = 0usize;
+            let mut missing = 0usize;
+            for (idx, q) in entries.into_iter().enumerate() {
                 let ql = q.to_lowercase();
-                if lib_titles.contains(&ql) {
-                    results.push(format!("• Already in library: {q}"));
-                    skipped += 1;
-                    continue;
-                }
-                if let Some(found) = store
-                    .all_series()
-                    .iter()
-                    .find(|s| s.url().eq_ignore_ascii_case(q) || s.title().to_lowercase() == ql)
-                {
-                    if found.in_library {
-                        results.push(format!("• Already in library: {}", found.title()));
+                // 1) Fast local DB check first.
+                let local_hit: Option<(bool, String, String, String, String)> = this
+                    .read_with(cx, |this, cx| {
+                        this.store.read(cx).all_series().iter().find_map(|s| {
+                            let url_eq = s.url().eq_ignore_ascii_case(&q);
+                            let full_url_eq = q.to_lowercase().ends_with(&s.url().to_lowercase()) && !s.url().is_empty() && s.url().len() > 3;
+                            let title_eq = s.title().to_lowercase() == ql;
+                            (url_eq || full_url_eq || title_eq).then(|| {
+                                (s.in_library, s.source.clone(), s.url().to_string(), s.title().to_string(), s.source_name.clone())
+                            })
+                        })
+                    })
+                    .unwrap_or(None);
+                if let Some((in_lib, src_id, url, title, src_name)) = local_hit {
+                    if in_lib {
+                        results.push(format!("• Already in library: {title} ({src_name})"));
                         skipped += 1;
                     } else {
-                        to_enable.push((found.source.clone(), found.url().to_string()));
-                        results.push(format!("✓ Added to library: {} ({})", found.title(), found.source_name));
+                        let _ = this.update(cx, |this, cx| {
+                            this.store.update(cx, |store, cx| {
+                                store.edit_series(cx, |all| {
+                                    if let Some(s) = all.iter_mut().find(|s| s.source == src_id && s.url() == url) {
+                                        s.in_library = true;
+                                    }
+                                });
+                            });
+                        });
+                        results.push(format!("✓ Restored to library: {title} ({src_name})"));
                         added += 1;
                     }
+                } else if q.starts_with("http://") || q.starts_with("https://") {
+                    // 2) URL resolution against installed sources' base_url (longest prefix wins).
+                    let matched_src = sources
+                        .iter()
+                        .filter(|s| {
+                            let b = s.base_url.trim_end_matches('/');
+                            !b.is_empty() && q.to_ascii_lowercase().starts_with(&b.to_ascii_lowercase())
+                        })
+                        .max_by_key(|s| s.base_url.len())
+                        .cloned();
+                    if let Some(src) = matched_src {
+                        let base_len = src.base_url.trim_end_matches('/').len();
+                        let rel = q[base_len..].to_string();
+                        let rel = if rel.is_empty() { "/".to_string() } else { rel };
+                        match src.call(cx, "update", json!({ "manga": { "url": rel }, "chapters": [], "needsDetails": true, "needsChapters": true })).await {
+                            Ok(v) => {
+                                let manga = v["manga"].clone();
+                                let chapters = v["chapters"].as_array().cloned().unwrap_or_default();
+                                let mtitle = manga["title"].as_str().filter(|t| !t.is_empty()).unwrap_or(&q).to_string();
+                                let murl = manga["url"].as_str().filter(|u| !u.is_empty()).unwrap_or(&rel).to_string();
+                                let mut m = manga;
+                                if m["url"].as_str().is_none_or(str::is_empty) {
+                                    m["url"] = json!(murl);
+                                }
+                                let _ = this.update(cx, |this, cx| {
+                                    this.store.update(cx, |store, cx| {
+                                        let cats = store.default_category_ids();
+                                        store.update(&src.id, &src.name, &m, cx, |s| {
+                                            s.in_library = true;
+                                            s.manga = m.clone();
+                                            s.chapters = std::sync::Arc::new(chapters);
+                                            if s.categories.is_empty() && !cats.is_empty() {
+                                                s.categories = cats;
+                                            }
+                                        });
+                                    });
+                                });
+                                results.push(format!("✓ Fetched & added: {mtitle} ({})", src.name));
+                                added += 1;
+                            }
+                            Err(e) => {
+                                results.push(format!("✗ Failed URL ({}): {q} — {e}", src.name));
+                                missing += 1;
+                            }
+                        }
+                    } else {
+                        results.push(format!("? No installed source matches URL host: {q}"));
+                        missing += 1;
+                    }
+                } else if !sources.is_empty() {
+                    // 3) Live search across installed browsable sources (bounded concurrency 4) for exact/title_key match.
+                    let key_q = crate::store::Series::title_key(&q);
+                    let queue = std::sync::Arc::new(std::sync::Mutex::new(
+                        sources.iter().cloned().collect::<std::collections::VecDeque<_>>(),
+                    ));
+                    let exact = std::sync::Arc::new(std::sync::Mutex::new(None::<(crate::Source, Value)>));
+                    let near = std::sync::Arc::new(std::sync::Mutex::new(None::<(crate::Source, String)>));
+                    let workers = sources.len().min(4);
+                    let mut futs = Vec::with_capacity(workers);
+                    for _ in 0..workers {
+                        let (queue, exact, near, q_search, key_q) = (queue.clone(), exact.clone(), near.clone(), q.clone(), key_q.clone());
+                        let mut cx = cx.clone();
+                        futs.push(async move {
+                            loop {
+                                if exact.lock().unwrap().is_some() {
+                                    break;
+                                }
+                                let next = queue.lock().unwrap().pop_front();
+                                let Some(src) = next else { break };
+                                let Ok(v) = src.call(&mut cx, "search", json!({ "page": 1, "query": q_search })).await else {
+                                    continue;
+                                };
+                                for m in v["mangas"].as_array().into_iter().flatten() {
+                                    let t = m["title"].as_str().unwrap_or_default();
+                                    if !key_q.is_empty() && crate::store::Series::title_key(t) == key_q {
+                                        let mut slot = exact.lock().unwrap();
+                                        if slot.is_none() {
+                                            *slot = Some((src.clone(), m.clone()));
+                                        }
+                                        break;
+                                    } else if near.lock().unwrap().is_none() && !t.is_empty() {
+                                        *near.lock().unwrap() = Some((src.clone(), t.to_owned()));
+                                    }
+                                }
+                            }
+                        });
+                    }
+                    futures::future::join_all(futs).await;
+                    let picked = exact.lock().unwrap().take();
+                    if let Some((src, manga)) = picked {
+                        let title = manga["title"].as_str().unwrap_or(&q).to_string();
+                        let updated = src.call(cx, "update", json!({ "manga": manga, "chapters": [], "needsDetails": true, "needsChapters": true })).await;
+                        let (final_m, chapters) = match updated {
+                            Ok(v) => (
+                                if v["manga"].is_object() { v["manga"].clone() } else { manga.clone() },
+                                v["chapters"].as_array().cloned().unwrap_or_default(),
+                            ),
+                            Err(_) => (manga.clone(), vec![]),
+                        };
+                        let _ = this.update(cx, |this, cx| {
+                            this.store.update(cx, |store, cx| {
+                                let cats = store.default_category_ids();
+                                store.update(&src.id, &src.name, &final_m, cx, |s| {
+                                    s.in_library = true;
+                                    s.manga = final_m.clone();
+                                    if !chapters.is_empty() {
+                                        s.chapters = std::sync::Arc::new(chapters);
+                                    }
+                                    if s.categories.is_empty() && !cats.is_empty() {
+                                        s.categories = cats;
+                                    }
+                                });
+                            });
+                        });
+                        results.push(format!("✓ Added from {}: {title}", src.name));
+                        added += 1;
+                    } else if let Some((src, best)) = near.lock().unwrap().take() {
+                        results.push(format!("? No exact match for \"{q}\" (closest: \"{best}\" on {})", src.name));
+                        missing += 1;
+                    } else {
+                        results.push(format!("? Not found on installed sources: {q}"));
+                        missing += 1;
+                    }
                 } else {
-                    results.push(format!("? Not found locally (use Global search): {q}"));
+                    results.push(format!("? No installed sources to search: {q}"));
                     missing += 1;
                 }
-            }
-            if !to_enable.is_empty() {
-                store.edit_series(cx, |all| {
-                    for s in all {
-                        if to_enable.iter().any(|(src, u)| s.source == *src && s.url() == u) {
-                            s.in_library = true;
-                        }
-                    }
+                let _ = this.update(cx, |this, cx| {
+                    this.panels.batch_status = format!("Checking {} of {total}… (added {added} · skipped {skipped})", idx + 1);
+                    this.panels.batch_results = results.clone();
+                    cx.notify();
                 });
             }
-        });
-        self.panels.batch_status = format!("Added {added} · skipped {skipped} · {missing} not cached");
-        self.panels.batch_results = results;
-        cx.notify();
+            let _ = this.update(cx, |this, cx| {
+                this.panels.batch_running = false;
+                this.panels.batch_status = format!("Added {added} · skipped {skipped} · {missing} unresolved");
+                this.panels.batch_results = results;
+                cx.notify();
+            });
+        })
+        .detach();
     }
     pub(super) fn upcoming(&self, cx: &mut Context<Self>) -> AnyElement {
         small_button("upcoming", "Upcoming", false).on_click(cx.listener(|this, _, _, cx| {
@@ -171,7 +319,7 @@ impl Library {
                 div()
                     .text_size(u(12.5))
                     .text_color(rgb(theme::muted()))
-                    .child("Paste series URLs or exact titles separated by semicolons or new lines. Known cached entries are restored straight into your library; uncached titles are reported for Global search."),
+                    .child("Paste series URLs or titles (one per line or semicolon-separated). Cached entries restore instantly, matching source URLs fetch full metadata & chapters, and titles search your installed extensions."),
             )
             .when_some(self.panels.batch_input.clone(), |d, input| {
                 d.child(div().w_full().child(input))
@@ -181,7 +329,7 @@ impl Library {
                     .flex()
                     .items_center()
                     .gap(u(8.))
-                    .child(small_button("batch-run", "Add entries", true).on_click(cx.listener(|this, _, _, cx| this.run_batch_add(cx))))
+                    .child(small_button("batch-run", if self.panels.batch_running { "Adding…" } else { "Add entries" }, true).on_click(cx.listener(|this, _, _, cx| this.run_batch_add(cx))))
                     .child(small_button("batch-clear", "Clear", false).on_click(cx.listener(|this, _, _, cx| {
                         if let Some(input) = &this.panels.batch_input {
                             input.update(cx, |i, cx| i.clear(cx));

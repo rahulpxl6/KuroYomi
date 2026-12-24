@@ -3,7 +3,7 @@
 mod options;
 mod panels;
 pub mod forecast;
-use options::{Filters, Group, matches_smart_query, tag_priority_score};
+use options::{Filters, Group, autocomplete_library_query, matches_smart_query_ov, series_genres, tag_priority_score};
 use crate::store::LibraryOptions;
 use crate::browse::OpenManga;
 use crate::catalog::{chip, small_button};
@@ -455,6 +455,7 @@ pub struct Library {
     filter_closed: Option<Instant>,
     bulk_mode: bool,
     selected: BTreeSet<(String, String)>,
+    last_selected: Option<(String, String)>,
     bulk_cat_open: bool,
     bulk_confirm: Option<&'static str>,
     kept: usize,
@@ -481,7 +482,7 @@ pub struct Library {
     _subs: Vec<Subscription>,
 }
 
-type ViewKey = (Option<i64>, Filters, Sort, bool, String, UpdatesFilter, UpdatesView, bool, bool);
+type ViewKey = (Option<i64>, Filters, bool, Sort, bool, String, UpdatesFilter, UpdatesView, bool, bool);
 
 impl EventEmitter<OpenManga> for Library {}
 impl EventEmitter<Resume> for Library {}
@@ -576,7 +577,11 @@ impl Library {
     pub fn new(store: Entity<Store>, registry: Entity<Registry>, cache: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
         let dial = gpui::AppContext::new(cx, crate::dial::Dial::new);
         let downloads = crate::downloads::get(cx);
-        let search = cx.new(|cx| TextInput::new("Filter library…", cx));
+        let search = cx.new(|cx| {
+            let mut t = TextInput::new("Filter library…", cx);
+            t.accept_tab = true;
+            t
+        });
         let subs = vec![
             cx.observe(&downloads, |this, _, cx| {
                 if this.disk_seen != crate::downloads::disk_gen() {
@@ -600,6 +605,28 @@ impl Library {
                 cx.notify();
             }),
             cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify()),
+            cx.subscribe(&search, |this, input, _: &crate::input::TabComplete, cx| {
+                let raw = input.read(cx).text.clone();
+                let (sources, genres) = {
+                    let mut srcs = Vec::new();
+                    let mut gset = std::collections::BTreeSet::new();
+                    let store = this.store.read(cx);
+                    for s in &this.series[..this.library_len] {
+                        if !srcs.contains(&s.source_name) {
+                            srcs.push(s.source_name.clone());
+                        }
+                        let ov_g = store.override_for(&s.source, s.url()).map(|o| o.genre.as_str());
+                        for g in series_genres(s, ov_g) {
+                            gset.insert(g);
+                        }
+                    }
+                    srcs.sort();
+                    (srcs, gset.into_iter().collect::<Vec<_>>())
+                };
+                if let Some(next) = autocomplete_library_query(&raw, &sources, &genres) {
+                    input.update(cx, |i, cx| i.set_text(next, cx));
+                }
+            }),
             cx.observe(&search, |this, input, cx| {
                 let q = input.read(cx).text.trim().to_lowercase();
                 if q != this.query {
@@ -695,6 +722,7 @@ impl Library {
             filter_closed: None,
             bulk_mode: false,
             selected: BTreeSet::new(),
+            last_selected: None,
             bulk_cat_open: false,
             bulk_confirm: None,
             kept: 0,
@@ -736,19 +764,75 @@ impl Library {
         self.selected.contains(&(s.source.clone(), s.url().to_string()))
     }
 
-    fn toggle_selected(&mut self, i: usize, cx: &mut Context<Self>) {
+    fn toggle_selected(&mut self, i: usize, shift: bool, cx: &mut Context<Self>) {
         let key = self.key_of(i);
-        if !self.selected.remove(&key) {
-            self.selected.insert(key);
+        if shift
+            && let Some(anchor) = &self.last_selected
+            && let Some(a_pos) = self.shown.iter().position(|&idx| self.key_of(idx) == *anchor)
+            && let Some(b_pos) = self.shown.iter().position(|&idx| idx == i)
+        {
+            let (lo, hi) = (a_pos.min(b_pos), a_pos.max(b_pos));
+            for &idx in &self.shown[lo..=hi] {
+                self.selected.insert(self.key_of(idx));
+            }
+            self.last_selected = Some(key);
+            cx.notify();
+            return;
         }
+        if !self.selected.remove(&key) {
+            self.selected.insert(key.clone());
+        }
+        self.last_selected = Some(key);
         cx.notify();
     }
 
     fn clear_bulk(&mut self, cx: &mut Context<Self>) {
         self.bulk_mode = false;
         self.selected.clear();
+        self.last_selected = None;
         self.bulk_cat_open = false;
+        self.bulk_confirm = None;
         cx.notify();
+    }
+
+    fn bulk_delete_downloads(&mut self, cx: &mut Context<Self>) {
+        let keys = self.selected.clone();
+        let jobs: Vec<(Source, String, Value)> = {
+            let store = self.store.read(cx);
+            let reg = self.registry.read(cx);
+            let mut out = Vec::new();
+            for s in store.all_series() {
+                if !keys.contains(&(s.source.clone(), s.url().to_string())) {
+                    continue;
+                }
+                let src = reg.source_or_saved(&s.source, &s.source_name);
+                let title = s.title().to_string();
+                for ch in s.chapters.iter() {
+                    out.push((src.for_chapter(ch), title.clone(), ch.clone()));
+                }
+            }
+            out
+        };
+        self.clear_bulk(cx);
+        if jobs.is_empty() {
+            return;
+        }
+        std::thread::spawn(move || {
+            for (src, title, ch) in jobs {
+                crate::downloads::delete(&src, &title, &ch);
+            }
+            crate::downloads::bump_disk_gen();
+        });
+    }
+
+    fn bulk_reset_info(&mut self, cx: &mut Context<Self>) {
+        let keys: Vec<(String, String)> = self.selected.iter().cloned().collect();
+        self.store.update(cx, |store, cx| {
+            for (src, url) in keys {
+                store.set_override(&src, &url, crate::store::SeriesOverride::default(), cx);
+            }
+        });
+        self.clear_bulk(cx);
     }
 
     fn bulk_mark(&mut self, read: bool, cx: &mut Context<Self>) {
@@ -1312,6 +1396,15 @@ impl Library {
 
     fn cover_of(&mut self, ix: usize, cx: &mut Context<Self>) -> Option<Arc<gpui::RenderImage>> {
         let s = &self.series[ix];
+        let custom_cover = self.store.read(cx).override_for(&s.source, s.url())
+            .map(|o| o.cover_path.trim())
+            .filter(|p| !p.is_empty())
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_file());
+        if let Some(path) = custom_cover {
+            let key = format!("ovcover:{}", path.display());
+            return self.covers.get(&self.cache, Some(Fetch::File(path)), Some(&key), |l: &mut Library| &mut l.covers, cx);
+        }
         let source = self.registry.read(cx).source(&s.source);
         let url = s.manga["thumbnailUrl"].as_str().map(str::to_string);
         self.covers.get(&self.cache, source.map(Fetch::Cover), url.as_deref(), |l: &mut Library| &mut l.covers, cx)
@@ -1353,21 +1446,29 @@ impl Library {
         true
     }
 
-    fn duplicate_groups(&self) -> Vec<(String, Vec<usize>)> {
-        let mut by_key: HashMap<String, Vec<usize>> = HashMap::new();
-        for i in 0..self.library_len {
-            let key = Series::title_key(self.series[i].title());
-            if !key.is_empty() {
-                by_key.entry(key).or_default().push(i);
-            }
-        }
-        let mut groups: Vec<(String, Vec<usize>)> = by_key.into_iter().filter(|(_, v)| v.len() > 1).collect();
-        groups.sort_by(|a, b| {
-            b.1.len()
-                .cmp(&a.1.len())
-                .then_with(|| self.series[a.1[0]].title().to_lowercase().cmp(&self.series[b.1[0]].title().to_lowercase()))
+    /// Groups duplicates using union-find over normalized title keys AND shared tracker IDs.
+    fn duplicate_groups(&self) -> Vec<(String, String, Vec<usize>)> {
+        let n = self.library_len;
+        let groups = duplicate_indices_union(&self.series[..n]);
+        let mut out: Vec<(String, String, Vec<usize>)> = groups
+            .into_iter()
+            .map(|indices| {
+                let reason = duplicate_reason(&self.series[..n], &indices);
+                let key = Series::title_key(self.series[indices[0]].title());
+                let key = if key.is_empty() {
+                    format!("id:{}:{}", self.series[indices[0]].source, self.series[indices[0]].url())
+                } else {
+                    format!("{key}:{}:{}", self.series[indices[0]].source, self.series[indices[0]].url())
+                };
+                (key, reason, indices)
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            b.2.len()
+                .cmp(&a.2.len())
+                .then_with(|| self.series[a.2[0]].title().to_lowercase().cmp(&self.series[b.2[0]].title().to_lowercase()))
         });
-        groups
+        out
     }
 
     fn dupes_modal(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1375,10 +1476,10 @@ impl Library {
             return None;
         }
         let groups = self.duplicate_groups();
-        let total_entries: usize = groups.iter().map(|(_, v)| v.len()).sum();
+        let total_entries: usize = groups.iter().map(|(_, _, v)| v.len()).sum();
         let cat_names: HashMap<i64, String> = self.store.read(cx).categories().into_iter().map(|c| (c.id, c.name)).collect();
         let mut cards: Vec<AnyElement> = Vec::with_capacity(groups.len());
-        for (gi, (norm_key, indices)) in groups.iter().enumerate() {
+        for (gi, (norm_key, reason, indices)) in groups.iter().enumerate() {
             let entries: Vec<Series> = indices.iter().map(|&i| self.series[i].clone()).collect();
             let dl_counts: Vec<usize> = indices.iter().map(|&i| self.downloads_of(i)).collect();
             let installed_flags: Vec<bool> = {
@@ -1497,6 +1598,7 @@ impl Library {
                             .items_center()
                             .gap(u(8.))
                             .child(div().flex_1().min_w_0().text_size(u(14.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).truncate().child(group_title))
+                            .child(crate::ui::badge_count(reason.clone(), false))
                             .child(crate::ui::badge_count(format!("{} entries", entries.len()), false))
                             .child(
                                 crate::ui::action_button_compact(SharedString::from(format!("dupe-merge-{gi}")), "Merge & keep", crate::ui::ButtonTone::Primary)
@@ -1612,7 +1714,7 @@ impl Library {
                                     d.child(crate::ui::empty_state(
                                         "icons/icon-folder.svg",
                                         "No duplicate titles left",
-                                        "Every library entry has a unique normalized title.",
+                                        "Every library entry has a unique normalized title and tracker ID.",
                                         None,
                                     ))
                                 })
@@ -2253,6 +2355,16 @@ impl Library {
                     .children(quick)
                     .children(dupe_chip)
                     .child(self.filter_menu(cx))
+                    .when(self.filter.active().next().is_some() || !self.query.is_empty(), |d| {
+                        d.child(small_button("lib-reset-filters", "Reset", false).h(u(crate::ui::CHIP_H)).on_click(cx.listener(|this, _, _, cx| {
+                            this.filter = Filters::parse("");
+                            this.query.clear();
+                            this.search.update(cx, |i, cx| i.clear(cx));
+                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.library_filter.clear()));
+                            this.relayout = true;
+                            cx.notify();
+                        })))
+                    })
                     .child(
                         div()
                             .ml_auto()
@@ -2303,8 +2415,14 @@ impl Library {
     fn filter_menu(&self, cx: &mut Context<Self>) -> AnyElement {
         let open = self.filter_open;
         let count = self.filter.active().count();
-        let extra_on = count > 0;
-        let label = if extra_on { format!("Filters · {count}") } else { "More filters".into() };
+        let filter_or = self.store.read(cx).prefs().library_options.filter_or;
+        let extra_on = count > 0 || filter_or;
+        let label = match (count > 0, filter_or) {
+            (true, true) => format!("Filters (OR) · {count}"),
+            (true, false) => format!("Filters · {count}"),
+            (false, true) => "Filters (OR)".into(),
+            (false, false) => "More filters".into(),
+        };
         let button = div()
             .id("lib-filter-btn")
             .h(u(crate::ui::CHIP_H))
@@ -2353,17 +2471,67 @@ impl Library {
         });
         let panel = div()
             .id("lib-filter-menu")
-            .max_h(u(425.))
+            .max_h(u(465.))
             .overflow_y_scroll()
             .mt(u(6.))
-            .w(u(168.))
-            .p(u(5.))
+            .w(u(196.))
+            .p(u(6.))
             .rounded(u(10.))
             .border_1()
             .border_color(rgb(theme::line()))
             .bg(rgb(theme::surface()))
             .shadow_lg()
             .occlude()
+            .child(
+                div()
+                    .px(u(6.))
+                    .pb(u(6.))
+                    .mb(u(4.))
+                    .border_b_1()
+                    .border_color(rgb(theme::rule()))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(u(6.))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(u(4.))
+                            .child(crate::ui::filter_chip_compact("flt-and", "AND", !filter_or).on_click(cx.listener(|this, _, _, cx| {
+                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.library_options.filter_or = false));
+                                this.relayout = true;
+                                cx.notify();
+                            })))
+                            .child(crate::ui::filter_chip_compact("flt-or", "OR", filter_or).on_click(cx.listener(|this, _, _, cx| {
+                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.library_options.filter_or = true));
+                                this.relayout = true;
+                                cx.notify();
+                            }))),
+                    )
+                    .child(
+                        div()
+                            .id("flt-reset")
+                            .px(u(6.))
+                            .py(u(3.))
+                            .rounded(u(5.))
+                            .text_size(u(11.))
+                            .text_color(rgb(theme::accent_text()))
+                            .cursor_pointer()
+                            .hover(|d| d.bg(rgb(theme::hover())))
+                            .child("Reset")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.filter = Filters::parse("");
+                                this.query.clear();
+                                this.search.update(cx, |i, cx| i.clear(cx));
+                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| {
+                                    p.library_filter.clear();
+                                    p.library_options.filter_or = false;
+                                }));
+                                this.relayout = true;
+                                cx.notify();
+                            })),
+                    ),
+            )
             .child(div().px(u(10.)).py(u(5.)).text_size(u(11.)).text_color(rgb(theme::muted())).child("+ Include   − Exclude"))
             .children(items)
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
@@ -2506,7 +2674,10 @@ impl Library {
             }));
         let current = self.display;
         let size_now = self.card_size;
-        let src_badge = self.store.read(cx).prefs().show_source_badge;
+        let (unread_badge, lang_badge, status_badge, src_badge, dl_badge) = {
+            let p = self.store.read(cx).prefs();
+            (!p.hide_unread_badge, p.show_lang_badge, p.show_status_badge, p.show_source_badge, p.download_badge)
+        };
         let panel = div()
             .id("display-menu")
             .mt(u(4.))
@@ -2559,11 +2730,32 @@ impl Library {
                     .flex()
                     .flex_col()
                     .gap(u(4.))
+                    .child(div().font_family(crate::fonts::mono()).text_size(u(10.5)).text_color(rgb(theme::faint())).child("COVER BADGES"))
                     .child(
-                        chip("opt-src-badge", if src_badge { "✓ Source icons" } else { "Source icons" }, src_badge).on_click(cx.listener(|this, _, _, cx| {
-                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.show_source_badge = !p.show_source_badge));
-                            cx.notify();
-                        })),
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(u(4.))
+                            .child(chip("opt-unread-badge", if unread_badge { "✓ Unread" } else { "Unread" }, unread_badge).on_click(cx.listener(|this, _, _, cx| {
+                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.hide_unread_badge = !p.hide_unread_badge));
+                                cx.notify();
+                            })))
+                            .child(chip("opt-dl-badge", if dl_badge { "✓ Downloads" } else { "Downloads" }, dl_badge).on_click(cx.listener(|this, _, _, cx| {
+                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.download_badge = !p.download_badge));
+                                cx.notify();
+                            })))
+                            .child(chip("opt-src-badge", if src_badge { "✓ Source" } else { "Source" }, src_badge).on_click(cx.listener(|this, _, _, cx| {
+                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.show_source_badge = !p.show_source_badge));
+                                cx.notify();
+                            })))
+                            .child(chip("opt-lang-badge", if lang_badge { "✓ Lang" } else { "Lang" }, lang_badge).on_click(cx.listener(|this, _, _, cx| {
+                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.show_lang_badge = !p.show_lang_badge));
+                                cx.notify();
+                            })))
+                            .child(chip("opt-status-badge", if status_badge { "✓ Status" } else { "Status" }, status_badge).on_click(cx.listener(|this, _, _, cx| {
+                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.show_status_badge = !p.show_status_badge));
+                                cx.notify();
+                            }))),
                     ),
             )
             .child(self.card_options(cx))
@@ -2670,6 +2862,30 @@ impl Library {
                             d.child(small_button("bulk-read", "Mark read", false).on_click(cx.listener(|this, _, _, cx| this.bulk_mark(true, cx))))
                                 .child(small_button("bulk-unread", "Mark unread", false).on_click(cx.listener(|this, _, _, cx| this.bulk_mark(false, cx))))
                                 .child(small_button("bulk-dl", "Download", false).on_click(cx.listener(|this, _, _, cx| this.bulk_download(cx))))
+                                .child({
+                                    let armed = self.bulk_confirm == Some("del-dl");
+                                    small_button("bulk-del-dl", if armed { "Confirm del dl?" } else { "Delete dl" }, armed).on_click(cx.listener(|this, _, _, cx| {
+                                        if this.bulk_confirm != Some("del-dl") {
+                                            this.bulk_confirm = Some("del-dl");
+                                            cx.notify();
+                                            return;
+                                        }
+                                        this.bulk_confirm = None;
+                                        this.bulk_delete_downloads(cx);
+                                    }))
+                                })
+                                .child({
+                                    let armed = self.bulk_confirm == Some("reset-info");
+                                    small_button("bulk-reset-info", if armed { "Confirm reset?" } else { "Reset info" }, armed).on_click(cx.listener(|this, _, _, cx| {
+                                        if this.bulk_confirm != Some("reset-info") {
+                                            this.bulk_confirm = Some("reset-info");
+                                            cx.notify();
+                                            return;
+                                        }
+                                        this.bulk_confirm = None;
+                                        this.bulk_reset_info(cx);
+                                    }))
+                                })
                                 .child(small_button("bulk-upd", "Update", false).on_click(cx.listener(|this, _, _, cx| this.bulk_update(cx))))
                                 .child(small_button("bulk-mig", "Migrate", false).on_click(cx.listener(|this, _, _, cx| this.bulk_migrate(cx))))
                                 .when(n >= 2, |d| {
@@ -2764,9 +2980,9 @@ impl Library {
                     this.menu(i, ev.position, cx);
                 }
             }))
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
                 if this.bulk_mode {
-                    this.toggle_selected(i, cx);
+                    this.toggle_selected(i, ev.modifiers().shift, cx);
                 } else {
                     this.open(i, cx);
                 }
@@ -2955,9 +3171,9 @@ impl Library {
                     this.menu(i, ev.position, cx);
                 }
             }))
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
                 if this.bulk_mode {
-                    this.toggle_selected(i, cx);
+                    this.toggle_selected(i, ev.modifiers().shift, cx);
                 } else {
                     this.open(i, cx);
                 }
@@ -3361,14 +3577,10 @@ impl Render for Library {
                 .unzip();
             self.library_len = self.series.len();
             self.library_new_total = self.stats.iter().map(|st| st.unread).sum();
-            self.dupe_count = {
-                let mut counts: HashMap<String, usize> = HashMap::new();
-                for s in &self.series[..self.library_len] {
-                    let norm: String = Series::title_key(s.title());
-                    *counts.entry(norm).or_insert(0) += 1;
-                }
-                counts.values().filter(|&&c| c > 1).sum()
-            };
+            self.dupe_count = duplicate_indices_union(&self.series[..self.library_len])
+                .iter()
+                .map(Vec::len)
+                .sum();
             self.shelves = store
                 .categories()
                 .into_iter()
@@ -3466,27 +3678,22 @@ impl Render for Library {
             let inner = width / crate::zoom() - 2. * PAD - GAP * (cols - 1) as f32;
             (cols, (inner / cols as f32).max(1.))
         };
-        let view_key = (self.category, self.filter, self.sort, self.reversed, self.query.clone(), self.updates_filter, self.updates_view, self.show_hidden_cats, self.show_dupes);
+        let filter_or = self.store.read(cx).prefs().library_options.filter_or;
+        let view_key = (self.category, self.filter, filter_or, self.sort, self.reversed, self.query.clone(), self.updates_filter, self.updates_view, self.show_hidden_cats, self.show_dupes);
         if self.built_view.as_ref() != Some(&view_key) {
             let labels: Vec<String> = std::iter::once("All".to_string()).chain(self.shelves.iter().map(|c| c.name.clone())).collect();
             let at = self.category.and_then(|id| self.shelves.iter().position(|c| c.id == id)).map_or(0, |p| p + 1);
             self.dial_labels = Some((labels, at));
             let q = &self.query;
             let hidden_cats = &self.store.read(cx).prefs().hidden_categories;
-            let title_counts: Option<HashMap<String, usize>> = self.show_dupes.then(|| {
-                let mut counts: HashMap<String, usize> = HashMap::new();
-                for s in &self.series[..self.library_len] {
-                    let norm: String = Series::title_key(s.title());
-                    *counts.entry(norm).or_insert(0) += 1;
-                }
-                counts
+            let dupe_set: Option<HashSet<usize>> = self.show_dupes.then(|| {
+                duplicate_indices_union(&self.series[..self.library_len])
+                    .into_iter()
+                    .flatten()
+                    .collect()
             });
             let mut shown: Vec<usize> = (0..self.library_len)
-                .filter(|&i| {
-                    let Some(counts) = &title_counts else { return true };
-                    let norm: String = Series::title_key(self.series[i].title());
-                    counts.get(&norm).copied().unwrap_or(0) > 1
-                })
+                .filter(|&i| dupe_set.as_ref().is_none_or(|set| set.contains(&i)))
                 .filter(|&i| {
                     let s = &self.series[i];
                     if !self.show_hidden_cats && self.category.is_none() && !hidden_cats.is_empty() && !s.categories.is_empty() && s.categories.iter().all(|c| hidden_cats.contains(c)) {
@@ -3496,28 +3703,35 @@ impl Render for Library {
                 })
                 .filter(|&i| {
                     let s = &self.series[i];
-                    let ov_genre = self.store.read(cx).override_for(&s.source, s.url()).map(|o| o.genre.as_str());
-                    matches_smart_query(s, ov_genre, q)
+                    let ov = self.store.read(cx).override_for(&s.source, s.url());
+                    matches_smart_query_ov(s, ov, q)
                 })
-                .filter(|&i| self.filter.active().all(|(f, include)| include == match f {
-                    Filter::All => true,
-                    Filter::New => self.stats[i].unread > 0,
-                    Filter::Unread => self.stats[i].not_read > 0,
-                    Filter::Started => self.series[i].progress.is_some() || self.series[i].marks.values().any(|&read| read),
-                    Filter::Done => self.stats[i].caught_up,
-                    Filter::Downloaded => self.downloads_of(i) > 0,
-                    Filter::Tracked => !self.series[i].tracks.is_empty(),
-                    Filter::Ongoing => self.series[i].manga["status"].as_i64() == Some(1),
-                    Filter::Bookmarked => !self.series[i].bookmarks.is_empty(),
-                    Filter::Categorized => !self.series[i].categories.is_empty(),
-                    Filter::Mature => {
-                        let prefs = self.store.read(cx).prefs();
-                        let series = &self.series[i];
-                        prefs.nsfw_sources.contains(&series.source)
-                            || series.categories.iter().any(|id| prefs.nsfw_categories.contains(id))
-                    },
-                    Filter::Completed => matches!(self.series[i].manga["status"].as_i64(), Some(2 | 4)),
-                }))
+                .filter(|&i| {
+                    let active: Vec<_> = self.filter.active().collect();
+                    if active.is_empty() {
+                        return true;
+                    }
+                    let check = |(f, include): &(Filter, bool)| *include == match f {
+                        Filter::All => true,
+                        Filter::New => self.stats[i].unread > 0,
+                        Filter::Unread => self.stats[i].not_read > 0,
+                        Filter::Started => self.series[i].progress.is_some() || self.series[i].marks.values().any(|&read| read),
+                        Filter::Done => self.stats[i].caught_up,
+                        Filter::Downloaded => self.downloads_of(i) > 0,
+                        Filter::Tracked => !self.series[i].tracks.is_empty(),
+                        Filter::Ongoing => self.series[i].manga["status"].as_i64() == Some(1),
+                        Filter::Bookmarked => !self.series[i].bookmarks.is_empty(),
+                        Filter::Categorized => !self.series[i].categories.is_empty(),
+                        Filter::Mature => {
+                            let prefs = self.store.read(cx).prefs();
+                            let series = &self.series[i];
+                            prefs.nsfw_sources.contains(&series.source)
+                                || series.categories.iter().any(|id| prefs.nsfw_categories.contains(id))
+                        },
+                        Filter::Completed => matches!(self.series[i].manga["status"].as_i64(), Some(2 | 4)),
+                    };
+                    if filter_or { active.iter().any(check) } else { active.iter().all(check) }
+                })
                 .collect();
             let latest = |i: usize| self.series[i].chapters.iter().filter_map(|c| c["dateUpload"].as_i64()).max().unwrap_or(0);
             match self.sort {
@@ -3814,5 +4028,110 @@ mod tests {
         assert_eq!(Sort::from_key("nope"), Sort::LastRead);
         assert_eq!(Display::from_key("nope"), Display::Comfortable);
         assert_eq!(CardSize::from_key("nope"), CardSize::Normal);
+    }
+
+    #[test]
+    fn duplicates_union_groups_by_title_and_tracker_id() {
+        let mk = |src: &str, url: &str, title: &str, tid: i64, mid: i64| Series {
+            source: src.into(),
+            source_name: src.into(),
+            manga: serde_json::json!({ "title": title, "url": url }),
+            in_library: true,
+            added_at: 0,
+            chapters: Arc::new(vec![]),
+            progress: None,
+            hidden_scanlators: vec![],
+            scanlators_chosen: false,
+            sync: None,
+            sync1: None,
+            marks: Default::default(),
+            bookmarks: Default::default(),
+            categories: vec![],
+            tracks: if tid > 0 { vec![crate::store::Track { tracker: tid, media_id: mid, ..Default::default() }] } else { vec![] },
+            independent_chapters: false,
+            history_cleared_at: 0,
+            chapter_progress: Default::default(),
+            reader: None,
+        };
+        let list = vec![
+            mk("s1", "/a", "Solo Leveling", 2, 105398),
+            mk("s2", "/b", "Na Honjaman Level Up", 2, 105398), // different title, same AniList ID
+            mk("s3", "/c", "Solo Leveling!", 0, 0),            // same title_key, no tracker
+            mk("s4", "/d", "Unique Story", 2, 999),
+        ];
+        let groups = duplicate_indices_union(&list);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0], vec![0, 1, 2]);
+        assert_eq!(duplicate_reason(&list, &groups[0]), "title + tracker");
+    }
+}
+
+/// Union-find grouping library series by normalized title key OR shared `(tracker > 0, media_id > 0)`.
+fn duplicate_indices_union(series: &[Series]) -> Vec<Vec<usize>> {
+    let n = series.len();
+    let mut parent: Vec<usize> = (0..n).collect();
+    fn find(p: &mut [usize], mut x: usize) -> usize {
+        while p[x] != x {
+            p[x] = p[p[x]];
+            x = p[x];
+        }
+        x
+    }
+    let union = |p: &mut [usize], a: usize, b: usize| {
+        let (ra, rb) = (find(p, a), find(p, b));
+        if ra != rb {
+            let (lo, hi) = (ra.min(rb), ra.max(rb));
+            p[hi] = lo;
+        }
+    };
+    let mut by_title: HashMap<String, usize> = HashMap::new();
+    let mut by_track: HashMap<(i64, i64), usize> = HashMap::new();
+    for (i, s) in series.iter().enumerate() {
+        let key = Series::title_key(s.title());
+        if !key.is_empty() {
+            if let Some(&prev) = by_title.get(&key) {
+                union(&mut parent, prev, i);
+            } else {
+                by_title.insert(key, i);
+            }
+        }
+        for t in &s.tracks {
+            if t.tracker > 0 && t.media_id > 0 {
+                let tk = (t.tracker, t.media_id);
+                if let Some(&prev) = by_track.get(&tk) {
+                    union(&mut parent, prev, i);
+                } else {
+                    by_track.insert(tk, i);
+                }
+            }
+        }
+    }
+    let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
+    for i in 0..n {
+        groups.entry(find(&mut parent, i)).or_default().push(i);
+    }
+    groups.into_values().filter(|v| v.len() > 1).collect()
+}
+
+fn duplicate_reason(series: &[Series], indices: &[usize]) -> String {
+    let mut same_title = false;
+    let mut same_track = false;
+    let mut titles = HashSet::new();
+    let mut tracks = HashSet::new();
+    for &i in indices {
+        let key = Series::title_key(series[i].title());
+        if !key.is_empty() && !titles.insert(key) {
+            same_title = true;
+        }
+        for t in &series[i].tracks {
+            if t.tracker > 0 && t.media_id > 0 && !tracks.insert((t.tracker, t.media_id)) {
+                same_track = true;
+            }
+        }
+    }
+    match (same_title, same_track) {
+        (true, true) => "title + tracker".into(),
+        (false, true) => "same tracker".into(),
+        _ => "same title".into(),
     }
 }

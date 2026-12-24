@@ -461,6 +461,17 @@ impl SourcesView {
                                 });
                                 cx.notify();
                             }))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(div().text_size(u(13.)).text_color(rgb(theme::body())).child("Hide in-library entries in Browse"))
+                            .child(ui::toggle_switch("sf-hide-lib", self.store.read(cx).prefs().hide_library_browse, None).on_click(cx.listener(|this, _, _, cx| {
+                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.hide_library_browse = !p.hide_library_browse));
+                                cx.notify();
+                            }))),
                     ),
             )
             .child(

@@ -21,9 +21,17 @@ const PAD: f32 = crate::ui::PAGE_PAD;
 const CARD: f32 = 132.;
 const MAX_CONCURRENT: usize = 3;
 
+struct ShelfData {
+    items: Vec<Value>,
+    page: u32,
+    has_more: bool,
+    loading_more: bool,
+    supports_latest: bool,
+}
+
 enum ShelfState {
     Loading,
-    Loaded(Vec<Value>),
+    Loaded(ShelfData),
     Failed(String),
 }
 
@@ -113,7 +121,11 @@ impl Feed {
                                 return;
                             }
                             this.rows[i].1 = match result {
-                                Ok(v) => ShelfState::Loaded(v["mangas"].as_array().cloned().unwrap_or_default()),
+                                Ok(v) => {
+                                    let items = v["mangas"].as_array().cloned().unwrap_or_default();
+                                    let has_more = v["hasNextPage"].as_bool().unwrap_or(!items.is_empty());
+                                    ShelfState::Loaded(ShelfData { items, page: 1, has_more, loading_more: false, supports_latest })
+                                }
                                 Err(e) => ShelfState::Failed(e),
                             };
                             cx.notify();
@@ -127,6 +139,54 @@ impl Feed {
         })
         .detach();
         cx.notify();
+    }
+
+    fn load_more(&mut self, i: usize, cx: &mut Context<Self>) {
+        let (source, next_page, op, generation) = match &mut self.rows.get_mut(i).map(|(s, st)| (s, st)) {
+            Some((source, ShelfState::Loaded(data))) if data.has_more && !data.loading_more => {
+                data.loading_more = true;
+                let op = if data.supports_latest { "latest" } else { "popular" };
+                (source.clone(), data.page + 1, op, self.generation)
+            }
+            _ => return,
+        };
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = source.call(cx, op, json!({ "page": next_page })).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.generation != generation || i >= this.rows.len() {
+                    return;
+                }
+                if let ShelfState::Loaded(data) = &mut this.rows[i].1 {
+                    data.loading_more = false;
+                    match res {
+                        Ok(v) => {
+                            let fresh = v["mangas"].as_array().cloned().unwrap_or_default();
+                            let existing: std::collections::HashSet<String> = data
+                                .items
+                                .iter()
+                                .filter_map(|m| m["url"].as_str().map(str::to_owned))
+                                .collect();
+                            let mut added = 0usize;
+                            for m in fresh {
+                                let u = m["url"].as_str().unwrap_or_default();
+                                if u.is_empty() || !existing.contains(u) {
+                                    data.items.push(m);
+                                    added += 1;
+                                }
+                            }
+                            data.page = next_page;
+                            data.has_more = v["hasNextPage"].as_bool().unwrap_or(added > 0) && added > 0;
+                        }
+                        Err(_) => {
+                            data.has_more = false;
+                        }
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn page(&mut self, i: usize, dir: i32, cx: &mut Context<Self>) {
@@ -162,18 +222,19 @@ impl Feed {
                 .text_color(rgb(theme::accent_text()))
                 .child(e.clone())
                 .into_any_element(),
-            ShelfState::Loaded(list) if list.is_empty() => div()
+            ShelfState::Loaded(data) if data.items.is_empty() => div()
                 .py(u(8.))
                 .text_size(u(13.))
                 .text_color(rgb(theme::faint()))
                 .child("No releases returned.")
                 .into_any_element(),
-            ShelfState::Loaded(list) => {
+            ShelfState::Loaded(data) => {
+                let (has_more, loading_more) = (data.has_more, data.loading_more);
                 let store = self.store.read(cx);
-                let list: Vec<_> = list.iter().filter(|m| {
+                let list: Vec<_> = data.items.iter().filter(|m| {
                     !store.prefs().hide_library_feed || !store.in_library(&source.id, m["url"].as_str().unwrap_or_default())
-                }).take(24).cloned().collect();
-                let cards: Vec<AnyElement> = list
+                }).cloned().collect();
+                let mut cards: Vec<AnyElement> = list
                     .into_iter()
                     .enumerate()
                     .map(|(j, manga)| {
@@ -203,6 +264,30 @@ impl Feed {
                             .into_any_element()
                     })
                     .collect();
+                if has_more {
+                    cards.push(
+                        div()
+                            .id(SharedString::from(format!("feed-more-{i}")))
+                            .w(u(CARD))
+                            .h(u(CARD * CARD_H / CARD_W))
+                            .flex_none()
+                            .rounded(u(8.))
+                            .border_1()
+                            .border_color(rgb(theme::line()))
+                            .bg(rgb(theme::surface()))
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .gap(u(4.))
+                            .cursor_pointer()
+                            .hover(|s| s.border_color(rgb(theme::accent())).bg(rgb(theme::hover())))
+                            .child(div().text_size(u(18.)).text_color(rgb(theme::accent_text())).child(if loading_more { "…" } else { "+" }))
+                            .child(div().text_size(u(12.)).font_weight(FontWeight::MEDIUM).text_color(rgb(theme::muted())).child(if loading_more { "Loading…" } else { "Load more" }))
+                            .on_click(cx.listener(move |this, _, _, cx| this.load_more(i, cx)))
+                            .into_any_element(),
+                    );
+                }
                 if cards.is_empty() {
                     div().text_size(u(13.)).text_color(rgb(theme::muted())).child("All releases are in your library.").into_any_element()
                 } else {
@@ -239,7 +324,7 @@ impl Feed {
                 }
             }
         };
-        let see_all = matches!(&self.rows[i].1, ShelfState::Loaded(l) if !l.is_empty()).then(|| {
+        let see_all = matches!(&self.rows[i].1, ShelfState::Loaded(d) if !d.items.is_empty()).then(|| {
             let source_id = source.id.clone();
             div()
                 .id(SharedString::from(format!("feed-all-{i}")))
@@ -287,7 +372,7 @@ impl Render for Feed {
             .filter(|&i| self.filter_source.as_deref().is_none_or(|id| self.rows[i].0.id == id))
             .collect();
         order.sort_by_key(|&i| match &self.rows[i].1 {
-            ShelfState::Loaded(l) if !l.is_empty() => 0,
+            ShelfState::Loaded(d) if !d.items.is_empty() => 0,
             ShelfState::Loading => 1,
             _ => 2,
         });

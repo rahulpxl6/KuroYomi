@@ -731,6 +731,12 @@ pub struct LibraryOptions {
     pub recent_sources: Vec<String>,
     pub updated_at: i64,
     pub merged_sources: std::collections::BTreeMap<String, Vec<MergedSource>>,
+    /// When true, active Library filters match with OR instead of AND.
+    pub filter_or: bool,
+    /// Persisted Global Search history (most recent first, max 8).
+    pub recent_global_searches: Vec<String>,
+    /// Chapter list sort key: 0 = Source order, 1 = Number, 2 = Upload date, 3 = Alphabetical.
+    pub chapter_sort: u8,
 }
 
 impl LibraryOptions {

@@ -223,6 +223,8 @@ pub enum Fetch {
     Cover(Source),
     /// A series folder and its earliest chapter, for when the normal cover won't load
     Local(PathBuf, Option<String>),
+    /// A custom local cover image file set via SeriesOverride.cover_path.
+    File(PathBuf),
     Icon,
     /// A tracker's search result, fetched without an extension
     Thumb,
@@ -232,6 +234,14 @@ async fn fetch(how: Fetch, cx: &mut gpui::AsyncApp, url: &str) -> Result<Picture
     match how {
         Fetch::Cover(source) => load_cover(&source, cx, url).await,
         Fetch::Local(series, chapter) => cx.background_executor().spawn(load_local(series, chapter)).await,
+        Fetch::File(path) => {
+            cx.background_executor()
+                .spawn(async move {
+                    let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                    images::decode_cover_bytes(bytes, images::fill((CARD_W * 2.) as u32, (CARD_H * 2.) as u32)).await
+                })
+                .await
+        }
         Fetch::Thumb => {
             let url = url.to_string();
             cx.background_executor()

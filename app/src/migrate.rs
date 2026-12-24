@@ -14,7 +14,6 @@ use gpui::{
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
-const PER_SOURCE: usize = 8;
 const CARD: f32 = 0.7; // result covers at 70% of a library card
 
 pub enum MigrateEvent {
@@ -24,7 +23,12 @@ pub enum MigrateEvent {
 
 enum Found {
     Searching,
-    Results(Vec<Value>),
+    Results {
+        items: Vec<Value>,
+        page: u32,
+        has_more: bool,
+        loading_more: bool,
+    },
     Failed(String),
 }
 
@@ -50,6 +54,8 @@ pub struct Migrate {
     status: SharedString,
     busy: bool,
     generation: u64,
+    debounce_task: Option<Task<()>>,
+    last_query: String,
     _subs: Vec<Subscription>,
 }
 
@@ -75,8 +81,26 @@ impl Migrate {
         };
         let old = registry.read(cx).source_or_saved(&from.source, &from.source_name);
         let downloaded = crate::downloads::downloaded(&old, from.title()).len();
-        let subs = vec![cx.subscribe(&query, |this, _, _: &InputEvent, cx| this.search(cx))];
-        let mut this = Migrate { scroll: Default::default(), registry: registry.clone(), store, cache, from, queue, done_count: 0, total_count, old, downloaded, targets, picked: None, query, covers: Covers::default(), shelves: vec![], slides: Default::default(), status: "".into(), busy: false, generation: 0, _subs: subs };
+        let last_query = query.read(cx).text.trim().to_string();
+        let subs = vec![
+            cx.subscribe(&query, |this, _, _: &InputEvent, cx| {
+                this.debounce_task = None;
+                this.last_query = this.query.read(cx).text.trim().to_string();
+                this.search(cx);
+            }),
+            cx.observe(&query, |this, input, cx| {
+                let q = input.read(cx).text.trim().to_string();
+                if q == this.last_query || q.is_empty() {
+                    return;
+                }
+                this.last_query = q;
+                this.debounce_task = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_millis(350)).await;
+                    let _ = this.update(cx, |this, cx| this.search(cx));
+                }));
+            }),
+        ];
+        let mut this = Migrate { scroll: Default::default(), registry: registry.clone(), store, cache, from, queue, done_count: 0, total_count, old, downloaded, targets, picked: None, query, covers: Covers::default(), shelves: vec![], slides: Default::default(), status: "".into(), busy: false, generation: 0, debounce_task: None, last_query, _subs: subs };
         this.search(cx);
         this
     }
@@ -124,7 +148,11 @@ impl Migrate {
                         return;
                     }
                     this.targets[i].1 = match result {
-                        Ok(v) => Found::Results(v["mangas"].as_array().into_iter().flatten().take(PER_SOURCE).cloned().collect()),
+                        Ok(v) => {
+                            let items: Vec<Value> = v["mangas"].as_array().cloned().unwrap_or_default();
+                            let has_more = v["hasNextPage"].as_bool().unwrap_or(!items.is_empty());
+                            Found::Results { items, page: 1, has_more, loading_more: false }
+                        }
                         Err(e) => Found::Failed(e),
                     };
                     cx.notify();
@@ -135,10 +163,55 @@ impl Migrate {
         cx.notify();
     }
 
+    fn load_more(&mut self, t: usize, cx: &mut Context<Self>) {
+        let (source, next_page, query, generation) = match self.targets.get_mut(t) {
+            Some((source, Found::Results { page, has_more, loading_more, .. })) if *has_more && !*loading_more => {
+                *loading_more = true;
+                (source.clone(), *page + 1, self.query.read(cx).text.trim().to_string(), self.generation)
+            }
+            _ => return,
+        };
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = source.call(cx, "search", json!({ "page": next_page, "query": query })).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.generation != generation || t >= this.targets.len() {
+                    return;
+                }
+                if let Found::Results { items, page, has_more, loading_more } = &mut this.targets[t].1 {
+                    *loading_more = false;
+                    match result {
+                        Ok(v) => {
+                            let existing: std::collections::HashSet<String> = items
+                                .iter()
+                                .filter_map(|m| m["url"].as_str().map(str::to_owned))
+                                .collect();
+                            let mut added = 0usize;
+                            for m in v["mangas"].as_array().cloned().unwrap_or_default() {
+                                let u = m["url"].as_str().unwrap_or_default();
+                                if u.is_empty() || !existing.contains(u) {
+                                    items.push(m);
+                                    added += 1;
+                                }
+                            }
+                            *page = next_page;
+                            *has_more = v["hasNextPage"].as_bool().unwrap_or(added > 0) && added > 0;
+                        }
+                        Err(_) => {
+                            *has_more = false;
+                        }
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Saves the picked series, and drops the old record unless `keep_old` is set.
     fn migrate(&mut self, keep_old: bool, cx: &mut Context<Self>) {
         let Some((t, r)) = self.picked else { return };
-        let Found::Results(results) = &self.targets[t].1 else { return };
+        let Found::Results { items: results, .. } = &self.targets[t].1 else { return };
         let (source, manga, from) = (self.targets[t].0.clone(), results[r].clone(), self.from.clone());
         let prefs = self.store.read(cx).prefs();
         let (with_chapters, with_categories) = (!prefs.migrate_skip_chapters, !prefs.migrate_skip_categories);
@@ -268,11 +341,12 @@ impl Render for Migrate {
             let body = match &self.targets[t].1 {
                 Found::Searching => div().text_size(u(13.)).text_color(rgb(theme::faint())).child("searching…").into_any_element(),
                 Found::Failed(e) => div().text_size(u(13.)).text_color(rgb(theme::faint())).truncate().child(e.clone()).into_any_element(),
-                Found::Results(list) if list.is_empty() => div().text_size(u(13.)).text_color(rgb(theme::faint())).child("nothing found").into_any_element(),
-                Found::Results(list) => {
+                Found::Results { items: list, .. } if list.is_empty() => div().text_size(u(13.)).text_color(rgb(theme::faint())).child("nothing found").into_any_element(),
+                Found::Results { items: list, has_more, loading_more, .. } => {
+                    let (has_more, loading_more) = (*has_more, *loading_more);
                     let list = list.clone();
                     let source = self.targets[t].0.clone();
-                    let cards: Vec<_> = list
+                    let mut cards: Vec<_> = list
                         .iter()
                         .enumerate()
                         .map(|(r, m)| {
@@ -297,8 +371,34 @@ impl Render for Migrate {
                                 }))
                                 .child(cover(image, &title, w, h, 0))
                                 .child(div().w(u(w)).text_size(u(12.5)).line_clamp(2).child(title))
+                                .into_any_element()
                         })
                         .collect();
+                    if has_more {
+                        cards.push(
+                            div()
+                                .id(("m-more", t))
+                                .flex_none()
+                                .w(u(w))
+                                .h(u(h))
+                                .mt(u(6.))
+                                .rounded(u(6.))
+                                .border_1()
+                                .border_color(rgb(theme::line()))
+                                .bg(rgb(theme::surface()))
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .justify_center()
+                                .gap(u(4.))
+                                .cursor_pointer()
+                                .hover(|s| s.border_color(rgb(theme::accent())).bg(rgb(theme::hover())))
+                                .child(div().text_size(u(16.)).text_color(rgb(theme::accent_text())).child(if loading_more { "…" } else { "+" }))
+                                .child(div().text_size(u(11.5)).text_color(rgb(theme::muted())).child(if loading_more { "Loading…" } else { "Load more" }))
+                                .on_click(cx.listener(move |this, _, _, cx| this.load_more(t, cx)))
+                                .into_any_element(),
+                        );
+                    }
                     let group = SharedString::from(format!("m-shelf-{t}"));
                     let arrow = |dir: i32| {
                         let left = dir < 0;

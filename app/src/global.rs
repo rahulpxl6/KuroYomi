@@ -41,6 +41,8 @@ pub struct GlobalSearch {
     generation: u64,
     recent: Vec<String>,
     pinned_only: bool,
+    single_source: Option<String>,
+    source_menu_open: bool,
     has_results: bool,
     _subs: Vec<Subscription>,
 }
@@ -61,7 +63,8 @@ impl GlobalSearch {
             let q = input.read(cx).text.trim().to_string();
             this.search(q, cx);
         }), cx.observe(&store, |_, _, cx| cx.notify())];
-        GlobalSearch { registry, store, cache, input, query: String::new(), rows: vec![], scroll: ScrollHandle::new(), shelves: vec![], slides: Default::default(), covers: Covers::default(), generation: 0, recent: vec![], pinned_only: false, has_results: false, _subs: subs }
+        let recent = store.read(cx).prefs().library_options.recent_global_searches.clone();
+        GlobalSearch { registry, store, cache, input, query: String::new(), rows: vec![], scroll: ScrollHandle::new(), shelves: vec![], slides: Default::default(), covers: Covers::default(), generation: 0, recent, pinned_only: false, single_source: None, source_menu_open: false, has_results: false, _subs: subs }
     }
 
     pub fn search(&mut self, query: String, cx: &mut Context<Self>) {
@@ -72,19 +75,25 @@ impl GlobalSearch {
         self.recent.retain(|r| r != &query);
         self.recent.insert(0, query.clone());
         self.recent.truncate(8);
+        let saved_recent = self.recent.clone();
+        self.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.library_options.recent_global_searches = saved_recent));
         self.query = query.clone();
         self.generation += 1;
         let generation = self.generation;
         let registry = self.registry.read(cx);
         let store = self.store.read(cx);
         let pinned = &store.prefs().pinned;
-        let mut sources: Vec<Source> = registry
-            .browsable(store)
-            .iter()
-            .filter(|s| !self.pinned_only || pinned.contains(&s.pkg))
-            .filter_map(|s| registry.source(&s.id))
-            .collect();
-        if sources.is_empty() && self.pinned_only {
+        let mut sources: Vec<Source> = if let Some(ref sid) = self.single_source {
+            registry.source(sid).into_iter().collect()
+        } else {
+            registry
+                .browsable(store)
+                .iter()
+                .filter(|s| !self.pinned_only || pinned.contains(&s.pkg))
+                .filter_map(|s| registry.source(&s.id))
+                .collect()
+        };
+        if sources.is_empty() && self.pinned_only && self.single_source.is_none() {
             sources = registry.browsable(store).iter().filter_map(|s| registry.source(&s.id)).collect();
         }
         self.rows = sources.iter().map(|s| (s.clone(), Results::Loading)).collect();
@@ -162,10 +171,38 @@ impl GlobalSearch {
                         let title = manga["title"].as_str().unwrap_or("Untitled").to_string();
                         let url = manga["thumbnailUrl"].as_str().map(str::to_string);
                         let murl = manga["url"].as_str().unwrap_or_default();
-                        let in_lib = self.store.read(cx).in_library(&source.id, murl);
+                        let (in_lib, is_merged) = {
+                            let st = self.store.read(cx);
+                            let in_lib = st.in_library(&source.id, murl);
+                            let key = crate::store::LibraryOptions::series_key(&source.id, murl);
+                            let merged = &st.prefs().library_options.merged_sources;
+                            let is_merged = merged.contains_key(&key)
+                                || merged.values().any(|list| list.iter().any(|m| m.source == source.id && m.url == murl));
+                            (in_lib, is_merged)
+                        };
                         let image = self.covers.get(&self.cache, Some(Fetch::Cover(source.clone())), url.as_deref(), |g: &mut GlobalSearch| &mut g.covers, cx);
                         let source = source.clone();
                         let (menu_source, menu_manga) = (source.clone(), manga.clone());
+                        let cover_el = div()
+                            .relative()
+                            .child(mark_in_library(cover(image, &title, CARD, CARD * CARD_H / CARD_W, 0), in_lib))
+                            .when(is_merged, |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .top(u(6.))
+                                        .right(u(6.))
+                                        .px(u(6.))
+                                        .py(u(2.))
+                                        .rounded(u(8.))
+                                        .bg(theme::with_alpha(theme::accent(), 0xE6))
+                                        .font_family(crate::fonts::mono())
+                                        .text_size(u(9.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(theme::on(theme::accent())))
+                                        .child("MERGED"),
+                                )
+                            });
                         div()
                             .id(SharedString::from(format!("g-{i}-{j}")))
                             .w(u(CARD))
@@ -175,7 +212,7 @@ impl GlobalSearch {
                             .gap_2()
                             .cursor_pointer()
                             .on_mouse_down(gpui::MouseButton::Right, move |ev, _, cx| crate::menu::show(menu_source.clone(), menu_manga.clone(), None, ev.position, cx))
-                            .child(mark_in_library(cover(image, &title, CARD, CARD * CARD_H / CARD_W, 0), in_lib))
+                            .child(cover_el)
                             .child(div().text_size(u(12.5)).font_weight(FontWeight::MEDIUM).line_clamp(2).child(title))
                             .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenManga { source: source.clone(), manga: manga.clone() })))
                             .into_any_element()
@@ -246,20 +283,84 @@ impl Render for GlobalSearch {
         });
         let rows: Vec<AnyElement> = order.into_iter().map(|i| self.row(i, cx)).collect();
         let recent = self.recent.clone();
-        let (total_sources, pinned_count) = {
+        let (total_sources, pinned_count, all_src_list) = {
             let reg = self.registry.read(cx);
             let store = self.store.read(cx);
             let all = reg.browsable(store);
             let p = all.iter().filter(|s| store.prefs().pinned.contains(&s.pkg)).count();
-            (all.len(), p)
+            let list: Vec<(String, String)> = all.iter().map(|s| (s.id.clone(), s.name.clone())).collect();
+            (all.len(), p, list)
         };
         let pinned_only = self.pinned_only;
+        let single_label = self
+            .single_source
+            .as_deref()
+            .and_then(|id| all_src_list.iter().find(|(sid, _)| sid == id).map(|(_, n)| n.clone()))
+            .unwrap_or_else(|| "One source ▾".into());
+        let src_picker = div()
+            .relative()
+            .child(
+                crate::catalog::chip("gs-scope-one", single_label, self.single_source.is_some()).on_click(cx.listener(|this, _, _, cx| {
+                    this.source_menu_open = !this.source_menu_open;
+                    cx.notify();
+                })),
+            )
+            .when(self.source_menu_open, |d| {
+                let menu = div()
+                    .id("gs-src-menu")
+                    .mt(u(4.))
+                    .w(u(220.))
+                    .max_h(u(300.))
+                    .overflow_y_scroll()
+                    .p(u(5.))
+                    .rounded(u(10.))
+                    .border_1()
+                    .border_color(rgb(theme::line()))
+                    .bg(rgb(theme::surface()))
+                    .shadow_lg()
+                    .occlude()
+                    .flex()
+                    .flex_col()
+                    .gap(u(2.))
+                    .children(all_src_list.into_iter().enumerate().map(|(si, (sid, sname))| {
+                        let on = self.single_source.as_deref() == Some(sid.as_str());
+                        div()
+                            .id(("gs-src-opt", si))
+                            .px(u(10.))
+                            .py(u(6.))
+                            .rounded(u(6.))
+                            .text_size(u(12.5))
+                            .cursor_pointer()
+                            .text_color(rgb(if on { theme::accent_text() } else { theme::body() }))
+                            .when(on, |d| d.bg(rgb(theme::hover())))
+                            .hover(|s| s.bg(rgb(theme::hover())))
+                            .child(sname)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.single_source = Some(sid.clone());
+                                this.pinned_only = false;
+                                this.source_menu_open = false;
+                                let q = this.query.clone();
+                                if !q.is_empty() {
+                                    this.search(q, cx);
+                                } else {
+                                    cx.notify();
+                                }
+                            }))
+                    }))
+                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                        this.source_menu_open = false;
+                        cx.notify();
+                    }));
+                d.child(div().absolute().left_0().top(u(34.)).child(gpui::deferred(gpui::anchored().anchor(gpui::Anchor::TopLeft).child(menu)).with_priority(3)))
+            });
         let scope_chips = div()
             .flex()
             .items_center()
             .gap(u(6.))
-            .child(crate::catalog::chip("gs-scope-all", format!("All · {total_sources}"), !pinned_only).on_click(cx.listener(|this, _, _, cx| {
+            .child(crate::catalog::chip("gs-scope-all", format!("All · {total_sources}"), !pinned_only && self.single_source.is_none()).on_click(cx.listener(|this, _, _, cx| {
                 this.pinned_only = false;
+                this.single_source = None;
+                this.source_menu_open = false;
                 let q = this.query.clone();
                 if !q.is_empty() {
                     this.search(q, cx);
@@ -268,8 +369,10 @@ impl Render for GlobalSearch {
                 }
             })))
             .when(pinned_count > 0, |d| {
-                d.child(crate::catalog::chip("gs-scope-pinned", format!("Pinned · {pinned_count}"), pinned_only).on_click(cx.listener(|this, _, _, cx| {
+                d.child(crate::catalog::chip("gs-scope-pinned", format!("Pinned · {pinned_count}"), pinned_only && self.single_source.is_none()).on_click(cx.listener(|this, _, _, cx| {
                     this.pinned_only = true;
+                    this.single_source = None;
+                    this.source_menu_open = false;
                     let q = this.query.clone();
                     if !q.is_empty() {
                         this.search(q, cx);
@@ -277,7 +380,8 @@ impl Render for GlobalSearch {
                         cx.notify();
                     }
                 })))
-            });
+            })
+            .child(src_picker);
         let page = div()
             .id("global-search")
             .size_full()

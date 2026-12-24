@@ -623,6 +623,7 @@ struct Root {
     check_sub: Option<Subscription>,
     /// An extension's view that wants a tap, by its view id.
     ext_check: Option<(i64, Entity<challenge::Check>, Subscription)>,
+    ext_settings: Option<(Entity<ext_settings::ExtSettings>, Subscription)>,
     banner: Entity<update::Banner>,
     /// The series panel that's sliding shut, kept until it's out of sight.
     closing: Option<Entity<MangaView>>,
@@ -783,6 +784,7 @@ impl Root {
             check: None,
             check_sub: None,
             ext_check: None,
+            ext_settings: None,
             banner,
             closing: None,
             panel_moves: 0,
@@ -919,7 +921,7 @@ impl Root {
                 let feed = cx.new(|cx| feed::Feed::new(registry, store, cache, cx));
                 self._subs.push(cx.subscribe_in(&feed, window, |this, _, ev: &OpenManga, window, cx| this.open_manga(ev, window, cx)));
                 self._subs.push(cx.subscribe_in(&feed, window, |this, _, ev: &global::SeeAll, window, cx| {
-                    this.open_source_search(&ev.source_id, ev.query.clone(), window, cx);
+                    this.open_source_view(&ev.source_id, true, window, cx);
                 }));
                 self.feed = Some(feed);
             }
@@ -983,6 +985,27 @@ impl Root {
                 let query = query.clone();
                 this.show(Tab::Search, window, cx);
                 this.global.update(cx, |g, cx| g.search(query, cx));
+            }
+            MangaEvent::SourceSettings(source_id) => {
+                let reg = this.registry.read(cx);
+                let Some(pkg) = reg.sources.iter().find(|s| s.id == *source_id).map(|s| s.pkg.clone()) else {
+                    return;
+                };
+                let enabled = reg.enabled_languages(&pkg, this.store.read(cx));
+                let mut infos: Vec<_> = reg.sources.iter().filter(|s| s.pkg == pkg).cloned().collect();
+                infos.sort_by_key(|s| (!enabled.contains(&s.lang), s.lang.clone()));
+                let sources: Vec<_> = infos.iter().filter_map(|s| reg.source(&s.id)).collect();
+                if sources.is_empty() {
+                    return;
+                }
+                let store = this.store.clone();
+                let view = cx.new(|cx| ext_settings::ExtSettings::new(sources, enabled, pkg, store, cx));
+                let sub = cx.subscribe(&view, |this, _, _: &ext_settings::Close, cx| {
+                    this.ext_settings = None;
+                    cx.notify();
+                });
+                this.ext_settings = Some((view, sub));
+                cx.notify();
             }
         });
         if self.manga.is_none() {
@@ -1414,6 +1437,7 @@ impl Root {
             .children(self.shortcuts_modal(cx))
             .children(self.check.clone())
             .children(self.ext_check.as_ref().map(|c| c.1.clone()))
+            .children(self.ext_settings.as_ref().map(|c| c.0.clone()))
             .children((!self.check.iter().chain(self.ext_check.iter().map(|c| &c.1)).any(|c| c.read(cx).is_open())).then(|| self.banner.clone()))
     }
 }

@@ -205,82 +205,372 @@ impl Library {
     }
 }
 
-/// Splits a query preserving `"quoted phrases"` as single tokens.
-fn split_query_tokens(input: &str) -> Vec<(bool, String)> {
+use crate::store::SeriesOverride;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum QTok {
+    LParen,
+    RParen,
+    And,
+    Or,
+    Not,
+    Term(String),
+}
+
+/// Tokenizes boolean operators (`&&`, `||`, `AND`, `OR`, `!`, `(`, `)`), quoted phrases, and `-negated` terms.
+fn tokenize_bool_query(input: &str) -> Vec<QTok> {
     let mut out = Vec::new();
-    let mut chars = input.trim().chars().peekable();
-    while let Some(&c) = chars.peek() {
+    let chars: Vec<char> = input.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
         if c.is_whitespace() {
-            chars.next();
+            i += 1;
             continue;
         }
-        let neg = if c == '-' { chars.next(); true } else { false };
+        if c == '(' {
+            out.push(QTok::LParen);
+            i += 1;
+            continue;
+        }
+        if c == ')' {
+            out.push(QTok::RParen);
+            i += 1;
+            continue;
+        }
+        if c == '&' && chars.get(i + 1) == Some(&'&') {
+            out.push(QTok::And);
+            i += 2;
+            continue;
+        }
+        if c == '|' && chars.get(i + 1) == Some(&'|') {
+            out.push(QTok::Or);
+            i += 2;
+            continue;
+        }
+        if c == '!' && chars.get(i + 1).is_some_and(|n| !n.is_whitespace() && *n != '=') {
+            out.push(QTok::Not);
+            i += 1;
+            continue;
+        }
+        let mut neg = false;
+        if c == '-' && chars.get(i + 1).is_some_and(|n| !n.is_whitespace()) {
+            neg = true;
+            i += 1;
+        }
         let mut buf = String::new();
-        if chars.peek() == Some(&'"') {
-            chars.next();
-            for ch in chars.by_ref() {
-                if ch == '"' { break }
-                buf.push(ch);
+        while i < chars.len() && !chars[i].is_whitespace() && chars[i] != '(' && chars[i] != ')' {
+            if chars[i] == '&' && chars.get(i + 1) == Some(&'&') {
+                break;
             }
-        } else {
-            while let Some(&ch) = chars.peek() {
-                if ch.is_whitespace() { break }
-                buf.push(ch);
-                chars.next();
+            if chars[i] == '|' && chars.get(i + 1) == Some(&'|') {
+                break;
+            }
+            if chars[i] == '"' {
+                i += 1;
+                while i < chars.len() && chars[i] != '"' {
+                    buf.push(chars[i]);
+                    i += 1;
+                }
+                if i < chars.len() {
+                    i += 1;
+                }
+            } else {
+                buf.push(chars[i]);
+                i += 1;
             }
         }
         if !buf.is_empty() {
-            out.push((neg, buf.to_lowercase()));
+            if neg {
+                out.push(QTok::Not);
+                out.push(QTok::Term(buf.to_lowercase()));
+            } else if buf.eq_ignore_ascii_case("AND") {
+                out.push(QTok::And);
+            } else if buf.eq_ignore_ascii_case("OR") {
+                out.push(QTok::Or);
+            } else {
+                out.push(QTok::Term(buf.to_lowercase()));
+            }
         }
     }
     out
 }
 
-/// Matches plain text plus Komikku/Mihon smart tokens (`src:`, `id:`, `author:`, `genre:`, `status:`, `tracked:`, `-exclude`, `"phrase"`).
-pub(super) fn matches_smart_query(s: &Series, override_genre: Option<&str>, raw_query: &str) -> bool {
-    let tokens = split_query_tokens(raw_query);
-    if tokens.is_empty() {
-        return true;
+/// Bounded Levenshtein edit distance; returns `true` if `a` and `b` are within `max_d`.
+fn edit_within(a: &str, b: &str, max_d: usize) -> bool {
+    let ac: Vec<char> = a.chars().collect();
+    let bc: Vec<char> = b.chars().collect();
+    if ac.len().abs_diff(bc.len()) > max_d {
+        return false;
     }
-    let title = s.title().to_lowercase();
-    let src_name = s.source_name.to_lowercase();
-    for (neg, tok) in tokens {
-        let hit = if let Some(val) = tok.strip_prefix("src:") {
-            if val == "local" {
-                s.source == crate::local::SOURCE_ID
-            } else {
-                src_name.contains(val) || s.source.to_lowercase().contains(val)
-            }
-        } else if let Some(val) = tok.strip_prefix("id:") {
-            s.tracks.iter().any(|t| t.media_id.to_string() == val || t.library_id.to_string() == val)
-        } else if let Some(val) = tok.strip_prefix("tracked:") {
-            let has = !s.tracks.is_empty();
-            if val == "no" || val == "false" { !has } else { has }
-        } else if let Some(val) = tok.strip_prefix("author:") {
-            let author = s.manga["author"].as_str().unwrap_or("").to_lowercase();
-            let artist = s.manga["artist"].as_str().unwrap_or("").to_lowercase();
-            author.contains(val) || artist.contains(val)
-        } else if let Some(val) = tok.strip_prefix("genre:") {
-            series_genres(s, override_genre).iter().any(|g| g.contains(val))
-        } else if let Some(val) = tok.strip_prefix("status:") {
-            let st = match s.manga["status"].as_i64() {
-                Some(1) => "ongoing",
-                Some(2) => "completed",
-                Some(3) => "licensed",
-                Some(4) => "finished",
-                Some(5) => "cancelled",
-                Some(6) => "hiatus",
-                _ => "unknown",
-            };
-            st.contains(val)
-        } else {
-            title.contains(&tok) || src_name.contains(&tok)
-        };
-        if neg == hit {
+    let mut prev: Vec<usize> = (0..=bc.len()).collect();
+    let mut curr = vec![0; bc.len() + 1];
+    for (i, &ca) in ac.iter().enumerate() {
+        curr[0] = i + 1;
+        let mut row_min = curr[0];
+        for (j, &cb) in bc.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            let v = (prev[j] + cost).min(prev[j + 1] + 1).min(curr[j] + 1);
+            curr[j + 1] = v;
+            row_min = row_min.min(v);
+        }
+        if row_min > max_d {
             return false;
         }
+        std::mem::swap(&mut prev, &mut curr);
     }
-    true
+    prev[bc.len()] <= max_d
+}
+
+/// Fuzzy word-order and typo-tolerant match against a title string.
+fn fuzzy_title_hit(title_lower: &str, needle: &str) -> bool {
+    if title_lower.contains(needle) {
+        return true;
+    }
+    let words: Vec<&str> = title_lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let query_words: Vec<&str> = needle
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    if query_words.is_empty() || words.is_empty() {
+        return false;
+    }
+    query_words.iter().all(|qw| {
+        let len = qw.chars().count();
+        let max_d = if len >= 7 { 2 } else if len >= 4 { 1 } else { 0 };
+        words.iter().any(|tw| tw.contains(qw) || (max_d > 0 && edit_within(tw, qw, max_d)))
+    })
+}
+
+fn eval_term(s: &Series, ov: Option<&SeriesOverride>, tok: &str, allow_fuzzy: bool) -> bool {
+    let title = ov
+        .map(|o| o.title.as_str())
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| s.title())
+        .to_lowercase();
+    let src_name = s.source_name.to_lowercase();
+    if let Some(val) = tok.strip_prefix("title:") {
+        return if allow_fuzzy { fuzzy_title_hit(&title, val) } else { title.contains(val) };
+    }
+    if let Some(val) = tok.strip_prefix("src:") {
+        return if val == "local" {
+            s.source == crate::local::SOURCE_ID
+        } else {
+            src_name.contains(val) || s.source.to_lowercase().contains(val)
+        };
+    }
+    if let Some(val) = tok.strip_prefix("id:") {
+        return s.tracks.iter().any(|t| t.media_id.to_string() == val || t.library_id.to_string() == val);
+    }
+    if let Some(val) = tok.strip_prefix("tracked:") {
+        let has = !s.tracks.is_empty();
+        return if val == "no" || val == "false" { !has } else { has };
+    }
+    if let Some(val) = tok.strip_prefix("author:") {
+        let author = ov
+            .map(|o| o.author.as_str())
+            .filter(|t| !t.is_empty())
+            .or_else(|| s.manga["author"].as_str())
+            .unwrap_or("")
+            .to_lowercase();
+        let artist = ov
+            .map(|o| o.artist.as_str())
+            .filter(|t| !t.is_empty())
+            .or_else(|| s.manga["artist"].as_str())
+            .unwrap_or("")
+            .to_lowercase();
+        return author.contains(val) || artist.contains(val);
+    }
+    if let Some(val) = tok.strip_prefix("genre:") {
+        let ov_genre = ov.map(|o| o.genre.as_str());
+        return series_genres(s, ov_genre).iter().any(|g| g.contains(val));
+    }
+    if let Some(val) = tok.strip_prefix("status:") {
+        let st_num = ov.and_then(|o| o.status).or_else(|| s.manga["status"].as_i64());
+        let st = match st_num {
+            Some(1) => "ongoing",
+            Some(2) => "completed",
+            Some(3) => "licensed",
+            Some(4) => "finished",
+            Some(5) => "cancelled",
+            Some(6) => "hiatus",
+            _ => "unknown",
+        };
+        return st.contains(val);
+    }
+    if allow_fuzzy {
+        fuzzy_title_hit(&title, tok) || src_name.contains(tok)
+    } else {
+        title.contains(tok) || src_name.contains(tok)
+    }
+}
+
+struct BoolParser<'a> {
+    toks: &'a [QTok],
+    pos: usize,
+    series: &'a Series,
+    ov: Option<&'a SeriesOverride>,
+}
+
+impl BoolParser<'_> {
+    fn parse_or(&mut self) -> bool {
+        let mut v = self.parse_and();
+        while self.toks.get(self.pos) == Some(&QTok::Or) {
+            self.pos += 1;
+            let rhs = self.parse_and();
+            v = v || rhs;
+        }
+        v
+    }
+
+    fn parse_and(&mut self) -> bool {
+        let mut v = self.parse_unary(true);
+        loop {
+            match self.toks.get(self.pos) {
+                Some(QTok::And) => {
+                    self.pos += 1;
+                    let rhs = self.parse_unary(true);
+                    v = v && rhs;
+                }
+                Some(QTok::Not | QTok::LParen | QTok::Term(_)) => {
+                    let rhs = self.parse_unary(true);
+                    v = v && rhs;
+                }
+                _ => break,
+            }
+        }
+        v
+    }
+
+    fn parse_unary(&mut self, allow_fuzzy: bool) -> bool {
+        match self.toks.get(self.pos) {
+            Some(QTok::Not) => {
+                self.pos += 1;
+                !self.parse_unary(false)
+            }
+            Some(QTok::LParen) => {
+                self.pos += 1;
+                let v = self.parse_or();
+                if self.toks.get(self.pos) == Some(&QTok::RParen) {
+                    self.pos += 1;
+                }
+                v
+            }
+            Some(QTok::Term(t)) => {
+                self.pos += 1;
+                eval_term(self.series, self.ov, t, allow_fuzzy)
+            }
+            _ => true,
+        }
+    }
+}
+
+/// Matches smart tokens, boolean operators (`&&`, `||`, `AND`, `OR`, `!`, `-`, `()`),
+/// `title:`, `src:`, `id:`, `author:`, `genre:`, `status:`, `tracked:`, `"phrase"`, and fuzzy typo/word-order search.
+pub(super) fn matches_smart_query_ov(s: &Series, ov: Option<&SeriesOverride>, raw_query: &str) -> bool {
+    let toks = tokenize_bool_query(raw_query);
+    if toks.is_empty() {
+        return true;
+    }
+    let mut parser = BoolParser { toks: &toks, pos: 0, series: s, ov };
+    parser.parse_or()
+}
+
+#[cfg(test)]
+pub(super) fn matches_smart_query(s: &Series, override_genre: Option<&str>, raw_query: &str) -> bool {
+    let ov = override_genre.map(|g| SeriesOverride { genre: g.to_owned(), ..SeriesOverride::default() });
+    matches_smart_query_ov(s, ov.as_ref(), raw_query)
+}
+
+/// Tab autocomplete for the Library search box (prefixes and values for `src:`, `genre:`, `status:`, `tracked:`).
+pub(super) fn autocomplete_library_query(raw: &str, sources: &[String], genres: &[String]) -> Option<String> {
+    let (prefix_part, last) = match raw.rfind(|c: char| c.is_whitespace() || c == '(') {
+        Some(idx) => (&raw[..=idx], &raw[idx + 1..]),
+        None => ("", raw),
+    };
+    let (neg, body) = if let Some(rest) = last.strip_prefix('-').or_else(|| last.strip_prefix('!')) {
+        (&last[..1], rest)
+    } else {
+        ("", last)
+    };
+    if body.is_empty() {
+        return None;
+    }
+    let lower = body.to_lowercase();
+    let replacement = if let Some(val) = lower.strip_prefix("status:") {
+        ["ongoing", "completed", "licensed", "finished", "cancelled", "hiatus"]
+            .into_iter()
+            .find(|st| st.starts_with(val) && *st != val)
+            .map(|st| format!("status:{st}"))
+    } else if let Some(val) = lower.strip_prefix("tracked:") {
+        ["yes", "no"]
+            .into_iter()
+            .find(|t| t.starts_with(val) && *t != val)
+            .map(|t| format!("tracked:{t}"))
+    } else if let Some(val) = lower.strip_prefix("src:") {
+        std::iter::once("local")
+            .chain(sources.iter().map(String::as_str))
+            .find(|s| s.to_lowercase().starts_with(val) && !s.eq_ignore_ascii_case(val))
+            .map(|s| {
+                if s.contains(' ') { format!("src:\"{s}\"") } else { format!("src:{s}") }
+            })
+    } else if let Some(val) = lower.strip_prefix("genre:") {
+        genres
+            .iter()
+            .find(|g| g.to_lowercase().starts_with(val) && !g.eq_ignore_ascii_case(val))
+            .map(|g| {
+                if g.contains(' ') { format!("genre:\"{g}\"") } else { format!("genre:{g}") }
+            })
+    } else {
+        ["title:", "src:", "genre:", "author:", "status:", "tracked:", "id:"]
+            .into_iter()
+            .find(|p| p.starts_with(&lower) && *p != lower)
+            .map(str::to_owned)
+    }?;
+    Some(format!("{prefix_part}{neg}{replacement}"))
+}
+
+#[test]
+fn boolean_fuzzy_and_autocomplete_work() {
+    let s = Series {
+        source: crate::local::SOURCE_ID.into(),
+        source_name: "Local source".into(),
+        manga: serde_json::json!({
+            "title": "Solo Leveling: Ragnarok",
+            "author": "Daul",
+            "status": 1,
+            "genre": "Action, Fantasy"
+        }),
+        in_library: true,
+        added_at: 0,
+        chapters: Arc::new(vec![]),
+        progress: None,
+        hidden_scanlators: vec![],
+        scanlators_chosen: false,
+        sync: None,
+        sync1: None,
+        marks: Default::default(),
+        bookmarks: Default::default(),
+        categories: vec![],
+        tracks: vec![],
+        independent_chapters: false,
+        history_cleared_at: 0,
+        chapter_progress: Default::default(),
+        reader: None,
+    };
+    assert!(matches_smart_query_ov(&s, None, "(genre:romance || genre:action) && !status:completed"));
+    assert!(!matches_smart_query_ov(&s, None, "(genre:romance || genre:comedy) && title:solo"));
+    assert!(matches_smart_query_ov(&s, None, "ragnarok solo"));
+    assert!(matches_smart_query_ov(&s, None, "levling"));
+    let ov = SeriesOverride { title: "Custom Horizon".into(), status: Some(2), artist: "Jin".into(), ..SeriesOverride::default() };
+    assert!(matches_smart_query_ov(&s, Some(&ov), "title:horizon status:completed author:jin"));
+    assert_eq!(autocomplete_library_query("ge", &[], &[]), Some("genre:".into()));
+    assert_eq!(autocomplete_library_query("status:co", &[], &[]), Some("status:completed".into()));
+    assert_eq!(autocomplete_library_query("genre:ac", &[], &["Action".into()]), Some("genre:Action".into()));
+    assert_eq!(autocomplete_library_query("action src:lo", &[], &[]), Some("action src:local".into()));
 }
 
 /// Extracts lowercase genres from `SeriesOverride.genre` (when non-empty) or `s.manga["genre"]`.
