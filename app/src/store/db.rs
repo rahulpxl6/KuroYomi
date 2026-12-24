@@ -384,6 +384,9 @@ fn settings_inner(d: &Data, encrypt: bool) -> Settings {
             ("log_level", text(&p.log_level)),
             ("mangadex_refresh_token", sec(&p.mangadex_refresh_token)),
             ("ocr_lang", text(&p.ocr_lang)),
+            ("app_icon_mode", text(&p.app_icon_mode)),
+            ("app_icon_shape", text(&p.app_icon_shape)),
+            ("app_icon_fixed_accent", flag(p.app_icon_fixed_accent)),
             ("zoom", d.zoom.map_or(Sql::Null, |z| Sql::Real(z as f64))),
             ("solver_url", text(&d.solver_url)),
             ("page_cache_mb", opt(d.page_cache_mb)),
@@ -614,6 +617,9 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.log_level = txt("log_level", &p.log_level);
     p.mangadex_refresh_token = crate::security::unprotect_secret(&txt("mangadex_refresh_token", &p.mangadex_refresh_token));
     p.ocr_lang = txt("ocr_lang", &p.ocr_lang);
+    p.app_icon_mode = txt("app_icon_mode", &p.app_icon_mode);
+    p.app_icon_shape = txt("app_icon_shape", &p.app_icon_shape);
+    p.app_icon_fixed_accent = on("app_icon_fixed_accent", p.app_icon_fixed_accent);
     d.zoom = match scalars.get("zoom") {
         Some(Sql::Real(z)) => Some(*z as f32),
         Some(Sql::Null) => None,
@@ -1775,6 +1781,9 @@ mod tests {
                 log_level: "debug".into(),
                 mangadex_refresh_token: "secret-md-rt".into(),
                 ocr_lang: "ja".into(),
+                app_icon_mode: "light".into(),
+                app_icon_shape: "round".into(),
+                app_icon_fixed_accent: true,
             },
             sync: Config { host: "http://sync".into(), key: "k".into(), device_id: "d".into(), cursor: 15, v1_etag: "e".into() },
             repos: vec![Repo { url: "https://r.example/index.json".into(), name: "R".into(), key: "ab".repeat(32) }],
@@ -2048,6 +2057,9 @@ mod tests {
         expected.prefs.log_level.clear();
         expected.prefs.mangadex_refresh_token.clear();
         expected.prefs.ocr_lang.clear();
+        expected.prefs.app_icon_mode.clear();
+        expected.prefs.app_icon_shape.clear();
+        expected.prefs.app_icon_fixed_accent = false;
         expected.series[0].reader = None;
         expected.categories[0].modified = 0;
         (expected.prefs.migrate_skip_chapters, expected.prefs.migrate_skip_categories, expected.prefs.migrate_delete_downloads) = (false, false, false);

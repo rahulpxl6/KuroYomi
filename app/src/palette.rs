@@ -172,6 +172,7 @@ impl Root {
                 let accent = self.store.read(cx).prefs().accent.clone();
                 self.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.theme = id.clone()));
                 theme::apply(&id, &accent);
+                crate::app_icon::apply_to_window(window);
                 cx.refresh_windows();
             }
             Go::SearchAll(query) => {

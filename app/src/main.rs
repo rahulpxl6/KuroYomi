@@ -1,6 +1,7 @@
 // No terminal beside the window in Windows release builds
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod app_icon;
 mod browse;
 mod catalog;
 mod challenge;
@@ -695,6 +696,12 @@ impl Root {
         theme::set_custom_themes(&store.read(cx).prefs().custom_themes_json);
         theme::set_pure_black(store.read(cx).prefs().pure_black);
         theme::apply(&store.read(cx).prefs().theme, &store.read(cx).prefs().accent);
+        app_icon::configure(
+            &store.read(cx).prefs().app_icon_mode,
+            &store.read(cx).prefs().app_icon_shape,
+            store.read(cx).prefs().app_icon_fixed_accent,
+        );
+        app_icon::apply_to_window(window);
         downloads::apply(&store.read(cx).prefs().download_dir, store.read(cx).prefs().download_format);
         downloads::set_concurrency(store.read(cx).prefs().download_concurrency);
         downloads::set_page_concurrency(store.read(cx).prefs().download_page_concurrency);
@@ -1151,6 +1158,7 @@ impl Root {
                     }
                     settings::SettingsEvent::OpenExtensions => this.show(Tab::Extensions, window, cx),
                     settings::SettingsEvent::OpenShortcuts => this.open_shortcuts(cx),
+                    settings::SettingsEvent::ApplyAppIcon => app_icon::apply_to_window(window),
                 }));
                 self.settings = Some(settings);
             }
@@ -1797,19 +1805,9 @@ impl Root {
                                         .items_center()
                                         .gap(u(10.))
                                         .child(
-                                            div()
-                                                .size(u(56.))
-                                                .rounded(u(16.))
-                                                .bg(rgb(theme::wash()))
-                                                .border_1()
-                                                .border_color(rgb(theme::accent()))
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .font_family(fonts::cjk())
-                                                .text_size(u(26.))
-                                                .text_color(rgb(theme::accent_text()))
-                                                .child("読"),
+                                            gpui::img(app_icon::active_image(128))
+                                                .flex_none()
+                                                .size(u(56.)),
                                         )
                                         .child(
                                             div()

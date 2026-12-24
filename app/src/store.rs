@@ -1143,6 +1143,15 @@ pub struct Prefs {
     /// Windows Media OCR language tag ("", "ja", "ko", "en-US").
     #[serde(default)]
     pub ocr_lang: String,
+    /// App icon mode: "" (auto match theme dark/light), "dark" (True Black), "light" (Crisp Pearl).
+    #[serde(default)]
+    pub app_icon_mode: String,
+    /// App icon shape: "" (square squircle), "round" (circle).
+    #[serde(default)]
+    pub app_icon_shape: String,
+    /// When true, keeps the signature Violet palette instead of tinting the icon to match the app accent.
+    #[serde(default)]
+    pub app_icon_fixed_accent: bool,
     /// off again on next launch
     #[serde(skip)]
     pub incognito: bool,
@@ -1471,6 +1480,7 @@ impl Store {
         crate::downloads::set_cbz_password(&data.prefs.cbz_password);
         crate::downloads::set_data_saver(data.prefs.data_saver, data.prefs.data_saver_quality);
         crate::diag::set_level(&data.prefs.log_level);
+        crate::app_icon::configure(&data.prefs.app_icon_mode, &data.prefs.app_icon_shape, data.prefs.app_icon_fixed_accent);
         Store {
             library_urls: Default::default(),
             history_undo_gen: 0,
@@ -2577,6 +2587,7 @@ impl Store {
         crate::downloads::set_cbz_password(&self.data.prefs.cbz_password);
         crate::downloads::set_data_saver(self.data.prefs.data_saver, self.data.prefs.data_saver_quality);
         crate::diag::set_level(&self.data.prefs.log_level);
+        crate::app_icon::configure(&self.data.prefs.app_icon_mode, &self.data.prefs.app_icon_shape, self.data.prefs.app_icon_fixed_accent);
         self.save_meta(cx);
         cx.notify();
     }

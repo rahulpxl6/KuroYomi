@@ -18,6 +18,7 @@ pub enum SettingsEvent {
     ApplyNetwork,
     OpenExtensions,
     OpenShortcuts,
+    ApplyAppIcon,
 }
 
 impl EventEmitter<SettingsEvent> for Settings {}
@@ -219,6 +220,7 @@ const SETTING_INDEX: &[(&str, &str, SettingsPage)] = &[
     ("Theme palette", "nano amoled paper catppuccin nord mihon green strawberry tokyo night cotton candy lavender dark light", SettingsPage::Appearance),
     ("Pure black dark mode", "amoled oled true black overlay", SettingsPage::Appearance),
     ("Accent colour", "highlight preset swatch", SettingsPage::Appearance),
+    ("App icon", "icon logo windows taskbar titlebar square round true black crisp pearl violet dark light auto match theme", SettingsPage::Appearance),
     ("Custom theme creator", "json import export colors", SettingsPage::Appearance),
     ("Cover backdrop", "series page hero blur banner hide", SettingsPage::Appearance),
     ("Cover-adaptive accent", "dynamic color tint series", SettingsPage::Appearance),
@@ -756,6 +758,7 @@ impl Settings {
         });
         theme::set_pure_black(self.store.read(cx).prefs().pure_black);
         theme::apply(&theme_id, &accent_id);
+        cx.emit(SettingsEvent::ApplyAppIcon);
         cx.refresh_windows();
     }
 
@@ -1068,6 +1071,7 @@ impl Settings {
         });
         theme::apply(&id, "");
         self.custom_note = "Custom theme created and applied.".into();
+        cx.emit(SettingsEvent::ApplyAppIcon);
         cx.refresh_windows();
     }
 
@@ -1087,6 +1091,7 @@ impl Settings {
             })
         });
         theme::apply(&next_theme, &next_accent);
+        cx.emit(SettingsEvent::ApplyAppIcon);
         cx.refresh_windows();
     }
 
@@ -1130,6 +1135,7 @@ impl Settings {
         theme::apply(&id, "");
         self.custom_import.update(cx, |i, cx| i.clear(cx));
         self.custom_note = "Imported theme and applied.".into();
+        cx.emit(SettingsEvent::ApplyAppIcon);
         cx.refresh_windows();
     }
 
@@ -1332,19 +1338,17 @@ impl Settings {
         let pure_black_row = row(
             "Pure black dark mode",
             "Use true black (#000000) backgrounds with any dark theme while keeping its accent and text colours.",
-            div().child(ui::toggle_switch("pure-black-sw", pure_black_on, None).on_click({
-                let store = self.store.clone();
-                move |_, _, cx| {
-                    let next = !pure_black_on;
-                    let (t, a) = store.update(cx, |s, cx| {
-                        s.edit_prefs(cx, |p| p.pure_black = next);
-                        (s.prefs().theme.clone(), s.prefs().accent.clone())
-                    });
-                    theme::set_pure_black(next);
-                    theme::apply(&t, &a);
-                    cx.refresh_windows();
-                }
-            })),
+            div().child(ui::toggle_switch("pure-black-sw", pure_black_on, None).on_click(cx.listener(move |this, _, _, cx| {
+                let next = !pure_black_on;
+                let (t, a) = this.store.update(cx, |s, cx| {
+                    s.edit_prefs(cx, |p| p.pure_black = next);
+                    (s.prefs().theme.clone(), s.prefs().accent.clone())
+                });
+                theme::set_pure_black(next);
+                theme::apply(&t, &a);
+                cx.emit(SettingsEvent::ApplyAppIcon);
+                cx.refresh_windows();
+            }))),
         );
 
         let accent_rows = theme::ACCENTS.chunks(4).map(|chunk| {
@@ -1643,8 +1647,149 @@ impl Settings {
             })
             .collect();
 
+        // App icon section: 4 selected variants (True Black / Crisp Pearl × Square / Round).
+        let icon_mode = crate::app_icon::IconMode::from_pref(&prefs.app_icon_mode);
+        let icon_shape = crate::app_icon::IconShape::from_pref(&prefs.app_icon_shape);
+        let icon_fixed = prefs.app_icon_fixed_accent;
+        let icon_accent = crate::app_icon::active_accent_override();
+        let effective_dark = crate::app_icon::resolved_is_dark();
+        let icon_cards = div()
+            .w_full()
+            .py(u(14.))
+            .flex()
+            .flex_col()
+            .gap(u(12.))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(u(10.))
+                    .child(label(
+                        "App icon style",
+                        "Updates the sidebar mark, About badge, App Lock screen, title bar and Windows taskbar icon immediately.",
+                    ))
+                    .when(accent_id != crate::app_icon::VIOLET_ACCENT_ID, |d| {
+                        let cur_theme = theme_id.clone();
+                        d.child(
+                            ui::action_button_compact("icon-use-violet", "Use Violet accent", ButtonTone::Secondary)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.apply_theme(&cur_theme, crate::app_icon::VIOLET_ACCENT_ID, cx);
+                                })),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .gap(u(10.))
+                    .children(crate::app_icon::PRESETS.iter().enumerate().map(|(i, &(pmode, pshape, name, sub))| {
+                        let preset_dark = pmode == crate::app_icon::IconMode::Dark;
+                        let selected = effective_dark == preset_dark && icon_shape == pshape;
+                        let pinned = icon_mode == pmode && icon_shape == pshape;
+                        let preview = crate::app_icon::preview_image(128, preset_dark, pshape, icon_accent);
+                        div()
+                            .id(("app-icon-card", i))
+                            .flex_1()
+                            .min_w(u(148.))
+                            .p(u(12.))
+                            .rounded(u(ui::CARD_RADIUS))
+                            .border_1()
+                            .border_color(rgb(if selected { theme::accent() } else { theme::line() }))
+                            .bg(rgb(if selected { theme::wash() } else { theme::bg() }))
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(u(8.))
+                            .cursor_pointer()
+                            .hover(|s| s.border_color(rgb(if selected { theme::accent() } else { theme::muted() })))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.store.update(cx, |s, cx| {
+                                    s.edit_prefs(cx, |p| {
+                                        p.app_icon_mode = pmode.pref_key().into();
+                                        p.app_icon_shape = pshape.pref_key().into();
+                                    });
+                                });
+                                cx.emit(SettingsEvent::ApplyAppIcon);
+                                cx.refresh_windows();
+                            }))
+                            .child(gpui::img(preview).size(u(60.)).flex_none())
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .gap(u(1.))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(u(5.))
+                                            .text_size(u(12.5))
+                                            .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                                            .text_color(rgb(theme::text()))
+                                            .child(name)
+                                            .when(selected, |d| d.child(crate::check(11., theme::accent()))),
+                                    )
+                                    .child(
+                                        div()
+                                            .font_family(fonts::mono())
+                                            .text_size(u(10.5))
+                                            .text_color(rgb(if pinned { theme::accent_text() } else { theme::faint() }))
+                                            .child(if selected && icon_mode == crate::app_icon::IconMode::Auto {
+                                                format!("{sub} · Auto")
+                                            } else {
+                                                sub.to_string()
+                                            }),
+                                    ),
+                            )
+                    })),
+            );
+        let icon_auto_row = row(
+            "Match theme (dark / light)",
+            "Switch automatically between True Black on dark themes and Crisp Pearl on light themes while keeping your shape.",
+            div().child(
+                ui::toggle_switch("icon-auto-sw", icon_mode == crate::app_icon::IconMode::Auto, None).on_click(cx.listener(move |this, _, _, cx| {
+                    let next_mode = if icon_mode == crate::app_icon::IconMode::Auto {
+                        if effective_dark { "dark" } else { "light" }
+                    } else {
+                        ""
+                    };
+                    this.store.update(cx, |s, cx| {
+                        s.edit_prefs(cx, |p| p.app_icon_mode = next_mode.into());
+                    });
+                    cx.emit(SettingsEvent::ApplyAppIcon);
+                    cx.refresh_windows();
+                })),
+            ),
+        );
+        let icon_color_row = row(
+            "Icon accent colour",
+            "Tint the icon rim and glyph with your active app accent, or keep the original Violet palette.",
+            choice_group(vec![
+                choice_item("icon-col-app", "Follow app accent", !icon_fixed)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.app_icon_fixed_accent = false));
+                        cx.emit(SettingsEvent::ApplyAppIcon);
+                        cx.refresh_windows();
+                    }))
+                    .into_any_element(),
+                choice_item("icon-col-violet", "Icon Violet", icon_fixed)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.app_icon_fixed_accent = true));
+                        cx.emit(SettingsEvent::ApplyAppIcon);
+                        cx.refresh_windows();
+                    }))
+                    .into_any_element(),
+            ]),
+        );
+
         vec![
             section("Theme & colours", "", many(vec![theme_picker, pure_black_row, accent_picker, custom_editor])),
+            section("App icon", "Choose between True Black (dark) and Crisp Pearl (light) in Square or Round.", many(vec![icon_cards, icon_auto_row, icon_color_row])),
             section("Series page & navigation", "", many(vec![series_page, adaptive_row, sidebar_row])),
             section("Dates & timestamps", "", many(vec![rel_ts_row, date_fmt_row, time_fmt_row])),
             section(
@@ -4070,20 +4215,9 @@ impl Settings {
                     .items_center()
                     .gap(u(14.))
                     .child(
-                        div()
+                        gpui::img(crate::app_icon::active_image(128))
                             .flex_none()
-                            .size(u(48.))
-                            .rounded(u(12.))
-                            .bg(rgb(theme::surface()))
-                            .border_1()
-                            .border_color(rgb(theme::line()))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .font_family(fonts::cjk())
-                            .text_size(u(22.))
-                            .text_color(rgb(theme::accent()))
-                            .child("読"),
+                            .size(u(48.)),
                     )
                     .child(
                         div()
