@@ -1744,6 +1744,145 @@ impl Store {
         out
     }
 
+    /// Merges duplicate library entries into `keep`, carrying over read marks, bookmarks,
+    /// categories, trackers, and newer progress matched by chapter number/name.
+    /// Does not delete downloads on disk or erase history on merged-away entries.
+    pub fn merge_duplicate_group(
+        &mut self,
+        keep: &(String, String),
+        drop_keys: &[(String, String)],
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let now = now_ms();
+        let keep = keep.clone();
+        let drop_keys = drop_keys.to_vec();
+        self.edit_series(cx, |series| {
+            let Some(keep_idx) = series
+                .iter()
+                .position(|s| s.source == keep.0 && s.url() == keep.1)
+            else {
+                return 0;
+            };
+            let mut merged = 0usize;
+            let mut donors: Vec<Series> = Vec::new();
+            for (src, url) in &drop_keys {
+                if src == &keep.0 && url == &keep.1 {
+                    continue;
+                }
+                if let Some(d) = series
+                    .iter_mut()
+                    .find(|s| s.source == *src && s.url() == *url && s.in_library)
+                {
+                    let mut snap = d.clone();
+                    snap.migrate_read_marks();
+                    donors.push(snap);
+                    d.in_library = false;
+                    d.added_at = now;
+                    merged += 1;
+                }
+            }
+            if merged == 0 {
+                return 0;
+            }
+            Self::merge_series_into(&mut series[keep_idx], donors);
+            merged
+        })
+    }
+
+    fn merge_series_into(target: &mut Series, donors: Vec<Series>) {
+        target.in_library = true;
+        target.migrate_read_marks();
+        for d in donors {
+            target.added_at = match (target.added_at, d.added_at) {
+                (0, b) => b,
+                (a, 0) => a,
+                (a, b) => a.min(b),
+            };
+            for c in d.categories {
+                if !target.categories.contains(&c) {
+                    target.categories.push(c);
+                }
+            }
+            for track in d.tracks {
+                if !target.tracks.iter().any(|t| t.tracker == track.tracker) {
+                    target.tracks.push(track);
+                }
+            }
+            let mut read_urls = Vec::new();
+            let mut bm_urls = Vec::new();
+            for old_ch in d.chapters.iter() {
+                let Some(old_url) = old_ch["url"].as_str() else {
+                    continue;
+                };
+                let is_read = d.marks.get(old_url) == Some(&true);
+                let is_bm = d.bookmarks.contains(old_url);
+                if !is_read && !is_bm {
+                    continue;
+                }
+                let num = crate::migrate::chapter_number(old_ch);
+                let name = old_ch["name"].as_str().map(str::to_lowercase);
+                if let Some(new_ch) = target.chapters.iter().find(|nc| {
+                    num.is_some_and(|n| {
+                        crate::migrate::chapter_number(nc).is_some_and(|m| (m - n).abs() < 0.001)
+                    }) || name
+                        .as_deref()
+                        .is_some_and(|nm| nc["name"].as_str().is_some_and(|s| s.to_lowercase() == nm))
+                }) {
+                    if let Some(nu) = new_ch["url"].as_str() {
+                        if is_read {
+                            read_urls.push(nu.to_string());
+                        }
+                        if is_bm {
+                            bm_urls.push(nu.to_string());
+                        }
+                    }
+                }
+            }
+            if !read_urls.is_empty() {
+                target.mark(&read_urls, true);
+            }
+            target.bookmarks.extend(bm_urls);
+            if let Some(dp) = d.progress.as_ref() {
+                let newer = target.progress.as_ref().is_none_or(|kp| dp.at > kp.at);
+                if newer {
+                    if let Some(mapped) =
+                        crate::migrate::map_progress(dp, &d.chapters, &target.chapters)
+                    {
+                        target.set_progress(mapped);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn best_duplicate_index(
+        group: &[Series],
+        installed: &dyn Fn(&str) -> bool,
+        dl_counts: &[usize],
+    ) -> usize {
+        group
+            .iter()
+            .enumerate()
+            .max_by_key(|(idx, s)| {
+                let dl = dl_counts.get(*idx).copied().unwrap_or(0);
+                let read = s
+                    .chapters
+                    .iter()
+                    .filter(|c| c["url"].as_str().is_some_and(|u| s.marks.get(u) == Some(&true)))
+                    .count();
+                (
+                    !s.tracks.is_empty(),
+                    dl > 0,
+                    dl,
+                    s.chapters.len(),
+                    read,
+                    installed(&s.source),
+                    s.progress.is_some(),
+                )
+            })
+            .map_or(0, |(idx, _)| idx)
+    }
+
     pub fn library_undo(&self) -> &[Series] {
         &self.library_undo
     }
@@ -3444,4 +3583,54 @@ fn old_json_category_orders_are_migrated_to_ids() {
         migrated.series[0].sync1.as_ref().unwrap().sent.category_orders,
         vec![0, 2]
     );
+}
+
+#[cfg(test)]
+#[test]
+fn merging_duplicates_carries_reads_bookmarks_categories_tracks_and_newer_progress() {
+    let ch = |url: &str, n: f64| serde_json::json!({ "url": url, "name": format!("Ch. {n}"), "chapterNumber": n });
+    let mut keep = Series::new("a".into(), "Src A".into(), serde_json::json!({ "url": "/a", "title": "Test" }));
+    keep.in_library = true;
+    keep.added_at = 200;
+    keep.categories = vec![1];
+    keep.chapters = Arc::new(vec![ch("/a/1", 1.), ch("/a/2", 2.), ch("/a/3", 3.)]);
+    keep.set_progress(Progress { chapter_url: "/a/1".into(), chapter_name: "Ch. 1".into(), page: 2, pages: 10, at: 10 });
+    keep.tracks.push(Track { tracker: 1, media_id: 10, ..Track::default() });
+
+    let mut donor = Series::new("b".into(), "Src B".into(), serde_json::json!({ "url": "/b", "title": "Test!" }));
+    donor.in_library = true;
+    donor.added_at = 100;
+    donor.categories = vec![1, 2];
+    donor.chapters = Arc::new(vec![ch("/b/1", 1.), ch("/b/2", 2.), ch("/b/3", 3.)]);
+    donor.mark(&["/b/1".into(), "/b/2".into()], true);
+    donor.toggle_bookmark("/b/3");
+    donor.set_progress(Progress { chapter_url: "/b/2".into(), chapter_name: "Ch. 2".into(), page: 5, pages: 15, at: 50 });
+    donor.tracks.push(Track { tracker: 1, media_id: 99, ..Track::default() });
+    donor.tracks.push(Track { tracker: 2, media_id: 20, ..Track::default() });
+
+    Store::merge_series_into(&mut keep, vec![donor]);
+
+    assert_eq!(keep.added_at, 100);
+    assert_eq!(keep.categories, vec![1, 2]);
+    assert_eq!(keep.marks.get("/a/1"), Some(&true));
+    assert_eq!(keep.marks.get("/a/2"), Some(&true));
+    assert!(keep.bookmarks.contains("/a/3"));
+    assert_eq!(keep.progress.as_ref().unwrap().chapter_url, "/a/2");
+    assert_eq!(keep.progress.as_ref().unwrap().page, 5);
+    assert_eq!(keep.tracks.len(), 2);
+    assert_eq!(keep.tracks.iter().find(|t| t.tracker == 1).unwrap().media_id, 10);
+}
+
+#[cfg(test)]
+#[test]
+fn best_duplicate_prefers_tracked_downloaded_and_more_chapters() {
+    let ch = |u: &str| serde_json::json!({ "url": u, "name": u });
+    let mut s1 = Series::new("a".into(), "A".into(), serde_json::json!({ "url": "/1", "title": "X" }));
+    s1.chapters = Arc::new(vec![ch("/1")]);
+    let mut s2 = Series::new("b".into(), "B".into(), serde_json::json!({ "url": "/2", "title": "X" }));
+    s2.chapters = Arc::new(vec![ch("/1"), ch("/2"), ch("/3")]);
+    assert_eq!(Store::best_duplicate_index(&[s1.clone(), s2.clone()], &|_| true, &[0, 0]), 1);
+    assert_eq!(Store::best_duplicate_index(&[s1.clone(), s2.clone()], &|_| true, &[2, 0]), 0);
+    s2.tracks.push(Track { tracker: 1, media_id: 42, ..Track::default() });
+    assert_eq!(Store::best_duplicate_index(&[s1, s2], &|_| true, &[5, 0]), 1);
 }

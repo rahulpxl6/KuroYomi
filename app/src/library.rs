@@ -440,6 +440,10 @@ pub struct Library {
     pin_input: Entity<TextInput>,
     pin_err: String,
     show_dupes: bool,
+    dupes_open: bool,
+    dupes_keep: HashMap<String, (String, String)>,
+    dupes_scroll: ScrollHandle,
+    dupes_note: String,
     dial: Entity<crate::dial::Dial>,
     dial_labels: Option<(Vec<String>, usize)>,
     cat_scroll: ScrollHandle,
@@ -638,6 +642,10 @@ impl Library {
             pin_input,
             pin_err: String::new(),
             show_dupes: false,
+            dupes_open: false,
+            dupes_keep: HashMap::new(),
+            dupes_scroll: ScrollHandle::new(),
+            dupes_note: String::new(),
             dial,
             dial_labels: None,
             cat_scroll: ScrollHandle::new(),
@@ -1304,12 +1312,288 @@ impl Library {
     }
 
     pub fn close_errors(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.dupes_open {
+            self.dupes_open = false;
+            self.dupes_note.clear();
+            cx.notify();
+            return true;
+        }
         if !self.panels.close() && !self.errors.open {
             return false;
         }
         self.errors.open = false;
         cx.notify();
         true
+    }
+
+    fn duplicate_groups(&self) -> Vec<(String, Vec<usize>)> {
+        let mut by_key: HashMap<String, Vec<usize>> = HashMap::new();
+        for i in 0..self.library_len {
+            let key = Series::title_key(self.series[i].title());
+            if !key.is_empty() {
+                by_key.entry(key).or_default().push(i);
+            }
+        }
+        let mut groups: Vec<(String, Vec<usize>)> = by_key.into_iter().filter(|(_, v)| v.len() > 1).collect();
+        groups.sort_by(|a, b| {
+            b.1.len()
+                .cmp(&a.1.len())
+                .then_with(|| self.series[a.1[0]].title().to_lowercase().cmp(&self.series[b.1[0]].title().to_lowercase()))
+        });
+        groups
+    }
+
+    fn dupes_modal(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.dupes_open {
+            return None;
+        }
+        let groups = self.duplicate_groups();
+        let total_entries: usize = groups.iter().map(|(_, v)| v.len()).sum();
+        let cat_names: HashMap<i64, String> = self.store.read(cx).categories().into_iter().map(|c| (c.id, c.name)).collect();
+        let mut cards: Vec<AnyElement> = Vec::with_capacity(groups.len());
+        for (gi, (norm_key, indices)) in groups.iter().enumerate() {
+            let entries: Vec<Series> = indices.iter().map(|&i| self.series[i].clone()).collect();
+            let dl_counts: Vec<usize> = indices.iter().map(|&i| self.downloads_of(i)).collect();
+            let installed_flags: Vec<bool> = {
+                let reg = self.registry.read(cx);
+                entries.iter().map(|s| reg.source_or_saved(&s.source, &s.source_name).installed).collect()
+            };
+            let best_idx = Store::best_duplicate_index(&entries, &|src_id| {
+                entries.iter().position(|e| e.source == src_id).is_some_and(|p| installed_flags[p])
+            }, &dl_counts);
+            let default_keep = (entries[best_idx].source.clone(), entries[best_idx].url().to_string());
+            let chosen_keep = self
+                .dupes_keep
+                .get(norm_key)
+                .filter(|k| entries.iter().any(|e| e.source == k.0 && e.url() == k.1))
+                .cloned()
+                .unwrap_or(default_keep);
+            let group_title = entries[best_idx].title().to_string();
+            let all_keys: Vec<(String, String)> = entries.iter().map(|e| (e.source.clone(), e.url().to_string())).collect();
+            let keep_for_merge = chosen_keep.clone();
+            let title_for_merge = group_title.clone();
+            let mut rows = Vec::with_capacity(entries.len());
+            for (ei, &si) in indices.iter().enumerate() {
+                let s = &entries[ei];
+                let key = (s.source.clone(), s.url().to_string());
+                let is_kept = key == chosen_keep;
+                let is_best = ei == best_idx;
+                let is_installed = installed_flags[ei];
+                let dl = dl_counts[ei];
+                let read_n = s.chapters.iter().filter(|c| c["url"].as_str().is_some_and(|u| s.marks.get(u) == Some(&true))).count();
+                let ch_n = s.chapters.len();
+                let track_n = s.tracks.len();
+                let cats_txt = if s.categories.is_empty() {
+                    "No category".to_string()
+                } else {
+                    s.categories.iter().filter_map(|id| cat_names.get(id).cloned()).collect::<Vec<_>>().join(", ")
+                };
+                let thumb = self.cover_of(si, cx);
+                let norm_pick = norm_key.clone();
+                let pick_key = key.clone();
+                let stats_line = format!(
+                    "{ch_n} ch · {read_n} read · {dl} dl · {track_n} tracked · {cats_txt}"
+                );
+                rows.push(
+                    div()
+                        .id(SharedString::from(format!("dupe-row-{gi}-{ei}")))
+                        .p(u(8.))
+                        .rounded(u(8.))
+                        .bg(rgb(if is_kept { theme::hover() } else { theme::bg() }))
+                        .border_1()
+                        .border_color(rgb(if is_kept { theme::accent() } else { theme::rule() }))
+                        .flex()
+                        .items_center()
+                        .gap(u(10.))
+                        .cursor_pointer()
+                        .hover(|st| st.border_color(rgb(if is_kept { theme::accent() } else { theme::line() })))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.dupes_keep.insert(norm_pick.clone(), pick_key.clone());
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .flex_none()
+                                .size(u(16.))
+                                .rounded(u(8.))
+                                .border_1()
+                                .border_color(rgb(if is_kept { theme::accent() } else { theme::line() }))
+                                .bg(rgb(if is_kept { theme::accent() } else { theme::surface() }))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .when(is_kept, |d| d.child(div().size(u(6.)).rounded(u(3.)).bg(rgb(theme::on(theme::accent()))))),
+                        )
+                        .child(crate::covers::cover(thumb, s.title(), 32., 44., 0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(u(2.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap(u(6.))
+                                        .child(div().text_size(u(13.)).font_weight(FontWeight::MEDIUM).text_color(rgb(theme::text())).truncate().child(s.source_name.clone()))
+                                        .when(is_best, |d| d.child(crate::ui::badge_count("Best", true)))
+                                        .when(!is_installed, |d| d.child(crate::ui::badge_count("Uninstalled", false))),
+                                )
+                                .child(div().text_size(u(12.)).text_color(rgb(theme::muted())).truncate().child(s.title().to_string()))
+                                .child(div().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).truncate().child(stats_line)),
+                        )
+                        .child(
+                            crate::ui::action_button_compact(SharedString::from(format!("dupe-open-{gi}-{ei}")), "Open", crate::ui::ButtonTone::Secondary)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.open(si, cx);
+                                })),
+                        ),
+                );
+            }
+            cards.push(
+                div()
+                    .p(u(12.))
+                    .rounded(u(10.))
+                    .bg(rgb(theme::surface()))
+                    .border_1()
+                    .border_color(rgb(theme::rule()))
+                    .flex()
+                    .flex_col()
+                    .gap(u(8.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(u(8.))
+                            .child(div().flex_1().min_w_0().text_size(u(14.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).truncate().child(group_title))
+                            .child(crate::ui::badge_count(format!("{} entries", entries.len()), false))
+                            .child(
+                                crate::ui::action_button_compact(SharedString::from(format!("dupe-merge-{gi}")), "Merge & keep", crate::ui::ButtonTone::Primary)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let count = this.store.update(cx, |s, cx| s.merge_duplicate_group(&keep_for_merge, &all_keys, cx));
+                                        this.dupes_note = format!("Merged {count} duplicate(s) into kept entry for \"{title_for_merge}\". Downloads were untouched.");
+                                        this.relayout = true;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .children(rows)
+                    .into_any_element(),
+            );
+        }
+
+        Some(
+            div()
+                .id("dupes-modal")
+                .absolute()
+                .inset_0()
+                .bg(theme::scrim(0x90))
+                .flex()
+                .items_center()
+                .justify_center()
+                .occlude()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.dupes_open = false;
+                    this.dupes_note.clear();
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .id("dupes-panel")
+                        .w_full()
+                        .max_w(u(780.))
+                        .max_h(u(680.))
+                        .mx(u(24.))
+                        .p(u(20.))
+                        .rounded(u(14.))
+                        .bg(rgb(theme::bg()))
+                        .border_1()
+                        .border_color(rgb(theme::line()))
+                        .shadow_lg()
+                        .flex()
+                        .flex_col()
+                        .gap(u(12.))
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(u(10.))
+                                .child(
+                                    div()
+                                        .font_family(crate::fonts::display())
+                                        .font_weight(FontWeight::EXTRA_BOLD)
+                                        .text_size(u(22.))
+                                        .text_color(rgb(theme::text()))
+                                        .child("DUPLICATES"),
+                                )
+                                .child(
+                                    div()
+                                        .font_family(crate::fonts::mono())
+                                        .text_size(u(12.))
+                                        .text_color(rgb(theme::muted()))
+                                        .child(format!("{} groups · {total_entries} entries", groups.len())),
+                                )
+                                .child(
+                                    div()
+                                        .id("dupes-close")
+                                        .ml_auto()
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.dupes_open = false;
+                                            this.dupes_note.clear();
+                                            cx.notify();
+                                        }))
+                                        .child(crate::ui::kbd("Esc")),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(u(12.5))
+                                .text_color(rgb(theme::muted()))
+                                .child("Pick the entry to keep in each group. Read marks, bookmarks, categories, trackers, and newer progress merge by chapter number. Downloads on disk are never deleted."),
+                        )
+                        .when(!self.dupes_note.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .px(u(10.))
+                                    .py(u(7.))
+                                    .rounded(u(8.))
+                                    .bg(rgb(theme::surface()))
+                                    .border_1()
+                                    .border_color(rgb(theme::accent()))
+                                    .text_size(u(12.))
+                                    .text_color(rgb(theme::accent_text()))
+                                    .child(self.dupes_note.clone()),
+                            )
+                        })
+                        .child(
+                            div()
+                                .id("dupes-scroll")
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .track_scroll(&self.dupes_scroll)
+                                .flex()
+                                .flex_col()
+                                .gap(u(10.))
+                                .when(cards.is_empty(), |d| {
+                                    d.child(crate::ui::empty_state(
+                                        "icons/icon-folder.svg",
+                                        "No duplicate titles left",
+                                        "Every library entry has a unique normalized title.",
+                                        None,
+                                    ))
+                                })
+                                .children(cards),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 
     fn error_row(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -1954,6 +2238,38 @@ impl Library {
                             .child(self.display_menu(cx)),
                     ),
             )
+            .when(self.show_dupes && dupe_count > 0, |d| {
+                let gcount = self.duplicate_groups().len();
+                d.child(
+                    div()
+                        .w_full()
+                        .px(u(12.))
+                        .py(u(8.))
+                        .rounded(u(10.))
+                        .bg(rgb(theme::surface()))
+                        .border_1()
+                        .border_color(rgb(theme::line()))
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(u(10.))
+                        .child(
+                            div()
+                                .text_size(u(12.5))
+                                .text_color(rgb(theme::body()))
+                                .child(format!("{gcount} duplicate title groups across {dupe_count} library entries.")),
+                        )
+                        .child(
+                            crate::ui::action_button_compact("dupes-compare-btn", "Compare & merge", crate::ui::ButtonTone::Primary)
+                                .ml_auto()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.dupes_open = true;
+                                    this.dupes_note.clear();
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            })
             .into_any_element()
     }
 
@@ -3398,6 +3714,7 @@ impl Render for Library {
             .child(crate::scrollbar(self.list.clone()))
             .children((!self.updates_page).then(|| self.bulk_bar(cx)).flatten())
             .children(pin_modal)
+            .children(self.dupes_modal(cx))
             .children(self.error_drawer(cx))
             .children(self.panel(cx))
     }
