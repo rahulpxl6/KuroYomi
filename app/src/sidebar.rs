@@ -456,11 +456,35 @@ impl Root {
             .child(
                 div()
                     .flex()
-                    .items_baseline()
-                    .gap_2()
-                    .when(!narrow, |d| d.px(u(8.)))
-                    .child(div().font_family(crate::fonts::cjk()).font_weight(FontWeight::BLACK).text_size(u(22.)).text_color(rgb(theme::accent())).child("読"))
-                    .when(!narrow, |d| d.child(div().font_family(crate::fonts::display()).font_weight(FontWeight::BLACK).text_size(u(24.)).child("NANO+"))),
+                    .items_center()
+                    .gap(u(10.))
+                    .when(!narrow, |d| d.px(u(2.)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(u(32.))
+                            .rounded(u(9.))
+                            .bg(rgb(theme::surface()))
+                            .border_1()
+                            .border_color(rgb(theme::line()))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .font_family(crate::fonts::cjk())
+                            .font_weight(FontWeight::BOLD)
+                            .text_size(u(16.))
+                            .text_color(rgb(theme::accent()))
+                            .child("読"),
+                    )
+                    .when(!narrow, |d| {
+                        d.child(
+                            div()
+                                .font_family(crate::fonts::display())
+                                .font_weight(FontWeight::BLACK)
+                                .text_size(u(22.))
+                                .child("NANO+"),
+                        )
+                    }),
             )
             .child(
                 div()
