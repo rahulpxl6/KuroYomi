@@ -1230,11 +1230,11 @@ mod tests {
             let buf = render_bgra(64, IconMode::Obsidian, *style, 0, None);
             assert_eq!(buf.len(), 64 * 64 * 4);
             assert_eq!(buf[3], 0, "corner alpha should be 0 for {:?}", style);
-            assert!(buf.chunks_exact(4).any(|p| p[3] > 200), "style {:?} drew nothing", style);
+            assert!(buf.as_chunks::<4>().0.iter().any(|p| p[3] > 200), "style {:?} drew nothing", style);
         }
-        for i in 0..GLYPHS.len() {
+        for (i, glyph) in GLYPHS.iter().enumerate() {
             let buf = render_bgra(32, IconMode::Obsidian, IconStyle::Borderless, i, None);
-            assert!(buf.chunks_exact(4).any(|p| p[3] == 255 && p[0] > 100), "glyph {} ({}) drew no ink", i, GLYPHS[i].kanji);
+            assert!(buf.as_chunks::<4>().0.iter().any(|p| p[3] == 255 && p[0] > 100), "glyph {} ({}) drew no ink", i, glyph.kanji);
         }
     }
 

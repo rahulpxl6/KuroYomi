@@ -27,10 +27,10 @@ flate2 = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 jxl-oxide = { version = "0.12", features = ["image"] }
 semver = "1"
-sysinfo = { version = "0.31", default-features = false, features = ["system"] }
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 avif-decode = { version = "3.0.0", default-features = false }
 zip = { version = "9.9.0", default-features = false, features = ["deflate", "aes-crypto"] }
-rusqlite = { version = "0.43.0", features = ["bundled"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 zeroize = "1.9.2"
 tracing = "0.1"
 
@@ -57,3 +57,14 @@ webkit2gtk = { version = "=2.0.2", features = ["v2_38"] }
 [profile.release]
 lto = "thin"
 codegen-units = 1
+strip = "symbols"
+# Keep unwind so worker-thread panics trigger UpdateGuard/poison recovery instead of aborting the UI.
+
+[profile.dev.package.image]
+opt-level = 2
+
+[profile.dev.package.jxl-oxide]
+opt-level = 2
+
+[profile.dev.package.avif-decode]
+opt-level = 2

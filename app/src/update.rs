@@ -459,14 +459,14 @@ impl Render for Banner {
                                 match res {
                                     Ok(InstallOutcome::StagedRestart(msg)) => {
                                         crate::diag::record(2, "update", &msg);
-                                        let _ = cx.update(|cx| cx.quit());
+                                        cx.update(|cx| cx.quit());
                                     }
                                     Ok(InstallOutcome::DownloadedOnly(msg)) => {
                                         crate::diag::record(2, "update", &msg);
                                     }
                                     Err(e) => {
                                         crate::diag::record(0, "update", &e);
-                                        let _ = cx.update(|cx| cx.open_url(&url_fb));
+                                        cx.update(|cx| cx.open_url(&url_fb));
                                     }
                                 }
                             }).detach();

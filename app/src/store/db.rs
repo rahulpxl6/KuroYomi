@@ -1699,6 +1699,38 @@ impl Db {
     }
 }
 
+fn prune_preserved_secrets<'a>(preserved: &mut HashMap<String, String>, d: &Data, groups: impl IntoIterator<Item = &'a str>) {
+    for group in groups {
+        match group {
+            "settings" => {
+                for (field, val) in [
+                    ("webdav_pass", d.prefs.webdav_pass.as_str()),
+                    ("cbz_password", d.prefs.cbz_password.as_str()),
+                    ("gdrive_token", d.prefs.gdrive_token.as_str()),
+                    ("self_hosted_key", d.prefs.self_hosted_key.as_str()),
+                    ("mangadex_refresh_token", d.prefs.mangadex_refresh_token.as_str()),
+                    ("sync.key", d.sync.key.as_str()),
+                ] {
+                    if !val.is_empty() {
+                        preserved.remove(field);
+                    }
+                }
+            }
+            "trackers" => {
+                for (id, l) in &d.trackers {
+                    if !l.access.is_empty() {
+                        preserved.remove(&format!("tracker:{id}:access"));
+                    }
+                    if !l.refresh.is_empty() {
+                        preserved.remove(&format!("tracker:{id}:refresh"));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{Progress, Series};
@@ -2381,37 +2413,5 @@ mod tests {
         assert!(!db.preserved_secrets.contains_key("webdav_pass"));
         assert!(db.preserved_secrets.contains_key("tracker:1:access"));
         let _ = std::fs::remove_file(&path);
-    }
-}
-
-fn prune_preserved_secrets<'a>(preserved: &mut HashMap<String, String>, d: &Data, groups: impl IntoIterator<Item = &'a str>) {
-    for group in groups {
-        match group {
-            "settings" => {
-                for (field, val) in [
-                    ("webdav_pass", d.prefs.webdav_pass.as_str()),
-                    ("cbz_password", d.prefs.cbz_password.as_str()),
-                    ("gdrive_token", d.prefs.gdrive_token.as_str()),
-                    ("self_hosted_key", d.prefs.self_hosted_key.as_str()),
-                    ("mangadex_refresh_token", d.prefs.mangadex_refresh_token.as_str()),
-                    ("sync.key", d.sync.key.as_str()),
-                ] {
-                    if !val.is_empty() {
-                        preserved.remove(field);
-                    }
-                }
-            }
-            "trackers" => {
-                for (id, l) in &d.trackers {
-                    if !l.access.is_empty() {
-                        preserved.remove(&format!("tracker:{id}:access"));
-                    }
-                    if !l.refresh.is_empty() {
-                        preserved.remove(&format!("tracker:{id}:refresh"));
-                    }
-                }
-            }
-            _ => {}
-        }
     }
 }

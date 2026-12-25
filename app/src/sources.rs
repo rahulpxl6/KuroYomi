@@ -422,7 +422,8 @@ impl SourcesView {
             for list in by_lang.values_mut() {
                 list.sort_by_cached_key(|(_, name, _, _)| name.to_lowercase());
             }
-            let mut groups: Vec<(String, Vec<(String, String, String, bool)>)> = by_lang.into_iter().collect();
+            type LangSourceItem = (String, String, String, bool);
+            let mut groups: Vec<(String, Vec<LangSourceItem>)> = by_lang.into_iter().collect();
             groups.sort_by_key(|(lang, items)| {
                 let any_on = items.iter().any(|(_, _, _, on)| *on);
                 (lang != "en", lang != "all", !any_on, lang_label(lang))
@@ -846,16 +847,14 @@ impl SourcesView {
                     )
                     .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
                         let shift = ev.modifiers().shift;
-                        if shift {
-                            if let Some(anchor) = this.migrate_last_idx {
-                                let (lo, hi) = (anchor.min(idx), anchor.max(idx));
-                                for u_str in visible_for_click.iter().take(hi + 1).skip(lo) {
-                                    this.migrate_selected.insert(u_str.clone());
-                                }
-                                this.migrate_last_idx = Some(idx);
-                                cx.notify();
-                                return;
+                        if shift && let Some(anchor) = this.migrate_last_idx {
+                            let (lo, hi) = (anchor.min(idx), anchor.max(idx));
+                            for u_str in visible_for_click.iter().take(hi + 1).skip(lo) {
+                                this.migrate_selected.insert(u_str.clone());
                             }
+                            this.migrate_last_idx = Some(idx);
+                            cx.notify();
+                            return;
                         }
                         if !this.migrate_selected.remove(&row_url) {
                             this.migrate_selected.insert(row_url.clone());

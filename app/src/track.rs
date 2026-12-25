@@ -1972,6 +1972,33 @@ fn fuzzy_ms(v: &Value) -> i64 {
     }
 }
 
+/// Auto-renews a MangaDex OAuth access token using a user-supplied personal refresh token.
+/// Returns `(access_token, new_refresh_token, expires_epoch_ms)`.
+pub fn refresh_mangadex_auth(refresh_token: &str) -> Result<(String, String, i64), String> {
+    let rt = refresh_token.trim();
+    if rt.is_empty() {
+        return Err("Enter a MangaDex refresh token first.".into());
+    }
+    let ag = agent();
+    let form = [("grant_type", "refresh_token"), ("refresh_token", rt), ("client_id", "personal-client")];
+    let res = crate::net::execute_with_retry(2, false, true, || {
+        ag.post("https://auth.mangadex.org/realms/mangadex/protocol/openid-connect/token")
+            .config()
+            .http_status_as_error(false)
+            .timeout_global(Some(Duration::from_secs(15)))
+            .build()
+            .header("User-Agent", ua())
+            .send_form(form)
+    })
+    .map_err(|e| format!("MangaDex auth renewal failed: {}", crate::net::redact_log(&e.to_string())))?;
+    let text = crate::net::read_string_capped(res, 1024 * 1024)?;
+    let val: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    let access = val["access_token"].as_str().ok_or("MangaDex response omitted access_token")?.to_string();
+    let new_rt = val["refresh_token"].as_str().unwrap_or(rt).to_string();
+    let expires_in = val["expires_in"].as_i64().unwrap_or(900);
+    Ok((access, new_rt, now_ms() + expires_in * 1000))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2233,31 +2260,4 @@ mod tests {
         assert_eq!(body["private"], true);
         assert_eq!(body["chapters"], 12);
     }
-}
-
-/// Auto-renews a MangaDex OAuth access token using a user-supplied personal refresh token.
-/// Returns `(access_token, new_refresh_token, expires_epoch_ms)`.
-pub fn refresh_mangadex_auth(refresh_token: &str) -> Result<(String, String, i64), String> {
-    let rt = refresh_token.trim();
-    if rt.is_empty() {
-        return Err("Enter a MangaDex refresh token first.".into());
-    }
-    let ag = agent();
-    let form = [("grant_type", "refresh_token"), ("refresh_token", rt), ("client_id", "personal-client")];
-    let res = crate::net::execute_with_retry(2, false, true, || {
-        ag.post("https://auth.mangadex.org/realms/mangadex/protocol/openid-connect/token")
-            .config()
-            .http_status_as_error(false)
-            .timeout_global(Some(Duration::from_secs(15)))
-            .build()
-            .header("User-Agent", ua())
-            .send_form(form)
-    })
-    .map_err(|e| format!("MangaDex auth renewal failed: {}", crate::net::redact_log(&e.to_string())))?;
-    let text = crate::net::read_string_capped(res, 1024 * 1024)?;
-    let val: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-    let access = val["access_token"].as_str().ok_or("MangaDex response omitted access_token")?.to_string();
-    let new_rt = val["refresh_token"].as_str().unwrap_or(rt).to_string();
-    let expires_in = val["expires_in"].as_i64().unwrap_or(900);
-    Ok((access, new_rt, now_ms() + expires_in * 1000))
 }

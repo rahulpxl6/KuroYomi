@@ -427,11 +427,11 @@ struct UpdateGuard(Option<UpdateKey>);
 
 impl Drop for UpdateGuard {
     fn drop(&mut self) {
-        if let Some(key) = self.0.take() {
-            if let Some(waiters) = INFLIGHT_UPDATES.lock().unwrap_or_else(|e| e.into_inner()).remove(&key) {
-                for tx in waiters {
-                    let _ = tx.send(Err("Series update was interrupted".into()));
-                }
+        if let Some(key) = self.0.take()
+            && let Some(waiters) = INFLIGHT_UPDATES.lock().unwrap_or_else(|e| e.into_inner()).remove(&key)
+        {
+            for tx in waiters {
+                let _ = tx.send(Err("Series update was interrupted".into()));
             }
         }
     }
@@ -644,7 +644,7 @@ pub fn fnv(s: &str) -> u64 {
 pub fn demo() -> Option<usize> {
     #[cfg(debug_assertions)]
     {
-        return std::env::var("NANO_DEMO").ok().map(|v| v.parse().unwrap_or(0));
+        std::env::var("NANO_DEMO").ok().map(|v| v.parse().unwrap_or(0))
     }
     #[cfg(not(debug_assertions))]
     {
@@ -656,7 +656,7 @@ pub fn demo() -> Option<usize> {
 pub fn demo_mode() -> String {
     #[cfg(debug_assertions)]
     {
-        return std::env::var("NANO_DEMO_MODE").unwrap_or_default();
+        std::env::var("NANO_DEMO_MODE").unwrap_or_default()
     }
     #[cfg(not(debug_assertions))]
     {
@@ -861,7 +861,7 @@ impl Root {
                 match res {
                     Ok((_, new_rt, _)) => {
                         diag::record(2, "mangadex", "Renewed MangaDex OAuth token");
-                        let _ = cx.update(|cx| {
+                        cx.update(|cx| {
                             store_md.update(cx, |s, cx| s.edit_prefs(cx, |p| p.mangadex_refresh_token = new_rt));
                         });
                     }
@@ -978,20 +978,21 @@ impl Root {
                         if wd_elapsed.is_none() {
                             store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.webdav_last_sync = now));
                         }
-                        if bk_h > 0 && bk_elapsed.is_some_and(|d| d >= (bk_h as i64) * 3_600_000) {
-                            if let Ok((bytes, dir, keep)) = store.read(cx).prepare_auto_backup() {
-                                let store_bg = store.clone();
-                                cx.spawn(async move |_, cx| {
-                                    let res = cx.background_executor().spawn(async move {
-                                        store::Store::write_auto_backup(bytes, dir, keep)
-                                    }).await;
-                                    if res.is_ok() {
-                                        let _ = cx.update(|cx| {
-                                            store_bg.update(cx, |s, cx| s.edit_prefs(cx, |p| p.last_auto_backup = now));
-                                        });
-                                    }
-                                }).detach();
-                            }
+                        if bk_h > 0
+                            && bk_elapsed.is_some_and(|d| d >= (bk_h as i64) * 3_600_000)
+                            && let Ok((bytes, dir, keep)) = store.read(cx).prepare_auto_backup()
+                        {
+                            let store_bg = store.clone();
+                            cx.spawn(async move |_, cx| {
+                                let res = cx.background_executor().spawn(async move {
+                                    store::Store::write_auto_backup(bytes, dir, keep)
+                                }).await;
+                                if res.is_ok() {
+                                    cx.update(|cx| {
+                                        store_bg.update(cx, |s, cx| s.edit_prefs(cx, |p| p.last_auto_backup = now));
+                                    });
+                                }
+                            }).detach();
                         }
                         if up_h > 0 && up_elapsed.is_some_and(|d| d >= (up_h as i64) * 3_600_000) {
                             store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.last_library_update = now));
@@ -1009,7 +1010,7 @@ impl Root {
                                 match res {
                                     Ok(msg) => {
                                         diag::record(2, "webdav", &msg);
-                                        let _ = cx.update(|cx| {
+                                        cx.update(|cx| {
                                             store_wd.update(cx, |s, cx| s.edit_prefs(cx, |p| p.webdav_last_sync = now));
                                         });
                                     }
@@ -1922,9 +1923,9 @@ impl Root {
                     if !manga.update(cx, |m, cx| m.close_overlay(cx)) {
                         this.close_manga(cx);
                     }
-                } else if matches!(this.tab, Tab::Library | Tab::Updates) && this.library.update(cx, |l, cx| l.close_errors(cx)) {
-                    cx.stop_propagation();
-                } else if matches!(this.tab, Tab::Browse) && matches!(this.browse_sub, BrowseSub::Sources | BrowseSub::Migrate) && this.sources_view.update(cx, |s, cx| s.close_overlay(cx)) {
+                } else if (matches!(this.tab, Tab::Library | Tab::Updates) && this.library.update(cx, |l, cx| l.close_errors(cx)))
+                    || (matches!(this.tab, Tab::Browse) && matches!(this.browse_sub, BrowseSub::Sources | BrowseSub::Migrate) && this.sources_view.update(cx, |s, cx| s.close_overlay(cx)))
+                {
                     cx.stop_propagation();
                 }
             }))

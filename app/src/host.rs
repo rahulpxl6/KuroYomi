@@ -201,10 +201,10 @@ fn read_stdout_loop<R: std::io::Read>(
                 if let Some(slot) = reader_watched.lock().unwrap_or_else(|e| e.into_inner()).get(&token) {
                     slot.store(msg["pct"].as_u64().unwrap_or(0).min(100) as u8, Ordering::Relaxed);
                 }
-            } else if let Some(id) = msg["id"].as_u64() {
-                if let Some(tx) = reader_pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&id) {
-                    let _ = tx.send(parse_reply(msg));
-                }
+            } else if let Some(id) = msg["id"].as_u64()
+                && let Some(tx) = reader_pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&id)
+            {
+                let _ = tx.send(parse_reply(msg));
             }
         }
         buf.clear();
@@ -232,10 +232,15 @@ pub const HEAP_CHOICES_MB: [u32; 4] = [64, 128, 256, 512];
 /// About 1/128 of the machine's memory, kept between 64 and 256 MB.
 pub fn auto_heap_mb() -> u32 {
     static CACHED: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *CACHED.get_or_init(|| {
-        let mut sys = sysinfo::System::new();
-        sys.refresh_memory();
-        heap_for(sys.total_memory())
+    *CACHED.get_or_init(|| match sysinfo::System::new() {
+        Ok(mut sys) => {
+            sys.refresh_memory();
+            heap_for(sys.total_memory())
+        }
+        Err(e) => {
+            tracing::warn!(target: "host", "failed to query system memory: {e}");
+            128
+        }
     })
 }
 

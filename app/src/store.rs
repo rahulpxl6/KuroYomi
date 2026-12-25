@@ -326,7 +326,8 @@ impl Series {
             rank.0 |= !flags[i];
             rank.2 &= c["url"].as_str() != reading;
         }
-        let mut best: std::collections::HashMap<i64, (&str, (bool, bool, bool, usize))> = Default::default();
+        type ChapterRank = (bool, bool, bool, usize);
+        let mut best: std::collections::HashMap<i64, (&str, ChapterRank)> = Default::default();
         for ((n, group), rank) in ranks {
             let top = best.entry(n).or_insert((group, rank));
             if rank < top.1 {
@@ -2153,14 +2154,13 @@ impl Store {
                     }) || name
                         .as_deref()
                         .is_some_and(|nm| nc["name"].as_str().is_some_and(|s| s.to_lowercase() == nm))
-                }) {
-                    if let Some(nu) = new_ch["url"].as_str() {
-                        if is_read {
-                            read_urls.push(nu.to_string());
-                        }
-                        if is_bm {
-                            bm_urls.push(nu.to_string());
-                        }
+                }) && let Some(nu) = new_ch["url"].as_str()
+                {
+                    if is_read {
+                        read_urls.push(nu.to_string());
+                    }
+                    if is_bm {
+                        bm_urls.push(nu.to_string());
                     }
                 }
             }
@@ -2170,12 +2170,11 @@ impl Store {
             target.bookmarks.extend(bm_urls);
             if let Some(dp) = d.progress.as_ref() {
                 let newer = target.progress.as_ref().is_none_or(|kp| dp.at > kp.at);
-                if newer {
-                    if let Some(mapped) =
+                if newer
+                    && let Some(mapped) =
                         crate::migrate::map_progress(dp, &d.chapters, &target.chapters)
-                    {
-                        target.set_progress(mapped);
-                    }
+                {
+                    target.set_progress(mapped);
                 }
             }
         }
@@ -2798,7 +2797,7 @@ impl Store {
     pub fn edit_prefs(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Prefs)) {
         let was_incognito = self.data.prefs.incognito;
         let before = (
-            self.data.prefs.nsfw.clone(),
+            self.data.prefs.nsfw,
             self.data.prefs.nsfw_sources.clone(),
             self.data.prefs.nsfw_categories.clone(),
             self.data.prefs.hidden_categories.clone(),
@@ -4277,8 +4276,10 @@ fn is_visible_combines_nsfw_and_hidden_categories_consistently() {
 #[cfg(test)]
 #[test]
 fn redacted_for_diag_strips_secrets_hosts_paths_recents_and_ids() {
-    let mut p = Prefs::default();
-    p.webdav_pass = "secret_pw_91".into();
+    let mut p = Prefs {
+        webdav_pass: "secret_pw_91".into(),
+        ..Prefs::default()
+    };
     p.gdrive_token = "secret_gt_92".into();
     p.self_hosted_key = "secret_sk_93".into();
     p.cbz_password = "secret_cp_94".into();

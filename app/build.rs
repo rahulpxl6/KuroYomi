@@ -1,6 +1,15 @@
 use std::path::PathBuf;
 use std::process::Command;
 
+fn resolve_version(kuroyomi: Option<&str>, nano: Option<&str>, pkg: Option<&str>) -> String {
+    for candidate in [kuroyomi, nano, pkg] {
+        if let Some(v) = candidate.map(str::trim).filter(|s| !s.is_empty()) {
+            return v.to_owned();
+        }
+    }
+    "0.0.0".into()
+}
+
 fn parse_version_quad(ver: &str) -> (u16, u16, u16, u16) {
     let mut parts = ver.split(['.', '-']).filter_map(|p| p.parse::<u16>().ok());
     (
@@ -12,18 +21,37 @@ fn parse_version_quad(ver: &str) -> (u16, u16, u16, u16) {
 }
 
 fn main() {
+    println!("cargo:rerun-if-env-changed=KUROYOMI_VERSION");
+    println!("cargo:rerun-if-env-changed=NANO_VERSION");
+
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
-    let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    let manifest = match std::env::var("CARGO_MANIFEST_DIR") {
+        Ok(dir) => PathBuf::from(dir),
+        Err(e) => {
+            println!("cargo:warning=build.rs missing CARGO_MANIFEST_DIR: {e}");
+            return;
+        }
+    };
     let icon = manifest.join("..").join("packaging").join("kuro.ico");
     println!("cargo:rerun-if-changed={}", icon.display());
     println!("cargo:rerun-if-changed=Cargo.toml");
 
-    let ver = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".into());
+    let kuro_ver = std::env::var("KUROYOMI_VERSION").ok();
+    let nano_ver = std::env::var("NANO_VERSION").ok();
+    let pkg_ver = std::env::var("CARGO_PKG_VERSION").ok();
+    let ver = resolve_version(kuro_ver.as_deref(), nano_ver.as_deref(), pkg_ver.as_deref());
     let (v0, v1, v2, v3) = parse_version_quad(&ver);
+    let ver_escaped = ver.replace('\\', "\\\\").replace('"', "\\\"");
 
-    let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    let out_dir = match std::env::var("OUT_DIR") {
+        Ok(dir) => PathBuf::from(dir),
+        Err(e) => {
+            println!("cargo:warning=build.rs missing OUT_DIR: {e}");
+            return;
+        }
+    };
     let rc_path = out_dir.join("nano_icon.rc");
 
     let mut rc = String::new();
@@ -31,6 +59,11 @@ fn main() {
         let icon_posix = icon.canonicalize().unwrap_or(icon).display().to_string();
         let icon_posix = icon_posix.strip_prefix(r"\\?\").unwrap_or(&icon_posix).replace('\\', "/");
         rc.push_str(&format!("1 ICON \"{icon_posix}\"\n"));
+    } else {
+        println!(
+            "cargo:warning=Windows icon not found at {} — binary will build without embedded icon",
+            icon.display()
+        );
     }
     // VS_VERSION_INFO gives Task Manager, Explorer, and SmartScreen the real app name "KuroYomi".
     rc.push_str(&format!(
@@ -49,12 +82,12 @@ fn main() {
              BEGIN\n\
                VALUE \"CompanyName\", \"KuroYomi\"\n\
                VALUE \"FileDescription\", \"KuroYomi\"\n\
-               VALUE \"FileVersion\", \"{ver}\"\n\
+               VALUE \"FileVersion\", \"{ver_escaped}\"\n\
                VALUE \"InternalName\", \"KuroYomi\"\n\
                VALUE \"LegalCopyright\", \"MPL-2.0\"\n\
                VALUE \"OriginalFilename\", \"kuroyomi.exe\"\n\
                VALUE \"ProductName\", \"KuroYomi\"\n\
-               VALUE \"ProductVersion\", \"{ver}\"\n\
+               VALUE \"ProductVersion\", \"{ver_escaped}\"\n\
              END\n\
            END\n\
            BLOCK \"VarFileInfo\"\n\
@@ -64,32 +97,40 @@ fn main() {
          END\n"
     ));
 
-    if std::fs::write(&rc_path, rc).is_err() {
+    if let Err(e) = std::fs::write(&rc_path, rc) {
+        println!(
+            "cargo:warning=Failed to write Windows resource script {}: {e}",
+            rc_path.display()
+        );
         return;
     }
     let env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
     if env == "gnu" {
         let obj = out_dir.join("nano_icon.o");
-        let ok = Command::new("windres")
+        match Command::new("windres")
             .args(["-O", "coff"])
             .arg(&rc_path)
             .arg("-o")
             .arg(&obj)
             .status()
-            .is_ok_and(|s| s.success());
-        if ok {
-            println!("cargo:rustc-link-arg-bins={}", obj.display());
+        {
+            Ok(s) if s.success() => println!("cargo:rustc-link-arg-bins={}", obj.display()),
+            Ok(s) => println!("cargo:warning=windres exited with {s}; kuroyomi.exe will lack icon/VERSIONINFO"),
+            Err(e) => println!("cargo:warning=Failed to run windres: {e}; kuroyomi.exe will lack icon/VERSIONINFO"),
         }
     } else if env == "msvc" {
         let res = out_dir.join("nano_icon.res");
-        let ok = Command::new("rc")
+        match Command::new("rc")
             .args(["/nologo", "/fo"])
             .arg(&res)
             .arg(&rc_path)
             .status()
-            .is_ok_and(|s| s.success());
-        if ok {
-            println!("cargo:rustc-link-arg-bins={}", res.display());
+        {
+            Ok(s) if s.success() => println!("cargo:rustc-link-arg-bins={}", res.display()),
+            Ok(s) => println!("cargo:warning=rc.exe exited with {s}; kuroyomi.exe will lack icon/VERSIONINFO"),
+            Err(e) => println!("cargo:warning=Failed to run rc.exe: {e}; kuroyomi.exe will lack icon/VERSIONINFO"),
         }
+    } else {
+        println!("cargo:warning=Unsupported Windows CARGO_CFG_TARGET_ENV={env:?}; skipping icon/VERSIONINFO");
     }
 }

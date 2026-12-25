@@ -415,6 +415,98 @@ fn to_render(img: DynamicImage) -> Arc<RenderImage> {
     Arc::new(RenderImage::new(vec![image::Frame::new(rgba)]))
 }
 
+/// Detects normalized `[x, y, w, h]` comic/manhwa panel boxes in reading order using white/black gutter projection.
+pub fn detect_panels(img: &DynamicImage, rtl: bool) -> Vec<[f32; 4]> {
+    let gray = img.to_luma8();
+    let (w, h) = (gray.width(), gray.height());
+    if w < 64 || h < 64 {
+        return vec![[0., 0., 1., 1.]];
+    }
+    let step = (w.max(h) / 360).max(1);
+    let corner_samples = [
+        gray.get_pixel(2, 2)[0],
+        gray.get_pixel(w - 3, 2)[0],
+        gray.get_pixel(2, h - 3)[0],
+        gray.get_pixel(w - 3, h - 3)[0],
+    ];
+    let bg_luma = corner_samples.iter().map(|&v| u16::from(v)).sum::<u16>() / 4;
+    let is_gutter = |x: u32, y: u32| -> bool {
+        (i16::from(gray.get_pixel(x, y)[0]) - bg_luma as i16).abs() <= 18
+    };
+    let find_runs = |len: u32, min_span: u32, check: &dyn Fn(u32) -> bool| -> Vec<(u32, u32)> {
+        let mut runs = Vec::new();
+        let mut start: Option<u32> = None;
+        let mut pos = 0;
+        while pos < len {
+            let gutter = check(pos);
+            if !gutter && start.is_none() {
+                start = Some(pos);
+            } else if gutter && let Some(s) = start.take() && pos - s >= min_span {
+                runs.push((s, pos));
+            }
+            pos += step;
+        }
+        if let Some(s) = start && len - s >= min_span {
+            runs.push((s, len));
+        }
+        runs
+    };
+
+    let row_is_gutter = |y: u32| -> bool {
+        let mut x = 0;
+        let mut total = 0u32;
+        let mut gut = 0u32;
+        while x < w {
+            total += 1;
+            if is_gutter(x, y) {
+                gut += 1;
+            }
+            x += step;
+        }
+        gut * 100 >= total * 97
+    };
+    let min_h = (h / 14).max(16);
+    let min_w = (w / 10).max(16);
+    let rows = find_runs(h, min_h, &row_is_gutter);
+    let mut panels = Vec::new();
+    for (y0, y1) in rows {
+        let col_is_gutter = |x: u32| -> bool {
+            let mut y = y0;
+            let mut total = 0u32;
+            let mut gut = 0u32;
+            while y < y1 {
+                total += 1;
+                if is_gutter(x, y) {
+                    gut += 1;
+                }
+                y += step;
+            }
+            gut * 100 >= total * 97
+        };
+        let mut cols = find_runs(w, min_w, &col_is_gutter);
+        if rtl {
+            cols.reverse();
+        }
+        if cols.is_empty() {
+            panels.push([0., y0 as f32 / h as f32, 1., (y1 - y0) as f32 / h as f32]);
+        } else {
+            for (x0, x1) in cols {
+                panels.push([
+                    x0 as f32 / w as f32,
+                    y0 as f32 / h as f32,
+                    (x1 - x0) as f32 / w as f32,
+                    (y1 - y0) as f32 / h as f32,
+                ]);
+            }
+        }
+    }
+    if panels.len() <= 1 {
+        vec![[0., 0., 1., 1.]]
+    } else {
+        panels
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -577,99 +669,5 @@ mod tests {
         let rtl = detect_panels(&DynamicImage::ImageRgba8(img), true);
         assert_eq!(rtl.len(), 3);
         assert!(rtl[0][0] > rtl[1][0]); // right before left in RTL
-    }
-}
-
-/// Detects normalized `[x, y, w, h]` comic/manhwa panel boxes in reading order using white/black gutter projection.
-pub fn detect_panels(img: &DynamicImage, rtl: bool) -> Vec<[f32; 4]> {
-    let gray = img.to_luma8();
-    let (w, h) = (gray.width(), gray.height());
-    if w < 64 || h < 64 {
-        return vec![[0., 0., 1., 1.]];
-    }
-    let step = (w.max(h) / 360).max(1);
-    let corner_samples = [
-        gray.get_pixel(2, 2)[0],
-        gray.get_pixel(w - 3, 2)[0],
-        gray.get_pixel(2, h - 3)[0],
-        gray.get_pixel(w - 3, h - 3)[0],
-    ];
-    let bg_luma = corner_samples.iter().map(|&v| u16::from(v)).sum::<u16>() / 4;
-    let is_gutter = |x: u32, y: u32| -> bool {
-        (i16::from(gray.get_pixel(x, y)[0]) - bg_luma as i16).abs() <= 18
-    };
-    let find_runs = |len: u32, min_span: u32, check: &dyn Fn(u32) -> bool| -> Vec<(u32, u32)> {
-        let mut runs = Vec::new();
-        let mut start: Option<u32> = None;
-        let mut pos = 0;
-        while pos < len {
-            let gutter = check(pos);
-            if !gutter && start.is_none() {
-                start = Some(pos);
-            } else if gutter && let Some(s) = start.take() {
-                if pos - s >= min_span {
-                    runs.push((s, pos));
-                }
-            }
-            pos += step;
-        }
-        if let Some(s) = start && len - s >= min_span {
-            runs.push((s, len));
-        }
-        runs
-    };
-
-    let row_is_gutter = |y: u32| -> bool {
-        let mut x = 0;
-        let mut total = 0u32;
-        let mut gut = 0u32;
-        while x < w {
-            total += 1;
-            if is_gutter(x, y) {
-                gut += 1;
-            }
-            x += step;
-        }
-        gut * 100 >= total * 97
-    };
-    let min_h = (h / 14).max(16);
-    let min_w = (w / 10).max(16);
-    let rows = find_runs(h, min_h, &row_is_gutter);
-    let mut panels = Vec::new();
-    for (y0, y1) in rows {
-        let col_is_gutter = |x: u32| -> bool {
-            let mut y = y0;
-            let mut total = 0u32;
-            let mut gut = 0u32;
-            while y < y1 {
-                total += 1;
-                if is_gutter(x, y) {
-                    gut += 1;
-                }
-                y += step;
-            }
-            gut * 100 >= total * 97
-        };
-        let mut cols = find_runs(w, min_w, &col_is_gutter);
-        if rtl {
-            cols.reverse();
-        }
-        if cols.is_empty() {
-            panels.push([0., y0 as f32 / h as f32, 1., (y1 - y0) as f32 / h as f32]);
-        } else {
-            for (x0, x1) in cols {
-                panels.push([
-                    x0 as f32 / w as f32,
-                    y0 as f32 / h as f32,
-                    (x1 - x0) as f32 / w as f32,
-                    (y1 - y0) as f32 / h as f32,
-                ]);
-            }
-        }
-    }
-    if panels.len() <= 1 {
-        vec![[0., 0., 1., 1.]]
-    } else {
-        panels
     }
 }

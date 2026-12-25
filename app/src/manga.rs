@@ -730,7 +730,7 @@ impl MangaView {
             }
             Some(name) => {
                 let inc = self.scan_include.contains(&name);
-                let exc = self.hidden.iter().any(|h| *h == name);
+                let exc = self.hidden.contains(&name);
                 if !inc && !exc {
                     self.scan_include.insert(name);
                 } else if inc {

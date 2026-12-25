@@ -146,11 +146,12 @@ impl Registry {
     }
 
     fn local_has_items(&self, dir: &PathBuf) -> bool {
-        if let Some((cached_dir, has, at)) = self.local_probe.take() {
-            if cached_dir == *dir && at.elapsed() < std::time::Duration::from_secs(10) {
-                self.local_probe.set(Some((cached_dir, has, at)));
-                return has;
-            }
+        if let Some((cached_dir, has, at)) = self.local_probe.take()
+            && cached_dir == *dir
+            && at.elapsed() < std::time::Duration::from_secs(10)
+        {
+            self.local_probe.set(Some((cached_dir, has, at)));
+            return has;
         }
         let has = dir.is_dir() && std::fs::read_dir(dir).is_ok_and(|mut it| it.next().is_some());
         self.local_probe.set(Some((dir.clone(), has, std::time::Instant::now())));

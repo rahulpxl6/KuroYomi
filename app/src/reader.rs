@@ -229,6 +229,7 @@ impl Drop for Reader {
 }
 
 impl Reader {
+    #[allow(clippy::too_many_arguments, reason = "Reader::new decomposition is tracked in L4.2.7")]
     pub fn new(
         source: Source,
         cache: Entity<ImageCache>,
@@ -1575,7 +1576,8 @@ impl Reader {
         let rotate_wide = self.rotate_wide && !dbl && !self.split_wide;
         let session = page_cache::incognito_session();
         cx.spawn(async move |this, cx| {
-            let result: Result<Option<(Picture, Arc<Vec<u8>>)>, String> = async {
+            type PageLoadResult = Result<Option<(Picture, Arc<Vec<u8>>)>, String>;
+            let result: PageLoadResult = async {
                 let cache_key = page.to_string();
                 let k = cache_key.clone();
                 let local_file = page["local"].as_str().map(PathBuf::from);

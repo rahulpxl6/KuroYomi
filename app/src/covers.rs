@@ -206,10 +206,10 @@ fn first_page(series: &Path, chapter: &str) -> Option<Vec<u8>> {
 async fn load_local(series: PathBuf, chapter: Option<String>) -> Result<Picture, String> {
     let size = || images::fill((CARD_W * 2.) as u32, (CARD_H * 2.) as u32);
     for file in cover_files(&series) {
-        if let Ok(bytes) = std::fs::read(file) {
-            if let Ok(picture) = images::decode_bytes(bytes, size()).await {
-                return Ok(picture);
-            }
+        if let Ok(bytes) = std::fs::read(file)
+            && let Ok(picture) = images::decode_bytes(bytes, size()).await
+        {
+            return Ok(picture);
         }
     }
     let page = chapter.and_then(|c| first_page(&series, &c)).ok_or_else(|| format!("{}: no cover or page", series.display()))?;

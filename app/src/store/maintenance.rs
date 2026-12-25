@@ -293,12 +293,11 @@ impl Store {
             .filter_map(|c| c["url"].as_str().map(str::to_string))
             .collect();
         for ch in existing {
-            if ch["_sourceId"].as_str().is_some_and(|s| !s.is_empty()) {
-                if let Some(u) = ch["url"].as_str()
-                    && seen.insert(u.to_string())
-                {
-                    fresh.push(ch.clone());
-                }
+            if ch["_sourceId"].as_str().is_some_and(|s| !s.is_empty())
+                && let Some(u) = ch["url"].as_str()
+                && seen.insert(u.to_string())
+            {
+                fresh.push(ch.clone());
             }
         }
         fresh

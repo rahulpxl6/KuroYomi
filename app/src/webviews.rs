@@ -162,7 +162,7 @@ pub fn start(cx: &mut App, host: Arc<Host>) {
                             )
                         }).await;
                         // Opening a window, even a hidden one, can steal focus. Give it back.
-                        let _ = cx.update(|cx| {
+                        cx.update(|cx| {
                             let main = cx.windows().into_iter().find(|w| w.downcast::<WebViewHost>().is_none());
                             if let Some(main) = main {
                                 let _ = main.update(cx, |_, window, _| window.activate_window());
@@ -188,7 +188,7 @@ pub fn start(cx: &mut App, host: Arc<Host>) {
             };
             if shown_done {
                 // A captcha window just closed, so put the user back in the app's window.
-                let _ = cx.update(|cx| {
+                cx.update(|cx| {
                     let main = cx.windows().into_iter().find(|w| w.downcast::<WebViewHost>().is_none());
                     if let Some(main) = main {
                         let _ = main.update(cx, |_, window, _| window.activate_window());
@@ -299,7 +299,7 @@ impl WebViewHost {
         }
     }
 
-    fn handle(&mut self, msg: Value, mut window: Option<&mut Window>) -> bool {
+    fn handle(&mut self, msg: Value, window: Option<&mut Window>) -> bool {
         debug("wv>", &msg.to_string());
         let view = msg["view"].as_i64().unwrap_or(-1);
         let s = |k: &str| msg[k].as_str().unwrap_or_default().to_string();
@@ -310,7 +310,7 @@ impl WebViewHost {
                 self.event(view, "gone", json!({ "crashed": false }));
                 return false;
             }
-            match self.build(view, msg["width"].as_f64().unwrap_or(411.), msg["height"].as_f64().unwrap_or(891.), window.as_deref_mut()) {
+            match self.build(view, msg["width"].as_f64().unwrap_or(411.), msg["height"].as_f64().unwrap_or(891.), window) {
                 Ok(wv) => {
                     // What the store already holds may be older than the host's copy, so only later changes go back.
                     self.known_cookies.extend(wv.cookies().unwrap_or_default().iter().map(|c| c.to_string()));
@@ -794,12 +794,12 @@ pub(crate) mod native {
         }
 
         fn remove(&mut self, view: isize, app: isize) {
-            if self.views.remove(&view) {
-                if let Some(count) = self.apps.get_mut(&app) {
-                    *count = count.saturating_sub(1);
-                    if *count == 0 {
-                        self.apps.remove(&app);
-                    }
+            if self.views.remove(&view)
+                && let Some(count) = self.apps.get_mut(&app)
+            {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    self.apps.remove(&app);
                 }
             }
         }

@@ -430,6 +430,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[allow(clippy::assertions_on_constants, reason = "guards layout token invariants")]
     fn brand_and_layout_tokens_are_sane() {
         assert_eq!(APP_NAME, "KuroYomi");
         assert_eq!(APP_NAME_UPPER, "KUROYOMI");

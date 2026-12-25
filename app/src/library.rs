@@ -4445,6 +4445,76 @@ impl Render for Library {
     }
 }
 
+/// Union-find grouping library series by normalized title key OR shared `(tracker > 0, media_id > 0)`.
+fn duplicate_indices_union(series: &[Series]) -> Vec<Vec<usize>> {
+    let n = series.len();
+    let mut parent: Vec<usize> = (0..n).collect();
+    fn find(p: &mut [usize], mut x: usize) -> usize {
+        while p[x] != x {
+            p[x] = p[p[x]];
+            x = p[x];
+        }
+        x
+    }
+    let union = |p: &mut [usize], a: usize, b: usize| {
+        let (ra, rb) = (find(p, a), find(p, b));
+        if ra != rb {
+            let (lo, hi) = (ra.min(rb), ra.max(rb));
+            p[hi] = lo;
+        }
+    };
+    let mut by_title: HashMap<String, usize> = HashMap::new();
+    let mut by_track: HashMap<(i64, i64), usize> = HashMap::new();
+    for (i, s) in series.iter().enumerate() {
+        let key = Series::title_key(s.title());
+        if !key.is_empty() {
+            if let Some(&prev) = by_title.get(&key) {
+                union(&mut parent, prev, i);
+            } else {
+                by_title.insert(key, i);
+            }
+        }
+        for t in &s.tracks {
+            if t.tracker > 0 && t.media_id > 0 {
+                let tk = (t.tracker, t.media_id);
+                if let Some(&prev) = by_track.get(&tk) {
+                    union(&mut parent, prev, i);
+                } else {
+                    by_track.insert(tk, i);
+                }
+            }
+        }
+    }
+    let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
+    for i in 0..n {
+        groups.entry(find(&mut parent, i)).or_default().push(i);
+    }
+    groups.into_values().filter(|v| v.len() > 1).collect()
+}
+
+fn duplicate_reason(series: &[Series], indices: &[usize]) -> String {
+    let mut same_title = false;
+    let mut same_track = false;
+    let mut titles = HashSet::new();
+    let mut tracks = HashSet::new();
+    for &i in indices {
+        let key = Series::title_key(series[i].title());
+        if !key.is_empty() && !titles.insert(key) {
+            same_title = true;
+        }
+        for t in &series[i].tracks {
+            if t.tracker > 0 && t.media_id > 0 && !tracks.insert((t.tracker, t.media_id)) {
+                same_track = true;
+            }
+        }
+    }
+    match (same_title, same_track) {
+        (true, true) => "title + tracker".into(),
+        (false, true) => "same tracker".into(),
+        _ => "same title".into(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4531,75 +4601,5 @@ mod tests {
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0], vec![0, 1, 2]);
         assert_eq!(duplicate_reason(&list, &groups[0]), "title + tracker");
-    }
-}
-
-/// Union-find grouping library series by normalized title key OR shared `(tracker > 0, media_id > 0)`.
-fn duplicate_indices_union(series: &[Series]) -> Vec<Vec<usize>> {
-    let n = series.len();
-    let mut parent: Vec<usize> = (0..n).collect();
-    fn find(p: &mut [usize], mut x: usize) -> usize {
-        while p[x] != x {
-            p[x] = p[p[x]];
-            x = p[x];
-        }
-        x
-    }
-    let union = |p: &mut [usize], a: usize, b: usize| {
-        let (ra, rb) = (find(p, a), find(p, b));
-        if ra != rb {
-            let (lo, hi) = (ra.min(rb), ra.max(rb));
-            p[hi] = lo;
-        }
-    };
-    let mut by_title: HashMap<String, usize> = HashMap::new();
-    let mut by_track: HashMap<(i64, i64), usize> = HashMap::new();
-    for (i, s) in series.iter().enumerate() {
-        let key = Series::title_key(s.title());
-        if !key.is_empty() {
-            if let Some(&prev) = by_title.get(&key) {
-                union(&mut parent, prev, i);
-            } else {
-                by_title.insert(key, i);
-            }
-        }
-        for t in &s.tracks {
-            if t.tracker > 0 && t.media_id > 0 {
-                let tk = (t.tracker, t.media_id);
-                if let Some(&prev) = by_track.get(&tk) {
-                    union(&mut parent, prev, i);
-                } else {
-                    by_track.insert(tk, i);
-                }
-            }
-        }
-    }
-    let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
-    for i in 0..n {
-        groups.entry(find(&mut parent, i)).or_default().push(i);
-    }
-    groups.into_values().filter(|v| v.len() > 1).collect()
-}
-
-fn duplicate_reason(series: &[Series], indices: &[usize]) -> String {
-    let mut same_title = false;
-    let mut same_track = false;
-    let mut titles = HashSet::new();
-    let mut tracks = HashSet::new();
-    for &i in indices {
-        let key = Series::title_key(series[i].title());
-        if !key.is_empty() && !titles.insert(key) {
-            same_title = true;
-        }
-        for t in &series[i].tracks {
-            if t.tracker > 0 && t.media_id > 0 && !tracks.insert((t.tracker, t.media_id)) {
-                same_track = true;
-            }
-        }
-    }
-    match (same_title, same_track) {
-        (true, true) => "title + tracker".into(),
-        (false, true) => "same tracker".into(),
-        _ => "same title".into(),
     }
 }

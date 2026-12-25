@@ -82,12 +82,12 @@ fn parse_url_scheme(raw: &str) -> Option<(&'static str, &str)> {
     if url.is_empty() || url.chars().any(|c| c.is_whitespace() || c.is_control() || c == '\\') {
         return None;
     }
-    let (scheme, rest) = if let Some(r) = url.get(..7).filter(|s| s.eq_ignore_ascii_case("http://")).map(|_| &url[7..]) {
-        ("http", r)
-    } else if let Some(r) = url.get(..8).filter(|s| s.eq_ignore_ascii_case("https://")).map(|_| &url[8..]) {
-        ("https", r)
-    } else {
-        return None;
+    let (scheme, rest) = match url.get(..7).filter(|s| s.eq_ignore_ascii_case("http://")) {
+        Some(_) => ("http", &url[7..]),
+        None => {
+            url.get(..8).filter(|s| s.eq_ignore_ascii_case("https://"))?;
+            ("https", &url[8..])
+        }
     };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     if authority.is_empty() || authority.contains('@') {

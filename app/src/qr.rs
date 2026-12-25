@@ -273,11 +273,9 @@ pub fn encode(text: &str) -> Result<QrMatrix, String> {
             for dx in [0i32, -1] {
                 let cx = (x + dx) as usize;
                 let idx = y * n + cx;
-                if !func[idx] {
-                    if bit_idx < total_bits {
-                        base[idx] = ((stream[bit_idx / 8] >> (7 - (bit_idx % 8))) & 1) != 0;
-                        bit_idx += 1;
-                    }
+                if !func[idx] && bit_idx < total_bits {
+                    base[idx] = ((stream[bit_idx / 8] >> (7 - (bit_idx % 8))) & 1) != 0;
+                    bit_idx += 1;
                 }
             }
         }
@@ -451,7 +449,7 @@ mod tests {
 
     fn decode_byte_mode(qr: &QrMatrix) -> String {
         let n = qr.size;
-        assert!((n - 17) % 4 == 0);
+        assert!((n - 17).is_multiple_of(4));
         let ver = (n - 17) / 4;
         // Read BOTH ISO/IEC 18004 format-info copies (MSB bit 14 first).
         let mut fmt1 = 0u16;
@@ -545,14 +543,14 @@ mod tests {
                     let cx = (x + dx) as usize;
                     if !func[y * n + cx] {
                         let flip = match mask {
-                            0 => (cx + y) % 2 == 0,
-                            1 => y % 2 == 0,
-                            2 => cx % 3 == 0,
-                            3 => (cx + y) % 3 == 0,
-                            4 => ((y / 2) + (cx / 3)) % 2 == 0,
+                            0 => (cx + y).is_multiple_of(2),
+                            1 => y.is_multiple_of(2),
+                            2 => cx.is_multiple_of(3),
+                            3 => (cx + y).is_multiple_of(3),
+                            4 => ((y / 2) + (cx / 3)).is_multiple_of(2),
                             5 => ((cx * y) % 2) + ((cx * y) % 3) == 0,
-                            6 => (((cx * y) % 2) + ((cx * y) % 3)) % 2 == 0,
-                            _ => (((cx + y) % 2) + ((cx * y) % 3)) % 2 == 0,
+                            6 => (((cx * y) % 2) + ((cx * y) % 3)).is_multiple_of(2),
+                            _ => (((cx + y) % 2) + ((cx * y) % 3)).is_multiple_of(2),
                         };
                         stream.push(qr.get(cx, y) ^ flip);
                     }
@@ -562,7 +560,9 @@ mod tests {
             x -= 2;
         }
         let codewords: Vec<u8> = stream
-            .chunks_exact(8)
+            .as_chunks::<8>()
+            .0
+            .iter()
             .take(total_cw)
             .map(|c| c.iter().fold(0u8, |acc, &b| (acc << 1) | u8::from(b)))
             .collect();
@@ -573,18 +573,18 @@ mod tests {
         let mut data_blocks: Vec<Vec<u8>> = (0..blocks).map(|_| Vec::new()).collect();
         let mut idx = 0;
         for i in 0..base_len + usize::from(extra > 0) {
-            for b in 0..blocks {
+            for (b, block) in data_blocks.iter_mut().enumerate() {
                 let want = base_len + usize::from(b >= blocks - extra);
                 if i < want {
-                    data_blocks[b].push(codewords[idx]);
+                    block.push(codewords[idx]);
                     idx += 1;
                 }
             }
         }
         let mut ec_blocks: Vec<Vec<u8>> = (0..blocks).map(|_| Vec::new()).collect();
         for _ in 0..ec_len {
-            for b in 0..blocks {
-                ec_blocks[b].push(codewords[idx]);
+            for block in &mut ec_blocks {
+                block.push(codewords[idx]);
                 idx += 1;
             }
         }
@@ -659,9 +659,7 @@ mod tests {
             g[x] = v;
         }
         let mut g_plain = vec![false; 11 * 11];
-        for x in 0..5 {
-            g_plain[x] = true;
-        }
+        g_plain[..5].fill(true);
         assert!(penalty(&g, 11) >= 40);
         assert!(penalty(&g, 11) > penalty(&g_plain, 11));
     }

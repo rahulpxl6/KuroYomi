@@ -605,7 +605,7 @@ impl Render for StatsView {
                                             .flex()
                                             .flex_col()
                                             .gap(u(2.))
-                                            .child(ui::section_label(&format!("{} YEAR IN REVIEW", summary.year_label), None))
+                                            .child(ui::section_label(format!("{} YEAR IN REVIEW", summary.year_label), None))
                                             .child(div().text_size(u(13.)).text_color(rgb(theme::muted())).child("A shareable recap of your reading year.")),
                                     )
                                     .child(

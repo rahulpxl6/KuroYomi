@@ -145,7 +145,7 @@ pub fn valid_name(name: &str, max_bytes: usize) -> String {
         }
         out.push(c);
     }
-    let trimmed = out.trim_end_matches(|c| c == '.' || c == ' ');
+    let trimmed = out.trim_end_matches(['.', ' ']);
     if trimmed.is_empty() {
         return "(invalid)".into();
     }

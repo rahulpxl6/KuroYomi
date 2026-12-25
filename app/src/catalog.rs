@@ -214,9 +214,14 @@ impl Catalog {
             let Ok(Ok(Some(paths))) = rx.await else { return };
             let Ok(tasks) = this.update(cx, |this, cx| {
                 this.repo_error = None;
-                let names = paths.iter().map(|p| p.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()));
-                let tasks = paths.iter().cloned().map(|p| this.registry.update(cx, |r, cx| r.inspect(p, cx)));
-                names.zip(tasks).collect::<Vec<_>>()
+                paths
+                    .into_iter()
+                    .map(|p| {
+                        let name = p.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                        let task = this.registry.update(cx, |r, cx| r.inspect(p, cx));
+                        (name, task)
+                    })
+                    .collect::<Vec<_>>()
             }) else { return };
             let (names, tasks): (Vec<_>, Vec<_>) = tasks.into_iter().unzip();
             let results = futures::future::join_all(tasks).await;
