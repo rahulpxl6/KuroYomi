@@ -233,7 +233,7 @@ impl IconStyle {
             Self::Hanko => "Carved seal",
             Self::Cyber => "HUD circuit",
             Self::Peel => "Folded corner",
-            Self::Filled => "Solid violet",
+            Self::Filled => "Solid fill",
             Self::GlyphOnly => "Transparent",
         }
     }
@@ -625,26 +625,27 @@ pub fn render_bgra(
     let bdr_b = rgb_f(pal.border_bot);
     let glow_c = rgb_f(pal.glow);
 
+    // Masks are tightly normalized at 96% fill, so these scales reflect true optical ink fill.
     let is_gen_brush = glyph_index == 0 && matches!(style, IconStyle::Brush | IconStyle::GlyphOnly);
     let glyph_scale = match style {
         IconStyle::GlyphOnly => 0.98,
         IconStyle::Brush => {
             if size <= 48 {
-                if is_gen_brush { 0.96 } else { 0.90 }
+                if is_gen_brush { 0.88 } else { 0.84 }
             } else if is_gen_brush {
-                0.91
-            } else {
                 0.82
+            } else {
+                0.76
             }
         }
         IconStyle::Borderless | IconStyle::Filled | IconStyle::Peel => {
-            if size <= 48 { 0.90 } else { 0.80 }
+            if size <= 48 { 0.86 } else { 0.74 }
         }
         IconStyle::Bordered | IconStyle::Neon | IconStyle::Glass | IconStyle::Panel => {
-            if size <= 48 { 0.84 } else { 0.74 }
+            if size <= 48 { 0.78 } else { 0.68 }
         }
         IconStyle::Eclipse | IconStyle::Hanko | IconStyle::Cyber => {
-            if size <= 48 { 0.74 } else { 0.64 }
+            if size <= 48 { 0.68 } else { 0.58 }
         }
     };
 
@@ -672,7 +673,7 @@ pub fn render_bgra(
     };
     let neon_glow = edge_buf.as_ref().map(|e| blur_field(e, sz, (s * 0.032).round().max(1.0) as usize));
 
-    let radius = 236.0 / 1024.0 * s;
+    let radius = 200.0 / 1024.0 * s;
     let rim_w = match style {
         IconStyle::Bordered => (28.0 / 1024.0 * s).max(1.5),
         IconStyle::Brush | IconStyle::Panel | IconStyle::Eclipse | IconStyle::Glass | IconStyle::Hanko | IconStyle::Neon | IconStyle::Cyber => (18.0 / 1024.0 * s).max(1.1),
@@ -708,7 +709,7 @@ pub fn render_bgra(
                 }
                 (gl_c, g_a)
             } else {
-                let dist = sdf_rounded_box(dx, dy, half - 0.5, half - 0.5, radius);
+                let dist = sdf_rounded_box(dx, dy, half - 0.25, half - 0.25, radius);
                 let shape_a = (0.5 - dist).clamp(0.0, 1.0);
                 if shape_a <= 0.001 {
                     continue;

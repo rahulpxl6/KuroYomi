@@ -113,23 +113,23 @@ pub struct Theme {
 
 pub const THEMES: &[Theme] = &[
     Theme {
-        id: "nano",
-        name: "Nano",
+        id: "kuro",
+        name: "Kuro",
         is_light: false,
-        bg: 0x0D0C0B,
-        panel_bg: 0x11100E,
-        surface: 0x1A1816,
-        hover: 0x24211D,
-        border: 0x24211D,
-        rule: 0x1E1B18,
-        line: 0x3A352F,
-        text: 0xEDE6D8,
-        body: 0xC9C1B3,
-        muted: 0xA39C90,
-        faint: 0x857E73,
-        accent: 0xFF4A2B,
-        accent_text: 0xFF6A4D,
-        wash: 0x2B1611,
+        bg: 0x0D0C12,
+        panel_bg: 0x13111A,
+        surface: 0x1A1822,
+        hover: 0x242030,
+        border: 0x262233,
+        rule: 0x1D1A28,
+        line: 0x363146,
+        text: 0xF1EEFA,
+        body: 0xCBC5DC,
+        muted: 0x9E96B5,
+        faint: 0x7A7291,
+        accent: 0x9D54F6,
+        accent_text: 0xB983FF,
+        wash: 0x24163A,
     },
     Theme {
         id: "amoled",
@@ -371,7 +371,8 @@ static IS_LIGHT: AtomicBool = AtomicBool::new(THEMES[0].is_light);
 static PURE_BLACK: AtomicBool = AtomicBool::new(false);
 
 pub fn find(id: &str) -> &'static Theme {
-    THEMES.iter().find(|t| t.id == id).unwrap_or(&THEMES[0])
+    let key = if id.is_empty() || id == "nano" { "kuro" } else { id };
+    THEMES.iter().find(|t| t.id == key).unwrap_or(&THEMES[0])
 }
 
 pub fn set_pure_black(on: bool) {
@@ -578,8 +579,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn finds_themes_and_falls_back_to_nano() {
-        assert_eq!(find("nano").id, "nano");
+    fn finds_themes_and_falls_back_to_kuro() {
+        assert_eq!(find("kuro").id, "kuro");
+        assert_eq!(find("kuro").name, "Kuro");
+        assert_eq!(find("nano").id, "kuro");
         assert_eq!(find("catppuccin-mocha").name, "Catppuccin Mocha");
         assert!(find("paper").is_light);
         assert!(find("catppuccin-latte").is_light);
@@ -587,7 +590,7 @@ mod tests {
         assert_eq!(find("tokyo-night").name, "Tokyo Night");
         assert!(find("cotton-candy").is_light);
         assert_eq!(find("lavender").name, "Lavender");
-        assert_eq!(find("unknown").id, "nano");
+        assert_eq!(find("unknown").id, "kuro");
     }
 
     #[test]
@@ -603,14 +606,14 @@ mod tests {
         assert_eq!(accent(), 0x4C9BFF);
         assert_ne!(accent_text(), 0x4C9BFF);
 
-        apply("nano", "");
-        assert_eq!(bg(), 0x0D0C0B);
-        assert_eq!(accent(), 0xFF4A2B);
+        apply("kuro", "");
+        assert_eq!(bg(), 0x0D0C12);
+        assert_eq!(accent(), 0x9D54F6);
 
         set_pure_black(true);
         apply("nano", "");
         assert_eq!(bg(), 0x000000);
-        assert_eq!(accent(), 0xFF4A2B);
+        assert_eq!(accent(), 0x9D54F6);
         apply("paper", "");
         assert!(is_light());
         assert_ne!(bg(), 0x000000);

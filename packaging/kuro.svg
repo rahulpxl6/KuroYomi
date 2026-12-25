@@ -14,6 +14,6 @@
       <stop offset="100%" stop-color="#6B24D4"/>
     </linearGradient>
   </defs>
-  <rect x="4.5" y="4.5" width="503" height="503" rx="116" fill="url(#bg)" stroke="url(#rim)" stroke-width="9"/>
+  <rect x="4.5" y="4.5" width="503" height="503" rx="100" fill="url(#bg)" stroke="url(#rim)" stroke-width="9"/>
   <text x="256" y="256" dy="0.35em" text-anchor="middle" font-family="'Yu Gothic UI', 'Yu Gothic', 'Noto Sans CJK JP', 'Hiragino Sans', sans-serif" font-weight="700" font-size="400" fill="url(#glyph)">&#x7384;</text>
 </svg>

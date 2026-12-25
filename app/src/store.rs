@@ -829,7 +829,7 @@ pub struct Prefs {
     /// Categories marked NSFW, by their `order`.
     #[serde(default)]
     pub nsfw_categories: Vec<i64>,
-    /// Theme preset id ("" or "nano" for the default warm dark theme).
+    /// Theme preset id ("" or "kuro" for the default KuroYomi dark violet theme; legacy "nano" maps to "kuro").
     #[serde(default)]
     pub theme: String,
     /// Accent override preset id ("" keeps the theme's accent).

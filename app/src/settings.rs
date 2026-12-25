@@ -217,7 +217,7 @@ fn slide_targets(n: usize, from: usize, over: usize) -> Vec<f32> {
 /// Searchable index mapping setting labels and keywords to their typed page.
 const SETTING_INDEX: &[(&str, &str, SettingsPage)] = &[
     // Appearance
-    ("Theme palette", "nano amoled paper catppuccin nord mihon green strawberry tokyo night cotton candy lavender dark light", SettingsPage::Appearance),
+    ("Theme palette", "kuro amoled paper catppuccin nord mihon green strawberry tokyo night cotton candy lavender dark light violet", SettingsPage::Appearance),
     ("Pure black dark mode", "amoled oled true black overlay", SettingsPage::Appearance),
     ("Accent colour", "highlight preset swatch", SettingsPage::Appearance),
     ("KuroYomi Logo Studio", "app icon logo kanji gen brush neon panel eclipse glass hanko cyber peel violet bloom obsidian true black crisp pearl windows taskbar titlebar transparent glyph auto", SettingsPage::Appearance),
@@ -870,7 +870,7 @@ impl Settings {
             }
         };
         let home = std::env::home_dir().unwrap_or_default();
-        let rx = cx.prompt_for_new_path(&home, Some("nano.tachibk"));
+        let rx = cx.prompt_for_new_path(&home, Some("kuroyomi.tachibk"));
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(path))) = rx.await else { return };
             let note = match std::fs::write(&path, bytes) {
@@ -1082,7 +1082,7 @@ impl Settings {
         theme::set_custom_themes(&json);
         let (next_theme, next_accent) = {
             let p = self.store.read(cx).prefs();
-            (if p.theme == id { "nano".into() } else { p.theme.clone() }, p.accent.clone())
+            (if p.theme == id { "kuro".into() } else { p.theme.clone() }, p.accent.clone())
         };
         self.store.update(cx, |s, cx| {
             s.edit_prefs(cx, |p| {
@@ -1212,49 +1212,75 @@ impl Settings {
             .collect();
 
         let theme_rows = filtered_themes.chunks(3).map(|chunk| {
-            div().w_full().flex().gap(u(10.)).children(chunk.iter().map(|t| {
-                let on = theme_id == t.id || (theme_id.is_empty() && t.id == "nano");
+            div().w_full().flex().gap(u(12.)).children(chunk.iter().map(|t| {
+                let on = theme_id == t.id || ((theme_id.is_empty() || theme_id == "nano") && t.id == "kuro");
                 let (id, cur_accent) = (t.id, accent_id.clone());
                 div()
                     .id(SharedString::from(format!("theme-card-{id}")))
                     .flex_1()
                     .min_w_0()
-                    .p(u(10.))
+                    .p(u(12.))
                     .rounded(u(ui::CARD_RADIUS))
                     .border_1()
                     .border_color(rgb(if on { theme::accent() } else { theme::line() }))
                     .bg(rgb(t.bg))
                     .flex()
                     .flex_col()
-                    .gap(u(8.))
+                    .gap(u(10.))
                     .cursor_pointer()
                     .hover(|s| s.border_color(rgb(if on { theme::accent() } else { theme::muted() })))
                     .on_click(cx.listener(move |this, _, _, cx| this.apply_theme(id, &cur_accent, cx)))
                     .child(
                         div()
                             .w_full()
-                            .h(u(38.))
-                            .rounded(u(7.))
+                            .h(u(68.))
+                            .rounded(u(8.))
                             .border_1()
                             .border_color(rgb(t.border))
                             .bg(rgb(t.panel_bg))
                             .overflow_hidden()
                             .flex()
-                            .child(div().w(u(20.)).h_full().bg(rgb(t.surface)).border_r_1().border_color(rgb(t.rule)))
+                            .child(
+                                div()
+                                    .w(u(28.))
+                                    .h_full()
+                                    .p(u(6.))
+                                    .bg(rgb(t.surface))
+                                    .border_r_1()
+                                    .border_color(rgb(t.rule))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(u(6.))
+                                    .child(div().h(u(5.)).w(u(12.)).rounded(u(2.5)).bg(rgb(t.accent)))
+                                    .child(div().h(u(4.)).w_full().rounded(u(2.)).bg(rgb(t.line)))
+                                    .child(div().h(u(4.)).w(u(13.)).rounded(u(2.)).bg(rgb(t.border)))
+                                    .child(div().h(u(4.)).w(u(11.)).rounded(u(2.)).bg(rgb(t.border))),
+                            )
                             .child(
                                 div()
                                     .flex_1()
-                                    .p(u(5.))
+                                    .p(u(8.))
                                     .flex()
                                     .flex_col()
                                     .justify_between()
-                                    .child(div().h(u(4.)).w(u(38.)).rounded(u(2.)).bg(rgb(t.accent)))
+                                    .gap(u(6.))
                                     .child(
                                         div()
                                             .flex()
-                                            .gap(u(4.))
-                                            .child(div().h(u(16.)).flex_1().rounded(u(3.)).bg(rgb(t.surface)).border_1().border_color(rgb(t.border)))
-                                            .child(div().h(u(16.)).flex_1().rounded(u(3.)).bg(rgb(t.surface)).border_1().border_color(rgb(t.border))),
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(u(6.))
+                                            .child(div().h(u(6.)).w(u(48.)).rounded(u(3.)).bg(rgb(t.accent)))
+                                            .child(div().h(u(5.)).w(u(22.)).rounded(u(2.5)).bg(rgb(t.line))),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .flex()
+                                            .gap(u(5.))
+                                            .child(div().h_full().flex_1().rounded(u(4.)).bg(rgb(t.surface)).border_1().border_color(rgb(t.border)))
+                                            .child(div().h_full().flex_1().rounded(u(4.)).bg(rgb(t.surface)).border_1().border_color(rgb(t.border)))
+                                            .child(div().h_full().flex_1().rounded(u(4.)).bg(rgb(t.surface)).border_1().border_color(rgb(t.border))),
                                     ),
                             ),
                     )
@@ -1263,12 +1289,12 @@ impl Settings {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap(u(4.))
+                            .gap(u(6.))
                             .child(
                                 div()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(u(12.5))
+                                    .text_size(u(13.))
                                     .font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
                                     .text_color(rgb(t.text))
                                     .child(t.name),
