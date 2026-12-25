@@ -16,7 +16,7 @@ Open a GitHub issue in [rahulpxl6/KuroYomi/issues](https://github.com/rahulpxl6/
 
 ## Getting set up
 
-You need Rust (2024 edition) and JDK 17 or newer. On an x86-64 machine you also need [NASM](https://www.nasm.us), which builds the AVIF decoder.
+You need Rust (2024 edition) and JDK 25 LTS (recommended; bytecode targets JVM 17). On an x86-64 machine you also need [NASM](https://www.nasm.us), which builds the AVIF decoder.
 
 ```sh
 # The extension host

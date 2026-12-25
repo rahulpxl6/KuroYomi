@@ -84,14 +84,14 @@ jobs:
         id: targetjdk
         with:
           distribution: microsoft
-          java-version: 17
+          java-version: 25
           architecture: ${{ matrix.jdk }}
 
       # The runner's own JDK, same distribution and version, since jlink needs jmods of its own version.
       - uses: actions/setup-java@v4
         with:
           distribution: microsoft
-          java-version: 17
+          java-version: 25
 
       # The host is plain JVM bytecode, so it's the same on every platform.
       - name: Build extension host
@@ -118,7 +118,7 @@ jobs:
           "$JAVA_HOME/bin/jlink" --module-path "$target_jdk/jmods" \
             --add-modules java.base,java.desktop,java.instrument,java.logging,java.xml,jdk.unsupported,jdk.crypto.ec,jdk.charsets,java.sql,jdk.localedata \
             --include-locales=en,ja,ko,zh,es,pt,fr,de,it,ru,id,vi,th,tr,ar,pl,uk \
-            --strip-debug --no-man-pages --no-header-files --compress=2 --output dist/kuroyomi/host/jre
+            --strip-debug --no-man-pages --no-header-files --compress=zip-6 --output dist/kuroyomi/host/jre
           test -f "dist/kuroyomi/host/jre/bin/java.exe"
           du -sh dist/kuroyomi dist/kuroyomi/host/jre
 

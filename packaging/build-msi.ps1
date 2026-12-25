@@ -1,4 +1,4 @@
-# Builds the .msi. Needs Rust, LLVM, WiX 5 and JDK 17 as JAVA_HOME, plus an x64 one as X64_JAVA_HOME on ARM.
+# Builds the .msi. Needs Rust, LLVM, WiX 5 and JDK 25 as JAVA_HOME, plus an x64 one as X64_JAVA_HOME on ARM.
 param([string]$Version = (Select-String -Path "$PSScriptRoot\..\app\Cargo.toml" -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..").Path
@@ -29,11 +29,11 @@ Copy-Item "app\target\$target\release\kuroyomi.exe" $nano
 Copy-Item -Recurse host\build\install\yomi-host "$nano\host"
 # QuickJS has no Windows ARM64 library, so ARM ships an x64 runtime
 $runtime = if ($arm) { $env:X64_JAVA_HOME } else { $env:JAVA_HOME }
-if (-not (Test-Path "$runtime\jmods")) { throw 'Set X64_JAVA_HOME to an x64 JDK 17' }
+if (-not (Test-Path "$runtime\jmods")) { throw 'Set X64_JAVA_HOME to an x64 JDK 25' }
 Run "$env:JAVA_HOME\bin\jlink.exe" --module-path "$runtime\jmods" `
     --add-modules 'java.base,java.desktop,java.instrument,java.logging,java.xml,jdk.unsupported,jdk.crypto.ec,jdk.charsets,java.sql,jdk.localedata' `
     '--include-locales=en,ja,ko,zh,es,pt,fr,de,it,ru,id,vi,th,tr,ar,pl,uk' `
-    --strip-debug --no-man-pages --no-header-files --compress=2 --output "$nano\host\jre"
+    --strip-debug --no-man-pages --no-header-files --compress=zip-6 --output "$nano\host\jre"
 
 Run wix build packaging\kuro.wxs -arch $(if ($arm) { 'arm64' } else { 'x64' }) `
     -d Version=$version -d Source=$nano -d Icon="$root\packaging\kuro.ico" -o "$root\kuroyomi-$name.msi"
