@@ -217,7 +217,7 @@ fn slide_targets(n: usize, from: usize, over: usize) -> Vec<f32> {
 /// Searchable index mapping setting labels and keywords to their typed page.
 const SETTING_INDEX: &[(&str, &str, SettingsPage)] = &[
     // Appearance
-    ("Theme palette", "kuro amoled paper catppuccin nord mihon green strawberry tokyo night cotton candy lavender dark light violet", SettingsPage::Appearance),
+    ("Theme palette", "kuro yomi amoled paper catppuccin nord mihon green strawberry tokyo night cotton candy lavender dark light violet", SettingsPage::Appearance),
     ("Pure black dark mode", "amoled oled true black overlay", SettingsPage::Appearance),
     ("Accent colour", "highlight preset swatch", SettingsPage::Appearance),
     ("KuroYomi Logo Studio", "app icon logo kanji gen brush neon panel eclipse glass hanko cyber peel violet bloom obsidian true black crisp pearl windows taskbar titlebar transparent glyph auto", SettingsPage::Appearance),
@@ -1212,96 +1212,102 @@ impl Settings {
             .collect();
 
         let theme_rows = filtered_themes.chunks(3).map(|chunk| {
-            div().w_full().flex().gap(u(12.)).children(chunk.iter().map(|t| {
-                let on = theme_id == t.id || ((theme_id.is_empty() || theme_id == "nano") && t.id == "kuro");
-                let (id, cur_accent) = (t.id, accent_id.clone());
-                div()
-                    .id(SharedString::from(format!("theme-card-{id}")))
-                    .flex_1()
-                    .min_w_0()
-                    .p(u(12.))
-                    .rounded(u(ui::CARD_RADIUS))
-                    .border_1()
-                    .border_color(rgb(if on { theme::accent() } else { theme::line() }))
-                    .bg(rgb(t.bg))
-                    .flex()
-                    .flex_col()
-                    .gap(u(10.))
-                    .cursor_pointer()
-                    .hover(|s| s.border_color(rgb(if on { theme::accent() } else { theme::muted() })))
-                    .on_click(cx.listener(move |this, _, _, cx| this.apply_theme(id, &cur_accent, cx)))
-                    .child(
-                        div()
-                            .w_full()
-                            .h(u(68.))
-                            .rounded(u(8.))
-                            .border_1()
-                            .border_color(rgb(t.border))
-                            .bg(rgb(t.panel_bg))
-                            .overflow_hidden()
-                            .flex()
-                            .child(
-                                div()
-                                    .w(u(28.))
-                                    .h_full()
-                                    .p(u(6.))
-                                    .bg(rgb(t.surface))
-                                    .border_r_1()
-                                    .border_color(rgb(t.rule))
-                                    .flex()
-                                    .flex_col()
-                                    .gap(u(6.))
-                                    .child(div().h(u(5.)).w(u(12.)).rounded(u(2.5)).bg(rgb(t.accent)))
-                                    .child(div().h(u(4.)).w_full().rounded(u(2.)).bg(rgb(t.line)))
-                                    .child(div().h(u(4.)).w(u(13.)).rounded(u(2.)).bg(rgb(t.border)))
-                                    .child(div().h(u(4.)).w(u(11.)).rounded(u(2.)).bg(rgb(t.border))),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .p(u(8.))
-                                    .flex()
-                                    .flex_col()
-                                    .justify_between()
-                                    .gap(u(6.))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .gap(u(6.))
-                                            .child(div().h(u(6.)).w(u(48.)).rounded(u(3.)).bg(rgb(t.accent)))
-                                            .child(div().h(u(5.)).w(u(22.)).rounded(u(2.5)).bg(rgb(t.line))),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .flex()
-                                            .gap(u(5.))
-                                            .child(div().h_full().flex_1().rounded(u(4.)).bg(rgb(t.surface)).border_1().border_color(rgb(t.border)))
-                                            .child(div().h_full().flex_1().rounded(u(4.)).bg(rgb(t.surface)).border_1().border_color(rgb(t.border)))
-                                            .child(div().h_full().flex_1().rounded(u(4.)).bg(rgb(t.surface)).border_1().border_color(rgb(t.border))),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(u(6.))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(u(13.))
-                                    .font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                                    .text_color(rgb(t.text))
-                                    .child(t.name),
-                            )
-                            .when(on, |d| d.child(crate::check(12., t.accent))),
-                    )
-            }))
+            let pad = 3usize.saturating_sub(chunk.len());
+            div()
+                .w_full()
+                .flex()
+                .gap(u(12.))
+                .children(chunk.iter().map(|t| {
+                    let on = theme_id == t.id || ((theme_id.is_empty() || theme_id == "nano") && t.id == "kuro");
+                    let (id, cur_accent) = (t.id, accent_id.clone());
+                    div()
+                        .id(SharedString::from(format!("theme-card-{id}")))
+                        .flex_1()
+                        .min_w_0()
+                        .p(u(12.))
+                        .rounded(u(ui::CARD_RADIUS))
+                        .border_1()
+                        .border_color(rgb(if on { theme::accent() } else { theme::line() }))
+                        .bg(rgb(t.bg))
+                        .flex()
+                        .flex_col()
+                        .gap(u(10.))
+                        .cursor_pointer()
+                        .hover(|s| s.border_color(rgb(if on { theme::accent() } else { theme::muted() })))
+                        .on_click(cx.listener(move |this, _, _, cx| this.apply_theme(id, &cur_accent, cx)))
+                        .child(
+                            div()
+                                .w_full()
+                                .h(u(68.))
+                                .rounded(u(8.))
+                                .border_1()
+                                .border_color(rgb(t.border))
+                                .bg(rgb(t.panel_bg))
+                                .overflow_hidden()
+                                .flex()
+                                .child(
+                                    div()
+                                        .w(u(28.))
+                                        .h_full()
+                                        .p(u(6.))
+                                        .bg(rgb(t.surface))
+                                        .border_r_1()
+                                        .border_color(rgb(t.rule))
+                                        .flex()
+                                        .flex_col()
+                                        .gap(u(6.))
+                                        .child(div().h(u(5.)).w(u(12.)).rounded(u(2.5)).bg(rgb(t.accent)))
+                                        .child(div().h(u(4.)).w_full().rounded(u(2.)).bg(rgb(t.line)))
+                                        .child(div().h(u(4.)).w(u(13.)).rounded(u(2.)).bg(rgb(t.border)))
+                                        .child(div().h(u(4.)).w(u(11.)).rounded(u(2.)).bg(rgb(t.border))),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .p(u(8.))
+                                        .flex()
+                                        .flex_col()
+                                        .justify_between()
+                                        .gap(u(6.))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap(u(6.))
+                                                .child(div().h(u(6.)).w(u(48.)).rounded(u(3.)).bg(rgb(t.accent)))
+                                                .child(div().h(u(5.)).w(u(22.)).rounded(u(2.5)).bg(rgb(t.line))),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .flex()
+                                                .gap(u(5.))
+                                                .child(div().h_full().flex_1().rounded(u(4.)).bg(rgb(t.surface)).border_1().border_color(rgb(t.border)))
+                                                .child(div().h_full().flex_1().rounded(u(4.)).bg(rgb(t.surface)).border_1().border_color(rgb(t.border)))
+                                                .child(div().h_full().flex_1().rounded(u(4.)).bg(rgb(t.surface)).border_1().border_color(rgb(t.border))),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(u(6.))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(u(13.))
+                                        .font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                                        .text_color(rgb(t.text))
+                                        .child(t.name),
+                                )
+                                .when(on, |d| d.child(crate::check(12., t.accent))),
+                        )
+                }))
+                .children((0..pad).map(|_| div().flex_1().min_w_0()))
         });
 
         let custom_list: Vec<_> = theme::custom_themes()
@@ -1360,7 +1366,7 @@ impl Settings {
                     .items_center()
                     .justify_between()
                     .gap(u(10.))
-                    .child(label("Theme", "Choose from 12 built-in palettes or your custom themes."))
+                    .child(label("Theme", "Choose from 13 built-in palettes or your custom themes."))
                     .child(mode_bar),
             )
             .children(theme_rows)

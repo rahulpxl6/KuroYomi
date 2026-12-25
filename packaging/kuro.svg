@@ -1,19 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#1E1E24"/>
-      <stop offset="100%" stop-color="#0E0E12"/>
-    </linearGradient>
-    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#4C4C56"/>
-      <stop offset="100%" stop-color="#232329"/>
-    </linearGradient>
     <linearGradient id="glyph" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0%" stop-color="#D8B4FE"/>
       <stop offset="45%" stop-color="#9D54F6"/>
       <stop offset="100%" stop-color="#6B24D4"/>
     </linearGradient>
   </defs>
-  <rect x="4.5" y="4.5" width="503" height="503" rx="100" fill="url(#bg)" stroke="url(#rim)" stroke-width="9"/>
-  <text x="256" y="256" dy="0.35em" text-anchor="middle" font-family="'Yu Gothic UI', 'Yu Gothic', 'Noto Sans CJK JP', 'Hiragino Sans', sans-serif" font-weight="700" font-size="400" fill="url(#glyph)">&#x7384;</text>
+  <text x="256" y="256" dy="0.35em" text-anchor="middle" font-family="'Yu Gothic UI', 'Yu Gothic', 'Noto Sans CJK JP', 'Hiragino Sans', sans-serif" font-weight="700" font-size="470" fill="url(#glyph)">&#x7384;</text>
 </svg>

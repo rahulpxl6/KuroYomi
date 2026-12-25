@@ -155,6 +155,7 @@ pub enum IconStyle {
 
 impl IconStyle {
     pub const ALL: &'static [IconStyle] = &[
+        Self::GlyphOnly,
         Self::Brush,
         Self::Borderless,
         Self::Bordered,
@@ -166,12 +167,12 @@ impl IconStyle {
         Self::Cyber,
         Self::Peel,
         Self::Filled,
-        Self::GlyphOnly,
     ];
 
     pub fn from_pref(s: &str) -> Self {
         match s {
-            "" | "brush" | "round" => Self::Brush,
+            "" | "glyph" | "glyph_flat" => Self::GlyphOnly,
+            "brush" | "round" => Self::Brush,
             "borderless" | "flat" => Self::Borderless,
             "bordered" | "rim" => Self::Bordered,
             "neon" => Self::Neon,
@@ -182,14 +183,14 @@ impl IconStyle {
             "cyber" | "tech" => Self::Cyber,
             "peel" | "fold" => Self::Peel,
             "filled" | "bloom" => Self::Filled,
-            "glyph" | "glyph_flat" => Self::GlyphOnly,
-            _ => Self::Brush,
+            _ => Self::GlyphOnly,
         }
     }
 
     pub fn pref_key(self) -> &'static str {
         match self {
-            Self::Brush => "",
+            Self::GlyphOnly => "",
+            Self::Brush => "brush",
             Self::Borderless => "borderless",
             Self::Bordered => "bordered",
             Self::Neon => "neon",
@@ -200,7 +201,6 @@ impl IconStyle {
             Self::Cyber => "cyber",
             Self::Peel => "peel",
             Self::Filled => "filled",
-            Self::GlyphOnly => "glyph",
         }
     }
 
@@ -240,23 +240,23 @@ impl IconStyle {
 
     fn as_u8(self) -> u8 {
         match self {
-            Self::Brush => 0,
-            Self::Borderless => 1,
-            Self::Bordered => 2,
-            Self::Neon => 3,
-            Self::Panel => 4,
-            Self::Eclipse => 5,
-            Self::Glass => 6,
-            Self::Hanko => 7,
-            Self::Cyber => 8,
-            Self::Peel => 9,
-            Self::Filled => 10,
-            Self::GlyphOnly => 11,
+            Self::GlyphOnly => 0,
+            Self::Brush => 1,
+            Self::Borderless => 2,
+            Self::Bordered => 3,
+            Self::Neon => 4,
+            Self::Panel => 5,
+            Self::Eclipse => 6,
+            Self::Glass => 7,
+            Self::Hanko => 8,
+            Self::Cyber => 9,
+            Self::Peel => 10,
+            Self::Filled => 11,
         }
     }
 
     fn from_u8(v: u8) -> Self {
-        Self::ALL.get(v as usize).copied().unwrap_or(Self::Brush)
+        Self::ALL.get(v as usize).copied().unwrap_or(Self::GlyphOnly)
     }
 }
 
@@ -1042,8 +1042,10 @@ mod tests {
 
     #[test]
     fn prefs_round_trip_and_legacy_values_fall_back_safely() {
+        assert_eq!(IconStyle::from_pref(""), IconStyle::GlyphOnly);
         assert_eq!(IconStyle::from_pref("round"), IconStyle::Brush);
         assert_eq!(IconStyle::from_pref("glyph_flat"), IconStyle::GlyphOnly);
+        assert_eq!(IconStyle::from_pref("brush"), IconStyle::Brush);
         assert_eq!(IconMode::from_pref("amoled"), IconMode::TrueBlack);
         assert_eq!(glyph_index_from_pref("yomi"), 21);
         assert_eq!(glyph_index_from_pref("黒"), 1);
@@ -1055,6 +1057,7 @@ mod tests {
         assert_eq!(active_glyph().kanji, "墨");
         assert!(!uses_fixed_accent());
         configure("", "", "", true);
+        assert_eq!(active_style(), IconStyle::GlyphOnly);
     }
 
     #[test]

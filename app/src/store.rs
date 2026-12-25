@@ -829,7 +829,7 @@ pub struct Prefs {
     /// Categories marked NSFW, by their `order`.
     #[serde(default)]
     pub nsfw_categories: Vec<i64>,
-    /// Theme preset id ("" or "kuro" for the default KuroYomi dark violet theme; legacy "nano" maps to "kuro").
+    /// Theme preset id ("" or "kuro" for the default warm-dark Kuro theme with Violet accent; "yomi" for dark-void Violet; legacy "nano" maps to "kuro").
     #[serde(default)]
     pub theme: String,
     /// Accent override preset id ("" keeps the theme's accent).
@@ -1143,8 +1143,8 @@ pub struct Prefs {
     /// App icon mode: "" (auto match theme), "dark" (Obsidian), "amoled" (True Black), "light" (Crisp Pearl).
     #[serde(default)]
     pub app_icon_mode: String,
-    /// App icon style: "" (Modern Brush hero), "borderless", "bordered", "neon", "panel", "eclipse",
-    /// "glass", "hanko", "cyber", "peel", "filled", or "glyph".
+    /// App icon style: "" (`GlyphOnly` default transparent kanji), "brush", "borderless", "bordered", "neon", "panel", "eclipse",
+    /// "glass", "hanko", "cyber", "peel", or "filled".
     #[serde(default)]
     pub app_icon_shape: String,
     /// App icon kanji slug ("" defaults to `"gen"` / `玄`).

@@ -116,6 +116,25 @@ pub const THEMES: &[Theme] = &[
         id: "kuro",
         name: "Kuro",
         is_light: false,
+        bg: 0x0D0C0B,
+        panel_bg: 0x11100E,
+        surface: 0x1A1816,
+        hover: 0x24211D,
+        border: 0x24211D,
+        rule: 0x1E1B18,
+        line: 0x3A352F,
+        text: 0xEDE6D8,
+        body: 0xC9C1B3,
+        muted: 0xA39C90,
+        faint: 0x857E73,
+        accent: 0x9D54F6,
+        accent_text: 0xB983FF,
+        wash: 0x24163A,
+    },
+    Theme {
+        id: "yomi",
+        name: "Yomi",
+        is_light: false,
         bg: 0x0D0C12,
         panel_bg: 0x13111A,
         surface: 0x1A1822,
@@ -582,6 +601,8 @@ mod tests {
     fn finds_themes_and_falls_back_to_kuro() {
         assert_eq!(find("kuro").id, "kuro");
         assert_eq!(find("kuro").name, "Kuro");
+        assert_eq!(find("yomi").id, "yomi");
+        assert_eq!(find("yomi").name, "Yomi");
         assert_eq!(find("nano").id, "kuro");
         assert_eq!(find("catppuccin-mocha").name, "Catppuccin Mocha");
         assert!(find("paper").is_light);
@@ -607,6 +628,10 @@ mod tests {
         assert_ne!(accent_text(), 0x4C9BFF);
 
         apply("kuro", "");
+        assert_eq!(bg(), 0x0D0C0B);
+        assert_eq!(accent(), 0x9D54F6);
+
+        apply("yomi", "");
         assert_eq!(bg(), 0x0D0C12);
         assert_eq!(accent(), 0x9D54F6);
 
