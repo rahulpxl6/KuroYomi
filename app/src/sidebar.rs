@@ -460,9 +460,9 @@ impl Root {
                     .gap(u(8.))
                     .when(!narrow, |d| d.px(u(8.)))
                     .child(
-                        gpui::img(crate::app_icon::sidebar_image(64))
+                        gpui::img(crate::app_icon::sidebar_image(128))
                             .flex_none()
-                            .size(u(21.)),
+                            .size(u(26.)),
                     )
                     .when(!narrow, |d| {
                         d.child(

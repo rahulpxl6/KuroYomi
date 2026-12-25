@@ -1693,15 +1693,15 @@ impl Settings {
                     .gap(u(16.))
                     .child(
                         div()
-                            .size(u(86.))
-                            .rounded(u(18.))
+                            .size(u(96.))
+                            .rounded(u(20.))
                             .bg(rgb(if ui_light { 0xF3F0FA } else { 0x111018 }))
                             .border_1()
                             .border_color(rgb(theme::rule()))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(gpui::img(hero_img).size(u(76.)).flex_none()),
+                            .child(gpui::img(hero_img).size(u(88.)).flex_none()),
                     )
                     .child(
                         div()
@@ -1752,8 +1752,8 @@ impl Settings {
                                             .flex()
                                             .items_center()
                                             .gap(u(6.))
-                                            .child(gpui::img(task32_img).size(u(24.)).flex_none())
-                                            .child(gpui::img(task16_img).size(u(16.)).flex_none())
+                                            .child(gpui::img(task32_img).size(u(28.)).flex_none())
+                                            .child(gpui::img(task16_img).size(u(20.)).flex_none())
                                             .child(div().font_family(fonts::mono()).text_size(u(10.)).text_color(rgb(theme::faint())).child("TASKBAR")),
                                     )
                                     .child(
@@ -1767,7 +1767,7 @@ impl Settings {
                                             .flex()
                                             .items_center()
                                             .gap(u(5.))
-                                            .child(gpui::img(hero_side_img).size(u(18.)).flex_none())
+                                            .child(gpui::img(hero_side_img).size(u(22.)).flex_none())
                                             .child(div().font_family(fonts::display()).font_weight(FontWeight::EXTRA_BOLD).text_size(u(13.)).text_color(rgb(theme::text())).child(ui::APP_NAME_UPPER)),
                                     ),
                             ),
@@ -1853,23 +1853,23 @@ impl Settings {
                 let preview = crate::app_icon::preview_image(128, resolved_mode, pstyle, icon_glyph_idx, icon_accent);
                 let preview_el = if pstyle == crate::app_icon::IconStyle::GlyphOnly {
                     div()
-                        .size(u(64.))
-                        .rounded(u(14.))
+                        .size(u(76.))
+                        .rounded(u(16.))
                         .border_1()
                         .border_color(rgb(if ui_light { 0xDDD7EC } else { 0x2B253B }))
                         .bg(rgb(if ui_light { 0xF3F0FA } else { 0x15121E }))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(gpui::img(preview).size(u(54.)).flex_none())
+                        .child(gpui::img(preview).size(u(66.)).flex_none())
                         .into_any_element()
                 } else {
                     div()
-                        .size(u(64.))
+                        .size(u(76.))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(gpui::img(preview).size(u(64.)).flex_none())
+                        .child(gpui::img(preview).size(u(76.)).flex_none())
                         .into_any_element()
                 };
                 div()
@@ -1928,7 +1928,7 @@ impl Settings {
                 let preview = crate::app_icon::preview_image(64, resolved_mode, icon_style, i, icon_accent);
                 div()
                     .id(("app-icon-glyph", i))
-                    .w(u(76.))
+                    .w(u(82.))
                     .p(u(7.))
                     .rounded(u(10.))
                     .border_1()
@@ -1947,7 +1947,7 @@ impl Settings {
                         cx.emit(SettingsEvent::ApplyAppIcon);
                         cx.refresh_windows();
                     }))
-                    .child(gpui::img(preview).size(u(42.)).flex_none())
+                    .child(gpui::img(preview).size(u(52.)).flex_none())
                     .child(
                         div()
                             .font_family(fonts::mono())
@@ -4433,7 +4433,7 @@ impl Settings {
                     .child(
                         gpui::img(crate::app_icon::active_image(128))
                             .flex_none()
-                            .size(u(52.)),
+                            .size(u(60.)),
                     )
                     .child(
                         div()

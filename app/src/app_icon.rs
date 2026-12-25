@@ -305,6 +305,7 @@ pub fn active_glyph_index() -> usize {
     (GLYPH.load(Ordering::Relaxed) as usize).min(GLYPHS.len() - 1)
 }
 
+#[cfg(test)]
 pub fn active_glyph() -> &'static GlyphInfo {
     glyph_info(active_glyph_index())
 }
@@ -626,24 +627,24 @@ pub fn render_bgra(
 
     let is_gen_brush = glyph_index == 0 && matches!(style, IconStyle::Brush | IconStyle::GlyphOnly);
     let glyph_scale = match style {
-        IconStyle::GlyphOnly => if is_gen_brush { 0.96 } else { 0.92 },
+        IconStyle::GlyphOnly => 0.98,
         IconStyle::Brush => {
             if size <= 48 {
-                if is_gen_brush { 0.94 } else { 0.86 }
+                if is_gen_brush { 0.96 } else { 0.90 }
             } else if is_gen_brush {
-                0.88
+                0.91
             } else {
-                0.76
+                0.82
             }
         }
         IconStyle::Borderless | IconStyle::Filled | IconStyle::Peel => {
-            if size <= 48 { 0.84 } else { 0.72 }
+            if size <= 48 { 0.90 } else { 0.80 }
         }
         IconStyle::Bordered | IconStyle::Neon | IconStyle::Glass | IconStyle::Panel => {
-            if size <= 48 { 0.78 } else { 0.66 }
+            if size <= 48 { 0.84 } else { 0.74 }
         }
         IconStyle::Eclipse | IconStyle::Hanko | IconStyle::Cyber => {
-            if size <= 48 { 0.70 } else { 0.58 }
+            if size <= 48 { 0.74 } else { 0.64 }
         }
     };
 
@@ -673,9 +674,18 @@ pub fn render_bgra(
 
     let radius = 236.0 / 1024.0 * s;
     let rim_w = match style {
-        IconStyle::Bordered | IconStyle::Cyber => (28.0 / 1024.0 * s).max(1.5),
-        IconStyle::Brush | IconStyle::Panel | IconStyle::Eclipse | IconStyle::Glass | IconStyle::Hanko | IconStyle::Neon => (16.0 / 1024.0 * s).max(1.0),
+        IconStyle::Bordered => (28.0 / 1024.0 * s).max(1.5),
+        IconStyle::Brush | IconStyle::Panel | IconStyle::Eclipse | IconStyle::Glass | IconStyle::Hanko | IconStyle::Neon | IconStyle::Cyber => (18.0 / 1024.0 * s).max(1.1),
         _ => 0.0,
+    };
+    // Match the reference sheets: neutral dark graphite/silver outer squircle bevel on every design,
+    // keeping colored/accent outer borders solely on `Signature Rim` (`Bordered`).
+    let (rim_t, rim_b) = if style == IconStyle::Bordered {
+        (bdr_t, bdr_b)
+    } else if pal.is_dark {
+        (rgb_f(0x4C4C56), rgb_f(0x232329))
+    } else {
+        (rgb_f(0xCECED8), rgb_f(0xB4B4C0))
     };
 
     let mut out = vec![0u8; sz * sz * 4];
@@ -685,6 +695,7 @@ pub fn render_bgra(
         let bg_c = lerp3(bg_t, bg_b, vy);
         let gl_c = tri_grad(gl_t, gl_m, gl_b, vy);
         let bdr_c = lerp3(bdr_t, bdr_b, vy);
+        let rim_c = lerp3(rim_t, rim_b, vy);
         let row = y * sz;
         for x in 0..sz {
             let vx = (x as f32 + 0.5) / s;
@@ -845,10 +856,10 @@ pub fn render_bgra(
                     IconStyle::GlyphOnly => unreachable!(),
                 }
 
-                // Crisp outer squircle rim sheen.
+                // Crisp outer squircle rim bevel (neutral graphite unless `Bordered`).
                 if rim_w > 0.0 {
                     let bdr_a = (dist + rim_w + 0.5).clamp(0.0, 1.0);
-                    c = lerp3(c, bdr_c, bdr_a);
+                    c = lerp3(c, rim_c, bdr_a);
                 }
                 (c, shape_a)
             };

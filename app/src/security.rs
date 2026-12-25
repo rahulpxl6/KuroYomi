@@ -94,6 +94,7 @@ pub fn try_pin_hash(pin: &str) -> Result<String, &'static str> {
 }
 
 /// Computes a salted PBKDF2-HMAC-SHA256 PIN hash (`pbkdf2-v1$<iters>$<salt_b64>$<dk_b64>`).
+#[cfg(test)]
 pub fn pin_hash(pin: &str) -> String {
     try_pin_hash(pin).expect("OS randomness generator unavailable")
 }

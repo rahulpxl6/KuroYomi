@@ -1942,7 +1942,7 @@ impl Root {
                                         .child(
                                             gpui::img(app_icon::active_image(128))
                                                 .flex_none()
-                                                .size(u(60.)),
+                                                .size(u(68.)),
                                         )
                                         .child(
                                             div()
