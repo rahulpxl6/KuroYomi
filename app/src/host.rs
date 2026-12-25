@@ -152,8 +152,8 @@ impl Host {
         self.call("setDoh", json!({ "url": url })).await
     }
 
-    pub async fn set_data_saver(&self, enabled: bool, quality: u32, proxy: &str) -> Reply {
-        self.call("setDataSaver", json!({ "enabled": enabled, "quality": quality, "proxy": proxy })).await
+    pub async fn set_data_saver(&self, enabled: bool, quality: u32, proxy: &str, allow_http: bool) -> Reply {
+        self.call("setDataSaver", json!({ "enabled": enabled, "quality": quality, "proxy": proxy, "allowHttp": allow_http })).await
     }
 
     /// Sends `shutdown` so the JVM flushes cookies/prefs and exits cleanly; force-kills only after 3.5s

@@ -288,27 +288,22 @@ fn install_update_for(update: &Update, os: &str, portable: bool) -> Result<Insta
         let _ = std::fs::remove_dir_all(&stage);
         err
     };
-    let agent = ureq::Agent::new_with_config(
-        ureq::Agent::config_builder()
-            .https_only(true)
-            .timeout_global(Some(Duration::from_secs(120)))
-            .build(),
-    );
-    let ua = crate::custom_user_agent().unwrap_or_else(|| "kuroyomi".into());
-    let mut res = agent.get(asset_url).header("User-Agent", &ua).call().map_err(|e| cleanup(e.to_string()))?;
-    let bytes = res
-        .body_mut()
-        .with_config()
-        .limit(256 * 1024 * 1024)
-        .read_to_vec()
-        .map_err(|e| cleanup(e.to_string()))?;
+    let agent = crate::net::agent(crate::net::Profile::Update);
+    let ua = crate::net::user_agent("kuroyomi");
+    let res = crate::net::execute_with_retry(2, true, true, || {
+        agent.get(asset_url).config().http_status_as_error(false).build().header("User-Agent", &ua).call()
+    })
+    .map_err(|e| cleanup(crate::net::redact_log(&e.to_string())))?;
+    let bytes = crate::net::read_bytes_capped(res, 256 * 1024 * 1024).map_err(&cleanup)?;
     let file_path = stage.join(&name);
     crate::fs_util::atomic_write(&file_path, &bytes).map_err(|e| cleanup(e.to_string()))?;
 
     // Verify SHA-256 when `<asset>.sha256` exists on the release.
     let sha_url = format!("{asset_url}.sha256");
-    if let Ok(mut sr) = agent.get(&sha_url).header("User-Agent", &ua).call() {
-        let text = sr.body_mut().with_config().limit(4096).read_to_string().map_err(|e| cleanup(e.to_string()))?;
+    if let Ok(sr) = crate::net::execute_with_retry(1, true, true, || {
+        agent.get(&sha_url).config().http_status_as_error(false).build().header("User-Agent", &ua).call()
+    }) {
+        let text = crate::net::read_string_capped(sr, 4096).map_err(&cleanup)?;
         let expected = text
             .split_whitespace()
             .next()
@@ -351,15 +346,21 @@ fn install_update_for(update: &Update, os: &str, portable: bool) -> Result<Insta
 }
 
 fn fetch() -> Result<Release, String> {
-    let agent = ureq::Agent::new_with_config(
-        ureq::Agent::config_builder()
-            .https_only(true)
+    let agent = crate::net::agent(crate::net::Profile::HttpsStrict);
+    let ua = crate::net::user_agent("kuroyomi");
+    let res = crate::net::execute_with_retry(2, true, true, || {
+        agent
+            .get(LATEST)
+            .config()
+            .http_status_as_error(false)
             .timeout_global(Some(Duration::from_secs(15)))
-            .build(),
-    );
-    let ua = crate::custom_user_agent().unwrap_or_else(|| "kuroyomi".into());
-    let mut res = agent.get(LATEST).header("User-Agent", ua).header("Accept", "application/vnd.github+json").call().map_err(|e| e.to_string())?;
-    let text = res.body_mut().read_to_string().map_err(|e| e.to_string())?;
+            .build()
+            .header("User-Agent", &ua)
+            .header("Accept", "application/vnd.github+json")
+            .call()
+    })
+    .map_err(|e| crate::net::redact_log(&e.to_string()))?;
+    let text = crate::net::read_string_capped(res, 4 * 1024 * 1024)?;
     serde_json::from_str(&text).map_err(|e| e.to_string())
 }
 

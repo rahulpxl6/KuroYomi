@@ -1,7 +1,6 @@
 //! An optional FlareSolverr or Byparr the user runs somewhere. Nano tries it before its own window.
 
 use serde_json::{Value, json};
-use std::io::Read;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -37,20 +36,22 @@ pub struct Solved {
 
 /// Asks the solver to open `url` and pass the check. Blocks for up to about 70 s.
 pub fn solve(base: &str, url: &str) -> Result<Solved, String> {
+    crate::net::check_remote_https(
+        "Cloudflare solver",
+        base,
+        crate::net::url_has_userinfo(base),
+        crate::net::allow_insecure_http(),
+    )?;
+    crate::net::ensure_proxy_valid_for(base)?;
     let body = json!({ "cmd": "request.get", "url": url, "maxTimeout": 60000, "returnOnlyCookies": true });
-    let config = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(120))).http_status_as_error(false).build();
-    let mut req = ureq::Agent::new_with_config(config).post(&format!("{base}/v1"))
-        .header("Content-Type", "application/json");
-    if let Some(ua) = crate::custom_user_agent() {
-        req = req.header("User-Agent", ua);
-    }
-    let mut res = req
+    let res = crate::net::agent(crate::net::Profile::Solver)
+        .post(format!("{base}/v1"))
+        .header("Content-Type", "application/json")
         .send(body.to_string())
-        .map_err(|e| format!("Solver: {e}"))?;
+        .map_err(|e| format!("Solver: {}", crate::net::redact_log(&e.to_string())))?;
     let status = res.status().as_u16();
-    let mut text = String::new();
-    let mut reader = res.body_mut().as_reader().take(2 * 1024 * 1024);
-    std::io::Read::read_to_string(&mut reader, &mut text).map_err(|e| format!("Solver: {e}"))?;
+    let text = crate::net::read_string_capped(res, 2 * 1024 * 1024)
+        .map_err(|e| format!("Solver: {e}"))?;
     let v: Value = serde_json::from_str(&text).map_err(|e| format!("Solver: {e}"))?;
     parse(status, &v)
 }

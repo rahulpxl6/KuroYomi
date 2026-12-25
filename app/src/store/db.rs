@@ -397,6 +397,9 @@ fn settings_inner(d: &Data, encrypt: bool, preserved: Option<&HashMap<String, St
             ("self_hosted_key", sec("self_hosted_key", &p.self_hosted_key)),
             ("doh_provider", text(&p.doh_provider)),
             ("doh_url", text(&p.doh_url)),
+            ("proxy_url", sec("proxy_url", &p.proxy_url)),
+            ("use_native_certs", flag(p.use_native_certs)),
+            ("allow_insecure_http", flag(p.allow_insecure_http)),
             ("data_saver", flag(p.data_saver)),
             ("data_saver_quality", int(p.data_saver_quality as i64)),
             ("data_saver_proxy", text(&p.data_saver_proxy)),
@@ -648,6 +651,9 @@ fn apply_settings(
     p.self_hosted_key = dec("self_hosted_key", &p.self_hosted_key);
     p.doh_provider = txt("doh_provider", &p.doh_provider);
     p.doh_url = txt("doh_url", &p.doh_url);
+    p.proxy_url = dec("proxy_url", &p.proxy_url);
+    p.use_native_certs = on("use_native_certs", p.use_native_certs);
+    p.allow_insecure_http = on("allow_insecure_http", p.allow_insecure_http);
     p.data_saver = on("data_saver", p.data_saver);
     p.data_saver_quality = num("data_saver_quality", p.data_saver_quality as i64).clamp(0, 95) as u32;
     p.data_saver_proxy = txt("data_saver_proxy", &p.data_saver_proxy);
@@ -1924,6 +1930,9 @@ mod tests {
                 self_hosted_key: "secret-sh-key".into(),
                 doh_provider: "cloudflare".into(),
                 doh_url: "https://dns.example.com/dns-query".into(),
+                proxy_url: "socks5h://proxy.example.com:1080".into(),
+                use_native_certs: true,
+                allow_insecure_http: true,
                 data_saver: true,
                 data_saver_quality: 70,
                 data_saver_proxy: "https://wsrv.nl/".into(),
@@ -2201,6 +2210,9 @@ mod tests {
         expected.prefs.self_hosted_key.clear();
         expected.prefs.doh_provider.clear();
         expected.prefs.doh_url.clear();
+        expected.prefs.proxy_url.clear();
+        expected.prefs.use_native_certs = false;
+        expected.prefs.allow_insecure_http = false;
         expected.prefs.data_saver = false;
         expected.prefs.data_saver_quality = 0;
         expected.prefs.data_saver_proxy.clear();

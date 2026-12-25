@@ -1123,6 +1123,15 @@ pub struct Prefs {
     pub doh_provider: String,
     #[serde(default)]
     pub doh_url: String,
+    /// Optional HTTP/HTTPS/SOCKS proxy URL for Rust HTTP callers (DPAPI-encrypted in DB).
+    #[serde(default)]
+    pub proxy_url: String,
+    /// Trust OS native root certificates (`rustls-native-certs`) in addition to Mozilla WebPki.
+    #[serde(default)]
+    pub use_native_certs: bool,
+    /// Explicit opt-in allowing plain `http://` outside localhost for remote credentials/proxies.
+    #[serde(default)]
+    pub allow_insecure_http: bool,
     /// Data Saver image compression/proxy mode.
     #[serde(default)]
     pub data_saver: bool,
@@ -1173,6 +1182,7 @@ impl Prefs {
         p.self_hosted_url.clear();
         p.self_hosted_user.clear();
         p.doh_url.clear();
+        p.proxy_url.clear();
         p.data_saver_proxy.clear();
         p.download_dir.clear();
         p.auto_backup_dir.clear();
@@ -1563,7 +1573,15 @@ impl Store {
         }
         let overrides = db.load_overrides().unwrap_or_default();
         let saved_searches = db.load_saved_searches().unwrap_or_default();
-        crate::webdav::set_redact_logs(!data.prefs.allow_unredacted_logs);
+        crate::net::set_redact_logs(!data.prefs.allow_unredacted_logs);
+        crate::net::configure(
+            &data.prefs.doh_provider,
+            &data.prefs.doh_url,
+            &data.prefs.proxy_url,
+            data.prefs.use_native_certs,
+            data.prefs.allow_insecure_http,
+            &data.prefs.custom_user_agent,
+        );
         crate::downloads::set_cbz_password(&data.prefs.cbz_password);
         crate::downloads::set_data_saver(data.prefs.data_saver, data.prefs.data_saver_quality);
         crate::diag::set_level(&data.prefs.log_level);
@@ -2805,7 +2823,15 @@ impl Store {
         {
             self.library_gen = self.library_gen.wrapping_add(1);
         }
-        crate::webdav::set_redact_logs(!self.data.prefs.allow_unredacted_logs);
+        crate::net::set_redact_logs(!self.data.prefs.allow_unredacted_logs);
+        crate::net::configure(
+            &self.data.prefs.doh_provider,
+            &self.data.prefs.doh_url,
+            &self.data.prefs.proxy_url,
+            self.data.prefs.use_native_certs,
+            self.data.prefs.allow_insecure_http,
+            &self.data.prefs.custom_user_agent,
+        );
         crate::downloads::set_cbz_password(&self.data.prefs.cbz_password);
         crate::downloads::set_data_saver(self.data.prefs.data_saver, self.data.prefs.data_saver_quality);
         crate::diag::set_level(&self.data.prefs.log_level);
@@ -4263,6 +4289,7 @@ fn redacted_for_diag_strips_secrets_hosts_paths_recents_and_ids() {
     p.self_hosted_url = "https://komga.local".into();
     p.self_hosted_user = "bob_user".into();
     p.doh_url = "https://dns.private/query".into();
+    p.proxy_url = "http://user:proxy_pw_97@proxy.private:8080".into();
     p.data_saver_proxy = "https://proxy.private/".into();
     p.download_dir = r"C:\Users\Alice\Downloads".into();
     p.auto_backup_dir = r"C:\Users\Alice\Backups".into();
@@ -4280,7 +4307,7 @@ fn redacted_for_diag_strips_secrets_hosts_paths_recents_and_ids() {
     for needle in [
         "secret_pw_91", "secret_gt_92", "secret_sk_93", "secret_cp_94", "secret_mr_95", "secret_ph_96",
         "private.dav", "alice_user", "komga.local", "bob_user",
-        "dns.private", "proxy.private", "Alice", "123456789", "eu.kanade.test", "src1_recent", "secret query",
+        "dns.private", "proxy_pw_97", "proxy.private", "Alice", "123456789", "eu.kanade.test", "src1_recent", "secret query",
         "secret-url", "42", "77", "nsfw_src_88", "mixed_src_99",
     ] {
         assert!(!j.contains(needle), "leaked `{needle}` in redacted prefs:\n{j}");

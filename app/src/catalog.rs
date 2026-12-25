@@ -530,8 +530,14 @@ impl Catalog {
                     })
                     .child(small_button("pick-jar", "Install from file…", false).on_click(cx.listener(|this, _, _, cx| this.pick_jar(cx)))),
             )
-            .child(div().pt(u(8.)).text_size(u(13.)).text_color(rgb(if self.repo_error.is_some() { theme::accent_text() } else { theme::faint() })).child(
-                self.repo_error.clone().unwrap_or_else(|| format!("The same repo addresses Mihon uses. {} only installs extensions signed with the key a repo had when you added it.", crate::ui::APP_NAME)),
+            .child(div().pt(u(8.)).text_size(u(13.)).text_color(rgb(if self.repo_error.is_some() || crate::net::is_insecure_remote_http(&self.repo_input.read(cx).text) { theme::accent_text() } else { theme::faint() })).child(
+                self.repo_error.clone().unwrap_or_else(|| {
+                    if crate::net::is_insecure_remote_http(&self.repo_input.read(cx).text) {
+                        "Extension repositories require https:// (plain http:// is blocked for security).".into()
+                    } else {
+                        format!("The same repo addresses Mihon uses. {} only installs extensions signed with the key a repo had when you added it.", crate::ui::APP_NAME)
+                    }
+                }),
             ))
             .child(div().mt(u(20.)).flex().flex_col().border_t_1().border_color(rgb(theme::rule())).children(rows))
             .when(!trusted_rows.is_empty(), |d| {

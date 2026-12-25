@@ -84,16 +84,14 @@ pub fn recognize_bytes(bytes: &[u8], lang_tag: &str) -> Result<String, String> {
 
 /// Optional Yomitan / AnkiConnect local check (`127.0.0.1:8765`).
 pub fn anki_version() -> Option<u64> {
-    let ag = ureq::Agent::config_builder()
-        .timeout_global(Some(std::time::Duration::from_millis(800)))
-        .build()
-        .new_agent();
-    let mut res = ag
+    let ag = crate::net::agent(crate::net::Profile::LocalFast);
+    let res = ag
         .post("http://127.0.0.1:8765")
         .header("Content-Type", "application/json")
         .send(r#"{"action":"version","version":6}"#)
         .ok()?;
-    let val: serde_json::Value = serde_json::from_str(&res.body_mut().read_to_string().ok()?).ok()?;
+    let text = crate::net::read_string_capped(res, 64 * 1024).ok()?;
+    let val: serde_json::Value = serde_json::from_str(&text).ok()?;
     val["result"].as_u64()
 }
 

@@ -4,7 +4,6 @@ use crate::cache_db;
 use crate::store::now_ms;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::time::Duration;
 
 const ENDPOINT: &str = "https://graphql.anilist.co";
 const CACHE_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1000;
@@ -132,25 +131,25 @@ pub fn fetch_checked(title: &str, incognito: bool, hidden: bool) -> Result<Vec<R
     if let Some(cached) = load_cached(&key) {
         return Ok(cached);
     }
-    let agent = ureq::Agent::new_with_config(
-        ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(12)))
-            .build(),
-    );
+    let agent = crate::net::agent(crate::net::Profile::HttpsStrict);
     let body = json!({
         "query": QUERY,
         "variables": { "search": title.trim() }
     })
     .to_string();
-    let ua = crate::custom_user_agent().unwrap_or_else(|| "kuroyomi".into());
-    let mut res = agent
-        .post(ENDPOINT)
-        .header("User-Agent", ua)
-        .header("Content-Type", "application/json")
-        .header("Accept", "application/json")
-        .send(body)
-        .map_err(|e| format!("Recommendations unavailable: {e}"))?;
-    let text = res.body_mut().read_to_string().map_err(|e| e.to_string())?;
+    let res = crate::net::execute_with_retry(2, false, true, || {
+        agent
+            .post(ENDPOINT)
+            .config()
+            .http_status_as_error(false)
+            .timeout_global(Some(std::time::Duration::from_secs(12)))
+            .build()
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json")
+            .send(&body)
+    })
+    .map_err(|e| format!("Recommendations unavailable: {}", crate::net::redact_log(&e.to_string())))?;
+    let text = crate::net::read_string_capped(res, 4 * 1024 * 1024)?;
     let recs = parse_response(&text)?;
     save_cached(&key, &recs);
     Ok(recs)

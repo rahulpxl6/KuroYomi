@@ -837,36 +837,40 @@ struct Reply {
 }
 
 fn sync_agent() -> ureq::Agent {
-    ureq::Agent::new_with_config(
-        ureq::Agent::config_builder()
-            .timeout_connect(Some(std::time::Duration::from_secs(15)))
-            .timeout_global(Some(std::time::Duration::from_secs(45)))
-            .build(),
-    )
+    crate::net::agent(crate::net::Profile::Sync)
+}
+
+fn check_sync_https(cfg: &Config, host: &str) -> Result<(), String> {
+    let has_creds = !cfg.key.trim().is_empty() || crate::net::url_has_userinfo(host);
+    crate::net::check_remote_https("SyncYomi", host, has_creds, crate::net::allow_insecure_http())
 }
 
 fn status_error(e: ureq::Error) -> String {
     match e {
         ureq::Error::StatusCode(401) => "The server didn't accept the API key".to_string(),
         ureq::Error::StatusCode(404) => "No SyncYomi v2 server at that address".to_string(),
-        e => crate::webdav::redact_log(&e.to_string()),
+        e => crate::net::redact_log(&e.to_string()),
     }
 }
 
 /// The full library, or None if unchanged since `cursor`. Much faster than a merge.
 fn snapshot(cfg: &Config, cursor: i64) -> Result<Option<Reply>, String> {
     let host = cfg.host.trim().trim_end_matches('/');
-    let mut req = sync_agent().get(format!("{host}/api/sync/v2/snapshot"))
-        .header("X-API-Token", cfg.key.trim())
-        .header("X-Device-ID", &cfg.device_id)
-        .header("X-Device-Name", crate::ui::APP_NAME)
-        .header("X-Sync-Cursor", cursor.to_string());
-    if let Some(ua) = crate::custom_user_agent() {
-        req = req.header("User-Agent", ua);
-    }
-    let res = req.call();
+    check_sync_https(cfg, host)?;
+    let ag = sync_agent();
+    let res = crate::net::execute_with_retry(2, true, true, || {
+        ag.get(format!("{host}/api/sync/v2/snapshot"))
+            .config()
+            .http_status_as_error(false)
+            .build()
+            .header("X-API-Token", cfg.key.trim())
+            .header("X-Device-ID", &cfg.device_id)
+            .header("X-Device-Name", crate::ui::APP_NAME)
+            .header("X-Sync-Cursor", cursor.to_string())
+            .call()
+    });
     // A fresh server 404s until the first upload. Treat that as an empty library.
-    let mut res = match res {
+    let res = match res {
         Err(ureq::Error::StatusCode(404)) => return Ok(Some(Reply { mangas: vec![], categories: vec![], sources: HashMap::new(), cursor: 0, full_requested: false })),
         r => r.map_err(status_error)?,
     };
@@ -875,34 +879,40 @@ fn snapshot(cfg: &Config, cursor: i64) -> Result<Option<Reply>, String> {
     }
     let etag = res.headers().get("ETag").and_then(|v| v.to_str().ok()).unwrap_or("").trim_matches('"').to_string();
     let cursor = etag.strip_prefix("seq=").and_then(|v| v.parse().ok()).ok_or("The server sent no sync cursor")?;
-    let bytes = res.body_mut().with_config().limit(MAX_SYNC_BYTES).read_to_vec().map_err(|e| e.to_string())?;
+    let bytes = crate::net::read_bytes_capped(res, MAX_SYNC_BYTES)?;
     decode(bytes, cursor, false).map(Some)
 }
 
 fn merge(cfg: &Config, body: &Msg, full: bool, deleted: &[i64]) -> Result<Reply, String> {
-    let gz = gzip(&body.encode())?;
     let host = cfg.host.trim().trim_end_matches('/');
-    let mut req = sync_agent().post(format!("{host}/api/sync/v2/merge"))
-        .header("X-API-Token", cfg.key.trim())
-        .header("X-Device-ID", &cfg.device_id)
-        .header("X-Device-Name", crate::ui::APP_NAME)
-        .header("X-Sync-Cursor", if full { "0".into() } else { cfg.cursor.to_string() })
-        .header("X-Sync-Full", if full { "true" } else { "false" })
-        // Lets an empty list clear a series' categories.
-        .header("X-Sync-Known-Fields", "manga=1-17,19-536870911")
-        .header("Content-Type", "application/octet-stream")
-        .header("Content-Encoding", "gzip");
-    if let Some(ua) = crate::custom_user_agent() {
-        req = req.header("User-Agent", ua);
-    }
-    if !deleted.is_empty() {
-        req = req.header("X-Sync-Deleted-Categories", deleted.iter().map(i64::to_string).collect::<Vec<_>>().join(","));
-    }
-    let mut res = req.send(&gz[..]).map_err(status_error)?;
+    check_sync_https(cfg, host)?;
+    let gz = gzip(&body.encode())?;
+    let ag = sync_agent();
+    let del_hdr = (!deleted.is_empty()).then(|| deleted.iter().map(i64::to_string).collect::<Vec<_>>().join(","));
+    let res = crate::net::execute_with_retry(2, false, true, || {
+        let mut req = ag.post(format!("{host}/api/sync/v2/merge"))
+            .config()
+            .http_status_as_error(false)
+            .build()
+            .header("X-API-Token", cfg.key.trim())
+            .header("X-Device-ID", &cfg.device_id)
+            .header("X-Device-Name", crate::ui::APP_NAME)
+            .header("X-Sync-Cursor", if full { "0".into() } else { cfg.cursor.to_string() })
+            .header("X-Sync-Full", if full { "true" } else { "false" })
+            // Lets an empty list clear a series' categories.
+            .header("X-Sync-Known-Fields", "manga=1-17,19-536870911")
+            .header("Content-Type", "application/octet-stream")
+            .header("Content-Encoding", "gzip");
+        if let Some(d) = del_hdr.as_deref() {
+            req = req.header("X-Sync-Deleted-Categories", d);
+        }
+        req.send(&gz[..])
+    })
+    .map_err(status_error)?;
     let header = |k: &str| res.headers().get(k).and_then(|v| v.to_str().ok()).map(str::to_string);
     let cursor = header("X-Sync-Cursor").and_then(|v| v.parse().ok()).ok_or("The server sent no sync cursor")?;
     let full_requested = header("X-Sync-Full-Requested").is_some_and(|v| v.eq_ignore_ascii_case("true"));
-    let bytes = res.body_mut().with_config().limit(MAX_SYNC_BYTES).read_to_vec().map_err(|e| e.to_string())?;
+    let bytes = crate::net::read_bytes_capped(res, MAX_SYNC_BYTES)?;
     decode(bytes, cursor, full_requested)
 }
 
@@ -915,14 +925,22 @@ enum V1Get {
 /// The old protocol keeps the whole library in one ETag-guarded file.
 fn v1_get(cfg: &Config, etag: &str) -> Result<V1Get, String> {
     let host = cfg.host.trim().trim_end_matches('/');
-    let mut req = sync_agent().get(format!("{host}/api/sync/content")).header("X-API-Token", cfg.key.trim()).header("X-Device-ID", &cfg.device_id).header("X-Device-Name", crate::ui::APP_NAME);
-    if let Some(ua) = crate::custom_user_agent() {
-        req = req.header("User-Agent", ua);
-    }
-    if !etag.is_empty() {
-        req = req.header("If-None-Match", etag);
-    }
-    let mut res = match req.call() {
+    check_sync_https(cfg, host)?;
+    let ag = sync_agent();
+    let res = crate::net::execute_with_retry(2, true, true, || {
+        let mut req = ag.get(format!("{host}/api/sync/content"))
+            .config()
+            .http_status_as_error(false)
+            .build()
+            .header("X-API-Token", cfg.key.trim())
+            .header("X-Device-ID", &cfg.device_id)
+            .header("X-Device-Name", crate::ui::APP_NAME);
+        if !etag.is_empty() {
+            req = req.header("If-None-Match", etag);
+        }
+        req.call()
+    });
+    let res = match res {
         Err(ureq::Error::StatusCode(404)) => return Ok(V1Get::Missing),
         r => r.map_err(status_error)?,
     };
@@ -930,25 +948,29 @@ fn v1_get(cfg: &Config, etag: &str) -> Result<V1Get, String> {
         return Ok(V1Get::Unchanged);
     }
     let tag = res.headers().get("ETag").and_then(|v| v.to_str().ok()).ok_or("The server sent no ETag")?.to_string();
-    let bytes = res.body_mut().with_config().limit(MAX_SYNC_BYTES).read_to_vec().map_err(|e| e.to_string())?;
+    let bytes = crate::net::read_bytes_capped(res, MAX_SYNC_BYTES)?;
     Ok(V1Get::Got(bytes, tag))
 }
 
 /// None if another device changed the file since we read it.
 fn v1_put(cfg: &Config, body: &Msg, etag: &str) -> Result<Option<String>, String> {
-    let gz = gzip(&body.encode())?;
     let host = cfg.host.trim().trim_end_matches('/');
-    let mut req = sync_agent().put(format!("{host}/api/sync/content"))
-        .header("X-API-Token", cfg.key.trim())
-        .header("X-Device-ID", &cfg.device_id)
-        .header("X-Device-Name", crate::ui::APP_NAME)
-        .header("If-Match", etag)
-        .header("Content-Type", "application/octet-stream")
-        .header("Content-Encoding", "gzip");
-    if let Some(ua) = crate::custom_user_agent() {
-        req = req.header("User-Agent", ua);
-    }
-    let res = req.send(&gz[..]);
+    check_sync_https(cfg, host)?;
+    let gz = gzip(&body.encode())?;
+    let ag = sync_agent();
+    let res = crate::net::execute_with_retry(2, true, true, || {
+        ag.put(format!("{host}/api/sync/content"))
+            .config()
+            .http_status_as_error(false)
+            .build()
+            .header("X-API-Token", cfg.key.trim())
+            .header("X-Device-ID", &cfg.device_id)
+            .header("X-Device-Name", crate::ui::APP_NAME)
+            .header("If-Match", etag)
+            .header("Content-Type", "application/octet-stream")
+            .header("Content-Encoding", "gzip")
+            .send(&gz[..])
+    });
     match res {
         Err(ureq::Error::StatusCode(412)) => Ok(None),
         r => {
@@ -1290,6 +1312,7 @@ impl Store {
         prefs.gdrive_token.clear();
         prefs.self_hosted_key.clear();
         prefs.mangadex_refresh_token.clear();
+        prefs.proxy_url.clear();
         let prefs_val = serde_json::to_value(&prefs).map_err(|e| format!("Couldn't serialize preferences: {e}"))?;
         let doc = serde_json::json!({
             "format": "kuroyomi-backup",
@@ -2382,6 +2405,7 @@ mod tests {
             p.gdrive_token = "SUPER_SECRET_GDRIVE_TOK".into();
             p.self_hosted_key = "SUPER_SECRET_SELF_KEY".into();
             p.mangadex_refresh_token = "SUPER_SECRET_MD_RT".into();
+            p.proxy_url = "http://user:SUPER_SECRET_PROXY@proxy.example.com:8080".into();
             p.library_options.dynamic_categories.push(crate::store::DynamicCategory {
                 id: 1,
                 name: "Ongoing Manhwa".into(),
@@ -2400,6 +2424,7 @@ mod tests {
             "SUPER_SECRET_GDRIVE_TOK",
             "SUPER_SECRET_SELF_KEY",
             "SUPER_SECRET_MD_RT",
+            "SUPER_SECRET_PROXY",
         ] {
             assert!(!txt.contains(secret), "backup_json leaked secret: {secret}");
         }

@@ -5,7 +5,6 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, RwLock};
-use std::time::Duration;
 
 pub const SLOTS: [(&str, &str, &str); 3] = [
     ("display", "Headings", "Big Shoulders Display"),
@@ -228,30 +227,25 @@ pub fn download(name: &str) -> Result<usize, String> {
     let stem = sanitize_font_stem(name)?;
     // Force a non-WOFF2 User-Agent so Google Fonts serves TTF/OTF files GPUI can load.
     const FONT_UA: &str = "KuroYomi/1.0";
-    let agent = ureq::Agent::new_with_config(
-        ureq::Agent::config_builder()
-            .https_only(true)
-            .timeout_connect(Some(Duration::from_secs(15)))
-            .timeout_global(Some(Duration::from_secs(30)))
-            .build(),
-    );
+    let agent = crate::net::agent(crate::net::Profile::HttpsStrict);
     let encoded = url_encode_query(name.trim());
     // Not every family has every weight.
-    let css = [format!("{encoded}:400,500,600,700"), encoded]
+    let css_res = [format!("{encoded}:400,500,600,700"), encoded]
         .iter()
         .find_map(|f| {
-            agent
-                .get(format!("https://fonts.googleapis.com/css?family={f}"))
-                .header("User-Agent", FONT_UA)
-                .call()
-                .ok()
+            crate::net::execute_with_retry(1, true, true, || {
+                agent
+                    .get(format!("https://fonts.googleapis.com/css?family={f}"))
+                    .config()
+                    .http_status_as_error(false)
+                    .build()
+                    .header("User-Agent", FONT_UA)
+                    .call()
+            })
+            .ok()
         })
-        .ok_or("couldn't reach Google Fonts")?
-        .body_mut()
-        .with_config()
-        .limit(2 * 1024 * 1024)
-        .read_to_string()
-        .map_err(|e| e.to_string())?;
+        .ok_or("couldn't reach Google Fonts")?;
+    let css = crate::net::read_string_capped(css_res, 2 * 1024 * 1024)?;
     let faces = faces(&css);
     if faces.is_empty() {
         return Err("Google Fonts has no TTF/OTF family by that name".into());
@@ -266,16 +260,17 @@ pub fn download(name: &str) -> Result<usize, String> {
         let idx = seen.entry(face.weight.clone()).or_default();
         let this_idx = *idx;
         *idx += 1;
-        let bytes = agent
-            .get(&face.url)
-            .header("User-Agent", FONT_UA)
-            .call()
-            .map_err(|e| e.to_string())?
-            .body_mut()
-            .with_config()
-            .limit(20 * 1024 * 1024)
-            .read_to_vec()
-            .map_err(|e| e.to_string())?;
+        let res = crate::net::execute_with_retry(1, true, true, || {
+            agent
+                .get(&face.url)
+                .config()
+                .http_status_as_error(false)
+                .build()
+                .header("User-Agent", FONT_UA)
+                .call()
+        })
+        .map_err(|e| crate::net::redact_log(&e.to_string()))?;
+        let bytes = crate::net::read_bytes_capped(res, 20 * 1024 * 1024)?;
         let file = dir().join(face_filename(&stem, face, totals[&face.weight], this_idx));
         write_atomic(&file, &bytes)?;
     }

@@ -4,7 +4,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 /// Extensions installed before repos could be added came from keiyoushi, signed with this.
 const OLD_KEY: &str = "9add655a78e96c4ec7a53ef89dccb557cb5d767489fac5e785d671a5a75d4da2";
@@ -124,19 +123,17 @@ pub fn fetch_icon(url: &str) -> Result<Vec<u8>, String> {
     let Some((scheme, clean)) = parse_url_scheme(url) else {
         return Err(format!("Refusing non-HTTP icon URL: {url}"));
     };
-    let agent = ureq::Agent::new_with_config(
-        ureq::Agent::config_builder()
-            .https_only(scheme == "https")
-            .timeout_connect(Some(Duration::from_secs(10)))
-            .timeout_global(Some(Duration::from_secs(20)))
-            .build(),
-    );
-    let mut req = agent.get(clean);
-    if let Some(ua) = crate::custom_user_agent() {
-        req = req.header("User-Agent", ua);
-    }
-    let mut res = req.call().map_err(|e| format!("{clean}: {e}"))?;
-    res.body_mut().with_config().limit(1024 * 1024).read_to_vec().map_err(|e| e.to_string())
+    let profile = if scheme == "https" {
+        crate::net::Profile::HttpsStrict
+    } else {
+        crate::net::Profile::IconHttp
+    };
+    let ag = crate::net::agent(profile);
+    let res = crate::net::execute_with_retry(2, true, true, || {
+        ag.get(clean).config().http_status_as_error(false).build().call()
+    })
+    .map_err(|e| format!("{}: {}", crate::net::redact_log(clean), crate::net::redact_log(&e.to_string())))?;
+    crate::net::read_bytes_capped(res, 1024 * 1024)
 }
 
 /// Accepts index.min.json, repo.json or just the repo folder, since people paste any of them.
@@ -529,28 +526,22 @@ fn get(url: &str) -> Result<Body, String> {
     if !is_https_url(url) {
         return Err(format!("Refusing non-HTTPS URL: {url}"));
     }
-    let agent = ureq::Agent::new_with_config(
-        ureq::Agent::config_builder()
-            .https_only(true)
-            .timeout_connect(Some(Duration::from_secs(15)))
-            .timeout_global(Some(Duration::from_secs(60)))
-            .build(),
-    );
-    let mut req = agent.get(url);
-    if let Some(ua) = crate::custom_user_agent() {
-        req = req.header("User-Agent", ua);
-    }
-    req.call().map(Body).map_err(|e| format!("{url}: {e}"))
+    let ag = crate::net::agent(crate::net::Profile::Extension);
+    crate::net::execute_with_retry(2, true, true, || {
+        ag.get(url).config().http_status_as_error(false).build().call()
+    })
+    .map(Body)
+    .map_err(|e| format!("{}: {}", crate::net::redact_log(url), crate::net::redact_log(&e.to_string())))
 }
 
 struct Body(ureq::http::Response<ureq::Body>);
 
 impl Body {
-    fn into_bytes(mut self) -> Result<Vec<u8>, String> {
-        self.0.body_mut().with_config().limit(64 * 1024 * 1024).read_to_vec().map_err(|e| e.to_string())
+    fn into_bytes(self) -> Result<Vec<u8>, String> {
+        crate::net::read_bytes_capped(self.0, 64 * 1024 * 1024)
     }
-    fn into_string(mut self) -> Result<String, String> {
-        self.0.body_mut().with_config().limit(64 * 1024 * 1024).read_to_string().map_err(|e| e.to_string())
+    fn into_string(self) -> Result<String, String> {
+        crate::net::read_string_capped(self.0, 64 * 1024 * 1024)
     }
 }
 

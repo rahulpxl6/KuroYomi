@@ -2,7 +2,6 @@
 
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use serde_json::{Value, json};
-use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ServerKind {
@@ -47,10 +46,7 @@ impl ServerKind {
 }
 
 fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(15)))
-        .build()
-        .new_agent()
+    crate::net::agent(crate::net::Profile::Default)
 }
 
 fn normalize_base(url: &str) -> Result<String, String> {
@@ -71,44 +67,49 @@ fn basic_auth(user: &str, secret: &str) -> String {
 /// Tests connectivity and returns a concise human summary (with redacted errors).
 pub fn test_connection(kind: ServerKind, base_url: &str, user: &str, secret: &str) -> Result<String, String> {
     let base = normalize_base(base_url)?;
+    let has_creds = !user.trim().is_empty() || !secret.trim().is_empty() || crate::net::url_has_userinfo(&base);
+    crate::net::check_remote_https(kind.label(), &base, has_creds, crate::net::allow_insecure_http())?;
+    crate::net::ensure_proxy_valid_for(&base)?;
     let ag = agent();
-    let ua = crate::custom_user_agent().unwrap_or_else(|| "KuroYomi".into());
     match kind {
         ServerKind::Komga => {
             let endpoint = format!("{base}/api/v1/series?size=1");
-            let mut req = ag.get(&endpoint).header("User-Agent", &ua).header("Accept", "application/json");
+            let mut req = ag.get(&endpoint).header("Accept", "application/json");
             if !user.trim().is_empty() {
                 req = req.header("Authorization", basic_auth(user.trim(), secret));
             } else if !secret.trim().is_empty() {
                 req = req.header("X-API-Key", secret.trim());
             }
-            let mut res = req.call().map_err(|e| format!("Komga error: {}", crate::webdav::redact_log(&e.to_string())))?;
-            let val: Value = serde_json::from_str(&res.body_mut().read_to_string().map_err(|e| e.to_string())?).unwrap_or(Value::Null);
+            let res = req.call().map_err(|e| format!("Komga error: {}", crate::net::redact_log(&e.to_string())))?;
+            let text = crate::net::read_string_capped(res, 2 * 1024 * 1024)?;
+            let val: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
             let total = val["totalElements"].as_u64().unwrap_or(0);
             Ok(format!("Connected to Komga · {total} series"))
         }
         ServerKind::Kavita => {
             let endpoint = format!("{base}/api/Server/server-info");
-            let mut req = ag.get(&endpoint).header("User-Agent", &ua).header("Accept", "application/json");
+            let mut req = ag.get(&endpoint).header("Accept", "application/json");
             if !secret.trim().is_empty() {
                 req = req.header("Authorization", format!("Bearer {}", secret.trim()));
             }
-            let mut res = req.call().map_err(|e| format!("Kavita error: {}", crate::webdav::redact_log(&e.to_string())))?;
-            let val: Value = serde_json::from_str(&res.body_mut().read_to_string().map_err(|e| e.to_string())?).unwrap_or(Value::Null);
+            let res = req.call().map_err(|e| format!("Kavita error: {}", crate::net::redact_log(&e.to_string())))?;
+            let text = crate::net::read_string_capped(res, 2 * 1024 * 1024)?;
+            let val: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
             let ver = val["kavitaVersion"].as_str().unwrap_or("ok");
             Ok(format!("Connected to Kavita ({ver})"))
         }
         ServerKind::Suwayomi => {
             let endpoint = format!("{base}/api/graphql");
-            let mut req = ag.post(&endpoint).header("User-Agent", &ua).header("Content-Type", "application/json");
+            let mut req = ag.post(&endpoint).header("Content-Type", "application/json");
             if !user.trim().is_empty() {
                 req = req.header("Authorization", basic_auth(user.trim(), secret));
             } else if !secret.trim().is_empty() {
                 req = req.header("Authorization", format!("Bearer {}", secret.trim()));
             }
             let body = json!({ "query": "{ mangas { totalCount } }" }).to_string();
-            let mut res = req.send(&body).map_err(|e| format!("Suwayomi error: {}", crate::webdav::redact_log(&e.to_string())))?;
-            let val: Value = serde_json::from_str(&res.body_mut().read_to_string().map_err(|e| e.to_string())?).unwrap_or(Value::Null);
+            let res = req.send(&body).map_err(|e| format!("Suwayomi error: {}", crate::net::redact_log(&e.to_string())))?;
+            let text = crate::net::read_string_capped(res, 2 * 1024 * 1024)?;
+            let val: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
             let total = val["data"]["mangas"]["totalCount"].as_u64().unwrap_or(0);
             Ok(format!("Connected to Suwayomi-Server · {total} series"))
         }

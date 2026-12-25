@@ -28,6 +28,7 @@ mod local;
 mod manga;
 mod menu;
 mod migrate;
+mod net;
 mod ocr;
 mod page_cache;
 mod palette;
@@ -346,16 +347,12 @@ impl Source {
 // One lock for all sites. Per-host locks if two sites often challenge at once.
 static SOLVING: async_lock::Mutex<()> = async_lock::Mutex::new(());
 
-static CUSTOM_UA: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
-
 pub fn set_custom_user_agent(ua: &str) {
-    if let Ok(mut slot) = CUSTOM_UA.lock() {
-        *slot = ua.trim().to_owned();
-    }
+    net::set_custom_user_agent(ua);
 }
 
 pub fn custom_user_agent() -> Option<String> {
-    CUSTOM_UA.lock().ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
+    net::custom_user_agent()
 }
 
 /// Calls the host, and on a Cloudflare check solves it (with the user's solver if one is set) and retries once.
@@ -525,7 +522,7 @@ async fn call_raw_inner(host: &Arc<Host>, cx: &mut AsyncApp, op: &str, params: V
                 Some(Err(e)) => tracing::warn!(target: "solver", "{e}, trying the webview"),
                 None => {}
             }
-            let custom_ua = CUSTOM_UA.lock().ok().and_then(|s| (!s.is_empty()).then(|| s.clone()));
+            let custom_ua = net::custom_user_agent();
             let effective_ua = custom_ua.unwrap_or_else(|| challenge::browser_user_agent(user_agent));
             let solved = cx.update(|cx| challenge::solve(cx, host.clone(), url.clone(), effective_ua));
             if solved.await.unwrap_or(false) {
@@ -814,26 +811,24 @@ fn is_window_minimized(hwnd: Option<isize>) -> bool {
     false
 }
 
-fn resolve_doh_url(provider: &str, custom: &str) -> String {
-    match provider {
-        "cloudflare" => "https://cloudflare-dns.com/dns-query".into(),
-        "google" => "https://dns.google/resolve".into(),
-        "quad9" => "https://dns.quad9.net:5053/dns-query".into(),
-        "adguard" => "https://dns.adguard-dns.com/dns-query".into(),
-        "custom" => custom.trim().to_string(),
-        _ => String::new(),
-    }
-}
-
 pub(crate) fn apply_network_prefs(host: &Arc<Host>, prefs: &store::Prefs, cx: &mut App) {
-    let doh = resolve_doh_url(&prefs.doh_provider, &prefs.doh_url);
+    net::configure(
+        &prefs.doh_provider,
+        &prefs.doh_url,
+        &prefs.proxy_url,
+        prefs.use_native_certs,
+        prefs.allow_insecure_http,
+        &prefs.custom_user_agent,
+    );
+    let doh = net::doh_url_for_host(&prefs.doh_provider, &prefs.doh_url);
     let enabled = prefs.data_saver;
     let quality = if prefs.data_saver_quality == 0 { 65 } else { prefs.data_saver_quality.clamp(40, 90) };
     let proxy = prefs.data_saver_proxy.clone();
+    let allow_http = prefs.allow_insecure_http;
     let host = host.clone();
     cx.spawn(async move |_| {
         let _ = host.set_doh(&doh).await;
-        let _ = host.set_data_saver(enabled, quality, &proxy).await;
+        let _ = host.set_data_saver(enabled, quality, &proxy, allow_http).await;
     })
     .detach();
 }
@@ -854,7 +849,6 @@ impl Root {
         downloads::get(cx).update(cx, |d, cx| d.set_group_by_source(group_by_src, cx));
         page_cache::set_cap_mb(store.read(cx).page_cache_mb());
         solver::set_url(store.read(cx).solver_url());
-        set_custom_user_agent(&store.read(cx).prefs().custom_user_agent);
         set_sidebar_width(if store.read(cx).prefs().sidebar_collapsed { sidebar::NARROW } else { sidebar::WIDE });
         let host_handle = host.clone();
         let prefs_net = store.read(cx).prefs().clone();

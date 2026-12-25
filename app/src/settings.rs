@@ -145,17 +145,7 @@ fn version_subtitle() -> String {
 }
 
 fn insecure_http_url(raw: &str) -> bool {
-    let trimmed = raw.trim().to_ascii_lowercase();
-    let Some(rest) = trimmed.strip_prefix("http://") else {
-        return false;
-    };
-    let authority = rest.split(['/', '?']).next().unwrap_or_default();
-    let host = if let Some(after) = authority.strip_prefix('[') {
-        after.split(']').next().unwrap_or_default()
-    } else {
-        authority.split(':').next().unwrap_or_default()
-    };
-    !matches!(host, "" | "localhost" | "127.0.0.1" | "::1")
+    crate::net::is_insecure_remote_http(raw)
 }
 
 struct DraggedCategory(i64);
@@ -338,6 +328,9 @@ const SETTING_INDEX: &[(&str, &str, SettingsPage)] = &[
     ("Cloudflare solver", "flaresolverr byparr bypass url network", SettingsPage::Advanced),
     ("Custom User-Agent", "user-agent ua browser header network", SettingsPage::Advanced),
     ("DNS-over-HTTPS (DoH)", "cloudflare google quad9 adguard custom dns", SettingsPage::Advanced),
+    ("HTTP / SOCKS5 proxy", "proxy socks4 socks5 http https network", SettingsPage::Advanced),
+    ("Trust OS root certificates", "tls ssl antivirus corporate native certs", SettingsPage::Advanced),
+    ("Allow plain http:// for remote servers", "insecure http credentials opt-in warning https", SettingsPage::Advanced),
     ("Data Saver compression", "bandwidth jpeg quality proxy wsrv images", SettingsPage::Advanced),
     ("Log level & diagnostic bundle", "zip logs debug warn error redact export", SettingsPage::Advanced),
     ("Reindex downloads", "repair rescan disk chapters", SettingsPage::Advanced),
@@ -414,6 +407,7 @@ pub struct Settings {
     sh_key_input: Entity<TextInput>,
     sh_note: String,
     doh_url_input: Entity<TextInput>,
+    proxy_input: Entity<TextInput>,
     ds_proxy_input: Entity<TextInput>,
     net_note: String,
     md_rt_input: Entity<TextInput>,
@@ -581,6 +575,14 @@ impl Settings {
         }).detach();
         cx.subscribe(&doh_url_input, |this, _, _: &InputEvent, cx| this.apply_network(cx)).detach();
 
+        let proxy_input = plain("http://127.0.0.1:8080 or socks5h://host:1080", &p_init.proxy_url, cx);
+        cx.observe(&proxy_input, |this, input, cx| {
+            if input.read(cx).is_composing() { return }
+            let v = input.read(cx).text.clone();
+            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.proxy_url = v));
+        }).detach();
+        cx.subscribe(&proxy_input, |this, _, _: &InputEvent, cx| this.apply_network(cx)).detach();
+
         let ds_proxy_input = plain("Optional proxy (e.g. https://wsrv.nl/)", &p_init.data_saver_proxy, cx);
         cx.observe(&ds_proxy_input, |this, input, cx| {
             if input.read(cx).is_composing() { return }
@@ -674,6 +676,7 @@ impl Settings {
             sh_key_input,
             sh_note: String::new(),
             doh_url_input,
+            proxy_input,
             ds_proxy_input,
             net_note: String::new(),
             md_rt_input,
@@ -700,8 +703,36 @@ impl Settings {
 
     fn apply_network(&mut self, cx: &mut Context<Self>) {
         cx.emit(SettingsEvent::ApplyNetwork);
-        self.net_note = "Applied network settings to extension host.".into();
+        self.net_note = crate::net::proxy_error()
+            .unwrap_or_else(|| "Applied network settings.".into());
         cx.notify();
+    }
+
+    fn insecure_http_banner(
+        &self,
+        id: &'static str,
+        msg: &'static str,
+        allowed: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(u(10.))
+            .child(warn_line(msg))
+            .child(
+                ui::toggle_switch(id, allowed, Some("Allow plain http://".into())).on_click(
+                    cx.listener(|this, _, window, cx| {
+                        this.store.update(cx, |s, cx| {
+                            s.edit_prefs(cx, |p| p.allow_insecure_http = !p.allow_insecure_http)
+                        });
+                        window.dispatch_action(Box::new(crate::ApplyNetwork), cx);
+                        cx.notify();
+                    }),
+                ),
+            )
     }
 
     fn add_category(&mut self, cx: &mut Context<Self>) {
@@ -3233,7 +3264,12 @@ impl Settings {
                     }))),
             )
             .when(insecure_http_url(&self.sh_url_input.read(cx).text), |d| {
-                d.child(warn_line("Warning: plain http:// sends credentials unencrypted outside localhost."))
+                d.child(self.insecure_http_banner(
+                    "sh-allow-http",
+                    "Warning: plain http:// sends credentials unencrypted outside localhost (blocked until opted in).",
+                    prefs.allow_insecure_http,
+                    cx,
+                ))
             })
             .when(!self.sh_note.is_empty(), |d| d.child(note_line(&self.sh_note)));
 
@@ -3432,7 +3468,13 @@ impl Settings {
                 )
             })
             .when(insecure_http_url(&self.sync_host.read(cx).text), |d| {
-                d.child(warn_line("Warning: plain http:// sends your X-API-Token unencrypted. Use https:// outside localhost."))
+                let allowed = self.store.read(cx).prefs().allow_insecure_http;
+                d.child(self.insecure_http_banner(
+                    "sync-allow-http",
+                    "Warning: plain http:// sends your X-API-Token unencrypted outside localhost (blocked until opted in).",
+                    allowed,
+                    cx,
+                ))
             });
 
         vec![
@@ -3873,7 +3915,12 @@ impl Settings {
                     .child(div().w(u(175.)).child(self.webdav_pass.clone())),
             )
             .when(insecure_http_url(&self.webdav_url.read(cx).text), |d| {
-                d.child(warn_line("Warning: plain http:// sends Basic Auth credentials unencrypted. Use https:// outside localhost."))
+                d.child(self.insecure_http_banner(
+                    "wd-allow-http",
+                    "Warning: plain http:// sends Basic Auth credentials unencrypted outside localhost (blocked until opted in).",
+                    prefs.allow_insecure_http,
+                    cx,
+                ))
             })
             .child(
                 div()
@@ -4295,8 +4342,67 @@ impl Settings {
                         .child(div().flex_1().min_w(u(260.)).max_w(u(420.)).child(self.ds_proxy_input.clone()))
                         .child(ui::action_button_compact("ds-apply-btn", "Apply", ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| this.apply_network(cx)))),
                 )
+                .when(insecure_http_url(&self.ds_proxy_input.read(cx).text), |d| {
+                    d.child(self.insecure_http_banner(
+                        "ds-allow-http",
+                        "Warning: plain http:// image proxy sends requested image URLs unencrypted (blocked until opted in).",
+                        prefs.allow_insecure_http,
+                        cx,
+                    ))
+                })
             })
             .when(!self.net_note.is_empty(), |d| d.child(note_line(&self.net_note)));
+
+        let proxy_row = div()
+            .w_full()
+            .py(u(14.))
+            .flex()
+            .flex_col()
+            .gap(u(10.))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_4()
+                    .child(label("HTTP / SOCKS5 proxy", "Route Rust network requests (sync, trackers, WebDAV, Drive, extensions, updates, fonts) through a proxy."))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(u(8.))
+                            .child(div().w(u(300.)).max_w_full().child(self.proxy_input.clone()))
+                            .child(ui::action_button_compact("proxy-apply-btn", "Apply", ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| this.apply_network(cx)))),
+                    ),
+            )
+            .when(insecure_http_url(&self.proxy_input.read(cx).text), |d| {
+                d.child(warn_line("Warning: plain http:// remote proxy credentials are blocked unless opted in below."))
+            })
+            .when_some(crate::net::proxy_error(), |d, err| d.child(warn_line(&err)));
+
+        let native_certs_row = row(
+            "Trust OS root certificates",
+            "Use system certificate store (for antivirus TLS inspection or corporate root CAs).",
+            div().child(ui::toggle_switch("native-certs-toggle", prefs.use_native_certs, None).on_click(
+                cx.listener(|this, _, window, cx| {
+                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.use_native_certs = !p.use_native_certs));
+                    window.dispatch_action(Box::new(crate::ApplyNetwork), cx);
+                }),
+            )),
+        );
+
+        let allow_http_row = row(
+            "Allow plain http:// for remote servers",
+            "Opt in to send credentials or proxy traffic over unencrypted http:// outside localhost (not recommended).",
+            div().child(ui::toggle_switch("allow-http-toggle", prefs.allow_insecure_http, None).on_click(
+                cx.listener(|this, _, window, cx| {
+                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.allow_insecure_http = !p.allow_insecure_http));
+                    window.dispatch_action(Box::new(crate::ApplyNetwork), cx);
+                }),
+            )),
+        );
 
         let cur_lvl = if prefs.log_level.is_empty() { "info" } else { prefs.log_level.as_str() };
         let log_diag_row = row(
@@ -4457,7 +4563,7 @@ impl Settings {
             .child(div().font_family(fonts::mono()).text_size(u(11.5)).text_color(rgb(theme::faint())).child(data_dir.display().to_string()));
 
         vec![
-            section("Network", "", many(vec![solver, ua_row, doh_row, data_saver_row])),
+            section("Network", "", many(vec![solver, ua_row, doh_row, proxy_row, native_certs_row, allow_http_row, data_saver_row])),
             section("Diagnostics & repair", "", many(vec![log_diag_row, maint_row, adv_tools])),
         ]
     }

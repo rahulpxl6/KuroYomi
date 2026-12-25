@@ -2,7 +2,6 @@
 //! (no embedded third-party client secret). Token is encrypted at rest via Windows DPAPI.
 
 use serde_json::Value;
-use std::time::Duration;
 
 const FILE_NAME: &str = "kuroyomi.tachibk";
 const DRIVE_FILES: &str = "https://www.googleapis.com/drive/v3/files";
@@ -10,21 +9,24 @@ const DRIVE_UPLOAD: &str = "https://www.googleapis.com/upload/drive/v3/files";
 pub const OAUTH_HELP_URL: &str = "https://developers.google.com/oauthplayground/";
 
 fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(30)))
-        .build()
-        .new_agent()
+    crate::net::agent(crate::net::Profile::HttpsStrict)
 }
 
 fn find_existing_id(token: &str) -> Result<Option<String>, String> {
     let q = format!("name='{FILE_NAME}' and trashed=false");
     let url = format!("{DRIVE_FILES}?spaces=appDataFolder&q={}&fields=files(id,name,modifiedTime)&pageSize=5", url_encode(&q));
-    let mut res = agent()
-        .get(&url)
-        .header("Authorization", format!("Bearer {}", token.trim()))
-        .call()
-        .map_err(|e| format!("Google Drive list failed: {}", crate::webdav::redact_log(&e.to_string())))?;
-    let val: Value = serde_json::from_str(&res.body_mut().read_to_string().map_err(|e| e.to_string())?).unwrap_or(Value::Null);
+    let ag = agent();
+    let res = crate::net::execute_with_retry(2, true, true, || {
+        ag.get(&url)
+            .config()
+            .http_status_as_error(false)
+            .build()
+            .header("Authorization", format!("Bearer {}", token.trim()))
+            .call()
+    })
+    .map_err(|e| format!("Google Drive list failed: {}", crate::net::redact_log(&e.to_string())))?;
+    let text = crate::net::read_string_capped(res, 2 * 1024 * 1024)?;
+    let val: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
     Ok(val["files"]
         .as_array()
         .and_then(|arr| arr.first())
@@ -51,12 +53,17 @@ pub fn upload(token: &str, data: Vec<u8>) -> Result<String, String> {
     }
     if let Some(id) = find_existing_id(token)? {
         let url = format!("{DRIVE_UPLOAD}/{id}?uploadType=media");
-        let resp = agent()
-            .patch(&url)
-            .header("Authorization", format!("Bearer {token}"))
-            .header("Content-Type", "application/octet-stream")
-            .send(&data)
-            .map_err(|e| format!("Google Drive update failed: {}", crate::webdav::redact_log(&e.to_string())))?;
+        let ag = agent();
+        let resp = crate::net::execute_with_retry(2, false, false, || {
+            ag.patch(&url)
+                .config()
+                .http_status_as_error(false)
+                .build()
+                .header("Authorization", format!("Bearer {token}"))
+                .header("Content-Type", "application/octet-stream")
+                .send(&data)
+        })
+        .map_err(|e| format!("Google Drive update failed: {}", crate::net::redact_log(&e.to_string())))?;
         if (200..300).contains(&resp.status().as_u16()) {
             return Ok(format!("Updated {FILE_NAME} on Google Drive ({} KB)", data.len() / 1024));
         }
@@ -68,12 +75,17 @@ pub fn upload(token: &str, data: Vec<u8>) -> Result<String, String> {
     body.extend_from_slice(format!("--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{meta}\r\n--{boundary}\r\nContent-Type: application/octet-stream\r\n\r\n").as_bytes());
     body.extend_from_slice(&data);
     body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-    let resp = agent()
-        .post(&format!("{DRIVE_UPLOAD}?uploadType=multipart"))
-        .header("Authorization", format!("Bearer {token}"))
-        .header("Content-Type", format!("multipart/related; boundary={boundary}"))
-        .send(&body)
-        .map_err(|e| format!("Google Drive upload failed: {}", crate::webdav::redact_log(&e.to_string())))?;
+    let ag = agent();
+    let resp = crate::net::execute_with_retry(2, false, false, || {
+        ag.post(format!("{DRIVE_UPLOAD}?uploadType=multipart"))
+            .config()
+            .http_status_as_error(false)
+            .build()
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Content-Type", format!("multipart/related; boundary={boundary}"))
+            .send(&body)
+    })
+    .map_err(|e| format!("Google Drive upload failed: {}", crate::net::redact_log(&e.to_string())))?;
     if (200..300).contains(&resp.status().as_u16()) {
         Ok(format!("Uploaded {FILE_NAME} to Google Drive ({} KB)", data.len() / 1024))
     } else {
@@ -88,19 +100,21 @@ pub fn download(token: &str) -> Result<Vec<u8>, String> {
     }
     let id = find_existing_id(token)?.ok_or_else(|| format!("No {FILE_NAME} backup found in Google Drive appDataFolder."))?;
     let url = format!("{DRIVE_FILES}/{id}?alt=media");
-    let resp = agent()
-        .get(&url)
-        .header("Authorization", format!("Bearer {token}"))
-        .call()
-        .map_err(|e| format!("Google Drive download failed: {}", crate::webdav::redact_log(&e.to_string())))?;
+    let ag = agent();
+    let resp = crate::net::execute_with_retry(2, true, false, || {
+        ag.get(&url)
+            .config()
+            .http_status_as_error(false)
+            .build()
+            .header("Authorization", format!("Bearer {token}"))
+            .call()
+    })
+    .map_err(|e| format!("Google Drive download failed: {}", crate::net::redact_log(&e.to_string())))?;
     if !(200..300).contains(&resp.status().as_u16()) {
         return Err(format!("Google Drive returned HTTP {}", resp.status().as_u16()));
     }
-    resp.into_body()
-        .with_config()
-        .limit(64 * 1024 * 1024)
-        .read_to_vec()
-        .map_err(|e| format!("Read failed: {}", crate::webdav::redact_log(&e.to_string())))
+    crate::net::read_bytes_capped(resp, 64 * 1024 * 1024)
+        .map_err(|e| format!("Read failed: {e}"))
 }
 
 #[cfg(test)]

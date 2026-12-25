@@ -606,7 +606,7 @@ pub fn password_login(tracker: i64, user: &str, password: &str) -> Result<Login,
     let refused = |e: ureq::Error| match e {
         ureq::Error::StatusCode(400 | 401) if tracker == KITSU => "Kitsu didn't accept that email and password.".to_string(),
         ureq::Error::StatusCode(400 | 401) => format!("{} didn't accept that username and password.", name(tracker)),
-        e => e.to_string(),
+        e => crate::net::redact_log(&e.to_string()),
     };
     if tracker == KITSU {
         let fields = [("grant_type", "password"), ("username", user), ("password", password), ("client_id", KITSU_CLIENT), ("client_secret", KITSU_SECRET)];
@@ -730,12 +730,12 @@ fn pkce_s256(verifier: &str) -> String {
 // HTTP
 
 fn read(res: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Value, String> {
-    let mut res = res.map_err(|e| match e {
+    let res = res.map_err(|e| match e {
         ureq::Error::StatusCode(401) => "Signed out. Sign in again in Settings.".to_string(),
         ureq::Error::StatusCode(429) => "Too many requests. Try again in a minute.".to_string(),
-        e => crate::webdav::redact_log(&e.to_string()),
+        e => crate::net::redact_log(&e.to_string()),
     })?;
-    let text = res.body_mut().read_to_string().map_err(|e| crate::webdav::redact_log(&e.to_string()))?;
+    let text = crate::net::read_string_capped(res, crate::net::DEFAULT_BODY_LIMIT)?;
     if text.trim().is_empty() {
         return Ok(Value::Null);
     }
@@ -743,44 +743,71 @@ fn read(res: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Va
 }
 
 fn ua() -> String {
-    crate::custom_user_agent().unwrap_or_else(|| USER_AGENT.to_owned())
+    crate::net::user_agent(USER_AGENT)
 }
 
 fn agent() -> ureq::Agent {
-    ureq::Agent::new_with_config(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(30))).build())
+    crate::net::agent(crate::net::Profile::HttpsStrict)
 }
 
 fn form(url: &str, fields: &[(&str, &str)]) -> Result<Value, String> {
-    read(agent().post(url).send_form(fields.iter().copied()))
+    let ag = agent();
+    read(crate::net::execute_with_retry(2, false, true, || {
+        ag.post(url)
+            .config()
+            .http_status_as_error(false)
+            .build()
+            .send_form(fields.iter().copied())
+    }))
 }
 
 fn mal_get(login: &Login, url: &str, query: &[(&str, &str)]) -> Result<Value, String> {
-    read(agent().get(url).header("Authorization", format!("Bearer {}", login.access)).query_pairs(query.iter().copied()).call())
+    let ag = agent();
+    let auth = format!("Bearer {}", login.access);
+    read(crate::net::execute_with_retry(2, true, true, || {
+        ag.get(url)
+            .config()
+            .http_status_as_error(false)
+            .build()
+            .header("Authorization", &auth)
+            .query_pairs(query.iter().copied())
+            .call()
+    }))
 }
 
 /// A JSON request with the sign-in's token.
 fn call(login: &Login, method: &str, url: &str, body: Option<Value>) -> Result<Value, String> {
     let auth = format!("Bearer {}", login.access);
-    read(match method {
-        "GET" => agent().get(url).header("Authorization", &auth).call(),
-        "DELETE" => agent().delete(url).header("Authorization", &auth).call(),
-        _ => if method == "PUT" { agent().put(url) } else { agent().post(url) }
+    let ag = agent();
+    let payload = body.unwrap_or_default().to_string();
+    let retry_500 = matches!(method, "GET" | "DELETE" | "PUT");
+    read(crate::net::execute_with_retry(2, retry_500, true, || match method {
+        "GET" => ag.get(url).config().http_status_as_error(false).build().header("Authorization", &auth).call(),
+        "DELETE" => ag.delete(url).config().http_status_as_error(false).build().header("Authorization", &auth).call(),
+        _ => if method == "PUT" { ag.put(url) } else { ag.post(url) }
+            .config()
+            .http_status_as_error(false)
+            .build()
             .header("Authorization", &auth)
             .header("Content-Type", "application/json")
-            .send(body.unwrap_or_default().to_string()),
-    })
+            .send(&payload),
+    }))
 }
 
 fn graphql(endpoint: &str, login: &Login, query: &str, variables: Value) -> Result<Value, String> {
     let body = json!({ "query": query, "variables": variables }).to_string();
-    let v = read(
-        agent()
-            .post(endpoint)
-            .header("Authorization", format!("Bearer {}", login.access))
+    let ag = agent();
+    let auth = format!("Bearer {}", login.access);
+    let v = read(crate::net::execute_with_retry(2, false, true, || {
+        ag.post(endpoint)
+            .config()
+            .http_status_as_error(false)
+            .build()
+            .header("Authorization", &auth)
             .header("Content-Type", "application/json")
             .header("Accept", "application/json")
-            .send(body),
-    )?;
+            .send(&body)
+    }))?;
     if let Some(e) = v["errors"].as_array().and_then(|a| a.first()) {
         return Err(e["message"].as_str().unwrap_or("The tracker refused that").to_string());
     }
@@ -835,26 +862,34 @@ pub fn token_login(tracker: i64, raw_token: &str) -> Result<Login, String> {
 fn call_ua(login: &Login, method: &str, url: &str, body: Option<Value>) -> Result<Value, String> {
     let auth = format!("Bearer {}", login.access);
     let user_agent = ua();
-    read(match method {
-        "GET" => agent().get(url).header("User-Agent", &user_agent).header("Accept", "application/json").header("Authorization", &auth).call(),
-        "DELETE" => agent().delete(url).header("User-Agent", &user_agent).header("Accept", "application/json").header("Authorization", &auth).call(),
-        "PATCH" => agent().patch(url).header("User-Agent", &user_agent).header("Accept", "application/json").header("Authorization", &auth).header("Content-Type", "application/json").send(body.unwrap_or_default().to_string()),
-        "PUT" => agent().put(url).header("User-Agent", &user_agent).header("Accept", "application/json").header("Authorization", &auth).header("Content-Type", "application/json").send(body.unwrap_or_default().to_string()),
-        _ => agent().post(url).header("User-Agent", &user_agent).header("Accept", "application/json").header("Authorization", &auth).header("Content-Type", "application/json").send(body.unwrap_or_default().to_string()),
-    })
+    let ag = agent();
+    let payload = body.unwrap_or_default().to_string();
+    let retry_500 = matches!(method, "GET" | "DELETE" | "PUT");
+    read(crate::net::execute_with_retry(2, retry_500, true, || match method {
+        "GET" => ag.get(url).config().http_status_as_error(false).build().header("User-Agent", &user_agent).header("Accept", "application/json").header("Authorization", &auth).call(),
+        "DELETE" => ag.delete(url).config().http_status_as_error(false).build().header("User-Agent", &user_agent).header("Accept", "application/json").header("Authorization", &auth).call(),
+        "PATCH" => ag.patch(url).config().http_status_as_error(false).build().header("User-Agent", &user_agent).header("Accept", "application/json").header("Authorization", &auth).header("Content-Type", "application/json").send(&payload),
+        "PUT" => ag.put(url).config().http_status_as_error(false).build().header("User-Agent", &user_agent).header("Accept", "application/json").header("Authorization", &auth).header("Content-Type", "application/json").send(&payload),
+        _ => ag.post(url).config().http_status_as_error(false).build().header("User-Agent", &user_agent).header("Accept", "application/json").header("Authorization", &auth).header("Content-Type", "application/json").send(&payload),
+    }))
 }
 
 fn graphql_ua(endpoint: &str, login: &Login, query: &str, variables: Value) -> Result<Value, String> {
     let body = json!({ "query": query, "variables": variables }).to_string();
-    let v = read(
-        agent()
-            .post(endpoint)
-            .header("User-Agent", ua())
-            .header("Authorization", format!("Bearer {}", login.access))
+    let ag = agent();
+    let user_agent = ua();
+    let auth = format!("Bearer {}", login.access);
+    let v = read(crate::net::execute_with_retry(2, false, true, || {
+        ag.post(endpoint)
+            .config()
+            .http_status_as_error(false)
+            .build()
+            .header("User-Agent", &user_agent)
+            .header("Authorization", &auth)
             .header("Content-Type", "application/json")
             .header("Accept", "application/json")
-            .send(body),
-    )?;
+            .send(&body)
+    }))?;
     if let Some(e) = v["errors"].as_array().and_then(|a| a.first()) {
         return Err(e["message"].as_str().unwrap_or("The tracker refused that").to_string());
     }
@@ -2207,17 +2242,20 @@ pub fn refresh_mangadex_auth(refresh_token: &str) -> Result<(String, String, i64
     if rt.is_empty() {
         return Err("Enter a MangaDex refresh token first.".into());
     }
-    let ag = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(15)))
-        .build()
-        .new_agent();
+    let ag = agent();
     let form = [("grant_type", "refresh_token"), ("refresh_token", rt), ("client_id", "personal-client")];
-    let mut res = ag
-        .post("https://auth.mangadex.org/realms/mangadex/protocol/openid-connect/token")
-        .header("User-Agent", USER_AGENT)
-        .send_form(form)
-        .map_err(|e| format!("MangaDex auth renewal failed: {}", crate::webdav::redact_log(&e.to_string())))?;
-    let val: Value = serde_json::from_str(&res.body_mut().read_to_string().map_err(|e| e.to_string())?).unwrap_or(Value::Null);
+    let res = crate::net::execute_with_retry(2, false, true, || {
+        ag.post("https://auth.mangadex.org/realms/mangadex/protocol/openid-connect/token")
+            .config()
+            .http_status_as_error(false)
+            .timeout_global(Some(Duration::from_secs(15)))
+            .build()
+            .header("User-Agent", ua())
+            .send_form(form)
+    })
+    .map_err(|e| format!("MangaDex auth renewal failed: {}", crate::net::redact_log(&e.to_string())))?;
+    let text = crate::net::read_string_capped(res, 1024 * 1024)?;
+    let val: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
     let access = val["access_token"].as_str().ok_or("MangaDex response omitted access_token")?.to_string();
     let new_rt = val["refresh_token"].as_str().unwrap_or(rt).to_string();
     let expires_in = val["expires_in"].as_i64().unwrap_or(900);
