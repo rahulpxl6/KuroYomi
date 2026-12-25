@@ -654,7 +654,7 @@ impl MangaView {
                     .and_then(|v| v.as_str().filter(|u| u.starts_with("http")).map(str::to_owned))
                     .unwrap_or(fallback_url);
                 let _ = this.update(cx, |this, cx| {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(link));
+                    cx.write_clipboard(gpui::ClipboardKind::Standard, gpui::ClipboardItem::new_string(link));
                     this.copied_share = true;
                     cx.notify();
                     cx.spawn(async move |this, cx| {
@@ -671,7 +671,7 @@ impl MangaView {
             })
             .detach();
         } else {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(fallback_url));
+            cx.write_clipboard(gpui::ClipboardKind::Standard, gpui::ClipboardItem::new_string(fallback_url));
             self.copied_share = true;
             cx.notify();
             cx.spawn(async move |this, cx| {
@@ -2366,7 +2366,7 @@ impl MangaView {
                             .rounded(u(14.))
                             .text_size(u(11.5))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_title_val.clone()));
+                                cx.write_clipboard(gpui::ClipboardKind::Standard, gpui::ClipboardItem::new_string(copy_title_val.clone()));
                                 this.copied_title = true;
                                 cx.notify();
                                 cx.spawn(async move |this, cx| {

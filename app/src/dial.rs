@@ -177,10 +177,11 @@ impl Dial {
             .when(rows.is_empty(), |d| {
                 d.child(div().absolute().left_0().right_0().top_0().h(u(ROW)).flex().items_center().justify_center().text_size(u(13.)).text_color(rgb(theme::faint())).child("Nothing matches"))
             })
-            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
+            .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
                 this.spun += match ev.delta {
                     ScrollDelta::Lines(p) => p.y * STEP,
                     ScrollDelta::Pixels(p) => f32::from(p.y),
+                    ScrollDelta::Pages(p) => p.y * rows_shown(n) as f32 * ROW,
                 };
                 let steps = (this.spun / STEP).trunc();
                 if steps != 0. {

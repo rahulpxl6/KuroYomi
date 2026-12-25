@@ -60,7 +60,7 @@ dependencies = [
  "accesskit_atspi_common",
  "async-channel",
  "async-executor",
- "async-task",
+ "async-task 4.8.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "atspi",
  "futures-lite",
  "futures-util",
@@ -283,7 +283,7 @@ version = "1.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f426a31126c735126297bc5ea7a521263c9faff4f63ca415267ee625651c4f37"
 dependencies = [
- "async-task",
+ "async-task 4.8.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "concurrent-queue",
  "fastrand",
  "futures-lite",
@@ -341,7 +341,7 @@ dependencies = [
  "async-io",
  "async-lock",
  "async-signal",
- "async-task",
+ "async-task 4.8.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "blocking",
  "cfg-if",
  "event-listener",
@@ -383,6 +383,11 @@ name = "async-task"
 version = "4.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73fde82d895a41b0f864a3657264424d9804474e343edc5ca2a4a804218736"
+
+[[package]]
+name = "async-task"
+version = "4.8.0"
+source = "git+https://github.com/Veykril/async-task?rev=e91a66cfe9fbdbebe189d86a30d7957cececdc71#e91a66cfe9fbdbebe189d86a30d7957cececdc71"
 
 [[package]]
 name = "async-trait"
@@ -691,7 +696,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a70e4329df6cb94385eed412ec92375c3cdd8a6e502493d1229b6414e4036dfa"
 dependencies = [
  "async-channel",
- "async-task",
+ "async-task 4.8.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "futures-io",
  "futures-lite",
  "piper",
@@ -1704,17 +1709,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ce81f49ae8a0482e4c55ea62ebbd7e5a686af544c00b9d090bba3ff9be97b3d"
 
 [[package]]
-name = "flume"
-version = "0.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5e139bc46ca777eb5efaf62df0ab8cc5fd400866427e56c68b22e414e53bd3be"
-dependencies = [
- "futures-core",
- "futures-sink",
- "spin 0.9.9",
-]
-
-[[package]]
 name = "foldhash"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2207,14 +2201,14 @@ dependencies = [
 [[package]]
 name = "gpui"
 version = "0.3.0"
-source = "git+https://github.com/rahulpxl6/gpui?rev=fb4ff852585d8735992a9ac561da4f3dbc0a24b2#fb4ff852585d8735992a9ac561da4f3dbc0a24b2"
+source = "git+https://github.com/rahulpxl6/gpui?rev=b278de67d02a09fdeb925e59a6a2b8375225f71d#b278de67d02a09fdeb925e59a6a2b8375225f71d"
 dependencies = [
  "accesskit",
  "anyhow",
  "async-channel",
- "async-task",
  "backtrace",
  "bitflags 2.13.2",
+ "blocking",
  "derive_more",
  "etagere",
  "futures",
@@ -2226,6 +2220,7 @@ dependencies = [
  "gpui_shared_string",
  "gpui_sum_tree",
  "gpui_util",
+ "hashlink",
  "heapless",
  "icu_segmenter",
  "image",
@@ -2239,7 +2234,7 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-core-video",
  "parking",
- "parking_lot",
+ "parking_lot 0.13.0",
  "pin-project",
  "pollster",
  "profiling",
@@ -2253,7 +2248,7 @@ dependencies = [
  "skrifa 0.50.0",
  "slotmap",
  "smallvec",
- "spin 0.10.1",
+ "spin",
  "strum 0.28.0",
  "taffy",
  "thiserror 2.0.21",
@@ -2269,7 +2264,7 @@ dependencies = [
 [[package]]
 name = "gpui-macros"
 version = "0.3.0"
-source = "git+https://github.com/rahulpxl6/gpui?rev=fb4ff852585d8735992a9ac561da4f3dbc0a24b2#fb4ff852585d8735992a9ac561da4f3dbc0a24b2"
+source = "git+https://github.com/rahulpxl6/gpui?rev=b278de67d02a09fdeb925e59a6a2b8375225f71d#b278de67d02a09fdeb925e59a6a2b8375225f71d"
 dependencies = [
  "heck 0.5.0",
  "proc-macro2",
@@ -2280,7 +2275,7 @@ dependencies = [
 [[package]]
 name = "gpui_derive_refineable"
 version = "0.3.0"
-source = "git+https://github.com/rahulpxl6/gpui?rev=fb4ff852585d8735992a9ac561da4f3dbc0a24b2#fb4ff852585d8735992a9ac561da4f3dbc0a24b2"
+source = "git+https://github.com/rahulpxl6/gpui?rev=b278de67d02a09fdeb925e59a6a2b8375225f71d#b278de67d02a09fdeb925e59a6a2b8375225f71d"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2290,24 +2285,23 @@ dependencies = [
 [[package]]
 name = "gpui_http_client"
 version = "0.3.0"
-source = "git+https://github.com/rahulpxl6/gpui?rev=fb4ff852585d8735992a9ac561da4f3dbc0a24b2#fb4ff852585d8735992a9ac561da4f3dbc0a24b2"
+source = "git+https://github.com/rahulpxl6/gpui?rev=b278de67d02a09fdeb925e59a6a2b8375225f71d#b278de67d02a09fdeb925e59a6a2b8375225f71d"
 dependencies = [
  "anyhow",
  "bytes",
  "futures",
  "http",
  "http-body",
- "parking_lot",
+ "parking_lot 0.13.0",
  "serde",
  "serde_json",
- "serde_urlencoded",
  "url",
 ]
 
 [[package]]
 name = "gpui_platform"
 version = "0.3.0"
-source = "git+https://github.com/rahulpxl6/gpui?rev=fb4ff852585d8735992a9ac561da4f3dbc0a24b2#fb4ff852585d8735992a9ac561da4f3dbc0a24b2"
+source = "git+https://github.com/rahulpxl6/gpui?rev=b278de67d02a09fdeb925e59a6a2b8375225f71d#b278de67d02a09fdeb925e59a6a2b8375225f71d"
 dependencies = [
  "anyhow",
  "console_error_panic_hook",
@@ -2322,10 +2316,9 @@ dependencies = [
 [[package]]
 name = "gpui_platform_apple"
 version = "0.3.0"
-source = "git+https://github.com/rahulpxl6/gpui?rev=fb4ff852585d8735992a9ac561da4f3dbc0a24b2#fb4ff852585d8735992a9ac561da4f3dbc0a24b2"
+source = "git+https://github.com/rahulpxl6/gpui?rev=b278de67d02a09fdeb925e59a6a2b8375225f71d#b278de67d02a09fdeb925e59a6a2b8375225f71d"
 dependencies = [
  "anyhow",
- "async-task",
  "block2 0.6.2",
  "core-foundation",
  "core-foundation-sys",
@@ -2344,7 +2337,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-quartz-core 0.3.2",
  "objc2-security",
- "parking_lot",
+ "parking_lot 0.13.0",
  "pathfinder_geometry",
  "smallvec",
  "thiserror 2.0.21",
@@ -2354,7 +2347,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_ios"
 version = "0.3.0"
-source = "git+https://github.com/rahulpxl6/gpui?rev=fb4ff852585d8735992a9ac561da4f3dbc0a24b2#fb4ff852585d8735992a9ac561da4f3dbc0a24b2"
+source = "git+https://github.com/rahulpxl6/gpui?rev=b278de67d02a09fdeb925e59a6a2b8375225f71d#b278de67d02a09fdeb925e59a6a2b8375225f71d"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -2368,7 +2361,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-quartz-core 0.3.2",
  "objc2-ui-kit",
- "parking_lot",
+ "parking_lot 0.13.0",
  "raw-window-handle",
  "uuid",
 ]
@@ -2376,7 +2369,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_linux"
 version = "0.3.0"
-source = "git+https://github.com/rahulpxl6/gpui?rev=fb4ff852585d8735992a9ac561da4f3dbc0a24b2#fb4ff852585d8735992a9ac561da4f3dbc0a24b2"
+source = "git+https://github.com/rahulpxl6/gpui?rev=b278de67d02a09fdeb925e59a6a2b8375225f71d#b278de67d02a09fdeb925e59a6a2b8375225f71d"
 dependencies = [
  "accesskit",
  "accesskit_unix",
@@ -2399,7 +2392,7 @@ dependencies = [
  "notify-rust",
  "oo7",
  "open",
- "parking_lot",
+ "parking_lot 0.13.0",
  "raw-window-handle",
  "smallvec",
  "url",
@@ -2418,7 +2411,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_macos"
 version = "0.3.0"
-source = "git+https://github.com/rahulpxl6/gpui?rev=fb4ff852585d8735992a9ac561da4f3dbc0a24b2#fb4ff852585d8735992a9ac561da4f3dbc0a24b2"
+source = "git+https://github.com/rahulpxl6/gpui?rev=b278de67d02a09fdeb925e59a6a2b8375225f71d#b278de67d02a09fdeb925e59a6a2b8375225f71d"
 dependencies = [
  "accesskit",
  "accesskit_macos",
@@ -2436,7 +2429,6 @@ dependencies = [
  "gpui_renderer_metal",
  "gpui_scheduler",
  "gpui_util",
- "itertools",
  "log",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -2447,7 +2439,7 @@ dependencies = [
  "objc2-quartz-core 0.3.2",
  "objc2-uniform-type-identifiers",
  "objc2-user-notifications",
- "parking_lot",
+ "parking_lot 0.13.0",
  "raw-window-handle",
  "semver",
  "serde_json",
@@ -2459,7 +2451,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_web"
 version = "0.3.0"
-source = "git+https://github.com/rahulpxl6/gpui?rev=fb4ff852585d8735992a9ac561da4f3dbc0a24b2#fb4ff852585d8735992a9ac561da4f3dbc0a24b2"
+source = "git+https://github.com/rahulpxl6/gpui?rev=b278de67d02a09fdeb925e59a6a2b8375225f71d#b278de67d02a09fdeb925e59a6a2b8375225f71d"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -2468,11 +2460,10 @@ dependencies = [
  "gpui",
  "gpui_http_client",
  "gpui_renderer_wgpu",
- "gpui_scheduler",
  "gpui_util",
  "js-sys",
  "log",
- "parking_lot",
+ "parking_lot 0.13.0",
  "raw-window-handle",
  "smallvec",
  "unicode-properties",
@@ -2489,7 +2480,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_windows"
 version = "0.3.0"
-source = "git+https://github.com/rahulpxl6/gpui?rev=fb4ff852585d8735992a9ac561da4f3dbc0a24b2#fb4ff852585d8735992a9ac561da4f3dbc0a24b2"
+source = "git+https://github.com/rahulpxl6/gpui?rev=b278de67d02a09fdeb925e59a6a2b8375225f71d#b278de67d02a09fdeb925e59a6a2b8375225f71d"
 dependencies = [
  "accesskit",
  "accesskit_windows",
@@ -2503,9 +2494,10 @@ dependencies = [
  "gpui_util",
  "itertools",
  "log",
- "parking_lot",
+ "parking_lot 0.13.0",
  "rand",
  "raw-window-handle",
+ "serde_json",
  "smallvec",
  "unicode-bidi",
  "uuid",
@@ -2518,7 +2510,7 @@ dependencies = [
 [[package]]
 name = "gpui_refineable"
 version = "0.3.0"
-source = "git+https://github.com/rahulpxl6/gpui?rev=fb4ff852585d8735992a9ac561da4f3dbc0a24b2#fb4ff852585d8735992a9ac561da4f3dbc0a24b2"
+source = "git+https://github.com/rahulpxl6/gpui?rev=b278de67d02a09fdeb925e59a6a2b8375225f71d#b278de67d02a09fdeb925e59a6a2b8375225f71d"
 dependencies = [
  "gpui_derive_refineable",
 ]
@@ -2526,7 +2518,7 @@ dependencies = [
 [[package]]
 name = "gpui_renderer_d3d11"
 version = "0.3.0"
-source = "git+https://github.com/rahulpxl6/gpui?rev=fb4ff852585d8735992a9ac561da4f3dbc0a24b2#fb4ff852585d8735992a9ac561da4f3dbc0a24b2"
+source = "git+https://github.com/rahulpxl6/gpui?rev=b278de67d02a09fdeb925e59a6a2b8375225f71d#b278de67d02a09fdeb925e59a6a2b8375225f71d"
 dependencies = [
  "anyhow",
  "etagere",
@@ -2541,7 +2533,7 @@ dependencies = [
 [[package]]
 name = "gpui_renderer_metal"
 version = "0.3.0"
-source = "git+https://github.com/rahulpxl6/gpui?rev=fb4ff852585d8735992a9ac561da4f3dbc0a24b2#fb4ff852585d8735992a9ac561da4f3dbc0a24b2"
+source = "git+https://github.com/rahulpxl6/gpui?rev=b278de67d02a09fdeb925e59a6a2b8375225f71d#b278de67d02a09fdeb925e59a6a2b8375225f71d"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -2557,13 +2549,13 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-metal 0.3.2",
  "objc2-quartz-core 0.3.2",
- "parking_lot",
+ "parking_lot 0.13.0",
 ]
 
 [[package]]
 name = "gpui_renderer_wgpu"
 version = "0.3.0"
-source = "git+https://github.com/rahulpxl6/gpui?rev=fb4ff852585d8735992a9ac561da4f3dbc0a24b2#fb4ff852585d8735992a9ac561da4f3dbc0a24b2"
+source = "git+https://github.com/rahulpxl6/gpui?rev=b278de67d02a09fdeb925e59a6a2b8375225f71d#b278de67d02a09fdeb925e59a6a2b8375225f71d"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -2574,7 +2566,7 @@ dependencies = [
  "itertools",
  "js-sys",
  "log",
- "parking_lot",
+ "parking_lot 0.13.0",
  "profiling",
  "raw-window-handle",
  "smallvec",
@@ -2590,23 +2582,20 @@ dependencies = [
 [[package]]
 name = "gpui_scheduler"
 version = "0.3.0"
-source = "git+https://github.com/rahulpxl6/gpui?rev=fb4ff852585d8735992a9ac561da4f3dbc0a24b2#fb4ff852585d8735992a9ac561da4f3dbc0a24b2"
+source = "git+https://github.com/rahulpxl6/gpui?rev=b278de67d02a09fdeb925e59a6a2b8375225f71d#b278de67d02a09fdeb925e59a6a2b8375225f71d"
 dependencies = [
- "async-task",
- "backtrace",
- "flume",
+ "async-task 4.8.0 (git+https://github.com/Veykril/async-task?rev=e91a66cfe9fbdbebe189d86a30d7957cececdc71)",
  "futures",
- "libc",
- "parking_lot",
- "rand",
- "wasm_thread",
+ "indexmap",
+ "parking_lot 0.13.0",
+ "spin",
  "web-time",
 ]
 
 [[package]]
 name = "gpui_shared_string"
 version = "0.3.0"
-source = "git+https://github.com/rahulpxl6/gpui?rev=fb4ff852585d8735992a9ac561da4f3dbc0a24b2#fb4ff852585d8735992a9ac561da4f3dbc0a24b2"
+source = "git+https://github.com/rahulpxl6/gpui?rev=b278de67d02a09fdeb925e59a6a2b8375225f71d#b278de67d02a09fdeb925e59a6a2b8375225f71d"
 dependencies = [
  "schemars",
  "serde",
@@ -2616,7 +2605,7 @@ dependencies = [
 [[package]]
 name = "gpui_sum_tree"
 version = "0.3.0"
-source = "git+https://github.com/rahulpxl6/gpui?rev=fb4ff852585d8735992a9ac561da4f3dbc0a24b2#fb4ff852585d8735992a9ac561da4f3dbc0a24b2"
+source = "git+https://github.com/rahulpxl6/gpui?rev=b278de67d02a09fdeb925e59a6a2b8375225f71d#b278de67d02a09fdeb925e59a6a2b8375225f71d"
 dependencies = [
  "heapless",
  "rayon",
@@ -2625,7 +2614,7 @@ dependencies = [
 [[package]]
 name = "gpui_util"
 version = "0.3.0"
-source = "git+https://github.com/rahulpxl6/gpui?rev=fb4ff852585d8735992a9ac561da4f3dbc0a24b2#fb4ff852585d8735992a9ac561da4f3dbc0a24b2"
+source = "git+https://github.com/rahulpxl6/gpui?rev=b278de67d02a09fdeb925e59a6a2b8375225f71d#b278de67d02a09fdeb925e59a6a2b8375225f71d"
 dependencies = [
  "anyhow",
  "log",
@@ -3652,6 +3641,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "lock_api"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "65d91b22da179613dcf4d6ec8349563f52a363f6849e03b00dd0a185ec4a59af"
+dependencies = [
+ "scopeguard",
+]
+
+[[package]]
 name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4564,8 +4562,18 @@ version = "0.12.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "93857453250e3077bd71ff98b6a65ea6621a19bb0f559a85248955ac12c45a1a"
 dependencies = [
- "lock_api",
- "parking_lot_core",
+ "lock_api 0.4.14",
+ "parking_lot_core 0.9.12",
+]
+
+[[package]]
+name = "parking_lot"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a9cf937ca4e1d0b7578784559063422fc39ae7c5a00f02471f2614d5486fd226"
+dependencies = [
+ "lock_api 0.5.0",
+ "parking_lot_core 0.10.0",
 ]
 
 [[package]]
@@ -4576,7 +4584,19 @@ checksum = "2621685985a2ebf1c516881c026032ac7deafcda1a2c9b7850dc81e3dfcb64c1"
 dependencies = [
  "cfg-if",
  "libc",
- "redox_syscall",
+ "redox_syscall 0.5.18",
+ "smallvec",
+ "windows-link",
+]
+
+[[package]]
+name = "parking_lot_core"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9cfff060068cc18aa7815010fcaf80c68c7fb9e85fc7f5c0f9bf142c21d19826"
+dependencies = [
+ "libc",
+ "redox_syscall 0.9.5",
  "smallvec",
  "windows-link",
 ]
@@ -5016,7 +5036,7 @@ dependencies = [
  "cfg-if",
  "libc",
  "nasm-rs",
- "parking_lot",
+ "parking_lot 0.12.5",
  "paste",
  "raw-cpuid",
  "strum 0.26.3",
@@ -5162,6 +5182,15 @@ name = "redox_syscall"
 version = "0.5.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed2bf2547551a7053d6fdfafda3f938979645c44812fbfcda098faae3f1a362d"
+dependencies = [
+ "bitflags 2.13.2",
+]
+
+[[package]]
+name = "redox_syscall"
+version = "0.9.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "580c875845b41ecb1564ad1ae4703044cef774145e3d7a94dc2b3fa7c97868fd"
 dependencies = [
  "bitflags 2.13.2",
 ]
@@ -5375,12 +5404,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
-name = "ryu"
-version = "1.0.23"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
-
-[[package]]
 name = "same-file"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5591,18 +5614,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "serde_urlencoded"
-version = "0.7.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d3491c14715ca2294c4d6a88f15e84739788c1d030eed8c110436aafdaa2f3fd"
-dependencies = [
- "form_urlencoded",
- "itoa",
- "ryu",
- "serde",
-]
-
-[[package]]
 name = "servo_arc"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5803,20 +5814,11 @@ dependencies = [
 
 [[package]]
 name = "spin"
-version = "0.9.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
-dependencies = [
- "lock_api",
-]
-
-[[package]]
-name = "spin"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "023a211cb3138dbc438680b32560ad89f699977624c9f8dbb95a47d5b4c07dd3"
 dependencies = [
- "lock_api",
+ "lock_api 0.4.14",
 ]
 
 [[package]]
@@ -5866,7 +5868,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ffa8a5dbe8b3f0bbe29d4c3225daafaeead63afdc1b65fc4c01a1384166038e6"
 dependencies = [
  "new_debug_unreachable",
- "parking_lot",
+ "parking_lot 0.12.5",
  "phf_shared",
  "precomputed-hash",
 ]
@@ -7171,9 +7173,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d69b34b28350a5c6690d7023ebf72be32c9d1abed381045a0b6bdc067f20ba8"
 dependencies = [
  "cfg-if",
- "lock_api",
+ "lock_api 0.4.14",
  "once_cell",
- "parking_lot",
+ "parking_lot 0.12.5",
  "portable-atomic",
  "portable-atomic-util",
 ]
@@ -7773,7 +7775,7 @@ dependencies = [
  "async-lock",
  "async-process",
  "async-recursion",
- "async-task",
+ "async-task 4.8.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "async-trait",
  "blocking",
  "enumflags2",

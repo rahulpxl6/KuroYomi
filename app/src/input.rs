@@ -568,7 +568,7 @@ impl TextInput {
                 (self.anchor, self.back) = (keep_selection.then_some(len), 0);
             }
             ("v", true) => {
-                if let Some(t) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                if let Some(t) = cx.read_clipboard(gpui::ClipboardKind::Standard).and_then(|c| c.text()) {
                     self.replace_text_in_range(None, &t, window, cx);
                 }
                 cx.stop_propagation();

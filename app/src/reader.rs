@@ -460,7 +460,7 @@ impl Reader {
     /// Cmd or Ctrl with the wheel zooms, and otherwise the wheel moves around a zoomed page
     fn on_wheel(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
         crate::note_activity();
-        let delta = ev.delta.pixel_delta(px(WHEEL_STEP));
+        let delta = ev.delta.pixel_delta(px(WHEEL_STEP), self.viewport);
         if ev.modifiers.secondary(cx) {
             cx.stop_propagation();
             self.set_zoom(self.zoom * (f32::from(delta.y) / 600.).exp(), cx);
@@ -3759,7 +3759,7 @@ impl Render for Reader {
                                     .flex_wrap()
                                     .gap(crate::u(6.))
                                     .child(crate::ui::action_button_compact("ocr-copy", "Copy", crate::ui::ButtonTone::Primary).on_click(move |_, _, cx| {
-                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_text.clone()));
+                                        cx.write_clipboard(gpui::ClipboardKind::Standard, gpui::ClipboardItem::new_string(copy_text.clone()));
                                     }))
                                     .child(crate::ui::action_button_compact("ocr-jisho", "Jisho", crate::ui::ButtonTone::Secondary).on_click(move |_, _, cx| cx.open_url(&jisho)))
                                     .child(crate::ui::action_button_compact("ocr-naver", "Naver Dict", crate::ui::ButtonTone::Secondary).on_click(move |_, _, cx| cx.open_url(&naver))),

@@ -1468,7 +1468,7 @@ impl Settings {
                             .child(ui::action_button_compact("ct-export", "Copy JSON", ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                                 let name = this.custom_name.read(cx).text.trim().to_string();
                                 let json = theme::export_current_json(if name.is_empty() { "Custom" } else { &name });
-                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(json));
+                                cx.write_clipboard(gpui::ClipboardKind::Standard, gpui::ClipboardItem::new_string(json));
                                 this.custom_note = "Copied current theme JSON to clipboard.".into();
                                 cx.notify();
                             })))
@@ -3461,7 +3461,7 @@ impl Settings {
                                     ui::action_button_compact("sync-qr-copy", "Copy pairing JSON", ButtonTone::Secondary)
                                         .self_start()
                                         .on_click(move |_, _, cx| {
-                                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_payload.clone()));
+                                            cx.write_clipboard(gpui::ClipboardKind::Standard, gpui::ClipboardItem::new_string(copy_payload.clone()));
                                         }),
                                 ),
                         ),

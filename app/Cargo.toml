@@ -5,9 +5,9 @@ edition = "2024"
 license = "MPL-2.0"
 
 [dependencies]
-gpui = { git = "https://github.com/rahulpxl6/gpui", rev = "fb4ff852585d8735992a9ac561da4f3dbc0a24b2" }
+gpui = { git = "https://github.com/rahulpxl6/gpui", rev = "b278de67d02a09fdeb925e59a6a2b8375225f71d" }
 # Without font-kit, GPUI on macOS uses a text system that draws nothing.
-gpui_platform = { git = "https://github.com/rahulpxl6/gpui", rev = "fb4ff852585d8735992a9ac561da4f3dbc0a24b2", features = ["font-kit", "wayland", "x11"] }
+gpui_platform = { git = "https://github.com/rahulpxl6/gpui", rev = "b278de67d02a09fdeb925e59a6a2b8375225f71d", features = ["font-kit", "wayland", "x11"] }
 wry = "0.57"
 futures = "0.3"
 async-lock = "3"

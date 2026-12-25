@@ -615,7 +615,7 @@ impl Render for StatsView {
                                             if copied { ui::ButtonTone::Primary } else { ui::ButtonTone::Secondary },
                                         )
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(recap_text.clone()));
+                                            cx.write_clipboard(gpui::ClipboardKind::Standard, gpui::ClipboardItem::new_string(recap_text.clone()));
                                             this.recap_copied = Some(std::time::Instant::now());
                                             cx.spawn(async move |this, cx| {
                                                 cx.background_executor().timer(std::time::Duration::from_secs(2)).await;

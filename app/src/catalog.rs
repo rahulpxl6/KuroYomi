@@ -431,7 +431,7 @@ impl Catalog {
                         .children(error.map(|e| div().text_size(u(13.)).text_color(rgb(theme::accent_text())).child(e))),
                 )
                 .child(crate::ui::action_button_compact(SharedString::from(format!("cp-repo-{url}")), "Copy URL", crate::ui::ButtonTone::Secondary).on_click(move |_, _, cx| {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_url.clone()));
+                    cx.write_clipboard(gpui::ClipboardKind::Standard, gpui::ClipboardItem::new_string(copy_url.clone()));
                 }))
                 .child(crate::ui::action_button_compact(
                     SharedString::from(format!("rm-repo-{url}")),
