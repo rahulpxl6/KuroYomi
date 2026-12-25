@@ -117,7 +117,7 @@ pub async fn load_cover(source: &Source, cx: &mut gpui::AsyncApp, url: &str) -> 
     cx.background_executor()
         .spawn(async move {
             let kept = std::fs::create_dir_all(target.parent().unwrap())
-                .and_then(|_| std::fs::rename(&path, &target).or_else(|_| std::fs::copy(&path, &target).map(|_| ())));
+                .and_then(|_| crate::fs_util::rename_retry(&path, &target).or_else(|_| std::fs::copy(&path, &target).map(|_| ())));
             if kept.is_err() {
                 return images::decode_cover_file(path, size()).await;
             }
@@ -197,8 +197,7 @@ fn first_page(series: &Path, chapter: &str) -> Option<Vec<u8>> {
     // Capped so a broken or hostile archive can't fill the memory
     zip.by_name(&name).ok()?.take(64 << 20).read_to_end(&mut bytes).ok()?;
     if let Some(target) = cached {
-        let part = target.with_extension("part");
-        let _ = std::fs::create_dir_all(target.parent()?).and_then(|_| std::fs::write(&part, &bytes)).and_then(|_| std::fs::rename(&part, &target));
+        let _ = crate::fs_util::atomic_write(&target, &bytes);
     }
     Some(bytes)
 }

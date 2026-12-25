@@ -11,7 +11,7 @@
 
 use crate::theme;
 use gpui::RenderImage;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
@@ -284,7 +284,66 @@ type MaskData = (u32, u32, Vec<u8>);
 static GEN_BRUSH_MASK: OnceLock<MaskData> = OnceLock::new();
 static GLYPH_MASKS: OnceLock<Vec<MaskData>> = OnceLock::new();
 type CacheKey = (u32, u8, IconStyle, usize, Option<u32>);
-static IMG_CACHE: LazyLock<Mutex<HashMap<CacheKey, Arc<RenderImage>>>> = LazyLock::new(Mutex::default);
+const IMG_CACHE_CAP: usize = 256;
+
+struct IconLru {
+    map: HashMap<CacheKey, Arc<RenderImage>>,
+    order: VecDeque<CacheKey>,
+}
+
+impl IconLru {
+    fn new() -> Self {
+        Self { map: HashMap::new(), order: VecDeque::new() }
+    }
+
+    fn get(&mut self, key: &CacheKey) -> Option<Arc<RenderImage>> {
+        let img = self.map.get(key)?.clone();
+        if let Some(pos) = self.order.iter().position(|k| k == key) {
+            self.order.remove(pos);
+        }
+        self.order.push_back(*key);
+        Some(img)
+    }
+
+    fn insert(&mut self, key: CacheKey, img: Arc<RenderImage>, cap: usize) -> Vec<Arc<RenderImage>> {
+        let mut evicted = Vec::new();
+        if let Some(old) = self.map.insert(key, img) {
+            evicted.push(old);
+        }
+        if let Some(pos) = self.order.iter().position(|k| k == &key) {
+            self.order.remove(pos);
+        }
+        self.order.push_back(key);
+        while self.order.len() > cap {
+            if let Some(oldest) = self.order.pop_front()
+                && let Some(old) = self.map.remove(&oldest)
+            {
+                evicted.push(old);
+            }
+        }
+        evicted
+    }
+}
+
+static IMG_CACHE: LazyLock<Mutex<IconLru>> = LazyLock::new(|| Mutex::new(IconLru::new()));
+static PENDING_DROPS: LazyLock<Mutex<Vec<Arc<RenderImage>>>> = LazyLock::new(Mutex::default);
+
+/// Converts a logical pixel size into exact physical pixels matching app zoom and monitor DPI.
+pub fn phys_px(logical: f32, window: &gpui::Window) -> u32 {
+    (logical * crate::zoom() * window.scale_factor()).round().clamp(16.0, 512.0) as u32
+}
+
+/// Drops evicted icon textures from GPUI's atlas on the UI thread.
+pub fn drain_dropped_images(window: &mut gpui::Window, cx: &mut gpui::App) {
+    let batch = {
+        let mut q = PENDING_DROPS.lock().unwrap_or_else(|e| e.into_inner());
+        if q.is_empty() {
+            return;
+        }
+        std::mem::take(&mut *q)
+    };
+    crate::drop_images(cx, Some(window), batch);
+}
 
 pub fn configure(mode: &str, style: &str, glyph: &str, fixed_accent: bool) {
     MODE.store(IconMode::from_pref(mode).as_u8(), Ordering::Relaxed);
@@ -430,20 +489,27 @@ pub fn palette(mode: IconMode, accent_override: Option<u32>) -> IconPalette {
 }
 
 fn decode_mask(bytes: &[u8]) -> MaskData {
-    let img = image::load_from_memory(bytes)
-        .expect("embedded kanji alpha mask must decode")
-        .into_luma8();
-    let (w, h) = img.dimensions();
-    (w, h, img.into_raw())
+    match image::load_from_memory(bytes) {
+        Ok(img) => {
+            let luma = img.into_luma8();
+            let (w, h) = luma.dimensions();
+            (w, h, luma.into_raw())
+        }
+        Err(e) => {
+            tracing::error!(target: "app_icon", "failed to decode embedded kanji mask: {e}");
+            (1, 1, vec![0])
+        }
+    }
 }
 
 fn gen_brush_mask() -> &'static MaskData {
     GEN_BRUSH_MASK.get_or_init(|| decode_mask(GEN_BRUSH_PNG))
 }
 
-fn glyph_mask_for(index: usize, style: IconStyle) -> &'static MaskData {
+fn glyph_mask_for(index: usize, style: IconStyle, size: u32) -> &'static MaskData {
     let idx = index.min(GLYPHS.len() - 1);
-    if idx == 0 && matches!(style, IconStyle::Brush | IconStyle::GlyphOnly) {
+    // Avoid dry-brush splatter speckles at small sidebar/taskbar sizes for GlyphOnly.
+    if idx == 0 && (style == IconStyle::Brush || (style == IconStyle::GlyphOnly && size > 48)) {
         return gen_brush_mask();
     }
     let all = GLYPH_MASKS.get_or_init(|| GLYPHS.iter().map(|g| decode_mask(g.png)).collect());
@@ -525,41 +591,59 @@ fn blur_field(src: &[f32], size: usize, radius: usize) -> Vec<f32> {
     dst
 }
 
-/// Computes hollow outline (`dilate - erode`) for `Neon` and knockout rim for `Panel`.
-fn outline_field(src: &[f32], size: usize, radius: i32) -> (Vec<f32>, Vec<f32>) {
-    let r = radius.max(1);
-    let mut dilated = vec![0.0f32; size * size];
-    let mut eroded = vec![1.0f32; size * size];
-    let r2 = (r * r) as f32;
-    for y in 0..size {
-        for x in 0..size {
-            let mut mx = 0.0f32;
-            let mut mn = 1.0f32;
-            let y0 = (y as i32 - r).max(0) as usize;
-            let y1 = (y as i32 + r).min(size as i32 - 1) as usize;
-            let x0 = (x as i32 - r).max(0) as usize;
-            let x1 = (x as i32 + r).min(size as i32 - 1) as usize;
-            for ny in y0..=y1 {
-                let dy = (ny as i32 - y as i32) as f32;
-                let dy2 = dy * dy;
-                let row = ny * size;
-                for nx in x0..=x1 {
-                    let dx = (nx as i32 - x as i32) as f32;
-                    if dx * dx + dy2 <= r2 {
-                        let v = src[row + nx];
-                        if v > mx {
-                            mx = v;
-                        }
-                        if v < mn {
-                            mn = v;
-                        }
-                    }
+/// Sliding-window 1D extremum (`O(len)` independent of `radius`) using a monotonic deque.
+fn slide_1d(src: &[f32], stride: usize, len: usize, radius: usize, is_max: bool, dst: &mut [f32], dq: &mut VecDeque<usize>) {
+    dq.clear();
+    let take = |a: f32, b: f32| if is_max { a >= b } else { a <= b };
+    let mut push_idx = 0usize;
+    for i in 0..len {
+        let win_end = (i + radius).min(len - 1);
+        while push_idx <= win_end {
+            let v = src[push_idx * stride];
+            while let Some(&back) = dq.back() {
+                if take(v, src[back * stride]) {
+                    dq.pop_back();
+                } else {
+                    break;
                 }
             }
-            dilated[y * size + x] = mx;
-            eroded[y * size + x] = mn;
+            dq.push_back(push_idx);
+            push_idx += 1;
         }
+        let win_start = i.saturating_sub(radius);
+        while let Some(&front) = dq.front() {
+            if front < win_start {
+                dq.pop_front();
+            } else {
+                break;
+            }
+        }
+        dst[i * stride] = dq.front().map_or(src[i * stride], |&best| src[best * stride]);
     }
+}
+
+fn morph_separable(src: &[f32], size: usize, radius: usize, is_max: bool) -> Vec<f32> {
+    let mut horiz = vec![0.0f32; size * size];
+    let mut out = vec![0.0f32; size * size];
+    let mut dq = VecDeque::with_capacity(radius * 2 + 2);
+    for y in 0..size {
+        let row = y * size;
+        slide_1d(&src[row..row + size], 1, size, radius, is_max, &mut horiz[row..row + size], &mut dq);
+    }
+    for x in 0..size {
+        slide_1d(&horiz[x..], size, size, radius, is_max, &mut out[x..], &mut dq);
+    }
+    out
+}
+
+/// Computes hollow outline (`dilate - erode`) for `Neon` and knockout rim for `Panel` in O(size²).
+fn outline_field(src: &[f32], size: usize, radius: i32) -> (Vec<f32>, Vec<f32>) {
+    let r = radius.max(1) as usize;
+    if size == 0 {
+        return (vec![], vec![]);
+    }
+    let dilated = morph_separable(src, size, r, true);
+    let eroded = morph_separable(src, size, r, false);
     let edge = dilated.iter().zip(eroded.iter()).map(|(d, e)| (d - e).clamp(0.0, 1.0)).collect();
     (edge, dilated)
 }
@@ -626,7 +710,7 @@ pub fn render_bgra(
     let glow_c = rgb_f(pal.glow);
 
     // Masks are tightly normalized at 96% fill, so these scales reflect true optical ink fill.
-    let is_gen_brush = glyph_index == 0 && matches!(style, IconStyle::Brush | IconStyle::GlyphOnly);
+    let is_gen_brush = glyph_index == 0 && (style == IconStyle::Brush || (style == IconStyle::GlyphOnly && size > 48));
     let glyph_scale = match style {
         IconStyle::GlyphOnly => 0.98,
         IconStyle::Brush => {
@@ -649,7 +733,7 @@ pub fn render_bgra(
         }
     };
 
-    let mask = glyph_mask_for(glyph_index, style);
+    let mask = glyph_mask_for(glyph_index, style, size);
     let glyph_buf = rasterize_mask(mask, sz, glyph_scale);
 
     // Precompute glow / outline fields only for styles that need them.
@@ -875,7 +959,7 @@ pub fn render_bgra(
     out
 }
 
-/// Returns a cached GPUI `RenderImage` for any `(size, mode, style, glyph_index, accent)` combo.
+/// Returns a cached GPUI `RenderImage` (straight BGRA) for any `(size, mode, style, glyph_index, accent)` combo.
 pub fn preview_image(
     size: u32,
     mode: IconMode,
@@ -895,21 +979,40 @@ pub fn preview_image(
     };
     let g = glyph_index.min(GLYPHS.len() - 1);
     let key = (size, eff.as_u8(), style, g, accent_override);
-    if let Ok(map) = IMG_CACHE.lock()
-        && let Some(img) = map.get(&key)
-    {
-        return img.clone();
+    if let Some(img) = IMG_CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return img;
     }
     let bytes = render_bgra(size, eff, style, g, accent_override);
-    let buf = image::RgbaImage::from_raw(size, size, bytes).expect("exact BGRA buffer length");
+    let Some(buf) = image::RgbaImage::from_raw(size.max(8), size.max(8), bytes) else {
+        let fallback = image::RgbaImage::new(8, 8);
+        return Arc::new(RenderImage::new(vec![image::Frame::new(fallback)]));
+    };
     let img = Arc::new(RenderImage::new(vec![image::Frame::new(buf)]));
-    if let Ok(mut map) = IMG_CACHE.lock() {
-        if map.len() > 128 {
-            map.clear();
-        }
-        map.insert(key, img.clone());
+    let evicted = IMG_CACHE.lock().unwrap_or_else(|e| e.into_inner()).insert(key, img.clone(), IMG_CACHE_CAP);
+    if !evicted.is_empty() {
+        PENDING_DROPS.lock().unwrap_or_else(|e| e.into_inner()).extend(evicted);
     }
     img
+}
+
+/// Premultiplies straight BGRA pixels in place for Win32 32-bpp `HICON` alpha blending.
+fn premultiply_bgra(pixels: &mut [u8]) {
+    let (chunks, _) = pixels.as_chunks_mut::<4>();
+    for px in chunks {
+        let a = px[3] as u32;
+        if a == 255 {
+            continue;
+        }
+        if a == 0 {
+            px[0] = 0;
+            px[1] = 0;
+            px[2] = 0;
+            continue;
+        }
+        px[0] = ((px[0] as u32 * a + 127) / 255) as u8;
+        px[1] = ((px[1] as u32 * a + 127) / 255) as u8;
+        px[2] = ((px[2] as u32 * a + 127) / 255) as u8;
+    }
 }
 
 /// Returns the cached GPUI `RenderImage` for the currently active app icon setting.
@@ -924,16 +1027,16 @@ pub fn active_image(size: u32) -> Arc<RenderImage> {
 }
 
 /// Borderless glyph image for the sidebar header: uses the user's selected kanji
-/// (and hero `玄` modern calligraphy brush stroke when `玄` is active) with high contrast.
+/// (smooth vector-like mask at `<= 48px`, calligraphy brush above `48px`).
 pub fn sidebar_image(size: u32) -> Arc<RenderImage> {
     let mode = if theme::is_light() { IconMode::Light } else { IconMode::Obsidian };
     preview_image(size, mode, IconStyle::GlyphOnly, active_glyph_index(), active_accent_override())
 }
 
 #[cfg(windows)]
-static LIVE_ICONS: LazyLock<Mutex<(isize, isize)>> = LazyLock::new(Mutex::default);
+static LIVE_ICONS: LazyLock<Mutex<HashMap<isize, (isize, isize)>>> = LazyLock::new(Mutex::default);
 
-/// Updates the live Win32 window titlebar, Alt+Tab, and taskbar button icon (`WM_SETICON`).
+/// Updates the live Win32 window titlebar, Alt+Tab, and taskbar button icon (`WM_SETICON`) off the UI thread.
 pub fn apply_to_window(window: &gpui::Window) {
     #[cfg(windows)]
     {
@@ -942,28 +1045,53 @@ pub fn apply_to_window(window: &gpui::Window) {
         let style = active_style();
         let glyph = active_glyph_index();
         let accent = active_accent_override();
-        let big = make_hicon(256, mode, style, glyph, accent);
-        let small = make_hicon(32, mode, style, glyph, accent);
-        unsafe {
-            use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-            use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON, ICON_BIG, ICON_SMALL, SendMessageW, WM_SETICON};
-            let hwnd = HWND(raw_hwnd as *mut _);
-            let mut prev = LIVE_ICONS.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(h) = big {
-                SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(h.0 as isize)));
-                if prev.0 != 0 {
-                    let _ = DestroyIcon(HICON(prev.0 as *mut _));
+        let _ = std::thread::Builder::new().name("app-icon".into()).spawn(move || {
+            unsafe {
+                use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+                use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+                use windows::Win32::UI::WindowsAndMessaging::{
+                    DestroyIcon, HICON, ICON_BIG, ICON_SMALL, IsWindow, SM_CXICON, SM_CXSMICON, SendMessageW, WM_SETICON,
+                };
+                let hwnd = HWND(raw_hwnd as *mut _);
+                if !IsWindow(Some(hwnd)).as_bool() {
+                    return;
                 }
-                prev.0 = h.0 as isize;
-            }
-            if let Some(h) = small {
-                SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(LPARAM(h.0 as isize)));
-                if prev.1 != 0 {
-                    let _ = DestroyIcon(HICON(prev.1 as *mut _));
+                let dpi = GetDpiForWindow(hwnd).max(96);
+                let big_px = (GetSystemMetricsForDpi(SM_CXICON, dpi).max(32) as u32).clamp(32, 256);
+                let small_px = (GetSystemMetricsForDpi(SM_CXSMICON, dpi).max(16) as u32).clamp(16, 64);
+                let big = make_hicon(big_px, mode, style, glyph, accent);
+                let small = make_hicon(small_px, mode, style, glyph, accent);
+                if !IsWindow(Some(hwnd)).as_bool() {
+                    if let Some(h) = big {
+                        let _ = DestroyIcon(h);
+                    }
+                    if let Some(h) = small {
+                        let _ = DestroyIcon(h);
+                    }
+                    return;
                 }
-                prev.1 = h.0 as isize;
+                // Release any lock before SendMessageW so message pumping can never deadlock.
+                if let Some(h) = big {
+                    SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(h.0 as isize)));
+                }
+                if let Some(h) = small {
+                    SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(LPARAM(h.0 as isize)));
+                }
+                let (old_big, old_small) = {
+                    let mut map = LIVE_ICONS.lock().unwrap_or_else(|e| e.into_inner());
+                    let entry = map.entry(raw_hwnd).or_insert((0, 0));
+                    let ob = if let Some(h) = big { std::mem::replace(&mut entry.0, h.0 as isize) } else { 0 };
+                    let os = if let Some(h) = small { std::mem::replace(&mut entry.1, h.0 as isize) } else { 0 };
+                    (ob, os)
+                };
+                if old_big != 0 {
+                    let _ = DestroyIcon(HICON(old_big as *mut _));
+                }
+                if old_small != 0 {
+                    let _ = DestroyIcon(HICON(old_small as *mut _));
+                }
             }
-        }
+        });
     }
     #[cfg(not(windows))]
     let _ = window;
@@ -982,7 +1110,8 @@ fn make_hicon(
     };
     use windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, HICON, ICONINFO};
 
-    let pixels = render_bgra(size, mode, style, glyph, accent);
+    let mut pixels = render_bgra(size, mode, style, glyph, accent);
+    premultiply_bgra(&mut pixels);
     let bi = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -1006,6 +1135,10 @@ fn make_hicon(
         let mask_stride = (size.div_ceil(16) * 2) as usize;
         let zeros = vec![0u8; mask_stride * size as usize];
         let hbm_mask = CreateBitmap(size as i32, size as i32, 1, 1, Some(zeros.as_ptr() as *const _));
+        if hbm_mask.0.is_null() {
+            let _ = DeleteObject(hbm_color.into());
+            return None;
+        }
         let info = ICONINFO {
             fIcon: true.into(),
             xHotspot: 0,
@@ -1058,6 +1191,40 @@ mod tests {
         assert!(!uses_fixed_accent());
         configure("", "", "", true);
         assert_eq!(active_style(), IconStyle::GlyphOnly);
+    }
+
+    #[test]
+    fn icon_style_indices_match_all_order() {
+        for (i, &style) in IconStyle::ALL.iter().enumerate() {
+            assert_eq!(style.as_u8() as usize, i, "IconStyle::ALL[{i}] ({style:?}) index mismatch");
+            assert_eq!(IconStyle::from_u8(i as u8), style);
+        }
+    }
+
+    #[test]
+    fn premultiply_bgra_zeros_transparent_and_scales_edges() {
+        let mut px = vec![200u8, 100, 50, 0, 200, 100, 50, 128, 200, 100, 50, 255];
+        premultiply_bgra(&mut px);
+        assert_eq!(&px[0..4], &[0, 0, 0, 0]);
+        assert_eq!(&px[4..8], &[100, 50, 25, 128]);
+        assert_eq!(&px[8..12], &[200, 100, 50, 255]);
+    }
+
+    #[test]
+    fn lru_evicts_oldest_without_clearing_map() {
+        let mut lru = IconLru::new();
+        let mk = || Arc::new(RenderImage::new(vec![image::Frame::new(image::RgbaImage::new(1, 1))]));
+        let k1 = (16, 1, IconStyle::GlyphOnly, 0, None);
+        let k2 = (16, 1, IconStyle::GlyphOnly, 1, None);
+        let k3 = (16, 1, IconStyle::GlyphOnly, 2, None);
+        assert!(lru.insert(k1, mk(), 2).is_empty());
+        assert!(lru.insert(k2, mk(), 2).is_empty());
+        assert!(lru.get(&k1).is_some()); // touch k1 so k2 becomes oldest
+        let evicted = lru.insert(k3, mk(), 2);
+        assert_eq!(evicted.len(), 1);
+        assert!(lru.map.contains_key(&k1));
+        assert!(!lru.map.contains_key(&k2));
+        assert!(lru.map.contains_key(&k3));
     }
 
     #[test]

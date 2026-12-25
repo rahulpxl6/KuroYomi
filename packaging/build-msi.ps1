@@ -11,6 +11,10 @@ $name = if ($arm) { 'windows-arm64' } else { 'windows-x64' }
 $version = $Version.TrimStart('v') -replace '[-+].*', ''
 function Run($cmd) { & $cmd @args; if ($LASTEXITCODE) { throw "$cmd failed ($LASTEXITCODE)" } }
 
+# Prune leftover .prev*.exe files from earlier locked rebuilds when unlocked.
+Get-ChildItem "app\target\$target\release" -Filter 'kuroyomi.prev*.exe' -ErrorAction SilentlyContinue |
+    Remove-Item -Force -ErrorAction SilentlyContinue
+
 $env:NANO_VERSION = "v$version"
 Run cargo build --release --target $target --manifest-path app\Cargo.toml
 Push-Location host

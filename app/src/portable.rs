@@ -28,27 +28,119 @@ pub fn stored(path: &Path) -> String {
     stored_in(root(), path)
 }
 
+fn strip_verbatim_prefix(p: &Path) -> std::borrow::Cow<'_, Path> {
+    let raw = p.as_os_str().to_string_lossy();
+    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        std::borrow::Cow::Owned(PathBuf::from(format!(r"\\{rest}")))
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        std::borrow::Cow::Owned(PathBuf::from(rest))
+    } else {
+        std::borrow::Cow::Borrowed(p)
+    }
+}
+
+fn is_windows_drive_relative(s: &str) -> bool {
+    let b = s.as_bytes();
+    // `C:foo` (drive letter + colon, not followed by `\` or `/`) or root-relative `\foo` (not UNC `\\`).
+    (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && !matches!(b.get(2), Some(b'\\' | b'/')))
+        || (b.first() == Some(&b'\\') && b.get(1) != Some(&b'\\'))
+}
+
+fn strip_prefix_portable(path: &Path, root: &Path) -> Option<Vec<String>> {
+    use std::path::Component;
+    let p_norm = strip_verbatim_prefix(path);
+    let r_norm = strip_verbatim_prefix(root);
+    let mut p_it = p_norm.components();
+    for rc in r_norm.components() {
+        let pc = p_it.next()?;
+        let matched = match (pc, rc) {
+            (Component::Prefix(a), Component::Prefix(b)) => a.as_os_str().to_string_lossy().eq_ignore_ascii_case(&b.as_os_str().to_string_lossy()),
+            (Component::RootDir, Component::RootDir) | (Component::CurDir, Component::CurDir) | (Component::ParentDir, Component::ParentDir) => true,
+            (Component::Normal(a), Component::Normal(b)) if cfg!(windows) => a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy()),
+            (Component::Normal(a), Component::Normal(b)) => a == b,
+            _ => false,
+        };
+        if !matched {
+            return None;
+        }
+    }
+    Some(p_it.map(|c| c.as_os_str().to_string_lossy().into_owned()).collect())
+}
+
 fn stored_in(root: Option<&Path>, path: &Path) -> String {
-    match root.and_then(|r| path.strip_prefix(r).ok()) {
-        Some(rest) if rest.as_os_str().is_empty() => ".".into(),
+    match root.and_then(|r| strip_prefix_portable(path, r)) {
+        Some(rest) if rest.is_empty() => ".".into(),
         // Forward slashes work everywhere, so the data folder can move between systems
-        Some(rest) => rest.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"),
+        Some(rest) => rest.join("/"),
         None => path.display().to_string(),
     }
 }
 
-/// Turns a saved folder back into a path. Full paths come through unchanged.
+/// Turns a saved folder back into a path. Empty, drive-relative (`C:foo`), and root-relative (`\foo`) paths resolve safely.
 pub fn resolve(saved: &str) -> PathBuf {
-    root().map_or_else(|| saved.into(), |r| r.join(saved))
+    resolve_in(root(), saved)
 }
 
-/// macOS runs a freshly downloaded app from a read-only copy elsewhere, where there's nowhere to save
+fn resolve_in(root: Option<&Path>, saved: &str) -> PathBuf {
+    let trimmed = saved.trim();
+    if trimmed.is_empty() {
+        return PathBuf::new();
+    }
+    if cfg!(windows) && is_windows_drive_relative(trimmed) {
+        return PathBuf::new();
+    }
+    let p = Path::new(trimmed);
+    if p.is_absolute() {
+        return p.to_path_buf();
+    }
+    root.map_or_else(|| p.to_path_buf(), |r| r.join(p))
+}
+
+fn looks_like_temp_dir(path: &Path) -> bool {
+    let norm = strip_verbatim_prefix(path).to_string_lossy().to_ascii_lowercase().replace('\\', "/");
+    norm.contains("/appdata/local/temp/") || norm.contains("/windows/temp/") || norm.starts_with("/tmp/")
+}
+
+fn is_dir_writable(dir: &Path) -> bool {
+    if std::fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let probe = dir.join(format!(".kuroyomi-write-check-{}", std::process::id()));
+    let ok = std::fs::write(&probe, b"").is_ok();
+    let _ = std::fs::remove_file(&probe);
+    ok
+}
+
+/// Guards against read-only translocation (macOS) and temp/read-only extraction folders (Windows).
 pub fn check() {
     if cfg!(target_os = "macos") && root().is_some_and(|r| r.to_string_lossy().contains("/AppTranslocation/")) {
         let alert = r#"display alert "KuroYomi can't save here yet" message "macOS is running this download from a temporary copy. In Terminal, type xattr -cr followed by a space, drag the KuroYomi folder onto the window, press Return, then open KuroYomi again.""#;
         tracing::warn!(target: "portable", "running from a translocated copy");
         let _ = std::process::Command::new("osascript").args(["-e", alert]).status();
         std::process::exit(1);
+    }
+    #[cfg(windows)]
+    if let Some(r) = root() {
+        if looks_like_temp_dir(r) {
+            crate::diag::show_error_dialog(
+                "KuroYomi portable location warning",
+                &format!(
+                    "KuroYomi appears to be running from a temporary folder:\n{}\n\nWindows may delete this folder later. Extract the full zip into a permanent folder (for example, C:\\Apps\\KuroYomi) to keep your library safe.",
+                    r.display()
+                ),
+            );
+        }
+        let data_dir = r.join("data");
+        if !is_dir_writable(&data_dir) {
+            crate::diag::show_error_dialog(
+                "KuroYomi portable folder is read-only",
+                &format!(
+                    "KuroYomi cannot write to:\n{}\n\nMove the portable folder somewhere you can write to (not Program Files or inside a zip file) and try again.",
+                    data_dir.display()
+                ),
+            );
+            std::process::exit(1);
+        }
     }
 }
 
@@ -78,5 +170,25 @@ mod tests {
         assert_eq!(stored_in(Some(root), Path::new("/home/me/manga")), "/home/me/manga");
         assert_eq!(stored_in(None, &root.join("manga")), root.join("manga").display().to_string());
         assert_eq!(Path::new("/other/Nano").join("data/manga"), Path::new("/other/Nano/data/manga"));
+    }
+
+    #[test]
+    fn windows_verbatim_case_and_relative_drive_paths_behave_safely() {
+        assert_eq!(resolve_in(Some(Path::new("/drive/Kuro")), ""), PathBuf::new());
+        assert_eq!(resolve_in(Some(Path::new("/drive/Kuro")), "data/manga"), PathBuf::from("/drive/Kuro").join("data/manga"));
+        assert!(is_windows_drive_relative("C:foo"));
+        assert!(is_windows_drive_relative(r"\foo"));
+        assert!(!is_windows_drive_relative(r"C:\foo"));
+        assert!(!is_windows_drive_relative(r"\\server\share"));
+        #[cfg(windows)]
+        {
+            let r = Path::new(r"C:\Apps\KuroYomi");
+            let p = Path::new(r"\\?\c:\apps\kuroyomi\data\manga");
+            assert_eq!(stored_in(Some(r), p), "data/manga");
+            assert_eq!(resolve_in(Some(r), "C:foo"), PathBuf::new());
+            assert_eq!(resolve_in(Some(r), r"\foo"), PathBuf::new());
+        }
+        assert!(looks_like_temp_dir(Path::new(r"C:\Users\me\AppData\Local\Temp\extract\KuroYomi")));
+        assert!(!looks_like_temp_dir(Path::new(r"C:\Apps\KuroYomi")));
     }
 }

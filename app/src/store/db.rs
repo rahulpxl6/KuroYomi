@@ -185,7 +185,7 @@ pub fn backup(from: &Path, to: &Path) -> Res<()> {
             return Err(format!("the copy failed its check: {verdict}").into());
         }
         // Rename replaces `to` atomically without deleting the last good backup first.
-        std::fs::rename(&tmp, to)?;
+        crate::fs_util::rename_retry(&tmp, to)?;
         Ok(())
     })();
     if result.is_err() {

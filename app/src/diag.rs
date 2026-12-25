@@ -44,7 +44,7 @@ impl RotatingSink {
             };
             if src.exists() {
                 let _ = std::fs::remove_file(&dst);
-                let _ = std::fs::rename(&src, &dst);
+                let _ = crate::fs_util::rename_retry(&src, &dst);
             }
         }
         let path = self.dir.join("kuroyomi.log");
@@ -321,7 +321,7 @@ pub fn export_bundle(path: &Path, system_json: &str, settings_json: &str) -> Res
         let file = zip.finish().map_err(|e| e.to_string())?;
         file.sync_all().map_err(|e| e.to_string())?;
         drop(file);
-        std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+        crate::fs_util::rename_retry(&tmp, path).map_err(|e| e.to_string())
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);

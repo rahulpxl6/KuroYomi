@@ -31,11 +31,11 @@ pub fn dir() -> PathBuf {
 }
 
 pub fn choose(chosen: &HashMap<String, String>) {
-    *CHOSEN.write().unwrap() = SLOTS.map(|(key, ..)| chosen.get(key).cloned());
+    *CHOSEN.write().unwrap_or_else(|e| e.into_inner()) = SLOTS.map(|(key, ..)| chosen.get(key).cloned());
 }
 
 fn family(slot: usize) -> SharedString {
-    CHOSEN.read().unwrap()[slot].clone().unwrap_or_else(|| SLOTS[slot].2.to_string()).into()
+    CHOSEN.read().unwrap_or_else(|e| e.into_inner())[slot].clone().unwrap_or_else(|| SLOTS[slot].2.to_string()).into()
 }
 
 pub fn display() -> SharedString {
@@ -74,7 +74,7 @@ pub fn installed(files: &[String], family: &str) -> bool {
 
 pub fn load(cx: &App) {
     let Ok(entries) = std::fs::read_dir(dir()) else { return };
-    let mut loaded = LOADED.lock().unwrap();
+    let mut loaded = LOADED.lock().unwrap_or_else(|e| e.into_inner());
     let new: Vec<(PathBuf, Vec<u8>)> = entries
         .flatten()
         .map(|e| e.path())
@@ -217,12 +217,7 @@ fn face_filename(stem: &str, face: &Face, count_for_weight: usize, index_in_weig
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let tmp = path.with_extension("part");
-    if let Err(e) = std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, path)) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e.to_string());
-    }
-    Ok(())
+    crate::fs_util::atomic_write(path, bytes).map_err(|e| e.to_string())
 }
 
 pub fn download(name: &str) -> Result<usize, String> {

@@ -79,12 +79,12 @@ fn open_or_reset(path: &Path) -> rusqlite::Result<Connection> {
 
 /// Opens the cache database, starting over only if the file is verified corrupt.
 pub fn open(path: &Path) {
-    *CONN.lock().unwrap() = open_or_reset(path).ok();
+    *CONN.lock().unwrap_or_else(|e| e.into_inner()) = open_or_reset(path).ok();
 }
 
 /// Runs `f` on the cache database, or answers None when it couldn't be opened.
 pub fn with<T>(f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Option<T> {
-    f(CONN.lock().unwrap().as_ref()?).ok()
+    f(CONN.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?).ok()
 }
 
 /// Checkpoints the WAL into `cache.db` and drops the connection handle during shutdown.

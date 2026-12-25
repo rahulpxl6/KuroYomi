@@ -873,7 +873,7 @@ impl Settings {
         let rx = cx.prompt_for_new_path(&home, Some("kuroyomi.tachibk"));
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(path))) = rx.await else { return };
-            let note = match std::fs::write(&path, bytes) {
+            let note = match crate::fs_util::atomic_write(&path, bytes) {
                 Ok(()) => format!("Saved {count} series to {}", path.display()),
                 Err(e) => format!("Couldn't save the backup: {e}"),
             };
@@ -897,7 +897,7 @@ impl Settings {
         let rx = cx.prompt_for_new_path(&home, Some("kuroyomi-backup.json"));
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(path))) = rx.await else { return };
-            let note = match std::fs::write(&path, bytes) {
+            let note = match crate::fs_util::atomic_write(&path, bytes) {
                 Ok(()) => format!("Saved {count} series (JSON v1, no secrets) to {}", path.display()),
                 Err(e) => format!("Couldn't save the backup: {e}"),
             };
@@ -1185,7 +1185,7 @@ impl Settings {
     // -------------------------------------------------------------------------
     // Page 1: Appearance
     // -------------------------------------------------------------------------
-    fn page_appearance(&mut self, cx: &mut Context<Self>) -> Vec<gpui::Div> {
+    fn page_appearance(&mut self, window: &Window, cx: &mut Context<Self>) -> Vec<gpui::Div> {
         let prefs = self.store.read(cx).prefs().clone();
         let (theme_id, accent_id) = (prefs.theme.clone(), prefs.accent.clone());
         let filter = self.theme_filter;
@@ -1695,11 +1695,29 @@ impl Settings {
         let resolved_mode = crate::app_icon::resolved_mode();
         let ui_light = theme::is_light();
 
-        let hero_img = crate::app_icon::preview_image(192, resolved_mode, icon_style, icon_glyph_idx, icon_accent);
-        let task32_img = crate::app_icon::preview_image(32, resolved_mode, icon_style, icon_glyph_idx, icon_accent);
-        let task16_img = crate::app_icon::preview_image(16, resolved_mode, icon_style, icon_glyph_idx, icon_accent);
+        let hero_img = crate::app_icon::preview_image(
+            crate::app_icon::phys_px(88., window),
+            resolved_mode,
+            icon_style,
+            icon_glyph_idx,
+            icon_accent,
+        );
+        let task32_img = crate::app_icon::preview_image(
+            crate::app_icon::phys_px(28., window),
+            resolved_mode,
+            icon_style,
+            icon_glyph_idx,
+            icon_accent,
+        );
+        let task16_img = crate::app_icon::preview_image(
+            crate::app_icon::phys_px(20., window),
+            resolved_mode,
+            icon_style,
+            icon_glyph_idx,
+            icon_accent,
+        );
         let hero_side_img = crate::app_icon::preview_image(
-            64,
+            crate::app_icon::phys_px(22., window),
             if ui_light { crate::app_icon::IconMode::Light } else { crate::app_icon::IconMode::Obsidian },
             crate::app_icon::IconStyle::GlyphOnly,
             icon_glyph_idx,
@@ -1882,7 +1900,14 @@ impl Settings {
             .enumerate()
             .map(|(i, &pstyle)| {
                 let selected = icon_style == pstyle;
-                let preview = crate::app_icon::preview_image(128, resolved_mode, pstyle, icon_glyph_idx, icon_accent);
+                let preview_logical = if pstyle == crate::app_icon::IconStyle::GlyphOnly { 66. } else { 76. };
+                let preview = crate::app_icon::preview_image(
+                    crate::app_icon::phys_px(preview_logical, window),
+                    resolved_mode,
+                    pstyle,
+                    icon_glyph_idx,
+                    icon_accent,
+                );
                 let preview_el = if pstyle == crate::app_icon::IconStyle::GlyphOnly {
                     div()
                         .size(u(76.))
@@ -1957,7 +1982,13 @@ impl Settings {
             .enumerate()
             .map(|(i, g)| {
                 let selected = icon_glyph_idx == i;
-                let preview = crate::app_icon::preview_image(64, resolved_mode, icon_style, i, icon_accent);
+                let preview = crate::app_icon::preview_image(
+                    crate::app_icon::phys_px(52., window),
+                    resolved_mode,
+                    icon_style,
+                    i,
+                    icon_accent,
+                );
                 div()
                     .id(("app-icon-glyph", i))
                     .w(u(82.))
@@ -4434,7 +4465,7 @@ impl Settings {
     // -------------------------------------------------------------------------
     // Page 11: About
     // -------------------------------------------------------------------------
-    fn page_about(&mut self, cx: &mut Context<Self>) -> Vec<gpui::Div> {
+    fn page_about(&mut self, window: &Window, cx: &mut Context<Self>) -> Vec<gpui::Div> {
         let s = self.store.read(cx);
         let prefs = s.prefs();
         let updates_off = prefs.updates_off;
@@ -4458,7 +4489,7 @@ impl Settings {
                     .items_center()
                     .gap(u(14.))
                     .child(
-                        gpui::img(crate::app_icon::active_image(128))
+                        gpui::img(crate::app_icon::active_image(crate::app_icon::phys_px(60., window)))
                             .flex_none()
                             .size(u(60.)),
                     )
@@ -4609,7 +4640,7 @@ impl Settings {
 }
 
 impl Render for Settings {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.cat_drag.is_some() && !cx.has_active_drag() {
             self.cat_drag = None;
         }
@@ -4811,7 +4842,7 @@ impl Render for Settings {
         } else {
             let pg = self.page;
             let sections = match pg {
-                SettingsPage::Appearance => self.page_appearance(cx),
+                SettingsPage::Appearance => self.page_appearance(window, cx),
                 SettingsPage::Library => self.page_library(cx),
                 SettingsPage::Reader => self.page_reader(cx),
                 SettingsPage::Downloads => self.page_downloads(cx),
@@ -4821,7 +4852,7 @@ impl Render for Settings {
                 SettingsPage::DataStorage => self.page_data(cx),
                 SettingsPage::Security => self.page_security(cx),
                 SettingsPage::Advanced => self.page_advanced(cx),
-                SettingsPage::About => self.page_about(cx),
+                SettingsPage::About => self.page_about(window, cx),
             };
             div()
                 .w_full()

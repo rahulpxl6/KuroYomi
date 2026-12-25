@@ -104,7 +104,7 @@ pub fn put_incognito(key: &str, downloaded: PathBuf, session: u64) -> PathBuf {
     let Some(target) = incognito_path(key) else { return downloaded };
     let dir = target.parent().unwrap();
     let moved = std::fs::create_dir_all(dir)
-        .and_then(|_| std::fs::rename(&downloaded, &target).or_else(|_| std::fs::copy(&downloaded, &target).map(|_| ())));
+        .and_then(|_| crate::fs_util::rename_retry(&downloaded, &target).or_else(|_| std::fs::copy(&downloaded, &target).map(|_| ())));
     if moved.is_err() {
         return downloaded;
     }
@@ -131,7 +131,7 @@ pub fn put(key: &str, downloaded: PathBuf) -> PathBuf {
     let Some(target) = path(key) else { return downloaded };
     let dir = target.parent().unwrap();
     let moved = std::fs::create_dir_all(dir)
-        .and_then(|_| std::fs::rename(&downloaded, &target).or_else(|_| std::fs::copy(&downloaded, &target).map(|_| ())));
+        .and_then(|_| crate::fs_util::rename_retry(&downloaded, &target).or_else(|_| std::fs::copy(&downloaded, &target).map(|_| ())));
     if moved.is_err() {
         return downloaded;
     }

@@ -190,10 +190,10 @@ impl Library {
                         let mut cx = cx.clone();
                         futs.push(async move {
                             loop {
-                                if exact.lock().unwrap().is_some() {
+                                if exact.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
                                     break;
                                 }
-                                let next = queue.lock().unwrap().pop_front();
+                                let next = queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
                                 let Some(src) = next else { break };
                                 let Ok(v) = src.call(&mut cx, "search", json!({ "page": 1, "query": q_search })).await else {
                                     continue;
@@ -201,20 +201,20 @@ impl Library {
                                 for m in v["mangas"].as_array().into_iter().flatten() {
                                     let t = m["title"].as_str().unwrap_or_default();
                                     if !key_q.is_empty() && crate::store::Series::title_key(t) == key_q {
-                                        let mut slot = exact.lock().unwrap();
+                                        let mut slot = exact.lock().unwrap_or_else(|e| e.into_inner());
                                         if slot.is_none() {
                                             *slot = Some((src.clone(), m.clone()));
                                         }
                                         break;
-                                    } else if near.lock().unwrap().is_none() && !t.is_empty() {
-                                        *near.lock().unwrap() = Some((src.clone(), t.to_owned()));
+                                    } else if near.lock().unwrap_or_else(|e| e.into_inner()).is_none() && !t.is_empty() {
+                                        *near.lock().unwrap_or_else(|e| e.into_inner()) = Some((src.clone(), t.to_owned()));
                                     }
                                 }
                             }
                         });
                     }
                     futures::future::join_all(futs).await;
-                    let picked = exact.lock().unwrap().take();
+                    let picked = exact.lock().unwrap_or_else(|e| e.into_inner()).take();
                     if let Some((src, manga)) = picked {
                         let title = manga["title"].as_str().unwrap_or(&q).to_string();
                         let updated = src.call(cx, "update", json!({ "manga": manga, "chapters": [], "needsDetails": true, "needsChapters": true })).await;
@@ -242,7 +242,7 @@ impl Library {
                         });
                         results.push(format!("✓ Added from {}: {title}", src.name));
                         added += 1;
-                    } else if let Some((src, best)) = near.lock().unwrap().take() {
+                    } else if let Some((src, best)) = near.lock().unwrap_or_else(|e| e.into_inner()).take() {
                         results.push(format!("? No exact match for \"{q}\" (closest: \"{best}\" on {})", src.name));
                         missing += 1;
                     } else {

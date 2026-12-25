@@ -9,12 +9,12 @@ use std::time::Duration;
 static URL: Mutex<String> = Mutex::new(String::new());
 
 pub fn set_url(url: &str) {
-    *URL.lock().unwrap() = url.trim().trim_end_matches('/').to_string();
+    *URL.lock().unwrap_or_else(|e| e.into_inner()) = url.trim().trim_end_matches('/').to_string();
 }
 
 /// The solver's address, if one is set.
 pub fn url() -> Option<String> {
-    Some(URL.lock().unwrap().clone()).filter(|u| !u.is_empty())
+    Some(URL.lock().unwrap_or_else(|e| e.into_inner()).clone()).filter(|u| !u.is_empty())
 }
 
 /// Checks that something is listening. Byparr's /health runs a whole solve, so it's too slow for this.

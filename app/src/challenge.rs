@@ -294,7 +294,7 @@ impl Check {
                     if let Some(agent) = own_agent {
                         let _ = this.webview.evaluate_script_with_callback("navigator.userAgent", move |r| {
                             if let Ok(ua) = serde_json::from_str::<String>(&r) {
-                                *agent.lock().unwrap() = ua;
+                                *agent.lock().unwrap_or_else(|e| e.into_inner()) = ua;
                             }
                         });
                     }
@@ -307,7 +307,7 @@ impl Check {
                 if !old.iter().any(|v| !stale.contains(v)) && clear_ticks < 2 {
                     continue;
                 }
-                let passed_agent = agent.lock().unwrap().clone();
+                let passed_agent = agent.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 if passed_agent.is_empty() {
                     continue;
                 }
@@ -325,7 +325,7 @@ impl Check {
             // Closing the panel ends a sign-in, so hand over its cookies.
             let header_values = last.iter().map(|c| c.to_string()).collect();
             let _ = host.set_cookies(&url, header_values).await;
-            let signed_in_agent = agent.lock().unwrap().clone();
+            let signed_in_agent = agent.lock().unwrap_or_else(|e| e.into_inner()).clone();
             if !signed_in_agent.is_empty() {
                 let _ = host.call("setUserAgent", serde_json::json!({ "url": url, "userAgent": signed_in_agent })).await;
             }
@@ -427,7 +427,7 @@ impl Check {
             loop {
                 cx.background_executor().timer(Duration::from_millis(250)).await;
                 let open = this.update(cx, |this: &mut Check, cx| {
-                    if let Some(found) = answer.lock().unwrap().take() {
+                    if let Some(found) = answer.lock().unwrap_or_else(|e| e.into_inner()).take() {
                         this.found(found, cx);
                     }
                     // Waits a moment for the checkbox before falling back to the whole page.
@@ -437,7 +437,7 @@ impl Check {
                     }
                     let answer = answer.clone();
                     crate::webviews::read_page(&this.webview, WIDGET_JS, move |r| {
-                        *answer.lock().unwrap() = Some(serde_json::from_str(&r).ok().flatten());
+                        *answer.lock().unwrap_or_else(|e| e.into_inner()) = Some(serde_json::from_str(&r).ok().flatten());
                     });
                 });
                 if open.is_err() {

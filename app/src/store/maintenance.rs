@@ -160,7 +160,7 @@ impl Store {
             }
         }
         let path = self.dir().join(if markdown { "library-export.md" } else { "library-export.csv" });
-        std::fs::write(&path, out).map_err(|e| e.to_string())?;
+        crate::fs_util::atomic_write(&path, out).map_err(|e| e.to_string())?;
         Ok(path)
     }
 

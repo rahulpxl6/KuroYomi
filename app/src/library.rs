@@ -1346,7 +1346,7 @@ impl Library {
         let done_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let last_notify = Arc::new(std::sync::Mutex::new(Instant::now()));
         let checked = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let workers = queues.lock().unwrap().len().clamp(1, 4);
+        let workers = queues.lock().unwrap_or_else(|e| e.into_inner()).len().clamp(1, 4);
         cx.spawn(async move |this, cx| {
             let mut tasks = Vec::with_capacity(workers);
             for _ in 0..workers {
@@ -1359,7 +1359,7 @@ impl Library {
                         if cancel_flag.load(std::sync::atomic::Ordering::Relaxed) {
                             break;
                         }
-                        let batch = queues.lock().unwrap().pop_front();
+                        let batch = queues.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
                         let Some(batch) = batch else { break };
                         for (idx_in_batch, (source, manga, existing_chapters)) in batch.into_iter().enumerate() {
                             if cancel_flag.load(std::sync::atomic::Ordering::Relaxed) {
@@ -1380,7 +1380,7 @@ impl Library {
                             };
                             let done = done_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                             let should_notify = {
-                                let mut prev = last_notify.lock().unwrap();
+                                let mut prev = last_notify.lock().unwrap_or_else(|e| e.into_inner());
                                 if done == total || prev.elapsed() >= Duration::from_millis(250) {
                                     *prev = Instant::now();
                                     true
@@ -1389,7 +1389,7 @@ impl Library {
                                 }
                             };
                             if let Ok(chapters) = result {
-                                checked.lock().unwrap().push(LibraryOptions::series_key(&source.id, manga["url"].as_str().unwrap_or_default()));
+                                checked.lock().unwrap_or_else(|e| e.into_inner()).push(LibraryOptions::series_key(&source.id, manga["url"].as_str().unwrap_or_default()));
                                 let unchanged = chapters.len() == existing_chapters.len()
                                     && chapters.iter().zip(existing_chapters.iter()).all(|(a, b)| {
                                         a["url"] == b["url"] && a["name"] == b["name"] && a["dateUpload"] == b["dateUpload"]
@@ -1447,7 +1447,7 @@ impl Library {
             }
             futures::future::join_all(tasks).await;
             let _ = this.update(cx, |this, cx| {
-                let keys = std::mem::take(&mut *checked.lock().unwrap());
+                let keys = std::mem::take(&mut *checked.lock().unwrap_or_else(|e| e.into_inner()));
                 let cancelled = cancel_flag.load(std::sync::atomic::Ordering::Relaxed);
                 let now = now_ms();
                 if !keys.is_empty() {

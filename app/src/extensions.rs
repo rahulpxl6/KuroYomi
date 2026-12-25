@@ -404,7 +404,7 @@ pub fn install_local(local: &Local, icon: &str, data_dir: &Path) -> Result<PathB
     let icon_file = jar.with_extension("icon");
     let _ = std::fs::remove_file(&icon_file);
     if !icon.trim().is_empty() {
-        std::fs::write(icon_file, icon.trim()).map_err(|e| e.to_string())?;
+        crate::fs_util::atomic_write(&icon_file, icon.trim()).map_err(|e| e.to_string())?;
     }
     finish(&local.pkg, &jar, &local.key, data_dir)
 }
@@ -428,13 +428,12 @@ fn jar_path(data_dir: &Path, pkg: &str, version: &str) -> Result<PathBuf, String
 }
 
 fn write_jar(jar: &Path, bytes: &[u8]) -> Result<(), String> {
-    let tmp = jar.with_extension("part");
-    std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, jar)).map_err(|e| e.to_string())
+    crate::fs_util::atomic_write(jar, bytes).map_err(|e| e.to_string())
 }
 
 fn finish(pkg: &str, jar: &Path, key: &str, data_dir: &Path) -> Result<PathBuf, String> {
     let _ = std::fs::remove_file(jar.with_extension("removed"));
-    std::fs::write(jar.with_extension("key"), key).map_err(|e| e.to_string())?;
+    crate::fs_util::atomic_write(&jar.with_extension("key"), key).map_err(|e| e.to_string())?;
     for (p, other) in installed(data_dir) {
         if p == pkg && other != jar {
             remove(&other);
@@ -446,7 +445,7 @@ fn finish(pkg: &str, jar: &Path, key: &str, data_dir: &Path) -> Result<PathBuf, 
 fn remove(jar: &Path) {
     // Windows can't delete a jar the host has open, so it's marked here and swept at the next start
     if std::fs::remove_file(jar).is_err() && jar.exists() {
-        let _ = std::fs::write(jar.with_extension("removed"), "");
+        let _ = crate::fs_util::atomic_write(&jar.with_extension("removed"), b"");
     } else {
         let _ = std::fs::remove_file(jar.with_extension("removed"));
     }

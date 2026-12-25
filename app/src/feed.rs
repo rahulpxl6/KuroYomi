@@ -109,7 +109,7 @@ impl Feed {
         let queue: Arc<Mutex<VecDeque<(usize, Source, bool)>>> = Arc::new(Mutex::new(
             sources.into_iter().enumerate().map(|(i, (s, lat))| (i, s, lat)).collect(),
         ));
-        let workers = queue.lock().unwrap().len().clamp(1, MAX_CONCURRENT);
+        let workers = queue.lock().unwrap_or_else(|e| e.into_inner()).len().clamp(1, MAX_CONCURRENT);
         cx.spawn(async move |this, cx| {
             let mut tasks = Vec::with_capacity(workers);
             for _ in 0..workers {
@@ -117,7 +117,7 @@ impl Feed {
                 let mut cx = cx.clone();
                 tasks.push(async move {
                     loop {
-                        let next = queue.lock().unwrap().pop_front();
+                        let next = queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
                         let Some((i, source, supports_latest)) = next else { break };
                         let op = if supports_latest { "latest" } else { "popular" };
                         let result = source.call(&mut cx, op, json!({ "page": 1 })).await;

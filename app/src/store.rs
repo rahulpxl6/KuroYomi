@@ -1395,7 +1395,7 @@ impl Store {
         }
         db.checkpoint_and_close();
         remove_wal_files(db_path);
-        if std::fs::rename(&staging, db_path).is_err() {
+        if crate::fs_util::rename_retry(&staging, db_path).is_err() {
             let _ = std::fs::remove_file(&staging);
             return Some(data);
         }
@@ -1403,7 +1403,7 @@ impl Store {
         match db.load() {
             Ok(Some(stored)) => {
                 if set_aside {
-                    let _ = std::fs::rename(src, src.with_extension("json.pre-sqlite"));
+                    let _ = crate::fs_util::rename_retry(src, &src.with_extension("json.pre-sqlite"));
                 }
                 Some(stored)
             }
@@ -1480,7 +1480,7 @@ impl Store {
         std::fs::copy(&backup, &tmp).ok()?;
         db.checkpoint_and_close();
         remove_wal_files(db_path);
-        if std::fs::rename(&tmp, db_path).is_err() {
+        if crate::fs_util::rename_retry(&tmp, db_path).is_err() {
             let _ = std::fs::remove_file(&tmp);
             return None;
         }
@@ -1512,7 +1512,7 @@ impl Store {
         for (from, to) in [("db", "db.broken"), ("db-wal", "db.broken-wal"), ("db-shm", "db.broken-shm")] {
             let to = db_path.with_extension(to);
             let _ = std::fs::remove_file(&to);
-            let _ = std::fs::rename(db_path.with_extension(from), to);
+            let _ = crate::fs_util::rename_retry(&db_path.with_extension(from), &to);
         }
     }
 
@@ -1833,9 +1833,7 @@ impl Store {
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let secs = now_ms() / 1000;
         let dest = dir.join(format!("kuroyomi-{secs}.tachibk"));
-        let tmp = dest.with_extension("tachibk.tmp");
-        if let Err(e) = std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, &dest)) {
-            let _ = std::fs::remove_file(&tmp);
+        if let Err(e) = crate::fs_util::atomic_write(&dest, bytes) {
             return Err(format!("{}: {e}", dest.display()));
         }
         if let Ok(entries) = std::fs::read_dir(&dir) {

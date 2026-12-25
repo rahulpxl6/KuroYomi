@@ -38,7 +38,7 @@ const MAX_PATH_BUDGET: usize = 248 - 16;
 
 pub fn set_dir(dir: PathBuf) {
     let _ = DEFAULT.set(dir.clone());
-    *DIR.write().unwrap() = Some(dir);
+    *DIR.write().unwrap_or_else(|e| e.into_inner()) = Some(dir);
 }
 
 pub fn default_dir() -> Option<PathBuf> {
@@ -47,7 +47,7 @@ pub fn default_dir() -> Option<PathBuf> {
 
 /// Applies the saved settings. An empty folder means the default one.
 pub fn apply(folder: &str, format: Format) {
-    *DIR.write().unwrap() = if folder.is_empty() { default_dir() } else { Some(crate::portable::resolve(folder)) };
+    *DIR.write().unwrap_or_else(|e| e.into_inner()) = if folder.is_empty() { default_dir() } else { Some(crate::portable::resolve(folder)) };
     CBZ.store(format == Format::Cbz, Ordering::Relaxed);
     DISK_GEN.fetch_add(1, Ordering::Relaxed);
 }
@@ -111,7 +111,7 @@ pub fn reindex() -> usize {
 }
 
 pub fn dir() -> Option<PathBuf> {
-    DIR.read().unwrap().clone()
+    DIR.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 fn is_windows_reserved(name: &str) -> bool {
@@ -323,7 +323,7 @@ fn extract_with_limits(archive: &Path, out: &Path, max_entry: u64, max_total: u6
         };
         total = total.saturating_add(copied);
     }
-    if std::fs::rename(&part, out).is_err() {
+    if crate::fs_util::rename_retry(&part, out).is_err() {
         let _ = std::fs::remove_dir_all(&part);
         return None;
     }
@@ -443,10 +443,7 @@ fn remember_in_dir(dir: &Path, manga: &Value, chapter: &Value) {
     let mut chapters: Vec<Value> = chapters.into_iter().filter(|c| c["url"] != chapter["url"]).collect();
     chapters.push(chapter.clone());
     saved["chapters"] = Value::Array(chapters);
-    let tmp = dir.join(format!("{SIDECAR}.tmp"));
-    if std::fs::write(&tmp, saved.to_string()).and_then(|_| std::fs::rename(&tmp, &path)).is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
+    let _ = crate::fs_util::atomic_write(&path, saved.to_string());
 }
 
 /// Keeps the series' details and its downloaded chapters next to the files, so they can be browsed without the extension.
@@ -862,7 +859,7 @@ async fn download(job: &Job, this: &gpui::WeakEntity<Downloads>, cx: &mut AsyncA
                         let bytes = wcx.background_executor().spawn(async move { maybe_compress_page(bytes) }).await;
                         let ext = image::guess_format(&bytes).ok().and_then(|f| f.extensions_str().first().copied()).ok_or("A page isn't an image")?;
                         let file = wtmp.join(format!("{stem}.{ext}"));
-                        wcx.background_executor().spawn(async move { std::fs::write(file, bytes) }).await.map_err(|e| e.to_string())
+                        wcx.background_executor().spawn(async move { crate::fs_util::atomic_write(&file, bytes) }).await.map_err(|e| e.to_string())
                     }
                     .await;
                     if let Err(e) = fetched {
@@ -895,13 +892,13 @@ async fn download(job: &Job, this: &gpui::WeakEntity<Downloads>, cx: &mut AsyncA
         cx.background_executor()
             .spawn(async move {
                 pack(&tmp, &part)?;
-                std::fs::rename(&part, &archive).map_err(|e| e.to_string())?;
+                crate::fs_util::rename_retry(&part, &archive).map_err(|e| e.to_string())?;
                 let _ = std::fs::remove_dir_all(&tmp);
                 Ok::<_, String>(())
             })
             .await?;
     } else {
-        std::fs::rename(&tmp, &done).map_err(|e| e.to_string())?;
+        crate::fs_util::rename_retry(&tmp, &done).map_err(|e| e.to_string())?;
     }
     remember(job);
     Ok(())

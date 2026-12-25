@@ -52,11 +52,11 @@ pub fn set_custom_themes(json: &str) {
     } else {
         serde_json::from_str(json).unwrap_or_default()
     };
-    *CUSTOM_THEMES.write().unwrap() = parsed;
+    *CUSTOM_THEMES.write().unwrap_or_else(|e| e.into_inner()) = parsed;
 }
 
 pub fn custom_themes() -> Vec<CustomTheme> {
-    CUSTOM_THEMES.read().unwrap().clone()
+    CUSTOM_THEMES.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 pub fn parse_hex_color(s: &str) -> Option<u32> {
@@ -399,7 +399,7 @@ pub fn set_pure_black(on: bool) {
 }
 
 pub fn apply(theme_id: &str, accent_id: &str) {
-    let custom = CUSTOM_THEMES.read().unwrap().iter().find(|c| c.id == theme_id).cloned();
+    let custom = CUSTOM_THEMES.read().unwrap_or_else(|e| e.into_inner()).iter().find(|c| c.id == theme_id).cloned();
     let (is_l, mut bg_c, mut panel_c, mut surf_c, mut hov_c, mut bdr_c, mut rule_c, mut line_c, txt_c, body_c, mut_c, fnt_c, acc_c, acct_c, wash_c) = if let Some(c) = custom {
         (c.is_light, c.bg, c.panel_bg, c.surface, c.hover, c.border, c.rule, c.line, c.text, c.body, c.muted, c.faint, c.accent, c.accent_text, c.wash)
     } else {

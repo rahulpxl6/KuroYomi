@@ -199,7 +199,7 @@ pub fn write_comic_info_xml(dir: &Path, info: &ComicInfo) -> Result<PathBuf, Str
     push("Day", day_str.as_deref());
     xml.push_str("</ComicInfo>\n");
     let path = dir.join("ComicInfo.xml");
-    std::fs::write(&path, xml).map_err(|e| e.to_string())?;
+    crate::fs_util::atomic_write(&path, xml).map_err(|e| e.to_string())?;
     Ok(path)
 }
 
@@ -225,7 +225,7 @@ pub fn save_custom_cover(series_dir: &Path, source_image: &Path) -> Result<PathB
     }
     let tmp = series_dir.join(format!(".cover.{ext}.tmp"));
     let _ = std::fs::remove_file(&tmp);
-    if let Err(e) = std::fs::copy(source_image, &tmp).and_then(|_| std::fs::rename(&tmp, &dest)) {
+    if let Err(e) = std::fs::copy(source_image, &tmp).and_then(|_| crate::fs_util::rename_retry(&tmp, &dest)) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e.to_string());
     }

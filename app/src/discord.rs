@@ -12,17 +12,20 @@ enum Msg {
     Shutdown(mpsc::Sender<()>),
 }
 
-static TX: OnceLock<Sender<Msg>> = OnceLock::new();
+static TX: OnceLock<Option<Sender<Msg>>> = OnceLock::new();
 
-fn sender() -> &'static Sender<Msg> {
+fn sender() -> Option<&'static Sender<Msg>> {
     TX.get_or_init(|| {
         let (tx, rx) = mpsc::channel::<Msg>();
-        std::thread::Builder::new()
-            .name("discord-rpc".into())
-            .spawn(move || worker(rx))
-            .ok();
-        tx
+        match std::thread::Builder::new().name("discord-rpc".into()).spawn(move || worker(rx)) {
+            Ok(_) => Some(tx),
+            Err(e) => {
+                tracing::warn!(target: "discord", "could not start discord-rpc thread: {e}");
+                None
+            }
+        }
     })
+    .as_ref()
 }
 
 pub fn update(enabled: bool, client_id: &str, title: &str, chapter: &str) {
@@ -31,27 +34,32 @@ pub fn update(enabled: bool, client_id: &str, title: &str, chapter: &str) {
         clear();
         return;
     }
-    let _ = sender().send(Msg::Set {
-        client_id: client_id.to_owned(),
-        title: title.to_owned(),
-        chapter: chapter.to_owned(),
-    });
+    if let Some(tx) = sender() {
+        let _ = tx.send(Msg::Set {
+            client_id: client_id.to_owned(),
+            title: title.to_owned(),
+            chapter: chapter.to_owned(),
+        });
+    }
 }
 
 pub fn clear() {
-    if let Some(tx) = TX.get() {
+    if let Some(Some(tx)) = TX.get() {
         let _ = tx.send(Msg::Clear);
     }
 }
 
 /// Drains queued Clear/activity updates and waits briefly for the worker to exit without hanging Quit.
 pub fn flush() {
-    let Some(tx) = TX.get() else { return };
+    let Some(Some(tx)) = TX.get() else { return };
     let (done_tx, done_rx) = mpsc::channel();
     if tx.send(Msg::Shutdown(done_tx)).is_ok() {
         let _ = done_rx.recv_timeout(std::time::Duration::from_millis(500));
     }
 }
+
+const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
+const MAX_DRAIN_BYTES: usize = 16 * 1024 * 1024;
 
 fn frame(opcode: u32, payload: &str) -> Vec<u8> {
     let bytes = payload.as_bytes();
@@ -62,27 +70,93 @@ fn frame(opcode: u32, payload: &str) -> Vec<u8> {
     buf
 }
 
-fn send_frame<S: Read + Write>(sock: &mut S, opcode: u32, payload: &str) -> std::io::Result<()> {
-    sock.write_all(&frame(opcode, payload))?;
-    sock.flush()?;
+fn drain_reply<S: Read>(sock: &mut S) -> std::io::Result<()> {
     let mut hdr = [0u8; 8];
-    if sock.read_exact(&mut hdr).is_ok() {
-        let len = u32::from_le_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]) as usize;
-        if len <= 64 * 1024 {
-            let mut drain = vec![0u8; len];
-            let _ = sock.read_exact(&mut drain);
-        }
+    sock.read_exact(&mut hdr)?;
+    let len = u32::from_le_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]) as usize;
+    if len > MAX_DRAIN_BYTES {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "discord IPC frame too large"));
+    }
+    let mut rem = len;
+    let mut scratch = [0u8; 4096];
+    while rem > 0 {
+        let take = rem.min(scratch.len());
+        sock.read_exact(&mut scratch[..take])?;
+        rem -= take;
     }
     Ok(())
 }
 
+fn send_frame<S: Read + Write>(sock: &mut S, opcode: u32, payload: &str) -> std::io::Result<()> {
+    sock.write_all(&frame(opcode, payload))?;
+    sock.flush()?;
+    drain_reply(sock)
+}
+
 #[cfg(windows)]
-fn connect() -> Option<std::fs::File> {
+struct WinPipe {
+    file: std::fs::File,
+}
+
+#[cfg(windows)]
+impl WinPipe {
+    fn wait_readable(&self, deadline: std::time::Instant) -> std::io::Result<()> {
+        use std::os::windows::io::AsRawHandle;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn PeekNamedPipe(
+                h_named_pipe: *mut std::ffi::c_void,
+                lp_buffer: *mut std::ffi::c_void,
+                n_buffer_size: u32,
+                lp_bytes_read: *mut u32,
+                lp_total_bytes_avail: *mut u32,
+                lp_bytes_left_this_message: *mut u32,
+            ) -> i32;
+        }
+        let handle = self.file.as_raw_handle();
+        loop {
+            let mut avail = 0u32;
+            let ok = unsafe { PeekNamedPipe(handle, std::ptr::null_mut(), 0, std::ptr::null_mut(), &mut avail, std::ptr::null_mut()) };
+            if ok == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if avail > 0 {
+                return Ok(());
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "discord IPC read timed out"));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Read for WinPipe {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.wait_readable(std::time::Instant::now() + READ_TIMEOUT)?;
+        self.file.read(buf)
+    }
+}
+
+#[cfg(windows)]
+impl Write for WinPipe {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.file.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
+}
+
+#[cfg(windows)]
+fn connect() -> Option<WinPipe> {
     use std::fs::OpenOptions;
     for i in 0..10 {
         let path = format!(r"\\.\pipe\discord-ipc-{i}");
         if let Ok(file) = OpenOptions::new().read(true).write(true).open(path) {
-            return Some(file);
+            return Some(WinPipe { file });
         }
     }
     None
@@ -97,12 +171,21 @@ fn connect() -> Option<std::os::unix::net::UnixStream> {
     for i in 0..10 {
         let path = format!("{dir}/discord-ipc-{i}");
         if let Ok(stream) = std::os::unix::net::UnixStream::connect(path) {
-            let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(500)));
-            let _ = stream.set_write_timeout(Some(std::time::Duration::from_millis(500)));
+            let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
+            let _ = stream.set_write_timeout(Some(READ_TIMEOUT));
             return Some(stream);
         }
     }
     None
+}
+
+fn handshake(client_id: &str) -> Option<impl Read + Write + use<>> {
+    let mut s = connect()?;
+    let payload = json!({ "v": 1, "client_id": client_id }).to_string();
+    if send_frame(&mut s, 0, &payload).is_err() {
+        return None;
+    }
+    Some(s)
 }
 
 fn worker(rx: mpsc::Receiver<Msg>) {
@@ -130,12 +213,10 @@ fn worker(rx: mpsc::Receiver<Msg>) {
             if active_id.is_empty() {
                 continue;
             }
-            let Some(mut s) = connect() else { continue };
-            let handshake = json!({ "v": 1, "client_id": active_id }).to_string();
-            if send_frame(&mut s, 0, &handshake).is_err() {
+            sock = handshake(&active_id);
+            if sock.is_none() {
                 continue;
             }
-            sock = Some(s);
         }
         nonce += 1;
         let payload = match msg {
@@ -170,22 +251,42 @@ fn worker(rx: mpsc::Receiver<Msg>) {
             Msg::Shutdown(_) => unreachable!(),
         }
         .to_string();
-        if let Some(s) = sock.as_mut()
-            && send_frame(s, 1, &payload).is_err()
-        {
+        let failed = match sock.as_mut() {
+            Some(s) => send_frame(s, 1, &payload).is_err(),
+            None => true,
+        };
+        if failed {
             sock = None;
+            // Retry once on a fresh connection in case Discord restarted or closed an idle pipe.
+            if let Some(mut fresh) = handshake(&active_id)
+                && send_frame(&mut fresh, 1, &payload).is_ok()
+            {
+                sock = Some(fresh);
+            }
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::frame;
+    use super::{drain_reply, frame};
+    use std::io::Cursor;
 
     #[test]
     fn encodes_ipc_header_little_endian() {
         let out = frame(1, "{}");
         assert_eq!(&out[..8], &[1, 0, 0, 0, 2, 0, 0, 0]);
         assert_eq!(&out[8..], b"{}");
+    }
+
+    #[test]
+    fn drains_large_payload_without_desyncing_next_frame() {
+        let big = "x".repeat(96 * 1024);
+        let mut wire = frame(1, &big);
+        wire.extend_from_slice(&frame(1, "ok"));
+        let mut cursor = Cursor::new(wire);
+        drain_reply(&mut cursor).unwrap();
+        drain_reply(&mut cursor).unwrap();
+        assert_eq!(cursor.position() as usize, cursor.get_ref().len());
     }
 }

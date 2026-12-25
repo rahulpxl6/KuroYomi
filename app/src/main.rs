@@ -16,6 +16,7 @@ mod extensions;
 mod feed;
 mod filters;
 mod fonts;
+mod fs_util;
 mod gdrive;
 mod global;
 mod history;
@@ -388,23 +389,40 @@ struct UpdateKey {
     url: String,
     needs_details: bool,
     needs_chapters: bool,
-    has_chapters: bool,
+    chapters_hash: u64,
+}
+
+fn fnv1a_value(v: &Value) -> u64 {
+    const OFFSET: u64 = 0xcbf29ce484222325;
+    const PRIME: u64 = 0x100000001b3;
+    let bytes = serde_json::to_vec(v).unwrap_or_default();
+    let mut hash = OFFSET;
+    for b in bytes {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(PRIME);
+    }
+    hash
 }
 
 fn update_key(op: &str, params: &Value) -> Option<UpdateKey> {
     if op != "update" {
         return None;
     }
+    let chapters_hash = match params["chapters"].as_array() {
+        Some(a) if !a.is_empty() => fnv1a_value(&params["chapters"]),
+        _ => 0,
+    };
     Some(UpdateKey {
         source: params["source"].as_str()?.to_string(),
         url: params["manga"]["url"].as_str()?.to_string(),
         needs_details: params["needsDetails"].as_bool().unwrap_or(true),
         needs_chapters: params["needsChapters"].as_bool().unwrap_or(true),
-        has_chapters: params["chapters"].as_array().is_some_and(|a| !a.is_empty()),
+        chapters_hash,
     })
 }
 
-type UpdateWaiters = HashMap<UpdateKey, Vec<futures::channel::oneshot::Sender<Result<Value, String>>>>;
+type UpdateResult = Result<Arc<Value>, String>;
+type UpdateWaiters = HashMap<UpdateKey, Vec<futures::channel::oneshot::Sender<UpdateResult>>>;
 
 static INFLIGHT_UPDATES: LazyLock<Mutex<UpdateWaiters>> = LazyLock::new(Mutex::default);
 
@@ -413,7 +431,11 @@ struct UpdateGuard(Option<UpdateKey>);
 impl Drop for UpdateGuard {
     fn drop(&mut self) {
         if let Some(key) = self.0.take() {
-            INFLIGHT_UPDATES.lock().unwrap().remove(&key);
+            if let Some(waiters) = INFLIGHT_UPDATES.lock().unwrap_or_else(|e| e.into_inner()).remove(&key) {
+                for tx in waiters {
+                    let _ = tx.send(Err("Series update was interrupted".into()));
+                }
+            }
         }
     }
 }
@@ -422,33 +444,45 @@ async fn call_raw(host: &Arc<Host>, cx: &mut AsyncApp, op: &str, params: Value) 
     let Some(key) = update_key(op, &params) else {
         return call_raw_inner(host, cx, op, params).await;
     };
-    loop {
-        let rx = {
-            let mut map = INFLIGHT_UPDATES.lock().unwrap();
-            if let Some(waiters) = map.get_mut(&key) {
-                let (tx, rx) = futures::channel::oneshot::channel();
-                waiters.push(tx);
-                Some(rx)
-            } else {
-                map.insert(key.clone(), Vec::new());
-                None
-            }
+    let rx = {
+        let mut map = INFLIGHT_UPDATES.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(waiters) = map.get_mut(&key) {
+            let (tx, rx) = futures::channel::oneshot::channel();
+            waiters.push(tx);
+            Some(rx)
+        } else {
+            map.insert(key.clone(), Vec::new());
+            None
+        }
+    };
+    if let Some(rx) = rx {
+        return match rx.await {
+            Ok(Ok(shared)) => Ok(Arc::try_unwrap(shared).unwrap_or_else(|a| (*a).clone())),
+            Ok(Err(e)) => Err(e),
+            Err(_) => Err("Series update was interrupted".into()),
         };
-        if let Some(rx) = rx {
-            if let Ok(res) = rx.await {
-                return res;
-            }
-            continue;
-        }
-        let mut guard = UpdateGuard(Some(key.clone()));
-        let res = call_raw_inner(host, cx, op, params).await;
-        guard.0 = None;
-        if let Some(waiters) = INFLIGHT_UPDATES.lock().unwrap().remove(&key) {
-            for tx in waiters {
-                let _ = tx.send(res.clone());
-            }
-        }
+    }
+    let mut guard = UpdateGuard(Some(key.clone()));
+    let res = call_raw_inner(host, cx, op, params).await;
+    guard.0 = None;
+    let waiters = INFLIGHT_UPDATES.lock().unwrap_or_else(|e| e.into_inner()).remove(&key).unwrap_or_default();
+    if waiters.is_empty() {
         return res;
+    }
+    match res {
+        Ok(val) => {
+            let shared = Arc::new(val);
+            for tx in waiters {
+                let _ = tx.send(Ok(Arc::clone(&shared)));
+            }
+            Ok(Arc::try_unwrap(shared).unwrap_or_else(|a| (*a).clone()))
+        }
+        Err(err) => {
+            for tx in waiters {
+                let _ = tx.send(Err(err.clone()));
+            }
+            Err(err)
+        }
     }
 }
 
@@ -538,12 +572,15 @@ mod tests {
         };
         assert!(super::update_key("pages", &req(None, vec![])).is_none());
         let a = super::update_key("update", &req(None, vec!["/c1"])).unwrap();
-        let b = super::update_key("update", &req(Some(true), vec!["/c1", "/c2"])).unwrap();
+        let b = super::update_key("update", &req(Some(true), vec!["/c1"])).unwrap();
+        let diff_chs = super::update_key("update", &req(Some(true), vec!["/c1", "/c2"])).unwrap();
         let c = super::update_key("update", &req(Some(false), vec!["/c1"])).unwrap();
         let d = super::update_key("update", &req(Some(true), vec![])).unwrap();
         assert_eq!(a, b);
+        assert_ne!(a, diff_chs);
         assert_ne!(a, c);
         assert_ne!(a, d);
+        assert_eq!(d.chapters_hash, 0);
     }
 
     #[test]
@@ -729,6 +766,7 @@ struct Root {
     lock_busy: bool,
     lock_failures: u32,
     lock_retry_at: Option<std::time::Instant>,
+    legacy_data_notice: Option<String>,
     host_handle: Arc<Host>,
     data_dir: PathBuf,
     root_hwnd: Option<isize>,
@@ -786,15 +824,6 @@ impl Root {
         let store = cx.new(|_| store);
         sync::run(store.clone(), cx);
         set_zoom(store.read(cx).zoom());
-        theme::set_custom_themes(&store.read(cx).prefs().custom_themes_json);
-        theme::set_pure_black(store.read(cx).prefs().pure_black);
-        theme::apply(&store.read(cx).prefs().theme, &store.read(cx).prefs().accent);
-        app_icon::configure(
-            &store.read(cx).prefs().app_icon_mode,
-            &store.read(cx).prefs().app_icon_shape,
-            &store.read(cx).prefs().app_icon_glyph,
-            store.read(cx).prefs().app_icon_fixed_accent,
-        );
         app_icon::apply_to_window(window);
         downloads::apply(&store.read(cx).prefs().download_dir, store.read(cx).prefs().download_format);
         downloads::set_concurrency(store.read(cx).prefs().download_concurrency);
@@ -1037,6 +1066,7 @@ impl Root {
             lock_busy: false,
             lock_failures: 0,
             lock_retry_at: None,
+            legacy_data_notice: LEGACY_FALLBACK_NOTE.get().cloned(),
             host_handle,
             data_dir,
             root_hwnd: security::window_hwnd(window),
@@ -1723,6 +1753,7 @@ impl Root {
 
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        app_icon::drain_dropped_images(window, cx);
         let page = self.page(window, cx);
         titlebar::wrap(page, window)
     }
@@ -1804,7 +1835,7 @@ impl Root {
                 .children(self.shortcuts_modal(cx))
                 .children(self.check.clone())
                 .children(self.ext_check.as_ref().map(|c| c.1.clone()))
-                .children(self.lock_overlay(cx));
+                .children(self.lock_overlay(window, cx));
         }
         let screen: AnyElement = match self.tab {
             _ if self.migrate.is_some() => self.migrate.as_ref().unwrap().0.clone().into_any_element(),
@@ -1842,7 +1873,7 @@ impl Root {
             PANEL.store(0f32.to_bits(), Ordering::Relaxed);
         }
         root.track_focus(&self.focus)
-            .child(self.sidebar(cx))
+            .child(self.sidebar(window, cx))
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
                 this.touch_activity();
                 if ev.keystroke.key != "escape" {
@@ -1878,6 +1909,42 @@ impl Root {
             .children(self.ext_check.as_ref().map(|c| c.1.clone()))
             .children(self.ext_settings.as_ref().map(|c| c.0.clone()))
             .children((!self.check.iter().chain(self.ext_check.iter().map(|c| &c.1)).any(|c| c.read(cx).is_open())).then(|| self.banner.clone()))
+            .when_some(self.legacy_data_notice.clone(), |d, note| {
+                d.child(
+                    div()
+                        .id("legacy-data-notice")
+                        .absolute()
+                        .left(u(20.))
+                        .bottom(u(20.))
+                        .max_w(u(480.))
+                        .px(u(14.))
+                        .py(u(10.))
+                        .rounded(u(10.))
+                        .bg(rgb(theme::surface()))
+                        .border_1()
+                        .border_color(rgb(theme::line()))
+                        .shadow_lg()
+                        .flex()
+                        .items_center()
+                        .gap(u(12.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(u(12.))
+                                .text_color(rgb(theme::body()))
+                                .child(note),
+                        )
+                        .child(
+                            ui::action_button("legacy-data-dismiss", "Dismiss", ui::ButtonTone::Secondary)
+                                .h(u(26.))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.legacy_data_notice = None;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            })
             .when_some(self.library.read(cx).checking(), |d, (done, total)| {
                 let pct = if total > 0 { (done as f32 / total as f32).clamp(0., 1.) } else { 0. };
                 d.child(
@@ -1947,10 +2014,10 @@ impl Root {
                         ),
                 )
             })
-            .children(self.lock_overlay(cx))
+            .children(self.lock_overlay(window, cx))
     }
 
-    fn lock_overlay(&self, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
+    fn lock_overlay(&self, window: &Window, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
         if !self.locked {
             return None;
         }
@@ -2016,7 +2083,7 @@ impl Root {
                                         .items_center()
                                         .gap(u(10.))
                                         .child(
-                                            gpui::img(app_icon::active_image(128))
+                                            gpui::img(app_icon::active_image(app_icon::phys_px(68., window)))
                                                 .flex_none()
                                                 .size(u(68.)),
                                         )
@@ -2174,12 +2241,20 @@ impl Root {
     }
 }
 
+static LEGACY_FALLBACK_NOTE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
 fn resolve_data_dir(new_dir: PathBuf, legacy_dir: PathBuf) -> PathBuf {
     if !new_dir.exists() && legacy_dir.exists() {
-        match std::fs::rename(&legacy_dir, &new_dir) {
+        match crate::fs_util::rename_retry(&legacy_dir, &new_dir) {
             Ok(()) => return new_dir,
             Err(e) => {
-                diag::record(1, "data", &format!("Could not move {} to {}: {e}; using legacy folder for now.", legacy_dir.display(), new_dir.display()));
+                let msg = format!(
+                    "Could not migrate {} to {} ({e}); using legacy folder for now.",
+                    legacy_dir.display(),
+                    new_dir.display()
+                );
+                diag::record(1, "data", &msg);
+                let _ = LEGACY_FALLBACK_NOTE.set(msg);
                 return legacy_dir;
             }
         }
@@ -2187,24 +2262,41 @@ fn resolve_data_dir(new_dir: PathBuf, legacy_dir: PathBuf) -> PathBuf {
     new_dir
 }
 
-fn data_dir() -> PathBuf {
+#[cfg(windows)]
+fn windows_roaming_appdata() -> Option<PathBuf> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_RoamingAppData, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+    unsafe {
+        let raw = SHGetKnownFolderPath(&FOLDERID_RoamingAppData, KF_FLAG_DEFAULT, None).ok()?;
+        let path = raw.to_string().ok();
+        CoTaskMemFree(Some(raw.as_ptr().cast()));
+        path.filter(|s| !s.is_empty()).map(PathBuf::from)
+    }
+}
+
+fn data_dir() -> Result<PathBuf, String> {
     if let Some(dir) = std::env::var_os("KUROYOMI_DATA").or_else(|| std::env::var_os("NANO_DATA")) {
-        return dir.into();
+        return Ok(dir.into());
     }
     if let Some(dir) = portable::data() {
-        return dir;
+        return Ok(dir);
     }
-    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
     // Separate from upstream NanoYomi so running both never shares or modifies the other's library.
     let (new_dir, legacy_dir) = if cfg!(target_os = "macos") {
+        let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from).ok_or("HOME environment variable is not set.")?;
         (home.join("Library/Application Support/KuroYomi"), home.join("Library/Application Support/NanoYomiPlus"))
     } else if cfg!(windows) {
-        let appdata = PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default());
+        #[cfg(windows)]
+        let appdata = windows_roaming_appdata().or_else(|| std::env::var_os("APPDATA").filter(|v| !v.is_empty()).map(PathBuf::from));
+        #[cfg(not(windows))]
+        let appdata: Option<PathBuf> = None;
+        let appdata = appdata.ok_or("Could not locate the Windows Roaming AppData folder.")?;
         (appdata.join("KuroYomi"), appdata.join("NanoYomiPlus"))
     } else {
+        let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from).ok_or("HOME environment variable is not set.")?;
         (home.join(".local/share/kuroyomi"), home.join(".local/share/nanoyomi-plus"))
     };
-    resolve_data_dir(new_dir, legacy_dir)
+    Ok(resolve_data_dir(new_dir, legacy_dir))
 }
 
 #[cfg(target_os = "linux")]
@@ -2253,7 +2345,13 @@ fn main() {
     #[cfg(target_os = "linux")]
     webkit_flags();
     portable::check();
-    let data_dir = data_dir();
+    let data_dir = match data_dir() {
+        Ok(d) => d,
+        Err(msg) => {
+            diag::show_error_dialog("KuroYomi startup failed", &msg);
+            return;
+        }
+    };
     if let Err(e) = std::fs::create_dir_all(&data_dir) {
         diag::show_error_dialog("KuroYomi startup failed", &format!("Could not create data directory {}:\n{e}", data_dir.display()));
         return;
@@ -2274,6 +2372,12 @@ fn main() {
     theme::set_custom_themes(&first.prefs().custom_themes_json);
     theme::set_pure_black(first.prefs().pure_black);
     theme::apply(&first.prefs().theme, &first.prefs().accent);
+    app_icon::configure(
+        &first.prefs().app_icon_mode,
+        &first.prefs().app_icon_shape,
+        &first.prefs().app_icon_glyph,
+        first.prefs().app_icon_fixed_accent,
+    );
     fonts::choose(&first.prefs().fonts);
     let heap_mb = first.prefs().host_heap_mb.unwrap_or_else(host::auto_heap_mb);
     let _ = host::LAUNCH_HEAP_MB.set(heap_mb);

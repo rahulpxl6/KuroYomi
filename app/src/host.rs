@@ -85,7 +85,7 @@ impl Host {
             read_stdout_loop(stdout, wv_tx, reader_pending.clone(), reader_watched);
             tracing::warn!(target: "host", "Extension host stopped. Anything it printed is above.");
             // The host died, so fail whatever's still waiting.
-            for (_, tx) in reader_pending.lock().unwrap().drain() {
+            for (_, tx) in reader_pending.lock().unwrap_or_else(|e| e.into_inner()).drain() {
                 let _ = tx.send(Err(HostError::Failed("extension host exited".into())));
             }
         });
@@ -107,13 +107,13 @@ impl Host {
         params["id"] = id.into();
         params["op"] = op.into();
         let (tx, rx) = oneshot::channel();
-        self.pending.lock().unwrap().insert(id, tx);
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).insert(id, tx);
         let written = {
-            let mut w = self.stdin.lock().unwrap();
+            let mut w = self.stdin.lock().unwrap_or_else(|e| e.into_inner());
             writeln!(w, "{params}").and_then(|_| w.flush())
         };
         if let Err(e) = written {
-            self.pending.lock().unwrap().remove(&id);
+            self.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
             return Err(HostError::Failed(format!("extension host is not running: {e}")));
         }
         rx.await.unwrap_or_else(|_| Err(HostError::Failed("extension host dropped the request".into())))
@@ -122,21 +122,21 @@ impl Host {
     /// Send the token as the request's "progress" to get its download's percent in `slot`.
     pub fn watch(&self, slot: Arc<AtomicU8>) -> u64 {
         let token = self.next_id.fetch_add(1, Ordering::Relaxed);
-        self.watched.lock().unwrap().insert(token, slot);
+        self.watched.lock().unwrap_or_else(|e| e.into_inner()).insert(token, slot);
         token
     }
 
     pub fn unwatch(&self, token: u64) {
-        self.watched.lock().unwrap().remove(&token);
+        self.watched.lock().unwrap_or_else(|e| e.into_inner()).remove(&token);
     }
 
     /// Only the first caller gets the stream.
     pub fn take_webview_requests(&self) -> Option<futures::channel::mpsc::UnboundedReceiver<Value>> {
-        self.webview_requests.lock().unwrap().take()
+        self.webview_requests.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 
     pub fn notify(&self, event: &Value) {
-        let mut w = self.stdin.lock().unwrap();
+        let mut w = self.stdin.lock().unwrap_or_else(|e| e.into_inner());
         let _ = writeln!(w, "{event}").and_then(|_| w.flush());
     }
 
@@ -197,11 +197,11 @@ fn read_stdout_loop<R: std::io::Read>(
             if msg.get("wv").is_some_and(|v| !v.is_null()) {
                 let _ = wv_tx.unbounded_send(msg);
             } else if let Some(token) = msg["progress"].as_u64() {
-                if let Some(slot) = reader_watched.lock().unwrap().get(&token) {
+                if let Some(slot) = reader_watched.lock().unwrap_or_else(|e| e.into_inner()).get(&token) {
                     slot.store(msg["pct"].as_u64().unwrap_or(0).min(100) as u8, Ordering::Relaxed);
                 }
             } else if let Some(id) = msg["id"].as_u64() {
-                if let Some(tx) = reader_pending.lock().unwrap().remove(&id) {
+                if let Some(tx) = reader_pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&id) {
                     let _ = tx.send(parse_reply(msg));
                 }
             }

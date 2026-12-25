@@ -297,7 +297,7 @@ fn install_update_for(update: &Update, os: &str, portable: bool) -> Result<Insta
         .read_to_vec()
         .map_err(|e| cleanup(e.to_string()))?;
     let file_path = stage.join(&name);
-    std::fs::write(&file_path, &bytes).map_err(|e| cleanup(e.to_string()))?;
+    crate::fs_util::atomic_write(&file_path, &bytes).map_err(|e| cleanup(e.to_string()))?;
 
     // Verify SHA-256 when `<asset>.sha256` exists on the release.
     let sha_url = format!("{asset_url}.sha256");
@@ -331,7 +331,7 @@ fn install_update_for(update: &Update, os: &str, portable: bool) -> Result<Insta
         let exe_dir = exe.parent().ok_or_else(|| cleanup("Cannot determine executable directory".into()))?;
         let ps = build_windows_script(std::process::id(), &file_path, &stage, &exe, exe_dir, kind, portable).map_err(cleanup)?;
         let script = stage.join("apply.ps1");
-        std::fs::write(&script, ps).map_err(|e| cleanup(e.to_string()))?;
+        crate::fs_util::atomic_write(&script, ps).map_err(|e| cleanup(e.to_string()))?;
         let mut cmd = std::process::Command::new("powershell");
         cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]).arg(&script);
         std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);

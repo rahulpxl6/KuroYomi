@@ -887,7 +887,7 @@ pub(crate) mod native {
 
     pub fn set_images(view: i64, wv: &WebView, allow_images: bool) {
         let blocked = !allow_images;
-        if let Some(flag) = BLOCK_IMAGES.lock().unwrap().get(&view) {
+        if let Some(flag) = BLOCK_IMAGES.lock().unwrap_or_else(|e| e.into_inner()).get(&view) {
             flag.store(blocked, Ordering::Relaxed);
             return;
         }
@@ -895,7 +895,7 @@ pub(crate) mod native {
             return;
         }
         let flag = Arc::new(AtomicBool::new(true));
-        BLOCK_IMAGES.lock().unwrap().insert(view, flag.clone());
+        BLOCK_IMAGES.lock().unwrap_or_else(|e| e.into_inner()).insert(view, flag.clone());
         let (webview, env) = (wv.webview(), wv.environment());
         let handler = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
             let Some(args) = args else { return Ok(()) };
@@ -916,7 +916,7 @@ pub(crate) mod native {
     }
 
     pub fn cleanup(view: i64) {
-        BLOCK_IMAGES.lock().unwrap().remove(&view);
+        BLOCK_IMAGES.lock().unwrap_or_else(|e| e.into_inner()).remove(&view);
     }
 
     /// Chromium otherwise slows or pauses pages in a hidden or covered window.

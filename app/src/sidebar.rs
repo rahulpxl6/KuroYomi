@@ -261,7 +261,7 @@ impl Root {
         gpui::deferred(gpui::anchored().position(at).snap_to_window_with_margin(u(8.)).child(menu)).with_priority(2).into_any_element()
     }
 
-    pub(crate) fn sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn sidebar(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let narrow = self.store.read(cx).prefs().sidebar_collapsed;
         let in_screen = self.migrate.is_none();
         let sources = self.registry.read(cx).browsable(self.store.read(cx));
@@ -460,7 +460,7 @@ impl Root {
                     .gap(u(8.))
                     .when(!narrow, |d| d.px(u(8.)))
                     .child(
-                        gpui::img(crate::app_icon::sidebar_image(128))
+                        gpui::img(crate::app_icon::sidebar_image(crate::app_icon::phys_px(26., window)))
                             .flex_none()
                             .size(u(26.)),
                     )

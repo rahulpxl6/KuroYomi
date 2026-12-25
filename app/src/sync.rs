@@ -372,8 +372,7 @@ impl Raw {
             m.push(M_CHAPTERS, c);
         }
         let path = Raw::path(dir, source, url);
-        let tmp = path.with_extension("tmp");
-        let result = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&tmp, m.encode())).and_then(|_| std::fs::rename(&tmp, &path));
+        let result = crate::fs_util::atomic_write(&path, m.encode());
         if let Err(e) = result {
             tracing::warn!(target: "sync", "save {}: {e}", path.display());
         }
@@ -998,8 +997,7 @@ async fn v1_pass(store: &Entity<Store>, cfg: &mut Config, cx: &mut gpui::AsyncAp
     let put = cx
         .background_executor()
         .spawn(async move {
-            let _ = std::fs::create_dir_all(kept.parent().unwrap_or(Path::new(".")));
-            let _ = std::fs::write(kept, &bytes);
+            let _ = crate::fs_util::atomic_write(&kept, &bytes);
             v1_put(&c, &body, &tag)
         })
         .await?;
