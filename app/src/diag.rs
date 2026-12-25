@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 const MAX_LINES: usize = 500;
@@ -16,7 +16,6 @@ static LEVEL: AtomicU8 = AtomicU8::new(2); // 0=error, 1=warn, 2=info, 3=debug
 static LOGS: LazyLock<Mutex<VecDeque<String>>> = LazyLock::new(|| Mutex::new(VecDeque::with_capacity(128)));
 static LOG_DIR: LazyLock<Mutex<Option<PathBuf>>> = LazyLock::new(|| Mutex::new(None));
 static LOG_SINK: LazyLock<Mutex<Option<RotatingSink>>> = LazyLock::new(|| Mutex::new(None));
-static IN_PANIC: AtomicBool = AtomicBool::new(false);
 
 struct RotatingSink {
     dir: PathBuf,
@@ -146,15 +145,20 @@ fn tracing_level_to_u8(level: tracing::Level) -> u8 {
     }
 }
 
-/// Initializes the rotating file logger under `log_dir` and installs the global `tracing` subscriber.
+/// Initializes the rotating file logger under `log_dir`, flushes any pre-init lines, and installs the global `tracing` subscriber.
 pub fn init_logging(log_dir: &Path) {
     if let Ok(mut d) = LOG_DIR.lock() {
         *d = Some(log_dir.to_path_buf());
     }
-    if let Ok(sink) = RotatingSink::open(log_dir.to_path_buf())
-        && let Ok(mut slot) = LOG_SINK.lock()
-    {
-        *slot = Some(sink);
+    if let Ok(mut sink) = RotatingSink::open(log_dir.to_path_buf()) {
+        if let Ok(buf) = LOGS.lock() {
+            for line in buf.iter() {
+                sink.write_line(line);
+            }
+        }
+        if let Ok(mut slot) = LOG_SINK.lock() {
+            *slot = Some(sink);
+        }
     }
     let _ = tracing::subscriber::set_global_default(KuroSubscriber);
 }
@@ -162,7 +166,15 @@ pub fn init_logging(log_dir: &Path) {
 /// Installs a global panic hook that writes a redacted crash report and shows a native error dialog.
 pub fn install_panic_hook() {
     std::panic::set_hook(Box::new(|info| {
-        if IN_PANIC.swap(true, Ordering::SeqCst) {
+        thread_local! {
+            static IN_THREAD_PANIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        }
+        let reentrant = IN_THREAD_PANIC.with(|f| {
+            let prev = f.get();
+            f.set(true);
+            prev
+        });
+        if reentrant {
             return;
         }
         let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
@@ -180,20 +192,20 @@ pub fn install_panic_hook() {
         let ts = format_iso_utc(crate::store::now_ms());
         let raw = format!("KuroYomi crash report ({ts})\nLocation: {loc}\nError: {payload}\n\nBacktrace:\n{bt}\n");
         let redacted = crate::webdav::redact_sensitive(&raw);
-        record(0, "panic", &format!("{loc}: {payload}"));
+        record_nonblocking(0, "panic", &format!("{loc}: {payload}"));
         let crash_path = write_crash_file(&redacted);
         let dialog_msg = match crash_path {
             Some(p) => format!("KuroYomi ran into a fatal error and has to close.\n\n{payload}\n({loc})\n\nCrash report saved to:\n{}", p.display()),
             None => format!("KuroYomi ran into a fatal error and has to close.\n\n{payload}\n({loc})"),
         };
         show_error_dialog("KuroYomi crashed", &dialog_msg);
-        IN_PANIC.store(false, Ordering::SeqCst);
+        IN_THREAD_PANIC.with(|f| f.set(false));
     }));
 }
 
 pub fn write_crash_file(body: &str) -> Option<PathBuf> {
     let dir = LOG_DIR
-        .lock()
+        .try_lock()
         .ok()
         .and_then(|d| d.clone())
         .unwrap_or_else(std::env::temp_dir);
@@ -272,6 +284,14 @@ pub fn set_level(pref: &str) {
 }
 
 pub fn record(level: u8, tag: &str, msg: &str) {
+    record_inner(level, tag, msg, false);
+}
+
+fn record_nonblocking(level: u8, tag: &str, msg: &str) {
+    record_inner(level, tag, msg, true);
+}
+
+fn record_inner(level: u8, tag: &str, msg: &str, nonblocking: bool) {
     if level > LEVEL.load(Ordering::Relaxed) {
         return;
     }
@@ -284,6 +304,20 @@ pub fn record(level: u8, tag: &str, msg: &str) {
     let safe = crate::webdav::redact_sensitive(&cap_line(msg));
     let ts = format_iso_utc(crate::store::now_ms());
     let line = format!("[{ts}] {lvl} {tag}: {safe}");
+    if nonblocking {
+        if let Ok(mut buf) = LOGS.try_lock() {
+            if buf.len() >= MAX_LINES {
+                buf.pop_front();
+            }
+            buf.push_back(line.clone());
+        }
+        if let Ok(mut sink) = LOG_SINK.try_lock()
+            && let Some(s) = sink.as_mut()
+        {
+            s.write_line(&line);
+        }
+        return;
+    }
     if let Ok(mut buf) = LOGS.lock() {
         if buf.len() >= MAX_LINES {
             buf.pop_front();

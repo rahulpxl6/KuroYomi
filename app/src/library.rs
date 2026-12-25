@@ -1318,7 +1318,7 @@ impl Library {
                 .filter(|s| s.in_library && s.source != crate::local::SOURCE_ID)
                 .filter(|s| match &only {
                     Some(keys) => keys.contains(&(s.source.clone(), s.url().to_string())),
-                    None => store.should_update_series(s),
+                    None => store.is_visible(crate::store::Area::Library, s, self.show_hidden_cats) && store.should_update_series(s),
                 })
                 .filter(|s| !automatic || !store.prefs().smart_updates
                     || forecast::predict(&s.manga, &s.visible(), today).is_none_or(|f| f.due <= today))
@@ -3898,7 +3898,17 @@ impl Render for Library {
                 })
                 .unzip();
             self.library_len = self.series.len();
-            self.library_new_total = self.stats.iter().map(|st| st.unread).sum();
+            // Always compute the Library sidebar badge under Area::Library so viewing Updates never leaks NSFW counts.
+            self.library_new_total = if self.updates_page {
+                store
+                    .library()
+                    .into_iter()
+                    .filter(|s| store.is_visible(crate::store::Area::Library, s, self.show_hidden_cats))
+                    .map(|s| s.stats().unread)
+                    .sum()
+            } else {
+                self.stats.iter().map(|st| st.unread).sum()
+            };
             self.dupe_count = duplicate_indices_union(&self.series[..self.library_len])
                 .iter()
                 .map(Vec::len)

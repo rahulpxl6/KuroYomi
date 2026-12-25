@@ -138,14 +138,16 @@ fn url_encode_query(s: &str) -> String {
 
 fn font_ext(url: &str) -> Option<&'static str> {
     let path = url.split(['?', '#']).next().unwrap_or(url).to_ascii_lowercase();
-    if path.ends_with(".woff2") {
-        None
-    } else if path.ends_with(".otf") {
+    let file = path.rsplit('/').next().unwrap_or(&path);
+    if path.ends_with(".otf") {
         Some("otf")
     } else if path.ends_with(".ttf") {
         Some("ttf")
+    } else if file.contains('.') {
+        // Reject explicit non-TTF/OTF extensions (.woff2, .woff, .eot, .svg, etc.).
+        None
     } else {
-        // Legacy Google Fonts URLs occasionally omit an extension; reject explicit unknown formats only.
+        // Legacy Google Fonts URLs occasionally omit an extension.
         Some("ttf")
     }
 }
@@ -193,7 +195,9 @@ fn faces(css: &str) -> Vec<Face> {
             .map(|r| format!("{:08x}", (crate::fnv(r.trim()) & 0xffff_ffff) as u32));
         if let (Some(weight), Some(raw_url)) = (parse_weight(block), block.split("url(").nth(1).and_then(|s| s.split(')').next())) {
             let lower_block = block.to_ascii_lowercase();
-            let is_woff2_fmt = lower_block.contains("format('woff2')") || lower_block.contains("format(\"woff2\")");
+            let is_woff2_fmt = lower_block.contains("format('woff2')")
+                || lower_block.contains("format(\"woff2\")")
+                || lower_block.contains("format(woff2)");
             let url = raw_url.trim().trim_matches(['\'', '"']).to_string();
             if !is_woff2_fmt && is_https_font_url(&url)
                 && let Some(ext) = font_ext(&url)
@@ -320,5 +324,10 @@ mod tests {
         assert!(super::sanitize_font_stem("   ").is_err());
         assert_eq!(super::sanitize_font_stem("IBM Plex Sans").unwrap(), "IBMPlexSans");
         assert_eq!(super::url_encode_query("A&B C+D"), "A%26B%20C%2BD");
+        assert_eq!(super::font_ext("https://fonts.gstatic.com/x.woff"), None);
+        assert_eq!(super::font_ext("https://fonts.gstatic.com/x.eot"), None);
+        assert_eq!(super::font_ext("https://fonts.gstatic.com/s/font"), Some("ttf"));
+        let css = "@font-face { font-weight: 400; src: url('https://fonts.gstatic.com/x') format(woff2); }";
+        assert!(super::faces(css).is_empty());
     }
 }

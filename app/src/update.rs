@@ -124,6 +124,9 @@ fn validate_asset_for_mode(name: &str, os: &str, portable: bool) -> Result<(), S
     if portable && lower.ends_with(".msi") {
         return Err("Cannot install an .msi update over a portable copy — download the portable archive instead.".into());
     }
+    if portable && !lower.contains("-portable.") {
+        return Err("Cannot install a non-portable package over a portable copy — download the portable archive instead.".into());
+    }
     if !portable && lower.contains("-portable.") {
         return Err("Cannot install a portable archive over an installed copy.".into());
     }
@@ -195,7 +198,10 @@ fn build_windows_script(
             "$deadline = (Get-Date).AddSeconds(20)\n",
             "while ((Get-Date) -lt $deadline) {{\n",
             "    $children = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {{\n",
-            "        $_.ProcessId -ne $PID -and $_.ExecutablePath -and $_.ExecutablePath.StartsWith($exeDirPrefix, [StringComparison]::OrdinalIgnoreCase)\n",
+            "        $_.ProcessId -ne $PID -and (\n",
+            "            $_.ParentProcessId -eq {pid} -or\n",
+            "            ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($exeDirPrefix, [StringComparison]::OrdinalIgnoreCase))\n",
+            "        )\n",
             "    }})\n",
             "    if ($children.Count -eq 0) {{ break }}\n",
             "    Start-Sleep -Milliseconds 250\n",
@@ -588,6 +594,8 @@ mod tests {
         assert!(newer_for(&port_only, &cur, "windows-x64", "windows", false).is_none());
 
         assert!(validate_asset_for_mode("kuroyomi-windows-x64.msi", "windows", true).is_err());
+        assert!(validate_asset_for_mode("kuroyomi-windows-x64.zip", "windows", true).is_err());
+        assert!(validate_asset_for_mode("kuroyomi-windows-x64.exe", "windows", true).is_err());
         assert!(validate_asset_for_mode("kuroyomi-windows-x64-portable.zip", "windows", false).is_err());
         assert!(validate_asset_for_mode("kuroyomi-windows-x64.msi", "windows", false).is_ok());
         assert!(validate_asset_for_mode("kuroyomi-windows-x64-portable.zip", "windows", true).is_ok());

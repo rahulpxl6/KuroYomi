@@ -446,9 +446,11 @@ impl Browse {
                                     cx.stop_propagation();
                                     let (s, m) = (src.clone(), quick_manga.clone());
                                     let url = m["url"].as_str().unwrap_or_default();
-                                    if this.store.read(cx).in_library(&s.id, url) {
+                                    let visible = this.store.read(cx).in_visible_library(crate::store::Area::Library, &s.id, url);
+                                    let exists = this.store.read(cx).in_library(&s.id, url);
+                                    if visible {
                                         this.store.update(cx, |store, cx| store.remove_from_library(&s.id, url, cx));
-                                    } else {
+                                    } else if !exists {
                                         crate::menu::request_add(s, m, None, cx);
                                     }
                                     cx.notify();

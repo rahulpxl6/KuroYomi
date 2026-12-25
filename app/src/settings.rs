@@ -4324,7 +4324,7 @@ impl Settings {
                         "os": std::env::consts::OS,
                         "arch": std::env::consts::ARCH,
                         "version": env!("CARGO_PKG_VERSION"),
-                        "library_count": this.store.read(cx).library().len(),
+                        "library_count": this.store.read(cx).library().into_iter().filter(|s| this.store.read(cx).is_visible(crate::store::Area::Library, s, false)).count(),
                         "theme": this.store.read(cx).prefs().theme,
                         "host_heap_mb": this.store.read(cx).prefs().host_heap_mb,
                     })
@@ -4473,7 +4473,7 @@ impl Settings {
         let update_note = s.update_note;
         let release_build = crate::update::current();
         let data_dir = s.dir();
-        let lib_count = s.library().len();
+        let lib_count = s.library().into_iter().filter(|x| s.is_visible(crate::store::Area::Library, x, false)).count();
 
         let hero = div()
             .w_full()

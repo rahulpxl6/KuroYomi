@@ -186,10 +186,12 @@ impl GlobalSearch {
                         let (in_lib, is_merged) = {
                             let st = self.store.read(cx);
                             let in_lib = st.in_visible_library(crate::store::Area::Library, &source.id, murl);
-                            let key = crate::store::LibraryOptions::series_key(&source.id, murl);
-                            let merged = &st.prefs().library_options.merged_sources;
-                            let is_merged = merged.contains_key(&key)
-                                || merged.values().any(|list| list.iter().any(|m| m.source == source.id && m.url == murl));
+                            let is_merged = in_lib && {
+                                let key = crate::store::LibraryOptions::series_key(&source.id, murl);
+                                let merged = &st.prefs().library_options.merged_sources;
+                                merged.contains_key(&key)
+                                    || merged.values().any(|list| list.iter().any(|m| m.source == source.id && m.url == murl))
+                            };
                             (in_lib, is_merged)
                         };
                         let image = if near_vertical && j >= h_lo && j <= h_hi {

@@ -777,6 +777,26 @@ struct Root {
     _subs: Vec<Subscription>,
 }
 
+static ACTIVITY_EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+static LAST_ACTIVITY_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Records monotonic user interaction from child views (e.g., Reader wheel/scrubber) that stop propagation.
+pub(crate) fn note_activity() {
+    let base = ACTIVITY_EPOCH.get_or_init(std::time::Instant::now);
+    LAST_ACTIVITY_MS.store(base.elapsed().as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn idle_elapsed(local_last: std::time::Instant) -> std::time::Duration {
+    let local = local_last.elapsed();
+    if let Some(base) = ACTIVITY_EPOCH.get() {
+        let now_ms = base.elapsed().as_millis() as u64;
+        let shared = std::time::Duration::from_millis(now_ms.saturating_sub(LAST_ACTIVITY_MS.load(std::sync::atomic::Ordering::Relaxed)));
+        local.min(shared)
+    } else {
+        local
+    }
+}
+
 /// Returns `Some(now - last)` for normal monotonic progress, or `None` if the wall clock jumped backward (NTP/DST).
 fn elapsed_since_ms(now: i64, last: i64) -> Option<i64> {
     if last > now { None } else { Some(now - last) }
@@ -820,6 +840,7 @@ pub(crate) fn apply_network_prefs(host: &Arc<Host>, prefs: &store::Prefs, cx: &m
 
 impl Root {
     fn new(host: Arc<Host>, data_dir: PathBuf, store: Store, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        note_activity();
         let cache = cx.new(|_| ImageCache::new(images::BUDGET_BYTES));
         let store = cx.new(|_| store);
         sync::run(store.clone(), cx);
@@ -1118,7 +1139,7 @@ impl Root {
                     let p = this.store.read(cx).prefs();
                     if p.app_lock_enabled && p.app_lock_idle_mins > 0 && can_lock_app(&p.privacy_pin_hash, p.app_lock_hello) {
                         let limit = std::time::Duration::from_secs(p.app_lock_idle_mins as u64 * 60);
-                        if this.last_activity.elapsed() >= limit {
+                        if idle_elapsed(this.last_activity) >= limit {
                             this.locked = true;
                             this.lock_err.clear();
                             cx.notify();
@@ -1142,6 +1163,7 @@ impl Root {
     fn touch_activity(&mut self) {
         if !self.locked {
             self.last_activity = std::time::Instant::now();
+            note_activity();
         }
     }
 
@@ -1770,28 +1792,31 @@ impl Root {
             .text_color(rgb(theme::text()))
             .font_family(fonts::sans())
             .text_size(u(14.))
-            .on_action(cx.listener(|this, _: &ShowLibrary, window, cx| this.show(Tab::Library, window, cx)))
-            .on_action(cx.listener(|this, _: &ShowUpdates, window, cx| this.show(Tab::Updates, window, cx)))
-            .on_action(cx.listener(|this, _: &ShowFeed, window, cx| this.show(Tab::Feed, window, cx)))
-            .on_action(cx.listener(|this, _: &ShowHistory, window, cx| this.show(Tab::History, window, cx)))
-            .on_action(cx.listener(|this, _: &ShowSaved, window, cx| this.show(Tab::Saved, window, cx)))
-            .on_action(cx.listener(|this, _: &ShowBrowse, window, cx| this.show(Tab::Browse, window, cx)))
-            .on_action(cx.listener(|this, _: &ShowDownloads, window, cx| this.show(Tab::Downloads, window, cx)))
-            .on_action(cx.listener(|this, _: &ShowExtensions, window, cx| this.show(Tab::Extensions, window, cx)))
-            .on_action(cx.listener(|this, _: &ShowStats, window, cx| this.show(Tab::Stats, window, cx)))
-            .on_action(cx.listener(|this, _: &ShowGlobalSearch, window, cx| this.show(Tab::Search, window, cx)))
-            .on_action(cx.listener(|this, _: &ShowSettings, window, cx| this.show(Tab::Settings, window, cx)))
-            .on_action(cx.listener(|this, _: &ShowShortcuts, _, cx| this.open_shortcuts(cx)))
+            .on_action(cx.listener(|this, _: &ShowLibrary, window, cx| if !this.locked { this.show(Tab::Library, window, cx) }))
+            .on_action(cx.listener(|this, _: &ShowUpdates, window, cx| if !this.locked { this.show(Tab::Updates, window, cx) }))
+            .on_action(cx.listener(|this, _: &ShowFeed, window, cx| if !this.locked { this.show(Tab::Feed, window, cx) }))
+            .on_action(cx.listener(|this, _: &ShowHistory, window, cx| if !this.locked { this.show(Tab::History, window, cx) }))
+            .on_action(cx.listener(|this, _: &ShowSaved, window, cx| if !this.locked { this.show(Tab::Saved, window, cx) }))
+            .on_action(cx.listener(|this, _: &ShowBrowse, window, cx| if !this.locked { this.show(Tab::Browse, window, cx) }))
+            .on_action(cx.listener(|this, _: &ShowDownloads, window, cx| if !this.locked { this.show(Tab::Downloads, window, cx) }))
+            .on_action(cx.listener(|this, _: &ShowExtensions, window, cx| if !this.locked { this.show(Tab::Extensions, window, cx) }))
+            .on_action(cx.listener(|this, _: &ShowStats, window, cx| if !this.locked { this.show(Tab::Stats, window, cx) }))
+            .on_action(cx.listener(|this, _: &ShowGlobalSearch, window, cx| if !this.locked { this.show(Tab::Search, window, cx) }))
+            .on_action(cx.listener(|this, _: &ShowSettings, window, cx| if !this.locked { this.show(Tab::Settings, window, cx) }))
+            .on_action(cx.listener(|this, _: &ShowShortcuts, _, cx| if !this.locked { this.open_shortcuts(cx) }))
             .on_action(cx.listener(|this, _: &Search, window, cx| {
+                if this.locked {
+                    return;
+                }
                 if this.reader.is_some() {
                     this.close_reader(window, cx);
                 }
                 this.open_palette(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
-            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom_by(0.1, cx)))
-            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom_by(-0.1, cx)))
-            .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.zoom_by(1. - zoom(), cx)))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| if !this.locked { this.toggle_sidebar(cx) }))
+            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| if !this.locked { this.zoom_by(0.1, cx) }))
+            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| if !this.locked { this.zoom_by(-0.1, cx) }))
+            .on_action(cx.listener(|this, _: &ZoomReset, _, cx| if !this.locked { this.zoom_by(1. - zoom(), cx) }))
             .on_action(cx.listener(|this, _: &LockApp, _, cx| {
                 let p = this.store.read(cx).prefs();
                 if can_lock_app(&p.privacy_pin_hash, p.app_lock_hello) {
@@ -1801,10 +1826,16 @@ impl Root {
                 }
             }))
             .on_action(cx.listener(|this, _: &ApplyNetwork, _, cx| {
+                if this.locked {
+                    return;
+                }
                 let p = this.store.read(cx).prefs().clone();
                 apply_network_prefs(&this.host_handle, &p, cx);
             }))
             .on_action(cx.listener(|this, _: &ClearHostCookies, _, cx| {
+                if this.locked {
+                    return;
+                }
                 let host = this.host_handle.clone();
                 let wv_dir = this.data_dir.join("EBWebView");
                 cx.spawn(async move |_, _| {
@@ -1815,6 +1846,9 @@ impl Root {
                 .detach();
             }))
             .on_mouse_down(gpui::MouseButton::Navigate(gpui::NavigationDirection::Back), cx.listener(|this, _, window, cx| {
+                if this.locked {
+                    return;
+                }
                 if this.reader.is_some() {
                     this.close_reader(window, cx);
                 } else if this.manga.is_some() {
@@ -2372,12 +2406,6 @@ fn main() {
     theme::set_custom_themes(&first.prefs().custom_themes_json);
     theme::set_pure_black(first.prefs().pure_black);
     theme::apply(&first.prefs().theme, &first.prefs().accent);
-    app_icon::configure(
-        &first.prefs().app_icon_mode,
-        &first.prefs().app_icon_shape,
-        &first.prefs().app_icon_glyph,
-        first.prefs().app_icon_fixed_accent,
-    );
     fonts::choose(&first.prefs().fonts);
     let heap_mb = first.prefs().host_heap_mb.unwrap_or_else(host::auto_heap_mb);
     let _ = host::LAUNCH_HEAP_MB.set(heap_mb);

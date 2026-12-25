@@ -506,10 +506,10 @@ fn gen_brush_mask() -> &'static MaskData {
     GEN_BRUSH_MASK.get_or_init(|| decode_mask(GEN_BRUSH_PNG))
 }
 
-fn glyph_mask_for(index: usize, style: IconStyle, size: u32) -> &'static MaskData {
+fn glyph_mask_for(index: usize, style: IconStyle, allow_brush: bool) -> &'static MaskData {
     let idx = index.min(GLYPHS.len() - 1);
-    // Avoid dry-brush splatter speckles at small sidebar/taskbar sizes for GlyphOnly.
-    if idx == 0 && (style == IconStyle::Brush || (style == IconStyle::GlyphOnly && size > 48)) {
+    // Avoid dry-brush splatter speckles when `allow_brush` is false (sidebar, taskbar, small sizes).
+    if idx == 0 && (style == IconStyle::Brush || (style == IconStyle::GlyphOnly && allow_brush)) {
         return gen_brush_mask();
     }
     let all = GLYPH_MASKS.get_or_init(|| GLYPHS.iter().map(|g| decode_mask(g.png)).collect());
@@ -689,6 +689,17 @@ pub fn render_bgra(
     glyph_index: usize,
     accent_override: Option<u32>,
 ) -> Vec<u8> {
+    render_bgra_ex(size, mode, style, glyph_index, accent_override, size > 48)
+}
+
+fn render_bgra_ex(
+    size: u32,
+    mode: IconMode,
+    style: IconStyle,
+    glyph_index: usize,
+    accent_override: Option<u32>,
+    allow_brush: bool,
+) -> Vec<u8> {
     let size = size.max(8);
     let sz = size as usize;
     let s = size as f32;
@@ -710,7 +721,7 @@ pub fn render_bgra(
     let glow_c = rgb_f(pal.glow);
 
     // Masks are tightly normalized at 96% fill, so these scales reflect true optical ink fill.
-    let is_gen_brush = glyph_index == 0 && (style == IconStyle::Brush || (style == IconStyle::GlyphOnly && size > 48));
+    let is_gen_brush = glyph_index == 0 && (style == IconStyle::Brush || (style == IconStyle::GlyphOnly && allow_brush));
     let glyph_scale = match style {
         IconStyle::GlyphOnly => 0.98,
         IconStyle::Brush => {
@@ -733,7 +744,7 @@ pub fn render_bgra(
         }
     };
 
-    let mask = glyph_mask_for(glyph_index, style, size);
+    let mask = glyph_mask_for(glyph_index, style, allow_brush);
     let glyph_buf = rasterize_mask(mask, sz, glyph_scale);
 
     // Precompute glow / outline fields only for styles that need them.
@@ -967,6 +978,17 @@ pub fn preview_image(
     glyph_index: usize,
     accent_override: Option<u32>,
 ) -> Arc<RenderImage> {
+    preview_image_ex(size, mode, style, glyph_index, accent_override, size > 48)
+}
+
+fn preview_image_ex(
+    size: u32,
+    mode: IconMode,
+    style: IconStyle,
+    glyph_index: usize,
+    accent_override: Option<u32>,
+    allow_brush: bool,
+) -> Arc<RenderImage> {
     let eff = match mode {
         IconMode::Auto => {
             if theme::is_light() {
@@ -978,11 +1000,12 @@ pub fn preview_image(
         other => other,
     };
     let g = glyph_index.min(GLYPHS.len() - 1);
-    let key = (size, eff.as_u8(), style, g, accent_override);
+    let eff_brush = allow_brush && g == 0 && style == IconStyle::GlyphOnly;
+    let key = (size, eff.as_u8() | if eff_brush { 0x80 } else { 0 }, style, g, accent_override);
     if let Some(img) = IMG_CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
         return img;
     }
-    let bytes = render_bgra(size, eff, style, g, accent_override);
+    let bytes = render_bgra_ex(size, eff, style, g, accent_override, allow_brush);
     let Some(buf) = image::RgbaImage::from_raw(size.max(8), size.max(8), bytes) else {
         let fallback = image::RgbaImage::new(8, 8);
         return Arc::new(RenderImage::new(vec![image::Frame::new(fallback)]));
@@ -1026,72 +1049,114 @@ pub fn active_image(size: u32) -> Arc<RenderImage> {
     )
 }
 
-/// Borderless glyph image for the sidebar header: uses the user's selected kanji
-/// (smooth vector-like mask at `<= 48px`, calligraphy brush above `48px`).
+/// Borderless glyph image for the sidebar header: always uses the smooth clean mask
+/// regardless of physical DPI scale so HiDPI/zoomed sidebars never show splatter speckles.
 pub fn sidebar_image(size: u32) -> Arc<RenderImage> {
     let mode = if theme::is_light() { IconMode::Light } else { IconMode::Obsidian };
-    preview_image(size, mode, IconStyle::GlyphOnly, active_glyph_index(), active_accent_override())
+    preview_image_ex(size, mode, IconStyle::GlyphOnly, active_glyph_index(), active_accent_override(), false)
 }
 
 #[cfg(windows)]
-static LIVE_ICONS: LazyLock<Mutex<HashMap<isize, (isize, isize)>>> = LazyLock::new(Mutex::default);
+struct IconReq {
+    raw_hwnd: isize,
+    mode: IconMode,
+    style: IconStyle,
+    glyph: usize,
+    accent: Option<u32>,
+}
+
+#[cfg(windows)]
+fn icon_worker_tx() -> Option<&'static std::sync::mpsc::Sender<IconReq>> {
+    static TX: OnceLock<Option<std::sync::mpsc::Sender<IconReq>>> = OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<IconReq>();
+        std::thread::Builder::new()
+            .name("app-icon".into())
+            .spawn(move || {
+                use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+                use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+                use windows::Win32::UI::WindowsAndMessaging::{
+                    DestroyIcon, HICON, ICON_BIG, ICON_SMALL, IsWindow, SM_CXICON, SM_CXSMICON, SendMessageW, WM_SETICON,
+                };
+                // Serialized single worker eliminates cross-thread DestroyIcon races and skips rapid intermediate clicks.
+                let mut live: HashMap<isize, (isize, isize)> = HashMap::new();
+                while let Ok(mut req) = rx.recv() {
+                    while let Ok(newer) = rx.try_recv() {
+                        if newer.raw_hwnd == req.raw_hwnd {
+                            req = newer;
+                        } else {
+                            apply_icon_serial(&mut live, newer);
+                        }
+                    }
+                    apply_icon_serial(&mut live, req);
+                    live.retain(|&h, (ob, os)| unsafe {
+                        if IsWindow(Some(HWND(h as *mut _))).as_bool() {
+                            true
+                        } else {
+                            if *ob != 0 {
+                                let _ = DestroyIcon(HICON(*ob as *mut _));
+                            }
+                            if *os != 0 {
+                                let _ = DestroyIcon(HICON(*os as *mut _));
+                            }
+                            false
+                        }
+                    });
+                }
+                fn apply_icon_serial(live: &mut HashMap<isize, (isize, isize)>, req: IconReq) {
+                    unsafe {
+                        let hwnd = HWND(req.raw_hwnd as *mut _);
+                        if !IsWindow(Some(hwnd)).as_bool() {
+                            return;
+                        }
+                        let dpi = GetDpiForWindow(hwnd).max(96);
+                        let big_px = (GetSystemMetricsForDpi(SM_CXICON, dpi).max(32) as u32).clamp(32, 256);
+                        let small_px = (GetSystemMetricsForDpi(SM_CXSMICON, dpi).max(16) as u32).clamp(16, 64);
+                        let big = make_hicon(big_px, req.mode, req.style, req.glyph, req.accent);
+                        let small = make_hicon(small_px, req.mode, req.style, req.glyph, req.accent);
+                        if !IsWindow(Some(hwnd)).as_bool() {
+                            if let Some(h) = big { let _ = DestroyIcon(h); }
+                            if let Some(h) = small { let _ = DestroyIcon(h); }
+                            return;
+                        }
+                        if let Some(h) = big {
+                            SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(h.0 as isize)));
+                        }
+                        if let Some(h) = small {
+                            SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(LPARAM(h.0 as isize)));
+                        }
+                        let entry = live.entry(req.raw_hwnd).or_insert((0, 0));
+                        if let Some(h) = big {
+                            let old = std::mem::replace(&mut entry.0, h.0 as isize);
+                            if old != 0 { let _ = DestroyIcon(HICON(old as *mut _)); }
+                        }
+                        if let Some(h) = small {
+                            let old = std::mem::replace(&mut entry.1, h.0 as isize);
+                            if old != 0 { let _ = DestroyIcon(HICON(old as *mut _)); }
+                        }
+                    }
+                }
+            })
+            .ok()
+            .map(|_| tx)
+    })
+    .as_ref()
+}
 
 /// Updates the live Win32 window titlebar, Alt+Tab, and taskbar button icon (`WM_SETICON`) off the UI thread.
 pub fn apply_to_window(window: &gpui::Window) {
     #[cfg(windows)]
     {
         let Some(raw_hwnd) = crate::security::window_hwnd(window) else { return };
-        let mode = resolved_mode();
-        let style = active_style();
-        let glyph = active_glyph_index();
-        let accent = active_accent_override();
-        let _ = std::thread::Builder::new().name("app-icon".into()).spawn(move || {
-            unsafe {
-                use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-                use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
-                use windows::Win32::UI::WindowsAndMessaging::{
-                    DestroyIcon, HICON, ICON_BIG, ICON_SMALL, IsWindow, SM_CXICON, SM_CXSMICON, SendMessageW, WM_SETICON,
-                };
-                let hwnd = HWND(raw_hwnd as *mut _);
-                if !IsWindow(Some(hwnd)).as_bool() {
-                    return;
-                }
-                let dpi = GetDpiForWindow(hwnd).max(96);
-                let big_px = (GetSystemMetricsForDpi(SM_CXICON, dpi).max(32) as u32).clamp(32, 256);
-                let small_px = (GetSystemMetricsForDpi(SM_CXSMICON, dpi).max(16) as u32).clamp(16, 64);
-                let big = make_hicon(big_px, mode, style, glyph, accent);
-                let small = make_hicon(small_px, mode, style, glyph, accent);
-                if !IsWindow(Some(hwnd)).as_bool() {
-                    if let Some(h) = big {
-                        let _ = DestroyIcon(h);
-                    }
-                    if let Some(h) = small {
-                        let _ = DestroyIcon(h);
-                    }
-                    return;
-                }
-                // Release any lock before SendMessageW so message pumping can never deadlock.
-                if let Some(h) = big {
-                    SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(h.0 as isize)));
-                }
-                if let Some(h) = small {
-                    SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(LPARAM(h.0 as isize)));
-                }
-                let (old_big, old_small) = {
-                    let mut map = LIVE_ICONS.lock().unwrap_or_else(|e| e.into_inner());
-                    let entry = map.entry(raw_hwnd).or_insert((0, 0));
-                    let ob = if let Some(h) = big { std::mem::replace(&mut entry.0, h.0 as isize) } else { 0 };
-                    let os = if let Some(h) = small { std::mem::replace(&mut entry.1, h.0 as isize) } else { 0 };
-                    (ob, os)
-                };
-                if old_big != 0 {
-                    let _ = DestroyIcon(HICON(old_big as *mut _));
-                }
-                if old_small != 0 {
-                    let _ = DestroyIcon(HICON(old_small as *mut _));
-                }
-            }
-        });
+        if let Some(tx) = icon_worker_tx() {
+            let _ = tx.send(IconReq {
+                raw_hwnd,
+                mode: resolved_mode(),
+                style: active_style(),
+                glyph: active_glyph_index(),
+                accent: active_accent_override(),
+            });
+        }
     }
     #[cfg(not(windows))]
     let _ = window;

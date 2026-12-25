@@ -149,8 +149,14 @@ impl Migrate {
                     }
                     this.targets[i].1 = match result {
                         Ok(v) => {
-                            let items: Vec<Value> = v["mangas"].as_array().cloned().unwrap_or_default();
-                            let has_more = v["hasNextPage"].as_bool().unwrap_or(!items.is_empty());
+                            let items: Vec<Value> = v["mangas"]
+                                .as_array()
+                                .cloned()
+                                .unwrap_or_default()
+                                .into_iter()
+                                .filter(|m| m["url"].as_str().is_some_and(|u| !u.is_empty()))
+                                .collect();
+                            let has_more = v["hasNextPage"].as_bool().unwrap_or(false) && !items.is_empty();
                             Found::Results { items, page: 1, has_more, loading_more: false }
                         }
                         Err(e) => Found::Failed(e),

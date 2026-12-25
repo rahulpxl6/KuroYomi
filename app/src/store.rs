@@ -1181,6 +1181,12 @@ impl Prefs {
         p.trusted_extensions.clear();
         p.library_options.recent_sources.clear();
         p.library_options.recent_global_searches.clear();
+        p.library_options.merged_sources.clear();
+        p.library_options.dynamic_categories.clear();
+        p.hidden_categories.clear();
+        p.nsfw_categories.clear();
+        p.nsfw_sources.clear();
+        p.mixed_sources.clear();
         p
     }
 
@@ -1807,18 +1813,22 @@ impl Store {
     }
 
     pub fn local_dir(&self) -> PathBuf {
-        if self.data.prefs.local_dir.trim().is_empty() {
+        let raw = self.data.prefs.local_dir.trim();
+        let resolved = crate::portable::resolve(raw);
+        if raw.is_empty() || resolved.as_os_str().is_empty() {
             self.dir().join("local")
         } else {
-            crate::portable::resolve(self.data.prefs.local_dir.trim())
+            resolved
         }
     }
 
     pub fn backup_dir(&self) -> PathBuf {
-        if self.data.prefs.auto_backup_dir.trim().is_empty() {
+        let raw = self.data.prefs.auto_backup_dir.trim();
+        let resolved = crate::portable::resolve(raw);
+        if raw.is_empty() || resolved.as_os_str().is_empty() {
             self.dir().join("backups")
         } else {
-            crate::portable::resolve(self.data.prefs.auto_backup_dir.trim())
+            resolved
         }
     }
 
@@ -1889,7 +1899,13 @@ impl Store {
     ) -> bool {
         let deleted_events = {
             let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-            let snap = db.read_events_by_ids(ids).unwrap_or_default();
+            let snap = match db.read_events_by_ids(ids) {
+                Ok(ev) => ev,
+                Err(e) => {
+                    tracing::warn!(target: "store", "could not snapshot read events before delete: {e}");
+                    return false;
+                }
+            };
             if db.delete_read_events(ids).is_err() {
                 return false;
             }
@@ -2255,9 +2271,20 @@ impl Store {
     pub fn clear_history(&mut self, cx: &mut Context<Self>) {
         let events = {
             let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-            let snap = db.all_read_events().unwrap_or_default();
-            let _ = db.clear_read_events();
-            snap
+            match db.all_read_events() {
+                Ok(snap) => {
+                    if let Err(e) = db.clear_read_events() {
+                        tracing::warn!(target: "store", "could not clear read events: {e}");
+                        vec![]
+                    } else {
+                        snap
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(target: "store", "could not snapshot read events before clear: {e}");
+                    vec![]
+                }
+            }
         };
         let at = now_ms();
         let cleared = self.edit_series(cx, |series| clear_all_progress(series, at));
@@ -2277,7 +2304,9 @@ impl Store {
         let saved_events = std::mem::take(&mut self.history_events_undo);
         if !saved_events.is_empty() {
             let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-            let _ = db.restore_read_events(&saved_events);
+            if let Err(e) = db.restore_read_events(&saved_events) {
+                tracing::warn!(target: "store", "could not restore read events on undo: {e}");
+            }
         }
         let saved = std::mem::take(&mut self.history_undo);
         if !saved.is_empty() {
@@ -4242,11 +4271,17 @@ fn redacted_for_diag_strips_secrets_hosts_paths_recents_and_ids() {
     p.trusted_extensions = vec!["eu.kanade.test".into()];
     p.library_options.recent_sources = vec!["src1_recent".into()];
     p.library_options.recent_global_searches = vec!["secret query".into()];
+    p.library_options.merged_sources.insert("s1\u{1}/secret-url".into(), vec![]);
+    p.hidden_categories = vec![42];
+    p.nsfw_categories = vec![77];
+    p.nsfw_sources = vec!["nsfw_src_88".into()];
+    p.mixed_sources = vec!["mixed_src_99".into()];
     let j = serde_json::to_string(&p.redacted_for_diag()).unwrap();
     for needle in [
         "secret_pw_91", "secret_gt_92", "secret_sk_93", "secret_cp_94", "secret_mr_95", "secret_ph_96",
         "private.dav", "alice_user", "komga.local", "bob_user",
         "dns.private", "proxy.private", "Alice", "123456789", "eu.kanade.test", "src1_recent", "secret query",
+        "secret-url", "42", "77", "nsfw_src_88", "mixed_src_99",
     ] {
         assert!(!j.contains(needle), "leaked `{needle}` in redacted prefs:\n{j}");
     }
@@ -4274,8 +4309,9 @@ fn spawn_bg_drains_and_store_flush_persists_dirty_state() {
     store.dirty = true;
     store.meta_dirty = true;
     store.flush();
-    // Second call must stay idempotent after checkpoint_and_close().
+    // Second call must stay idempotent after checkpoint_and_close(), and closed Db must refuse late saves.
     store.flush();
+    assert!(store.db.lock().unwrap_or_else(|e| e.into_inner()).save(store.data.clone()).is_err());
     drop(store);
 
     let reloaded = Store::load(json_path);

@@ -458,6 +458,7 @@ impl Reader {
 
     /// Cmd or Ctrl with the wheel zooms, and otherwise the wheel moves around a zoomed page
     fn on_wheel(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
+        crate::note_activity();
         let delta = ev.delta.pixel_delta(px(WHEEL_STEP));
         if ev.modifiers.secondary(cx) {
             cx.stop_propagation();
@@ -1881,6 +1882,7 @@ impl Reader {
             let e = entity.clone();
             window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture && ev.button == MouseButton::Left && bounds.contains(&ev.position) {
+                    crate::note_activity();
                     cx.stop_propagation(); // not a tap on the page underneath
                     let _ = e.update(cx, |r, cx| {
                         r.scrubbing = true;
@@ -3302,6 +3304,7 @@ impl Render for Reader {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                crate::note_activity();
                 if ev.click_count == 2 {
                     this.suppress_click = true;
                     this.toggle_double_tap_zoom(ev.position, cx);

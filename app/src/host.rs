@@ -156,7 +156,8 @@ impl Host {
         self.call("setDataSaver", json!({ "enabled": enabled, "quality": quality, "proxy": proxy })).await
     }
 
-    /// Sends `shutdown` so the JVM flushes cookies/prefs and exits cleanly; force-kills only after 1.5s.
+    /// Sends `shutdown` so the JVM flushes cookies/prefs and exits cleanly; force-kills only after 3.5s
+    /// (matching `Main.kt`'s 3.0s coroutine drain window).
     pub fn shutdown(&self) {
         if self.shutting_down.swap(true, Ordering::SeqCst) {
             return;
@@ -166,7 +167,7 @@ impl Host {
             let _ = writeln!(w, "{{\"id\":0,\"op\":\"shutdown\"}}").and_then(|_| w.flush());
         }
         let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
-        for _ in 0..30 {
+        for _ in 0..70 {
             if matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
                 return;
             }

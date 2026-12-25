@@ -183,6 +183,7 @@ pub fn protect_secret(plain: &str) -> String {
         if let Some(enc) = dpapi_protect(plain.as_bytes()) {
             return format!("{DPAPI_PREFIX}{}", B64.encode(enc));
         }
+        tracing::warn!(target: "security", "DPAPI CryptProtectData failed; secret could not be encrypted");
     }
     #[cfg(not(windows))]
     warn_no_os_keyring();

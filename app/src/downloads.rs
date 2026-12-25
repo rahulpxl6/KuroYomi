@@ -47,7 +47,12 @@ pub fn default_dir() -> Option<PathBuf> {
 
 /// Applies the saved settings. An empty folder means the default one.
 pub fn apply(folder: &str, format: Format) {
-    *DIR.write().unwrap_or_else(|e| e.into_inner()) = if folder.is_empty() { default_dir() } else { Some(crate::portable::resolve(folder)) };
+    let resolved = crate::portable::resolve(folder);
+    *DIR.write().unwrap_or_else(|e| e.into_inner()) = if folder.trim().is_empty() || resolved.as_os_str().is_empty() {
+        default_dir()
+    } else {
+        Some(resolved)
+    };
     CBZ.store(format == Format::Cbz, Ordering::Relaxed);
     DISK_GEN.fetch_add(1, Ordering::Relaxed);
 }

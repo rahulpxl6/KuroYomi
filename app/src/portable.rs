@@ -41,9 +41,10 @@ fn strip_verbatim_prefix(p: &Path) -> std::borrow::Cow<'_, Path> {
 
 fn is_windows_drive_relative(s: &str) -> bool {
     let b = s.as_bytes();
-    // `C:foo` (drive letter + colon, not followed by `\` or `/`) or root-relative `\foo` (not UNC `\\`).
+    // `C:foo` (drive letter + colon, not followed by `\` or `/`), `\foo` (not UNC `\\`), or `/foo` (not `//`).
     (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && !matches!(b.get(2), Some(b'\\' | b'/')))
         || (b.first() == Some(&b'\\') && b.get(1) != Some(&b'\\'))
+        || (b.first() == Some(&b'/') && b.get(1) != Some(&b'/'))
 }
 
 fn strip_prefix_portable(path: &Path, root: &Path) -> Option<Vec<String>> {
@@ -97,8 +98,17 @@ fn resolve_in(root: Option<&Path>, saved: &str) -> PathBuf {
 }
 
 fn looks_like_temp_dir(path: &Path) -> bool {
+    if strip_prefix_portable(path, &std::env::temp_dir()).is_some() {
+        return true;
+    }
     let norm = strip_verbatim_prefix(path).to_string_lossy().to_ascii_lowercase().replace('\\', "/");
-    norm.contains("/appdata/local/temp/") || norm.contains("/windows/temp/") || norm.starts_with("/tmp/")
+    let trimmed = norm.trim_end_matches('/');
+    trimmed.ends_with("/appdata/local/temp")
+        || trimmed.contains("/appdata/local/temp/")
+        || trimmed.ends_with("/windows/temp")
+        || trimmed.contains("/windows/temp/")
+        || trimmed == "/tmp"
+        || trimmed.starts_with("/tmp/")
 }
 
 fn is_dir_writable(dir: &Path) -> bool {
@@ -178,6 +188,7 @@ mod tests {
         assert_eq!(resolve_in(Some(Path::new("/drive/Kuro")), "data/manga"), PathBuf::from("/drive/Kuro").join("data/manga"));
         assert!(is_windows_drive_relative("C:foo"));
         assert!(is_windows_drive_relative(r"\foo"));
+        assert!(is_windows_drive_relative("/foo"));
         assert!(!is_windows_drive_relative(r"C:\foo"));
         assert!(!is_windows_drive_relative(r"\\server\share"));
         #[cfg(windows)]
@@ -187,8 +198,11 @@ mod tests {
             assert_eq!(stored_in(Some(r), p), "data/manga");
             assert_eq!(resolve_in(Some(r), "C:foo"), PathBuf::new());
             assert_eq!(resolve_in(Some(r), r"\foo"), PathBuf::new());
+            assert_eq!(resolve_in(Some(r), "/foo"), PathBuf::new());
         }
         assert!(looks_like_temp_dir(Path::new(r"C:\Users\me\AppData\Local\Temp\extract\KuroYomi")));
+        assert!(looks_like_temp_dir(Path::new(r"C:\Users\me\AppData\Local\Temp")));
+        assert!(looks_like_temp_dir(&std::env::temp_dir().join("extract")));
         assert!(!looks_like_temp_dir(Path::new(r"C:\Apps\KuroYomi")));
     }
 }

@@ -142,6 +142,7 @@ struct Saved {
 pub struct Db {
     path: PathBuf,
     conn: Option<Connection>,
+    closed: bool,
     series: HashMap<String, Saved>,
     groups: HashMap<&'static str, u64>,
     preserved_secrets: HashMap<String, String>,
@@ -966,21 +967,26 @@ fn prepare(conn: &mut Connection, steps: &[&str]) -> Res<()> {
 
 impl Db {
     pub fn new(path: PathBuf) -> Self {
-        Db { path, conn: None, series: HashMap::new(), groups: HashMap::new(), preserved_secrets: HashMap::new() }
+        Db { path, conn: None, closed: false, series: HashMap::new(), groups: HashMap::new(), preserved_secrets: HashMap::new() }
     }
 
     pub fn exists(&self) -> bool {
         self.path.exists()
     }
 
-    /// Checkpoints the WAL into the main database file and drops the connection handle.
+    /// Checkpoints the WAL into the main database file and drops the connection handle permanently,
+    /// preventing late detached saves from reopening `library.db` during shutdown.
     pub fn checkpoint_and_close(&mut self) {
+        self.closed = true;
         if let Some(conn) = self.conn.take() {
             let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
         }
     }
 
     fn open(&mut self) -> Res<&mut Connection> {
+        if self.closed {
+            return Err("database is closed for shutdown".into());
+        }
         if self.conn.is_none() {
             let mut conn = Connection::open(&self.path)?;
             let _: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
@@ -1491,7 +1497,7 @@ impl Db {
         let mut stmt = conn.prepare("SELECT id, source, url, chapter_url, chapter_name, page, pages, at FROM read_events WHERE id = ?1")?;
         let mut out = Vec::with_capacity(ids.len());
         for id in ids {
-            if let Ok(ev) = stmt.query_row(params![id], |r| {
+            match stmt.query_row(params![id], |r| {
                 Ok(ReadEvent {
                     id: r.get(0)?,
                     source: r.get(1)?,
@@ -1503,7 +1509,9 @@ impl Db {
                     at: r.get(7)?,
                 })
             }) {
-                out.push(ev);
+                Ok(ev) => out.push(ev),
+                Err(rusqlite::Error::QueryReturnedNoRows) => {}
+                Err(e) => return Err(e.into()),
             }
         }
         Ok(out)

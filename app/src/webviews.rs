@@ -229,6 +229,10 @@ pub fn shutdown(cx: &mut App) {
             #[cfg(not(target_os = "linux"))]
             {
                 this.hide_window();
+                #[cfg(windows)]
+                for id in this.views.keys() {
+                    native::cleanup(*id);
+                }
                 this.views.clear();
             }
             this.known_cookies.clear();

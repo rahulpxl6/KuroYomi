@@ -96,10 +96,19 @@ fn send_frame<S: Read + Write>(sock: &mut S, opcode: u32, payload: &str) -> std:
 #[cfg(windows)]
 struct WinPipe {
     file: std::fs::File,
+    deadline: Option<std::time::Instant>,
 }
 
 #[cfg(windows)]
 impl WinPipe {
+    fn reset_deadline(&mut self) {
+        self.deadline = Some(std::time::Instant::now() + READ_TIMEOUT);
+    }
+
+    fn clear_deadline(&mut self) {
+        self.deadline = None;
+    }
+
     fn wait_readable(&self, deadline: std::time::Instant) -> std::io::Result<()> {
         use std::os::windows::io::AsRawHandle;
         #[link(name = "kernel32")]
@@ -134,7 +143,8 @@ impl WinPipe {
 #[cfg(windows)]
 impl Read for WinPipe {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        self.wait_readable(std::time::Instant::now() + READ_TIMEOUT)?;
+        let deadline = self.deadline.unwrap_or_else(|| std::time::Instant::now() + READ_TIMEOUT);
+        self.wait_readable(deadline)?;
         self.file.read(buf)
     }
 }
@@ -156,7 +166,7 @@ fn connect() -> Option<WinPipe> {
     for i in 0..10 {
         let path = format!(r"\\.\pipe\discord-ipc-{i}");
         if let Ok(file) = OpenOptions::new().read(true).write(true).open(path) {
-            return Some(WinPipe { file });
+            return Some(WinPipe { file, deadline: None });
         }
     }
     None
@@ -179,10 +189,36 @@ fn connect() -> Option<std::os::unix::net::UnixStream> {
     None
 }
 
-fn handshake(client_id: &str) -> Option<impl Read + Write + use<>> {
+trait FrameIo: Read + Write {
+    fn begin_frame(&mut self) {}
+    fn end_frame(&mut self) {}
+}
+
+#[cfg(windows)]
+impl FrameIo for WinPipe {
+    fn begin_frame(&mut self) {
+        self.reset_deadline();
+    }
+
+    fn end_frame(&mut self) {
+        self.clear_deadline();
+    }
+}
+
+#[cfg(unix)]
+impl FrameIo for std::os::unix::net::UnixStream {}
+
+fn send_framed<S: FrameIo>(sock: &mut S, opcode: u32, payload: &str) -> std::io::Result<()> {
+    sock.begin_frame();
+    let res = send_frame(sock, opcode, payload);
+    sock.end_frame();
+    res
+}
+
+fn handshake(client_id: &str) -> Option<impl FrameIo + use<>> {
     let mut s = connect()?;
     let payload = json!({ "v": 1, "client_id": client_id }).to_string();
-    if send_frame(&mut s, 0, &payload).is_err() {
+    if send_framed(&mut s, 0, &payload).is_err() {
         return None;
     }
     Some(s)
@@ -219,6 +255,7 @@ fn worker(rx: mpsc::Receiver<Msg>) {
             }
         }
         nonce += 1;
+        let is_clear = matches!(msg, Msg::Clear);
         let payload = match msg {
             Msg::Set { title, chapter, .. } => {
                 let key = format!("{title}\n{chapter}");
@@ -252,14 +289,15 @@ fn worker(rx: mpsc::Receiver<Msg>) {
         }
         .to_string();
         let failed = match sock.as_mut() {
-            Some(s) => send_frame(s, 1, &payload).is_err(),
+            Some(s) => send_framed(s, 1, &payload).is_err(),
             None => true,
         };
         if failed {
             sock = None;
-            // Retry once on a fresh connection in case Discord restarted or closed an idle pipe.
-            if let Some(mut fresh) = handshake(&active_id)
-                && send_frame(&mut fresh, 1, &payload).is_ok()
+            // Do not reconnect just to send Clear (closing the socket clears presence and keeps Quit fast).
+            if !is_clear
+                && let Some(mut fresh) = handshake(&active_id)
+                && send_framed(&mut fresh, 1, &payload).is_ok()
             {
                 sock = Some(fresh);
             }
