@@ -209,6 +209,9 @@ pub struct Reader {
     /// The toolbar's right edge when last drawn.
     bar_right: Rc<Cell<f32>>,
     segments: Vec<Segment>,
+    /// Chapter URLs already marked read (or confirmed read) in this session so
+    /// Vertical mode's render pass doesn't call `store.update` at 60 Hz.
+    marked_urls: HashSet<String>,
     strip_gen: u64,
     next_loading: bool,
     next_failed: Option<SharedString>,
@@ -345,6 +348,7 @@ impl Reader {
             chapter_query: String::new(),
             downloaded,
             segments: vec![],
+            marked_urls: HashSet::new(),
             strip_gen: 0,
             next_loading: false,
             next_failed: None,
@@ -523,7 +527,7 @@ impl Reader {
 
     fn key(&self, i: usize) -> String {
         let s = self.segment(i);
-        let url = self.chapters[s.chapter]["url"].as_str().unwrap_or_default();
+        let url = self.chapters.get(s.chapter).and_then(|c| c["url"].as_str()).unwrap_or_default();
         let dbl = self.effective_double_page();
         let flags = if self.mode == Mode::Paged && !dbl && self.split_wide && i == self.page {
             if self.split_step { ":b" } else { ":a" }
@@ -823,6 +827,7 @@ impl Reader {
         self.pages.clear();
         self.page = 0;
         self.segments.clear();
+        self.marked_urls.clear();
         self.strip_gen += 1;
         self.next_loading = false;
         self.next_failed = None;
@@ -837,7 +842,11 @@ impl Reader {
         cx.notify();
         let generation = self.generation;
         let source = self.source.clone();
-        let chapter = self.chapters[index].clone();
+        let Some(chapter) = self.chapters.get(index).cloned() else {
+            self.status = "No chapters".into();
+            cx.notify();
+            return;
+        };
         let title = self.manga["title"].as_str().unwrap_or_default().to_string();
         let url = chapter["url"].as_str().unwrap_or_default();
         let start = start_page(
@@ -913,7 +922,7 @@ impl Reader {
             .filter(|s| prefs.reader_skip_filtered && s.scanlators_chosen)
             .map(|s| s.hidden_scanlators.as_slice());
         let eligible = |&i: &usize| {
-            let ch = &self.chapters[i];
+            let Some(ch) = self.chapters.get(i) else { return false };
             let ch_url = ch["url"].as_str().unwrap_or_default();
             let skip_read = prefs.reader_skip_read && saved.is_some_and(|s| s.marks.get(ch_url) == Some(&true));
             let skip_filtered = hidden_scanlators.is_some_and(|hidden| {
@@ -922,9 +931,9 @@ impl Reader {
             !self.duplicates.get(i).copied().unwrap_or(false) && !skip_read && !skip_filtered
         };
         if newer {
-            (0..from).rev().find(eligible)
+            (0..from.min(self.chapters.len())).rev().find(eligible)
         } else {
-            (from + 1..self.chapters.len()).find(eligible)
+            (from.saturating_add(1)..self.chapters.len()).find(eligible)
         }
     }
 
@@ -938,7 +947,7 @@ impl Reader {
         for _ in 0..prefs.download_ahead.min(5) {
             let Some(i) = self.adjacent(from, true, cx) else { break };
             from = i;
-            let chapter = &self.chapters[i];
+            let Some(chapter) = self.chapters.get(i) else { break };
             if !self.queued_ahead.insert(i) || self.downloaded.contains(&crate::downloads::chapter_name(chapter)) {
                 continue;
             }
@@ -1007,7 +1016,10 @@ impl Reader {
         cx.notify();
         let strip_gen = self.strip_gen;
         let source = self.source.clone();
-        let chapter = self.chapters[next_idx].clone();
+        let Some(chapter) = self.chapters.get(next_idx).cloned() else {
+            self.next_loading = false;
+            return;
+        };
         let title = self.manga["title"].as_str().unwrap_or_default().to_string();
         cx.spawn(async move |this, cx| {
             let result = if source.id == crate::local::SOURCE_ID {
@@ -1411,7 +1423,7 @@ impl Reader {
             return;
         }
         let seg = self.segment(self.page);
-        let ch = self.chapters[seg.chapter].clone();
+        let Some(ch) = self.chapters.get(seg.chapter).cloned() else { return };
         let local_page = self.page.saturating_sub(seg.start);
         if self.last_page_tracked != (seg.chapter, local_page) {
             self.last_page_tracked = (seg.chapter, local_page);
@@ -1420,9 +1432,9 @@ impl Reader {
         let last_local = self.last_visible(cx).saturating_sub(seg.start).min(seg.len.saturating_sub(1));
         let (mark_pct, preserve_pos, discord_on, discord_id, incognito) = {
             let p = self.store.read(cx).prefs();
-            (if p.reader_mark_read_pct == 0 { 100 } else { p.reader_mark_read_pct }, p.preserve_position_on_read, p.discord_rpc, p.discord_client_id.clone(), p.incognito)
+            (effective_mark_read_pct(p.reader_mark_read_pct), p.preserve_position_on_read, p.discord_rpc, p.discord_client_id.clone(), p.incognito)
         };
-        let finished = seg.len > 0 && (last_local + 1) * 100 >= seg.len * mark_pct as usize;
+        let finished = seg.len > 0 && (last_local + 1) * 100 >= seg.len * mark_pct;
         if !incognito {
             let title = self.manga["title"].as_str().unwrap_or(crate::ui::APP_NAME).to_string();
             let ch_name = ch["name"].as_str().unwrap_or("Chapter").to_string();
@@ -1462,6 +1474,9 @@ impl Reader {
             (finished && !was_read, can_del)
         });
         if newly_finished {
+            if !ch_url.is_empty() {
+                self.marked_urls.insert(ch_url);
+            }
             self.session_chapters += 1;
             if allow_delete {
                 let title = manga["title"].as_str().unwrap_or_default().to_string();
@@ -1472,13 +1487,13 @@ impl Reader {
     }
 
     fn mark_finished(&mut self, last_on_screen: usize, cx: &mut Context<Self>) {
-        if self.store.read(cx).prefs().incognito {
+        let (incognito, mark_pct) = {
+            let p = self.store.read(cx).prefs();
+            (p.incognito, effective_mark_read_pct(p.reader_mark_read_pct))
+        };
+        if incognito {
             return;
         }
-        let mark_pct = {
-            let p = self.store.read(cx).prefs();
-            if p.reader_mark_read_pct == 0 { 100 } else { p.reader_mark_read_pct.clamp(1, 100) }
-        };
         let mut done = finished_chapters(&self.segments, self.page, last_on_screen);
         // Also count the active vertical segment once the user has scrolled past `mark_pct`.
         if mark_pct < 100
@@ -1487,32 +1502,31 @@ impl Reader {
             && !done.contains(&seg.chapter)
         {
             let seen = (last_on_screen - seg.start + 1).min(seg.len);
-            if seen * 100 >= seg.len * mark_pct as usize {
+            if seen * 100 >= seg.len * mark_pct {
                 done.push(seg.chapter);
             }
         }
-        if done.is_empty() {
+        let urls = pending_mark_urls(done, &self.chapters, &self.marked_urls);
+        if urls.is_empty() {
             return;
         }
-        let urls: Vec<String> = done
-            .into_iter()
-            .filter_map(|i| self.chapters.get(i))
-            .filter_map(|c| c["url"].as_str().filter(|u| !u.is_empty()).map(str::to_string))
-            .collect();
-        if urls.is_empty() {
+        let series_url = self.manga["url"].as_str().unwrap_or_default().to_string();
+        let unmarked: Vec<String> = {
+            let store = self.store.read(cx);
+            match store.get(&self.source.id, &series_url) {
+                Some(s) => urls.iter().filter(|u| s.marks.get(*u) != Some(&true)).cloned().collect(),
+                None => urls.clone(),
+            }
+        };
+        self.marked_urls.extend(urls);
+        if unmarked.is_empty() {
             return;
         }
         let (source, manga, chapters) = (self.source.clone(), self.manga.clone(), self.chapters.clone());
         let to_delete: Vec<(crate::Source, Value)> = self.store.update(cx, |store, cx| {
             let duplicates = store.prefs().mark_duplicates_read;
             let url = manga["url"].as_str().unwrap_or_default();
-            let already_marked = store
-                .get(&source.id, url)
-                .is_some_and(|s| urls.iter().all(|u| s.marks.get(u) == Some(&true)));
-            if already_marked {
-                return vec![];
-            }
-            let del_list: Vec<(crate::Source, Value)> = urls
+            let del_list: Vec<(crate::Source, Value)> = unmarked
                 .iter()
                 .filter(|u| store.auto_delete_allowed(&source.id, url, u, false))
                 .filter_map(|u| chapters.iter().find(|c| c["url"].as_str() == Some(u.as_str())).cloned())
@@ -1522,7 +1536,7 @@ impl Reader {
                 if s.chapters.is_empty() {
                     s.chapters = chapters;
                 }
-                s.mark_chapters(&urls, true, duplicates);
+                s.mark_chapters(&unmarked, true, duplicates);
             });
             del_list
         });
@@ -2660,7 +2674,7 @@ impl Reader {
             .child(div().relative().flex_none().left(px(self.pan.x)).child(body));
 
         if is_chapter_start {
-            let name = self.chapters[seg.chapter]["name"].as_str().unwrap_or("Chapter").to_string();
+            let name = self.chapters.get(seg.chapter).and_then(|c| c["name"].as_str()).unwrap_or("Chapter").to_string();
             let divider = div()
                 .w_full()
                 .py(crate::u(48.))
@@ -2819,7 +2833,7 @@ fn start_page(series: Option<&crate::store::Series>, url: &str, start: usize) ->
 
 // Rebuild only on an explicit selection, so both directions follow the same releases.
 fn skipped_releases(chapters: &[Value], index: usize, enabled: bool) -> Vec<bool> {
-    if !enabled {
+    if !enabled || index >= chapters.len() {
         return vec![];
     }
     let preferred = crate::store::scanlator(&chapters[index]);
@@ -2851,7 +2865,7 @@ fn glide_step(remaining: f32, dt: f32) -> f32 {
 }
 
 fn scrub_index(t: f32, n: usize) -> usize {
-    (t.clamp(0., 1.) * (n - 1) as f32).round() as usize
+    if n == 0 { 0 } else { (t.clamp(0., 1.) * (n - 1) as f32).round() as usize }
 }
 
 fn dot_step(length: f32, n: usize) -> usize {
@@ -3228,7 +3242,7 @@ impl Render for Reader {
             }
         };
 
-        let chapter: SharedString = self.chapters[self.chapter]["name"].as_str().unwrap_or("Chapter").to_string().into();
+        let chapter: SharedString = self.chapters.get(self.chapter).and_then(|c| c["name"].as_str()).unwrap_or("Chapter").to_string().into();
         let last_shown = self.last_visible(cx);
         let seg = self.segment(self.page);
         let local_page = self.page.saturating_sub(seg.start);
@@ -3751,6 +3765,20 @@ impl Render for Reader {
     }
 }
 
+fn effective_mark_read_pct(raw: u32) -> usize {
+    if raw == 0 { 100 } else { raw.clamp(1, 100) as usize }
+}
+
+fn pending_mark_urls(done: Vec<usize>, chapters: &[Value], marked: &HashSet<String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    done.into_iter()
+        .filter_map(|i| chapters.get(i))
+        .filter_map(|c| c["url"].as_str().filter(|u| !u.is_empty()))
+        .filter(|u| !marked.contains(*u) && seen.insert(*u))
+        .map(str::to_string)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use gpui::{px, size};
@@ -3803,6 +3831,25 @@ mod tests {
     }
 
     #[test]
+    fn mark_read_pct_clamps_and_pending_urls_dedup_marked_chapters() {
+        assert_eq!(super::effective_mark_read_pct(0), 100);
+        assert_eq!(super::effective_mark_read_pct(75), 75);
+        assert_eq!(super::effective_mark_read_pct(150), 100);
+        assert_eq!(super::effective_mark_read_pct(u32::MAX), 100);
+
+        let chapters = [
+            serde_json::json!({ "url": "/c1" }),
+            serde_json::json!({ "url": "" }),
+            serde_json::json!({ "url": "/c2" }),
+        ];
+        let mut marked = std::collections::HashSet::new();
+        marked.insert("/c1".to_string());
+        assert_eq!(super::pending_mark_urls(vec![0, 1, 2, 2, 9], &chapters, &marked), vec!["/c2"]);
+        marked.insert("/c2".to_string());
+        assert!(super::pending_mark_urls(vec![0, 1, 2], &chapters, &marked).is_empty());
+    }
+
+    #[test]
     fn glide_eats_a_share_and_settles() {
         assert_eq!(super::glide_step(100., 0.), 0.);
         let (mut left, mut frames) = (-100f32, 0);
@@ -3826,6 +3873,8 @@ mod tests {
         assert_eq!(super::scrub_index(-1., 10), 0);
         assert_eq!(super::scrub_index(0.5, 11), 5);
         assert_eq!(super::scrub_index(2., 10), 9);
+        assert_eq!(super::scrub_index(0.5, 0), 0);
+        assert!(super::skipped_releases(&[], 0, true).is_empty());
         assert_eq!(super::dot_step(600., 30), 1);
         assert_eq!(super::dot_step(600., 200), 5);
     }

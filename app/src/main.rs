@@ -91,6 +91,7 @@ pub fn zoom() -> f32 {
 }
 
 fn set_zoom(z: f32) {
+    let z = if z.is_finite() { z } else { 1.0 };
     ZOOM.store(((z * 10.).round() / 10.).clamp(0.7, 2.0).to_bits(), Ordering::Relaxed);
 }
 

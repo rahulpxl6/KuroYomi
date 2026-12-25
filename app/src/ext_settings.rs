@@ -37,12 +37,15 @@ impl ExtSettings {
         this
     }
 
-    fn source(&self) -> Source {
-        self.sources[self.picked].clone()
+    fn source(&self) -> Option<Source> {
+        self.sources.get(self.picked).or_else(|| self.sources.first()).cloned()
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
-        let source = self.source();
+        let Some(source) = self.source() else {
+            self.status = "This extension has no sources.".into();
+            return;
+        };
         cx.spawn(async move |this, cx| {
             let result = source.call(cx, "settings", json!({})).await;
             let _ = this.update(cx, |this, cx| {
@@ -85,7 +88,7 @@ impl ExtSettings {
 
     /// Saves one value and updates it in place. Reloading right away can catch Kagane mid-refresh, and it drops values it can't see yet.
     fn set(&mut self, key: &str, value: Value, cx: &mut Context<Self>) {
-        let source = self.source();
+        let Some(source) = self.source() else { return };
         let key = key.to_string();
         if let Some(p) = self.prefs.iter_mut().find(|p| p["key"] == key.as_str()) {
             p["value"] = value.clone();
@@ -213,7 +216,7 @@ impl Render for ExtSettings {
             }))
         });
         let in_browse = (self.sources.len() > 1).then(|| {
-            let lang = self.source().lang;
+            let lang = self.source().map(|s| s.lang).unwrap_or_default();
             let on = self.shown.contains(&lang);
             div()
                 .flex()

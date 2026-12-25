@@ -280,12 +280,13 @@ impl ScoreScale {
     /// Index of the active chip for a stored `Track.score`, matching Mihon's bucket boundaries.
     pub fn selected_chip(&self, tracker: i64, stored: f32) -> usize {
         let ScoreScale::Chips(opts) = self else { return 0 };
-        if stored <= 0. {
+        if !stored.is_finite() || stored <= 0. {
             return 0;
         }
         if tracker == ANILIST {
             let s = stored.round() as i64;
             return match opts.len() {
+                0 | 1 => 0,
                 4 => if s <= 35 { 1 } else if s <= 60 { 2 } else { 3 },
                 6 => ((s + 10) / 20).clamp(1, 5) as usize,
                 _ => (stored / 10.).round().clamp(1., (opts.len() - 1) as f32) as usize,
@@ -1946,6 +1947,13 @@ mod tests {
         assert_eq!(crate::manga::ymd(ms_of("2025-11-17")), "2025-11-17");
         assert_eq!(fuzzy_ms(&json!({ "year": 2025, "month": 11, "day": 17 })), ms_of("2025-11-17"));
         assert_eq!(fuzzy_ms(&json!({ "year": null })), 0);
+    }
+
+    #[test]
+    fn selected_chip_handles_empty_single_and_nan_scores() {
+        assert_eq!(ScoreScale::Chips(vec![]).selected_chip(ANILIST, 80.), 0);
+        assert_eq!(ScoreScale::Chips(vec![("–", 0.)]).selected_chip(ANILIST, 80.), 0);
+        assert_eq!(ScoreScale::Chips(vec![("–", 0.), ("10", 10.)]).selected_chip(ANILIST, f32::NAN), 0);
     }
 
     #[test]

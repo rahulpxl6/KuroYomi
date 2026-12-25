@@ -3297,6 +3297,9 @@ pub fn local_day(ms: i64) -> i64 {
 }
 
 fn format_iso_date(iso: &str, fmt: &str) -> String {
+    if iso.len() < 10 || !iso.is_ascii() || iso.as_bytes()[4] != b'-' || iso.as_bytes()[7] != b'-' {
+        return iso.to_owned();
+    }
     let (y, m, d) = (&iso[..4], &iso[5..7], &iso[8..10]);
     match fmt {
         "dmy" => format!("{d}/{m}/{y}"),
@@ -3304,7 +3307,8 @@ fn format_iso_date(iso: &str, fmt: &str) -> String {
         "short" => {
             const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
             let name = MONTHS[m.parse::<usize>().unwrap_or(1).clamp(1, 12) - 1];
-            format!("{} {name} {y}", d.trim_start_matches('0'))
+            let day = d.trim_start_matches('0');
+            format!("{} {name} {y}", if day.is_empty() { d } else { day })
         }
         _ => iso.to_owned(),
     }
@@ -3385,6 +3389,9 @@ mod tests {
         assert_eq!(super::format_iso_date("2025-11-17", "dmy"), "17/11/2025");
         assert_eq!(super::format_iso_date("2025-11-17", "mdy"), "11/17/2025");
         assert_eq!(super::format_iso_date("2025-11-17", "short"), "17 Nov 2025");
+        assert_eq!(super::format_iso_date("2025-11", "dmy"), "2025-11");
+        assert_eq!(super::format_iso_date("今日は", "short"), "今日は");
+        assert_eq!(super::format_iso_date("2025-01-00", "short"), "00 Jan 2025");
         assert_eq!(super::ymd(1_763_337_600_000).len(), 10);
     }
 

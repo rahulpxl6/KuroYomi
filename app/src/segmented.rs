@@ -52,7 +52,7 @@ impl Segmented {
     pub fn render(&self, id: &'static str, on_pick: impl Fn(&usize, &mut Window, &mut App) + 'static) -> impl IntoElement {
         let on_pick = Rc::new(on_pick);
         let spots = self.spots.borrow().clone();
-        let measured = spots.len() == self.labels.len();
+        let measured = !spots.is_empty() && spots.len() == self.labels.len();
         let began = self.began.get().unwrap_or_else(Instant::now);
         self.began.set(Some(began));
         // Scrolling back into view restarts animations, so a finished slide has no starting point.

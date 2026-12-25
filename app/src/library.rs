@@ -3808,11 +3808,16 @@ fn select_box(on: bool) -> impl IntoElement {
 
 /// "SUN 16 NOV" for a date in milliseconds (local timezone).
 pub(crate) fn day_label(ms: i64) -> String {
+    day_label_from_ymd(&crate::manga::ymd(ms), crate::manga::local_day(ms))
+}
+
+fn day_label_from_ymd(ymd: &str, local_day: i64) -> String {
     const DAYS: [&str; 7] = ["THU", "FRI", "SAT", "SUN", "MON", "TUE", "WED"];
     const MONTHS: [&str; 12] = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
-    let ymd = crate::manga::ymd(ms);
-    let (month, day) = (ymd[5..7].parse::<usize>().unwrap_or(1), ymd[8..10].trim_start_matches('0').to_string());
-    let idx = crate::manga::local_day(ms).rem_euclid(7) as usize;
+    let mut parts = ymd.rsplitn(3, '-');
+    let day = parts.next().unwrap_or("").trim_start_matches('0');
+    let month = parts.next().unwrap_or("1").parse::<usize>().unwrap_or(1).clamp(1, 12);
+    let idx = local_day.rem_euclid(7) as usize;
     format!("{} {day} {}", DAYS[idx], MONTHS[month - 1])
 }
 
@@ -4445,6 +4450,15 @@ mod tests {
         assert_eq!(errors.messages, [(b, "missing".into())].into());
         errors.begin(None);
         assert!(errors.messages.is_empty());
+    }
+
+    #[test]
+    fn day_label_handles_invalid_and_extreme_ymd_strings() {
+        assert_eq!(day_label_from_ymd("2025-11-16", 3), "SUN 16 NOV");
+        assert_eq!(day_label_from_ymd("2025-00-01", 0), "THU 1 JAN");
+        assert_eq!(day_label_from_ymd("2025-13-05", 6), "WED 5 DEC");
+        assert_eq!(day_label_from_ymd("-0001-02-03", 1), "FRI 3 FEB");
+        assert_eq!(day_label_from_ymd("", 0), "THU  JAN");
     }
 
     #[test]

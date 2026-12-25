@@ -1118,7 +1118,10 @@ mod tests {
         assert_eq!(offset_to_utf16(s, 8), 4);
         assert_eq!(offset_to_utf16(s, 9), 5);
         assert_eq!(offset_to_utf16(s, 6), 2);
-        assert_eq!(range_from_utf16(s, &(4..1)), 1..8);
+        // Intentionally reversed to verify range_from_utf16 normalizes swapped endpoints.
+        #[allow(clippy::reversed_empty_ranges)]
+        let reversed = 4..1;
+        assert_eq!(range_from_utf16(s, &reversed), 1..8);
         assert_eq!(range_to_utf16(s, &(1..8)), 1..4);
     }
 

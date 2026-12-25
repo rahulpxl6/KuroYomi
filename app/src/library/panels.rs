@@ -130,19 +130,16 @@ impl Library {
                         added += 1;
                     }
                 } else if q.starts_with("http://") || q.starts_with("https://") {
-                    // 2) URL resolution against installed sources' base_url (longest prefix wins).
+                    // 2) URL resolution against installed sources' base_url (longest exact origin/path prefix wins).
                     let matched_src = sources
                         .iter()
-                        .filter(|s| {
-                            let b = s.base_url.trim_end_matches('/');
-                            !b.is_empty() && q.to_ascii_lowercase().starts_with(&b.to_ascii_lowercase())
+                        .filter_map(|s| {
+                            let rel = strip_source_base(&q, &s.base_url)?;
+                            Some((s, rel))
                         })
-                        .max_by_key(|s| s.base_url.len())
-                        .cloned();
-                    if let Some(src) = matched_src {
-                        let base_len = src.base_url.trim_end_matches('/').len();
-                        let rel = q[base_len..].to_string();
-                        let rel = if rel.is_empty() { "/".to_string() } else { rel };
+                        .max_by_key(|(s, _)| s.base_url.trim_end_matches('/').len())
+                        .map(|(s, rel)| (s.clone(), rel.to_string()));
+                    if let Some((src, rel)) = matched_src {
                         match src.call(cx, "update", json!({ "manga": { "url": rel }, "chapters": [], "needsDetails": true, "needsChapters": true })).await {
                             Ok(v) => {
                                 let manga = v["manga"].clone();
@@ -397,10 +394,11 @@ impl Library {
         let date = crate::manga::ymd(start * DAY);
         let months = ["January", "February", "March", "April", "May", "June", "July", "August",
             "September", "October", "November", "December"];
-        let month = months[date[5..7].parse::<usize>().unwrap_or(1) - 1];
+        let (year_str, month_idx) = parse_ymd_year_month(&date);
+        let month = months[month_idx];
         let grid = div().flex().flex_col().gap(u(5.)).w(u(355.)).max_w(relative(0.52))
             .child(div().flex().items_center().justify_between().pb(u(12.))
-                .child(nav("‹", start - 1)).child(format!("{month} {}", &date[..4])).child(nav("Today", today)).child(nav("›", end)))
+                .child(nav("‹", start - 1)).child(format!("{month} {year_str}")).child(nav("Today", today)).child(nav("›", end)))
             .child(div().flex().children(["M","T","W","T","F","S","S"].map(|d|
                 div().flex_1().text_center().text_size(u(12.)).text_color(rgb(theme::muted())).child(d))))
             .children((first..end).step_by(7).map(|week| div().flex().gap(u(3.)).children((week..week+7).map(|day| {
@@ -490,5 +488,60 @@ impl Library {
                             this.bulk_migrate(cx);
                         }))
                 }))).into_any_element()
+    }
+}
+
+/// Strips `base_url` only at an exact URL origin/path boundary (`/`, `?`, `#`, or end of string),
+/// preventing `https://mangadex.org` from matching `https://mangadex.org.evil.com/...`.
+fn strip_source_base<'a>(url: &'a str, base_url: &str) -> Option<&'a str> {
+    let base = base_url.trim_end_matches('/');
+    if base.is_empty() || url.len() < base.len() || !url.is_char_boundary(base.len()) {
+        return None;
+    }
+    let (prefix, rest) = url.split_at(base.len());
+    if !prefix.eq_ignore_ascii_case(base) {
+        return None;
+    }
+    if rest.is_empty() || matches!(rest.as_bytes()[0], b'/' | b'?' | b'#') {
+        Some(if rest.is_empty() { "/" } else { rest })
+    } else {
+        None
+    }
+}
+
+/// Safely extracts `(year, 0-based month index)` from a `YYYY-MM-DD` string (including negative or 5-digit years).
+fn parse_ymd_year_month(date: &str) -> (&str, usize) {
+    let mut parts = date.rsplitn(3, '-');
+    let _day = parts.next();
+    let month_str = parts.next().unwrap_or("1");
+    let year_str = parts.next().unwrap_or("");
+    let idx = month_str.parse::<usize>().unwrap_or(1).clamp(1, 12) - 1;
+    (year_str, idx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_ymd_year_month, strip_source_base};
+
+    #[test]
+    fn strip_source_base_enforces_origin_and_path_boundaries() {
+        assert_eq!(strip_source_base("https://mangadex.org/title/1", "https://mangadex.org"), Some("/title/1"));
+        assert_eq!(strip_source_base("HTTPS://MANGADEX.ORG/title/1", "https://mangadex.org/"), Some("/title/1"));
+        assert_eq!(strip_source_base("https://mangadex.org", "https://mangadex.org/"), Some("/"));
+        assert_eq!(strip_source_base("https://mangadex.org/en?tab=1", "https://mangadex.org/en"), Some("?tab=1"));
+        assert_eq!(strip_source_base("https://mangadex.org.evil.com/title/1", "https://mangadex.org"), None);
+        assert_eq!(strip_source_base("https://mangadex.org:8443/title/1", "https://mangadex.org"), None);
+        assert_eq!(strip_source_base("https://example.com/manga2", "https://example.com/manga"), None);
+        assert_eq!(strip_source_base("https://é", "https://a/b"), None);
+    }
+
+    #[test]
+    fn parse_ymd_year_month_handles_invalid_and_extreme_dates() {
+        assert_eq!(parse_ymd_year_month("2026-12-25"), ("2026", 11));
+        assert_eq!(parse_ymd_year_month("2026-00-01"), ("2026", 0));
+        assert_eq!(parse_ymd_year_month("2026-13-01"), ("2026", 11));
+        assert_eq!(parse_ymd_year_month("-0001-02-03"), ("-0001", 1));
+        assert_eq!(parse_ymd_year_month("10000-03-04"), ("10000", 2));
+        assert_eq!(parse_ymd_year_month(""), ("", 0));
     }
 }

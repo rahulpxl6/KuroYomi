@@ -362,8 +362,12 @@ impl Browse {
                 match result {
                     Ok(v) => {
                         this.page = page;
-                        this.has_next = v["hasNextPage"].as_bool().unwrap_or(false);
-                        this.mangas.extend(v["mangas"].as_array().into_iter().flatten().cloned());
+                        let batch = v["mangas"].as_array();
+                        let added = batch.map_or(0, Vec::len);
+                        this.has_next = v["hasNextPage"].as_bool().unwrap_or(false) && added > 0;
+                        if let Some(items) = batch {
+                            this.mangas.extend(items.iter().cloned());
+                        }
                         this.filter_library(cx);
                         this.status = if this.mangas.is_empty() { "nothing found".into() } else { "".into() };
                         if let (Some(n), Some(source)) = (crate::demo(), this.source.clone())

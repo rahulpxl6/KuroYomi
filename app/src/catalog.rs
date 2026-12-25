@@ -420,7 +420,7 @@ impl Catalog {
                         .flex_col()
                         .gap(u(2.))
                         .child(div().flex().items_baseline().gap_3().child(div().font_weight(FontWeight::SEMIBOLD).child(repo.name.clone())).child(
-                            div().min_w_0().truncate().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(theme::faint())).child(repo.url.trim_end_matches("/index.json").to_string()),
+                            div().min_w_0().truncate().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(theme::faint())).child(repo.url.strip_suffix("/index.json").unwrap_or(&repo.url).to_string()),
                         ))
                         .child(div().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child(format!("signed by {}…", repo.key.chars().take(16).collect::<String>())))
                         .children(error.map(|e| div().text_size(u(13.)).text_color(rgb(theme::accent_text())).child(e))),

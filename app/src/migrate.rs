@@ -182,14 +182,14 @@ impl Migrate {
                     *loading_more = false;
                     match result {
                         Ok(v) => {
-                            let existing: std::collections::HashSet<String> = items
+                            let mut existing: std::collections::HashSet<String> = items
                                 .iter()
                                 .filter_map(|m| m["url"].as_str().map(str::to_owned))
                                 .collect();
                             let mut added = 0usize;
                             for m in v["mangas"].as_array().cloned().unwrap_or_default() {
                                 let u = m["url"].as_str().unwrap_or_default();
-                                if u.is_empty() || !existing.contains(u) {
+                                if !u.is_empty() && existing.insert(u.to_owned()) {
                                     items.push(m);
                                     added += 1;
                                 }

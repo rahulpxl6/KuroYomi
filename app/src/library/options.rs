@@ -486,8 +486,11 @@ pub(super) fn matches_smart_query(s: &Series, override_genre: Option<&str>, raw_
 
 /// Tab autocomplete for the Library search box (prefixes and values for `src:`, `genre:`, `status:`, `tracked:`).
 pub(super) fn autocomplete_library_query(raw: &str, sources: &[String], genres: &[String]) -> Option<String> {
-    let (prefix_part, last) = match raw.rfind(|c: char| c.is_whitespace() || c == '(') {
-        Some(idx) => (&raw[..=idx], &raw[idx + 1..]),
+    let (prefix_part, last) = match raw.char_indices().rfind(|&(_, c)| c.is_whitespace() || c == '(') {
+        Some((idx, c)) => {
+            let split = idx + c.len_utf8();
+            (&raw[..split], &raw[split..])
+        }
         None => ("", raw),
     };
     let (neg, body) = if let Some(rest) = last.strip_prefix('-').or_else(|| last.strip_prefix('!')) {
@@ -570,6 +573,9 @@ fn boolean_fuzzy_and_autocomplete_work() {
     assert_eq!(autocomplete_library_query("status:co", &[], &[]), Some("status:completed".into()));
     assert_eq!(autocomplete_library_query("genre:ac", &[], &["Action".into()]), Some("genre:Action".into()));
     assert_eq!(autocomplete_library_query("action src:lo", &[], &[]), Some("action src:local".into()));
+    assert_eq!(autocomplete_library_query("action\u{3000}ge", &[], &[]), Some("action\u{3000}genre:".into()));
+    assert_eq!(autocomplete_library_query("action\u{00A0}status:co", &[], &[]), Some("action\u{00A0}status:completed".into()));
+    assert_eq!(autocomplete_library_query("漢字\u{3000}", &[], &[]), None);
 }
 
 /// Extracts lowercase genres from `SeriesOverride.genre` (when non-empty) or `s.manga["genre"]`.
