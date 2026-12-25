@@ -1429,6 +1429,72 @@ impl Db {
         Ok(rows)
     }
 
+    pub fn read_events_by_ids(&mut self, ids: &[i64]) -> Res<Vec<ReadEvent>> {
+        if ids.is_empty() || !self.exists() {
+            return Ok(vec![]);
+        }
+        let conn = self.open()?;
+        let mut stmt = conn.prepare("SELECT id, source, url, chapter_url, chapter_name, page, pages, at FROM read_events WHERE id = ?1")?;
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Ok(ev) = stmt.query_row(params![id], |r| {
+                Ok(ReadEvent {
+                    id: r.get(0)?,
+                    source: r.get(1)?,
+                    url: r.get(2)?,
+                    chapter_url: r.get(3)?,
+                    chapter_name: r.get(4)?,
+                    page: r.get::<_, i64>(5)?.max(0) as usize,
+                    pages: r.get::<_, i64>(6)?.max(0) as usize,
+                    at: r.get(7)?,
+                })
+            }) {
+                out.push(ev);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn all_read_events(&mut self) -> Res<Vec<ReadEvent>> {
+        if !self.exists() {
+            return Ok(vec![]);
+        }
+        let conn = self.open()?;
+        let rows = conn
+            .prepare("SELECT id, source, url, chapter_url, chapter_name, page, pages, at FROM read_events ORDER BY at DESC")?
+            .query_map([], |r| {
+                Ok(ReadEvent {
+                    id: r.get(0)?,
+                    source: r.get(1)?,
+                    url: r.get(2)?,
+                    chapter_url: r.get(3)?,
+                    chapter_name: r.get(4)?,
+                    page: r.get::<_, i64>(5)?.max(0) as usize,
+                    pages: r.get::<_, i64>(6)?.max(0) as usize,
+                    at: r.get(7)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn restore_read_events(&mut self, events: &[ReadEvent]) -> Res<()> {
+        if events.is_empty() {
+            return Ok(());
+        }
+        let tx = self.open()?.transaction()?;
+        {
+            let mut ins = tx.prepare(
+                "INSERT OR IGNORE INTO read_events(id, source, url, chapter_url, chapter_name, page, pages, at) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            )?;
+            for e in events {
+                ins.execute(params![e.id, e.source, e.url, e.chapter_url, e.chapter_name, e.page as i64, e.pages as i64, e.at])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn delete_read_events(&mut self, ids: &[i64]) -> Res<()> {
         if ids.is_empty() || !self.exists() { return Ok(()) }
         let tx = self.open()?.transaction()?;
@@ -2173,8 +2239,16 @@ mod tests {
         db.delete_read_events(&[events[0].id, newest]).unwrap();
         assert_eq!(db.read_events(10).unwrap()[0].id, events[1].id);
         assert_eq!(db.read_events(10).unwrap().len(), 1);
+        let snap = db.all_read_events().unwrap();
+        assert_eq!(snap.len(), 1);
         db.clear_read_events().unwrap();
         assert!(db.read_events(10).unwrap().is_empty());
+        db.restore_read_events(&snap).unwrap();
+        assert_eq!(db.read_events(10).unwrap().len(), 1);
+        assert_eq!(db.read_events(10).unwrap()[0].id, events[1].id);
+        let by_id = db.read_events_by_ids(&[events[1].id]).unwrap();
+        assert_eq!(by_id.len(), 1);
+        assert_eq!(by_id[0].chapter_url, events[1].chapter_url);
 
         db.record_session("2026-12-22", "1\u{1}/a", 120, 15, 1).unwrap();
         db.record_session("2026-12-22", "1\u{1}/a", 60, 5, 0).unwrap();

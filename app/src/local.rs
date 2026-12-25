@@ -203,12 +203,12 @@ pub fn write_comic_info_xml(dir: &Path, info: &ComicInfo) -> Result<PathBuf, Str
     Ok(path)
 }
 
-/// Copies a chosen image into a local series folder as `cover.<ext>` (replacing any prior cover.*).
+/// Copies a chosen image into a local series folder as `cover.<ext>` atomically before removing prior cover.* files.
 pub fn save_custom_cover(series_dir: &Path, source_image: &Path) -> Result<PathBuf, String> {
     if !series_dir.is_dir() {
         return Err("Local series folder does not exist".into());
     }
-    if !is_image(source_image) {
+    if !source_image.is_file() || !is_image(source_image) {
         return Err("Selected file is not a supported image".into());
     }
     let ext = source_image
@@ -216,16 +216,34 @@ pub fn save_custom_cover(series_dir: &Path, source_image: &Path) -> Result<PathB
         .and_then(|e| e.to_str())
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_else(|| "jpg".into());
+    let dest = series_dir.join(format!("cover.{ext}"));
+    // Skip when the chosen image is already the destination cover file.
+    if let (Ok(sc), Ok(dc)) = (std::fs::canonicalize(source_image), std::fs::canonicalize(&dest))
+        && sc == dc
+    {
+        return Ok(dest);
+    }
+    let tmp = series_dir.join(format!(".cover.{ext}.tmp"));
+    let _ = std::fs::remove_file(&tmp);
+    if let Err(e) = std::fs::copy(source_image, &tmp).and_then(|_| std::fs::rename(&tmp, &dest)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
+    let dest_canon = std::fs::canonicalize(&dest).ok();
     if let Ok(entries) = std::fs::read_dir(series_dir) {
         for e in entries.flatten() {
             let p = e.path();
             if p.is_file() && is_cover_name(&p) {
-                let _ = std::fs::remove_file(p);
+                let is_same = match (&dest_canon, std::fs::canonicalize(&p).ok()) {
+                    (Some(dc), Some(pc)) => dc == &pc,
+                    _ => p == dest,
+                };
+                if !is_same {
+                    let _ = std::fs::remove_file(p);
+                }
             }
         }
     }
-    let dest = series_dir.join(format!("cover.{ext}"));
-    std::fs::copy(source_image, &dest).map_err(|e| e.to_string())?;
     Ok(dest)
 }
 
@@ -233,7 +251,9 @@ fn read_archive_comic_info(archive_path: &Path) -> Option<ComicInfo> {
     let f = std::fs::File::open(archive_path).ok()?;
     let mut zip = zip::ZipArchive::new(f).ok()?;
     let idx = (0..zip.len()).find(|&i| {
-        zip.by_index(i).ok().is_some_and(|e| e.name().rsplit('/').next().is_some_and(|n| n.eq_ignore_ascii_case("ComicInfo.xml")))
+        zip.by_index(i).ok().is_some_and(|e| {
+            e.name().ok().is_some_and(|n| n.rsplit('/').next().is_some_and(|f| f.eq_ignore_ascii_case("ComicInfo.xml")))
+        })
     })?;
     let entry = zip.by_index(idx).ok()?;
     let mut xml = String::new();
@@ -252,9 +272,36 @@ fn find_cover_in_dir(dir: &Path) -> Option<PathBuf> {
     None
 }
 
+const MAX_COVER_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_PAGE_BYTES: u64 = 64 * 1024 * 1024;
+
+fn read_file_capped(path: &Path, limit: u64, label: &str) -> Result<Vec<u8>, String> {
+    let f = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut buf = Vec::new();
+    f.take(limit + 1).read_to_end(&mut buf).map_err(|e| format!("read {label}: {e}"))?;
+    if buf.len() as u64 > limit {
+        return Err(format!("{label} exceeds {} MB limit", limit / (1024 * 1024)));
+    }
+    Ok(buf)
+}
+
+fn is_safe_archive_entry(name: &str) -> bool {
+    !name.is_empty()
+        && !name.contains('\0')
+        && Path::new(name).components().all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir))
+}
+
+fn is_safe_folder_entry(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains(['/', '\\', ':', '\0'])
+        && Path::new(name).file_name().and_then(|n| n.to_str()) == Some(name)
+}
+
 pub fn read_cover_bytes(series_dir: &Path) -> Option<Vec<u8>> {
     if let Some(cover) = find_cover_in_dir(series_dir) {
-        return std::fs::read(cover).ok();
+        return read_file_capped(&cover, MAX_COVER_BYTES, "cover").ok();
     }
     let chs = chapters(series_dir);
     let first = chs.last()?;
@@ -387,10 +434,11 @@ pub fn page_files(chapter_path: &Path) -> Vec<String> {
         for i in 0..zip.len() {
             if let Ok(entry) = zip.by_index(i)
                 && !entry.is_dir()
-                && !entry.name().split('/').any(is_hidden_entry)
-                && is_image(Path::new(entry.name()))
+                && let Ok(name) = entry.name()
+                && !name.split('/').any(is_hidden_entry)
+                && is_image(Path::new(name.as_ref()))
             {
-                names.push(entry.name().to_string());
+                names.push(name.into_owned());
             }
         }
         names.sort_by(|a, b| natural_cmp(a, b));
@@ -417,12 +465,15 @@ pub fn page_files(chapter_path: &Path) -> Vec<String> {
 
 pub fn read_page_bytes(chapter_path: &Path, page_ref: &str) -> Result<Vec<u8>, String> {
     if chapter_path.is_file() && is_archive(chapter_path) {
+        if !is_safe_archive_entry(page_ref) {
+            return Err(format!("Refusing unsafe archive entry: {page_ref}"));
+        }
         let f = std::fs::File::open(chapter_path).map_err(|e| format!("{}: {e}", chapter_path.display()))?;
         let mut zip = zip::ZipArchive::new(f).map_err(|e| format!("archive error: {e}"))?;
         let pw = crate::downloads::cbz_password();
-        const MAX_PAGE_BYTES: u64 = 64 * 1024 * 1024;
         let read_entry = |entry: zip::read::ZipFile<'_, std::fs::File>| -> Result<Vec<u8>, String> {
-            let mut buf = Vec::with_capacity(entry.size().min(MAX_PAGE_BYTES) as usize);
+            // Never pre-allocate from untrusted zip header entry.size().
+            let mut buf = Vec::new();
             entry.take(MAX_PAGE_BYTES + 1).read_to_end(&mut buf).map_err(|e| format!("read {page_ref}: {e}"))?;
             if buf.len() as u64 > MAX_PAGE_BYTES {
                 return Err(format!("entry {page_ref} exceeds 64 MB limit"));
@@ -439,8 +490,16 @@ pub fn read_page_bytes(chapter_path: &Path, page_ref: &str) -> Result<Vec<u8>, S
         }
         Err(format!("entry {page_ref}: {first_err}"))
     } else {
+        if !is_safe_folder_entry(page_ref) {
+            return Err(format!("Refusing unsafe page path: {page_ref}"));
+        }
+        let dir_canon = std::fs::canonicalize(chapter_path).map_err(|e| format!("{}: {e}", chapter_path.display()))?;
         let full = chapter_path.join(page_ref);
-        std::fs::read(&full).map_err(|e| format!("{}: {e}", full.display()))
+        let full_canon = std::fs::canonicalize(&full).map_err(|e| format!("{}: {e}", full.display()))?;
+        if full_canon.parent() != Some(dir_canon.as_path()) || !full_canon.is_file() {
+            return Err(format!("Refusing page outside chapter folder: {page_ref}"));
+        }
+        read_file_capped(&full_canon, MAX_PAGE_BYTES, page_ref)
     }
 }
 
@@ -521,6 +580,50 @@ mod tests {
 
         let pages_dir = page_files(&sdir.join("Ch 1"));
         assert_eq!(pages_dir, vec!["001.png", "002.png", "010.png"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn save_custom_cover_skips_same_file_and_preserves_old_on_error() {
+        let root = std::env::temp_dir().join(format!("nano-cover-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let old = root.join("cover.jpg");
+        std::fs::write(&old, b"OLD_COVER").unwrap();
+
+        // Missing source must not delete existing cover.jpg.
+        assert!(save_custom_cover(&root, &root.join("missing.png")).is_err());
+        assert_eq!(std::fs::read(&old).unwrap(), b"OLD_COVER");
+
+        // Same source == dest must succeed and keep bytes intact.
+        let same = save_custom_cover(&root, &old).unwrap();
+        assert_eq!(same, old);
+        assert_eq!(std::fs::read(&old).unwrap(), b"OLD_COVER");
+
+        // New extension replaces old cover only after staging succeeds.
+        let new_src = root.join("pick.png");
+        std::fs::write(&new_src, b"NEW_COVER").unwrap();
+        let saved = save_custom_cover(&root, &new_src).unwrap();
+        assert_eq!(saved, root.join("cover.png"));
+        assert_eq!(std::fs::read(&saved).unwrap(), b"NEW_COVER");
+        assert!(!old.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn read_page_bytes_blocks_path_traversal_and_caps_size() {
+        let root = std::env::temp_dir().join(format!("nano-local-trav-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let ch = root.join("ch1");
+        std::fs::create_dir_all(&ch).unwrap();
+        std::fs::write(root.join("secret.txt"), b"nope").unwrap();
+        std::fs::write(ch.join("001.png"), b"ok").unwrap();
+        assert_eq!(read_page_bytes(&ch, "001.png").unwrap(), b"ok");
+        for bad in ["../secret.txt", r"..\secret.txt", "/etc/passwd", r"C:\Windows\win.ini", "sub/001.png", ""] {
+            assert!(read_page_bytes(&ch, bad).is_err(), "expected reject for {bad}");
+        }
+        assert!(read_file_capped(&ch.join("001.png"), 1, "001.png").is_err());
+        assert_eq!(read_file_capped(&ch.join("001.png"), 2, "001.png").unwrap(), b"ok");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

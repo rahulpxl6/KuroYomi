@@ -458,19 +458,14 @@ fn outgoing_since(
     }
     let mut out = raw.manga.clone();
     // Same fields as Mihon's backup: read (4), bookmark (5) and last page read (6), each with a version bump.
-    let visible = s.visible();
-    let read = s.read_flags(&visible);
+    // Iterate ALL chapters (not s.visible()) so hidden-scanlator marks/bookmarks/progress still sync.
+    let chapters = s.chapters.as_ref();
+    let read = s.read_flags(chapters);
     let p = s.progress.as_ref();
-    let reading = p.and_then(|p| visible.iter().position(|c| c["url"] == p.chapter_url.as_str()));
+    let reading = p.and_then(|p| chapters.iter().position(|c| c["url"] == p.chapter_url.as_str()));
     let cur_progress = s.progress.as_ref().map(|p| (p.chapter_url.as_str(), p.page, p.at));
     let progress_moved = old.is_none_or(|o| o.progress.as_ref().map(|p| (p.0.as_str(), p.1, p.2)) != cur_progress);
-    let mut chapter_order: HashMap<&str, usize> = HashMap::with_capacity(s.chapters.len());
-    for (idx, ch) in s.chapters.iter().enumerate() {
-        if let Some(u) = ch["url"].as_str() {
-            chapter_order.entry(u).or_insert(idx);
-        }
-    }
-    for (i, c) in visible.iter().enumerate() {
+    for (i, c) in chapters.iter().enumerate() {
         let url = c["url"].as_str().unwrap_or("");
         let current = progress_moved && Some(i) == reading;
         let have = raw.chapters.get(url);
@@ -491,8 +486,7 @@ fn outgoing_since(
         if !send_read && bookmarked == was_marked && !send_page {
             continue;
         }
-        let order = chapter_order.get(url).copied().unwrap_or(i);
-        let mut ch = have.cloned().unwrap_or_else(|| new_chapter(c, order));
+        let mut ch = have.cloned().unwrap_or_else(|| new_chapter(c, i));
         if send_read {
             ch.set_int(C_READ, read[i] as i64);
         }
@@ -592,11 +586,20 @@ fn incoming_from(
 ) -> Option<(usize, Raw)> {
     let source = (m.int(M_SOURCE) as u64).to_string();
     let url = m.str(M_URL);
-    let favorite = m.bool(M_FAVORITE).unwrap_or(true); // absent is true in Mihon's encoding
-    let ix = match series
+    let existing = series
         .iter()
-        .position(|s| s.source == source && s.url() == url)
-    {
+        .position(|s| s.source == source && s.url() == url);
+    // Mihon backups and SyncYomi v1 omit `favorite` when true (Kotlin default = true).
+    // SyncYomi v2 (proto3) omits `favorite` when false or omitted in partial updates, so
+    // absent preserves local state if known and defaults to false for unknown series.
+    let favorite = m.bool(M_FAVORITE).unwrap_or_else(|| {
+        if v1 || history {
+            true
+        } else {
+            existing.is_some_and(|ix| series[ix].in_library)
+        }
+    });
+    let ix = match existing {
         Some(ix) => ix,
         None if favorite || (history && m.all(M_HISTORY).next().is_some()) => {
             let genre: Vec<String> = m
@@ -788,12 +791,27 @@ fn decode(bytes: Vec<u8>, cursor: i64, full_requested: bool) -> Result<Reply, St
     Ok(reply_from(&backup, cursor, full_requested))
 }
 
+const MAX_SYNC_BYTES: u64 = 128 * 1024 * 1024;
+
 fn gunzip(b: Vec<u8>) -> Result<Vec<u8>, String> {
+    gunzip_capped(b, MAX_SYNC_BYTES)
+}
+
+fn gunzip_capped(b: Vec<u8>, limit: u64) -> Result<Vec<u8>, String> {
     if !b.starts_with(&[0x1f, 0x8b]) {
+        if b.len() as u64 > limit {
+            return Err("Sync payload exceeds size limit".into());
+        }
         return Ok(b);
     }
     let mut out = vec![];
-    flate2::read::GzDecoder::new(&b[..]).read_to_end(&mut out).map_err(|e| e.to_string())?;
+    flate2::read::GzDecoder::new(&b[..])
+        .take(limit + 1)
+        .read_to_end(&mut out)
+        .map_err(|e| e.to_string())?;
+    if out.len() as u64 > limit {
+        return Err("Decompressed sync payload exceeds size limit".into());
+    }
     Ok(out)
 }
 
@@ -858,7 +876,7 @@ fn snapshot(cfg: &Config, cursor: i64) -> Result<Option<Reply>, String> {
     }
     let etag = res.headers().get("ETag").and_then(|v| v.to_str().ok()).unwrap_or("").trim_matches('"').to_string();
     let cursor = etag.strip_prefix("seq=").and_then(|v| v.parse().ok()).ok_or("The server sent no sync cursor")?;
-    let bytes = res.body_mut().with_config().limit(512 << 20).read_to_vec().map_err(|e| e.to_string())?;
+    let bytes = res.body_mut().with_config().limit(MAX_SYNC_BYTES).read_to_vec().map_err(|e| e.to_string())?;
     decode(bytes, cursor, false).map(Some)
 }
 
@@ -885,7 +903,7 @@ fn merge(cfg: &Config, body: &Msg, full: bool, deleted: &[i64]) -> Result<Reply,
     let header = |k: &str| res.headers().get(k).and_then(|v| v.to_str().ok()).map(str::to_string);
     let cursor = header("X-Sync-Cursor").and_then(|v| v.parse().ok()).ok_or("The server sent no sync cursor")?;
     let full_requested = header("X-Sync-Full-Requested").is_some_and(|v| v.eq_ignore_ascii_case("true"));
-    let bytes = res.body_mut().with_config().limit(512 << 20).read_to_vec().map_err(|e| e.to_string())?;
+    let bytes = res.body_mut().with_config().limit(MAX_SYNC_BYTES).read_to_vec().map_err(|e| e.to_string())?;
     decode(bytes, cursor, full_requested)
 }
 
@@ -913,7 +931,7 @@ fn v1_get(cfg: &Config, etag: &str) -> Result<V1Get, String> {
         return Ok(V1Get::Unchanged);
     }
     let tag = res.headers().get("ETag").and_then(|v| v.to_str().ok()).ok_or("The server sent no ETag")?.to_string();
-    let bytes = res.body_mut().with_config().limit(512 << 20).read_to_vec().map_err(|e| e.to_string())?;
+    let bytes = res.body_mut().with_config().limit(MAX_SYNC_BYTES).read_to_vec().map_err(|e| e.to_string())?;
     Ok(V1Get::Got(bytes, tag))
 }
 
@@ -1834,6 +1852,7 @@ mod tests {
         h.set_str(H_URL, "/c1");
         h.set_int(H_READ_AT, 1000);
         let mut m = new_manga(&series());
+        m.set_int(M_FAVORITE, 1);
         m.set_int(M_VERSION, 9);
         m.0.push((18, Val::Bytes(vec![8, 1])));
         m.push(M_CHAPTERS, &ch0);
@@ -1872,6 +1891,7 @@ mod tests {
         h.set_str(H_URL, "/c1");
         h.set_int(H_READ_AT, 1000);
         let mut m = new_manga(&series());
+        m.set_int(M_FAVORITE, 1);
         m.push(M_HISTORY, &h);
 
         let mut list = vec![];
@@ -1890,6 +1910,7 @@ mod tests {
         newer_h.set_str(H_URL, "/c2");
         newer_h.set_int(H_READ_AT, 3000);
         let mut newer_m = new_manga(&series());
+        newer_m.set_int(M_FAVORITE, 1);
         newer_m.push(M_HISTORY, &newer_h);
         incoming(&mut list, &newer_m, None, &HashMap::new(), false, &categories()).unwrap();
         assert_eq!(
@@ -1904,6 +1925,7 @@ mod tests {
         h.set_str(H_URL, "/c1");
         h.set_int(H_READ_AT, 1000);
         let mut m = new_manga(&series());
+        m.set_int(M_FAVORITE, 1);
         m.push(M_HISTORY, &h);
 
         let mut list = vec![];
@@ -1956,6 +1978,7 @@ mod tests {
         komga.set_int(T_SYNC_ID, 6);
         komga.set_int(T_MEDIA_ID, 9);
         let mut m = new_manga(&series());
+        m.set_int(M_FAVORITE, 1);
         m.set_int(M_VERSION, 3);
         m.push(M_TRACKING, &mal);
         m.push(M_TRACKING, &komga);
@@ -2016,6 +2039,7 @@ mod tests {
     #[test]
     fn categories_read_packed_or_not_and_go_out_one_per_entry() {
         let mut m = new_manga(&series());
+        m.set_int(M_FAVORITE, 1);
         m.0.push((M_CATEGORIES, Val::Varint(2)));
         m.0.push((M_CATEGORIES, Val::Bytes(vec![5, 7]))); // packed, as a Go server writes it
         assert_eq!(m.ints(M_CATEGORIES), [2, 5, 7]);
@@ -2125,6 +2149,62 @@ mod tests {
         let (ix, _) =
             incoming(&mut list, &m, None, &HashMap::new(), true, &categories()).expect("a restore keeps history");
         assert!(!list[ix].in_library && list[ix].progress.is_some());
+    }
+
+    #[test]
+    fn omitted_favorite_in_v2_does_not_phantom_add_or_wipe_library() {
+        // Unknown series with omitted M_FAVORITE in v2 must NOT be phantom-added as favorite.
+        let mut omitted = new_manga(&series());
+        let mut h = Msg::default();
+        h.set_str(H_URL, "/c1");
+        h.set_int(H_READ_AT, 1000);
+        omitted.push(M_HISTORY, &h);
+        let mut list = vec![];
+        assert!(incoming(&mut list, &omitted, None, &HashMap::new(), false, &categories()).is_none());
+        assert!(list.is_empty());
+
+        // Existing in-library series with omitted M_FAVORITE in a partial v2 update stays in library.
+        let mut existing = series();
+        existing.in_library = true;
+        list.push(existing);
+        incoming(&mut list, &omitted, None, &HashMap::new(), false, &categories()).unwrap();
+        assert!(list[0].in_library);
+
+        // Existing non-library series with omitted M_FAVORITE in v2 stays non-library.
+        list[0].in_library = false;
+        incoming(&mut list, &omitted, None, &HashMap::new(), false, &categories()).unwrap();
+        assert!(!list[0].in_library);
+
+        // v1/backup still defaults omitted M_FAVORITE to true (Kotlin BackupManga default).
+        let mut v1_list = vec![];
+        let (ix, _) = incoming_from(&mut v1_list, &omitted, None, &HashMap::new(), false, true, &categories()).unwrap();
+        assert!(v1_list[ix].in_library);
+    }
+
+    #[test]
+    fn hidden_scanlator_marks_and_bookmarks_still_sync() {
+        let mut s = series();
+        s.chapters = Arc::new(vec![
+            json!({ "url": "/c-hid", "name": "Ch.1", "scanlator": "HiddenGroup", "chapterNumber": 1.0 }),
+            json!({ "url": "/c-vis", "name": "Ch.1", "scanlator": "ShownGroup", "chapterNumber": 1.0 }),
+        ]);
+        s.scanlators_chosen = true;
+        s.hidden_scanlators = vec!["HiddenGroup".into()];
+        s.marks.insert("/c-hid".into(), true);
+        s.bookmarks.insert("/c-hid".into());
+        let (out, _) = outgoing(&s, None, 5000, &categories());
+        let chs: Vec<Msg> = out.all(M_CHAPTERS).filter_map(Msg::parse).collect();
+        let hid = chs.iter().find(|c| c.str(C_URL) == "/c-hid").expect("hidden scanlator chapter must still sync");
+        assert_eq!(hid.bool(C_READ), Some(true));
+        assert_eq!(hid.bool(C_BOOKMARK), Some(true));
+    }
+
+    #[test]
+    fn gunzip_rejects_oversized_payloads() {
+        let compressed = gzip(&vec![b'A'; 4096]).unwrap();
+        assert!(gunzip_capped(compressed.clone(), 1024).is_err());
+        assert_eq!(gunzip_capped(compressed, 8192).unwrap().len(), 4096);
+        assert!(gunzip_capped(vec![b'B'; 200], 100).is_err());
     }
     #[test]
     fn the_old_file_keeps_everything_else_and_takes_our_reads() {

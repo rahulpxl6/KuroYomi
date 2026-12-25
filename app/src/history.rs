@@ -724,7 +724,7 @@ impl Render for History {
         if self.confirm_clear.is_some_and(|t| t.elapsed() > CONFIRM_FOR) {
             self.confirm_clear = None;
         }
-        let undo_count = self.store.read(cx).history_undo().len();
+        let undo_count = self.store.read(cx).history_undo_count();
         let (as_list, as_pano) = {
             let p = self.store.read(cx).prefs();
             (p.history_list, p.history_panorama)
@@ -884,7 +884,6 @@ impl Render for History {
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     if this.confirm_clear.take().is_some_and(|t| t.elapsed() <= CONFIRM_FOR) {
                                         if this.selecting { return this.delete_selection(cx) }
-                                        this.store.read(cx).clear_read_events();
                                         this.store.update(cx, |s, cx| s.clear_history(cx));
                                     } else {
                                         this.confirm_clear = Some(Instant::now());

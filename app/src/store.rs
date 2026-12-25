@@ -1290,6 +1290,7 @@ pub struct Store {
     pub update: Option<crate::update::Update>,
     pub update_note: &'static str,
     history_undo: Vec<HistoryEntry>,
+    history_events_undo: Vec<ReadEvent>,
     overrides: HashMap<(String, String), SeriesOverride>,
     saved_searches: Vec<SavedSearch>,
 }
@@ -1527,6 +1528,7 @@ impl Store {
             update: None,
             update_note: "",
             history_undo: vec![],
+            history_events_undo: vec![],
             overrides,
             saved_searches,
         }
@@ -1661,6 +1663,7 @@ impl Store {
         }
         if after_progress.is_some() && after_progress != before_progress {
             self.history_undo.clear();
+            self.history_events_undo.clear();
             if !self.data.prefs.incognito && let Some(p) = &after_progress {
                 let db = self.db.clone();
                 let (src, url) = (final_src.clone(), final_url.clone());
@@ -1792,12 +1795,19 @@ impl Store {
         keys: &std::collections::HashSet<(String, String)>,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.db.lock().unwrap_or_else(|e| e.into_inner()).delete_read_events(ids).is_err() {
-            return false;
-        }
+        let deleted_events = {
+            let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            let snap = db.read_events_by_ids(ids).unwrap_or_default();
+            if db.delete_read_events(ids).is_err() {
+                return false;
+            }
+            snap
+        };
         let at = now_ms();
         let merged_keys = self.merged_target_keys();
         let mut dropped = false;
+        let mut removed_any = !deleted_events.is_empty();
+        self.history_events_undo.extend(deleted_events);
         for series in &mut self.data.series {
             if series.progress.is_none() { continue }
             let key = (series.source.clone(), series.url().to_string());
@@ -1805,23 +1815,21 @@ impl Store {
                 dropped |= !Self::keep_series(series, &merged_keys);
                 self.history_undo.push(entry);
                 self.dirty_series_keys.insert(key);
+                removed_any = true;
             }
         }
         if dropped {
             self.data.series.retain(|s| Self::keep_series(s, &merged_keys));
             self.series_dirty_all = true;
         }
-        if !keys.is_empty() {
-            self.save_soon(cx);
+        if removed_any {
+            if !keys.is_empty() {
+                self.save_soon(cx);
+            }
             self.schedule_undo_dismiss(cx);
         }
         cx.notify();
         true
-    }
-
-    pub fn clear_read_events(&self) {
-        let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = db.clear_read_events();
     }
 
     pub fn record_session(&self, source: &str, url: &str, seconds: u64, pages: u64, chapters: u64) {
@@ -2130,8 +2138,12 @@ impl Store {
         cx.notify();
     }
 
-    pub fn history_undo(&self) -> &[HistoryEntry] {
-        &self.history_undo
+    pub fn history_undo_count(&self) -> usize {
+        if !self.history_undo.is_empty() {
+            self.history_undo.len()
+        } else {
+            self.history_events_undo.len()
+        }
     }
 
     pub fn remove_from_history(&mut self, source: &str, url: &str, cx: &mut Context<Self>) {
@@ -2144,28 +2156,46 @@ impl Store {
         }
     }
 
-    /// Clears reading progress from all series and appends lightweight snapshots for Undo.
+    /// Clears reading progress and Timeline events, keeping snapshots of both for Undo.
     pub fn clear_history(&mut self, cx: &mut Context<Self>) {
+        let events = {
+            let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            let snap = db.all_read_events().unwrap_or_default();
+            let _ = db.clear_read_events();
+            snap
+        };
         let at = now_ms();
         let cleared = self.edit_series(cx, |series| clear_all_progress(series, at));
-        if !cleared.is_empty() {
-            self.history_undo.extend(cleared);
+        let any = !cleared.is_empty() || !events.is_empty();
+        self.history_undo.extend(cleared);
+        self.history_events_undo.extend(events);
+        if any {
             self.schedule_undo_dismiss(cx);
         }
     }
 
-    /// Restores series progress from the current Undo snapshot without overwriting newer reading progress.
+    /// Restores series progress and Timeline events from the current Undo snapshot without overwriting newer reading progress.
     pub fn undo_history(&mut self, cx: &mut Context<Self>) {
-        if self.history_undo.is_empty() {
+        if self.history_undo.is_empty() && self.history_events_undo.is_empty() {
             return;
         }
+        let saved_events = std::mem::take(&mut self.history_events_undo);
+        if !saved_events.is_empty() {
+            let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = db.restore_read_events(&saved_events);
+        }
         let saved = std::mem::take(&mut self.history_undo);
-        self.edit_series(cx, |series| restore_progress_entries(series, saved));
+        if !saved.is_empty() {
+            self.edit_series(cx, |series| restore_progress_entries(series, saved));
+        } else {
+            cx.notify();
+        }
     }
 
     pub fn dismiss_history_undo(&mut self, cx: &mut Context<Self>) {
-        if !self.history_undo.is_empty() {
+        if !self.history_undo.is_empty() || !self.history_events_undo.is_empty() {
             self.history_undo.clear();
+            self.history_events_undo.clear();
             cx.notify();
         }
     }

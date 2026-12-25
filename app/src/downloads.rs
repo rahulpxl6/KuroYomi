@@ -260,6 +260,76 @@ fn extract_root() -> PathBuf {
     crate::portable::data().map_or_else(std::env::temp_dir, |d| d.join("tmp")).join("nano-cbz")
 }
 
+const MAX_EXTRACT_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_EXTRACT_TOTAL_BYTES: u64 = 1024 * 1024 * 1024;
+const MAX_EXTRACT_ENTRIES: usize = 5000;
+
+fn copy_capped(reader: impl std::io::Read, writer: &mut impl std::io::Write, limit: u64) -> Option<u64> {
+    let copied = std::io::copy(&mut reader.take(limit + 1), writer).ok()?;
+    (copied <= limit).then_some(copied)
+}
+
+fn extract_with_limits(archive: &Path, out: &Path, max_entry: u64, max_total: u64, max_entries: usize) -> Option<Vec<PathBuf>> {
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(archive).ok()?).ok()?;
+    if zip.len() > max_entries {
+        return None;
+    }
+    let mut entries: Vec<(String, usize)> = (0..zip.len())
+        .filter_map(|i| {
+            let file = zip.by_index(i).ok()?;
+            let name = file.name().ok()?;
+            (!file.is_dir() && is_image(Path::new(name.as_ref()))).then(|| (name.into_owned(), i))
+        })
+        .collect();
+    entries.sort_by(|a, b| natural(&a.0, &b.0));
+    let part = out.with_extension("part");
+    let _ = std::fs::remove_dir_all(&part);
+    std::fs::create_dir_all(&part).ok()?;
+    let pw = cbz_password();
+    let mut total = 0u64;
+    for (n, (name, i)) in entries.iter().enumerate() {
+        let Some(ext) = Path::new(name).extension().and_then(|e| e.to_str()).filter(|e| e.bytes().all(|b| b.is_ascii_alphanumeric())) else {
+            let _ = std::fs::remove_dir_all(&part);
+            return None;
+        };
+        let remaining = max_total.saturating_sub(total);
+        let limit = max_entry.min(remaining);
+        let dest = part.join(format!("{n:05}.{ext}"));
+        let mut file = match std::fs::File::create(&dest) {
+            Ok(f) => f,
+            Err(_) => {
+                let _ = std::fs::remove_dir_all(&part);
+                return None;
+            }
+        };
+        let plain_ok = zip.by_index(*i).ok().and_then(|zf| copy_capped(zf, &mut file, limit));
+        let copied = match plain_ok {
+            Some(c) => c,
+            None => {
+                if pw.is_empty() {
+                    let _ = std::fs::remove_dir_all(&part);
+                    return None;
+                }
+                let _ = file.set_len(0);
+                let _ = std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(0));
+                match zip.by_index_decrypt(*i, pw.as_bytes()).ok().and_then(|zf| copy_capped(zf, &mut file, limit)) {
+                    Some(c) => c,
+                    None => {
+                        let _ = std::fs::remove_dir_all(&part);
+                        return None;
+                    }
+                }
+            }
+        };
+        total = total.saturating_add(copied);
+    }
+    if std::fs::rename(&part, out).is_err() {
+        let _ = std::fs::remove_dir_all(&part);
+        return None;
+    }
+    images_in(out)
+}
+
 /// Unpacks an archive's pages to a scratch folder, since pages are read from files. Cleared at launch.
 fn extract(archive: &Path) -> Option<Vec<PathBuf>> {
     use std::hash::{Hash, Hasher};
@@ -270,36 +340,7 @@ fn extract(archive: &Path) -> Option<Vec<PathBuf>> {
     if let Some(pages) = images_in(&out) {
         return Some(pages);
     }
-    let mut zip = zip::ZipArchive::new(std::fs::File::open(archive).ok()?).ok()?;
-    let mut entries: Vec<(String, usize)> = (0..zip.len())
-        .filter_map(|i| {
-            let file = zip.by_index(i).ok()?;
-            (!file.is_dir() && is_image(Path::new(file.name()))).then(|| (file.name().to_string(), i))
-        })
-        .collect();
-    entries.sort_by(|a, b| natural(&a.0, &b.0));
-    let part = out.with_extension("part");
-    let _ = std::fs::remove_dir_all(&part);
-    std::fs::create_dir_all(&part).ok()?;
-    for (n, (name, i)) in entries.iter().enumerate() {
-        let ext = Path::new(name).extension()?.to_str()?;
-        let mut file = std::fs::File::create(part.join(format!("{n:05}.{ext}"))).ok()?;
-        let pw = cbz_password();
-        let plain_ok = if let Ok(mut zf) = zip.by_index(*i) {
-            std::io::copy(&mut zf, &mut file).is_ok()
-        } else {
-            false
-        };
-        if !plain_ok {
-            if pw.is_empty() {
-                return None;
-            }
-            let mut zf = zip.by_index_decrypt(*i, pw.as_bytes()).ok()?;
-            std::io::copy(&mut zf, &mut file).ok()?;
-        }
-    }
-    std::fs::rename(&part, &out).ok()?;
-    images_in(&out)
+    extract_with_limits(archive, &out, MAX_EXTRACT_ENTRY_BYTES, MAX_EXTRACT_TOTAL_BYTES, MAX_EXTRACT_ENTRIES)
 }
 
 /// Packs a chapter's pages into an archive (optionally AES-256 encrypted when `cbz_password` is configured).
@@ -391,17 +432,27 @@ pub fn scan() -> Vec<Found> {
     found
 }
 
+static SIDECAR_LOCK: std::sync::LazyLock<std::sync::Mutex<()>> = std::sync::LazyLock::new(|| std::sync::Mutex::new(()));
+
+fn remember_in_dir(dir: &Path, manga: &Value, chapter: &Value) {
+    let _guard = SIDECAR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let path = dir.join(SIDECAR);
+    let mut saved: Value = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_else(|| json!({}));
+    saved["manga"] = manga.clone();
+    let chapters = saved["chapters"].as_array().cloned().unwrap_or_default();
+    let mut chapters: Vec<Value> = chapters.into_iter().filter(|c| c["url"] != chapter["url"]).collect();
+    chapters.push(chapter.clone());
+    saved["chapters"] = Value::Array(chapters);
+    let tmp = dir.join(format!("{SIDECAR}.tmp"));
+    if std::fs::write(&tmp, saved.to_string()).and_then(|_| std::fs::rename(&tmp, &path)).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
 /// Keeps the series' details and its downloaded chapters next to the files, so they can be browsed without the extension.
 fn remember(job: &Job) {
     let Some(dir) = series_dir(&job.source, &job.title) else { return };
-    let path = dir.join(SIDECAR);
-    let mut saved: Value = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_else(|| json!({}));
-    saved["manga"] = job.manga.clone();
-    let chapters = saved["chapters"].as_array().cloned().unwrap_or_default();
-    let mut chapters: Vec<Value> = chapters.into_iter().filter(|c| c["url"] != job.chapter["url"]).collect();
-    chapters.push(job.chapter.clone());
-    saved["chapters"] = Value::Array(chapters);
-    let _ = std::fs::write(path, saved.to_string());
+    remember_in_dir(&dir, &job.manga, &job.chapter);
 }
 
 /// Clears the unpacked archives left by the last run.
@@ -1100,5 +1151,46 @@ mod tests {
         assert_eq!(format_bytes(2048), "2 KB");
         assert_eq!(format_bytes(5 * 1024 * 1024 + 512 * 1024), "5.5 MB");
         assert_eq!(format_bytes(2 * 1024 * 1024 * 1024), "2.00 GB");
+    }
+
+    #[test]
+    fn extract_enforces_entry_and_total_byte_caps() {
+        let root = std::env::temp_dir().join(format!("nano-dl-cap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let pages = root.join("pages");
+        std::fs::create_dir_all(&pages).unwrap();
+        std::fs::write(pages.join("1.jpg"), vec![b'A'; 512]).unwrap();
+        std::fs::write(pages.join("2.jpg"), vec![b'B'; 512]).unwrap();
+        let cbz = root.join("Ch.cbz");
+        pack(&pages, &cbz).unwrap();
+        let out = root.join("out");
+        assert!(extract_with_limits(&cbz, &out, 128, 2048, 10).is_none(), "entry cap must reject");
+        assert!(!out.with_extension("part").exists(), "part dir must be cleaned up on reject");
+        assert!(extract_with_limits(&cbz, &out, 1024, 600, 10).is_none(), "total cap must reject");
+        assert!(extract_with_limits(&cbz, &out, 1024, 2048, 1).is_none(), "entry count cap must reject");
+        assert_eq!(extract_with_limits(&cbz, &out, 1024, 2048, 10).unwrap().len(), 2);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn remember_is_atomic_under_concurrent_updates() {
+        let root = std::env::temp_dir().join(format!("nano-remember-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let manga = json!({ "title": "Concurrent" });
+        let handles: Vec<_> = (0..16)
+            .map(|i| {
+                let d = root.clone();
+                let m = manga.clone();
+                std::thread::spawn(move || remember_in_dir(&d, &m, &json!({ "url": format!("/c{i}"), "name": format!("Ch {i}") })))
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        let saved: Value = serde_json::from_slice(&std::fs::read(root.join(SIDECAR)).unwrap()).unwrap();
+        assert_eq!(saved["chapters"].as_array().unwrap().len(), 16, "no concurrent chapter entry may be lost");
+        assert!(!root.join(format!("{SIDECAR}.tmp")).exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

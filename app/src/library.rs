@@ -3832,7 +3832,7 @@ impl Render for Library {
         let width = crate::content_width(window);
         let (was_width, was_cols) = (self.width, self.cols);
         self.width = width;
-        let undo_count = self.store.read(cx).history_undo().len();
+        let undo_count = self.store.read(cx).history_undo_count();
         self.undo_count = undo_count;
         let data_key = (self.data_gen, self.updates_page, self.show_hidden_cats);
         let disk = crate::downloads::disk_gen();

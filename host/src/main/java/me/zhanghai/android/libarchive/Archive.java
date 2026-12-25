@@ -21,11 +21,15 @@ public final class Archive {
     static final ConcurrentHashMap<Long, Object> HANDLES = new ConcurrentHashMap<>();
     private static final AtomicLong NEXT = new AtomicLong(1);
 
+    private static final long MAX_ENTRY_BYTES = 64L * 1024L * 1024L;
+    private static final long MAX_TOTAL_BYTES = 1024L * 1024L * 1024L;
+
     private static final class Reader {
         ZipFile zip;
         Enumeration<? extends ZipEntry> entries;
         ZipEntry current;
         long currentHandle;
+        long totalBytes;
     }
 
     static long put(Object o) { long h = NEXT.getAndIncrement(); HANDLES.put(h, o); return h; }
@@ -62,13 +66,23 @@ public final class Archive {
         return r.currentHandle;
     }
 
-    /** Writes the current entry into the file behind a ParcelFileDescriptor's number. */
+    /** Writes the current entry into the file behind a ParcelFileDescriptor's number, bounded to guard against zip bombs. */
     public static void readDataIntoFd(long archive, int fd) throws IOException {
         Reader r = reader(archive);
         File out = android.os.ParcelFileDescriptor.fileOf(fd);
         if (out == null || r.current == null) throw new IOException("nothing to write to descriptor " + fd);
         try (InputStream in = r.zip.getInputStream(r.current); FileOutputStream o = new FileOutputStream(out)) {
-            in.transferTo(o);
+            byte[] buf = new byte[16384];
+            long entryBytes = 0L;
+            int n;
+            while ((n = in.read(buf)) >= 0) {
+                entryBytes += n;
+                r.totalBytes += n;
+                if (entryBytes > MAX_ENTRY_BYTES || r.totalBytes > MAX_TOTAL_BYTES) {
+                    throw new IOException("Archive entry exceeds size limit");
+                }
+                o.write(buf, 0, n);
+            }
         }
     }
 

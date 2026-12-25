@@ -1061,11 +1061,8 @@ pub fn fetch_progress(login: &Login, t: &mut Track) -> Result<Option<()>, String
 /// Links a series to `found`, keeping your entry there or adding one, and catches it up to `read`.
 pub fn bind(tracker: i64, login: &Login, found: &Found, read: f32) -> Result<Track, String> {
     let mut t = Track { tracker, media_id: found.id, url: found.url.clone(), title: found.title.clone(), total: found.chapters, ..Track::default() };
-    let listed = if tracker == MANGAUPDATES {
-        fetch_progress(login, &mut t).unwrap_or(None)
-    } else {
-        fetch_progress(login, &mut t)?
-    };
+    // Non-404 errors must abort bind() so we never overwrite or delete existing remote entries/ratings.
+    let listed = fetch_progress(login, &mut t)?;
     if listed.is_none() {
         t.status = plan(tracker);
         if tracker == MANGAUPDATES {
@@ -1275,6 +1272,16 @@ fn mu_search(login: &Login, query: &str) -> Result<Vec<Found>, String> {
         .collect())
 }
 
+fn mu_rating_from_response(res: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Option<f32>, String> {
+    match res {
+        Err(ureq::Error::StatusCode(404)) => Ok(None),
+        other => {
+            let v = read(other)?;
+            Ok(v["rating"].as_f64().map(|r| r as f32))
+        }
+    }
+}
+
 /// Fills `t` from your MangaUpdates lists. A 404 counts as not listed; transport/auth errors bubble up.
 fn mu_entry(login: &Login, t: &mut Track) -> Result<Option<()>, String> {
     let res = agent()
@@ -1287,8 +1294,13 @@ fn mu_entry(login: &Login, t: &mut Track) -> Result<Option<()>, String> {
     };
     t.status = v["list_id"].as_i64().unwrap_or(0);
     t.last_read = v["status"]["chapter"].as_f64().unwrap_or(0.) as f32;
-    let rating = call(login, "GET", &format!("{MU}/series/{}/rating", t.media_id), None).ok();
-    t.score = rating.and_then(|r| r["rating"].as_f64()).unwrap_or(0.) as f32;
+    // Preserve fetch state: only a 404 means "unrated"; GET failures must bubble up instead of becoming 0.0 -> DELETE.
+    let rating_res = agent()
+        .get(&format!("{MU}/series/{}/rating", t.media_id))
+        .header("Authorization", format!("Bearer {}", login.access))
+        .call();
+    let rating: Option<f32> = mu_rating_from_response(rating_res)?;
+    t.score = rating.unwrap_or(0.);
     Ok(Some(()))
 }
 
@@ -1709,37 +1721,61 @@ fn hikka_search(login: &Login, query: &str) -> Result<Vec<Found>, String> {
     Ok(v["list"].as_array().into_iter().flatten().map(hikka_found).collect())
 }
 
-fn hikka_entry(login: &Login, t: &mut Track) -> Result<Option<()>, String> {
-    let Some(slug) = hikka_slug_from_url(&t.url) else { return Ok(None) };
+fn hikka_get_raw(login: &Login, slug: &str) -> Result<Option<Value>, String> {
     let res = agent()
         .get(&format!("{HIKKA_API}/read/manga/{}", encode(slug)))
         .header("User-Agent", ua())
         .header("Authorization", format!("Bearer {}", login.access))
         .call();
-    let v = match res {
-        Err(ureq::Error::StatusCode(404)) => return Ok(None),
-        other => read(other)?,
-    };
+    match res {
+        Err(ureq::Error::StatusCode(404)) => Ok(None),
+        other => read(other).map(Some),
+    }
+}
+
+fn hikka_apply_entry(v: &Value, t: &mut Track) {
     t.status = hikka_status_from(v["status"].as_str().unwrap_or(""));
     t.last_read = v["chapters"].as_f64().unwrap_or(0.) as f32;
     t.score = v["score"].as_f64().unwrap_or(0.) as f32;
     t.started = v["start_date"].as_i64().unwrap_or(0) * 1000;
     t.finished = v["end_date"].as_i64().unwrap_or(0) * 1000;
-    Ok(Some(()))
+    if let Some(priv_flag) = v["private"].as_bool() {
+        t.private = priv_flag;
+    }
 }
 
-fn hikka_push(login: &Login, t: &mut Track) -> Result<(), String> {
-    let slug = hikka_slug_from_url(&t.url).ok_or("Missing Hikka series URL")?;
-    let body = json!({
-        "note": "",
+fn hikka_build_push_body(existing: Option<&Value>, t: &Track) -> Value {
+    let note = existing.and_then(|e| e["note"].as_str()).unwrap_or("");
+    let volumes = existing.and_then(|e| e["volumes"].as_i64()).unwrap_or(0);
+    let rereads = existing.and_then(|e| e["rereads"].as_i64()).unwrap_or_else(|| i64::from(t.status == 5));
+    let mut body = json!({
+        "note": note,
         "chapters": t.last_read as i64,
-        "volumes": 0,
-        "rereads": i64::from(t.status == 5),
+        "volumes": volumes,
+        "rereads": rereads,
         "score": (t.score.round() as i64).clamp(0, 10),
         "status": hikka_status_to(t.status),
         "start_date": (t.started > 0).then_some(t.started / 1000),
         "end_date": (t.finished > 0).then_some(t.finished / 1000),
     });
+    if existing.is_some_and(|e| e.get("private").is_some()) || t.private {
+        body["private"] = json!(t.private);
+    }
+    body
+}
+
+fn hikka_entry(login: &Login, t: &mut Track) -> Result<Option<()>, String> {
+    let Some(slug) = hikka_slug_from_url(&t.url) else { return Ok(None) };
+    let Some(v) = hikka_get_raw(login, slug)? else { return Ok(None) };
+    hikka_apply_entry(&v, t);
+    Ok(Some(()))
+}
+
+fn hikka_push(login: &Login, t: &mut Track) -> Result<(), String> {
+    let slug = hikka_slug_from_url(&t.url).ok_or("Missing Hikka series URL")?;
+    // Fetch current remote state so push never wipes note, volumes, rereads, or private flag.
+    let existing = hikka_get_raw(login, slug)?;
+    let body = hikka_build_push_body(existing.as_ref(), t);
     call_ua(login, "PUT", &format!("{HIKKA_API}/read/manga/{}", encode(slug)), Some(body)).map(|_| ())
 }
 
@@ -2125,6 +2161,34 @@ mod tests {
         assert_eq!(name(KOMGA), "Komga");
         assert_eq!(name(KAVITA), "Kavita");
         assert_eq!(name(SUWAYOMI), "Suwayomi");
+    }
+
+    #[test]
+    fn mu_rating_errors_bubble_up_and_hikka_preserves_metadata() {
+        assert_eq!(mu_rating_from_response(Err(ureq::Error::StatusCode(404))).unwrap(), None);
+        assert!(mu_rating_from_response(Err(ureq::Error::StatusCode(500))).is_err());
+
+        let existing = json!({
+            "status": "reading",
+            "chapters": 10,
+            "score": 8,
+            "note": "Keep this note",
+            "volumes": 3,
+            "rereads": 2,
+            "private": true,
+            "start_date": 100,
+            "end_date": 200
+        });
+        let mut t = Track { tracker: HIKKA, ..Track::default() };
+        hikka_apply_entry(&existing, &mut t);
+        assert!(t.private);
+        t.last_read = 12.;
+        let body = hikka_build_push_body(Some(&existing), &t);
+        assert_eq!(body["note"], "Keep this note");
+        assert_eq!(body["volumes"], 3);
+        assert_eq!(body["rereads"], 2);
+        assert_eq!(body["private"], true);
+        assert_eq!(body["chapters"], 12);
     }
 }
 
