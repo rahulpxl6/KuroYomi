@@ -59,8 +59,8 @@ representative at an online or offline event.
 ## Enforcement
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
-reported to the community leaders responsible for enforcement at
-nano@shubtox.im.
+reported to the KuroYomi maintainer via
+https://github.com/rahulpxl6/KuroYomi/issues (or GitHub contact on `@rahulpxl6`).
 All complaints will be reviewed and investigated promptly and fairly.
 
 All community leaders are obligated to respect the privacy and security of the

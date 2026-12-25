@@ -164,7 +164,7 @@ fn create_stage_dir(version: &str) -> Result<std::path::PathBuf, String> {
     let mut rand = [0u8; 16];
     getrandom::fill(&mut rand).map_err(|e| format!("Failed to generate temp directory name: {e}"))?;
     let suffix: String = rand.iter().map(|b| format!("{b:02x}")).collect();
-    let stage = std::env::temp_dir().join(format!("nanoyomi-update-{safe_ver}-{suffix}"));
+    let stage = std::env::temp_dir().join(format!("kuroyomi-update-{safe_ver}-{suffix}"));
     std::fs::create_dir(&stage).map_err(|e| e.to_string())?;
     Ok(stage)
 }
@@ -288,7 +288,7 @@ fn install_update_for(update: &Update, os: &str, portable: bool) -> Result<Insta
             .timeout_global(Some(Duration::from_secs(120)))
             .build(),
     );
-    let ua = crate::custom_user_agent().unwrap_or_else(|| "nanoyomi-plus".into());
+    let ua = crate::custom_user_agent().unwrap_or_else(|| "kuroyomi".into());
     let mut res = agent.get(asset_url).header("User-Agent", &ua).call().map_err(|e| cleanup(e.to_string()))?;
     let bytes = res
         .body_mut()
@@ -351,7 +351,7 @@ fn fetch() -> Result<Release, String> {
             .timeout_global(Some(Duration::from_secs(15)))
             .build(),
     );
-    let ua = crate::custom_user_agent().unwrap_or_else(|| "nanoyomi-plus".into());
+    let ua = crate::custom_user_agent().unwrap_or_else(|| "kuroyomi".into());
     let mut res = agent.get(LATEST).header("User-Agent", ua).header("Accept", "application/vnd.github+json").call().map_err(|e| e.to_string())?;
     let text = res.body_mut().read_to_string().map_err(|e| e.to_string())?;
     serde_json::from_str(&text).map_err(|e| e.to_string())
@@ -617,7 +617,7 @@ mod tests {
         let a = create_stage_dir("0.4.0/../../bad").unwrap();
         let b = create_stage_dir("0.4.0").unwrap();
         assert_ne!(a, b);
-        assert!(a.file_name().unwrap().to_string_lossy().starts_with("nanoyomi-update-"));
+        assert!(a.file_name().unwrap().to_string_lossy().starts_with("kuroyomi-update-"));
         let _ = std::fs::remove_dir_all(a);
         let _ = std::fs::remove_dir_all(b);
     }

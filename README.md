@@ -1,61 +1,39 @@
-<p align="center"><img src="./.github/readme-images/logo.png" alt="KuroYomi" width="128"></p>
+<div align="center">
 
-<h1 align="center">KuroYomi</h1>
+<img src="./.github/readme-images/logo.png" alt="KuroYomi" width="128" />
 
-<p align="center">
-  <img src="https://img.shields.io/badge/macOS%20·%20Windows%20·%20Linux-desktop-7c3aed" alt="macOS · Windows · Linux">
-  <a href="https://www.gpui.rs"><img src="https://img.shields.io/badge/Rust-GPUI-7c3aed" alt="Rust + GPUI"></a>
-  <img src="https://img.shields.io/badge/Mihon-extensions-7c3aed" alt="Mihon extensions">
+# KuroYomi
+
+**玄 · Dark. Native. Built for manga & manhwa.**
+
+A fast desktop manga and manhwa reader built with **Rust**, **[GPUI](https://www.gpui.rs)**, and a lightweight **JVM extension host** for [Mihon](https://github.com/mihonapp/mihon) and Tachiyomi extensions.
+
+<p>
+  <a href="https://github.com/rahulpxl6/KuroYomi/releases/latest"><img src="https://img.shields.io/badge/Desktop-Windows%20·%20macOS%20·%20Linux-6b24d4?style=for-the-badge" alt="Desktop platforms" /></a>
+  <a href="https://www.gpui.rs"><img src="https://img.shields.io/badge/Built%20with-Rust%20%2B%20GPUI-9d54f6?style=for-the-badge" alt="Rust + GPUI" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MPL--2.0-5c4a80?style=for-the-badge" alt="MPL-2.0 License" /></a>
+  <a href="https://github.com/rahulpxl6/KuroYomi/issues"><img src="https://img.shields.io/badge/Issues-rahulpxl6%2FKuroYomi-2c1052?style=for-the-badge&logo=github&logoColor=white" alt="Issues" /></a>
 </p>
 
-<p align="center">
-  <a href="https://github.com/rahulpxl6/KuroYomi/issues"><img src="https://img.shields.io/badge/Issues-rahulpxl6%2FKuroYomi-9d54f6?logo=github&logoColor=white" alt="Issues"></a>
-</p>
+[Features](#features) · [Download](#download) · [Building](#building) · [Contributing](./CONTRIBUTING.md) · [Issues](https://github.com/rahulpxl6/KuroYomi/issues)
 
-**KuroYomi** (`玄`) is an independent desktop manga and manhwa reader built in Rust + [GPUI](https://www.gpui.rs), with a JVM extension host that runs [Mihon](https://github.com/mihonapp/mihon) and Tachiyomi extensions.
+</div>
 
-> **Upstream credit:** KuroYomi is independently forked from [SELECT-stupidity-FROM-discord/NanoYomi](https://github.com/SELECT-stupidity-FROM-discord/NanoYomi) and licensed under the Mozilla Public License 2.0. It uses distinct branding and its own data directory (`KuroYomi` on Windows/macOS, `kuroyomi` on Linux) and is **not** affiliated with or endorsed by upstream NanoYomi, Mihon, Komikku, or Tachiyomi. Existing `NanoYomiPlus` folders are automatically migrated on first launch without touching an original `Nano` install.
+> [!NOTE]
+> **KuroYomi** is an independent fork of [SELECT-stupidity-FROM-discord/NanoYomi](https://github.com/SELECT-stupidity-FROM-discord/NanoYomi) under the **Mozilla Public License 2.0**. It uses distinct branding and its own data directory (`KuroYomi` on Windows/macOS, `kuroyomi` on Linux), and is **not** affiliated with or endorsed by upstream NanoYomi, Mihon, Komikku, or Tachiyomi. Existing `NanoYomiPlus` folders migrate automatically on first launch without touching an original `Nano` install.
 
-<p align="center"><img src="./.github/readme-images/library.jpg" alt="KuroYomi Library"></p>
-
-<table>
-  <tr>
-    <th>Feed</th>
-    <th>Series</th>
-  </tr>
-  <tr>
-    <td><img src="./.github/readme-images/feed.jpg" alt="KuroYomi Universal Feed"></td>
-    <td><img src="./.github/readme-images/series.jpg" alt="KuroYomi Series panel"></td>
-  </tr>
-  <tr>
-    <th>Updates (Grouped)</th>
-    <th>Statistics</th>
-  </tr>
-  <tr>
-    <td><img src="./.github/readme-images/updates.jpg" alt="KuroYomi Grouped Updates"></td>
-    <td><img src="./.github/readme-images/stats.jpg" alt="KuroYomi Reading Statistics"></td>
-  </tr>
-  <tr>
-    <th>Extensions</th>
-    <th>Themes &amp; Settings</th>
-  </tr>
-  <tr>
-    <td><img src="./.github/readme-images/extensions.jpg" alt="KuroYomi Extensions grid"></td>
-    <td><img src="./.github/readme-images/settings.jpg" alt="KuroYomi Appearance Settings"></td>
-  </tr>
-</table>
+---
 
 ## Features
 
-* **KuroYomi Logo Studio (`Settings → Appearance`):** Customize your sidebar mark, About badge, App Lock screen, title bar, and live Windows taskbar icon across **12 HD designs** (`Modern Brush`, `Obsidian Flat`, `Signature Rim`, `Neon Line Art`, `Manga Panel`, `Eclipse Mon`, `Glassmorphism`, `Modern Hanko`, `Cyber Tech`, `Page Peel`, `Violet Bloom`, `Glyph Only`), **24 curated kanji marks** (`玄 黒 墨 夜 冥 影 闇 月 画 巻 連 枠 話 冊 書 章 頁 文 典 栞 本 読 紙 夢`), and **4 surface modes** (`Auto`, `Obsidian`, `True Black`, `Crisp Pearl`) — with Signature Electric Violet or live app-accent tinting.
-* Runs Mihon and Tachiyomi extensions from any repo you add. KuroYomi ships no repo, and only runs a repo's extensions if they're signed with the key it saved when you added it. You can also install a jar from your computer at your own risk.
-* A library with unread counts, categories, duplicates detector, filters, sorts, bulk actions, and history (Series + Timeline).
-* Left-to-right, right-to-left, and vertical long-strip reading, single/double page, auto crop borders, split wide spreads, tints, OCR, bookmarks, and auto-scroll.
-* Chapter downloads for offline reading as image folders or AES-256 encrypted CBZ archives, plus local `.cbz`/`.zip`/folder reading with `ComicInfo.xml`.
-* Per-series scanlator filters, series metadata overrides, AniList recommendations, and migration to another source.
-* Built-in WebView engine for Cloudflare checks and extension WebViews.
-* Mihon `.tachibk` and versioned KuroYomi `.json` backups (excluding secrets), [SyncYomi](https://github.com/syncyomi/syncyomi) sync, WebDAV / Google Drive backups, and 9 tracker integrations.
-* Windows Hello (fingerprint/face/Windows PIN) + PBKDF2 App Lock, DPAPI secret encryption at rest, Incognito mode, and a bundled Java runtime.
+* **KuroYomi Logo Studio (`Settings → Appearance`):** Live-customize the sidebar mark, About badge, App Lock screen, window titlebar, and Windows taskbar icon across **12 HD designs** (`Modern Brush`, `Obsidian Flat`, `Signature Rim`, `Neon Line Art`, `Manga Panel`, `Eclipse Mon`, `Glassmorphism`, `Modern Hanko`, `Cyber Tech`, `Page Peel`, `Violet Bloom`, `Glyph Only`), **24 kanji marks** (`玄 黒 墨 夜 冥 影 闇 月 画 巻 連 枠 話 冊 書 章 頁 文 典 栞 本 読 紙 夢`), and **4 surface modes** (`Auto`, `Obsidian`, `True Black`, `Crisp Pearl`) — with Signature Violet or live app-accent tinting.
+* **Extensions:** Runs Mihon and Tachiyomi extensions from any repo you add. KuroYomi ships no repo and verifies extension signing keys before loading.
+* **Library & Updates:** Categories, smart filters, duplicate detection & merge, bulk actions, grouped/card/compact Updates, universal Feed, and History (Series + Timeline).
+* **Reader:** LTR, RTL, and vertical long-strip modes, single/double page, auto crop borders, split wide spreads, tints, OCR, bookmarks, and auto-scroll.
+* **Downloads & Local Reading:** Parallel offline downloads as image folders or AES-256 encrypted CBZ archives, plus local `.cbz`/`.zip`/folder reading with `ComicInfo.xml`.
+* **Sync & Trackers:** Mihon `.tachibk` and versioned KuroYomi `.json` backups (excluding secrets), [SyncYomi](https://github.com/syncyomi/syncyomi) sync, WebDAV / Google Drive backups, and 9 tracker integrations.
+* **Privacy & Security:** Windows Hello (fingerprint/face/PIN) + PBKDF2 App Lock with exponential backoff, DPAPI secret encryption at rest, Incognito mode, and a built-in WebView engine for site checks.
+* **Self-contained:** Bundled Java runtime for the extension host — nothing else to install.
 
 ## Download
 

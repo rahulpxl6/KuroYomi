@@ -1,10 +1,9 @@
 ---
 name: Bug report
-about: Create a report to help us improve
+about: Report a bug in KuroYomi
 title: ''
 labels: ''
 assignees: rahulpxl6
-
 ---
 
 **Describe the bug**
@@ -14,19 +13,18 @@ A clear and concise description of what the bug is.
 Steps to reproduce the behavior:
 1. Go to '...'
 2. Click on '....'
-3. Scroll down to '....'
-4. See error
+3. See error
 
 **Expected behavior**
 A clear and concise description of what you expected to happen.
 
 **Screenshots**
-If applicable, add screenshots to help explain your problem.
+If applicable, add screenshots to help explain your problem (remove any personal info or tokens first).
 
-**Desktop (please complete the following information):**
- - OS: [e.g. iOS]
- - Version [e.g. 22]
-
+**Environment**
+- OS: [e.g. Windows 11 x64 / macOS / Linux]
+- KuroYomi version or commit: [e.g. v0.3.1]
+- Extension / source (if applicable):
 
 **Additional context**
-Add any other context about the problem here.
+Add any relevant log lines or details here.
