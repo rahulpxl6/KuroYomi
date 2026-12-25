@@ -1,15 +1,230 @@
-//! In-memory ring-buffer session logger with configurable level and redacted diagnostic zip export.
+//! Redacted ring-buffer + rotating file logger wired to `tracing`, plus panic hook & fatal error dialogs.
 
 use std::collections::VecDeque;
+use std::fs::{File, OpenOptions};
 use std::io::Write;
-use std::path::Path;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 const MAX_LINES: usize = 500;
 const MAX_LINE_BYTES: usize = 2048;
+const MAX_LOG_FILE_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_LOG_BACKUPS: usize = 2;
+
 static LEVEL: AtomicU8 = AtomicU8::new(2); // 0=error, 1=warn, 2=info, 3=debug
 static LOGS: LazyLock<Mutex<VecDeque<String>>> = LazyLock::new(|| Mutex::new(VecDeque::with_capacity(128)));
+static LOG_DIR: LazyLock<Mutex<Option<PathBuf>>> = LazyLock::new(|| Mutex::new(None));
+static LOG_SINK: LazyLock<Mutex<Option<RotatingSink>>> = LazyLock::new(|| Mutex::new(None));
+static IN_PANIC: AtomicBool = AtomicBool::new(false);
+
+struct RotatingSink {
+    dir: PathBuf,
+    size: u64,
+    file: File,
+}
+
+impl RotatingSink {
+    fn open(dir: PathBuf) -> std::io::Result<Self> {
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join("kuroyomi.log");
+        let size = std::fs::metadata(&path).map_or(0, |m| m.len());
+        let file = OpenOptions::new().create(true).append(true).open(&path)?;
+        Ok(Self { dir, size, file })
+    }
+
+    fn rotate(&mut self) -> std::io::Result<()> {
+        let _ = self.file.flush();
+        for idx in (1..=MAX_LOG_BACKUPS).rev() {
+            let dst = self.dir.join(format!("kuroyomi.log.{idx}"));
+            let src = if idx == 1 {
+                self.dir.join("kuroyomi.log")
+            } else {
+                self.dir.join(format!("kuroyomi.log.{}", idx - 1))
+            };
+            if src.exists() {
+                let _ = std::fs::remove_file(&dst);
+                let _ = std::fs::rename(&src, &dst);
+            }
+        }
+        let path = self.dir.join("kuroyomi.log");
+        self.file = OpenOptions::new().create(true).truncate(true).write(true).open(&path)?;
+        self.size = 0;
+        Ok(())
+    }
+
+    fn write_line(&mut self, line: &str) {
+        let bytes = line.as_bytes();
+        let need = bytes.len() as u64 + 1;
+        if self.size > 0 && self.size.saturating_add(need) > MAX_LOG_FILE_BYTES {
+            let _ = self.rotate();
+        }
+        if self.file.write_all(bytes).is_ok() && self.file.write_all(b"\n").is_ok() {
+            self.size = self.size.saturating_add(need);
+            let _ = self.file.flush();
+        }
+    }
+}
+
+struct MessageVisitor {
+    message: String,
+    fields: Vec<String>,
+}
+
+impl MessageVisitor {
+    fn new() -> Self {
+        Self { message: String::new(), fields: Vec::new() }
+    }
+
+    fn finish(self) -> String {
+        if self.fields.is_empty() {
+            self.message
+        } else if self.message.is_empty() {
+            self.fields.join(" ")
+        } else {
+            format!("{} {}", self.message, self.fields.join(" "))
+        }
+    }
+}
+
+impl tracing::field::Visit for MessageVisitor {
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        if field.name() == "message" {
+            self.message = value.to_owned();
+        } else {
+            self.fields.push(format!("{}={value}", field.name()));
+        }
+    }
+
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            self.message = format!("{value:?}");
+        } else {
+            self.fields.push(format!("{}={value:?}", field.name()));
+        }
+    }
+}
+
+struct KuroSubscriber;
+
+impl tracing::Subscriber for KuroSubscriber {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        tracing_level_to_u8(*metadata.level()) <= LEVEL.load(Ordering::Relaxed)
+    }
+
+    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        let meta = event.metadata();
+        let lvl = tracing_level_to_u8(*meta.level());
+        if lvl > LEVEL.load(Ordering::Relaxed) {
+            return;
+        }
+        let mut vis = MessageVisitor::new();
+        event.record(&mut vis);
+        let target = meta.target().strip_prefix("kuroyomi::").unwrap_or(meta.target());
+        record(lvl, target, &vis.finish());
+    }
+
+    fn enter(&self, _span: &tracing::span::Id) {}
+
+    fn exit(&self, _span: &tracing::span::Id) {}
+}
+
+fn tracing_level_to_u8(level: tracing::Level) -> u8 {
+    match level {
+        tracing::Level::ERROR => 0,
+        tracing::Level::WARN => 1,
+        tracing::Level::INFO => 2,
+        tracing::Level::DEBUG | tracing::Level::TRACE => 3,
+    }
+}
+
+/// Initializes the rotating file logger under `log_dir` and installs the global `tracing` subscriber.
+pub fn init_logging(log_dir: &Path) {
+    if let Ok(mut d) = LOG_DIR.lock() {
+        *d = Some(log_dir.to_path_buf());
+    }
+    if let Ok(sink) = RotatingSink::open(log_dir.to_path_buf())
+        && let Ok(mut slot) = LOG_SINK.lock()
+    {
+        *slot = Some(sink);
+    }
+    let _ = tracing::subscriber::set_global_default(KuroSubscriber);
+}
+
+/// Installs a global panic hook that writes a redacted crash report and shows a native error dialog.
+pub fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        if IN_PANIC.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            (*s).to_owned()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "unknown panic payload".to_owned()
+        };
+        let loc = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "unknown location".to_owned());
+        let bt = std::backtrace::Backtrace::force_capture();
+        let ts = format_iso_utc(crate::store::now_ms());
+        let raw = format!("KuroYomi crash report ({ts})\nLocation: {loc}\nError: {payload}\n\nBacktrace:\n{bt}\n");
+        let redacted = crate::webdav::redact_sensitive(&raw);
+        record(0, "panic", &format!("{loc}: {payload}"));
+        let crash_path = write_crash_file(&redacted);
+        let dialog_msg = match crash_path {
+            Some(p) => format!("KuroYomi ran into a fatal error and has to close.\n\n{payload}\n({loc})\n\nCrash report saved to:\n{}", p.display()),
+            None => format!("KuroYomi ran into a fatal error and has to close.\n\n{payload}\n({loc})"),
+        };
+        show_error_dialog("KuroYomi crashed", &dialog_msg);
+        IN_PANIC.store(false, Ordering::SeqCst);
+    }));
+}
+
+pub fn write_crash_file(body: &str) -> Option<PathBuf> {
+    let dir = LOG_DIR
+        .lock()
+        .ok()
+        .and_then(|d| d.clone())
+        .unwrap_or_else(std::env::temp_dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let stamp = format_iso_utc(crate::store::now_ms()).replace([':', '-'], "");
+    let path = dir.join(format!("crash-{stamp}-{}.txt", std::process::id()));
+    let mut f = File::create(&path).ok()?;
+    f.write_all(body.as_bytes()).ok()?;
+    let _ = f.sync_all();
+    Some(path)
+}
+
+/// Shows a native fatal error dialog on Windows (`windows_subsystem = "windows"` hides stderr).
+pub fn show_error_dialog(title: &str, msg: &str) {
+    #[cfg(windows)]
+    {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+        use windows::core::PCWSTR;
+        let w_title: Vec<u16> = OsStr::new(title).encode_wide().chain(std::iter::once(0)).collect();
+        let w_msg: Vec<u16> = OsStr::new(msg).encode_wide().chain(std::iter::once(0)).collect();
+        unsafe {
+            MessageBoxW(None, PCWSTR(w_msg.as_ptr()), PCWSTR(w_title.as_ptr()), MB_OK | MB_ICONERROR);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = writeln!(std::io::stderr(), "{title}: {msg}");
+    }
+}
 
 fn format_iso_utc(ms: i64) -> String {
     let total_secs = ms.div_euclid(1000);
@@ -73,7 +288,12 @@ pub fn record(level: u8, tag: &str, msg: &str) {
         if buf.len() >= MAX_LINES {
             buf.pop_front();
         }
-        buf.push_back(line);
+        buf.push_back(line.clone());
+    }
+    if let Ok(mut sink) = LOG_SINK.lock()
+        && let Some(s) = sink.as_mut()
+    {
+        s.write_line(&line);
     }
 }
 
@@ -141,5 +361,27 @@ mod tests {
         assert!(!settings_in_zip.contains("s1"));
         drop(z);
         let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn rotating_sink_rotates_and_tracing_captures_events() {
+        let dir = std::env::temp_dir().join(format!("kuro-log-rot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut sink = RotatingSink::open(dir.clone()).unwrap();
+        let chunk = "x".repeat(64 * 1024);
+        for _ in 0..40 {
+            sink.write_line(&chunk);
+        }
+        assert!(dir.join("kuroyomi.log").exists());
+        assert!(dir.join("kuroyomi.log.1").exists());
+        drop(sink);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let _ = tracing::subscriber::set_global_default(KuroSubscriber);
+        set_level("debug");
+        tracing::warn!(target: "diag_test", "Bearer trace_secret_99");
+        let text = snapshot_text();
+        assert!(text.contains("diag_test"));
+        assert!(!text.contains("trace_secret_99"));
     }
 }

@@ -869,7 +869,7 @@ impl MangaView {
                 .map(|c| (self.source.for_chapter(c), c.clone()))
                 .collect();
             if !jobs.is_empty() {
-                std::thread::spawn(move || {
+                crate::store::spawn_bg("dl-delete", move || {
                     for (src, ch) in jobs {
                         crate::downloads::delete(&src, &title, &ch);
                     }

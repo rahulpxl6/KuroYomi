@@ -31,6 +31,7 @@ avif-decode = { version = "3.0.0", default-features = false }
 zip = { version = "9.9.0", default-features = false, features = ["deflate", "aes-crypto"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 zeroize = "1.9.2"
+tracing = "0.1"
 
 # The WebView2 calls wry doesn't wrap. Same versions wry uses.
 [target.'cfg(windows)'.dependencies]

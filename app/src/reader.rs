@@ -1481,7 +1481,7 @@ impl Reader {
             if allow_delete {
                 let title = manga["title"].as_str().unwrap_or_default().to_string();
                 let src = source.clone();
-                std::thread::spawn(move || crate::downloads::delete(&src, &title, &ch));
+                crate::store::spawn_bg("dl-delete", move || crate::downloads::delete(&src, &title, &ch));
             }
         }
     }
@@ -1542,7 +1542,7 @@ impl Reader {
         });
         if !to_delete.is_empty() {
             let title = manga["title"].as_str().unwrap_or_default().to_string();
-            std::thread::spawn(move || {
+            crate::store::spawn_bg("dl-delete", move || {
                 for (src, ch) in to_delete {
                     crate::downloads::delete(&src, &title, &ch);
                 }
@@ -1628,7 +1628,7 @@ impl Reader {
             }
             .await;
             if crate::demo().is_some() {
-                eprintln!("loaded page {i}: {}", if result.is_ok() { "ok" } else { "failed" });
+                tracing::debug!(target: "reader", "loaded page {i}: {}", if result.is_ok() { "ok" } else { "failed" });
             }
             let _ = this.update(cx, |this, cx| {
                 if this.generation != generation {
@@ -1662,7 +1662,7 @@ impl Reader {
                         if i == this.page {
                             this.status = format!("Couldn't load this page: {e}").into();
                         } else {
-                            eprintln!("page {i}: {e}");
+                            tracing::warn!(target: "reader", "page {i}: {e}");
                         }
                         if this.retried.insert(i) {
                             this.retry_later(i, cx);
@@ -2711,7 +2711,8 @@ impl Reader {
                 cx.background_executor().timer(std::time::Duration::from_millis(700)).await;
                 let Ok(()) = this.update_in(cx, |this, window, cx| {
                     let mb = this.cache.read(cx).used_bytes() as f64 / 1_048_576.;
-                    eprintln!(
+                    tracing::debug!(
+                        target: "reader",
                         "demo step {step:2}: {:?} chapter {} page {}/{}  cache {mb:.1} MB",
                         this.mode,
                         this.chapter,
@@ -2729,7 +2730,7 @@ impl Reader {
                     return;
                 };
             }
-            eprintln!("demo done");
+            tracing::debug!(target: "reader", "demo done");
         })
         .detach();
     }

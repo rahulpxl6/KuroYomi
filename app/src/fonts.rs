@@ -92,7 +92,7 @@ pub fn load(cx: &App) {
     let bytes = new.iter().map(|(_, b)| Cow::Owned(b.clone())).collect();
     match cx.text_system().add_fonts(bytes) {
         Ok(()) => loaded.extend(new.into_iter().map(|(p, _)| p)),
-        Err(e) => eprintln!("fonts: {e}"),
+        Err(e) => tracing::warn!(target: "fonts", "{e}"),
     }
 }
 

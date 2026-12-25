@@ -381,7 +381,7 @@ pub fn check(store: Entity<Store>, force: bool, cx: &mut App) {
                     s.edit_prefs(cx, |p| p.last_update_check = now_ms());
                 }
                 Err(e) => {
-                    eprintln!("update check: {e}");
+                    tracing::warn!(target: "update", "update check: {e}");
                     s.update_note = "Couldn’t check. Try again later.";
                     cx.notify();
                 }

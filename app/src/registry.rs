@@ -299,7 +299,7 @@ impl Registry {
         cx.spawn(async move |_, cx| {
             let info = call(&host, cx, "inspect", json!({ "jar": path })).await?;
             if let Some(w) = info["extLibWarning"].as_str() {
-                eprintln!("compat warning: {w}");
+                tracing::warn!(target: "registry", "compat warning: {w}");
             }
             extensions::local_from(path, &info)
         })
@@ -380,7 +380,7 @@ fn apply_loaded(r: &mut Registry, pkg: String, version: String, icon: Option<Str
             }));
         }
         Err(e) => {
-            eprintln!("{pkg}: {e}");
+            tracing::warn!(target: "registry", "{pkg}: {e}");
             r.errors.insert(pkg, e);
         }
     }

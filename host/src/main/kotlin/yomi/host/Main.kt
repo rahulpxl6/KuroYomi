@@ -77,18 +77,26 @@ fun main(args: Array<String>) {
     runBlocking {
         // readLine() uses the system charset, which isn't UTF-8 on Windows before Java 18.
         val input = System.`in`.bufferedReader(Charsets.UTF_8)
-        generateSequence(input::readLine).forEach { line ->
-            if (line.isBlank()) return@forEach
+        var requestedShutdown = false
+        for (line in generateSequence(input::readLine)) {
+            if (line.isBlank()) continue
             val req = try {
                 Json.parseToJsonElement(line).jsonObject
             } catch (e: Exception) {
                 Protocol.send(buildJsonObject { put("id", JsonNull); put("error", "bad request: ${e.message}") }.toString())
-                return@forEach
+                continue
             }
             // Events from the app's web views aren't requests.
             if (isWvEvent(req)) {
                 runCatching { WebViews.onEvent(req) }.onFailure { it.printStackTrace() }
-                return@forEach
+                continue
+            }
+            val opName = (req["op"] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content
+            if (opName == "shutdown") {
+                runCatching { Injekt.get<NetworkHelper>().cookieJar.flush() }
+                Protocol.send(buildJsonObject { put("id", req["id"] ?: JsonNull); put("result", JsonPrimitive(true)) }.toString())
+                requestedShutdown = true
+                break
             }
             scope.launch {
                 val id = req["id"] ?: JsonNull
@@ -112,8 +120,9 @@ fun main(args: Array<String>) {
                 Protocol.send(reply.toString())
             }
         }
-        // stdin closed, so the app's gone. Let requests reply, then exit, since OkHttp's threads keep the JVM alive.
-        kotlinx.coroutines.withTimeoutOrNull(10_000) {
+        // stdin closed or shutdown requested. Let in-flight requests finish briefly, then exit (OkHttp threads keep JVM alive).
+        val waitMs = if (requestedShutdown) 3_000L else 10_000L
+        kotlinx.coroutines.withTimeoutOrNull(waitMs) {
             scope.coroutineContext[kotlinx.coroutines.Job]!!.children.forEach { it.join() }
         }
     }

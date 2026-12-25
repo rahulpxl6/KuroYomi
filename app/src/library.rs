@@ -848,7 +848,7 @@ impl Library {
         if jobs.is_empty() {
             return;
         }
-        std::thread::spawn(move || {
+        crate::store::spawn_bg("dl-delete", move || {
             for (src, title, ch) in jobs {
                 crate::downloads::delete(&src, &title, &ch);
             }
@@ -901,7 +901,7 @@ impl Library {
             });
         });
         if !to_delete.is_empty() {
-            std::thread::spawn(move || {
+            crate::store::spawn_bg("dl-delete", move || {
                 for (src, title, ch) in to_delete {
                     crate::downloads::delete(&src, &title, &ch);
                 }

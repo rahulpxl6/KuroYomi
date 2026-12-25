@@ -375,7 +375,7 @@ impl Raw {
         let tmp = path.with_extension("tmp");
         let result = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&tmp, m.encode())).and_then(|_| std::fs::rename(&tmp, &path));
         if let Err(e) = result {
-            eprintln!("sync: save {}: {e}", path.display());
+            tracing::warn!(target: "sync", "save {}: {e}", path.display());
         }
     }
 }
@@ -1047,7 +1047,7 @@ pub fn run(store: Entity<Store>, cx: &mut App) {
             }
             // The old file can't fail the sync.
             taken += v1_pass(&store, &mut cfg, cx).await.unwrap_or_else(|e| {
-                eprintln!("sync: old library file: {}", crate::webdav::redact_log(&e));
+                tracing::warn!(target: "sync", "old library file: {}", crate::webdav::redact_log(&e));
                 0
             });
             Ok(taken)

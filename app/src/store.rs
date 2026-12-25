@@ -1291,6 +1291,36 @@ pub enum SyncStatus {
     Failed(String),
 }
 
+/// Tracks background persistence/delete threads (`keep_a_backup`, `record_read_event`,
+/// `record_session`, `downloads::delete`) so shutdown drains them before closing SQLite.
+static BG_THREADS: std::sync::LazyLock<Mutex<Vec<std::thread::JoinHandle<()>>>> =
+    std::sync::LazyLock::new(|| Mutex::new(Vec::new()));
+
+pub fn spawn_bg(name: &'static str, f: impl FnOnce() + Send + 'static) {
+    let handle = std::thread::Builder::new().name(name.into()).spawn(f);
+    if let Ok(h) = handle {
+        let mut guard = BG_THREADS.lock().unwrap_or_else(|e| e.into_inner());
+        guard.retain(|t| !t.is_finished());
+        guard.push(h);
+    }
+}
+
+pub fn drain_bg() {
+    let handles = {
+        let mut guard = BG_THREADS.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *guard)
+    };
+    for h in handles {
+        let _ = h.join();
+    }
+}
+
+enum Pending {
+    Full(Data),
+    Groups(Data),
+    Subset(Option<Data>, Vec<(usize, Series)>),
+}
+
 pub struct Store {
     library_urls: std::cell::OnceCell<std::collections::HashMap<String, std::collections::HashSet<String>>>,
     path: PathBuf,
@@ -1339,7 +1369,7 @@ impl Store {
     fn rebuild_from(src: &Path, db_path: &Path, db: &mut db::Db, set_aside: bool) -> Option<Data> {
         let mut data = std::fs::read(src).ok().and_then(|b| {
             serde_json::from_slice::<Data>(&b)
-                .map_err(|e| eprintln!("{}: {e}", src.display()))
+                .map_err(|e| tracing::warn!(target: "store", "{}: {e}", src.display()))
                 .ok()
         })?;
         Self::migrate_legacy_category_ids(&mut data);
@@ -1360,7 +1390,7 @@ impl Store {
         remove_wal_files(&staging);
         if let Err(e) = built {
             let _ = std::fs::remove_file(&staging);
-            eprintln!("{}: {e}", staging.display());
+            tracing::error!(target: "store", "{}: {e}", staging.display());
             return Some(data);
         }
         db.checkpoint_and_close();
@@ -1457,7 +1487,7 @@ impl Store {
         *db = db::Db::new(db_path.to_path_buf());
         match db.load() {
             Ok(Some(data)) => {
-                eprintln!("{} restored from {}", db_path.display(), backup.display());
+                tracing::warn!(target: "store", "{} restored from {}", db_path.display(), backup.display());
                 Some(data)
             }
             _ => {
@@ -1491,13 +1521,13 @@ impl Store {
         let (from, to) = (db_path.to_path_buf(), db_path.with_extension("db.bak"));
         let run = move || {
             if let Err(e) = db::backup(&from, &to) {
-                eprintln!("backup {}: {e}", to.display());
+                tracing::warn!(target: "store", "backup {}: {e}", to.display());
             }
         };
         if cfg!(test) {
             run();
         } else {
-            std::thread::spawn(run);
+            spawn_bg("db-backup", run);
         }
     }
 
@@ -1513,7 +1543,7 @@ impl Store {
             Ok(Some(data)) => data,
             Ok(None) => Self::recover(&path, &db_path, &mut db),
             Err(e) => {
-                eprintln!("{}: {e}", db_path.display());
+                tracing::error!(target: "store", "{}: {e}", db_path.display());
                 db = db::Db::new(db_path.clone());
                 Self::set_aside(&db_path);
                 Self::recover(&path, &db_path, &mut db)
@@ -1727,7 +1757,7 @@ impl Store {
                 let (src, url) = (final_src.clone(), final_url.clone());
                 let p = p.clone();
                 if !cfg!(test) {
-                    std::thread::spawn(move || {
+                    spawn_bg("read-event", move || {
                         let mut db = db.lock().unwrap_or_else(|e| e.into_inner());
                         let _ = db.record_read_event(&src, &url, &p.chapter_url, &p.chapter_name, p.page, p.pages, p.at);
                     });
@@ -1907,7 +1937,7 @@ impl Store {
             let mut db = db.lock().unwrap_or_else(|e| e.into_inner());
             let _ = db.record_session(&day, &key, seconds, pages, chapters);
         } else {
-            std::thread::spawn(move || {
+            spawn_bg("read-session", move || {
                 let mut db = db.lock().unwrap_or_else(|e| e.into_inner());
                 let _ = db.record_session(&day, &key, seconds, pages, chapters);
             });
@@ -2180,24 +2210,27 @@ impl Store {
         self.edit_series(cx, |series| restore_removed(series, removed));
     }
 
-    pub fn dismiss_library_undo(&mut self, cx: &mut Context<Self>) {
+    fn take_library_undo_deletes(&mut self) -> Vec<(String, String, String)> {
         let removed = std::mem::take(&mut self.library_undo);
-        if self.data.prefs.auto_delete_on_remove && !removed.is_empty() {
-            let excluded = self.data.prefs.auto_delete_excluded_cats.clone();
-            let dirs_to_delete: Vec<(String, String, String)> = removed
-                .into_iter()
-                .filter(|s| {
-                    excluded.is_empty() || !s.categories.iter().any(|c| excluded.contains(c))
-                })
-                .map(|s| (s.source.clone(), s.source_name.clone(), s.title().to_string()))
-                .collect();
-            if !dirs_to_delete.is_empty() {
-                std::thread::spawn(move || {
-                    for (id, name, title) in dirs_to_delete {
-                        crate::downloads::delete_series_by_name(&id, &name, &title);
-                    }
-                });
-            }
+        if !self.data.prefs.auto_delete_on_remove || removed.is_empty() {
+            return vec![];
+        }
+        let excluded = self.data.prefs.auto_delete_excluded_cats.clone();
+        removed
+            .into_iter()
+            .filter(|s| excluded.is_empty() || !s.categories.iter().any(|c| excluded.contains(c)))
+            .map(|s| (s.source.clone(), s.source_name.clone(), s.title().to_string()))
+            .collect()
+    }
+
+    pub fn dismiss_library_undo(&mut self, cx: &mut Context<Self>) {
+        let dirs_to_delete = self.take_library_undo_deletes();
+        if !dirs_to_delete.is_empty() {
+            spawn_bg("undo-auto-delete", move || {
+                for (id, name, title) in dirs_to_delete {
+                    crate::downloads::delete_series_by_name(&id, &name, &title);
+                }
+            });
         }
         cx.notify();
     }
@@ -2630,7 +2663,7 @@ impl Store {
                     }
                     Err(e) => {
                         let e = crate::webdav::redact_log(&e);
-                        eprintln!("{}: {e}", crate::track::name(tracker));
+                        tracing::warn!(target: "track", "{}: {e}", crate::track::name(tracker));
                         store.track_error = Some(format!("{}: {e}", crate::track::name(tracker)));
                         cx.notify();
                     }
@@ -2829,6 +2862,67 @@ impl Store {
         }
     }
 
+    fn take_pending(&mut self) -> Option<Pending> {
+        if !self.dirty {
+            self.saving = false;
+            return None;
+        }
+        self.dirty = false;
+        let all = std::mem::take(&mut self.series_dirty_all);
+        let meta_dirty = std::mem::take(&mut self.meta_dirty);
+        let keys = std::mem::take(&mut self.dirty_series_keys);
+        let job = if all {
+            Pending::Full(self.data.clone())
+        } else if keys.is_empty() {
+            Pending::Groups(self.clone_meta())
+        } else {
+            let mut unique = true;
+            let mut subset = Vec::with_capacity(keys.len());
+            for (src, url) in &keys {
+                let mut matches = self.data.series.iter().enumerate().filter(|(_, x)| x.source == *src && x.url() == *url);
+                if let Some((pos, item)) = matches.next() {
+                    if matches.next().is_some() {
+                        unique = false;
+                        break;
+                    }
+                    subset.push((pos, item.clone()));
+                }
+            }
+            if unique && subset.len() <= 32 {
+                Pending::Subset(meta_dirty.then(|| self.clone_meta()), subset)
+            } else {
+                Pending::Full(self.data.clone())
+            }
+        };
+        Some(job)
+    }
+
+    /// Synchronously drains pending undo auto-deletes, background DB/delete threads, dirty state,
+    /// and checkpoints/closes `library.db`. Idempotent so both `on_app_quit` and `Drop` can call it.
+    pub fn flush(&mut self) {
+        let dirs_to_delete = self.take_library_undo_deletes();
+        if !dirs_to_delete.is_empty() {
+            for (id, name, title) in dirs_to_delete {
+                crate::downloads::delete_series_by_name(&id, &name, &title);
+            }
+        }
+        drain_bg();
+        if let Some(job) = self.take_pending() {
+            let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            let res = match job {
+                Pending::Full(snapshot) => db.save(snapshot),
+                Pending::Groups(meta) => db.save_groups(&meta),
+                Pending::Subset(meta, changed) => db.save_subset(meta.as_ref(), changed),
+            };
+            if let Err(e) = res {
+                tracing::error!(target: "store", "save: {e}");
+            }
+            self.saving = false;
+        }
+        let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        db.checkpoint_and_close();
+    }
+
     pub(crate) fn save_soon(&mut self, cx: &mut Context<Self>) {
         if self.series_dirty_all || !self.dirty_series_keys.is_empty() {
             self.library_gen = self.library_gen.wrapping_add(1);
@@ -2839,45 +2933,10 @@ impl Store {
         }
         self.saving = true;
         cx.spawn(async move |this, cx| {
-            enum Pending {
-                Full(Data),
-                Groups(Data),
-                Subset(Option<Data>, Vec<(usize, Series)>),
-            }
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let Ok(Some((db, job))) = this.update(cx, |s, _| {
-                    if !s.dirty {
-                        s.saving = false;
-                        return None;
-                    }
-                    s.dirty = false;
-                    let all = std::mem::take(&mut s.series_dirty_all);
-                    let meta_dirty = std::mem::take(&mut s.meta_dirty);
-                    let keys = std::mem::take(&mut s.dirty_series_keys);
-                    let job = if all {
-                        Pending::Full(s.data.clone())
-                    } else if keys.is_empty() {
-                        Pending::Groups(s.clone_meta())
-                    } else {
-                        let mut unique = true;
-                        let mut subset = Vec::with_capacity(keys.len());
-                        for (src, url) in &keys {
-                            let mut matches = s.data.series.iter().enumerate().filter(|(_, x)| x.source == *src && x.url() == *url);
-                            if let Some((pos, item)) = matches.next() {
-                                if matches.next().is_some() {
-                                    unique = false;
-                                    break;
-                                }
-                                subset.push((pos, item.clone()));
-                            }
-                        }
-                        if unique && subset.len() <= 32 {
-                            Pending::Subset(meta_dirty.then(|| s.clone_meta()), subset)
-                        } else {
-                            Pending::Full(s.data.clone())
-                        }
-                    };
+                    let job = s.take_pending()?;
                     Some((s.db.clone(), job))
                 }) else {
                     return;
@@ -2891,7 +2950,7 @@ impl Store {
                             Pending::Subset(meta, changed) => db.save_subset(meta.as_ref(), changed),
                         };
                         if let Err(e) = res {
-                            eprintln!("save: {e}");
+                            tracing::error!(target: "store", "save: {e}");
                         }
                     })
                     .await;
@@ -2911,6 +2970,12 @@ impl Store {
             }
         })
         .detach();
+    }
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        self.flush();
     }
 }
 
@@ -4187,4 +4252,36 @@ fn redacted_for_diag_strips_secrets_hosts_paths_recents_and_ids() {
     ] {
         assert!(!j.contains(needle), "leaked `{needle}` in redacted prefs:\n{j}");
     }
+}
+
+#[cfg(test)]
+#[test]
+fn spawn_bg_drains_and_store_flush_persists_dirty_state() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let done = Arc::new(AtomicBool::new(false));
+    let flag = done.clone();
+    spawn_bg("test-drain", move || {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        flag.store(true, Ordering::SeqCst);
+    });
+    drain_bg();
+    assert!(done.load(Ordering::SeqCst));
+
+    let dir = std::env::temp_dir().join(format!("kuro-flush-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let json_path = dir.join("library.json");
+    let mut store = Store::load(json_path.clone());
+    store.data.prefs.theme = "yomi".into();
+    store.dirty = true;
+    store.meta_dirty = true;
+    store.flush();
+    // Second call must stay idempotent after checkpoint_and_close().
+    store.flush();
+    drop(store);
+
+    let reloaded = Store::load(json_path);
+    assert_eq!(reloaded.prefs().theme, "yomi");
+    drop(reloaded);
+    let _ = std::fs::remove_dir_all(&dir);
 }

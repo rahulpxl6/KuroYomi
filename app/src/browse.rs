@@ -232,7 +232,7 @@ impl Browse {
                         this.filters = list;
                     }
                     Ok(_) => {}
-                    Err(e) => eprintln!("filters for {}: {e}", source.name),
+                    Err(e) => tracing::warn!(target: "browse", "filters for {}: {e}", source.name),
                 }
                 cx.notify();
             });

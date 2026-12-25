@@ -3515,6 +3515,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "sysinfo",
+ "tracing",
  "ureq",
  "webkit2gtk",
  "webview2-com",

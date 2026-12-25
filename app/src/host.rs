@@ -7,7 +7,7 @@ use std::fmt;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone)]
@@ -39,6 +39,7 @@ pub struct Host {
     watched: Watched,
     next_id: AtomicU64,
     child: Mutex<Child>,
+    shutting_down: AtomicBool,
 }
 
 impl Host {
@@ -64,7 +65,11 @@ impl Host {
             // Bytes, since Java on Windows may not write UTF-8, and stopping early would leave the host blocked on a full pipe.
             let (mut r, mut line) = (BufReader::new(stderr), Vec::new());
             while r.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
-                eprint!("{}", String::from_utf8_lossy(&line));
+                let text = String::from_utf8_lossy(&line);
+                let trimmed = text.trim_end();
+                if !trimmed.is_empty() {
+                    tracing::warn!(target: "host", "{trimmed}");
+                }
                 line.clear();
             }
         });
@@ -78,7 +83,7 @@ impl Host {
         let (wv_tx, wv_rx) = futures::channel::mpsc::unbounded();
         std::thread::spawn(move || {
             read_stdout_loop(stdout, wv_tx, reader_pending.clone(), reader_watched);
-            eprintln!("Extension host stopped. Anything it printed is above.");
+            tracing::warn!(target: "host", "Extension host stopped. Anything it printed is above.");
             // The host died, so fail whatever's still waiting.
             for (_, tx) in reader_pending.lock().unwrap().drain() {
                 let _ = tx.send(Err(HostError::Failed("extension host exited".into())));
@@ -92,6 +97,7 @@ impl Host {
             watched,
             next_id: AtomicU64::new(1),
             child: Mutex::new(child),
+            shutting_down: AtomicBool::new(false),
         }))
     }
 
@@ -149,11 +155,31 @@ impl Host {
     pub async fn set_data_saver(&self, enabled: bool, quality: u32, proxy: &str) -> Reply {
         self.call("setDataSaver", json!({ "enabled": enabled, "quality": quality, "proxy": proxy })).await
     }
+
+    /// Sends `shutdown` so the JVM flushes cookies/prefs and exits cleanly; force-kills only after 1.5s.
+    pub fn shutdown(&self) {
+        if self.shutting_down.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        {
+            let mut w = self.stdin.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = writeln!(w, "{{\"id\":0,\"op\":\"shutdown\"}}").and_then(|_| w.flush());
+        }
+        let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        for _ in 0..30 {
+            if matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
 }
 
 impl Drop for Host {
     fn drop(&mut self) {
-        let _ = self.child.lock().unwrap().kill();
+        self.shutdown();
     }
 }
 
@@ -280,7 +306,7 @@ mod tests {
     fn round_trip_with_real_host() {
         let bin = host_bin();
         if !bin.exists() {
-            eprintln!("skipping: {} not built", bin.display());
+            tracing::info!(target: "host", "skipping: {} not built", bin.display());
             return;
         }
         let dir = std::env::temp_dir().join(format!("yomi-host-test-{}", std::process::id()));

@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 enum Msg {
     Set { client_id: String, title: String, chapter: String },
     Clear,
+    Shutdown(mpsc::Sender<()>),
 }
 
 static TX: OnceLock<Sender<Msg>> = OnceLock::new();
@@ -40,6 +41,15 @@ pub fn update(enabled: bool, client_id: &str, title: &str, chapter: &str) {
 pub fn clear() {
     if let Some(tx) = TX.get() {
         let _ = tx.send(Msg::Clear);
+    }
+}
+
+/// Drains queued Clear/activity updates and waits briefly for the worker to exit without hanging Quit.
+pub fn flush() {
+    let Some(tx) = TX.get() else { return };
+    let (done_tx, done_rx) = mpsc::channel();
+    if tx.send(Msg::Shutdown(done_tx)).is_ok() {
+        let _ = done_rx.recv_timeout(std::time::Duration::from_millis(500));
     }
 }
 
@@ -103,6 +113,10 @@ fn worker(rx: mpsc::Receiver<Msg>) {
     let pid = std::process::id();
     let mut nonce = 0u64;
     while let Ok(msg) = rx.recv() {
+        if let Msg::Shutdown(done) = msg {
+            let _ = done.send(());
+            break;
+        }
         if matches!(msg, Msg::Clear) && sock.is_none() {
             continue;
         }
@@ -153,6 +167,7 @@ fn worker(rx: mpsc::Receiver<Msg>) {
                     "nonce": nonce.to_string()
                 })
             }
+            Msg::Shutdown(_) => unreachable!(),
         }
         .to_string();
         if let Some(s) = sock.as_mut()

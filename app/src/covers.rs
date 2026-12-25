@@ -361,7 +361,7 @@ impl Covers {
                         covers.missing.insert(url);
                     }
                     Err(e) => {
-                        eprintln!("cover: {e}");
+                        tracing::warn!(target: "covers", "cover: {e}");
                         covers.failed.insert(url);
                     }
                 }

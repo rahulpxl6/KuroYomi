@@ -147,7 +147,7 @@ fn open(cx: &mut App, host: Arc<Host>, url: String, user_agent: String, title: &
         let webview = match built {
             Ok(wv) => wv,
             Err(e) => {
-                eprintln!("system webview unavailable: {e}");
+                tracing::warn!(target: "challenge", "system webview unavailable: {e}");
                 return;
             }
         };

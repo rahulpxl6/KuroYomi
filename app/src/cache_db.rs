@@ -87,6 +87,15 @@ pub fn with<T>(f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Option<T> 
     f(CONN.lock().unwrap().as_ref()?).ok()
 }
 
+/// Checkpoints the WAL into `cache.db` and drops the connection handle during shutdown.
+pub fn checkpoint_and_close() {
+    if let Ok(mut slot) = CONN.lock()
+        && let Some(conn) = slot.take()
+    {
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    }
+}
+
 /// An empty cache database in memory, for tests.
 #[cfg(test)]
 pub fn memory() -> Connection {

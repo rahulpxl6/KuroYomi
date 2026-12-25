@@ -171,7 +171,7 @@ pub fn start(cx: &mut App, host: Arc<Host>) {
                         match opened {
                             Ok(w) => *window.insert(w),
                             Err(e) => {
-                                eprintln!("webview window: {e}");
+                                tracing::error!(target: "webviews", "webview window: {e}");
                                 continue;
                             }
                         }
@@ -210,6 +210,31 @@ pub fn cancel_shown(cx: &mut App) {
 
 pub fn is_webview_window(cx: &App, id: gpui::WindowId) -> bool {
     cx.windows().iter().any(|w| w.window_id() == id && w.downcast::<WebViewHost>().is_some())
+}
+
+/// Tears down any open extension WebViews and their host window during application shutdown.
+pub fn shutdown(cx: &mut App) {
+    let handles: Vec<WindowHandle<WebViewHost>> = cx
+        .windows()
+        .into_iter()
+        .filter_map(|w| w.downcast::<WebViewHost>())
+        .collect();
+    for handle in handles {
+        let _ = handle.update(cx, |this, window, _| {
+            this.presented = None;
+            #[cfg(target_os = "linux")]
+            for (_, wv) in this.views.drain() {
+                native::close(&wv);
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                this.hide_window();
+                this.views.clear();
+            }
+            this.known_cookies.clear();
+            window.remove_window();
+        });
+    }
 }
 
 impl WebViewHost {
@@ -277,7 +302,7 @@ impl WebViewHost {
         let op = s("wv");
         if op == "create" {
             if self.views.len() >= MAX_VIEWS {
-                eprintln!("webview: refusing view {view}; {MAX_VIEWS} already open");
+                tracing::warn!(target: "webviews", "refusing view {view}; {MAX_VIEWS} already open");
                 self.event(view, "gone", json!({ "crashed": false }));
                 return false;
             }
@@ -291,7 +316,7 @@ impl WebViewHost {
                     self.views.insert(view, Rc::new(wv));
                 }
                 Err(e) => {
-                    eprintln!("webview {view}: {e}");
+                    tracing::warn!(target: "webviews", "webview {view}: {e}");
                     self.event(view, "gone", json!({ "crashed": true }));
                 }
             }
@@ -676,7 +701,7 @@ pub(crate) mod native {
             if responds {
                 let _: () = objc2::msg_send![&*wk, _setWindowOcclusionDetectionEnabled: false];
             } else {
-                eprintln!("webview: no occlusion switch in this WebKit");
+                tracing::debug!(target: "webviews", "no occlusion switch in this WebKit");
             }
         }
     }
@@ -1033,7 +1058,7 @@ pub(crate) mod native {
     // ponytail: polls every 16ms even when idle, drive it from GLib's fd if the wakeups matter.
     pub fn start(cx: &mut App) {
         if let Err(e) = gtk::init() {
-            eprintln!("gtk: {e}");
+            tracing::warn!(target: "webviews", "gtk: {e}");
             return;
         }
         cx.spawn(async move |cx| {
@@ -1293,7 +1318,7 @@ fn debug(dir: &str, text: &str) {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     if wv_debug_enabled() {
         let t = START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64();
-        eprintln!("[{t:9.3}] {dir} {}", truncate(text, 300));
+        tracing::debug!(target: "webviews", "[{t:9.3}] {dir} {}", truncate(text, 300));
     }
 }
 

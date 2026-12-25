@@ -191,7 +191,7 @@ fn load_fonts(cx: &App) {
         include_bytes!("../fonts/IBMPlexMono-Medium.ttf"),
     ];
     if let Err(e) = cx.text_system().add_fonts(fonts.into_iter().map(std::borrow::Cow::Borrowed).collect()) {
-        eprintln!("fonts: {e}");
+        tracing::warn!(target: "fonts", "{e}");
     }
 }
 
@@ -484,11 +484,11 @@ async fn call_raw_inner(host: &Arc<Host>, cx: &mut AsyncApp, op: &str, params: V
                     let _ = host.set_cookies(&url, solved.cookies).await;
                     let _ = host.call("setUserAgent", serde_json::json!({ "url": url, "userAgent": solved.user_agent })).await;
                     match host.call(op, params.clone()).await {
-                        Err(HostError::Challenge { .. }) => eprintln!("The solver's cookies didn't pass {url}, trying the webview"),
+                        Err(HostError::Challenge { .. }) => tracing::info!(target: "solver", "The solver's cookies didn't pass {url}, trying the webview"),
                         other => return other.map_err(|e| e.to_string()),
                     }
                 }
-                Some(Err(e)) => eprintln!("{e}, trying the webview"),
+                Some(Err(e)) => tracing::warn!(target: "solver", "{e}, trying the webview"),
                 None => {}
             }
             let custom_ua = CUSTOM_UA.lock().ok().and_then(|s| (!s.is_empty()).then(|| s.clone()));
@@ -580,6 +580,13 @@ mod tests {
         assert_eq!(picked2, new);
         assert!(old.join("legacy.txt").is_file());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn elapsed_since_ms_handles_backward_clock_jumps() {
+        assert_eq!(super::elapsed_since_ms(1_000, 400), Some(600));
+        assert_eq!(super::elapsed_since_ms(1_000, 1_000), Some(0));
+        assert_eq!(super::elapsed_since_ms(900, 1_000), None);
     }
 }
 
@@ -724,8 +731,29 @@ struct Root {
     lock_retry_at: Option<std::time::Instant>,
     host_handle: Arc<Host>,
     data_dir: PathBuf,
+    root_hwnd: Option<isize>,
+    _scheduler_task: gpui::Task<()>,
+    lock_timer_task: Option<gpui::Task<()>>,
+    lock_timer_on: bool,
     focus: gpui::FocusHandle,
     _subs: Vec<Subscription>,
+}
+
+/// Returns `Some(now - last)` for normal monotonic progress, or `None` if the wall clock jumped backward (NTP/DST).
+fn elapsed_since_ms(now: i64, last: i64) -> Option<i64> {
+    if last > now { None } else { Some(now - last) }
+}
+
+fn is_window_minimized(hwnd: Option<isize>) -> bool {
+    #[cfg(windows)]
+    if let Some(h) = hwnd {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::IsIconic;
+        return unsafe { IsIconic(HWND(h as *mut _)).as_bool() };
+    }
+    #[cfg(not(windows))]
+    let _ = hwnd;
+    false
 }
 
 fn resolve_doh_url(provider: &str, custom: &str) -> String {
@@ -814,6 +842,7 @@ impl Root {
             }),
             cx.subscribe_in(&menu, window, |this, _, ev: &Resume, window, cx| this.resume(ev, window, cx)),
             cx.observe(&registry, |this, _, cx| this.sync_nsfw(cx)),
+            cx.observe(&store, |this, _, cx| this.sync_lock_timer(cx)),
             cx.subscribe_in(&browse, window, |this, _, ev: &OpenManga, window, cx| this.open_manga(ev, window, cx)),
             cx.subscribe_in(&sources_view, window, |this, _, ev: &sources::SelectSource, window, cx| {
                 this.open_source_view(&ev.id, ev.latest, window, cx);
@@ -866,22 +895,46 @@ impl Root {
         })
         .detach();
         // Periodically check scheduled auto-backups and library refreshes.
-        cx.spawn({
+        // Stored on Root so dropping Root cancels the loop immediately (and skips ticks while locked/minimized).
+        let scheduler_task = cx.spawn({
             let store = store.clone();
             let library = library.clone();
             async move |this, cx| {
                 loop {
                     cx.background_executor().timer(std::time::Duration::from_secs(60)).await;
                     let keep = this.update(cx, |root, cx| {
-                        if root.locked {
+                        if root.locked || is_window_minimized(root.root_hwnd) {
                             return;
                         }
                         let now = store::now_ms();
-                        let (bk_h, bk_last, up_h, up_last) = {
+                        let (bk_h, bk_last, up_h, up_last, wd_auto, wd_url, wd_user, wd_pass, wd_last) = {
                             let p = store.read(cx).prefs();
-                            (p.auto_backup_hours, p.last_auto_backup, p.auto_update_hours, p.last_library_update)
+                            (
+                                p.auto_backup_hours,
+                                p.last_auto_backup,
+                                p.auto_update_hours,
+                                p.last_library_update,
+                                p.webdav_auto_sync,
+                                p.webdav_url.clone(),
+                                p.webdav_user.clone(),
+                                p.webdav_pass.clone(),
+                                p.webdav_last_sync,
+                            )
                         };
-                        if bk_h > 0 && now - bk_last >= (bk_h as i64) * 3_600_000 {
+                        // Heal future timestamps after backward NTP/DST clock jumps so jobs never stall.
+                        let bk_elapsed = elapsed_since_ms(now, bk_last);
+                        if bk_elapsed.is_none() {
+                            store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.last_auto_backup = now));
+                        }
+                        let up_elapsed = elapsed_since_ms(now, up_last);
+                        if up_elapsed.is_none() {
+                            store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.last_library_update = now));
+                        }
+                        let wd_elapsed = elapsed_since_ms(now, wd_last);
+                        if wd_elapsed.is_none() {
+                            store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.webdav_last_sync = now));
+                        }
+                        if bk_h > 0 && bk_elapsed.is_some_and(|d| d >= (bk_h as i64) * 3_600_000) {
                             if let Ok((bytes, dir, keep)) = store.read(cx).prepare_auto_backup() {
                                 let store_bg = store.clone();
                                 cx.spawn(async move |_, cx| {
@@ -896,15 +949,11 @@ impl Root {
                                 }).detach();
                             }
                         }
-                        if up_h > 0 && now - up_last >= (up_h as i64) * 3_600_000 {
+                        if up_h > 0 && up_elapsed.is_some_and(|d| d >= (up_h as i64) * 3_600_000) {
                             store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.last_library_update = now));
                             library.update(cx, |l, cx| l.refresh_all(cx));
                         }
-                        let (wd_auto, wd_url, wd_user, wd_pass, wd_last) = {
-                            let p = store.read(cx).prefs();
-                            (p.webdav_auto_sync, p.webdav_url.clone(), p.webdav_user.clone(), p.webdav_pass.clone(), p.webdav_last_sync)
-                        };
-                        if wd_auto && !wd_url.trim().is_empty() && now - wd_last >= 15 * 60_000
+                        if wd_auto && !wd_url.trim().is_empty() && wd_elapsed.is_some_and(|d| d >= 15 * 60_000)
                             && let Ok((bytes, _)) = store.read(cx).backup()
                         {
                             let store_wd = store.clone();
@@ -930,8 +979,7 @@ impl Root {
                     }
                 }
             }
-        })
-        .detach();
+        });
         let lock_pin = cx.new(|cx| {
             let mut i = input::TextInput::new("Enter App Lock PIN", cx);
             i.secret = true;
@@ -991,10 +1039,46 @@ impl Root {
             lock_retry_at: None,
             host_handle,
             data_dir,
+            root_hwnd: security::window_hwnd(window),
+            _scheduler_task: scheduler_task,
+            lock_timer_task: None,
+            lock_timer_on: false,
             focus,
             _subs: subs,
         };
-        cx.spawn(async move |this, cx| {
+        root.sync_lock_timer(cx);
+        if hello_auto {
+            let launch_hwnd = security::window_hwnd(window);
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.locked {
+                        this.unlock_with_hello(launch_hwnd, cx);
+                    }
+                });
+            })
+            .detach();
+        }
+        // Start the same way tabs switch, so each screen's events are heard
+        root.show(tab, window, cx);
+        root
+    }
+
+    /// Starts the 15s idle-lock poller only while App Lock auto-lock is enabled; cancels it immediately when off.
+    fn sync_lock_timer(&mut self, cx: &mut Context<Self>) {
+        let want = {
+            let p = self.store.read(cx).prefs();
+            p.app_lock_enabled && p.app_lock_idle_mins > 0 && can_lock_app(&p.privacy_pin_hash, p.app_lock_hello)
+        };
+        if want == self.lock_timer_on {
+            return;
+        }
+        self.lock_timer_on = want;
+        if !want {
+            self.lock_timer_task = None;
+            return;
+        }
+        self.lock_timer_task = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(std::time::Duration::from_secs(15)).await;
                 let keep = this.update(cx, |this, cx| {
@@ -1015,23 +1099,14 @@ impl Root {
                     break;
                 }
             }
-        })
-        .detach();
-        if hello_auto {
-            let launch_hwnd = security::window_hwnd(window);
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
-                let _ = this.update(cx, |this, cx| {
-                    if this.locked {
-                        this.unlock_with_hello(launch_hwnd, cx);
-                    }
-                });
-            })
-            .detach();
+        }));
+    }
+
+    fn flush_on_quit(&mut self, cx: &mut Context<Self>) {
+        if let Some((reader, _)) = self.reader.as_ref() {
+            reader.update(cx, |r, cx| r.flush_session(cx));
         }
-        // Start the same way tabs switch, so each screen's events are heard
-        root.show(tab, window, cx);
-        root
+        self.store.update(cx, |s, _| s.flush());
     }
 
     fn touch_activity(&mut self) {
@@ -2164,7 +2239,7 @@ fn ask_to_update() {
         );
         cx.spawn(async move |cx| {
             if let Err(e) = opened.await {
-                eprintln!("open window: {e}");
+                tracing::error!(target: "app", "open window: {e}");
                 cx.update(|cx| cx.quit());
             }
         })
@@ -2174,11 +2249,16 @@ fn ask_to_update() {
 }
 
 fn main() {
+    diag::install_panic_hook();
     #[cfg(target_os = "linux")]
     webkit_flags();
     portable::check();
     let data_dir = data_dir();
-    std::fs::create_dir_all(&data_dir).expect("create data dir");
+    if let Err(e) = std::fs::create_dir_all(&data_dir) {
+        diag::show_error_dialog("KuroYomi startup failed", &format!("Could not create data directory {}:\n{e}", data_dir.display()));
+        return;
+    }
+    diag::init_logging(&data_dir.join("logs"));
     // Before anything here is opened or written.
     if Store::too_new(&data_dir.join("library.json")) {
         return ask_to_update();
@@ -2197,8 +2277,15 @@ fn main() {
     fonts::choose(&first.prefs().fonts);
     let heap_mb = first.prefs().host_heap_mb.unwrap_or_else(host::auto_heap_mb);
     let _ = host::LAUNCH_HEAP_MB.set(heap_mb);
-    let host = Host::spawn(&host::host_bin(), &data_dir.join("host"), heap_mb)
-        .unwrap_or_else(|e| panic!("start extension host {}: {e}", host::host_bin().display()));
+    let host = match Host::spawn(&host::host_bin(), &data_dir.join("host"), heap_mb) {
+        Ok(h) => h,
+        Err(e) => {
+            let msg = format!("Could not start extension host {}:\n{e}", host::host_bin().display());
+            tracing::error!(target: "host", "{msg}");
+            diag::show_error_dialog("KuroYomi startup failed", &msg);
+            return;
+        }
+    };
 
     gpui_platform::application().with_assets(Assets).run(move |cx: &mut App| {
         load_fonts(cx);
@@ -2239,6 +2326,26 @@ fn main() {
             gpui::KeyBinding::new(shortcut!("q"), Quit, None),
         ]);
         cx.on_action(|_: &Quit, cx| cx.quit());
+        let quit_host = host.clone();
+        cx.on_app_quit(move |cx| {
+            static SHUTDOWN_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !SHUTDOWN_DONE.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                let roots: Vec<_> = cx.windows().into_iter().filter_map(|w| w.downcast::<Root>()).collect();
+                for root in roots {
+                    let _ = root.update(cx, |this, _, cx| this.flush_on_quit(cx));
+                }
+                webviews::shutdown(cx);
+                // In case Root wasn't open yet, still drain any background threads.
+                store::drain_bg();
+                cache_db::checkpoint_and_close();
+                page_cache::clear_incognito();
+                discord::clear();
+                discord::flush();
+                quit_host.shutdown();
+            }
+            async {}
+        })
+        .detach();
         cx.set_menus(vec![gpui::Menu { name: ui::APP_NAME.into(), items: vec![gpui::MenuItem::action(format!("Quit {}", ui::APP_NAME), Quit)], disabled: false }]);
         cx.on_window_closed(|cx, _| {
             // The hidden WebView window shouldn't keep the app open.
@@ -2255,7 +2362,7 @@ fn main() {
             cx.spawn(async move |cx| {
                 let ua = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
                 let solved = cx.update(|cx| challenge::solve(cx, host, url, ua.into())).await;
-                eprintln!("challenge solved: {solved:?}");
+                tracing::info!(target: "challenge", "challenge solved: {solved:?}");
             })
             .detach();
         }
@@ -2275,7 +2382,7 @@ fn main() {
         );
         cx.spawn(async move |cx| {
             if let Err(e) = opened.await {
-                eprintln!("open window: {e}");
+                tracing::error!(target: "app", "open window: {e}");
                 cx.update(|cx| cx.quit());
             }
         })

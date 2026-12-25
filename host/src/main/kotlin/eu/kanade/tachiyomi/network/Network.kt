@@ -193,6 +193,13 @@ class HostCookieJar(private val file: File) : okhttp3.CookieJar {
         runCatching { file.delete() }
     }
 
+    @Synchronized
+    fun flush() {
+        if (cookies.isNotEmpty()) {
+            runCatching { persist() }
+        }
+    }
+
     private fun persist() {
         val tmp = File(file.path + ".tmp")
         tmp.writeText(
