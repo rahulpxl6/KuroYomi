@@ -228,7 +228,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 pub fn download(name: &str) -> Result<usize, String> {
     let stem = sanitize_font_stem(name)?;
     // Force a non-WOFF2 User-Agent so Google Fonts serves TTF/OTF files GPUI can load.
-    const FONT_UA: &str = "NanoYomiPlus/1.0";
+    const FONT_UA: &str = "KuroYomi/1.0";
     let agent = ureq::Agent::new_with_config(
         ureq::Agent::config_builder()
             .https_only(true)

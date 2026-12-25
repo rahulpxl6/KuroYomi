@@ -1,8 +1,13 @@
-//! Dynamic Nano+ app icon renderer (`Borderless`, `Bordered`, `Glyph Only`, and `Violet Bloom`).
+//! Dynamic KuroYomi Logo Studio renderer.
 //!
-//! Renders crisp BGRA bitmaps from a single embedded `読` alpha mask (ink-normalized to `92%` fill)
-//! so the sidebar brand mark, About hero card, App Lock emblem, Appearance preview cards, and
-//! live Windows window/taskbar icon (`WM_SETICON`) stay pixel-accurate and switch instantaneously.
+//! Combines 24 embedded kanji alpha masks (plus the bespoke hero `玄` modern calligraphy brush mask)
+//! with 12 distinct procedural icon designs (`Brush`, `Borderless`, `Bordered`, `Neon`, `Panel`,
+//! `Eclipse`, `Glass`, `Hanko`, `Cyber`, `Peel`, `Filled`, `GlyphOnly`) and 4 surface modes
+//! (`Auto`, `Obsidian`, `TrueBlack`, `Light`).
+//!
+//! Renders native BGRA bitmaps so the sidebar mark, About hero card, App Lock emblem, Appearance
+//! Logo Studio live previews, and Win32 window/taskbar icon (`WM_SETICON`) all stay pixel-accurate
+//! and switch instantaneously.
 
 use crate::theme;
 use gpui::RenderImage;
@@ -10,30 +15,85 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
-const GLYPH_MASK_PNG: &[u8] = include_bytes!("../assets/icons/yomi_glyph_mask.png");
+const GEN_BRUSH_PNG: &[u8] = include_bytes!("../assets/icons/kanji/gen_brush.png");
 
-/// Default signature Violet palettes for dark, light, and bonus filled icons.
-pub const VIOLET_DARK_BORDER: u32 = 0x7256C4;
-pub const VIOLET_DARK_GLYPH_TOP: u32 = 0xC4B5FD;
-pub const VIOLET_DARK_GLYPH_BOT: u32 = 0x7C3AED;
+/// Default signature KuroYomi Void & Electric Violet palette.
+pub const VIOLET_DARK_BORDER: u32 = 0x5C4A80;
+pub const VIOLET_DARK_GLYPH_TOP: u32 = 0xD8B4FE;
+pub const VIOLET_DARK_GLYPH_MID: u32 = 0x9D54F6;
+pub const VIOLET_DARK_GLYPH_BOT: u32 = 0x6B24D4;
 pub const VIOLET_LIGHT_BORDER: u32 = 0xA78BFA;
-pub const VIOLET_LIGHT_GLYPH_TOP: u32 = 0x6D28D9;
+pub const VIOLET_LIGHT_GLYPH_TOP: u32 = 0x7C3AED;
+pub const VIOLET_LIGHT_GLYPH_MID: u32 = 0x6D28D9;
 pub const VIOLET_LIGHT_GLYPH_BOT: u32 = 0x3B0764;
-pub const VIOLET_FILLED_TOP: u32 = 0x7C3AED;
+pub const VIOLET_FILLED_TOP: u32 = 0x8B5CF6;
 pub const VIOLET_FILLED_BOT: u32 = 0x4C1D95;
 pub const VIOLET_ACCENT_ID: &str = "violet";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct GlyphInfo {
+    pub slug: &'static str,
+    pub kanji: &'static str,
+    pub romaji: &'static str,
+    pub meaning: &'static str,
+    pub png: &'static [u8],
+}
+
+/// 24 curated Japanese marks: all 19 requested by the user (`玄` default) + 5 KuroYomi extras.
+pub const GLYPHS: &[GlyphInfo] = &[
+    GlyphInfo { slug: "gen", kanji: "玄", romaji: "Gen", meaning: "Deep", png: include_bytes!("../assets/icons/kanji/gen.png") },
+    GlyphInfo { slug: "kuro", kanji: "黒", romaji: "Kuro", meaning: "Black", png: include_bytes!("../assets/icons/kanji/kuro.png") },
+    GlyphInfo { slug: "sumi", kanji: "墨", romaji: "Sumi", meaning: "Ink", png: include_bytes!("../assets/icons/kanji/sumi.png") },
+    GlyphInfo { slug: "yoru", kanji: "夜", romaji: "Yoru", meaning: "Night", png: include_bytes!("../assets/icons/kanji/yoru.png") },
+    GlyphInfo { slug: "mei", kanji: "冥", romaji: "Mei", meaning: "Abyss", png: include_bytes!("../assets/icons/kanji/mei.png") },
+    GlyphInfo { slug: "kage", kanji: "影", romaji: "Kage", meaning: "Shadow", png: include_bytes!("../assets/icons/kanji/kage.png") },
+    GlyphInfo { slug: "yami", kanji: "闇", romaji: "Yami", meaning: "Dark", png: include_bytes!("../assets/icons/kanji/yami.png") },
+    GlyphInfo { slug: "tsuki", kanji: "月", romaji: "Tsuki", meaning: "Moon", png: include_bytes!("../assets/icons/kanji/tsuki.png") },
+    GlyphInfo { slug: "ga", kanji: "画", romaji: "Ga", meaning: "Art", png: include_bytes!("../assets/icons/kanji/ga.png") },
+    GlyphInfo { slug: "maki", kanji: "巻", romaji: "Maki", meaning: "Scroll", png: include_bytes!("../assets/icons/kanji/maki.png") },
+    GlyphInfo { slug: "ren", kanji: "連", romaji: "Ren", meaning: "Serial", png: include_bytes!("../assets/icons/kanji/ren.png") },
+    GlyphInfo { slug: "waku", kanji: "枠", romaji: "Waku", meaning: "Panel", png: include_bytes!("../assets/icons/kanji/waku.png") },
+    GlyphInfo { slug: "wa", kanji: "話", romaji: "Wa", meaning: "Story", png: include_bytes!("../assets/icons/kanji/wa.png") },
+    GlyphInfo { slug: "satsu", kanji: "冊", romaji: "Satsu", meaning: "Volume", png: include_bytes!("../assets/icons/kanji/satsu.png") },
+    GlyphInfo { slug: "sho", kanji: "書", romaji: "Sho", meaning: "Book", png: include_bytes!("../assets/icons/kanji/sho.png") },
+    GlyphInfo { slug: "shou", kanji: "章", romaji: "Shō", meaning: "Chapter", png: include_bytes!("../assets/icons/kanji/shou.png") },
+    GlyphInfo { slug: "peji", kanji: "頁", romaji: "Pēji", meaning: "Page", png: include_bytes!("../assets/icons/kanji/peji.png") },
+    GlyphInfo { slug: "bun", kanji: "文", romaji: "Bun", meaning: "Text", png: include_bytes!("../assets/icons/kanji/bun.png") },
+    GlyphInfo { slug: "ten", kanji: "典", romaji: "Ten", meaning: "Classic", png: include_bytes!("../assets/icons/kanji/ten.png") },
+    GlyphInfo { slug: "shiori", kanji: "栞", romaji: "Shiori", meaning: "Mark", png: include_bytes!("../assets/icons/kanji/shiori.png") },
+    GlyphInfo { slug: "hon", kanji: "本", romaji: "Hon", meaning: "Tome", png: include_bytes!("../assets/icons/kanji/hon.png") },
+    GlyphInfo { slug: "yomi", kanji: "読", romaji: "Yomi", meaning: "Read", png: include_bytes!("../assets/icons/kanji/yomi.png") },
+    GlyphInfo { slug: "kami", kanji: "紙", romaji: "Kami", meaning: "Paper", png: include_bytes!("../assets/icons/kanji/kami.png") },
+    GlyphInfo { slug: "yume", kanji: "夢", romaji: "Yume", meaning: "Dream", png: include_bytes!("../assets/icons/kanji/yume.png") },
+];
+
+pub fn glyph_index_from_pref(pref: &str) -> usize {
+    if pref.is_empty() {
+        return 0;
+    }
+    GLYPHS
+        .iter()
+        .position(|g| g.slug == pref || g.kanji == pref)
+        .unwrap_or(0)
+}
+
+pub fn glyph_info(index: usize) -> &'static GlyphInfo {
+    &GLYPHS[index.min(GLYPHS.len() - 1)]
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum IconMode {
     Auto,
-    Dark,
+    Obsidian,
+    TrueBlack,
     Light,
 }
 
 impl IconMode {
     pub fn from_pref(s: &str) -> Self {
         match s {
-            "dark" => Self::Dark,
+            "dark" | "obsidian" => Self::Obsidian,
+            "amoled" | "black" => Self::TrueBlack,
             "light" => Self::Light,
             _ => Self::Auto,
         }
@@ -42,114 +102,194 @@ impl IconMode {
     pub fn pref_key(self) -> &'static str {
         match self {
             Self::Auto => "",
-            Self::Dark => "dark",
+            Self::Obsidian => "dark",
+            Self::TrueBlack => "amoled",
             Self::Light => "light",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Obsidian => "Obsidian",
+            Self::TrueBlack => "True Black",
+            Self::Light => "Crisp Pearl",
         }
     }
 
     fn as_u8(self) -> u8 {
         match self {
             Self::Auto => 0,
-            Self::Dark => 1,
-            Self::Light => 2,
+            Self::Obsidian => 1,
+            Self::TrueBlack => 2,
+            Self::Light => 3,
         }
     }
 
     fn from_u8(v: u8) -> Self {
         match v {
-            1 => Self::Dark,
-            2 => Self::Light,
+            1 => Self::Obsidian,
+            2 => Self::TrueBlack,
+            3 => Self::Light,
             _ => Self::Auto,
         }
     }
 }
 
-/// Icon presentation style. Stored in the existing `app_icon_shape` pref for zero DB migration.
-/// Legacy `"round"` falls back to `Borderless`; legacy `"glyph_flat"` maps to `GlyphOnly`.
+/// 12 distinct HD icon designs inspired by the KuroYomi brand concept sheets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum IconStyle {
+    Brush,
     Borderless,
     Bordered,
-    GlyphOnly,
+    Neon,
+    Panel,
+    Eclipse,
+    Glass,
+    Hanko,
+    Cyber,
+    Peel,
     Filled,
+    GlyphOnly,
 }
 
 impl IconStyle {
+    pub const ALL: &'static [IconStyle] = &[
+        Self::Brush,
+        Self::Borderless,
+        Self::Bordered,
+        Self::Neon,
+        Self::Panel,
+        Self::Eclipse,
+        Self::Glass,
+        Self::Hanko,
+        Self::Cyber,
+        Self::Peel,
+        Self::Filled,
+        Self::GlyphOnly,
+    ];
+
     pub fn from_pref(s: &str) -> Self {
         match s {
-            "bordered" => Self::Bordered,
+            "" | "brush" | "round" => Self::Brush,
+            "borderless" | "flat" => Self::Borderless,
+            "bordered" | "rim" => Self::Bordered,
+            "neon" => Self::Neon,
+            "panel" => Self::Panel,
+            "eclipse" | "mon" => Self::Eclipse,
+            "glass" => Self::Glass,
+            "hanko" | "seal" => Self::Hanko,
+            "cyber" | "tech" => Self::Cyber,
+            "peel" | "fold" => Self::Peel,
+            "filled" | "bloom" => Self::Filled,
             "glyph" | "glyph_flat" => Self::GlyphOnly,
-            "filled" => Self::Filled,
-            _ => Self::Borderless,
+            _ => Self::Brush,
         }
     }
 
     pub fn pref_key(self) -> &'static str {
         match self {
-            Self::Borderless => "",
+            Self::Brush => "",
+            Self::Borderless => "borderless",
             Self::Bordered => "bordered",
-            Self::GlyphOnly => "glyph",
+            Self::Neon => "neon",
+            Self::Panel => "panel",
+            Self::Eclipse => "eclipse",
+            Self::Glass => "glass",
+            Self::Hanko => "hanko",
+            Self::Cyber => "cyber",
+            Self::Peel => "peel",
             Self::Filled => "filled",
+            Self::GlyphOnly => "glyph",
         }
     }
 
-    pub fn is_universal(self) -> bool {
-        matches!(self, Self::GlyphOnly | Self::Filled)
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Brush => "Modern Brush",
+            Self::Borderless => "Obsidian Flat",
+            Self::Bordered => "Signature Rim",
+            Self::Neon => "Neon Line Art",
+            Self::Panel => "Manga Panel",
+            Self::Eclipse => "Eclipse Mon",
+            Self::Glass => "Glassmorphism",
+            Self::Hanko => "Modern Hanko",
+            Self::Cyber => "Cyber Tech",
+            Self::Peel => "Page Peel",
+            Self::Filled => "Violet Bloom",
+            Self::GlyphOnly => "Glyph Only",
+        }
+    }
+
+    pub fn subtitle(self) -> &'static str {
+        match self {
+            Self::Brush => "Hero · Glow",
+            Self::Borderless => "Clean fill",
+            Self::Bordered => "Gradient rim",
+            Self::Neon => "Hollow outline",
+            Self::Panel => "Comic frame",
+            Self::Eclipse => "Crest ring",
+            Self::Glass => "Frosted panes",
+            Self::Hanko => "Carved seal",
+            Self::Cyber => "HUD circuit",
+            Self::Peel => "Folded corner",
+            Self::Filled => "Solid violet",
+            Self::GlyphOnly => "Transparent",
+        }
     }
 
     fn as_u8(self) -> u8 {
         match self {
-            Self::Borderless => 0,
-            Self::Bordered => 1,
-            Self::GlyphOnly => 2,
-            Self::Filled => 3,
+            Self::Brush => 0,
+            Self::Borderless => 1,
+            Self::Bordered => 2,
+            Self::Neon => 3,
+            Self::Panel => 4,
+            Self::Eclipse => 5,
+            Self::Glass => 6,
+            Self::Hanko => 7,
+            Self::Cyber => 8,
+            Self::Peel => 9,
+            Self::Filled => 10,
+            Self::GlyphOnly => 11,
         }
     }
 
     fn from_u8(v: u8) -> Self {
-        match v {
-            1 => Self::Bordered,
-            2 => Self::GlyphOnly,
-            3 => Self::Filled,
-            _ => Self::Borderless,
-        }
+        Self::ALL.get(v as usize).copied().unwrap_or(Self::Brush)
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IconPalette {
+    pub is_dark: bool,
     pub bg_top: u32,
     pub bg_bot: u32,
-    pub border: u32,
+    pub border_top: u32,
+    pub border_bot: u32,
     pub glyph_top: u32,
+    pub glyph_mid: u32,
     pub glyph_bot: u32,
+    pub glow: u32,
     pub filled_top: u32,
     pub filled_bot: u32,
 }
 
-/// The 6 distinct icon presets arranged in a 3×2 grid in Settings -> Appearance -> App icon:
-/// - Row 1: `True Black` (borderless dark), `Crisp Pearl` (borderless light), `Glyph Only` (no bg)
-/// - Row 2: `True Black Rim` (bordered dark), `Crisp Pearl Rim` (bordered light), `Violet Bloom` (bonus filled)
-pub const PRESETS: &[(IconMode, IconStyle, &str, &str)] = &[
-    (IconMode::Dark, IconStyle::Borderless, "True Black", "Borderless"),
-    (IconMode::Light, IconStyle::Borderless, "Crisp Pearl", "Borderless"),
-    (IconMode::Auto, IconStyle::GlyphOnly, "Glyph Only", "No bg · Text"),
-    (IconMode::Dark, IconStyle::Bordered, "True Black Rim", "Bordered"),
-    (IconMode::Light, IconStyle::Bordered, "Crisp Pearl Rim", "Bordered"),
-    (IconMode::Auto, IconStyle::Filled, "Violet Bloom", "Bonus · Filled"),
-];
-
 static MODE: AtomicU8 = AtomicU8::new(0);
 static STYLE: AtomicU8 = AtomicU8::new(0);
-static FIXED_ACCENT: AtomicBool = AtomicBool::new(false);
+static GLYPH: AtomicU8 = AtomicU8::new(0);
+static FIXED_ACCENT: AtomicBool = AtomicBool::new(true);
 
-static GLYPH_MASK: OnceLock<(u32, u32, Vec<u8>)> = OnceLock::new();
-type CacheKey = (u32, bool, IconStyle, Option<u32>);
+type MaskData = (u32, u32, Vec<u8>);
+static GEN_BRUSH_MASK: OnceLock<MaskData> = OnceLock::new();
+static GLYPH_MASKS: OnceLock<Vec<MaskData>> = OnceLock::new();
+type CacheKey = (u32, u8, IconStyle, usize, Option<u32>);
 static IMG_CACHE: LazyLock<Mutex<HashMap<CacheKey, Arc<RenderImage>>>> = LazyLock::new(Mutex::default);
 
-pub fn configure(mode: &str, style: &str, fixed_accent: bool) {
+pub fn configure(mode: &str, style: &str, glyph: &str, fixed_accent: bool) {
     MODE.store(IconMode::from_pref(mode).as_u8(), Ordering::Relaxed);
     STYLE.store(IconStyle::from_pref(style).as_u8(), Ordering::Relaxed);
+    GLYPH.store(glyph_index_from_pref(glyph) as u8, Ordering::Relaxed);
     FIXED_ACCENT.store(fixed_accent, Ordering::Relaxed);
 }
 
@@ -161,15 +301,28 @@ pub fn active_style() -> IconStyle {
     IconStyle::from_u8(STYLE.load(Ordering::Relaxed))
 }
 
+pub fn active_glyph_index() -> usize {
+    (GLYPH.load(Ordering::Relaxed) as usize).min(GLYPHS.len() - 1)
+}
+
+pub fn active_glyph() -> &'static GlyphInfo {
+    glyph_info(active_glyph_index())
+}
+
 pub fn uses_fixed_accent() -> bool {
     FIXED_ACCENT.load(Ordering::Relaxed)
 }
 
-pub fn resolved_is_dark() -> bool {
+pub fn resolved_mode() -> IconMode {
     match active_mode() {
-        IconMode::Dark => true,
-        IconMode::Light => false,
-        IconMode::Auto => !theme::is_light(),
+        IconMode::Auto => {
+            if theme::is_light() {
+                IconMode::Light
+            } else {
+                IconMode::Obsidian
+            }
+        }
+        other => other,
     }
 }
 
@@ -181,58 +334,122 @@ pub fn active_accent_override() -> Option<u32> {
     }
 }
 
-pub fn palette(is_dark: bool, accent_override: Option<u32>) -> IconPalette {
-    match (is_dark, accent_override) {
-        (true, None) => IconPalette {
-            bg_top: 0x09070F,
-            bg_bot: 0x020204,
-            border: VIOLET_DARK_BORDER,
+pub fn palette(mode: IconMode, accent_override: Option<u32>) -> IconPalette {
+    let eff = match mode {
+        IconMode::Auto => {
+            if theme::is_light() {
+                IconMode::Light
+            } else {
+                IconMode::Obsidian
+            }
+        }
+        m => m,
+    };
+    match (eff, accent_override) {
+        (IconMode::Obsidian, None) => IconPalette {
+            is_dark: true,
+            bg_top: 0x1A1822,
+            bg_bot: 0x0D0C12,
+            border_top: VIOLET_DARK_BORDER,
+            border_bot: 0x2E2646,
             glyph_top: VIOLET_DARK_GLYPH_TOP,
+            glyph_mid: VIOLET_DARK_GLYPH_MID,
             glyph_bot: VIOLET_DARK_GLYPH_BOT,
+            glow: 0x7C3AED,
             filled_top: VIOLET_FILLED_TOP,
             filled_bot: VIOLET_FILLED_BOT,
         },
-        (false, None) => IconPalette {
+        (IconMode::TrueBlack, None) => IconPalette {
+            is_dark: true,
+            bg_top: 0x060508,
+            bg_bot: 0x000000,
+            border_top: 0x6D4CC2,
+            border_bot: 0x2B1E4F,
+            glyph_top: VIOLET_DARK_GLYPH_TOP,
+            glyph_mid: VIOLET_DARK_GLYPH_MID,
+            glyph_bot: VIOLET_DARK_GLYPH_BOT,
+            glow: 0x7C3AED,
+            filled_top: VIOLET_FILLED_TOP,
+            filled_bot: VIOLET_FILLED_BOT,
+        },
+        (IconMode::Light, None) => IconPalette {
+            is_dark: false,
             bg_top: 0xFFFFFF,
-            bg_bot: 0xF3EFFF,
-            border: VIOLET_LIGHT_BORDER,
+            bg_bot: 0xF1ECFF,
+            border_top: VIOLET_LIGHT_BORDER,
+            border_bot: 0x7C3AED,
             glyph_top: VIOLET_LIGHT_GLYPH_TOP,
+            glyph_mid: VIOLET_LIGHT_GLYPH_MID,
             glyph_bot: VIOLET_LIGHT_GLYPH_BOT,
+            glow: 0xA78BFA,
             filled_top: VIOLET_FILLED_TOP,
             filled_bot: VIOLET_FILLED_BOT,
         },
-        (true, Some(accent)) => IconPalette {
-            bg_top: theme::mix(0x09080B, accent, 0.04),
-            bg_bot: 0x020204,
-            border: theme::darken(accent, 0.25),
-            glyph_top: theme::lighten(accent, 0.28),
-            glyph_bot: theme::darken(accent, 0.26),
-            filled_top: theme::darken(accent, 0.14),
+        (IconMode::Obsidian, Some(accent)) => IconPalette {
+            is_dark: true,
+            bg_top: theme::mix(0x18171E, accent, 0.06),
+            bg_bot: 0x0D0C12,
+            border_top: theme::lighten(accent, 0.04),
+            border_bot: theme::darken(accent, 0.42),
+            glyph_top: theme::lighten(accent, 0.34),
+            glyph_mid: accent,
+            glyph_bot: theme::darken(accent, 0.28),
+            glow: accent,
+            filled_top: theme::darken(accent, 0.12),
             filled_bot: theme::darken(accent, 0.44),
         },
-        (false, Some(accent)) => IconPalette {
+        (IconMode::TrueBlack, Some(accent)) => IconPalette {
+            is_dark: true,
+            bg_top: theme::mix(0x060508, accent, 0.04),
+            bg_bot: 0x000000,
+            border_top: theme::lighten(accent, 0.02),
+            border_bot: theme::darken(accent, 0.46),
+            glyph_top: theme::lighten(accent, 0.34),
+            glyph_mid: accent,
+            glyph_bot: theme::darken(accent, 0.28),
+            glow: accent,
+            filled_top: theme::darken(accent, 0.12),
+            filled_bot: theme::darken(accent, 0.44),
+        },
+        (IconMode::Light, Some(accent)) => IconPalette {
+            is_dark: false,
             bg_top: 0xFFFFFF,
-            bg_bot: theme::mix(0xFFFFFF, accent, 0.08),
-            border: theme::lighten(accent, 0.20),
-            glyph_top: theme::darken(accent, 0.20),
-            glyph_bot: theme::darken(accent, 0.52),
-            filled_top: theme::darken(accent, 0.14),
+            bg_bot: theme::mix(0xFFFFFF, accent, 0.09),
+            border_top: theme::lighten(accent, 0.22),
+            border_bot: theme::darken(accent, 0.15),
+            glyph_top: theme::darken(accent, 0.08),
+            glyph_mid: theme::darken(accent, 0.22),
+            glyph_bot: theme::darken(accent, 0.48),
+            glow: theme::lighten(accent, 0.18),
+            filled_top: theme::darken(accent, 0.12),
             filled_bot: theme::darken(accent, 0.44),
         },
+        (IconMode::Auto, _) => unreachable!(),
     }
 }
 
-fn glyph_mask() -> &'static (u32, u32, Vec<u8>) {
-    GLYPH_MASK.get_or_init(|| {
-        let img = image::load_from_memory(GLYPH_MASK_PNG)
-            .expect("embedded yomi_glyph_mask.png must decode")
-            .into_luma8();
-        let (w, h) = img.dimensions();
-        (w, h, img.into_raw())
-    })
+fn decode_mask(bytes: &[u8]) -> MaskData {
+    let img = image::load_from_memory(bytes)
+        .expect("embedded kanji alpha mask must decode")
+        .into_luma8();
+    let (w, h) = img.dimensions();
+    (w, h, img.into_raw())
 }
 
-fn sample_mask(mask: &(u32, u32, Vec<u8>), u: f32, v: f32) -> f32 {
+fn gen_brush_mask() -> &'static MaskData {
+    GEN_BRUSH_MASK.get_or_init(|| decode_mask(GEN_BRUSH_PNG))
+}
+
+fn glyph_mask_for(index: usize, style: IconStyle) -> &'static MaskData {
+    let idx = index.min(GLYPHS.len() - 1);
+    if idx == 0 && matches!(style, IconStyle::Brush | IconStyle::GlyphOnly) {
+        return gen_brush_mask();
+    }
+    let all = GLYPH_MASKS.get_or_init(|| GLYPHS.iter().map(|g| decode_mask(g.png)).collect());
+    &all[idx]
+}
+
+fn sample_mask(mask: &MaskData, u: f32, v: f32) -> f32 {
     if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
         return 0.0;
     }
@@ -249,6 +466,101 @@ fn sample_mask(mask: &(u32, u32, Vec<u8>), u: f32, v: f32) -> f32 {
     let top = at(x0, y0) * (1.0 - fx) + at(x1, y0) * fx;
     let bot = at(x0, y1) * (1.0 - fx) + at(x1, y1) * fx;
     top * (1.0 - fy) + bot * fy
+}
+
+fn rasterize_mask(mask: &MaskData, size: usize, scale: f32) -> Vec<f32> {
+    let mut out = vec![0.0f32; size * size];
+    let s = size as f32;
+    for y in 0..size {
+        let vy = (y as f32 + 0.5) / s;
+        let mv = (vy - 0.5) / scale + 0.5;
+        for x in 0..size {
+            let vx = (x as f32 + 0.5) / s;
+            let mu = (vx - 0.5) / scale + 0.5;
+            out[y * size + x] = sample_mask(mask, mu, mv);
+        }
+    }
+    out
+}
+
+/// Fast separable box blur (2 passes ≈ Gaussian) for crisp neon/brush halos.
+fn blur_field(src: &[f32], size: usize, radius: usize) -> Vec<f32> {
+    if radius == 0 || size == 0 {
+        return src.to_vec();
+    }
+    let mut tmp = vec![0.0f32; size * size];
+    let mut dst = src.to_vec();
+    let r = radius as isize;
+    let div = (2 * radius + 1) as f32;
+    for _ in 0..2 {
+        for y in 0..size {
+            let row = y * size;
+            let mut sum = 0.0f32;
+            for k in -r..=r {
+                let x = k.clamp(0, size as isize - 1) as usize;
+                sum += dst[row + x];
+            }
+            for x in 0..size {
+                tmp[row + x] = sum / div;
+                let left = (x as isize - r).clamp(0, size as isize - 1) as usize;
+                let right = (x as isize + r + 1).clamp(0, size as isize - 1) as usize;
+                sum += dst[row + right] - dst[row + left];
+            }
+        }
+        for x in 0..size {
+            let mut sum = 0.0f32;
+            for k in -r..=r {
+                let y = k.clamp(0, size as isize - 1) as usize;
+                sum += tmp[y * size + x];
+            }
+            for y in 0..size {
+                dst[y * size + x] = sum / div;
+                let top = (y as isize - r).clamp(0, size as isize - 1) as usize;
+                let bot = (y as isize + r + 1).clamp(0, size as isize - 1) as usize;
+                sum += tmp[bot * size + x] - tmp[top * size + x];
+            }
+        }
+    }
+    dst
+}
+
+/// Computes hollow outline (`dilate - erode`) for `Neon` and knockout rim for `Panel`.
+fn outline_field(src: &[f32], size: usize, radius: i32) -> (Vec<f32>, Vec<f32>) {
+    let r = radius.max(1);
+    let mut dilated = vec![0.0f32; size * size];
+    let mut eroded = vec![1.0f32; size * size];
+    let r2 = (r * r) as f32;
+    for y in 0..size {
+        for x in 0..size {
+            let mut mx = 0.0f32;
+            let mut mn = 1.0f32;
+            let y0 = (y as i32 - r).max(0) as usize;
+            let y1 = (y as i32 + r).min(size as i32 - 1) as usize;
+            let x0 = (x as i32 - r).max(0) as usize;
+            let x1 = (x as i32 + r).min(size as i32 - 1) as usize;
+            for ny in y0..=y1 {
+                let dy = (ny as i32 - y as i32) as f32;
+                let dy2 = dy * dy;
+                let row = ny * size;
+                for nx in x0..=x1 {
+                    let dx = (nx as i32 - x as i32) as f32;
+                    if dx * dx + dy2 <= r2 {
+                        let v = src[row + nx];
+                        if v > mx {
+                            mx = v;
+                        }
+                        if v < mn {
+                            mn = v;
+                        }
+                    }
+                }
+            }
+            dilated[y * size + x] = mx;
+            eroded[y * size + x] = mn;
+        }
+    }
+    let edge = dilated.iter().zip(eroded.iter()).map(|(d, e)| (d - e).clamp(0.0, 1.0)).collect();
+    (edge, dilated)
 }
 
 fn rgb_f(color: u32) -> [f32; 3] {
@@ -268,58 +580,116 @@ fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     ]
 }
 
-fn sdf_rounded_box(px: f32, py: f32, half: f32, radius: f32) -> f32 {
-    let qx = px.abs() - (half - radius);
-    let qy = py.abs() - (half - radius);
+fn tri_grad(top: [f32; 3], mid: [f32; 3], bot: [f32; 3], t: f32) -> [f32; 3] {
+    if t < 0.45 {
+        lerp3(top, mid, t / 0.45)
+    } else {
+        lerp3(mid, bot, (t - 0.45) / 0.55)
+    }
+}
+
+fn sdf_rounded_box(px: f32, py: f32, hw: f32, hh: f32, radius: f32) -> f32 {
+    let qx = px.abs() - (hw - radius);
+    let qy = py.abs() - (hh - radius);
     let ox = qx.max(0.0);
     let oy = qy.max(0.0);
     (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) - radius
 }
 
-/// Renders an anti-aliased BGRA image (native order for both GPUI `RenderImage` and Win32 `HICON`).
-/// Uses an extra-bold glyph scale (`0.86`) at small sizes (`<= 48px`) so Windows taskbar hover
-/// previews and title bars stay bold and legible.
-pub fn render_bgra(size: u32, is_dark: bool, style: IconStyle, accent_override: Option<u32>) -> Vec<u8> {
+/// Renders an anti-aliased BGRA image (native byte order for both GPUI `RenderImage` and Win32 `HICON`).
+pub fn render_bgra(
+    size: u32,
+    mode: IconMode,
+    style: IconStyle,
+    glyph_index: usize,
+    accent_override: Option<u32>,
+) -> Vec<u8> {
     let size = size.max(8);
-    let pal = palette(is_dark, accent_override);
-    let (bg_t, bg_b, gl_t, gl_b, has_border) = match style {
-        IconStyle::Borderless => (rgb_f(pal.bg_top), rgb_f(pal.bg_bot), rgb_f(pal.glyph_top), rgb_f(pal.glyph_bot), false),
-        IconStyle::Bordered => (rgb_f(pal.bg_top), rgb_f(pal.bg_bot), rgb_f(pal.glyph_top), rgb_f(pal.glyph_bot), true),
-        IconStyle::GlyphOnly => (rgb_f(0), rgb_f(0), rgb_f(pal.glyph_top), rgb_f(pal.glyph_bot), false),
-        IconStyle::Filled => (rgb_f(pal.filled_top), rgb_f(pal.filled_bot), rgb_f(0xFFFFFF), rgb_f(0xFFFFFF), false),
-    };
-    let bdr = rgb_f(pal.border);
-    let mask = glyph_mask();
-
+    let sz = size as usize;
     let s = size as f32;
     let half = s * 0.5;
-    let radius = 236.0 / 1024.0 * s;
-    let border_w = if has_border {
-        (30.0 / 1024.0 * s).max(1.5)
+    let pal = palette(mode, accent_override);
+
+    let (bg_t, bg_b) = if style == IconStyle::Filled {
+        (rgb_f(pal.filled_top), rgb_f(pal.filled_bot))
     } else {
-        0.0
+        (rgb_f(pal.bg_top), rgb_f(pal.bg_bot))
     };
+    let (gl_t, gl_m, gl_b) = if style == IconStyle::Filled {
+        (rgb_f(0xFFFFFF), rgb_f(0xF8F5FF), rgb_f(0xEDE9FE))
+    } else {
+        (rgb_f(pal.glyph_top), rgb_f(pal.glyph_mid), rgb_f(pal.glyph_bot))
+    };
+    let bdr_t = rgb_f(pal.border_top);
+    let bdr_b = rgb_f(pal.border_bot);
+    let glow_c = rgb_f(pal.glow);
+
+    let is_gen_brush = glyph_index == 0 && matches!(style, IconStyle::Brush | IconStyle::GlyphOnly);
     let glyph_scale = match style {
-        IconStyle::GlyphOnly => 1.0,
-        IconStyle::Borderless | IconStyle::Filled => {
-            if size <= 48 { 0.86 } else { 0.76 }
+        IconStyle::GlyphOnly => if is_gen_brush { 0.96 } else { 0.92 },
+        IconStyle::Brush => {
+            if size <= 48 {
+                if is_gen_brush { 0.94 } else { 0.86 }
+            } else if is_gen_brush {
+                0.88
+            } else {
+                0.76
+            }
         }
-        IconStyle::Bordered => {
-            if size <= 48 { 0.80 } else { 0.71 }
+        IconStyle::Borderless | IconStyle::Filled | IconStyle::Peel => {
+            if size <= 48 { 0.84 } else { 0.72 }
+        }
+        IconStyle::Bordered | IconStyle::Neon | IconStyle::Glass | IconStyle::Panel => {
+            if size <= 48 { 0.78 } else { 0.66 }
+        }
+        IconStyle::Eclipse | IconStyle::Hanko | IconStyle::Cyber => {
+            if size <= 48 { 0.70 } else { 0.58 }
         }
     };
 
-    let mut out = vec![0u8; (size * size * 4) as usize];
-    for y in 0..size {
+    let mask = glyph_mask_for(glyph_index, style);
+    let glyph_buf = rasterize_mask(mask, sz, glyph_scale);
+
+    // Precompute glow / outline fields only for styles that need them.
+    let blur_r = (s * 0.042).round().max(1.0) as usize;
+    let glow_buf = match style {
+        IconStyle::Brush | IconStyle::Eclipse | IconStyle::Neon => Some(blur_field(&glyph_buf, sz, blur_r)),
+        _ => None,
+    };
+    let (edge_buf, dilate_buf) = match style {
+        IconStyle::Neon => {
+            let r = (s * 0.017).round().max(1.0) as i32;
+            let (e, _) = outline_field(&glyph_buf, sz, r);
+            (Some(e), None)
+        }
+        IconStyle::Panel => {
+            let r = (s * 0.020).round().max(1.0) as i32;
+            let (_, d) = outline_field(&glyph_buf, sz, r);
+            (None, Some(d))
+        }
+        _ => (None, None),
+    };
+    let neon_glow = edge_buf.as_ref().map(|e| blur_field(e, sz, (s * 0.032).round().max(1.0) as usize));
+
+    let radius = 236.0 / 1024.0 * s;
+    let rim_w = match style {
+        IconStyle::Bordered | IconStyle::Cyber => (28.0 / 1024.0 * s).max(1.5),
+        IconStyle::Brush | IconStyle::Panel | IconStyle::Eclipse | IconStyle::Glass | IconStyle::Hanko | IconStyle::Neon => (16.0 / 1024.0 * s).max(1.0),
+        _ => 0.0,
+    };
+
+    let mut out = vec![0u8; sz * sz * 4];
+    for y in 0..sz {
         let vy = (y as f32 + 0.5) / s;
-        let bg_c = lerp3(bg_t, bg_b, vy);
-        let gl_c = lerp3(gl_t, gl_b, vy);
         let dy = (y as f32 + 0.5) - half;
-        let mv = (vy - 0.5) / glyph_scale + 0.5;
-        for x in 0..size {
+        let bg_c = lerp3(bg_t, bg_b, vy);
+        let gl_c = tri_grad(gl_t, gl_m, gl_b, vy);
+        let bdr_c = lerp3(bdr_t, bdr_b, vy);
+        let row = y * sz;
+        for x in 0..sz {
             let vx = (x as f32 + 0.5) / s;
-            let mu = (vx - 0.5) / glyph_scale + 0.5;
-            let g_a = sample_mask(mask, mu, mv);
+            let dx = (x as f32 + 0.5) - half;
+            let g_a = glyph_buf[row + x];
 
             let (rgb, alpha) = if style == IconStyle::GlyphOnly {
                 if g_a <= 0.001 {
@@ -327,24 +697,163 @@ pub fn render_bgra(size: u32, is_dark: bool, style: IconStyle, accent_override: 
                 }
                 (gl_c, g_a)
             } else {
-                let dx = (x as f32 + 0.5) - half;
-                let dist = sdf_rounded_box(dx, dy, half - 0.5, radius);
+                let dist = sdf_rounded_box(dx, dy, half - 0.5, half - 0.5, radius);
                 let shape_a = (0.5 - dist).clamp(0.0, 1.0);
                 if shape_a <= 0.001 {
                     continue;
                 }
                 let mut c = bg_c;
-                if has_border {
-                    let bdr_a = (dist + border_w + 0.5).clamp(0.0, 1.0);
-                    c = lerp3(c, bdr, bdr_a);
+
+                match style {
+                    IconStyle::Brush => {
+                        if let Some(gl) = &glow_buf {
+                            c = lerp3(c, glow_c, gl[row + x] * if pal.is_dark { 0.44 } else { 0.24 });
+                        }
+                        if g_a > 0.001 {
+                            c = lerp3(c, gl_c, g_a);
+                        }
+                    }
+                    IconStyle::Borderless | IconStyle::Bordered | IconStyle::Filled => {
+                        if g_a > 0.001 {
+                            c = lerp3(c, gl_c, g_a);
+                        }
+                    }
+                    IconStyle::Neon => {
+                        // Subtle dark interior tint + crisp luminous outline + outer neon bloom.
+                        c = lerp3(c, glow_c, g_a * if pal.is_dark { 0.14 } else { 0.08 });
+                        if let Some(ng) = &neon_glow {
+                            c = lerp3(c, glow_c, (ng[row + x] * if pal.is_dark { 0.92 } else { 0.45 }).clamp(0.0, 1.0));
+                        }
+                        if let Some(edge) = &edge_buf {
+                            let core = lerp3(gl_c, rgb_f(0xFFFFFF), if pal.is_dark { 0.42 } else { 0.0 });
+                            c = lerp3(c, core, edge[row + x]);
+                        }
+                    }
+                    IconStyle::Panel => {
+                        // Comic panel diagonal slash gutters behind a bold framed breakout glyph.
+                        let line1 = (vy - (0.34 - 0.12 * vx)).abs();
+                        let line2 = (vy - (0.68 + 0.14 * vx)).abs();
+                        let line3 = (vx - (0.52 + 0.16 * (vy - 0.5))).abs();
+                        let gut = (0.018f32 - line1.min(line2).min(line3)).max(0.0) / 0.018;
+                        let panel_fill = if pal.is_dark { rgb_f(pal.glow) } else { rgb_f(pal.border_top) };
+                        c = lerp3(c, panel_fill, 0.20 * (1.0 - gut));
+                        if gut > 0.0 {
+                            let seam = if pal.is_dark { rgb_f(0x09080C) } else { rgb_f(0xFFFFFF) };
+                            c = lerp3(c, seam, gut * 0.92);
+                        }
+                        // Inner rounded comic border.
+                        let idist = sdf_rounded_box(dx, dy, half * 0.80, half * 0.80, radius * 0.55);
+                        let iw = (14.0 / 1024.0 * s).max(1.2);
+                        let frame_a = ((iw * 0.5) - idist.abs()).clamp(0.0, 1.0);
+                        c = lerp3(c, gl_c, frame_a * 0.72);
+                        // Bold dark knockout behind the kanji so it pops over gutters.
+                        if let Some(dil) = &dilate_buf {
+                            let ko = if pal.is_dark { rgb_f(0x0C0A12) } else { rgb_f(0xFFFFFF) };
+                            c = lerp3(c, ko, dil[row + x] * 0.92);
+                        }
+                        if g_a > 0.001 {
+                            c = lerp3(c, gl_c, g_a);
+                        }
+                    }
+                    IconStyle::Eclipse => {
+                        let r_dist = (dx * dx + dy * dy).sqrt();
+                        let ring_r = s * 0.365;
+                        let ring_w = (30.0 / 1024.0 * s).max(1.6);
+                        let ring_a = ((ring_w * 0.5 + 0.5) - (r_dist - ring_r).abs()).clamp(0.0, 1.0);
+                        let aura = (1.0 - ((r_dist - ring_r).abs() / (s * 0.08))).clamp(0.0, 1.0);
+                        c = lerp3(c, glow_c, aura * aura * if pal.is_dark { 0.48 } else { 0.22 });
+                        c = lerp3(c, gl_c, ring_a);
+                        if let Some(gl) = &glow_buf {
+                            c = lerp3(c, glow_c, gl[row + x] * 0.28);
+                        }
+                        if g_a > 0.001 {
+                            c = lerp3(c, gl_c, g_a);
+                        }
+                    }
+                    IconStyle::Glass => {
+                        let glass_tint = if pal.is_dark { rgb_f(0xDDD6FE) } else { rgb_f(pal.glow) };
+                        for (ox, oy, hw, hh) in [(-0.10, -0.09, 0.24, 0.22), (0.11, 0.10, 0.25, 0.23)] {
+                            let pd = sdf_rounded_box(dx - ox * s, dy - oy * s, hw * s, hh * s, s * 0.08);
+                            let pa = (0.5 - pd).clamp(0.0, 1.0);
+                            c = lerp3(c, glass_tint, pa * if pal.is_dark { 0.20 } else { 0.18 });
+                            let edge_a = (1.0 - pd.abs() / (s * 0.013).max(1.0)).clamp(0.0, 1.0);
+                            let spec = if pal.is_dark { 0.58 } else { 0.45 };
+                            c = lerp3(c, lerp3(glass_tint, rgb_f(0xFFFFFF), spec), edge_a * 0.52);
+                        }
+                        if g_a > 0.001 {
+                            let bright = lerp3(gl_c, rgb_f(0xFFFFFF), if pal.is_dark { 0.25 } else { 0.0 });
+                            c = lerp3(c, bright, g_a);
+                        }
+                    }
+                    IconStyle::Hanko => {
+                        // Carved square seal frame with subtle distressed grain.
+                        let sd = sdf_rounded_box(dx, dy, half * 0.72, half * 0.72, s * 0.075);
+                        let sw = (34.0 / 1024.0 * s).max(1.8);
+                        let seal_a = ((sw * 0.5 + 0.5) - sd.abs()).clamp(0.0, 1.0);
+                        let grain = (((x.wrapping_mul(374761393) ^ y.wrapping_mul(668265263)) & 0xFF) as f32) / 255.0;
+                        let weathered = if grain > 0.86 { 0.72 } else { 1.0 };
+                        let inner_fill = (0.5 - sd).clamp(0.0, 1.0);
+                        c = lerp3(c, glow_c, inner_fill * if pal.is_dark { 0.18 } else { 0.14 });
+                        c = lerp3(c, gl_c, seal_a * weathered);
+                        if g_a > 0.001 {
+                            c = lerp3(c, gl_c, g_a * (0.94 + 0.06 * grain));
+                        }
+                    }
+                    IconStyle::Cyber => {
+                        // Subtle HUD scanlines + inner chamfered frame + corner bracket ticks.
+                        if (y % 4) == 0 && pal.is_dark {
+                            c = lerp3(c, rgb_f(0x000000), 0.18);
+                        }
+                        let id = sdf_rounded_box(dx, dy, half * 0.76, half * 0.76, s * 0.09);
+                        let fw = (12.0 / 1024.0 * s).max(1.0);
+                        let frame = ((fw * 0.5 + 0.5) - id.abs()).clamp(0.0, 1.0);
+                        let corner = (vx < 0.28 || vx > 0.72) && (vy < 0.28 || vy > 0.72);
+                        c = lerp3(c, bdr_c, frame * if corner { 0.95 } else { 0.35 });
+                        // Small diagonal circuit tick bars.
+                        let tick = (vy - 0.12).abs() < 0.012 && vx > 0.38 && vx < 0.62
+                            || (vy - 0.88).abs() < 0.012 && vx > 0.38 && vx < 0.62;
+                        if tick {
+                            c = lerp3(c, gl_c, 0.75);
+                        }
+                        if g_a > 0.001 {
+                            c = lerp3(c, gl_c, g_a);
+                        }
+                    }
+                    IconStyle::Peel => {
+                        // Top-right corner curled page peel reveal.
+                        let fold = vx + (1.0 - vy);
+                        if fold > 1.56 {
+                            // Exposed deep violet underside corner with gentle crease shading.
+                            let under = tri_grad(rgb_f(pal.glow), rgb_f(pal.filled_top), rgb_f(pal.filled_bot), vx);
+                            let depth = ((fold - 1.56) / 0.18).clamp(0.0, 1.0);
+                            c = lerp3(under, rgb_f(0x140E26), depth * 0.30);
+                        } else if fold > 1.49 {
+                            // Soft cast shadow beside fold crease.
+                            let sh = ((fold - 1.49) / 0.07).clamp(0.0, 1.0);
+                            c = lerp3(c, rgb_f(0x000000), sh * 0.50);
+                        }
+                        if g_a > 0.001 {
+                            c = lerp3(c, gl_c, g_a);
+                        }
+                        // Specular highlight lip along the peel fold.
+                        let crease = (fold - 1.56).abs();
+                        if crease < 0.014 {
+                            let lip = if pal.is_dark { rgb_f(0xEDE9FE) } else { rgb_f(0xFFFFFF) };
+                            c = lerp3(c, lip, (1.0 - crease / 0.014) * 0.88);
+                        }
+                    }
+                    IconStyle::GlyphOnly => unreachable!(),
                 }
-                if g_a > 0.001 {
-                    c = lerp3(c, gl_c, g_a);
+
+                // Crisp outer squircle rim sheen.
+                if rim_w > 0.0 {
+                    let bdr_a = (dist + rim_w + 0.5).clamp(0.0, 1.0);
+                    c = lerp3(c, bdr_c, bdr_a);
                 }
                 (c, shape_a)
             };
 
-            let idx = ((y * size + x) * 4) as usize;
+            let idx = (row + x) * 4;
             out[idx] = rgb[2].round().clamp(0.0, 255.0) as u8;
             out[idx + 1] = rgb[1].round().clamp(0.0, 255.0) as u8;
             out[idx + 2] = rgb[0].round().clamp(0.0, 255.0) as u8;
@@ -354,19 +863,36 @@ pub fn render_bgra(size: u32, is_dark: bool, style: IconStyle, accent_override: 
     out
 }
 
-/// Returns a cached GPUI `RenderImage` for a specific icon variant and size.
-pub fn preview_image(size: u32, is_dark: bool, style: IconStyle, accent_override: Option<u32>) -> Arc<RenderImage> {
-    let key = (size, is_dark, style, accent_override);
+/// Returns a cached GPUI `RenderImage` for any `(size, mode, style, glyph_index, accent)` combo.
+pub fn preview_image(
+    size: u32,
+    mode: IconMode,
+    style: IconStyle,
+    glyph_index: usize,
+    accent_override: Option<u32>,
+) -> Arc<RenderImage> {
+    let eff = match mode {
+        IconMode::Auto => {
+            if theme::is_light() {
+                IconMode::Light
+            } else {
+                IconMode::Obsidian
+            }
+        }
+        other => other,
+    };
+    let g = glyph_index.min(GLYPHS.len() - 1);
+    let key = (size, eff.as_u8(), style, g, accent_override);
     if let Ok(map) = IMG_CACHE.lock()
         && let Some(img) = map.get(&key)
     {
         return img.clone();
     }
-    let bytes = render_bgra(size, is_dark, style, accent_override);
+    let bytes = render_bgra(size, eff, style, g, accent_override);
     let buf = image::RgbaImage::from_raw(size, size, bytes).expect("exact BGRA buffer length");
     let img = Arc::new(RenderImage::new(vec![image::Frame::new(buf)]));
     if let Ok(mut map) = IMG_CACHE.lock() {
-        if map.len() > 64 {
+        if map.len() > 128 {
             map.clear();
         }
         map.insert(key, img.clone());
@@ -376,13 +902,20 @@ pub fn preview_image(size: u32, is_dark: bool, style: IconStyle, accent_override
 
 /// Returns the cached GPUI `RenderImage` for the currently active app icon setting.
 pub fn active_image(size: u32) -> Arc<RenderImage> {
-    preview_image(size, resolved_is_dark(), active_style(), active_accent_override())
+    preview_image(
+        size,
+        resolved_mode(),
+        active_style(),
+        active_glyph_index(),
+        active_accent_override(),
+    )
 }
 
-/// Borderless glyph image for the sidebar top header: always transparent and high-contrast
-/// against the live UI theme (dark or light).
+/// Borderless glyph image for the sidebar header: uses the user's selected kanji
+/// (and hero `玄` modern calligraphy brush stroke when `玄` is active) with high contrast.
 pub fn sidebar_image(size: u32) -> Arc<RenderImage> {
-    preview_image(size, !theme::is_light(), IconStyle::GlyphOnly, active_accent_override())
+    let mode = if theme::is_light() { IconMode::Light } else { IconMode::Obsidian };
+    preview_image(size, mode, IconStyle::GlyphOnly, active_glyph_index(), active_accent_override())
 }
 
 #[cfg(windows)]
@@ -393,11 +926,12 @@ pub fn apply_to_window(window: &gpui::Window) {
     #[cfg(windows)]
     {
         let Some(raw_hwnd) = crate::security::window_hwnd(window) else { return };
-        let is_dark = resolved_is_dark();
+        let mode = resolved_mode();
         let style = active_style();
+        let glyph = active_glyph_index();
         let accent = active_accent_override();
-        let big = make_hicon(256, is_dark, style, accent);
-        let small = make_hicon(32, is_dark, style, accent);
+        let big = make_hicon(256, mode, style, glyph, accent);
+        let small = make_hicon(32, mode, style, glyph, accent);
         unsafe {
             use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
             use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON, ICON_BIG, ICON_SMALL, SendMessageW, WM_SETICON};
@@ -424,13 +958,19 @@ pub fn apply_to_window(window: &gpui::Window) {
 }
 
 #[cfg(windows)]
-fn make_hicon(size: u32, is_dark: bool, style: IconStyle, accent: Option<u32>) -> Option<windows::Win32::UI::WindowsAndMessaging::HICON> {
+fn make_hicon(
+    size: u32,
+    mode: IconMode,
+    style: IconStyle,
+    glyph: usize,
+    accent: Option<u32>,
+) -> Option<windows::Win32::UI::WindowsAndMessaging::HICON> {
     use windows::Win32::Graphics::Gdi::{
         BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS, DeleteObject,
     };
     use windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, HICON, ICONINFO};
 
-    let pixels = render_bgra(size, is_dark, style, accent);
+    let pixels = render_bgra(size, mode, style, glyph, accent);
     let bi = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -473,54 +1013,107 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_four_styles_render_expected_edges_and_alpha() {
-        for style in [IconStyle::Borderless, IconStyle::Bordered, IconStyle::GlyphOnly, IconStyle::Filled] {
-            let buf = render_bgra(128, true, style, None);
-            assert_eq!(buf.len(), 128 * 128 * 4);
-            // Outer top-left corner must always be transparent.
+    fn all_twelve_styles_and_24_glyphs_decode_and_render() {
+        assert_eq!(GLYPHS.len(), 24);
+        assert_eq!(GLYPHS[0].kanji, "玄");
+        for style in IconStyle::ALL {
+            let buf = render_bgra(64, IconMode::Obsidian, *style, 0, None);
+            assert_eq!(buf.len(), 64 * 64 * 4);
             assert_eq!(buf[3], 0, "corner alpha should be 0 for {:?}", style);
+            assert!(buf.chunks_exact(4).any(|p| p[3] > 200), "style {:?} drew nothing", style);
         }
-        // Borderless edge stays dark black; Bordered edge carries the violet rim.
-        let edge = ((64 * 128 + 1) * 4) as usize;
-        let bl = render_bgra(128, true, IconStyle::Borderless, None);
-        assert_eq!(bl[edge + 3], 255);
-        assert!(bl[edge] < 32 && bl[edge + 1] < 32 && bl[edge + 2] < 32);
-
-        let bd = render_bgra(128, true, IconStyle::Bordered, None);
-        assert_eq!(bd[edge + 3], 255);
-        assert!(bd[edge] > 120, "bordered edge should show violet rim, got B={}", bd[edge]);
-
-        // Glyph-only stays transparent in margin and opaque in ink.
-        let gl = render_bgra(128, true, IconStyle::GlyphOnly, None);
-        assert_eq!(gl[edge + 3], 0);
-        assert!(gl.chunks_exact(4).any(|p| p[3] == 255 && p[0] > 100));
-
-        // Filled Violet Bloom renders opaque purple with white glyph pixels.
-        let fl = render_bgra(128, true, IconStyle::Filled, None);
-        assert_eq!(fl[edge + 3], 255);
-        assert!(fl.chunks_exact(4).any(|p| p[3] == 255 && p[0] > 240 && p[1] > 240 && p[2] > 240));
+        for i in 0..GLYPHS.len() {
+            let buf = render_bgra(32, IconMode::Obsidian, IconStyle::Borderless, i, None);
+            assert!(buf.chunks_exact(4).any(|p| p[3] == 255 && p[0] > 100), "glyph {} ({}) drew no ink", i, GLYPHS[i].kanji);
+        }
     }
 
     #[test]
-    fn fixed_and_accent_palettes_differ_cleanly() {
-        let violet_dark = palette(true, None);
-        assert_eq!(violet_dark.border, VIOLET_DARK_BORDER);
-        assert_eq!(violet_dark.filled_top, VIOLET_FILLED_TOP);
-        let emerald = palette(true, Some(0x34D399));
-        assert_ne!(emerald.border, violet_dark.border);
-        assert_ne!(emerald.filled_top, violet_dark.filled_top);
-    }
-
-    #[test]
-    fn presets_and_legacy_prefs_map_cleanly() {
-        assert_eq!(PRESETS.len(), 6);
-        assert_eq!(IconStyle::from_pref("round"), IconStyle::Borderless);
+    fn prefs_round_trip_and_legacy_values_fall_back_safely() {
+        assert_eq!(IconStyle::from_pref("round"), IconStyle::Brush);
         assert_eq!(IconStyle::from_pref("glyph_flat"), IconStyle::GlyphOnly);
-        configure("", "bordered", false);
-        assert_eq!(active_mode(), IconMode::Auto);
-        assert_eq!(active_style(), IconStyle::Bordered);
-        configure("", "filled", true);
-        assert_eq!(active_style(), IconStyle::Filled);
-        assert!(uses_fixed_accent());
+        assert_eq!(IconMode::from_pref("amoled"), IconMode::TrueBlack);
+        assert_eq!(glyph_index_from_pref("yomi"), 21);
+        assert_eq!(glyph_index_from_pref("黒"), 1);
+        assert_eq!(glyph_index_from_pref("missing"), 0);
+
+        configure("amoled", "neon", "sumi", false);
+        assert_eq!(active_mode(), IconMode::TrueBlack);
+        assert_eq!(active_style(), IconStyle::Neon);
+        assert_eq!(active_glyph().kanji, "墨");
+        assert!(!uses_fixed_accent());
+        configure("", "", "", true);
+    }
+
+    #[test]
+    #[ignore]
+    fn dump_logo_studio_sheet() {
+        let out_path = std::env::var("KUROYOMI_SHEET_OUT").unwrap();
+        let tile = 160u32;
+        let pad = 20u32;
+        let cols = 6u32;
+        let rows = 5u32; // 2 rows Obsidian 12 styles + 1 row Light 6 styles + 2 rows mixed kanji/modes
+        let w = cols * (tile + pad) + pad;
+        let h = rows * (tile + pad) + pad;
+        let mut canvas = image::RgbaImage::from_pixel(w, h, image::Rgba([16, 15, 22, 255]));
+        let blit = |canvas: &mut image::RgbaImage, ox: u32, oy: u32, bgra: &[u8], sz: u32, light_bg: bool| {
+            if light_bg {
+                for y in 0..sz {
+                    for x in 0..sz {
+                        canvas.put_pixel(ox + x, oy + y, image::Rgba([243, 240, 250, 255]));
+                    }
+                }
+            }
+            for y in 0..sz {
+                for x in 0..sz {
+                    let i = ((y * sz + x) * 4) as usize;
+                    let (b, g, r, a) = (bgra[i], bgra[i + 1], bgra[i + 2], bgra[i + 3]);
+                    if a == 0 {
+                        continue;
+                    }
+                    let af = a as f32 / 255.0;
+                    let dst = canvas.get_pixel_mut(ox + x, oy + y);
+                    dst[0] = (dst[0] as f32 * (1.0 - af) + r as f32 * af).round() as u8;
+                    dst[1] = (dst[1] as f32 * (1.0 - af) + g as f32 * af).round() as u8;
+                    dst[2] = (dst[2] as f32 * (1.0 - af) + b as f32 * af).round() as u8;
+                    dst[3] = 255;
+                }
+            }
+        };
+
+        // Rows 0..1: All 12 styles on Obsidian with 玄
+        for (i, &st) in IconStyle::ALL.iter().enumerate() {
+            let col = (i as u32) % cols;
+            let row = (i as u32) / cols;
+            let bgra = render_bgra(tile, IconMode::Obsidian, st, 0, None);
+            blit(&mut canvas, pad + col * (tile + pad), pad + row * (tile + pad), &bgra, tile, false);
+        }
+        // Row 2: 6 styles on Crisp Pearl light mode (Brush, Neon, Panel, Eclipse, Peel, Glass)
+        for (i, &st) in [IconStyle::Brush, IconStyle::Neon, IconStyle::Panel, IconStyle::Eclipse, IconStyle::Peel, IconStyle::Glass].iter().enumerate() {
+            let bgra = render_bgra(tile, IconMode::Light, st, 0, None);
+            blit(&mut canvas, pad + (i as u32) * (tile + pad), pad + 2 * (tile + pad), &bgra, tile, true);
+        }
+        // Rows 3..4: 12 varied kanji across varied styles (matching user's concept sheet!)
+        let showcase: &[(usize, IconStyle, IconMode)] = &[
+            (1, IconStyle::Borderless, IconMode::Obsidian), // 黒
+            (2, IconStyle::Neon, IconMode::TrueBlack),      // 墨
+            (3, IconStyle::Brush, IconMode::Obsidian),      // 夜
+            (4, IconStyle::Eclipse, IconMode::TrueBlack),   // 冥
+            (8, IconStyle::Panel, IconMode::Obsidian),      // 画
+            (9, IconStyle::Glass, IconMode::Obsidian),      // 巻
+            (10, IconStyle::Cyber, IconMode::Obsidian),     // 連
+            (11, IconStyle::Hanko, IconMode::Obsidian),     // 枠
+            (16, IconStyle::Peel, IconMode::Obsidian),      // 頁
+            (19, IconStyle::Filled, IconMode::Obsidian),    // 栞
+            (20, IconStyle::Bordered, IconMode::Obsidian),  // 本
+            (21, IconStyle::GlyphOnly, IconMode::Obsidian), // 読
+        ];
+        for (i, &(gi, st, md)) in showcase.iter().enumerate() {
+            let col = (i as u32) % cols;
+            let row = 3 + (i as u32) / cols;
+            let bgra = render_bgra(tile, md, st, gi, None);
+            blit(&mut canvas, pad + col * (tile + pad), pad + row * (tile + pad), &bgra, tile, false);
+        }
+        canvas.save(out_path).unwrap();
     }
 }

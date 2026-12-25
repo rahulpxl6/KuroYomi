@@ -557,6 +557,29 @@ mod tests {
         assert_eq!(super::lock_backoff_secs(6), 20);
         assert_eq!(super::lock_backoff_secs(20), 300);
     }
+
+    #[test]
+    fn legacy_data_dir_migrates_once_without_overwriting_new_dir() {
+        let base = std::env::temp_dir().join(format!("kuroyomi-migrate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let old = base.join("NanoYomiPlus");
+        let new = base.join("KuroYomi");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("marker.txt"), "ok").unwrap();
+
+        let picked = super::resolve_data_dir(new.clone(), old.clone());
+        assert_eq!(picked, new);
+        assert!(new.join("marker.txt").is_file());
+        assert!(!old.exists());
+
+        // When both exist, keep the new folder untouched.
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("legacy.txt"), "stay").unwrap();
+        let picked2 = super::resolve_data_dir(new.clone(), old.clone());
+        assert_eq!(picked2, new);
+        assert!(old.join("legacy.txt").is_file());
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }
 
 fn can_lock_app(pin_hash: &str, hello_enabled: bool) -> bool {
@@ -740,6 +763,7 @@ impl Root {
         app_icon::configure(
             &store.read(cx).prefs().app_icon_mode,
             &store.read(cx).prefs().app_icon_shape,
+            &store.read(cx).prefs().app_icon_glyph,
             store.read(cx).prefs().app_icon_fixed_accent,
         );
         app_icon::apply_to_window(window);
@@ -1082,7 +1106,7 @@ impl Root {
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
-                .spawn(async move { security::verify_windows_hello("Unlock Nano+ library", hwnd) })
+                .spawn(async move { security::verify_windows_hello("Unlock KuroYomi library", hwnd) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.lock_busy = false;
@@ -1200,7 +1224,7 @@ impl Root {
         self.library.update(cx, |l, cx| {
             l.close_errors(cx);
             l.updates_page = effective == Tab::Updates;
-            // Recount on coming back, in case files changed outside Nano+
+            // Recount on coming back, in case files changed outside KuroYomi
             l.invalidate_downloads();
             cx.notify();
         });
@@ -2074,23 +2098,37 @@ impl Root {
     }
 }
 
+fn resolve_data_dir(new_dir: PathBuf, legacy_dir: PathBuf) -> PathBuf {
+    if !new_dir.exists() && legacy_dir.exists() {
+        match std::fs::rename(&legacy_dir, &new_dir) {
+            Ok(()) => return new_dir,
+            Err(e) => {
+                diag::record(1, "data", &format!("Could not move {} to {}: {e}; using legacy folder for now.", legacy_dir.display(), new_dir.display()));
+                return legacy_dir;
+            }
+        }
+    }
+    new_dir
+}
+
 fn data_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("NANO_DATA") {
+    if let Some(dir) = std::env::var_os("KUROYOMI_DATA").or_else(|| std::env::var_os("NANO_DATA")) {
         return dir.into();
     }
     if let Some(dir) = portable::data() {
         return dir;
     }
     let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-    // Separate from upstream Nano so running both never shares or modifies the other's library.
-    if cfg!(target_os = "macos") {
-        home.join("Library/Application Support/NanoYomiPlus")
+    // Separate from upstream NanoYomi so running both never shares or modifies the other's library.
+    let (new_dir, legacy_dir) = if cfg!(target_os = "macos") {
+        (home.join("Library/Application Support/KuroYomi"), home.join("Library/Application Support/NanoYomiPlus"))
     } else if cfg!(windows) {
         let appdata = PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default());
-        appdata.join("NanoYomiPlus")
+        (appdata.join("KuroYomi"), appdata.join("NanoYomiPlus"))
     } else {
-        home.join(".local/share/nanoyomi-plus")
-    }
+        (home.join(".local/share/kuroyomi"), home.join(".local/share/nanoyomi-plus"))
+    };
+    resolve_data_dir(new_dir, legacy_dir)
 }
 
 #[cfg(target_os = "linux")]
@@ -2118,7 +2156,7 @@ fn ask_to_update() {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(520.), px(300.)), cx))),
                 titlebar: Some(titlebar),
                 window_decorations: decorations,
-                app_id: Some("io.github.rahulpxl6.nanoyomi-plus".into()),
+                app_id: Some("io.github.rahulpxl6.kuroyomi".into()),
                 ..Default::default()
             },
             |_, cx| cx.new(|_| update::TooOld),
@@ -2228,8 +2266,8 @@ fn main() {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(titlebar),
                 window_decorations: decorations,
-                // Linux finds Nano+'s name and icon by this.
-                app_id: Some("io.github.rahulpxl6.nanoyomi-plus".into()),
+                // Linux finds KuroYomi's name and icon by this.
+                app_id: Some("io.github.rahulpxl6.kuroyomi".into()),
                 ..Default::default()
             },
             |window, cx| cx.new(|cx| Root::new(host, data_dir, first, window, cx)),

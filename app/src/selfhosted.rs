@@ -72,7 +72,7 @@ fn basic_auth(user: &str, secret: &str) -> String {
 pub fn test_connection(kind: ServerKind, base_url: &str, user: &str, secret: &str) -> Result<String, String> {
     let base = normalize_base(base_url)?;
     let ag = agent();
-    let ua = crate::custom_user_agent().unwrap_or_else(|| "NanoYomiPlus".into());
+    let ua = crate::custom_user_agent().unwrap_or_else(|| "KuroYomi".into());
     match kind {
         ServerKind::Komga => {
             let endpoint = format!("{base}/api/v1/series?size=1");

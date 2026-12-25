@@ -40,7 +40,7 @@ const MANGABAKA_CLIENT: &str = "ioEOMuVxzvSEXhXrjQLkVQnhXQsZymDd";
 const MANGABAKA_OAUTH: &str = "https://mangabaka.org/auth/oauth2";
 const MANGABAKA_API: &str = "https://api.mangabaka.org/v1";
 const MANGABAKA_SCOPES: &str = "library.read library.write offline_access openid";
-const USER_AGENT: &str = concat!("Nano+/", env!("CARGO_PKG_VERSION"), " (https://github.com/rahulpxl6/NanoYomi)");
+const USER_AGENT: &str = concat!("KuroYomi/", env!("CARGO_PKG_VERSION"), " (https://github.com/rahulpxl6/KuroYomi)");
 // Kitsu's public app, the same one Mihon signs in with.
 const KITSU_CLIENT: &str = "dd031b32d2f56c990b1425efe6c42ad847e7fe3ab46bf1299f05ecd856bdb7dd";
 const KITSU_SECRET: &str = "54d7307928f63414defd96399fc31ba847961ceaecef3a5fd93144e960c0e151";
@@ -115,7 +115,7 @@ pub fn uses_password(tracker: i64) -> bool {
     matches!(tracker, KITSU | MANGAUPDATES)
 }
 
-/// Trackers authenticated with a personal/OAuth bearer token so Nano+ embeds no third-party client secrets.
+/// Trackers authenticated with a personal/OAuth bearer token so KuroYomi embeds no third-party client secrets.
 pub fn uses_token(tracker: i64) -> bool {
     matches!(tracker, SHIKIMORI | BANGUMI | HIKKA | COMICK)
 }
@@ -562,9 +562,9 @@ fn answer(mut stream: TcpStream, tracker: i64) -> Option<Vec<(String, String)>> 
     let target = head.split_whitespace().nth(1).unwrap_or("/");
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     let page = |body: &str| format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-    let done = "<!doctype html><title>Nano+</title><body style=\"font:16px system-ui;padding:40px\">Signed in. You can close this tab and go back to Nano+.</body>";
+    let done = "<!doctype html><title>KuroYomi</title><body style=\"font:16px system-ui;padding:40px\">Signed in. You can close this tab and go back to KuroYomi.</body>";
     if tracker == ANILIST && path == "/anilist" {
-        let hop = "<!doctype html><title>Nano+</title><script>location.replace('/anilist/token?' + location.hash.slice(1))</script>";
+        let hop = "<!doctype html><title>KuroYomi</title><script>location.replace('/anilist/token?' + location.hash.slice(1))</script>";
         let _ = stream.write_all(page(hop).as_bytes());
         return None;
     }
@@ -577,7 +577,7 @@ fn answer(mut stream: TcpStream, tracker: i64) -> Option<Vec<(String, String)>> 
         let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         return None;
     }
-    let cancelled = "<!doctype html><title>Nano+</title><body style=\"font:16px system-ui;padding:40px\">Not signed in. You can close this tab and try again from Nano+.</body>";
+    let cancelled = "<!doctype html><title>KuroYomi</title><body style=\"font:16px system-ui;padding:40px\">Not signed in. You can close this tab and try again from KuroYomi.</body>";
     let _ = stream.write_all(page(if query.contains("error=") { cancelled } else { done }).as_bytes());
     fn pct_decode(raw: &str) -> String {
         let mut out = Vec::with_capacity(raw.len());

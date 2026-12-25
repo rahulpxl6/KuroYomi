@@ -1,0 +1,25 @@
+<!-- A per-user install with no admin prompt or wizard, adding Start menu and desktop shortcuts -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="KuroYomi" Manufacturer="rahulpxl6" Version="$(var.Version)" UpgradeCode="D6BA47CF-50F8-4E0D-A725-A9CF8C1F1685" Scope="perUser" Language="1033">
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of KuroYomi is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="Kuro.ico" SourceFile="$(var.Icon)" />
+    <Property Id="ARPPRODUCTICON" Value="Kuro.ico" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="KuroYomi">
+          <Files Include="$(var.Source)\**" />
+          <Component Id="Shortcuts" Guid="*">
+            <Shortcut Id="StartMenuShortcut" Name="KuroYomi" Description="Manga &amp; manhwa reader" Directory="ProgramMenuFolder" Target="[INSTALLFOLDER]kuroyomi.exe" WorkingDirectory="INSTALLFOLDER" Icon="Kuro.ico" />
+            <Shortcut Id="DesktopShortcut" Name="KuroYomi" Description="Manga &amp; manhwa reader" Directory="DesktopFolder" Target="[INSTALLFOLDER]kuroyomi.exe" WorkingDirectory="INSTALLFOLDER" Icon="Kuro.ico" />
+            <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
+            <RegistryValue Root="HKCU" Key="Software\KuroYomi" Name="installed" Type="integer" Value="1" KeyPath="yes" />
+          </Component>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+  </Package>
+</Wix>

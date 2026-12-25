@@ -4,7 +4,7 @@
 use serde_json::Value;
 use std::time::Duration;
 
-const FILE_NAME: &str = "nanoyomi-plus.tachibk";
+const FILE_NAME: &str = "kuroyomi.tachibk";
 const DRIVE_FILES: &str = "https://www.googleapis.com/drive/v3/files";
 const DRIVE_UPLOAD: &str = "https://www.googleapis.com/upload/drive/v3/files";
 pub const OAUTH_HELP_URL: &str = "https://developers.google.com/oauthplayground/";
@@ -62,7 +62,7 @@ pub fn upload(token: &str, data: Vec<u8>) -> Result<String, String> {
         }
         return Err(format!("Google Drive returned HTTP {}", resp.status().as_u16()));
     }
-    let boundary = "nanoyomi_plus_boundary";
+    let boundary = "kuroyomi_boundary";
     let meta = format!(r#"{{"name":"{FILE_NAME}","parents":["appDataFolder"]}}"#);
     let mut body = Vec::with_capacity(data.len() + 256);
     body.extend_from_slice(format!("--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{meta}\r\n--{boundary}\r\nContent-Type: application/octet-stream\r\n\r\n").as_bytes());

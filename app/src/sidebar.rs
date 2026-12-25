@@ -470,7 +470,7 @@ impl Root {
                                 .font_family(crate::fonts::display())
                                 .font_weight(FontWeight::BLACK)
                                 .text_size(u(24.))
-                                .child("NANO+"),
+                                .child(crate::ui::APP_NAME_UPPER),
                         )
                     }),
             )

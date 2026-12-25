@@ -37,7 +37,7 @@ fn target_url(base: &str) -> Result<String, String> {
     if b.ends_with(".tachibk") || b.ends_with(".gz") {
         Ok(b.to_owned())
     } else {
-        Ok(format!("{b}/nanoyomi-plus.tachibk"))
+        Ok(format!("{b}/kuroyomi.tachibk"))
     }
 }
 
@@ -153,7 +153,7 @@ mod tests {
 
     #[test]
     fn resolves_webdav_target_and_redacts_secrets() {
-        assert_eq!(target_url("https://dav.example.com/backups/").unwrap(), "https://dav.example.com/backups/nanoyomi-plus.tachibk");
+        assert_eq!(target_url("https://dav.example.com/backups/").unwrap(), "https://dav.example.com/backups/kuroyomi.tachibk");
         assert_eq!(target_url("https://dav.example.com/b.tachibk").unwrap(), "https://dav.example.com/b.tachibk");
         assert!(target_url("ftp://bad").is_err());
         let cleaned = redact_sensitive("Authorization: Basic abc123\nCookie: sid=xyz\nX-API-Token: tok555\nhttps://alice:hunter2@dav.example.com/dav\nOK\nBearer secret999");

@@ -1,10 +1,10 @@
-NanoYomi+ (Nano+) portable for macOS
+KuroYomi portable for macOS
 
 FIRST LAUNCH
-macOS blocks fresh downloads of apps that aren't signed. Open Terminal, type xattr -cr followed by a space, drag this folder onto the window and press Return. Then open NanoYomi+.
+macOS blocks fresh downloads of apps that aren't signed. Open Terminal, type xattr -cr followed by a space, drag this folder onto the window and press Return. Then open KuroYomi.
 
 YOUR DATA
-Your library, settings, extensions and downloads are kept in the data folder beside NanoYomi+.app. Keep the two together when you move them.
+Your library, settings, extensions and downloads are kept in the data folder beside KuroYomi.app. Keep the two together when you move them.
 To update, move your data folder into the new copy.
 
 LIMITS

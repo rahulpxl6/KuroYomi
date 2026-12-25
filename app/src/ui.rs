@@ -1,4 +1,4 @@
-//! Shared design tokens, brand constants, and core UI primitives matching Nano+'s visual identity.
+//! Shared design tokens, brand constants, and core UI primitives matching KuroYomi's visual identity.
 //!
 //! Five distinct control types keep every screen readable at a glance:
 //! - `Segmented`: view/mode switchers (`34px` outer, sliding white pill).
@@ -13,9 +13,9 @@ use gpui::{
     Stateful, Styled, div, prelude::FluentBuilder, rgb,
 };
 
-/// In-app display name. GitHub repository branding remains `NanoYomi+`.
-pub const APP_NAME: &str = "Nano+";
-pub const APP_NAME_UPPER: &str = "NANO+";
+/// In-app and repository display name.
+pub const APP_NAME: &str = "KuroYomi";
+pub const APP_NAME_UPPER: &str = "KUROYOMI";
 
 /// Shared layout rhythm (logical pixels before `u()` zoom scaling).
 pub const PAGE_PAD: f32 = 40.;
@@ -431,8 +431,8 @@ mod tests {
 
     #[test]
     fn brand_and_layout_tokens_are_sane() {
-        assert_eq!(APP_NAME, "Nano+");
-        assert_eq!(APP_NAME_UPPER, "NANO+");
+        assert_eq!(APP_NAME, "KuroYomi");
+        assert_eq!(APP_NAME_UPPER, "KUROYOMI");
         assert!(PAGE_PAD > PANEL_PAD);
         assert!(PILL_H > CTRL_H && CTRL_H > CHIP_H && CHIP_H >= BTN_H && BTN_H >= COMPACT_H);
         assert_eq!(SEG_INNER_H + 8., CTRL_H);

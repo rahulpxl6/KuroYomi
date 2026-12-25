@@ -1,8 +1,8 @@
-app-id: io.github.rahulpxl6.nanoyomi-plus
+app-id: io.github.rahulpxl6.kuroyomi
 runtime: org.gnome.Platform
 runtime-version: "51"
 sdk: org.gnome.Sdk
-command: nano-reader
+command: kuroyomi
 finish-args:
   - --share=network
   - --share=ipc
@@ -12,14 +12,14 @@ finish-args:
   - --socket=pulseaudio
   - --filesystem=home
 modules:
-  - name: nano
+  - name: kuroyomi
     buildsystem: simple
     build-commands:
-      - mkdir -p /app/bin /app/nano
-      - cp -a nano/. /app/nano/
-      - ln -s /app/nano/nano-reader /app/bin/nano-reader
-      - install -Dm644 packaging/nano.svg /app/share/icons/hicolor/scalable/apps/io.github.rahulpxl6.nanoyomi-plus.svg
-      - install -Dm644 packaging/io.github.rahulpxl6.nanoyomi-plus.desktop /app/share/applications/io.github.rahulpxl6.nanoyomi-plus.desktop
+      - mkdir -p /app/bin /app/kuroyomi
+      - cp -a kuroyomi/. /app/kuroyomi/
+      - ln -s /app/kuroyomi/kuroyomi /app/bin/kuroyomi
+      - install -Dm644 packaging/kuro.svg /app/share/icons/hicolor/scalable/apps/io.github.rahulpxl6.kuroyomi.svg
+      - install -Dm644 packaging/io.github.rahulpxl6.kuroyomi.desktop /app/share/applications/io.github.rahulpxl6.kuroyomi.desktop
     sources:
       - type: dir
         path: ../stage

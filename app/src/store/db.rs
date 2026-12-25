@@ -404,6 +404,7 @@ fn settings_inner(d: &Data, encrypt: bool, preserved: Option<&HashMap<String, St
             ("ocr_lang", text(&p.ocr_lang)),
             ("app_icon_mode", text(&p.app_icon_mode)),
             ("app_icon_shape", text(&p.app_icon_shape)),
+            ("app_icon_glyph", text(&p.app_icon_glyph)),
             ("app_icon_fixed_accent", flag(p.app_icon_fixed_accent)),
             ("zoom", d.zoom.map_or(Sql::Null, |z| Sql::Real(z as f64))),
             ("solver_url", text(&d.solver_url)),
@@ -654,6 +655,7 @@ fn apply_settings(
     p.ocr_lang = txt("ocr_lang", &p.ocr_lang);
     p.app_icon_mode = txt("app_icon_mode", &p.app_icon_mode);
     p.app_icon_shape = txt("app_icon_shape", &p.app_icon_shape);
+    p.app_icon_glyph = txt("app_icon_glyph", &p.app_icon_glyph);
     p.app_icon_fixed_accent = on("app_icon_fixed_accent", p.app_icon_fixed_accent);
     d.zoom = match scalars.get("zoom") {
         Some(Sql::Real(z)) => Some(*z as f32),
@@ -1848,7 +1850,7 @@ mod tests {
                 pure_black: true,
                 relative_timestamps: true,
                 date_format: "dmy".into(),
-                custom_user_agent: "NanoYomiPlus/1.0".into(),
+                custom_user_agent: "KuroYomi/1.0".into(),
                 auto_delete_on_manual_mark: true,
                 auto_delete_excluded_cats: vec![2, 5],
                 reader_hidden_buttons: vec!["bookmark".into()],
@@ -1922,6 +1924,7 @@ mod tests {
                 ocr_lang: "ja".into(),
                 app_icon_mode: "light".into(),
                 app_icon_shape: "glyph".into(),
+                app_icon_glyph: "kuro".into(),
                 app_icon_fixed_accent: true,
             },
             sync: Config { host: "http://sync".into(), key: "k".into(), device_id: "d".into(), cursor: 15, v1_etag: "e".into() },
@@ -2198,6 +2201,7 @@ mod tests {
         expected.prefs.ocr_lang.clear();
         expected.prefs.app_icon_mode.clear();
         expected.prefs.app_icon_shape.clear();
+        expected.prefs.app_icon_glyph.clear();
         expected.prefs.app_icon_fixed_accent = false;
         expected.series[0].reader = None;
         expected.categories[0].modified = 0;

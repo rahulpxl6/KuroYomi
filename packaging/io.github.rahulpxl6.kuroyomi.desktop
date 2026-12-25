@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=KuroYomi
+Comment=Manga & manhwa reader with Mihon extensions
+Exec=kuroyomi
+Icon=io.github.rahulpxl6.kuroyomi
+Categories=Graphics;Viewer;

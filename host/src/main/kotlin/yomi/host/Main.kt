@@ -288,7 +288,7 @@ class Host {
         val major = parts[0]
         val minor = parts.getOrElse(1) { 0 }
         return if (major > 1 || (major == 1 && minor >= 6)) {
-            "Extension targets lib $extLib (NanoYomi+ host targets 1.4/1.5; some APIs may not work)"
+            "Extension targets lib $extLib (KuroYomi host targets 1.4/1.5; some APIs may not work)"
         } else {
             null
         }

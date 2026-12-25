@@ -3487,6 +3487,44 @@ dependencies = [
 ]
 
 [[package]]
+name = "kuroyomi"
+version = "0.3.1"
+dependencies = [
+ "async-lock",
+ "avif-decode",
+ "base64 0.22.1",
+ "block2 0.6.2",
+ "flate2",
+ "futures",
+ "getrandom 0.3.4",
+ "glib",
+ "gpui",
+ "gpui_platform",
+ "gtk",
+ "image",
+ "javascriptcore-rs",
+ "jxl-oxide",
+ "mimalloc",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "objc2-web-kit",
+ "rusqlite",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sysinfo",
+ "ureq",
+ "webkit2gtk",
+ "webview2-com",
+ "windows 0.62.2",
+ "wry",
+ "zeroize",
+ "zip",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3854,44 +3892,6 @@ dependencies = [
  "hashbrown 0.17.1",
  "indexmap",
  "rustc-hash 1.1.0",
-]
-
-[[package]]
-name = "nano-reader"
-version = "0.3.1"
-dependencies = [
- "async-lock",
- "avif-decode",
- "base64 0.22.1",
- "block2 0.6.2",
- "flate2",
- "futures",
- "getrandom 0.3.4",
- "glib",
- "gpui",
- "gpui_platform",
- "gtk",
- "image",
- "javascriptcore-rs",
- "jxl-oxide",
- "mimalloc",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
- "objc2-web-kit",
- "rusqlite",
- "semver",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "sysinfo",
- "ureq",
- "webkit2gtk",
- "webview2-com",
- "windows 0.62.2",
- "wry",
- "zeroize",
- "zip",
 ]
 
 [[package]]

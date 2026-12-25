@@ -16,7 +16,7 @@ fn main() {
         return;
     }
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
-    let icon = manifest.join("..").join("packaging").join("nano.ico");
+    let icon = manifest.join("..").join("packaging").join("kuro.ico");
     println!("cargo:rerun-if-changed={}", icon.display());
     println!("cargo:rerun-if-changed=Cargo.toml");
 
@@ -32,7 +32,7 @@ fn main() {
         let icon_posix = icon_posix.strip_prefix(r"\\?\").unwrap_or(&icon_posix).replace('\\', "/");
         rc.push_str(&format!("1 ICON \"{icon_posix}\"\n"));
     }
-    // VS_VERSION_INFO gives Task Manager, Explorer, and SmartScreen the real app name "NanoYomi+".
+    // VS_VERSION_INFO gives Task Manager, Explorer, and SmartScreen the real app name "KuroYomi".
     rc.push_str(&format!(
         "1 VERSIONINFO\n\
          FILEVERSION {v0},{v1},{v2},{v3}\n\
@@ -47,13 +47,13 @@ fn main() {
            BEGIN\n\
              BLOCK \"040904B0\"\n\
              BEGIN\n\
-               VALUE \"CompanyName\", \"NanoYomi+\"\n\
-               VALUE \"FileDescription\", \"NanoYomi+\"\n\
+               VALUE \"CompanyName\", \"KuroYomi\"\n\
+               VALUE \"FileDescription\", \"KuroYomi\"\n\
                VALUE \"FileVersion\", \"{ver}\"\n\
-               VALUE \"InternalName\", \"NanoYomi+\"\n\
+               VALUE \"InternalName\", \"KuroYomi\"\n\
                VALUE \"LegalCopyright\", \"MPL-2.0\"\n\
-               VALUE \"OriginalFilename\", \"nano-reader.exe\"\n\
-               VALUE \"ProductName\", \"NanoYomi+\"\n\
+               VALUE \"OriginalFilename\", \"kuroyomi.exe\"\n\
+               VALUE \"ProductName\", \"KuroYomi\"\n\
                VALUE \"ProductVersion\", \"{ver}\"\n\
              END\n\
            END\n\

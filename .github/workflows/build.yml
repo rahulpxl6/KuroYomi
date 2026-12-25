@@ -109,18 +109,18 @@ jobs:
           want=$(grep '^JAVA_VERSION=' "$target_jdk/release")
           have=$(grep '^JAVA_VERSION=' "$JAVA_HOME/release")
           [ "$want" = "$have" ] || { echo "jlink $have can't link jmods from $want"; exit 1; }
-          mkdir -p dist/nano
-          cp "app/target/${{ matrix.target }}/release/nano-reader.exe" dist/nano/
+          mkdir -p dist/kuroyomi
+          cp "app/target/${{ matrix.target }}/release/kuroyomi.exe" dist/kuroyomi/
           if [ -f "app/target/${{ matrix.target }}/release/WebView2Loader.dll" ]; then
-            cp "app/target/${{ matrix.target }}/release/WebView2Loader.dll" dist/nano/
+            cp "app/target/${{ matrix.target }}/release/WebView2Loader.dll" dist/kuroyomi/
           fi
-          cp -R host/build/install/yomi-host dist/nano/host
+          cp -R host/build/install/yomi-host dist/kuroyomi/host
           "$JAVA_HOME/bin/jlink" --module-path "$target_jdk/jmods" \
             --add-modules java.base,java.desktop,java.instrument,java.logging,java.xml,jdk.unsupported,jdk.crypto.ec,jdk.charsets,java.sql,jdk.localedata \
             --include-locales=en,ja,ko,zh,es,pt,fr,de,it,ru,id,vi,th,tr,ar,pl,uk \
-            --strip-debug --no-man-pages --no-header-files --compress=2 --output dist/nano/host/jre
-          test -f "dist/nano/host/jre/bin/java.exe"
-          du -sh dist/nano dist/nano/host/jre
+            --strip-debug --no-man-pages --no-header-files --compress=2 --output dist/kuroyomi/host/jre
+          test -f "dist/kuroyomi/host/jre/bin/java.exe"
+          du -sh dist/kuroyomi dist/kuroyomi/host/jre
 
       # A per-user .msi with no admin prompt and no wizard
       - name: Windows installer
@@ -131,9 +131,9 @@ jobs:
           version="${version%%[-+]*}"
           dotnet tool install --global wix --version 5.0.2
           export PATH="$PATH:$HOME/.dotnet/tools"
-          wix build packaging/nano.wxs -arch x64 \
-            -d Version="$version" -d Source="$(cygpath -m "$PWD")/dist/nano" -d Icon="$(cygpath -m "$PWD")/packaging/nano.ico" -o "nano-${{ matrix.name }}.msi"
-          ls -lh nano-${{ matrix.name }}.msi
+          wix build packaging/kuro.wxs -arch x64 \
+            -d Version="$version" -d Source="$(cygpath -m "$PWD")/dist/kuroyomi" -d Icon="$(cygpath -m "$PWD")/packaging/kuro.ico" -o "kuroyomi-${{ matrix.name }}.msi"
+          ls -lh kuroyomi-${{ matrix.name }}.msi
 
       - name: Portable archive
         if: env.RELEASE == 'true'
@@ -145,8 +145,8 @@ jobs:
         with:
           name: ${{ matrix.name }}
           path: |
-            nano-${{ matrix.name }}.*
-            nano-${{ matrix.name }}-portable.*
+            kuroyomi-${{ matrix.name }}.*
+            kuroyomi-${{ matrix.name }}-portable.*
           compression-level: 0
           if-no-files-found: error
 

@@ -1,28 +1,28 @@
 #!/usr/bin/env bash
-# Packs an assembled build as a portable download. Run it after dist/nano is made, and dist/NanoYomi+.app on macOS.
+# Packs an assembled build as a portable download. Run it after dist/kuroyomi is made, and dist/KuroYomi.app on macOS.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-name="nano-$1-portable"
+name="kuroyomi-$1-portable"
 rm -rf dist/portable "$name".*
-mkdir -p dist/portable/Nano
+mkdir -p dist/portable/KuroYomi
 case "$(uname)" in
   Darwin)
-    cp -R dist/NanoYomi+.app dist/portable/Nano/
-    cp packaging/portable.txt dist/portable/Nano/NanoYomi+.app/Contents/Resources/
-    cp packaging/portable-macos.txt dist/portable/Nano/README.txt
+    cp -R dist/KuroYomi.app dist/portable/KuroYomi/
+    cp packaging/portable.txt dist/portable/KuroYomi/KuroYomi.app/Contents/Resources/
+    cp packaging/portable-macos.txt dist/portable/KuroYomi/README.txt
     # Adding a file breaks the signature, so the copy is signed again
-    codesign --force --deep -s - dist/portable/Nano/NanoYomi+.app
-    ditto -c -k --keepParent dist/portable/Nano "$name.zip" ;;
+    codesign --force --deep -s - dist/portable/KuroYomi/KuroYomi.app
+    ditto -c -k --keepParent dist/portable/KuroYomi "$name.zip" ;;
   MINGW* | MSYS*)
-    cp -R dist/nano/. dist/portable/Nano/
-    cp packaging/portable.txt dist/portable/Nano/
+    cp -R dist/kuroyomi/. dist/portable/KuroYomi/
+    cp packaging/portable.txt dist/portable/KuroYomi/
     # Notepad is happiest with Windows line endings
-    sed 's/\r*$/\r/' packaging/portable-windows.txt > dist/portable/Nano/README.txt
-    (cd dist/portable && 7z a -bso0 "../../$name.zip" Nano) ;;
+    sed 's/\r*$/\r/' packaging/portable-windows.txt > dist/portable/KuroYomi/README.txt
+    (cd dist/portable && 7z a -bso0 "../../$name.zip" KuroYomi) ;;
   *)
-    cp -a dist/nano/. dist/portable/Nano/
-    cp packaging/portable.txt dist/portable/Nano/
-    cp packaging/portable-linux.txt dist/portable/Nano/README.txt
-    tar -C dist/portable -czf "$name.tar.gz" Nano ;;
+    cp -a dist/kuroyomi/. dist/portable/KuroYomi/
+    cp packaging/portable.txt dist/portable/KuroYomi/
+    cp packaging/portable-linux.txt dist/portable/KuroYomi/README.txt
+    tar -C dist/portable -czf "$name.tar.gz" KuroYomi ;;
 esac
 ls -lh "$name".*

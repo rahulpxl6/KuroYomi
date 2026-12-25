@@ -1294,7 +1294,7 @@ impl Store {
         prefs.mangadex_refresh_token.clear();
         let prefs_val = serde_json::to_value(&prefs).map_err(|e| format!("Couldn't serialize preferences: {e}"))?;
         let doc = serde_json::json!({
-            "format": "nanoyomi-plus-backup",
+            "format": "kuroyomi-backup",
             "version": 1,
             "exported_at": crate::store::now_ms(),
             "categories": categories,
@@ -1308,12 +1308,12 @@ impl Store {
     fn apply_json_restore(&mut self, bytes: Vec<u8>) -> Result<(usize, bool), String> {
         let doc: serde_json::Value = serde_json::from_slice(&bytes)
             .map_err(|e| format!("That file isn't a valid JSON backup ({e})"))?;
-        if doc["format"].as_str() != Some("nanoyomi-plus-backup") {
-            return Err("That JSON file isn't a NanoYomi+ backup".into());
+        if !matches!(doc["format"].as_str(), Some("kuroyomi-backup" | "nanoyomi-plus-backup")) {
+            return Err("That JSON file isn't a KuroYomi backup".into());
         }
         let version = doc["version"].as_u64().unwrap_or(0);
         if version == 0 || version > 1 {
-            return Err(format!("Unsupported NanoYomi+ backup version {version}"));
+            return Err(format!("Unsupported KuroYomi backup version {version}"));
         }
         let incoming_cats: Vec<crate::store::Category> = doc
             .get("categories")
@@ -1366,7 +1366,7 @@ impl Store {
         Ok((taken, prefs_changed))
     }
 
-    /// Merges a versioned Nano+ JSON backup into the library. Newer reading progress wins; nothing is removed.
+    /// Merges a versioned KuroYomi JSON backup into the library. Newer reading progress wins; nothing is removed.
     pub fn restore_json(&mut self, bytes: Vec<u8>, cx: &mut gpui::Context<Self>) -> Result<usize, String> {
         let (taken, prefs_changed) = self.apply_json_restore(bytes)?;
         if prefs_changed {
@@ -1377,7 +1377,7 @@ impl Store {
         Ok(taken)
     }
 
-    /// Merges a Mihon or Nano+ backup (`.tachibk` or versioned `.json`) into the library. Newer reading progress wins; nothing is removed.
+    /// Merges a Mihon or KuroYomi backup (`.tachibk` or versioned `.json`) into the library. Newer reading progress wins; nothing is removed.
     pub fn restore(
         &mut self,
         bytes: Vec<u8>,

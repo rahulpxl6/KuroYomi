@@ -30,7 +30,7 @@ const SLIDE_MS: u64 = 220;
 const OK: u32 = 0x6FBF73;
 const BUSY: u32 = 0xC9A24B;
 
-/// Komikku-aligned 11-category Settings IA adapted for Nano+ on Windows desktop.
+/// Komikku-aligned 11-category Settings IA adapted for KuroYomi on Windows desktop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingsPage {
     Appearance,
@@ -220,7 +220,7 @@ const SETTING_INDEX: &[(&str, &str, SettingsPage)] = &[
     ("Theme palette", "nano amoled paper catppuccin nord mihon green strawberry tokyo night cotton candy lavender dark light", SettingsPage::Appearance),
     ("Pure black dark mode", "amoled oled true black overlay", SettingsPage::Appearance),
     ("Accent colour", "highlight preset swatch", SettingsPage::Appearance),
-    ("App icon", "icon logo windows taskbar titlebar square borderless bordered rim glyph transparent filled violet bloom true black crisp pearl dark light auto match theme", SettingsPage::Appearance),
+    ("KuroYomi Logo Studio", "app icon logo kanji gen brush neon panel eclipse glass hanko cyber peel violet bloom obsidian true black crisp pearl windows taskbar titlebar transparent glyph auto", SettingsPage::Appearance),
     ("Custom theme creator", "json import export colors", SettingsPage::Appearance),
     ("Cover backdrop", "series page hero blur banner hide", SettingsPage::Appearance),
     ("Cover-adaptive accent", "dynamic color tint series", SettingsPage::Appearance),
@@ -230,7 +230,7 @@ const SETTING_INDEX: &[(&str, &str, SettingsPage)] = &[
     ("Time format", "12h 24h clock history", SettingsPage::Appearance),
     ("Fonts", "google fonts display sans mono download", SettingsPage::Appearance),
     // Library
-    ("Open Nano+ on", "startup page library updates history category", SettingsPage::Library),
+    ("Open KuroYomi on", "startup page library updates history category", SettingsPage::Library),
     ("Show empty categories", "hide show filter search tabs", SettingsPage::Library),
     ("Tag priority sorting", "tags genres sort library", SettingsPage::Library),
     ("Source badges", "circular icon cover", SettingsPage::Library),
@@ -346,7 +346,7 @@ const SETTING_INDEX: &[(&str, &str, SettingsPage)] = &[
     ("Refresh covers", "clear refetch artwork", SettingsPage::Advanced),
     ("App folders", "data downloads local fonts open", SettingsPage::Advanced),
     // About
-    ("Version & build", "nanoyomi+ license mpl github", SettingsPage::About),
+    ("Version & build", "kuroyomi license mpl github upstream", SettingsPage::About),
     ("Updates", "check release install version github", SettingsPage::About),
     ("Keyboard shortcuts", "hotkeys ctrl k ctrl comma", SettingsPage::About),
 ];
@@ -894,7 +894,7 @@ impl Settings {
             }
         };
         let home = std::env::home_dir().unwrap_or_default();
-        let rx = cx.prompt_for_new_path(&home, Some("nanoyomi-plus-backup.json"));
+        let rx = cx.prompt_for_new_path(&home, Some("kuroyomi-backup.json"));
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(path))) = rx.await else { return };
             let note = match std::fs::write(&path, bytes) {
@@ -1653,173 +1653,349 @@ impl Settings {
             })
             .collect();
 
-        // App icon section: 6 distinct variants in a clean 3×2 grid.
+        // KuroYomi Logo Studio: 4 modes × 12 HD designs × 24 curated kanji marks.
         let icon_mode = crate::app_icon::IconMode::from_pref(&prefs.app_icon_mode);
         let icon_style = crate::app_icon::IconStyle::from_pref(&prefs.app_icon_shape);
+        let icon_glyph_idx = crate::app_icon::glyph_index_from_pref(&prefs.app_icon_glyph);
+        let icon_glyph = crate::app_icon::glyph_info(icon_glyph_idx);
         let icon_fixed = prefs.app_icon_fixed_accent;
         let icon_accent = crate::app_icon::active_accent_override();
-        let effective_dark = crate::app_icon::resolved_is_dark();
+        let resolved_mode = crate::app_icon::resolved_mode();
         let ui_light = theme::is_light();
-        let build_icon_card = |i: usize,
-                               pmode: crate::app_icon::IconMode,
-                               pstyle: crate::app_icon::IconStyle,
-                               name: &'static str,
-                               sub: &'static str,
-                               cx: &mut Context<Self>| {
-            let is_universal = pstyle.is_universal();
-            let preview_dark = if is_universal { !ui_light } else { pmode == crate::app_icon::IconMode::Dark };
-            let selected = icon_style == pstyle && (is_universal || effective_dark == preview_dark);
-            let auto_active = selected && !is_universal && icon_mode == crate::app_icon::IconMode::Auto;
-            let preview = crate::app_icon::preview_image(128, preview_dark, pstyle, icon_accent);
-            let preview_el = if pstyle == crate::app_icon::IconStyle::GlyphOnly {
-                // Subtle contrasting well purely on Glyph Only so transparency reads clearly without shrinking square icons.
-                div()
-                    .size(u(72.))
-                    .rounded(u(16.))
-                    .border_1()
-                    .border_color(rgb(if ui_light { 0xDDD7EC } else { 0x2B253B }))
-                    .bg(rgb(if ui_light { 0xF3F0FA } else { 0x15121E }))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(gpui::img(preview).size(u(62.)).flex_none())
-                    .into_any_element()
-            } else {
-                div()
-                    .size(u(72.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(gpui::img(preview).size(u(72.)).flex_none())
-                    .into_any_element()
-            };
-            div()
-                .id(("app-icon-card", i))
-                .flex_1()
-                .min_w(u(144.))
-                .p(u(12.))
-                .rounded(u(ui::CARD_RADIUS))
-                .border_1()
-                .border_color(rgb(if selected { theme::accent() } else { theme::line() }))
-                .bg(rgb(if selected { theme::wash() } else { theme::bg() }))
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(u(10.))
-                .cursor_pointer()
-                .hover(|s| s.border_color(rgb(if selected { theme::accent() } else { theme::muted() })))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.store.update(cx, |s, cx| {
-                        s.edit_prefs(cx, |p| {
-                            p.app_icon_mode = pmode.pref_key().into();
-                            p.app_icon_shape = pstyle.pref_key().into();
-                        });
-                    });
-                    cx.emit(SettingsEvent::ApplyAppIcon);
-                    cx.refresh_windows();
-                }))
-                .child(preview_el)
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap(u(1.))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(u(5.))
-                                .text_size(u(12.5))
-                                .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                                .text_color(rgb(theme::text()))
-                                .child(name)
-                                .when(selected, |d| d.child(crate::check(11., theme::accent()))),
-                        )
-                        .child(
-                            div()
-                                .font_family(fonts::mono())
-                                .text_size(u(10.5))
-                                .text_color(rgb(if selected { theme::accent_text() } else { theme::faint() }))
-                                .child(if auto_active {
-                                    format!("{sub} · Auto")
-                                } else {
-                                    sub.to_string()
-                                }),
-                        ),
-                )
-        };
-        let row1_cards: Vec<_> = crate::app_icon::PRESETS[..3]
-            .iter()
-            .enumerate()
-            .map(|(i, &(pm, ps, name, sub))| build_icon_card(i, pm, ps, name, sub, cx))
-            .collect();
-        let row2_cards: Vec<_> = crate::app_icon::PRESETS[3..]
-            .iter()
-            .enumerate()
-            .map(|(i, &(pm, ps, name, sub))| build_icon_card(i + 3, pm, ps, name, sub, cx))
-            .collect();
-        let icon_cards = div()
+
+        let hero_img = crate::app_icon::preview_image(192, resolved_mode, icon_style, icon_glyph_idx, icon_accent);
+        let task32_img = crate::app_icon::preview_image(32, resolved_mode, icon_style, icon_glyph_idx, icon_accent);
+        let task16_img = crate::app_icon::preview_image(16, resolved_mode, icon_style, icon_glyph_idx, icon_accent);
+        let hero_side_img = crate::app_icon::preview_image(
+            64,
+            if ui_light { crate::app_icon::IconMode::Light } else { crate::app_icon::IconMode::Obsidian },
+            crate::app_icon::IconStyle::GlyphOnly,
+            icon_glyph_idx,
+            icon_accent,
+        );
+
+        let studio_hero = div()
             .w_full()
-            .py(u(14.))
+            .p(u(16.))
+            .rounded(u(ui::CARD_RADIUS))
+            .bg(rgb(theme::bg()))
+            .border_1()
+            .border_color(rgb(theme::line()))
             .flex()
-            .flex_col()
-            .gap(u(12.))
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(u(16.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(u(16.))
+                    .child(
+                        div()
+                            .size(u(86.))
+                            .rounded(u(18.))
+                            .bg(rgb(if ui_light { 0xF3F0FA } else { 0x111018 }))
+                            .border_1()
+                            .border_color(rgb(theme::rule()))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(gpui::img(hero_img).size(u(76.)).flex_none()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(u(5.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(u(8.))
+                                    .child(
+                                        div()
+                                            .font_family(fonts::display())
+                                            .font_weight(FontWeight::EXTRA_BOLD)
+                                            .text_size(u(20.))
+                                            .text_color(rgb(theme::text()))
+                                            .child(format!("{} · {}", icon_glyph.kanji, icon_style.title()).to_uppercase()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .font_family(fonts::mono())
+                                    .text_size(u(11.5))
+                                    .text_color(rgb(theme::accent_text()))
+                                    .child(format!(
+                                        "{} ({}) · {} · {}",
+                                        icon_glyph.romaji,
+                                        icon_glyph.meaning,
+                                        icon_mode.label(),
+                                        if icon_fixed { "Signature Violet" } else { "App accent" }
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .pt(u(2.))
+                                    .flex()
+                                    .items_center()
+                                    .gap(u(10.))
+                                    .child(
+                                        div()
+                                            .px(u(8.))
+                                            .py(u(4.))
+                                            .rounded(u(8.))
+                                            .bg(rgb(theme::surface()))
+                                            .border_1()
+                                            .border_color(rgb(theme::rule()))
+                                            .flex()
+                                            .items_center()
+                                            .gap(u(6.))
+                                            .child(gpui::img(task32_img).size(u(24.)).flex_none())
+                                            .child(gpui::img(task16_img).size(u(16.)).flex_none())
+                                            .child(div().font_family(fonts::mono()).text_size(u(10.)).text_color(rgb(theme::faint())).child("TASKBAR")),
+                                    )
+                                    .child(
+                                        div()
+                                            .px(u(8.))
+                                            .py(u(4.))
+                                            .rounded(u(8.))
+                                            .bg(rgb(theme::surface()))
+                                            .border_1()
+                                            .border_color(rgb(theme::rule()))
+                                            .flex()
+                                            .items_center()
+                                            .gap(u(5.))
+                                            .child(gpui::img(hero_side_img).size(u(18.)).flex_none())
+                                            .child(div().font_family(fonts::display()).font_weight(FontWeight::EXTRA_BOLD).text_size(u(13.)).text_color(rgb(theme::text())).child(ui::APP_NAME_UPPER)),
+                                    ),
+                            ),
+                    ),
+            )
             .child(
                 div()
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .justify_between()
-                    .gap(u(10.))
-                    .child(label(
-                        "App icon style",
-                        "Updates the sidebar glyph, About badge, App Lock screen, title bar and Windows taskbar icon immediately.",
-                    ))
+                    .gap(u(8.))
                     .when(accent_id != crate::app_icon::VIOLET_ACCENT_ID, |d| {
                         let cur_theme = theme_id.clone();
                         d.child(
-                            ui::action_button_compact("icon-use-violet", "Use Violet accent", ButtonTone::Secondary)
+                            ui::action_button_compact("icon-use-violet", "Use Violet", ButtonTone::Secondary)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.apply_theme(&cur_theme, crate::app_icon::VIOLET_ACCENT_ID, cx);
                                 })),
                         )
-                    }),
-            )
-            .child(div().w_full().flex().flex_wrap().gap(u(10.)).children(row1_cards))
-            .child(div().w_full().flex().flex_wrap().gap(u(10.)).children(row2_cards));
-        let icon_auto_row = row(
-            "Match theme (dark / light)",
-            "Switch automatically between True Black and Crisp Pearl (keeping borderless or bordered) when your theme changes.",
-            div().child(
-                ui::toggle_switch("icon-auto-sw", icon_mode == crate::app_icon::IconMode::Auto, None).on_click(cx.listener(move |this, _, _, cx| {
-                    let next_mode = if icon_mode == crate::app_icon::IconMode::Auto {
-                        if effective_dark { "dark" } else { "light" }
-                    } else {
-                        ""
-                    };
-                    this.store.update(cx, |s, cx| {
-                        s.edit_prefs(cx, |p| p.app_icon_mode = next_mode.into());
-                    });
-                    cx.emit(SettingsEvent::ApplyAppIcon);
-                    cx.refresh_windows();
-                })),
+                    })
+                    .child(
+                        ui::action_button_compact("icon-random", "Surprise me", ButtonTone::AccentText).on_click(cx.listener(|this, _, _, cx| {
+                            let mut rnd = [0u8; 2];
+                            let _ = getrandom::fill(&mut rnd);
+                            let st = crate::app_icon::IconStyle::ALL[(rnd[0] as usize) % crate::app_icon::IconStyle::ALL.len()];
+                            let gl = &crate::app_icon::GLYPHS[(rnd[1] as usize) % crate::app_icon::GLYPHS.len()];
+                            this.store.update(cx, |s, cx| {
+                                s.edit_prefs(cx, |p| {
+                                    p.app_icon_shape = st.pref_key().into();
+                                    p.app_icon_glyph = gl.slug.into();
+                                });
+                            });
+                            cx.emit(SettingsEvent::ApplyAppIcon);
+                            cx.refresh_windows();
+                        })),
+                    )
+                    .child(
+                        ui::action_button_compact("icon-reset", "Reset 玄", ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                            this.store.update(cx, |s, cx| {
+                                s.edit_prefs(cx, |p| {
+                                    p.app_icon_mode.clear();
+                                    p.app_icon_shape.clear();
+                                    p.app_icon_glyph.clear();
+                                    p.app_icon_fixed_accent = true;
+                                });
+                            });
+                            cx.emit(SettingsEvent::ApplyAppIcon);
+                            cx.refresh_windows();
+                        })),
+                    ),
+            );
+
+        let mode_row = row(
+            "Icon surface",
+            "Pick Auto (follows UI theme), Obsidian dark void, pure AMOLED True Black, or Crisp Pearl light.",
+            choice_group(
+                [
+                    crate::app_icon::IconMode::Auto,
+                    crate::app_icon::IconMode::Obsidian,
+                    crate::app_icon::IconMode::TrueBlack,
+                    crate::app_icon::IconMode::Light,
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(i, m)| {
+                    choice_item(("icon-mode", i), m.label(), icon_mode == m)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.app_icon_mode = m.pref_key().into()));
+                            cx.emit(SettingsEvent::ApplyAppIcon);
+                            cx.refresh_windows();
+                        }))
+                        .into_any_element()
+                })
+                .collect(),
             ),
         );
+
+        let style_cards: Vec<_> = crate::app_icon::IconStyle::ALL
+            .iter()
+            .enumerate()
+            .map(|(i, &pstyle)| {
+                let selected = icon_style == pstyle;
+                let preview = crate::app_icon::preview_image(128, resolved_mode, pstyle, icon_glyph_idx, icon_accent);
+                let preview_el = if pstyle == crate::app_icon::IconStyle::GlyphOnly {
+                    div()
+                        .size(u(64.))
+                        .rounded(u(14.))
+                        .border_1()
+                        .border_color(rgb(if ui_light { 0xDDD7EC } else { 0x2B253B }))
+                        .bg(rgb(if ui_light { 0xF3F0FA } else { 0x15121E }))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(gpui::img(preview).size(u(54.)).flex_none())
+                        .into_any_element()
+                } else {
+                    div()
+                        .size(u(64.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(gpui::img(preview).size(u(64.)).flex_none())
+                        .into_any_element()
+                };
+                div()
+                    .id(("app-icon-style", i))
+                    .w(u(132.))
+                    .p(u(10.))
+                    .rounded(u(ui::CARD_RADIUS))
+                    .border_1()
+                    .border_color(rgb(if selected { theme::accent() } else { theme::line() }))
+                    .bg(rgb(if selected { theme::wash() } else { theme::bg() }))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(u(8.))
+                    .cursor_pointer()
+                    .hover(|s| s.border_color(rgb(if selected { theme::accent() } else { theme::muted() })))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.app_icon_shape = pstyle.pref_key().into()));
+                        cx.emit(SettingsEvent::ApplyAppIcon);
+                        cx.refresh_windows();
+                    }))
+                    .child(preview_el)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(u(1.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(u(4.))
+                                    .text_size(u(12.))
+                                    .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                                    .text_color(rgb(theme::text()))
+                                    .child(pstyle.title())
+                                    .when(selected, |d| d.child(crate::check(10., theme::accent()))),
+                            )
+                            .child(
+                                div()
+                                    .font_family(fonts::mono())
+                                    .text_size(u(10.))
+                                    .text_color(rgb(if selected { theme::accent_text() } else { theme::faint() }))
+                                    .child(pstyle.subtitle()),
+                            ),
+                    )
+            })
+            .collect();
+
+        let glyph_cards: Vec<_> = crate::app_icon::GLYPHS
+            .iter()
+            .enumerate()
+            .map(|(i, g)| {
+                let selected = icon_glyph_idx == i;
+                let preview = crate::app_icon::preview_image(64, resolved_mode, icon_style, i, icon_accent);
+                div()
+                    .id(("app-icon-glyph", i))
+                    .w(u(76.))
+                    .p(u(7.))
+                    .rounded(u(10.))
+                    .border_1()
+                    .border_color(rgb(if selected { theme::accent() } else { theme::line() }))
+                    .bg(rgb(if selected { theme::wash() } else { theme::bg() }))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(u(4.))
+                    .cursor_pointer()
+                    .hover(|s| s.border_color(rgb(if selected { theme::accent() } else { theme::muted() })))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.store.update(cx, |s, cx| {
+                            s.edit_prefs(cx, |p| p.app_icon_glyph = if i == 0 { String::new() } else { g.slug.into() });
+                        });
+                        cx.emit(SettingsEvent::ApplyAppIcon);
+                        cx.refresh_windows();
+                    }))
+                    .child(gpui::img(preview).size(u(42.)).flex_none())
+                    .child(
+                        div()
+                            .font_family(fonts::mono())
+                            .text_size(u(10.))
+                            .text_color(rgb(if selected { theme::accent_text() } else { theme::muted() }))
+                            .child(format!("{} {}", g.kanji, g.meaning)),
+                    )
+            })
+            .collect();
+
+        let icon_cards = div()
+            .w_full()
+            .py(u(14.))
+            .flex()
+            .flex_col()
+            .gap(u(16.))
+            .child(studio_hero)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(u(8.))
+                    .child(ui::section_label("Design style", Some(style_cards.len())))
+                    .child(div().w_full().flex().flex_wrap().gap(u(10.)).children(style_cards)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(u(8.))
+                    .child(ui::section_label("Kanji mark", Some(glyph_cards.len())))
+                    .child(div().w_full().flex().flex_wrap().gap(u(8.)).children(glyph_cards)),
+            );
+
         let icon_color_row = row(
             "Icon accent colour",
-            "Tint the icon with your active app accent, or keep the original Violet palette.",
+            "Keep the signature KuroYomi Electric Violet palette, or tint the logo to match your active app accent.",
             choice_group(vec![
-                choice_item("icon-col-app", "Follow app accent", !icon_fixed)
+                choice_item("icon-col-violet", "Signature Violet", icon_fixed)
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.app_icon_fixed_accent = false));
+                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.app_icon_fixed_accent = true));
                         cx.emit(SettingsEvent::ApplyAppIcon);
                         cx.refresh_windows();
                     }))
                     .into_any_element(),
-                choice_item("icon-col-violet", "Icon Violet", icon_fixed)
+                choice_item("icon-col-app", "Follow app accent", !icon_fixed)
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.app_icon_fixed_accent = true));
+                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.app_icon_fixed_accent = false));
                         cx.emit(SettingsEvent::ApplyAppIcon);
                         cx.refresh_windows();
                     }))
@@ -1829,7 +2005,7 @@ impl Settings {
 
         vec![
             section("Theme & colours", "", many(vec![theme_picker, pure_black_row, accent_picker, custom_editor])),
-            section("App icon", "Borderless, bordered, transparent glyph, and filled Violet Bloom styles.", many(vec![icon_cards, icon_auto_row, icon_color_row])),
+            section("KuroYomi Logo Studio", "Mix 12 HD icon designs with 24 Japanese kanji marks — updates sidebar, About, App Lock, and taskbar live.", many(vec![icon_cards, mode_row, icon_color_row])),
             section("Series page & navigation", "", many(vec![series_page, adaptive_row, sidebar_row])),
             section("Dates & timestamps", "", many(vec![rel_ts_row, date_fmt_row, time_fmt_row])),
             section(
@@ -3514,7 +3690,7 @@ impl Settings {
             .gap(u(12.))
             .child(tile("icons/archive.svg", 18.))
             .child(
-                label("Manual backup", "Mihon .tachibk or versioned NanoYomi+ JSON (excludes secrets). Import auto-detects both.")
+                label("Manual backup", "Mihon .tachibk or versioned KuroYomi JSON (excludes secrets). Import auto-detects both.")
                     .when(!self.backup_note.is_empty(), |d| d.child(note_line(&self.backup_note))),
             )
             .child(
@@ -3852,7 +4028,7 @@ impl Settings {
                         cx.notify();
                         cx.spawn(async move |this, cx| {
                             let res = cx.background_executor().spawn(async move {
-                                crate::security::verify_windows_hello("Verify Windows Hello for Nano+", hwnd)
+                                crate::security::verify_windows_hello("Verify Windows Hello for KuroYomi", hwnd)
                             }).await;
                             let _ = this.update(cx, |this, cx| {
                                 this.hello_note = match res {
@@ -4079,7 +4255,7 @@ impl Settings {
                         .collect(),
                 ))
                 .child(ui::action_button_compact("diag-export-btn", "Export bundle", ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
-                    let rx = cx.prompt_for_new_path(&std::env::home_dir().unwrap_or_default(), Some("nanoyomi-plus-diagnostics.zip"));
+                    let rx = cx.prompt_for_new_path(&std::env::home_dir().unwrap_or_default(), Some("kuroyomi-diagnostics.zip"));
                     let sys = serde_json::json!({
                         "os": std::env::consts::OS,
                         "arch": std::env::consts::ARCH,
@@ -4272,14 +4448,14 @@ impl Settings {
                                     .child(div().font_family(fonts::display()).font_weight(FontWeight::EXTRA_BOLD).text_size(u(24.)).child(ui::APP_NAME_UPPER))
                                     .child(div().font_family(fonts::mono()).text_size(u(12.)).text_color(rgb(theme::accent_text())).child(version_subtitle())),
                             )
-                            .child(div().text_size(u(13.)).text_color(rgb(theme::muted())).child(format!("NanoYomi+ · Desktop manga & manhwa reader · {lib_count} series · MPL-2.0"))),
+                            .child(div().text_size(u(13.)).text_color(rgb(theme::muted())).child(format!("KuroYomi · Desktop manga & manhwa reader · {lib_count} series · MPL-2.0 · Forked from NanoYomi"))),
                     ),
             )
             .child(
                 div()
                     .flex()
                     .gap(u(8.))
-                    .child(ui::action_button("about-github", "GitHub", ButtonTone::Secondary).on_click(|_, _, cx| cx.open_url("https://github.com/rahulpxl6/NanoYomi"))),
+                    .child(ui::action_button("about-github", "GitHub", ButtonTone::Secondary).on_click(|_, _, cx| cx.open_url("https://github.com/rahulpxl6/KuroYomi"))),
             );
 
         let update_body = if release_build.is_some() {
@@ -4378,7 +4554,7 @@ impl Settings {
             one(row(
                 "Development build",
                 format!("Running v{} — automatic release checks and in-app installer activate in tagged release builds.", env!("CARGO_PKG_VERSION")),
-                div().child(ui::action_button_compact("about-releases", "Releases", ButtonTone::Secondary).on_click(|_, _, cx| cx.open_url("https://github.com/rahulpxl6/NanoYomi/releases"))),
+                div().child(ui::action_button_compact("about-releases", "Releases", ButtonTone::Secondary).on_click(|_, _, cx| cx.open_url("https://github.com/rahulpxl6/KuroYomi/releases"))),
             ))
         };
 
@@ -4421,7 +4597,7 @@ impl Render for Settings {
         let version_sub = version_subtitle();
         let q = self.search_query.clone();
 
-        // Left category rail (Komikku-aligned 11 categories with Nano+ kanji + subtitle).
+        // Left category rail (Komikku-aligned 11 categories with KuroYomi kanji + subtitle).
         let menu = div()
             .flex_none()
             .w(u(RAIL_W))
@@ -4702,7 +4878,7 @@ fn row(title: &'static str, note: impl Into<SharedString>, controls: gpui::Div) 
         .child(controls.flex_none())
 }
 
-/// Rounded pill track for mutually-exclusive value options (matches Nano+ Segmented style).
+/// Rounded pill track for mutually-exclusive value options (matches KuroYomi Segmented style).
 fn choice_group(items: Vec<AnyElement>) -> gpui::Div {
     div()
         .self_start()

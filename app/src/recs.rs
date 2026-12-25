@@ -142,7 +142,7 @@ pub fn fetch_checked(title: &str, incognito: bool, hidden: bool) -> Result<Vec<R
         "variables": { "search": title.trim() }
     })
     .to_string();
-    let ua = crate::custom_user_agent().unwrap_or_else(|| "nanoyomi-plus".into());
+    let ua = crate::custom_user_agent().unwrap_or_else(|| "kuroyomi".into());
     let mut res = agent
         .post(ENDPOINT)
         .header("User-Agent", ua)

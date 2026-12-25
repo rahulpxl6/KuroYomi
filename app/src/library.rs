@@ -1000,7 +1000,7 @@ impl Library {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    crate::security::verify_windows_hello("Unlock hidden categories in Nano+", hwnd)
+                    crate::security::verify_windows_hello("Unlock hidden categories in KuroYomi", hwnd)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {

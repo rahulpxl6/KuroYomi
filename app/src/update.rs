@@ -1,4 +1,4 @@
-//! Looks for a newer Nano release on GitHub and shows a banner linking to it.
+//! Looks for a newer KuroYomi release on GitHub and shows a banner linking to it.
 
 use crate::store::{Store, now_ms};
 use crate::{fonts, pill, theme, titlebar, u};
@@ -10,9 +10,9 @@ use semver::Version;
 use serde::Deserialize;
 use std::time::Duration;
 
-const LATEST: &str = "https://api.github.com/repos/rahulpxl6/NanoYomi/releases/latest";
-const RELEASES: &str = "https://github.com/rahulpxl6/NanoYomi/";
-const RELEASES_DOWNLOAD: &str = "https://github.com/rahulpxl6/NanoYomi/releases/download/";
+const LATEST: &str = "https://api.github.com/repos/rahulpxl6/KuroYomi/releases/latest";
+const RELEASES: &str = "https://github.com/rahulpxl6/KuroYomi/";
+const RELEASES_DOWNLOAD: &str = "https://github.com/rahulpxl6/KuroYomi/releases/download/";
 const EVERY_MS: i64 = 24 * 60 * 60 * 1000;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -74,7 +74,7 @@ fn newer(release: &Release, current: &Version, platform: &str) -> Option<Update>
 
 fn asset_matches(name: &str, platform: &str, os: &str, portable: bool) -> bool {
     let lower = name.to_ascii_lowercase();
-    for base in ["nano", "nanoyomi-plus", "nanoyomi"] {
+    for base in ["kuroyomi", "kuro-yomi", "kuro"] {
         if portable {
             let p = format!("{base}-{platform}-portable.");
             if lower.starts_with(&p) && (lower.ends_with(".zip") || lower.ends_with(".tar.gz")) {
@@ -227,10 +227,10 @@ fn build_windows_script(
                 "Expand-Archive -LiteralPath $pkg -DestinationPath $unpacked -Force\n",
                 "$src = $unpacked\n",
                 "$entries = @(Get-ChildItem -LiteralPath $unpacked -Force)\n",
-                "if ($entries.Count -eq 1 -and $entries[0].PSIsContainer -and (Test-Path -LiteralPath (Join-Path $entries[0].FullName 'nano-reader.exe'))) {{\n",
+                "if ($entries.Count -eq 1 -and $entries[0].PSIsContainer -and ((Test-Path -LiteralPath (Join-Path $entries[0].FullName 'kuroyomi.exe')) -or (Test-Path -LiteralPath (Join-Path $entries[0].FullName 'nano-reader.exe')))) {{\n",
                 "    $src = $entries[0].FullName\n",
                 "}}\n",
-                "if (Test-Path -LiteralPath (Join-Path $src 'nano-reader.exe')) {{\n",
+                "if ((Test-Path -LiteralPath (Join-Path $src 'kuroyomi.exe')) -or (Test-Path -LiteralPath (Join-Path $src 'nano-reader.exe'))) {{\n",
                 "    Get-ChildItem -LiteralPath $src -Recurse -Force | ForEach-Object {{\n",
                 "        $rel = $_.FullName.Substring($src.Length).TrimStart('\\', '/')\n",
                 "        if (-not $isPortable -and $rel -ieq 'portable.txt') {{ return }}\n",
@@ -275,7 +275,7 @@ fn install_update_for(update: &Update, os: &str, portable: bool) -> Result<Insta
     let name = sanitize_asset_name(raw_name)?;
     validate_asset_for_mode(&name, os, portable)?;
     if !is_allowed_url(asset_url, RELEASES_DOWNLOAD) {
-        return Err("Refusing to download update outside rahulpxl6/NanoYomi releases.".into());
+        return Err("Refusing to download update outside rahulpxl6/KuroYomi releases.".into());
     }
     let stage = create_stage_dir(&update.version)?;
     let cleanup = |err: String| {
@@ -336,7 +336,7 @@ fn install_update_for(update: &Update, os: &str, portable: bool) -> Result<Insta
         cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]).arg(&script);
         std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
         cmd.spawn().map_err(|e| cleanup(e.to_string()))?;
-        Ok(InstallOutcome::StagedRestart("Update staged — restarting Nano+ to finish installing.".into()))
+        Ok(InstallOutcome::StagedRestart("Update staged — restarting KuroYomi to finish installing.".into()))
     }
     #[cfg(not(windows))]
     {
@@ -536,7 +536,7 @@ mod tests {
 
     #[test]
     fn compares_versions_as_numbers() {
-        let dmg = ["nano-macos-arm64.dmg"];
+        let dmg = ["kuroyomi-macos-arm64.dmg"];
         assert!(found("v0.10.0", "0.9.0", &dmg));
         assert!(found("v1.0.0", "0.99.9", &dmg));
         assert!(!found("v0.2.1", "0.2.1", &dmg));
@@ -545,14 +545,14 @@ mod tests {
 
     #[test]
     fn ignores_tags_that_are_not_versions() {
-        let dmg = ["nano-macos-arm64.dmg"];
+        let dmg = ["kuroyomi-macos-arm64.dmg"];
         assert!(!found("nightly", "0.2.1", &dmg));
         assert!(!found("v0.3", "0.2.1", &dmg));
     }
 
     #[test]
     fn prereleases_rank_below_their_release() {
-        let dmg = ["nano-macos-arm64.dmg"];
+        let dmg = ["kuroyomi-macos-arm64.dmg"];
         assert!(!found("v0.3.0-beta.1", "0.3.0", &dmg));
         assert!(found("v0.3.0", "0.3.0-beta.1", &dmg));
     }
@@ -560,37 +560,37 @@ mod tests {
     #[test]
     fn waits_for_this_machines_download() {
         assert!(!found("v0.3.0", "0.2.1", &[]));
-        assert!(!found("v0.3.0", "0.2.1", &["nano-windows-x64.zip"]));
-        assert!(found("v0.3.0", "0.2.1", &["nano-windows-x64.zip", "nano-macos-arm64.dmg"]));
+        assert!(!found("v0.3.0", "0.2.1", &["kuroyomi-windows-x64.zip"]));
+        assert!(found("v0.3.0", "0.2.1", &["kuroyomi-windows-x64.zip", "kuroyomi-macos-arm64.dmg"]));
     }
 
     #[test]
     fn only_trusts_links_to_this_repo() {
-        let mut r = release("v0.3.0", &["nano-macos-arm64.dmg"]);
+        let mut r = release("v0.3.0", &["kuroyomi-macos-arm64.dmg"]);
         r.html_url = "https://example.com/nano".into();
         assert!(newer_for(&r, &Version::parse("0.2.1").unwrap(), "macos-arm64", "macos", false).is_none());
-        assert!(!is_allowed_url("https://github.com/rahulpxl6/NanoYomi/releases/download/v1/../x", RELEASES_DOWNLOAD));
-        assert!(!is_allowed_url("https://github.com/rahulpxl6/NanoYomi@evil.com/x", RELEASES));
+        assert!(!is_allowed_url("https://github.com/rahulpxl6/KuroYomi/releases/download/v1/../x", RELEASES_DOWNLOAD));
+        assert!(!is_allowed_url("https://github.com/rahulpxl6/KuroYomi@evil.com/x", RELEASES));
     }
 
     #[test]
     fn separates_installed_msi_and_portable_zip() {
-        let r = release("v0.4.0", &["nano-windows-x64-portable.zip", "nano-windows-x64.msi"]);
+        let r = release("v0.4.0", &["kuroyomi-windows-x64-portable.zip", "kuroyomi-windows-x64.msi"]);
         let cur = Version::parse("0.3.1").unwrap();
         let inst = newer_for(&r, &cur, "windows-x64", "windows", false).unwrap();
-        assert_eq!(inst.asset_name.as_deref(), Some("nano-windows-x64.msi"));
+        assert_eq!(inst.asset_name.as_deref(), Some("kuroyomi-windows-x64.msi"));
         let port = newer_for(&r, &cur, "windows-x64", "windows", true).unwrap();
-        assert_eq!(port.asset_name.as_deref(), Some("nano-windows-x64-portable.zip"));
+        assert_eq!(port.asset_name.as_deref(), Some("kuroyomi-windows-x64-portable.zip"));
 
-        let msi_only = release("v0.4.0", &["nano-windows-x64.msi"]);
+        let msi_only = release("v0.4.0", &["kuroyomi-windows-x64.msi"]);
         assert!(newer_for(&msi_only, &cur, "windows-x64", "windows", true).is_none());
-        let port_only = release("v0.4.0", &["nano-windows-x64-portable.zip"]);
+        let port_only = release("v0.4.0", &["kuroyomi-windows-x64-portable.zip"]);
         assert!(newer_for(&port_only, &cur, "windows-x64", "windows", false).is_none());
 
-        assert!(validate_asset_for_mode("nano-windows-x64.msi", "windows", true).is_err());
-        assert!(validate_asset_for_mode("nano-windows-x64-portable.zip", "windows", false).is_err());
-        assert!(validate_asset_for_mode("nano-windows-x64.msi", "windows", false).is_ok());
-        assert!(validate_asset_for_mode("nano-windows-x64-portable.zip", "windows", true).is_ok());
+        assert!(validate_asset_for_mode("kuroyomi-windows-x64.msi", "windows", true).is_err());
+        assert!(validate_asset_for_mode("kuroyomi-windows-x64-portable.zip", "windows", false).is_err());
+        assert!(validate_asset_for_mode("kuroyomi-windows-x64.msi", "windows", false).is_ok());
+        assert!(validate_asset_for_mode("kuroyomi-windows-x64-portable.zip", "windows", true).is_ok());
         assert!(validate_asset_for_mode("evil.bat", "windows", false).is_err());
     }
 
@@ -599,15 +599,15 @@ mod tests {
         assert!(sanitize_asset_name("../evil.msi").is_err());
         assert!(sanitize_asset_name("sub/file.zip").is_err());
         assert!(sanitize_asset_name("C:evil.msi").is_err());
-        assert_eq!(sanitize_asset_name("nano-windows-x64.msi").unwrap(), "nano-windows-x64.msi");
+        assert_eq!(sanitize_asset_name("kuroyomi-windows-x64.msi").unwrap(), "kuroyomi-windows-x64.msi");
 
-        let p = std::path::Path::new(r"C:\Users\O'Brien\App\nano-windows-x64.msi");
-        let s = build_windows_script(42, p, std::path::Path::new(r"C:\tmp\s"), std::path::Path::new(r"C:\Users\O'Brien\App\nano-reader.exe"), std::path::Path::new(r"C:\Users\O'Brien\App"), "msi", false).unwrap();
-        assert!(s.contains("'C:\\Users\\O''Brien\\App\\nano-windows-x64.msi'"));
+        let p = std::path::Path::new(r"C:\Users\O'Brien\App\kuroyomi-windows-x64.msi");
+        let s = build_windows_script(42, p, std::path::Path::new(r"C:\tmp\s"), std::path::Path::new(r"C:\Users\O'Brien\App\kuroyomi.exe"), std::path::Path::new(r"C:\Users\O'Brien\App"), "msi", false).unwrap();
+        assert!(s.contains("'C:\\Users\\O''Brien\\App\\kuroyomi-windows-x64.msi'"));
         assert!(s.contains("msiexec.exe"));
         assert!(!s.contains("Copy-Item"));
 
-        let z = build_windows_script(42, p, std::path::Path::new(r"C:\tmp\s"), std::path::Path::new(r"C:\App\nano-reader.exe"), std::path::Path::new(r"C:\App"), "zip", false).unwrap();
+        let z = build_windows_script(42, p, std::path::Path::new(r"C:\tmp\s"), std::path::Path::new(r"C:\App\kuroyomi.exe"), std::path::Path::new(r"C:\App"), "zip", false).unwrap();
         assert!(z.contains("portable.txt"));
         assert!(z.contains("$entries.Count -eq 1"));
     }

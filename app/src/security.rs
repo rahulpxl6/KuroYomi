@@ -10,6 +10,7 @@ const PBKDF2_ITERS: u32 = 100_000;
 const MIN_PBKDF2_ITERS: u32 = 10_000;
 const MAX_PBKDF2_ITERS: u32 = 1_000_000;
 const PBKDF2_PREFIX: &str = "pbkdf2-v1$";
+// Kept stable across the KuroYomi rebrand so existing DPAPI secrets and legacy PIN hashes stay readable.
 const LEGACY_PREFIX: &[u8] = b"nanoyomi-plus-pin-v1:";
 const DPAPI_PREFIX: &str = "dpapi:";
 #[cfg(windows)]

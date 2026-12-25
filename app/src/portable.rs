@@ -45,7 +45,7 @@ pub fn resolve(saved: &str) -> PathBuf {
 /// macOS runs a freshly downloaded app from a read-only copy elsewhere, where there's nowhere to save
 pub fn check() {
     if cfg!(target_os = "macos") && root().is_some_and(|r| r.to_string_lossy().contains("/AppTranslocation/")) {
-        let alert = r#"display alert "NanoYomi+ can't save here yet" message "macOS is running this download from a temporary copy. In Terminal, type xattr -cr followed by a space, drag the NanoYomi+ folder onto the window, press Return, then open NanoYomi+ again.""#;
+        let alert = r#"display alert "KuroYomi can't save here yet" message "macOS is running this download from a temporary copy. In Terminal, type xattr -cr followed by a space, drag the KuroYomi folder onto the window, press Return, then open KuroYomi again.""#;
         eprintln!("portable: running from a translocated copy");
         let _ = std::process::Command::new("osascript").args(["-e", alert]).status();
         std::process::exit(1);
@@ -60,9 +60,9 @@ mod tests {
     fn the_marker_decides_where_a_copy_keeps_its_data() {
         let dir = std::env::temp_dir().join(format!("nano-portable-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let bundle = dir.join("NanoYomi+.app/Contents");
+        let bundle = dir.join("KuroYomi.app/Contents");
         std::fs::create_dir_all(bundle.join("Resources")).unwrap();
-        let (plain, bundled) = (dir.join("nano-reader"), bundle.join("MacOS/nano-reader"));
+        let (plain, bundled) = (dir.join("kuroyomi"), bundle.join("MacOS/kuroyomi"));
         assert_eq!((root_of(&plain), root_of(&bundled)), (None, None));
         std::fs::write(dir.join("portable.txt"), "").unwrap();
         std::fs::write(bundle.join("Resources/portable.txt"), "").unwrap();

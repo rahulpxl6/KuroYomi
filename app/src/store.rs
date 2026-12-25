@@ -1140,14 +1140,17 @@ pub struct Prefs {
     /// Windows Media OCR language tag ("", "ja", "ko", "en-US").
     #[serde(default)]
     pub ocr_lang: String,
-    /// App icon mode: "" (auto match theme dark/light), "dark", "light".
+    /// App icon mode: "" (auto match theme), "dark" (Obsidian), "amoled" (True Black), "light" (Crisp Pearl).
     #[serde(default)]
     pub app_icon_mode: String,
-    /// App icon style: "" (borderless square), "bordered" (square with crisp rim), "glyph" (transparent text), "filled" (Violet Bloom).
-    /// Legacy `"round"` falls back to borderless square; legacy `"glyph_flat"` maps to `"glyph"`.
+    /// App icon style: "" (Modern Brush hero), "borderless", "bordered", "neon", "panel", "eclipse",
+    /// "glass", "hanko", "cyber", "peel", "filled", or "glyph".
     #[serde(default)]
     pub app_icon_shape: String,
-    /// When true, keeps the signature Violet palette instead of tinting the icon to match the app accent.
+    /// App icon kanji slug ("" defaults to `"gen"` / `玄`).
+    #[serde(default)]
+    pub app_icon_glyph: String,
+    /// When true, keeps the signature KuroYomi Violet palette instead of tinting to the app accent.
     #[serde(default)]
     pub app_icon_fixed_accent: bool,
     /// off again on next launch
@@ -1503,7 +1506,12 @@ impl Store {
         crate::downloads::set_cbz_password(&data.prefs.cbz_password);
         crate::downloads::set_data_saver(data.prefs.data_saver, data.prefs.data_saver_quality);
         crate::diag::set_level(&data.prefs.log_level);
-        crate::app_icon::configure(&data.prefs.app_icon_mode, &data.prefs.app_icon_shape, data.prefs.app_icon_fixed_accent);
+        crate::app_icon::configure(
+            &data.prefs.app_icon_mode,
+            &data.prefs.app_icon_shape,
+            &data.prefs.app_icon_glyph,
+            data.prefs.app_icon_fixed_accent,
+        );
         Store {
             library_urls: Default::default(),
             history_undo_gen: 0,
@@ -1740,7 +1748,7 @@ impl Store {
     pub fn write_auto_backup(bytes: Vec<u8>, dir: PathBuf, keep: usize) -> Result<PathBuf, String> {
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let secs = now_ms() / 1000;
-        let dest = dir.join(format!("nanoyomi-plus-{secs}.tachibk"));
+        let dest = dir.join(format!("kuroyomi-{secs}.tachibk"));
         let tmp = dest.with_extension("tachibk.tmp");
         if let Err(e) = std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, &dest)) {
             let _ = std::fs::remove_file(&tmp);
@@ -1750,7 +1758,13 @@ impl Store {
             let mut files: Vec<(std::time::SystemTime, PathBuf)> = entries
                 .filter_map(|e| e.ok())
                 .map(|e| e.path())
-                .filter(|p| p.extension().is_some_and(|x| x == "tachibk") && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("nanoyomi-plus-")))
+                .filter(|p| {
+                    p.extension().is_some_and(|x| x == "tachibk")
+                        && p.file_name().is_some_and(|n| {
+                            let name = n.to_string_lossy();
+                            name.starts_with("kuroyomi-") || name.starts_with("nanoyomi-plus-")
+                        })
+                })
                 .filter_map(|p| std::fs::metadata(&p).ok()?.modified().ok().map(|m| (m, p)))
                 .collect();
             files.sort_by_key(|a| std::cmp::Reverse(a.0));
@@ -2681,7 +2695,12 @@ impl Store {
         crate::downloads::set_cbz_password(&self.data.prefs.cbz_password);
         crate::downloads::set_data_saver(self.data.prefs.data_saver, self.data.prefs.data_saver_quality);
         crate::diag::set_level(&self.data.prefs.log_level);
-        crate::app_icon::configure(&self.data.prefs.app_icon_mode, &self.data.prefs.app_icon_shape, self.data.prefs.app_icon_fixed_accent);
+        crate::app_icon::configure(
+            &self.data.prefs.app_icon_mode,
+            &self.data.prefs.app_icon_shape,
+            &self.data.prefs.app_icon_glyph,
+            self.data.prefs.app_icon_fixed_accent,
+        );
         self.save_meta(cx);
         cx.notify();
     }

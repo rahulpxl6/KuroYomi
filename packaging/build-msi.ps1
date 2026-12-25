@@ -19,9 +19,9 @@ Run .\gradlew.bat installDist --no-daemon '-Pkotlin.compiler.execution.strategy=
 Pop-Location
 
 Remove-Item -Recurse -Force dist -ErrorAction SilentlyContinue
-$nano = "$root\dist\nano"
+$nano = "$root\dist\kuroyomi"
 New-Item -ItemType Directory $nano | Out-Null
-Copy-Item "app\target\$target\release\nano-reader.exe" $nano
+Copy-Item "app\target\$target\release\kuroyomi.exe" $nano
 Copy-Item -Recurse host\build\install\yomi-host "$nano\host"
 # QuickJS has no Windows ARM64 library, so ARM ships an x64 runtime
 $runtime = if ($arm) { $env:X64_JAVA_HOME } else { $env:JAVA_HOME }
@@ -31,6 +31,6 @@ Run "$env:JAVA_HOME\bin\jlink.exe" --module-path "$runtime\jmods" `
     '--include-locales=en,ja,ko,zh,es,pt,fr,de,it,ru,id,vi,th,tr,ar,pl,uk' `
     --strip-debug --no-man-pages --no-header-files --compress=2 --output "$nano\host\jre"
 
-Run wix build packaging\nano.wxs -arch $(if ($arm) { 'arm64' } else { 'x64' }) `
-    -d Version=$version -d Source=$nano -d Icon="$root\packaging\nano.ico" -o "$root\nano-$name.msi"
-Write-Host "Built $root\nano-$name.msi"
+Run wix build packaging\kuro.wxs -arch $(if ($arm) { 'arm64' } else { 'x64' }) `
+    -d Version=$version -d Source=$nano -d Icon="$root\packaging\kuro.ico" -o "$root\kuroyomi-$name.msi"
+Write-Host "Built $root\kuroyomi-$name.msi"

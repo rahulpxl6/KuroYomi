@@ -421,7 +421,7 @@ impl Render for StatsView {
         let top_genre = summary.top_genres.first().map(|(g, _)| g.clone()).unwrap_or_else(|| "—".into());
         let top_source = summary.top_sources.first().map(|(s, _)| s.clone()).unwrap_or_else(|| "—".into());
         let recap_text = format!(
-            "NanoYomi+ {} Year in Review\n• Library: {} series ({} completed)\n• Chapters read: {} ({} in {})\n• Pages read: {} ({} in {})\n• Time read: {} ({} active days in {})\n• Longest streak: {}d\n• Top genre: {}\n• Top source: {}",
+            "KuroYomi {} Year in Review\n• Library: {} series ({} completed)\n• Chapters read: {} ({} in {})\n• Pages read: {} ({} in {})\n• Time read: {} ({} active days in {})\n• Longest streak: {}d\n• Top genre: {}\n• Top source: {}",
             summary.year_label,
             fmt_num(summary.series_count as u64),
             fmt_num(summary.completed_series as u64),
