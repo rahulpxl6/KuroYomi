@@ -1,0 +1,15 @@
+# Minimal cargo-deny config used by CI (.github/workflows/build.yml).
+# Run locally with: cargo deny --manifest-path app/Cargo.toml check advisories bans
+
+[advisories]
+ignore = []
+
+[bans]
+multiple-versions = "warn"
+wildcards = "allow"
+deny = []
+
+[sources]
+unknown-registry = "warn"
+unknown-git = "warn"
+allow-git = ["https://github.com/rahulpxl6/gpui"]

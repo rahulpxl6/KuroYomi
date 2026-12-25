@@ -11,6 +11,8 @@ finish-args:
   - --device=dri
   - --socket=pulseaudio
   - --filesystem=home
+  - --filesystem=xdg-run/discord-ipc-0
+  - --talk-name=org.freedesktop.Notifications
 modules:
   - name: kuroyomi
     buildsystem: simple
@@ -20,6 +22,10 @@ modules:
       - ln -s /app/kuroyomi/kuroyomi /app/bin/kuroyomi
       - install -Dm644 packaging/kuro.svg /app/share/icons/hicolor/scalable/apps/io.github.rahulpxl6.kuroyomi.svg
       - install -Dm644 packaging/io.github.rahulpxl6.kuroyomi.desktop /app/share/applications/io.github.rahulpxl6.kuroyomi.desktop
+      - install -Dm644 packaging/io.github.rahulpxl6.kuroyomi.metainfo.xml /app/share/metainfo/io.github.rahulpxl6.kuroyomi.metainfo.xml
+      - install -Dm644 LICENSE /app/share/licenses/io.github.rahulpxl6.kuroyomi/LICENSE
+      - install -Dm644 OFL.txt /app/share/licenses/io.github.rahulpxl6.kuroyomi/OFL.txt
+      - install -Dm644 THIRD_PARTY_NOTICES /app/share/licenses/io.github.rahulpxl6.kuroyomi/THIRD_PARTY_NOTICES
     sources:
       - type: dir
         path: ../stage

@@ -9,6 +9,8 @@ case "$(uname)" in
   Darwin)
     cp -R dist/KuroYomi.app dist/portable/KuroYomi/
     cp packaging/portable.txt dist/portable/KuroYomi/KuroYomi.app/Contents/Resources/
+    cp LICENSE OFL.txt THIRD_PARTY_NOTICES dist/portable/KuroYomi/KuroYomi.app/Contents/Resources/
+    cp LICENSE OFL.txt THIRD_PARTY_NOTICES dist/portable/KuroYomi/
     cp packaging/portable-macos.txt dist/portable/KuroYomi/README.txt
     # Adding a file breaks the signature, so the copy is signed again
     codesign --force --deep -s - dist/portable/KuroYomi/KuroYomi.app
@@ -16,12 +18,14 @@ case "$(uname)" in
   MINGW* | MSYS*)
     cp -R dist/kuroyomi/. dist/portable/KuroYomi/
     cp packaging/portable.txt dist/portable/KuroYomi/
+    cp LICENSE OFL.txt THIRD_PARTY_NOTICES dist/portable/KuroYomi/
     # Notepad is happiest with Windows line endings
     sed 's/\r*$/\r/' packaging/portable-windows.txt > dist/portable/KuroYomi/README.txt
     (cd dist/portable && 7z a -bso0 "../../$name.zip" KuroYomi) ;;
   *)
     cp -a dist/kuroyomi/. dist/portable/KuroYomi/
     cp packaging/portable.txt dist/portable/KuroYomi/
+    cp LICENSE OFL.txt THIRD_PARTY_NOTICES dist/portable/KuroYomi/
     cp packaging/portable-linux.txt dist/portable/KuroYomi/README.txt
     tar -C dist/portable -czf "$name.tar.gz" KuroYomi ;;
 esac

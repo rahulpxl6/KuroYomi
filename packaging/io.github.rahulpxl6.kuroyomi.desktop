@@ -2,6 +2,9 @@
 Type=Application
 Name=KuroYomi
 Comment=Manga & manhwa reader with Mihon extensions
-Exec=kuroyomi
+Exec=kuroyomi %U
 Icon=io.github.rahulpxl6.kuroyomi
+Terminal=false
+StartupWMClass=io.github.rahulpxl6.kuroyomi
 Categories=Graphics;Viewer;
+MimeType=application/x-cbz;application/vnd.comicbook+zip;application/x-cbr;application/vnd.comicbook-rar;application/zip;x-scheme-handler/kuroyomi;x-scheme-handler/tachiyomi;

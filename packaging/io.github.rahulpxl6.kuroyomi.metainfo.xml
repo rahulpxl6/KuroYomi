@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.rahulpxl6.kuroyomi</id>
+  <name>KuroYomi</name>
+  <summary>Desktop manga and manhwa reader with Mihon extension support</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MPL-2.0</project_license>
+  <description>
+    <p>
+      KuroYomi is a desktop manga and manhwa reader built with Rust, GPUI, and a JVM extension host
+      for Mihon/Tachiyomi-compatible extensions. It is an independent fork of NanoYomi.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.rahulpxl6.kuroyomi.desktop</launchable>
+  <url type="homepage">https://github.com/rahulpxl6/KuroYomi</url>
+  <url type="bugtracker">https://github.com/rahulpxl6/KuroYomi/issues</url>
+  <url type="vcs-browser">https://github.com/rahulpxl6/KuroYomi</url>
+  <provides>
+    <binary>kuroyomi</binary>
+    <mediatype>application/x-cbz</mediatype>
+    <mediatype>application/vnd.comicbook+zip</mediatype>
+    <mediatype>application/x-cbr</mediatype>
+    <mediatype>application/vnd.comicbook-rar</mediatype>
+  </provides>
+  <categories>
+    <category>Graphics</category>
+    <category>Viewer</category>
+  </categories>
+  <content_rating type="oars-1.1" />
+</component>

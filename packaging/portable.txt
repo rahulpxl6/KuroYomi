@@ -1,3 +1,5 @@
 This is a portable copy of KuroYomi. Your library, settings, extensions and downloads are kept in a folder called data beside the app, so the whole folder can be moved to another drive or computer.
 
-The data folder holds your sync key and tracker sign-ins, so look after the drive.
+On Windows, sensitive tokens are encrypted with Windows DPAPI (bound to your Windows user account) and must be re-entered on a different PC or account. On macOS and Linux, sensitive tokens in the data folder are not encrypted, so look after the drive.
+
+Source code and third-party license notices are provided in LICENSE, OFL.txt, and THIRD_PARTY_NOTICES (https://github.com/rahulpxl6/KuroYomi).

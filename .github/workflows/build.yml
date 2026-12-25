@@ -1,8 +1,12 @@
-# Releases when run by hand, compiles on pull requests
+# Releases on v* tag pushes or manual workflow_dispatch; tests, lints, and audits pull requests.
+# Note: wry is held at 0.57 in app/Cargo.toml until a Linux CI matrix job is enabled (see L1.3.2).
 name: Build
 
 on:
   workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
   pull_request:
 
 permissions:
@@ -13,22 +17,40 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       tag: ${{ steps.read.outputs.tag }}
+      release: ${{ steps.read.outputs.release }}
+      prerelease: ${{ steps.read.outputs.prerelease }}
       code: ${{ steps.changes.outputs.code }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 2
       - id: read
         run: |
-          tag="v$(grep -m1 '^version' app/Cargo.toml | cut -d'"' -f2)"
+          cargo_ver="$(grep -m1 '^version' app/Cargo.toml | cut -d'"' -f2)"
+          is_release=false
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
-            [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::Releases are made from main"; exit 1; }
+            [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::Manual releases are made from main"; exit 1; }
+            tag="v$cargo_ver"
             if git ls-remote --exit-code origin "refs/tags/$tag" >/dev/null; then
               echo "::error::$tag already exists, so bump the version in app/Cargo.toml"
               exit 1
             fi
+            is_release=true
+          elif [ "$GITHUB_EVENT_NAME" = push ] && [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            tag="$GITHUB_REF_NAME"
+            if [ "$tag" != "v$cargo_ver" ]; then
+              echo "::error::Tag $tag does not match app/Cargo.toml version v$cargo_ver"
+              exit 1
+            fi
+            is_release=true
+          else
+            tag="v$cargo_ver"
           fi
+          prerelease=false
+          case "$tag" in *-*) prerelease=true ;; esac
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "release=$is_release" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
       # A pull request that only touches docs skips the builds
       - id: changes
         run: |
@@ -39,6 +61,22 @@ jobs:
           fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
 
+  security:
+    name: Security audit
+    needs: version
+    if: needs.version.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install cargo-audit and cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit,cargo-deny
+      - name: Cargo audit
+        run: cargo audit --file app/Cargo.lock
+      - name: Cargo deny
+        run: cargo deny --manifest-path app/Cargo.toml check advisories bans
+
   build:
     name: ${{ matrix.name }}
     needs: version
@@ -46,23 +84,24 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       TAG: ${{ needs.version.outputs.tag }}
-      RELEASE: ${{ github.event_name == 'workflow_dispatch' }}
+      RELEASE: ${{ needs.version.outputs.release }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - { name: windows-x64, os: windows-latest, target: x86_64-pc-windows-msvc, jdk: x64 }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - run: rustup target add ${{ matrix.target }}
+      - run: rustup component add clippy rustfmt
 
       # The AVIF decoder's x86 assembly is built with NASM.
       - name: NASM
         shell: bash
         run: choco install nasm -y && echo "C:\\Program Files\\NASM" >> "$GITHUB_PATH"
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -71,15 +110,54 @@ jobs:
           key: ${{ matrix.name }}-${{ github.event_name }}-${{ hashFiles('app/Cargo.lock') }}
           restore-keys: ${{ matrix.name }}-${{ github.event_name }}-
 
-      - name: Build app
+      - name: Check formatting (advisory)
+        working-directory: app
+        continue-on-error: true
+        run: cargo fmt --check
+
+      - name: Clippy
+        working-directory: app
+        run: cargo clippy --all-targets --target ${{ matrix.target }}
+
+      - name: Test app
         working-directory: app
         env:
+          KUROYOMI_VERSION: ${{ needs.version.outputs.tag }}
           NANO_VERSION: ${{ needs.version.outputs.tag }}
           CARGO_PROFILE_DEV_DEBUG: 0
-        run: cargo ${{ env.RELEASE == 'true' && 'build --release' || 'test --no-run' }} --target ${{ matrix.target }}
+        run: cargo test --target ${{ matrix.target }}
+
+      - name: Build release app
+        if: env.RELEASE == 'true'
+        working-directory: app
+        env:
+          KUROYOMI_VERSION: ${{ needs.version.outputs.tag }}
+          NANO_VERSION: ${{ needs.version.outputs.tag }}
+        run: cargo build --release --target ${{ matrix.target }}
+
+      # Optional Authenticode signing when repository secrets are configured (checked inside script since step env isn't in `if:`).
+      - name: Sign executable (optional)
+        if: env.RELEASE == 'true'
+        shell: pwsh
+        env:
+          CODESIGN_PFX: ${{ secrets.CODESIGN_PFX }}
+          CODESIGN_PASSWORD: ${{ secrets.CODESIGN_PASSWORD }}
+        run: |
+          if ([string]::IsNullOrEmpty($env:CODESIGN_PFX)) { Write-Host 'CODESIGN_PFX not set; skipping Authenticode signing.'; exit 0 }
+          $pfx = Join-Path $env:RUNNER_TEMP 'kuroyomi-codesign.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CODESIGN_PFX))
+          try {
+            $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe |
+              Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+            if (-not $signtool) { throw 'signtool.exe not found' }
+            & $signtool sign /f $pfx /p $env:CODESIGN_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 "app/target/${{ matrix.target }}/release/kuroyomi.exe"
+            if ($LASTEXITCODE) { throw "signtool failed ($LASTEXITCODE)" }
+          } finally {
+            Remove-Item $pfx -Force -ErrorAction SilentlyContinue
+          }
 
       # The target's JDK is only a source of jmods for jlink, so it needn't run here.
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         if: env.RELEASE == 'true'
         id: targetjdk
         with:
@@ -88,16 +166,16 @@ jobs:
           architecture: ${{ matrix.jdk }}
 
       # The runner's own JDK, same distribution and version, since jlink needs jmods of its own version.
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: microsoft
           java-version: 25
 
-      # The host is plain JVM bytecode, so it's the same on every platform.
-      - name: Build extension host
+      # The host is plain JVM bytecode (jvmTarget 17), runnable on JDK 17–25.
+      - name: Build and test extension host
         working-directory: host
         shell: bash
-        run: ./gradlew test installDist
+        run: ./gradlew test installDist --no-daemon
 
       # The modules past jdeps' list are ones extensions reach at run time: java.desktop for Bitmap and Canvas,
       # EC for TLS, extra charsets, java.sql dates and locale data for date parsing.
@@ -114,6 +192,7 @@ jobs:
           if [ -f "app/target/${{ matrix.target }}/release/WebView2Loader.dll" ]; then
             cp "app/target/${{ matrix.target }}/release/WebView2Loader.dll" dist/kuroyomi/
           fi
+          cp LICENSE OFL.txt THIRD_PARTY_NOTICES dist/kuroyomi/
           cp -R host/build/install/yomi-host dist/kuroyomi/host
           "$JAVA_HOME/bin/jlink" --module-path "$target_jdk/jmods" \
             --add-modules java.base,java.desktop,java.instrument,java.logging,java.xml,jdk.unsupported,jdk.crypto.ec,jdk.charsets,java.sql,jdk.localedata \
@@ -122,25 +201,57 @@ jobs:
           test -f "dist/kuroyomi/host/jre/bin/java.exe"
           du -sh dist/kuroyomi dist/kuroyomi/host/jre
 
-      # A per-user .msi with no admin prompt and no wizard
+      # A per-user .msi with no admin prompt and no wizard.
+      # MSI ProductVersion requires numeric Major.Minor.Build; full prerelease tag is embedded via KUROYOMI_VERSION
+      # and preserved on the GitHub release tag/prerelease flag (filename stays kuroyomi-<plat>.msi for update.rs).
       - name: Windows installer
         if: env.RELEASE == 'true'
         shell: bash
         run: |
-          version="${TAG#v}"
-          version="${version%%[-+]*}"
+          raw="${TAG#v}"
+          msi_version="${raw%%[-+]*}"
           dotnet tool install --global wix --version 5.0.2
           export PATH="$PATH:$HOME/.dotnet/tools"
           wix build packaging/kuro.wxs -arch x64 \
-            -d Version="$version" -d Source="$(cygpath -m "$PWD")/dist/kuroyomi" -d Icon="$(cygpath -m "$PWD")/packaging/kuro.ico" -o "kuroyomi-${{ matrix.name }}.msi"
-          ls -lh kuroyomi-${{ matrix.name }}.msi
+            -d Version="$msi_version" -d Source="$(cygpath -m "$PWD")/dist/kuroyomi" -d Icon="$(cygpath -m "$PWD")/packaging/kuro.ico" -o "kuroyomi-${{ matrix.name }}.msi"
+          ls -lh "kuroyomi-${{ matrix.name }}.msi"
 
       - name: Portable archive
         if: env.RELEASE == 'true'
         shell: bash
         run: packaging/portable.sh ${{ matrix.name }}
 
-      - uses: actions/upload-artifact@v4
+      - name: Sign installer (optional)
+        if: env.RELEASE == 'true'
+        shell: pwsh
+        env:
+          CODESIGN_PFX: ${{ secrets.CODESIGN_PFX }}
+          CODESIGN_PASSWORD: ${{ secrets.CODESIGN_PASSWORD }}
+        run: |
+          if ([string]::IsNullOrEmpty($env:CODESIGN_PFX)) { Write-Host 'CODESIGN_PFX not set; skipping MSI signing.'; exit 0 }
+          $pfx = Join-Path $env:RUNNER_TEMP 'kuroyomi-codesign.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CODESIGN_PFX))
+          try {
+            $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe |
+              Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+            if (-not $signtool) { throw 'signtool.exe not found' }
+            & $signtool sign /f $pfx /p $env:CODESIGN_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 "kuroyomi-${{ matrix.name }}.msi"
+            if ($LASTEXITCODE) { throw "signtool failed ($LASTEXITCODE)" }
+          } finally {
+            Remove-Item $pfx -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Generate SHA-256 checksums
+        if: env.RELEASE == 'true'
+        shell: bash
+        run: |
+          for f in kuroyomi-${{ matrix.name }}.msi kuroyomi-${{ matrix.name }}-portable.*; do
+            [ -f "$f" ] || continue
+            sha256sum "$f" > "$f.sha256"
+            cat "$f.sha256"
+          done
+
+      - uses: actions/upload-artifact@v7
         if: env.RELEASE == 'true'
         with:
           name: ${{ matrix.name }}
@@ -153,32 +264,52 @@ jobs:
   # The one check main requires
   all-builds:
     if: always()
-    needs: [version, build]
+    needs: [version, security, build]
     runs-on: ubuntu-24.04
     steps:
       - env:
           VERSION: ${{ needs.version.result }}
           CODE: ${{ needs.version.outputs.code }}
+          SECURITY: ${{ needs.security.result }}
           BUILD: ${{ needs.build.result }}
         run: |
-          echo "version $VERSION, code $CODE, build $BUILD"
+          echo "version $VERSION, code $CODE, security $SECURITY, build $BUILD"
           [ "$VERSION" = success ]
+          [ "$SECURITY" = success ] || { [ "$CODE" = false ] && [ "$SECURITY" = skipped ]; }
           [ "$BUILD" = success ] || { [ "$CODE" = false ] && [ "$BUILD" = skipped ]; }
 
   publish:
-    if: github.event_name == 'workflow_dispatch'
-    needs: [version, build]
+    if: needs.version.outputs.release == 'true'
+    needs: [version, security, build]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
+
+      # Optional Ed25519 / minisign signature manifest when MINISIGN_SECRET_KEY is configured.
+      - name: Sign checksums with minisign (optional)
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+        run: |
+          if [ -z "$MINISIGN_SECRET_KEY" ]; then
+            echo "MINISIGN_SECRET_KEY not set; skipping minisign manifest."
+            exit 0
+          fi
+          echo "minisign secret configured; sign SHA256SUMS here once pubkey is embedded in app/src/update.rs"
+          (cd dist && sha256sum kuroyomi-* > SHA256SUMS)
 
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.version.outputs.tag }}
-        run: gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG" --generate-notes
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+        run: |
+          extra=""
+          if [ "$PRERELEASE" = true ]; then extra="--prerelease"; fi
+          # shellcheck disable=SC2086
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG" --generate-notes $extra

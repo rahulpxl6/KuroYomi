@@ -12,8 +12,11 @@ mkdir -p "$app" "$root/usr/bin" "$root/DEBIAN" dist/deb/debian
 cp -a dist/kuroyomi/. "$app/"
 ln -s ../lib/kuroyomi/kuroyomi "$root/usr/bin/kuroyomi"
 install -Dm644 packaging/io.github.rahulpxl6.kuroyomi.desktop "$root/usr/share/applications/io.github.rahulpxl6.kuroyomi.desktop"
+install -Dm644 packaging/io.github.rahulpxl6.kuroyomi.metainfo.xml "$root/usr/share/metainfo/io.github.rahulpxl6.kuroyomi.metainfo.xml"
 install -Dm644 packaging/kuro.svg "$root/usr/share/icons/hicolor/scalable/apps/io.github.rahulpxl6.kuroyomi.svg"
 install -Dm644 LICENSE "$root/usr/share/doc/kuroyomi/copyright"
+install -Dm644 OFL.txt "$root/usr/share/doc/kuroyomi/OFL.txt"
+install -Dm644 THIRD_PARTY_NOTICES "$root/usr/share/doc/kuroyomi/THIRD_PARTY_NOTICES"
 # dpkg-shlibdeps won't run without a source control file
 printf 'Source: kuroyomi\n\nPackage: kuroyomi\nArchitecture: any\n' > dist/deb/debian/control
 depends=$(cd dist/deb && dpkg-shlibdeps -O root/usr/lib/kuroyomi/kuroyomi | sed -n 's/^shlibs:Depends=//p')

@@ -18,6 +18,20 @@ Open a GitHub issue in [rahulpxl6/KuroYomi/issues](https://github.com/rahulpxl6/
 
 You need Rust (2024 edition) and JDK 17+ (JDK 25 LTS recommended; bytecode targets JVM 17). On an x86-64 machine you also need [NASM](https://www.nasm.us), which builds the AVIF decoder.
 
+### Windows PowerShell setup
+
+```powershell
+# Extension host (use Microsoft OpenJDK 25 LTS or JDK 17+)
+cd host
+.\gradlew.bat test installDist --no-daemon '-Pkotlin.compiler.execution.strategy=in-process'
+
+# Rust app (set GPUI_SHADERS_DIR if building without precompiled FXC shaders)
+cd ..\app
+$env:CARGO_HTTP_MULTIPLEXING = 'false'
+cargo test
+cargo clippy --all-targets
+```
+
 ```sh
 # The extension host
 cd host && ./gradlew installDist
@@ -31,7 +45,7 @@ Point `KUROYOMI_DATA` (or `NANO_DATA`) at a scratch folder while you work so you
 ## Before you open the pull request
 
 ```sh
-cd app && cargo test
+cd app && cargo test && cargo clippy --all-targets
 cd ../host && ./gradlew test
 ```
 
