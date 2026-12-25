@@ -5,9 +5,10 @@ edition = "2024"
 license = "MPL-2.0"
 
 [dependencies]
-gpui = { git = "https://github.com/rahulpxl6/gpui", rev = "b278de67d02a09fdeb925e59a6a2b8375225f71d" }
+gpui = { git = "https://github.com/rahulpxl6/gpui", rev = "df86d2f41e75090d4f0fb5c3c76e86014790252c" }
 # Without font-kit, GPUI on macOS uses a text system that draws nothing.
-gpui_platform = { git = "https://github.com/rahulpxl6/gpui", rev = "b278de67d02a09fdeb925e59a6a2b8375225f71d", features = ["font-kit", "wayland", "x11"] }
+gpui_platform = { git = "https://github.com/rahulpxl6/gpui", rev = "df86d2f41e75090d4f0fb5c3c76e86014790252c", features = ["font-kit", "wayland", "x11"] }
+# Held at 0.57: wry 0.58 moves Linux deps to gtk 0.19 / webkit2gtk 3 / jsc 2 (see L1.3.2 / L1.3.6).
 wry = "0.57"
 futures = "0.3"
 async-lock = "3"

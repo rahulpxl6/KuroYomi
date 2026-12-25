@@ -11,13 +11,25 @@ fn resolve_version(kuroyomi: Option<&str>, nano: Option<&str>, pkg: Option<&str>
 }
 
 fn parse_version_quad(ver: &str) -> (u16, u16, u16, u16) {
-    let mut parts = ver.split(['.', '-']).filter_map(|p| p.parse::<u16>().ok());
+    let core = ver.trim();
+    let core = core.strip_prefix(['v', 'V']).unwrap_or(core);
+    let core = core.split('+').next().unwrap_or(core);
+    let mut parts = core.split(['.', '-']).filter_map(|p| p.parse::<u16>().ok());
     (
         parts.next().unwrap_or(0),
         parts.next().unwrap_or(0),
         parts.next().unwrap_or(0),
         parts.next().unwrap_or(0),
     )
+}
+
+fn escape_rc_string(s: &str, msvc: bool) -> String {
+    let cleaned: String = s.chars().filter(|c| !matches!(c, '\r' | '\n' | '\0')).collect();
+    if msvc {
+        cleaned.replace('"', "\"\"")
+    } else {
+        cleaned.replace('\\', "\\\\").replace('"', "\\\"")
+    }
 }
 
 fn main() {
@@ -38,12 +50,15 @@ fn main() {
     println!("cargo:rerun-if-changed={}", icon.display());
     println!("cargo:rerun-if-changed=Cargo.toml");
 
+    let env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+    let is_msvc = env == "msvc";
+
     let kuro_ver = std::env::var("KUROYOMI_VERSION").ok();
     let nano_ver = std::env::var("NANO_VERSION").ok();
     let pkg_ver = std::env::var("CARGO_PKG_VERSION").ok();
     let ver = resolve_version(kuro_ver.as_deref(), nano_ver.as_deref(), pkg_ver.as_deref());
     let (v0, v1, v2, v3) = parse_version_quad(&ver);
-    let ver_escaped = ver.replace('\\', "\\\\").replace('"', "\\\"");
+    let ver_escaped = escape_rc_string(&ver, is_msvc);
 
     let out_dir = match std::env::var("OUT_DIR") {
         Ok(dir) => PathBuf::from(dir),
@@ -52,13 +67,14 @@ fn main() {
             return;
         }
     };
-    let rc_path = out_dir.join("nano_icon.rc");
+    let rc_path = out_dir.join("kuro_icon.rc");
 
     let mut rc = String::new();
     if icon.is_file() {
         let icon_posix = icon.canonicalize().unwrap_or(icon).display().to_string();
         let icon_posix = icon_posix.strip_prefix(r"\\?\").unwrap_or(&icon_posix).replace('\\', "/");
-        rc.push_str(&format!("1 ICON \"{icon_posix}\"\n"));
+        let icon_escaped = escape_rc_string(&icon_posix, is_msvc);
+        rc.push_str(&format!("1 ICON \"{icon_escaped}\"\n"));
     } else {
         println!(
             "cargo:warning=Windows icon not found at {} — binary will build without embedded icon",
@@ -104,9 +120,8 @@ fn main() {
         );
         return;
     }
-    let env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
     if env == "gnu" {
-        let obj = out_dir.join("nano_icon.o");
+        let obj = out_dir.join("kuro_icon.o");
         match Command::new("windres")
             .args(["-O", "coff"])
             .arg(&rc_path)
@@ -118,8 +133,8 @@ fn main() {
             Ok(s) => println!("cargo:warning=windres exited with {s}; kuroyomi.exe will lack icon/VERSIONINFO"),
             Err(e) => println!("cargo:warning=Failed to run windres: {e}; kuroyomi.exe will lack icon/VERSIONINFO"),
         }
-    } else if env == "msvc" {
-        let res = out_dir.join("nano_icon.res");
+    } else if is_msvc {
+        let res = out_dir.join("kuro_icon.res");
         match Command::new("rc")
             .args(["/nologo", "/fo"])
             .arg(&res)
