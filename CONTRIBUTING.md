@@ -25,7 +25,7 @@ You need Rust (2024 edition) and JDK 17+ (JDK 25 LTS recommended; bytecode targe
 cd host
 .\gradlew.bat test installDist --no-daemon '-Pkotlin.compiler.execution.strategy=in-process'
 
-# Rust app (set GPUI_SHADERS_DIR if building without precompiled FXC shaders)
+# Rust app (if building without fxc.exe, set GPUI_SHADERS_DIR to precompiled .cso shaders; or set GPUI_FXC_PATH)
 cd ..\app
 $env:CARGO_HTTP_MULTIPLEXING = 'false'
 cargo test

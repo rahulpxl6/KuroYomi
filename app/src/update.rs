@@ -48,7 +48,9 @@ struct Asset {
 
 /// Only release builds know their version, so local builds never check.
 pub fn current() -> Option<Version> {
-    option_env!("NANO_VERSION").and_then(parse)
+    option_env!("KUROYOMI_VERSION")
+        .or(option_env!("NANO_VERSION"))
+        .and_then(parse)
 }
 
 fn parse(tag: &str) -> Option<Version> {

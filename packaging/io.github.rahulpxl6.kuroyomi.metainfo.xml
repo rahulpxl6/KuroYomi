@@ -3,6 +3,9 @@
   <id>io.github.rahulpxl6.kuroyomi</id>
   <name>KuroYomi</name>
   <summary>Desktop manga and manhwa reader with Mihon extension support</summary>
+  <developer id="io.github.rahulpxl6">
+    <name>rahulpxl6</name>
+  </developer>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MPL-2.0</project_license>
   <description>
@@ -19,12 +22,13 @@
     <binary>kuroyomi</binary>
     <mediatype>application/x-cbz</mediatype>
     <mediatype>application/vnd.comicbook+zip</mediatype>
-    <mediatype>application/x-cbr</mediatype>
-    <mediatype>application/vnd.comicbook-rar</mediatype>
   </provides>
   <categories>
     <category>Graphics</category>
     <category>Viewer</category>
   </categories>
+  <releases>
+    <release version="0.3.1" date="2026-12-26" type="development" />
+  </releases>
   <content_rating type="oars-1.1" />
 </component>

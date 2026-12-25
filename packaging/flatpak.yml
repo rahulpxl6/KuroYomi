@@ -1,3 +1,6 @@
+# Flatpak manifest. Expected layout of ../stage/ before running flatpak-builder:
+#   stage/kuroyomi/  (kuroyomi binary, host/, host/jre/, LICENSE, OFL.txt, THIRD_PARTY_NOTICES)
+#   stage/packaging/ (kuro.svg, io.github.rahulpxl6.kuroyomi.desktop, io.github.rahulpxl6.kuroyomi.metainfo.xml)
 app-id: io.github.rahulpxl6.kuroyomi
 runtime: org.gnome.Platform
 runtime-version: "51"
@@ -23,9 +26,9 @@ modules:
       - install -Dm644 packaging/kuro.svg /app/share/icons/hicolor/scalable/apps/io.github.rahulpxl6.kuroyomi.svg
       - install -Dm644 packaging/io.github.rahulpxl6.kuroyomi.desktop /app/share/applications/io.github.rahulpxl6.kuroyomi.desktop
       - install -Dm644 packaging/io.github.rahulpxl6.kuroyomi.metainfo.xml /app/share/metainfo/io.github.rahulpxl6.kuroyomi.metainfo.xml
-      - install -Dm644 LICENSE /app/share/licenses/io.github.rahulpxl6.kuroyomi/LICENSE
-      - install -Dm644 OFL.txt /app/share/licenses/io.github.rahulpxl6.kuroyomi/OFL.txt
-      - install -Dm644 THIRD_PARTY_NOTICES /app/share/licenses/io.github.rahulpxl6.kuroyomi/THIRD_PARTY_NOTICES
+      - install -Dm644 kuroyomi/LICENSE /app/share/licenses/io.github.rahulpxl6.kuroyomi/LICENSE
+      - install -Dm644 kuroyomi/OFL.txt /app/share/licenses/io.github.rahulpxl6.kuroyomi/OFL.txt
+      - install -Dm644 kuroyomi/THIRD_PARTY_NOTICES /app/share/licenses/io.github.rahulpxl6.kuroyomi/THIRD_PARTY_NOTICES
     sources:
       - type: dir
         path: ../stage

@@ -1,3 +1,4 @@
 # Windows checkouts mustn't give shell scripts CRLF endings, which bash rejects
 *.sh text eol=lf
 host/gradlew text eol=lf
+*.bat text eol=crlf

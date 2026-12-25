@@ -20,7 +20,7 @@ Each third-party component below remains under its own license.
 See OFL.txt for the full license text and copyright notices for:
   - Big Shoulders Display (Copyright 2019 The Big Shoulders Project Authors)
   - IBM Plex Mono (Copyright 2017 IBM Corp., Reserved Font Name "Plex")
-  - IBM Plex Sans (Copyright 2017-2018 IBM Corp., Reserved Font Name "Plex")
+  - IBM Plex Sans (Copyright 2018 IBM Corp., Reserved Font Name "Plex")
 
 
 3. Bundled Java Runtime (Microsoft Build of OpenJDK 25 LTS)
@@ -57,7 +57,7 @@ Source & notices: https://github.com/microsoft/openjdk
 - Google Brotli Java decoder (org.brotli:dec:0.1.2)
   License: MIT
 - zstd-kmp (com.squareup.zstd:zstd-kmp*:0.4.0) & bundled Zstd native library
-  License: Apache-2.0 (wrapper) / BSD-3-Clause (libzstd)
+  License: Apache-2.0 (wrapper) / BSD-3-Clause OR GPL-2.0-only (libzstd; distributed under BSD-3-Clause)
 - JetBrains Annotations (org.jetbrains:annotations:23.0.0)
   License: Apache-2.0
 
@@ -65,18 +65,19 @@ Source & notices: https://github.com/microsoft/openjdk
 5. Direct Rust Dependencies (app/Cargo.toml)
 --------------------------------------------
 Full transitive dependency licenses are listed in app/Cargo.lock and can be
-audited with `cargo deny check licenses` or `cargo license`.
+audited with `cargo deny check advisories bans sources`.
 
 - gpui / gpui_platform (rahulpxl6/gpui, fork of zed-industries/gpui) — Apache-2.0
 - wry — Apache-2.0 OR MIT
-- webview2-com — MIT OR Apache-2.0 (Microsoft Edge WebView2 SDK: BSD-style license)
+- webview2-com — MIT (Microsoft Edge WebView2 SDK: BSD-style license)
 - windows — MIT OR Apache-2.0
 - futures — MIT OR Apache-2.0
 - async-lock — Apache-2.0 OR MIT
 - mimalloc — MIT
 - serde / serde_json — MIT OR Apache-2.0
 - ureq — MIT OR Apache-2.0
-- rustls-native-certs (and rustls / webpki-roots) — Apache-2.0 OR ISC OR MIT
+- rustls-native-certs / rustls — Apache-2.0 OR ISC OR MIT
+- webpki-roots — CDLA-Permissive-2.0
 - getrandom — MIT OR Apache-2.0
 - sha2 — MIT OR Apache-2.0
 - base64 — MIT OR Apache-2.0
@@ -85,10 +86,11 @@ audited with `cargo deny check licenses` or `cargo license`.
 - jxl-oxide — MIT OR Apache-2.0
 - semver — MIT OR Apache-2.0
 - sysinfo — MIT
-- avif-decode — BSD-3-Clause / Apache-2.0 (rav1d)
+- avif-decode — BSD-3-Clause (rav1d: BSD-2-Clause)
 - zip — MIT
 - rusqlite (bundled SQLite) — MIT (SQLite: Public Domain)
 - zeroize — Apache-2.0 OR MIT
 - tracing — MIT
-- macOS target deps (block2, objc2*) — MIT
+- macOS target deps (block2, objc2, objc2-foundation) — MIT
+- macOS target deps (objc2-app-kit, objc2-web-kit) — Zlib OR Apache-2.0 OR MIT
 - Linux target deps (gtk, glib, javascriptcore-rs, webkit2gtk) — MIT (system libraries LGPL-2.1+)

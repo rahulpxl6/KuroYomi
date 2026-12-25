@@ -11,7 +11,7 @@ repositories {
     maven("https://jitpack.io")
 }
 
-// Versions match what keiyoushi extensions are compiled against (extensions-source/gradle/libs.versions.toml).
+// Versions match or are binary-compatible with what keiyoushi extensions are compiled against (extensions-source/gradle/libs.versions.toml).
 dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
@@ -40,9 +40,15 @@ java {
 kotlin {
     compilerOptions {
         jvmTarget.set(JvmTarget.JVM_17)
+        // Enforce Java 17 stdlib API compatibility even when compiling on JDK 25 LTS.
+        freeCompilerArgs.add("-Xjdk-release=17")
         // Same interface layout as extensions-lib (default methods + DefaultImpls), so extensions link against us.
         jvmDefault.set(JvmDefaultMode.ENABLE)
     }
+}
+
+tasks.withType<JavaCompile>().configureEach {
+    options.release.set(17)
 }
 
 application {

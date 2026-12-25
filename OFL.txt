@@ -9,7 +9,7 @@ KuroYomi bundles the following font files under app/fonts/:
    Copyright 2017 IBM Corp. with Reserved Font Name "Plex". All rights reserved.
 
 3. IBM Plex Sans (IBMPlexSans-Medium.ttf, IBMPlexSans-Regular.ttf, IBMPlexSans-SemiBold.ttf)
-   Copyright 2017-2018 IBM Corp. with Reserved Font Name "Plex". All rights reserved.
+   Copyright 2018 IBM Corp. with Reserved Font Name "Plex". All rights reserved.
 
 Each of these Font Software works is licensed under the SIL Open Font License, Version 1.1:
 
