@@ -110,18 +110,207 @@ pub fn head_etag(base_url: &str, user: &str, pass: &str) -> Result<Option<String
     Ok(etag.or(lm))
 }
 
-/// Redacts Authorization/Cookie/Bearer/API-key/token headers and URL credentials before logging.
+fn redact_url_userinfo(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(scheme_end) = rest.find("://") {
+        let after = &rest[scheme_end + 3..];
+        let auth_end = after.find(['/', '?', '#', ' ', '\t', '"', '\'', '>', ')']).unwrap_or(after.len());
+        let auth = &after[..auth_end];
+        out.push_str(&rest[..scheme_end + 3]);
+        if let Some(at) = auth.rfind('@') {
+            out.push_str("[redacted]@");
+            out.push_str(&after[at + 1..auth_end]);
+        } else {
+            out.push_str(auth);
+        }
+        rest = &after[auth_end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn redact_auth_schemes(line: &str) -> String {
+    const SCHEMES: [&str; 4] = ["bearer ", "basic ", "token ", "digest "];
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0;
+    let bytes = line.as_bytes();
+    while i < bytes.len() {
+        let boundary = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+        if boundary {
+            let lower_rem = line[i..].to_ascii_lowercase();
+            if let Some(scheme) = SCHEMES.iter().find(|s| lower_rem.starts_with(**s)) {
+                let name = &line[i..i + scheme.len()];
+                let val_start = i + scheme.len();
+                let val_end = line[val_start..]
+                    .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';' | '}' | ']' | ')' | '>'))
+                    .map_or(line.len(), |off| val_start + off);
+                if val_end > val_start {
+                    out.push_str(name);
+                    out.push_str("[redacted]");
+                    i = val_end;
+                    continue;
+                }
+            }
+        }
+        let ch = line[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn redact_query_and_kv_secrets(line: &str) -> String {
+    const QUERY_KEYS: &[&str] = &[
+        "access_token",
+        "refresh_token",
+        "id_token",
+        "auth_token",
+        "client_secret",
+        "api_key",
+        "apikey",
+        "password",
+        "signature",
+        "secret",
+        "token",
+        "auth",
+        "pass",
+        "key",
+        "sig",
+    ];
+    const PLAIN_KEYS: &[&str] = &[
+        "access_token",
+        "refresh_token",
+        "id_token",
+        "auth_token",
+        "client_secret",
+        "api_key",
+        "apikey",
+        "password",
+        "secret",
+        "token",
+    ];
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0;
+    let bytes = line.as_bytes();
+    while i < bytes.len() {
+        let prev = if i == 0 { None } else { Some(bytes[i - 1]) };
+        let is_query = matches!(prev, Some(b'?' | b'&'));
+        let is_boundary = prev.is_none_or(|b| !b.is_ascii_alphanumeric() && b != b'_');
+        if is_query || is_boundary {
+            let keys = if is_query { QUERY_KEYS } else { PLAIN_KEYS };
+            let rem_lower = line[i..].to_ascii_lowercase();
+            let matched = keys.iter().find(|k| {
+                rem_lower.starts_with(**k) && rem_lower.as_bytes().get(k.len()) == Some(&b'=')
+            });
+            if let Some(k) = matched {
+                let eq_end = i + k.len() + 1;
+                out.push_str(&line[i..eq_end]);
+                let val_end = line[eq_end..]
+                    .find(|c: char| c.is_whitespace() || matches!(c, '&' | '#' | '"' | '\'' | ',' | ';' | ')' | '>' | '}' | ']'))
+                    .map_or(line.len(), |off| eq_end + off);
+                out.push_str("[redacted]");
+                i = val_end;
+                continue;
+            }
+        }
+        let ch = line[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn redact_json_secrets(line: &str) -> String {
+    const JSON_KEYS: &[&str] = &[
+        "access_token",
+        "refresh_token",
+        "id_token",
+        "auth_token",
+        "client_secret",
+        "api_key",
+        "apikey",
+        "token",
+        "password",
+        "pass",
+        "secret",
+        "webdav_pass",
+        "gdrive_token",
+        "self_hosted_key",
+        "cbz_password",
+        "mangadex_refresh_token",
+        "privacy_pin_hash",
+        "sync_key",
+    ];
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0;
+    while i < line.len() {
+        let ch = line[i..].chars().next().unwrap();
+        if ch == '"'
+            && let Some(key_end_rel) = line[i + 1..].find('"')
+        {
+            let key_end = i + 1 + key_end_rel;
+            let key_lower = line[i + 1..key_end].to_ascii_lowercase();
+            if JSON_KEYS.iter().any(|k| *k == key_lower) {
+                let mut cur = key_end + 1;
+                while cur < line.len() && line.as_bytes()[cur].is_ascii_whitespace() {
+                    cur += 1;
+                }
+                if cur < line.len() && line.as_bytes()[cur] == b':' {
+                    cur += 1;
+                    while cur < line.len() && line.as_bytes()[cur].is_ascii_whitespace() {
+                        cur += 1;
+                    }
+                    if cur < line.len() && line.as_bytes()[cur] == b'"' {
+                        let mut end = cur + 1;
+                        let mut escaped = false;
+                        while end < line.len() {
+                            let b = line.as_bytes()[end];
+                            if escaped {
+                                escaped = false;
+                            } else if b == b'\\' {
+                                escaped = true;
+                            } else if b == b'"' {
+                                end += 1;
+                                break;
+                            }
+                            end += 1;
+                        }
+                        out.push_str(&line[i..cur + 1]);
+                        if end > cur + 2 {
+                            out.push_str("[redacted]");
+                        }
+                        if end > cur + 1 && line.as_bytes().get(end - 1) == Some(&b'"') {
+                            out.push('"');
+                        }
+                        i = end;
+                        continue;
+                    }
+                }
+            }
+        }
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Redacts auth headers/schemes, URL credentials, query secrets, and JSON tokens before logging/export.
 pub fn redact_sensitive(input: &str) -> String {
     let mut out = Vec::new();
     for line in input.lines() {
         let lower = line.to_ascii_lowercase();
         let masked = [
             "authorization:",
+            "proxy-authorization:",
             "cookie:",
+            "cookie2:",
             "set-cookie:",
+            "set-cookie2:",
             "x-api-key:",
             "x-api-token:",
-            "proxy-authorization:",
+            "x-access-token:",
+            "x-auth-token:",
         ]
         .iter()
         .any(|k| lower.trim_start().starts_with(k));
@@ -131,17 +320,10 @@ pub fn redact_sensitive(input: &str) -> String {
             out.push(format!("{name}: [redacted]"));
             continue;
         }
-        let mut clean = line.to_owned();
-        if let Some(pos) = clean.to_ascii_lowercase().find("bearer ") {
-            clean = format!("{}Bearer [redacted]", &clean[..pos]);
-        }
-        if let Some(scheme_end) = clean.find("://") {
-            let rest = &clean[scheme_end + 3..];
-            let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-            if let Some(at) = rest[..auth_end].rfind('@') {
-                clean = format!("{}:[redacted]@{}", &clean[..scheme_end + 3], &rest[at + 1..]);
-            }
-        }
+        let clean = redact_url_userinfo(line);
+        let clean = redact_auth_schemes(&clean);
+        let clean = redact_json_secrets(&clean);
+        let clean = redact_query_and_kv_secrets(&clean);
         out.push(clean);
     }
     out.join("\n")
@@ -156,13 +338,27 @@ mod tests {
         assert_eq!(target_url("https://dav.example.com/backups/").unwrap(), "https://dav.example.com/backups/kuroyomi.tachibk");
         assert_eq!(target_url("https://dav.example.com/b.tachibk").unwrap(), "https://dav.example.com/b.tachibk");
         assert!(target_url("ftp://bad").is_err());
-        let cleaned = redact_sensitive("Authorization: Basic abc123\nCookie: sid=xyz\nX-API-Token: tok555\nhttps://alice:hunter2@dav.example.com/dav\nOK\nBearer secret999");
-        assert!(!cleaned.contains("abc123"));
-        assert!(!cleaned.contains("xyz"));
-        assert!(!cleaned.contains("tok555"));
-        assert!(!cleaned.contains("hunter2"));
-        assert!(!cleaned.contains("secret999"));
+        let cleaned = redact_sensitive(concat!(
+            "Authorization: Basic abc123\n",
+            "Cookie: sid=xyz\n",
+            "X-API-Token: tok555\n",
+            "X-Auth-Token: auth777\n",
+            "https://alice:hunter2@dav.example.com/dav?token=q1&key=q2&access_token=q3&refresh_token=q4&password=q5&api_key=q6\n",
+            "proxy failed: Basic dXNlcjpwYXNz Token tok_abc Digest realm_secret Bearer secret999\n",
+            r#"{"access_token":"j_acc","refresh_token":"j_ref","api_key":"j_api","theme":"kuro"}"#,
+            "\nOK",
+        ));
+        for secret in [
+            "abc123", "xyz", "tok555", "auth777", "alice", "hunter2",
+            "q1", "q2", "q3", "q4", "q5", "q6",
+            "dXNlcjpwYXNz", "tok_abc", "realm_secret", "secret999",
+            "j_acc", "j_ref", "j_api",
+        ] {
+            assert!(!cleaned.contains(secret), "leaked secret `{secret}` in:\n{cleaned}");
+        }
+        assert!(cleaned.contains("https://[redacted]@dav.example.com/dav"), "bad URL redaction:\n{cleaned}");
+        assert!(!cleaned.contains("https://:[redacted]@"), "extra colon remained:\n{cleaned}");
+        assert!(cleaned.contains(r#""theme":"kuro""#));
         assert!(cleaned.contains("OK"));
-        assert!(cleaned.contains("dav.example.com/dav"));
     }
 }

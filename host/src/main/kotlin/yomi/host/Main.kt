@@ -254,6 +254,7 @@ class Host {
                 ds.enabled = req.boolOrNull("enabled") ?: false
                 ds.quality = (req.intOrNull("quality") ?: 65).coerceIn(40, 90)
                 ds.proxyPrefix = req.s("proxy").orEmpty()
+                ds.allowHttpProxy = req.boolOrNull("allowHttp") ?: false
                 JsonPrimitive(true)
             }
             else -> throw IllegalArgumentException("unknown op")

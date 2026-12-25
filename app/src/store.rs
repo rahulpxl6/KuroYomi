@@ -1159,6 +1159,31 @@ pub struct Prefs {
 }
 
 impl Prefs {
+    /// Returns a privacy-safe copy of preferences for diagnostic bundle export.
+    pub fn redacted_for_diag(&self) -> Self {
+        let mut p = self.clone();
+        p.webdav_pass.clear();
+        p.gdrive_token.clear();
+        p.self_hosted_key.clear();
+        p.cbz_password.clear();
+        p.mangadex_refresh_token.clear();
+        p.privacy_pin_hash.clear();
+        p.webdav_url.clear();
+        p.webdav_user.clear();
+        p.self_hosted_url.clear();
+        p.self_hosted_user.clear();
+        p.doh_url.clear();
+        p.data_saver_proxy.clear();
+        p.download_dir.clear();
+        p.auto_backup_dir.clear();
+        p.local_dir.clear();
+        p.discord_client_id.clear();
+        p.trusted_extensions.clear();
+        p.library_options.recent_sources.clear();
+        p.library_options.recent_global_searches.clear();
+        p
+    }
+
     pub fn toggle_pin(&mut self, pkg: &str) {
         match self.pinned.iter().position(|p| p == pkg) {
             Some(i) => _ = self.pinned.remove(i),
@@ -4129,4 +4154,37 @@ fn is_visible_combines_nsfw_and_hidden_categories_consistently() {
     assert!(!store.in_visible_library(Area::Library, "nsfw-src", "/nsrc"));
     assert!(!store.in_visible_library(Area::Library, "safe", "/out"));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(test)]
+#[test]
+fn redacted_for_diag_strips_secrets_hosts_paths_recents_and_ids() {
+    let mut p = Prefs::default();
+    p.webdav_pass = "secret_pw_91".into();
+    p.gdrive_token = "secret_gt_92".into();
+    p.self_hosted_key = "secret_sk_93".into();
+    p.cbz_password = "secret_cp_94".into();
+    p.mangadex_refresh_token = "secret_mr_95".into();
+    p.privacy_pin_hash = "secret_ph_96".into();
+    p.webdav_url = "https://private.dav".into();
+    p.webdav_user = "alice_user".into();
+    p.self_hosted_url = "https://komga.local".into();
+    p.self_hosted_user = "bob_user".into();
+    p.doh_url = "https://dns.private/query".into();
+    p.data_saver_proxy = "https://proxy.private/".into();
+    p.download_dir = r"C:\Users\Alice\Downloads".into();
+    p.auto_backup_dir = r"C:\Users\Alice\Backups".into();
+    p.local_dir = r"C:\Users\Alice\Manga".into();
+    p.discord_client_id = "123456789".into();
+    p.trusted_extensions = vec!["eu.kanade.test".into()];
+    p.library_options.recent_sources = vec!["src1_recent".into()];
+    p.library_options.recent_global_searches = vec!["secret query".into()];
+    let j = serde_json::to_string(&p.redacted_for_diag()).unwrap();
+    for needle in [
+        "secret_pw_91", "secret_gt_92", "secret_sk_93", "secret_cp_94", "secret_mr_95", "secret_ph_96",
+        "private.dav", "alice_user", "komga.local", "bob_user",
+        "dns.private", "proxy.private", "Alice", "123456789", "eu.kanade.test", "src1_recent", "secret query",
+    ] {
+        assert!(!j.contains(needle), "leaked `{needle}` in redacted prefs:\n{j}");
+    }
 }

@@ -3350,6 +3350,7 @@ impl Settings {
                 let qr_view = match crate::qr::encode(&payload) {
                     Ok(mat) => {
                         let cell = 4.0f32;
+                        let quiet = 4.0 * cell;
                         let side = mat.size as f32 * cell;
                         let rows = (0..mat.size).map(|y| {
                             div().flex().children((0..mat.size).map(|x| {
@@ -3357,10 +3358,10 @@ impl Settings {
                             }))
                         });
                         div()
-                            .p(u(10.))
+                            .p(gpui::px(quiet))
                             .rounded(u(8.))
                             .bg(rgb(0xFFFFFF))
-                            .w(gpui::px(side + 20.))
+                            .w(gpui::px(side + 2.0 * quiet))
                             .flex()
                             .flex_col()
                             .children(rows)
@@ -4297,13 +4298,7 @@ impl Settings {
                         "host_heap_mb": this.store.read(cx).prefs().host_heap_mb,
                     })
                     .to_string();
-                    let mut p = this.store.read(cx).prefs().clone();
-                    p.webdav_pass.clear();
-                    p.gdrive_token.clear();
-                    p.self_hosted_key.clear();
-                    p.cbz_password.clear();
-                    p.mangadex_refresh_token.clear();
-                    p.privacy_pin_hash.clear();
+                    let p = this.store.read(cx).prefs().redacted_for_diag();
                     let p_json = serde_json::to_string_pretty(&p).unwrap_or_default();
                     cx.spawn(async move |this, cx| {
                         let Ok(Ok(Some(path))) = rx.await else { return };

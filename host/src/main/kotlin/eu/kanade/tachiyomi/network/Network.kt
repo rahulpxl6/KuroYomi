@@ -244,28 +244,59 @@ class DataSaverInterceptor : okhttp3.Interceptor {
     var quality: Int = 65
     @Volatile
     var proxyPrefix: String = ""
+    @Volatile
+    var allowHttpProxy: Boolean = false
+
+    private fun isLoopback(host: String): Boolean {
+        val h = host.lowercase(java.util.Locale.ROOT)
+        return h == "localhost" || h.startsWith("127.") || h == "::1"
+    }
+
+    internal fun buildProxyRequest(req: Request): Request? {
+        if (!enabled || req.method != "GET") return null
+        if (isLoopback(req.url.host)) return null
+        val accept = req.header("Accept").orEmpty().lowercase(java.util.Locale.ROOT)
+        val path = req.url.encodedPath.lowercase(java.util.Locale.ROOT)
+        val looksImage = accept.contains("image/") ||
+            path.endsWith(".jpg") || path.endsWith(".jpeg") || path.endsWith(".png") ||
+            path.endsWith(".webp") || path.endsWith(".avif") || path.endsWith(".jxl") ||
+            path.endsWith(".gif") || path.endsWith(".bmp")
+        if (!looksImage) return null
+        val prefix = proxyPrefix.trim()
+        if (prefix.isEmpty()) return null
+        val lowerPrefix = prefix.lowercase(java.util.Locale.ROOT)
+        val schemeOk = lowerPrefix.startsWith("https://") || (allowHttpProxy && lowerPrefix.startsWith("http://"))
+        if (!schemeOk) return null
+        val target = req.url.toString()
+        if (target.startsWith(prefix)) return null
+        val encoded = java.net.URLEncoder.encode(target, "UTF-8")
+        val q = quality.coerceIn(40, 90).toString()
+        val rewritten = if (prefix.contains("{url}")) {
+            prefix.replace("{url}", encoded).replace("{q}", q)
+        } else {
+            val sep = if (prefix.contains('?')) '&' else '?'
+            "$prefix${sep}url=$encoded&q=$q&output=webp"
+        }
+        val rewrittenUrl = rewritten.toHttpUrlOrNull() ?: return null
+        if (rewrittenUrl.scheme != "https" && !(allowHttpProxy && rewrittenUrl.scheme == "http")) return null
+        val builder = req.newBuilder().url(rewrittenUrl)
+        val sameOrigin = rewrittenUrl.scheme == req.url.scheme &&
+            rewrittenUrl.host.equals(req.url.host, ignoreCase = true) &&
+            rewrittenUrl.port == req.url.port
+        if (!sameOrigin) {
+            builder
+                .removeHeader("Cookie")
+                .removeHeader("Authorization")
+                .removeHeader("Proxy-Authorization")
+                .removeHeader("Referer")
+        }
+        return builder.build()
+    }
 
     override fun intercept(chain: okhttp3.Interceptor.Chain): okhttp3.Response {
         val req = chain.request()
-        if (!enabled || req.method != "GET") return chain.proceed(req)
-        val accept = req.header("Accept").orEmpty()
-        val path = req.url.encodedPath.lowercase()
-        val looksImage = accept.contains("image/") ||
-            path.endsWith(".jpg") || path.endsWith(".jpeg") || path.endsWith(".png") || path.endsWith(".webp")
-        if (!looksImage) return chain.proceed(req)
-        val prefix = proxyPrefix.trim()
-        if (prefix.isEmpty() || !prefix.startsWith("http")) return chain.proceed(req)
-        val target = req.url.toString()
-        if (target.startsWith(prefix)) return chain.proceed(req)
-        val rewritten = if (prefix.contains("{url}")) {
-            prefix.replace("{url}", java.net.URLEncoder.encode(target, "UTF-8"))
-                .replace("{q}", quality.coerceIn(40, 90).toString())
-        } else {
-            val sep = if (prefix.contains('?')) '&' else '?'
-            "$prefix${sep}url=${java.net.URLEncoder.encode(target, "UTF-8")}&q=${quality.coerceIn(40, 90)}&output=webp"
-        }
+        val next = buildProxyRequest(req) ?: return chain.proceed(req)
         return runCatching {
-            val next = req.newBuilder().url(rewritten).build()
             val res = chain.proceed(next)
             if (res.isSuccessful) res else {
                 res.close()
