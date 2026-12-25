@@ -4338,8 +4338,24 @@ impl Settings {
                                                             }).await;
                                                             let _ = this.update(cx, |this, cx| {
                                                                 this.update_installing = false;
-                                                                this.update_install_note = res.unwrap_or_else(|e| e);
-                                                                cx.notify();
+                                                                match res {
+                                                                    Ok(crate::update::InstallOutcome::StagedRestart(msg)) => {
+                                                                        crate::diag::record(2, "update", &msg);
+                                                                        this.update_install_note = msg;
+                                                                        cx.notify();
+                                                                        cx.quit();
+                                                                    }
+                                                                    Ok(crate::update::InstallOutcome::DownloadedOnly(msg)) => {
+                                                                        crate::diag::record(2, "update", &msg);
+                                                                        this.update_install_note = msg;
+                                                                        cx.notify();
+                                                                    }
+                                                                    Err(e) => {
+                                                                        crate::diag::record(0, "update", &e);
+                                                                        this.update_install_note = e;
+                                                                        cx.notify();
+                                                                    }
+                                                                }
                                                             });
                                                         }).detach();
                                                     })),

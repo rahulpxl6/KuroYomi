@@ -1609,7 +1609,7 @@ impl Reader {
                     .await
             }
             .await;
-            if std::env::var_os("NANO_DEMO").is_some() {
+            if crate::demo().is_some() {
                 eprintln!("loaded page {i}: {}", if result.is_ok() { "ok" } else { "failed" });
             }
             let _ = this.update(cx, |this, cx| {

@@ -985,7 +985,7 @@ pub(crate) mod native {
         window.add(&vbox);
         window.show_all();
         let wv = b.build_gtk(&vbox)?;
-        if std::env::var_os("NANO_WV_DEBUG").is_some() {
+        if super::wv_debug_enabled() {
             wv.webview().connect_resource_load_started(|_, resource, _| {
                 let uri = resource.uri().map(|u| u.to_string()).unwrap_or_default();
                 let u = uri.clone();
@@ -1214,10 +1214,14 @@ pub fn read_page(wv: &wry::WebView, js: &str, done: impl Fn(String) + Send + 'st
     let _ = wv.evaluate_script_with_callback(js, done);
 }
 
-/// With NANO_WV_DEBUG set, logs a message with seconds since the first one, to see gaps between requests.
+fn wv_debug_enabled() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("NANO_WV_DEBUG").is_some()
+}
+
+/// With NANO_WV_DEBUG set in debug builds, logs a message with seconds since the first one, to see gaps between requests.
 fn debug(dir: &str, text: &str) {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    if std::env::var_os("NANO_WV_DEBUG").is_some() {
+    if wv_debug_enabled() {
         let t = START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64();
         eprintln!("[{t:9.3}] {dir} {}", truncate(text, 300));
     }

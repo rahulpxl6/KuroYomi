@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// Extensions installed before repos could be added came from keiyoushi, signed with this.
 const OLD_KEY: &str = "9add655a78e96c4ec7a53ef89dccb557cb5d767489fac5e785d671a5a75d4da2";
@@ -77,16 +78,64 @@ fn split_sites(sources: &[(String, String)]) -> Vec<String> {
     if split { sites } else { vec![] }
 }
 
-/// Extension icons come from a public CDN, not through a source.
-pub fn fetch_icon(url: &str) -> Result<Vec<u8>, String> {
-    if !url.starts_with("http") {
-        return std::fs::read(url).map_err(|e| format!("{url}: {e}"));
+fn parse_url_scheme(raw: &str) -> Option<(&'static str, &str)> {
+    let url = raw.trim();
+    if url.is_empty() || url.chars().any(|c| c.is_whitespace() || c.is_control() || c == '\\') {
+        return None;
     }
-    let mut req = ureq::get(url);
+    let (scheme, rest) = if let Some(r) = url.get(..7).filter(|s| s.eq_ignore_ascii_case("http://")).map(|_| &url[7..]) {
+        ("http", r)
+    } else if let Some(r) = url.get(..8).filter(|s| s.eq_ignore_ascii_case("https://")).map(|_| &url[8..]) {
+        ("https", r)
+    } else {
+        return None;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    let host = if authority.starts_with('[') {
+        let end = authority.find(']')?;
+        let inner = &authority[1..end];
+        let after = &authority[end + 1..];
+        if inner.is_empty() || (!after.is_empty() && !after.starts_with(':')) {
+            return None;
+        }
+        inner
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    if host.is_empty() || host.contains("..") {
+        return None;
+    }
+    Some((scheme, url))
+}
+
+fn is_http_url(raw: &str) -> bool {
+    parse_url_scheme(raw).is_some()
+}
+
+fn is_https_url(raw: &str) -> bool {
+    matches!(parse_url_scheme(raw), Some(("https", _)))
+}
+
+/// Extension icons come from a public HTTP(S) CDN, never from the local filesystem.
+pub fn fetch_icon(url: &str) -> Result<Vec<u8>, String> {
+    let Some((scheme, clean)) = parse_url_scheme(url) else {
+        return Err(format!("Refusing non-HTTP icon URL: {url}"));
+    };
+    let agent = ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .https_only(scheme == "https")
+            .timeout_connect(Some(Duration::from_secs(10)))
+            .timeout_global(Some(Duration::from_secs(20)))
+            .build(),
+    );
+    let mut req = agent.get(clean);
     if let Some(ua) = crate::custom_user_agent() {
         req = req.header("User-Agent", ua);
     }
-    let mut res = req.call().map_err(|e| format!("{url}: {e}"))?;
+    let mut res = req.call().map_err(|e| format!("{clean}: {e}"))?;
     res.body_mut().with_config().limit(1024 * 1024).read_to_vec().map_err(|e| e.to_string())
 }
 
@@ -100,15 +149,56 @@ fn index_url(input: &str) -> String {
     format!("{base}/index.json")
 }
 
+fn is_hex64(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn is_windows_reserved(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9" | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+    )
+}
+
+fn is_valid_pkg(pkg: &str) -> bool {
+    !pkg.is_empty()
+        && pkg.len() <= 200
+        && !pkg.starts_with('.')
+        && !pkg.ends_with('.')
+        && !pkg.contains("..")
+        && pkg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_')
+        && !is_windows_reserved(pkg)
+}
+
+fn sanitize_version(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 100
+        || trimmed.starts_with('.')
+        || trimmed.ends_with('.')
+        || trimmed.contains("..")
+        || trimmed.contains(['/', '\\', ':', '\0'])
+        || is_windows_reserved(trimmed)
+    {
+        return Err("Invalid extension version".into());
+    }
+    let clean = trimmed.replace('-', "_");
+    if !clean.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'+') {
+        return Err("Invalid extension version".into());
+    }
+    Ok(clean)
+}
+
 /// Reads a repo for the first time and remembers the key it's signed with.
 pub fn add_repo(input: &str) -> Result<Repo, String> {
     let url = index_url(input);
-    if !url.starts_with("https://") {
+    if !is_https_url(&url) {
         return Err("Repo addresses start with https://".into());
     }
     let text = get(&url)?.into_string()?;
     let index: Value = serde_json::from_str(&text).map_err(|_| format!("{url} isn't a repo index"))?;
-    let key = index["signingKey"].as_str().filter(|k| k.len() == 64).ok_or("This repo doesn't list a signing key")?.to_lowercase();
+    let key = index["signingKey"].as_str().filter(|k| is_hex64(k)).ok_or("This repo doesn't list a valid signing key")?.to_lowercase();
     let name = index["name"].as_str().unwrap_or("Repo").to_string();
     let list = parse_index(&text, &key)?;
     if list.is_empty() {
@@ -234,18 +324,29 @@ fn parse_index(text: &str, key: &str) -> Result<Vec<Ext>, String> {
             if langs.len() > 3 {
                 langs = vec!["all".into()];
             }
+            let pkg = e["packageName"].as_str()?.trim();
+            if !is_valid_pkg(pkg) {
+                return None;
+            }
+            let version = sanitize_version(e["versionName"].as_str()?).ok()?;
+            let jar_url = e["resources"]["jarUrl"].as_str()?.trim();
+            if !is_https_url(jar_url) {
+                return None;
+            }
+            let raw_icon = e["resources"]["iconUrl"].as_str().unwrap_or_default().trim();
+            let icon_url = if is_http_url(raw_icon) { raw_icon.to_string() } else { String::new() };
             Some(Ext {
-                pkg: e["packageName"].as_str()?.to_string(),
+                pkg: pkg.to_string(),
                 name: e["name"].as_str()?.trim_start_matches("Tachiyomi: ").to_string(),
-                version: e["versionName"].as_str().unwrap_or("0").to_string(),
+                version,
                 langs,
                 nsfw: e["contentWarning"] == "CONTENT_WARNING_NSFW",
                 mixed: e["contentWarning"] == "CONTENT_WARNING_MIXED",
                 source_ids: e["sources"].as_array()?.iter().filter_map(|s| s["id"].as_str().map(str::to_string)).collect(),
                 sites: split_sites(&pairs),
                 site: None,
-                icon_url: e["resources"]["iconUrl"].as_str().unwrap_or_default().to_string(),
-                jar_url: e["resources"]["jarUrl"].as_str()?.to_string(),
+                icon_url,
+                jar_url: jar_url.to_string(),
                 key: key.to_string(),
             })
         })
@@ -259,6 +360,12 @@ fn dir(data_dir: &Path) -> PathBuf {
 
 /// Downloads the jar unless this version is already here, and removes older versions.
 pub fn install(ext: &Ext, data_dir: &Path) -> Result<PathBuf, String> {
+    if !is_https_url(&ext.jar_url) {
+        return Err("Refusing non-HTTPS extension download URL.".into());
+    }
+    if !is_hex64(&ext.key) {
+        return Err("Refusing extension with an invalid signing key.".into());
+    }
     let jar = jar_path(data_dir, &ext.pkg, &ext.version)?;
     if !jar.exists() {
         let bytes = get(&ext.jar_url)?.into_bytes()?;
@@ -280,12 +387,12 @@ pub fn local_from(path: PathBuf, info: &Value) -> Result<Local, String> {
     let text = |k: &str| info[k].as_str().unwrap_or_default().to_string();
     let (pkg, key) = (text("pkg"), text("key"));
     let name = Some(text("name")).filter(|n| !n.is_empty()).unwrap_or_else(|| pkg.rsplit('.').next().unwrap_or(&pkg).to_string());
-    // The file name is `<package>-<version>.jar`, so neither may hold a dash.
-    let version = text("version").replace(['-', '/', '\\'], "_");
-    if pkg.is_empty() || key.len() != 64 || !pkg.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_') {
+    // The file name is `<package>-<version>.jar`, so neither may hold a dash or traversal characters.
+    let version = sanitize_version(&text("version")).map_err(|_| "This jar doesn't look like an extension")?;
+    if !is_valid_pkg(&pkg) || !is_hex64(&key) {
         return Err("This jar doesn't look like an extension".into());
     }
-    Ok(Local { path, pkg, name, version, key })
+    Ok(Local { path, pkg, name, version, key: key.to_lowercase() })
 }
 
 /// The icon is a URL or a file.
@@ -303,9 +410,21 @@ pub fn install_local(local: &Local, icon: &str, data_dir: &Path) -> Result<PathB
 }
 
 fn jar_path(data_dir: &Path, pkg: &str, version: &str) -> Result<PathBuf, String> {
+    if !is_valid_pkg(pkg) {
+        return Err("Invalid extension package name".into());
+    }
+    if version.contains('-') {
+        return Err("Invalid extension version".into());
+    }
+    let clean_ver = sanitize_version(version)?;
     let dir = dir(data_dir);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    Ok(dir.join(format!("{pkg}-{version}.jar")))
+    let file_name = format!("{pkg}-{clean_ver}.jar");
+    let path = dir.join(&file_name);
+    if path.parent() != Some(dir.as_path()) || path.file_name().and_then(|f| f.to_str()) != Some(file_name.as_str()) {
+        return Err("Extension path escapes extensions directory".into());
+    }
+    Ok(path)
 }
 
 fn write_jar(jar: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -393,8 +512,12 @@ fn package_of(file: &str) -> Option<String> {
 
 /// A key other than the pinned one means the repo changed hands or was tampered with.
 fn check_key(listed: Option<&str>, pinned: &str) -> Result<(), String> {
+    if !is_hex64(pinned) {
+        return Err("pinned signing key is invalid".into());
+    }
     match listed {
-        Some(k) if k.eq_ignore_ascii_case(pinned) => Ok(()),
+        Some(k) if is_hex64(k) && k.eq_ignore_ascii_case(pinned) => Ok(()),
+        Some(k) if !is_hex64(k) => Err("repo index has an invalid signingKey".into()),
         Some(k) => Err(format!(
             "this repo now lists a different signing key ({k}), so nothing from it will be installed. \
              It may have changed hands or been tampered with. Remove and re-add it only if you trust the new key."
@@ -404,7 +527,17 @@ fn check_key(listed: Option<&str>, pinned: &str) -> Result<(), String> {
 }
 
 fn get(url: &str) -> Result<Body, String> {
-    let mut req = ureq::get(url);
+    if !is_https_url(url) {
+        return Err(format!("Refusing non-HTTPS URL: {url}"));
+    }
+    let agent = ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .https_only(true)
+            .timeout_connect(Some(Duration::from_secs(15)))
+            .timeout_global(Some(Duration::from_secs(60)))
+            .build(),
+    );
+    let mut req = agent.get(url);
     if let Some(ua) = crate::custom_user_agent() {
         req = req.header("User-Agent", ua);
     }
@@ -585,6 +718,55 @@ mod tests {
         assert!(split_sites(&src(&[("en", "MangaToon"), ("es", "MangaToon"), ("fr", "MangaToon")])).is_empty());
         assert!(split_sites(&src(&[("en", "Site"), ("es", "Sitio")])).is_empty());
         assert_eq!(site_of("Shadow Manga (+18)"), "Shadow Manga (+18)");
+    }
+
+    #[test]
+    fn blocks_local_and_malformed_icon_urls() {
+        for bad in [
+            r"C:\Windows\System32\drivers\etc\hosts",
+            "/etc/passwd",
+            r"\\attacker\share\icon.png",
+            "file:///etc/passwd",
+            "httpfoo://evil.example/icon.png",
+            "https://user@evil.example/icon.png",
+            "https://evil.example/icon.png\nX-Injected: 1",
+            "",
+        ] {
+            assert!(!is_http_url(bad), "expected reject for {bad}");
+            assert!(fetch_icon(bad).is_err(), "fetch_icon must reject {bad}");
+        }
+        assert!(is_http_url("http://cdn.example/icon.png"));
+        assert!(is_http_url("https://cdn.example/icon.png"));
+        assert!(is_https_url("https://cdn.example/icon.png"));
+        assert!(!is_https_url("http://cdn.example/icon.png"));
+    }
+
+    #[test]
+    fn rejects_traversal_reserved_and_insecure_repo_entries() {
+        let index = serde_json::json!({
+            "signingKey": OLD_KEY,
+            "extensionList": { "extensions": [
+                { "name": "BadPkg", "packageName": "../evil", "versionName": "1.0", "resources": { "jarUrl": "https://x/a.jar" }, "sources": [{ "language": "en", "name": "A" }] },
+                { "name": "BadVer", "packageName": "a.ok", "versionName": "../1.0", "resources": { "jarUrl": "https://x/a.jar" }, "sources": [{ "language": "en", "name": "A" }] },
+                { "name": "EmptyVer", "packageName": "a.ok2", "versionName": "", "resources": { "jarUrl": "https://x/a.jar" }, "sources": [{ "language": "en", "name": "A" }] },
+                { "name": "Reserved", "packageName": "CON", "versionName": "1.0", "resources": { "jarUrl": "https://x/a.jar" }, "sources": [{ "language": "en", "name": "A" }] },
+                { "name": "HttpJar", "packageName": "a.http", "versionName": "1.0", "resources": { "jarUrl": "http://x/a.jar" }, "sources": [{ "language": "en", "name": "A" }] },
+                { "name": "Good", "packageName": "a.good", "versionName": "1.2-beta", "resources": { "jarUrl": "https://x/g.jar", "iconUrl": "/etc/passwd" }, "sources": [{ "language": "en", "name": "G" }] }
+            ]}
+        });
+        let list = parse_index(&index.to_string(), OLD_KEY).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].pkg, "a.good");
+        assert_eq!(list[0].version, "1.2_beta");
+        assert_eq!(list[0].icon_url, "", "local icon path in repo index must be stripped");
+
+        let bad_key = "zz".repeat(32);
+        assert!(check_key(Some(&bad_key), &bad_key).is_err());
+        assert!(local_from(PathBuf::from("x.jar"), &serde_json::json!({ "pkg": "a.b", "version": "../1", "key": OLD_KEY })).is_err());
+        assert!(local_from(PathBuf::from("x.jar"), &serde_json::json!({ "pkg": "a.b", "version": "1.0", "key": bad_key })).is_err());
+        assert!(jar_path(Path::new("."), "a.b", "1.0/../../x").is_err());
+        assert!(jar_path(Path::new("."), "a.b", "1.0-beta").is_err());
+        assert!(get("http://insecure.example/index.json").is_err());
     }
 
     #[test]

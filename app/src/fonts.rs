@@ -78,7 +78,12 @@ pub fn load(cx: &App) {
     let new: Vec<(PathBuf, Vec<u8>)> = entries
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "ttf" || x == "otf") && !loaded.contains(p))
+        .filter(|p| {
+            p.extension()
+                .and_then(|x| x.to_str())
+                .is_some_and(|x| x.eq_ignore_ascii_case("ttf") || x.eq_ignore_ascii_case("otf"))
+                && !loaded.contains(p)
+        })
         .filter_map(|p| std::fs::read(&p).ok().map(|b| (p, b)))
         .collect();
     if new.is_empty() {
@@ -91,49 +96,189 @@ pub fn load(cx: &App) {
     }
 }
 
-fn faces(css: &str) -> Vec<(u32, String)> {
-    css.split("@font-face")
-        .skip(1)
-        .filter_map(|block| {
-            let weight = block.split("font-weight:").nth(1)?.trim_start().split(';').next()?.trim().parse().ok()?;
-            let url = block.split("url(").nth(1)?.split(')').next()?.to_string();
-            Some((weight, url))
-        })
-        .collect()
+#[derive(Clone, Debug, PartialEq)]
+struct Face {
+    weight: String,
+    url: String,
+    ext: &'static str,
+    subset: Option<String>,
+}
+
+fn is_windows_reserved(s: &str) -> bool {
+    let up = s.to_ascii_uppercase();
+    matches!(
+        up.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9" | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+    )
+}
+
+fn sanitize_font_stem(name: &str) -> Result<String, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.contains("..") || trimmed.contains(['/', '\\', ':', '\0']) || trimmed.chars().any(char::is_control) {
+        return Err("Invalid font family name".into());
+    }
+    let stem: String = trimmed.chars().filter(|c| c.is_alphanumeric()).take(80).collect();
+    if stem.is_empty() || is_windows_reserved(&stem) {
+        return Err("Invalid font family name".into());
+    }
+    Ok(stem)
+}
+
+fn url_encode_query(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn font_ext(url: &str) -> Option<&'static str> {
+    let path = url.split(['?', '#']).next().unwrap_or(url).to_ascii_lowercase();
+    if path.ends_with(".woff2") {
+        None
+    } else if path.ends_with(".otf") {
+        Some("otf")
+    } else if path.ends_with(".ttf") {
+        Some("ttf")
+    } else {
+        // Legacy Google Fonts URLs occasionally omit an extension; reject explicit unknown formats only.
+        Some("ttf")
+    }
+}
+
+fn is_https_font_url(url: &str) -> bool {
+    let u = url.trim();
+    u.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+        && !u.contains('@')
+        && !u.contains('\\')
+        && !u.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+fn parse_weight(block: &str) -> Option<String> {
+    let raw = block.split("font-weight:").nth(1)?.trim_start().split([';', '}']).next()?.trim();
+    let nums: Vec<u32> = raw.split_whitespace().filter_map(|p| p.parse::<u32>().ok()).collect();
+    match nums.as_slice() {
+        [single] => Some(single.to_string()),
+        [start, end, ..] => Some(format!("{start}_{end}")),
+        [] => None,
+    }
+}
+
+fn faces(css: &str) -> Vec<Face> {
+    let mut out = Vec::new();
+    let mut parts = css.split("@font-face");
+    let mut prev = parts.next().unwrap_or("");
+    for block in parts {
+        let subset = prev
+            .rsplit_once("/*")
+            .and_then(|(_, tail)| tail.split_once("*/"))
+            .map(|(comment, _)| {
+                comment
+                    .trim()
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' })
+                    .collect::<String>()
+                    .trim_matches('_')
+                    .to_string()
+            })
+            .filter(|s| !s.is_empty());
+        let range_tag = block
+            .split("unicode-range:")
+            .nth(1)
+            .and_then(|s| s.split([';', '}']).next())
+            .map(|r| format!("{:08x}", (crate::fnv(r.trim()) & 0xffff_ffff) as u32));
+        if let (Some(weight), Some(raw_url)) = (parse_weight(block), block.split("url(").nth(1).and_then(|s| s.split(')').next())) {
+            let lower_block = block.to_ascii_lowercase();
+            let is_woff2_fmt = lower_block.contains("format('woff2')") || lower_block.contains("format(\"woff2\")");
+            let url = raw_url.trim().trim_matches(['\'', '"']).to_string();
+            if !is_woff2_fmt && is_https_font_url(&url)
+                && let Some(ext) = font_ext(&url)
+            {
+                out.push(Face { weight, url, ext, subset: subset.or(range_tag) });
+            }
+        }
+        prev = block;
+    }
+    out
+}
+
+fn face_filename(stem: &str, face: &Face, count_for_weight: usize, index_in_weight: usize) -> String {
+    if count_for_weight <= 1 {
+        format!("{stem}-{}.{}", face.weight, face.ext)
+    } else if let Some(sub) = face.subset.as_deref().filter(|s| !s.is_empty()) {
+        format!("{stem}-{}-{sub}-{index_in_weight}.{}", face.weight, face.ext)
+    } else {
+        format!("{stem}-{}-{index_in_weight}.{}", face.weight, face.ext)
+    }
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let tmp = path.with_extension("part");
+    if let Err(e) = std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, path)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
+    Ok(())
 }
 
 pub fn download(name: &str) -> Result<usize, String> {
-    let agent = ureq::Agent::new_with_config(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(30))).build());
-    let ua = crate::custom_user_agent();
-    let family = name.replace(' ', "+");
-    // Not every family has every weight
-    let css = [format!("{family}:400,500,600,700"), family]
+    let stem = sanitize_font_stem(name)?;
+    // Force a non-WOFF2 User-Agent so Google Fonts serves TTF/OTF files GPUI can load.
+    const FONT_UA: &str = "NanoYomiPlus/1.0";
+    let agent = ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .https_only(true)
+            .timeout_connect(Some(Duration::from_secs(15)))
+            .timeout_global(Some(Duration::from_secs(30)))
+            .build(),
+    );
+    let encoded = url_encode_query(name.trim());
+    // Not every family has every weight.
+    let css = [format!("{encoded}:400,500,600,700"), encoded]
         .iter()
         .find_map(|f| {
-            let mut req = agent.get(format!("https://fonts.googleapis.com/css?family={f}"));
-            if let Some(u) = &ua {
-                req = req.header("User-Agent", u);
-            }
-            req.call().ok()
+            agent
+                .get(format!("https://fonts.googleapis.com/css?family={f}"))
+                .header("User-Agent", FONT_UA)
+                .call()
+                .ok()
         })
         .ok_or("couldn't reach Google Fonts")?
         .body_mut()
+        .with_config()
+        .limit(2 * 1024 * 1024)
         .read_to_string()
         .map_err(|e| e.to_string())?;
     let faces = faces(&css);
     if faces.is_empty() {
-        return Err("Google Fonts has no family by that name".into());
+        return Err("Google Fonts has no TTF/OTF family by that name".into());
     }
     std::fs::create_dir_all(dir()).map_err(|e| e.to_string())?;
-    for (weight, url) in &faces {
-        let mut req = agent.get(url);
-        if let Some(u) = &ua {
-            req = req.header("User-Agent", u);
-        }
-        let bytes = req.call().map_err(|e| e.to_string())?.body_mut().read_to_vec().map_err(|e| e.to_string())?;
-        let ext = if url.contains(".woff2") { "woff2" } else if url.contains(".otf") { "otf" } else { "ttf" };
-        let file = dir().join(format!("{}-{weight}.{ext}", name.replace(' ', "")));
-        std::fs::write(file, bytes).map_err(|e| e.to_string())?;
+    let mut totals: HashMap<String, usize> = HashMap::new();
+    for f in &faces {
+        *totals.entry(f.weight.clone()).or_default() += 1;
+    }
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for face in &faces {
+        let idx = seen.entry(face.weight.clone()).or_default();
+        let this_idx = *idx;
+        *idx += 1;
+        let bytes = agent
+            .get(&face.url)
+            .header("User-Agent", FONT_UA)
+            .call()
+            .map_err(|e| e.to_string())?
+            .body_mut()
+            .with_config()
+            .limit(20 * 1024 * 1024)
+            .read_to_vec()
+            .map_err(|e| e.to_string())?;
+        let file = dir().join(face_filename(&stem, face, totals[&face.weight], this_idx));
+        write_atomic(&file, &bytes)?;
     }
     Ok(faces.len())
 }
@@ -157,9 +302,28 @@ mod tests {
     }
 
     #[test]
-    fn reads_weights_and_urls_from_google_css() {
-        let css = "@font-face {\n  font-weight: 400;\n  src: url(https://x/a.ttf) format('truetype');\n}\n@font-face {\n  font-weight: 700;\n  src: url(https://x/b.ttf) format('truetype');\n}";
-        assert_eq!(super::faces(css), vec![(400, "https://x/a.ttf".into()), (700, "https://x/b.ttf".into())]);
+    fn reads_weights_variable_ranges_subsets_and_skips_woff2() {
+        let css = "/* cyrillic */\n@font-face {\n  font-weight: 400 700;\n  src: url('https://fonts.gstatic.com/a.ttf') format('truetype');\n  unicode-range: U+0400-045F;\n}\n/* latin */\n@font-face {\n  font-weight: 400 700;\n  src: url(https://fonts.gstatic.com/b.otf?v=woff2) format('opentype');\n  unicode-range: U+0000-00FF;\n}\n@font-face {\n  font-weight: 400;\n  src: url(https://fonts.gstatic.com/c.woff2) format('woff2');\n}";
+        let parsed = super::faces(css);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].weight, "400_700");
+        assert_eq!(parsed[0].ext, "ttf");
+        assert_eq!(parsed[0].subset.as_deref(), Some("cyrillic"));
+        assert_eq!(parsed[1].ext, "otf", "query string containing woff2 must not confuse path extension");
+        assert_eq!(parsed[1].subset.as_deref(), Some("latin"));
+        let f0 = super::face_filename("Inter", &parsed[0], 2, 0);
+        let f1 = super::face_filename("Inter", &parsed[1], 2, 1);
+        assert_ne!(f0, f1, "different scripts sharing a weight must not overwrite each other");
+        assert!(super::installed(&[f0.to_lowercase()], "Inter"));
         assert!(super::faces("nope").is_empty());
+    }
+
+    #[test]
+    fn sanitizes_font_names_and_url_encodes_queries() {
+        assert!(super::sanitize_font_stem("../../etc/passwd").is_err());
+        assert!(super::sanitize_font_stem("CON").is_err());
+        assert!(super::sanitize_font_stem("   ").is_err());
+        assert_eq!(super::sanitize_font_stem("IBM Plex Sans").unwrap(), "IBMPlexSans");
+        assert_eq!(super::url_encode_query("A&B C+D"), "A%26B%20C%2BD");
     }
 }

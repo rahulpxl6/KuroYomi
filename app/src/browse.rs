@@ -131,8 +131,8 @@ impl Browse {
         let list = r.browsable(self.store.read(cx));
         let gone = self.source.as_ref().is_some_and(|s| !list.iter().any(|b| b.id == s.id));
         if gone || self.source.is_none() {
-            // NANO_DEMO_SOURCE=<name> starts on that source (for testing).
-            let wanted = std::env::var("NANO_DEMO_SOURCE").ok();
+            // NANO_DEMO_SOURCE=<name> starts on that source (debug builds only).
+            let wanted = if cfg!(debug_assertions) { std::env::var("NANO_DEMO_SOURCE").ok() } else { None };
             let first = list
                 .iter()
                 .find(|s| wanted.as_deref() == Some(s.name.as_str()))

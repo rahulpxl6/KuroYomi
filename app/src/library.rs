@@ -652,7 +652,7 @@ impl Library {
             }),
         ];
         let prefs = store.read(cx).prefs();
-        let display = if std::env::var("NANO_LIBRARY").as_deref() == Ok("list") {
+        let display = if cfg!(debug_assertions) && std::env::var("NANO_LIBRARY").as_deref() == Ok("list") {
             Display::List
         } else {
             Display::from_key(&prefs.library_display)

@@ -552,12 +552,26 @@ pub fn fnv(s: &str) -> u64 {
 }
 
 pub fn demo() -> Option<usize> {
-    std::env::var("NANO_DEMO").ok().map(|v| v.parse().unwrap_or(0))
+    #[cfg(debug_assertions)]
+    {
+        return std::env::var("NANO_DEMO").ok().map(|v| v.parse().unwrap_or(0));
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        None
+    }
 }
 
-/// NANO_DEMO_MODE picks a screen state for testing, empty when unset.
+/// NANO_DEMO_MODE picks a screen state for testing (debug builds only).
 pub fn demo_mode() -> String {
-    std::env::var("NANO_DEMO_MODE").unwrap_or_default()
+    #[cfg(debug_assertions)]
+    {
+        return std::env::var("NANO_DEMO_MODE").unwrap_or_default();
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        String::new()
+    }
 }
 
 /// Frees the GPU copies. Pass the window if you're inside one, since GPUI can't reach it while it's borrowed.
@@ -772,17 +786,21 @@ impl Root {
             "history" => Tab::History,
             _ => Tab::Library,
         };
-        // NANO_TAB=library|browse|extensions|history|settings|search starts on that tab (for testing).
-        let tab = match std::env::var("NANO_TAB").as_deref() {
-            Ok("library") => Tab::Library,
-            Ok("browse") => Tab::Browse,
-            Ok("extensions") => Tab::Extensions,
-            Ok("history") => Tab::History,
-            Ok("feed") => Tab::Feed,
-            Ok("stats") => Tab::Stats,
-            Ok("settings") => Tab::Settings,
-            Ok("search") => Tab::Search,
-            _ => tab,
+        // NANO_TAB=library|browse|extensions|history|settings|search starts on that tab (debug builds only).
+        let tab = if cfg!(debug_assertions) {
+            match std::env::var("NANO_TAB").as_deref() {
+                Ok("library") => Tab::Library,
+                Ok("browse") => Tab::Browse,
+                Ok("extensions") => Tab::Extensions,
+                Ok("history") => Tab::History,
+                Ok("feed") => Tab::Feed,
+                Ok("stats") => Tab::Stats,
+                Ok("settings") => Tab::Settings,
+                Ok("search") => Tab::Search,
+                _ => tab,
+            }
+        } else {
+            tab
         };
         let focus = cx.focus_handle();
         focus.focus(window, cx);
@@ -2099,7 +2117,8 @@ fn main() {
         })
         .detach();
 
-        // NANO_CHALLENGE_TEST=<url> opens the challenge window for a manual check.
+        // NANO_CHALLENGE_TEST=<url> opens the challenge window for a manual check (debug builds only).
+        #[cfg(debug_assertions)]
         if let Ok(url) = std::env::var("NANO_CHALLENGE_TEST") {
             let host = host.clone();
             cx.spawn(async move |cx| {
