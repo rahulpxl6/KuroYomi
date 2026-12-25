@@ -544,6 +544,31 @@ mod tests {
         assert_ne!(a, c);
         assert_ne!(a, d);
     }
+
+    #[test]
+    fn app_lock_helpers_require_method_and_backoff_exponentially() {
+        assert!(!super::can_lock_app("", false));
+        assert!(super::can_lock_app("pbkdf2-v1$...", false));
+        assert!(super::can_lock_app("", true));
+        assert_eq!(super::lock_backoff_secs(1), 0);
+        assert_eq!(super::lock_backoff_secs(3), 0);
+        assert_eq!(super::lock_backoff_secs(4), 5);
+        assert_eq!(super::lock_backoff_secs(5), 10);
+        assert_eq!(super::lock_backoff_secs(6), 20);
+        assert_eq!(super::lock_backoff_secs(20), 300);
+    }
+}
+
+fn can_lock_app(pin_hash: &str, hello_enabled: bool) -> bool {
+    !pin_hash.is_empty() || hello_enabled
+}
+
+fn lock_backoff_secs(failures: u32) -> u64 {
+    if failures < 4 {
+        0
+    } else {
+        (5u64.saturating_mul(1u64 << (failures - 4).min(6))).min(300)
+    }
 }
 
 /// FNV-1a, for file names that must stay the same across Rust versions (DefaultHasher can change).
@@ -671,6 +696,8 @@ struct Root {
     lock_pin: Entity<input::TextInput>,
     lock_err: String,
     lock_busy: bool,
+    lock_failures: u32,
+    lock_retry_at: Option<std::time::Instant>,
     host_handle: Arc<Host>,
     data_dir: PathBuf,
     focus: gpui::FocusHandle,
@@ -817,10 +844,13 @@ impl Root {
         cx.spawn({
             let store = store.clone();
             let library = library.clone();
-            async move |_, cx| {
+            async move |this, cx| {
                 loop {
                     cx.background_executor().timer(std::time::Duration::from_secs(60)).await;
-                    cx.update(|cx| {
+                    let keep = this.update(cx, |root, cx| {
+                        if root.locked {
+                            return;
+                        }
                         let now = store::now_ms();
                         let (bk_h, bk_last, up_h, up_last) = {
                             let p = store.read(cx).prefs();
@@ -829,7 +859,7 @@ impl Root {
                         if bk_h > 0 && now - bk_last >= (bk_h as i64) * 3_600_000 {
                             if let Ok((bytes, dir, keep)) = store.read(cx).prepare_auto_backup() {
                                 let store_bg = store.clone();
-                                cx.spawn(async move |cx| {
+                                cx.spawn(async move |_, cx| {
                                     let res = cx.background_executor().spawn(async move {
                                         store::Store::write_auto_backup(bytes, dir, keep)
                                     }).await;
@@ -853,7 +883,7 @@ impl Root {
                             && let Ok((bytes, _)) = store.read(cx).backup()
                         {
                             let store_wd = store.clone();
-                            cx.spawn(async move |cx| {
+                            cx.spawn(async move |_, cx| {
                                 let res = cx.background_executor().spawn(async move {
                                     let _ = webdav::head_etag(&wd_url, &wd_user, &wd_pass);
                                     webdav::upload(&wd_url, &wd_user, &wd_pass, bytes)
@@ -870,6 +900,9 @@ impl Root {
                             }).detach();
                         }
                     });
+                    if keep.is_err() {
+                        break;
+                    }
                 }
             }
         })
@@ -883,7 +916,7 @@ impl Root {
         cx.subscribe(&lock_pin, |this: &mut Root, _, _: &input::InputEvent, cx| this.unlock_with_pin(cx)).detach();
         let start_locked = {
             let p = store.read(cx).prefs();
-            p.app_lock_enabled && (!p.privacy_pin_hash.is_empty() || p.app_lock_hello)
+            p.app_lock_enabled && can_lock_app(&p.privacy_pin_hash, p.app_lock_hello)
         };
         let hello_auto = start_locked && store.read(cx).prefs().app_lock_hello;
         let mut root = Root {
@@ -929,6 +962,8 @@ impl Root {
             lock_pin,
             lock_err: String::new(),
             lock_busy: false,
+            lock_failures: 0,
+            lock_retry_at: None,
             host_handle,
             data_dir,
             focus,
@@ -942,7 +977,7 @@ impl Root {
                         return;
                     }
                     let p = this.store.read(cx).prefs();
-                    if p.app_lock_enabled && p.app_lock_idle_mins > 0 && (!p.privacy_pin_hash.is_empty() || p.app_lock_hello) {
+                    if p.app_lock_enabled && p.app_lock_idle_mins > 0 && can_lock_app(&p.privacy_pin_hash, p.app_lock_hello) {
                         let limit = std::time::Duration::from_secs(p.app_lock_idle_mins as u64 * 60);
                         if this.last_activity.elapsed() >= limit {
                             this.locked = true;
@@ -974,23 +1009,67 @@ impl Root {
         root
     }
 
+    fn touch_activity(&mut self) {
+        if !self.locked {
+            self.last_activity = std::time::Instant::now();
+        }
+    }
+
     fn unlock_with_pin(&mut self, cx: &mut Context<Self>) {
+        if self.lock_busy {
+            return;
+        }
+        if let Some(until) = self.lock_retry_at {
+            if let Some(rem) = until.checked_duration_since(std::time::Instant::now()) {
+                let secs = rem.as_secs().max(1);
+                self.lock_err = format!("Too many wrong attempts. Try again in {secs}s.");
+                return cx.notify();
+            }
+            self.lock_retry_at = None;
+        }
         let entered = self.lock_pin.read(cx).text.clone();
         let expected = self.store.read(cx).prefs().privacy_pin_hash.clone();
-        let (ok, needs_rehash) = store::verify_pin(&entered, &expected);
-        if ok {
-            if needs_rehash {
-                let upgraded = store::pin_hash(&entered);
-                self.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.privacy_pin_hash = upgraded));
-            }
-            self.locked = false;
-            self.lock_err.clear();
-            self.last_activity = std::time::Instant::now();
-            self.lock_pin.update(cx, |i, cx| i.clear(cx));
-        } else {
-            self.lock_err = "Incorrect PIN.".into();
-        }
+        self.lock_busy = true;
+        self.lock_err = "Verifying…".into();
         cx.notify();
+        cx.spawn(async move |this, cx| {
+            let (ok, upgraded) = cx
+                .background_executor()
+                .spawn(async move {
+                    let (ok, needs_rehash) = store::verify_pin(&entered, &expected);
+                    let upgraded = (ok && needs_rehash).then(|| security::try_pin_hash(&entered).ok()).flatten();
+                    (ok, upgraded)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.lock_busy = false;
+                if !this.locked {
+                    return;
+                }
+                if ok {
+                    if let Some(hash) = upgraded {
+                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.privacy_pin_hash = hash));
+                    }
+                    this.locked = false;
+                    this.lock_failures = 0;
+                    this.lock_retry_at = None;
+                    this.lock_err.clear();
+                    this.last_activity = std::time::Instant::now();
+                    this.lock_pin.update(cx, |i, cx| i.clear(cx));
+                } else {
+                    this.lock_failures = this.lock_failures.saturating_add(1);
+                    let wait = lock_backoff_secs(this.lock_failures);
+                    if wait > 0 {
+                        this.lock_retry_at = Some(std::time::Instant::now() + std::time::Duration::from_secs(wait));
+                        this.lock_err = format!("Incorrect PIN. Try again in {wait}s.");
+                    } else {
+                        this.lock_err = "Incorrect PIN.".into();
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn unlock_with_hello(&mut self, hwnd: Option<isize>, cx: &mut Context<Self>) {
@@ -1010,6 +1089,8 @@ impl Root {
                 match res {
                     security::HelloResult::Verified => {
                         this.locked = false;
+                        this.lock_failures = 0;
+                        this.lock_retry_at = None;
                         this.lock_err.clear();
                         this.last_activity = std::time::Instant::now();
                         this.lock_pin.update(cx, |i, cx| i.clear(cx));
@@ -1581,9 +1662,12 @@ impl Root {
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom_by(-0.1, cx)))
             .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.zoom_by(1. - zoom(), cx)))
             .on_action(cx.listener(|this, _: &LockApp, _, cx| {
-                this.locked = true;
-                this.lock_err.clear();
-                cx.notify();
+                let p = this.store.read(cx).prefs();
+                if can_lock_app(&p.privacy_pin_hash, p.app_lock_hello) {
+                    this.locked = true;
+                    this.lock_err.clear();
+                    cx.notify();
+                }
             }))
             .on_action(cx.listener(|this, _: &ApplyNetwork, _, cx| {
                 let p = this.store.read(cx).prefs().clone();
@@ -1608,13 +1692,19 @@ impl Root {
                     this.migrate = None;
                     cx.notify();
                 }
-            }));
+            }))
+            .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.touch_activity()))
+            .on_mouse_down(gpui::MouseButton::Right, cx.listener(|this, _, _, _| this.touch_activity()))
+            .on_mouse_move(cx.listener(|this, _, _, _| this.touch_activity()))
+            .on_scroll(cx.listener(|this, _, _, _| this.touch_activity()));
         if let Some((reader, _)) = &self.reader {
             return root
+                .capture_key_down(cx.listener(|this, _, _, _| this.touch_activity()))
                 .child(reader.clone())
                 .children(self.shortcuts_modal(cx))
                 .children(self.check.clone())
-                .children(self.ext_check.as_ref().map(|c| c.1.clone()));
+                .children(self.ext_check.as_ref().map(|c| c.1.clone()))
+                .children(self.lock_overlay(cx));
         }
         let screen: AnyElement = match self.tab {
             _ if self.migrate.is_some() => self.migrate.as_ref().unwrap().0.clone().into_any_element(),
@@ -1652,12 +1742,9 @@ impl Root {
             PANEL.store(0f32.to_bits(), Ordering::Relaxed);
         }
         root.track_focus(&self.focus)
-            .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, _| {
-                this.last_activity = std::time::Instant::now();
-            }))
             .child(self.sidebar(cx))
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
-                this.last_activity = std::time::Instant::now();
+                this.touch_activity();
                 if ev.keystroke.key != "escape" {
                     return;
                 }
@@ -1760,39 +1847,45 @@ impl Root {
                         ),
                 )
             })
-            .when(self.locked, |d| {
-                let hello_on = self.store.read(cx).prefs().app_lock_hello;
-                let has_pin = !self.store.read(cx).prefs().privacy_pin_hash.is_empty();
-                let pin_hidden = self.lock_pin.read(cx).secret;
-                let subtitle = match (hello_on, has_pin) {
-                    (true, true) => "Verify with Windows Hello or enter your PIN to unlock your library.",
-                    (true, false) => "Verify with Windows Hello to unlock your library.",
-                    (false, true) => "Enter your PIN to unlock your library.",
-                    (false, false) => "App is locked.",
-                };
-                let status_dot = if self.lock_busy { 0xC9A24B } else { theme::accent() };
-                d.child(
+            .children(self.lock_overlay(cx))
+    }
+
+    fn lock_overlay(&self, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
+        if !self.locked {
+            return None;
+        }
+        let hello_on = self.store.read(cx).prefs().app_lock_hello;
+        let has_pin = !self.store.read(cx).prefs().privacy_pin_hash.is_empty();
+        let pin_hidden = self.lock_pin.read(cx).secret;
+        let subtitle = match (hello_on, has_pin) {
+            (true, true) => "Verify with Windows Hello or enter your PIN to unlock your library.",
+            (true, false) => "Verify with Windows Hello to unlock your library.",
+            (false, true) => "Enter your PIN to unlock your library.",
+            (false, false) => "App is locked.",
+        };
+        let status_dot = if self.lock_busy { 0xC9A24B } else { theme::accent() };
+        Some(
+            div()
+                .id("app-lock-overlay")
+                .occlude()
+                .absolute()
+                .inset_0()
+                .bg(rgb(theme::bg()))
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(u(24.))
+                .child(
                     div()
-                        .id("app-lock-overlay")
-                        .occlude()
-                        .absolute()
-                        .inset_0()
-                        .bg(rgb(theme::bg()))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .p(u(24.))
-                        .child(
-                            div()
-                                .relative()
-                                .w(u(420.))
-                                .max_w_full()
-                                .p(u(32.))
-                                .rounded(u(18.))
-                                .bg(rgb(theme::panel_bg()))
-                                .border_1()
-                                .border_color(rgb(theme::line()))
-                                .shadow_lg()
+                        .relative()
+                        .w(u(420.))
+                        .max_w_full()
+                        .p(u(32.))
+                        .rounded(u(18.))
+                        .bg(rgb(theme::panel_bg()))
+                        .border_1()
+                        .border_color(rgb(theme::line()))
+                        .shadow_lg()
                                 .overflow_hidden()
                                 .flex()
                                 .flex_col()
@@ -1977,8 +2070,7 @@ impl Root {
                                         .child(if has_pin { "Press Enter to unlock" } else { "Fingerprint, face, or Windows PIN" }),
                                 ),
                         ),
-                )
-            })
+        )
     }
 }
 

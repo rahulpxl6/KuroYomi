@@ -954,24 +954,43 @@ impl Library {
     }
 
     fn submit_pin(&mut self, cx: &mut Context<Self>) {
+        if self.pin_err == "Verifying…" {
+            return;
+        }
         let entered = self.pin_input.read(cx).text.clone();
         let expected = self.store.read(cx).prefs().privacy_pin_hash.clone();
-        let (ok, needs_rehash) = crate::store::verify_pin(&entered, &expected);
-        if ok {
-            if needs_rehash {
-                let upgraded = crate::store::pin_hash(&entered);
-                self.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.privacy_pin_hash = upgraded));
-            }
-            self.pin_open = false;
-            self.pin_err.clear();
-            self.pin_input.update(cx, |i, cx| i.clear(cx));
-            self.show_hidden_cats = true;
-            self.data_gen += 1;
-            self.relayout = true;
-        } else {
-            self.pin_err = "Incorrect PIN.".into();
-        }
+        self.pin_err = "Verifying…".into();
         cx.notify();
+        cx.spawn(async move |this, cx| {
+            let (ok, upgraded) = cx
+                .background_executor()
+                .spawn(async move {
+                    let (ok, needs_rehash) = crate::store::verify_pin(&entered, &expected);
+                    let upgraded = (ok && needs_rehash).then(|| crate::security::try_pin_hash(&entered).ok()).flatten();
+                    (ok, upgraded)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if !this.pin_open {
+                    return;
+                }
+                if ok {
+                    if let Some(hash) = upgraded {
+                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.privacy_pin_hash = hash));
+                    }
+                    this.pin_open = false;
+                    this.pin_err.clear();
+                    this.pin_input.update(cx, |i, cx| i.clear(cx));
+                    this.show_hidden_cats = true;
+                    this.data_gen += 1;
+                    this.relayout = true;
+                } else {
+                    this.pin_err = "Incorrect PIN.".into();
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn unlock_hidden_with_hello(&mut self, hwnd: Option<isize>, cx: &mut Context<Self>) {

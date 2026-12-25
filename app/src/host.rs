@@ -77,24 +77,7 @@ impl Host {
         let reader_watched = watched.clone();
         let (wv_tx, wv_rx) = futures::channel::mpsc::unbounded();
         std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines() {
-                let Ok(line) = line else { break };
-                let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
-                if msg.get("wv").is_some() {
-                    let _ = wv_tx.unbounded_send(msg);
-                    continue;
-                }
-                if let Some(token) = msg["progress"].as_u64() {
-                    if let Some(slot) = reader_watched.lock().unwrap().get(&token) {
-                        slot.store(msg["pct"].as_u64().unwrap_or(0).min(100) as u8, Ordering::Relaxed);
-                    }
-                    continue;
-                }
-                let Some(id) = msg["id"].as_u64() else { continue };
-                if let Some(tx) = reader_pending.lock().unwrap().remove(&id) {
-                    let _ = tx.send(parse_reply(msg));
-                }
-            }
+            read_stdout_loop(stdout, wv_tx, reader_pending.clone(), reader_watched);
             eprintln!("Extension host stopped. Anything it printed is above.");
             // The host died, so fail whatever's still waiting.
             for (_, tx) in reader_pending.lock().unwrap().drain() {
@@ -174,14 +157,41 @@ impl Drop for Host {
     }
 }
 
+fn read_stdout_loop<R: std::io::Read>(
+    stdout: R,
+    wv_tx: futures::channel::mpsc::UnboundedSender<Value>,
+    reader_pending: Pending,
+    reader_watched: Watched,
+) {
+    let mut r = BufReader::new(stdout);
+    let mut buf = Vec::new();
+    while r.read_until(b'\n', &mut buf).is_ok_and(|n| n > 0) {
+        let line = String::from_utf8_lossy(&buf);
+        if let Ok(msg) = serde_json::from_str::<Value>(&line) {
+            if msg.get("wv").is_some_and(|v| !v.is_null()) {
+                let _ = wv_tx.unbounded_send(msg);
+            } else if let Some(token) = msg["progress"].as_u64() {
+                if let Some(slot) = reader_watched.lock().unwrap().get(&token) {
+                    slot.store(msg["pct"].as_u64().unwrap_or(0).min(100) as u8, Ordering::Relaxed);
+                }
+            } else if let Some(id) = msg["id"].as_u64() {
+                if let Some(tx) = reader_pending.lock().unwrap().remove(&id) {
+                    let _ = tx.send(parse_reply(msg));
+                }
+            }
+        }
+        buf.clear();
+    }
+}
+
 fn parse_reply(msg: Value) -> Reply {
-    if let Some(c) = msg.get("challenge") {
+    if let Some(c) = msg.get("challenge").filter(|v| !v.is_null()) {
         return Err(HostError::Challenge {
             url: c["url"].as_str().unwrap_or_default().into(),
             user_agent: c["userAgent"].as_str().unwrap_or_default().into(),
         });
     }
-    match msg.get("error") {
+    match msg.get("error").filter(|v| !v.is_null()) {
         Some(e) => Err(HostError::Failed(e.as_str().unwrap_or("unknown host error").into())),
         None => Ok(msg["result"].clone()),
     }
@@ -235,11 +245,35 @@ mod tests {
     #[test]
     fn replies_are_parsed() {
         assert_eq!(parse_reply(json!({"id":1,"result":[1,2]})).unwrap(), json!([1, 2]));
+        assert_eq!(parse_reply(json!({"id":1,"result":true,"error":null,"challenge":null})).unwrap(), json!(true));
         assert!(matches!(parse_reply(json!({"id":1,"error":"boom"})), Err(HostError::Failed(e)) if e == "boom"));
         assert!(matches!(
             parse_reply(json!({"id":1,"error":"x","challenge":{"url":"https://a/","userAgent":"UA"}})),
             Err(HostError::Challenge { url, user_agent }) if url == "https://a/" && user_agent == "UA"
         ));
+    }
+
+    #[test]
+    fn stdout_loop_survives_invalid_utf8_and_routes_following_reply() {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"\xff\xfe garbage line\n");
+        raw.extend_from_slice(b"{\"id\":7,\"result\":\"bad\xffbyte\"}\n");
+        raw.extend_from_slice(b"{\"id\":8,\"result\":{\"ok\":true}}\n");
+
+        let pending: Pending = Arc::default();
+        let watched: Watched = Arc::default();
+        let (tx7, rx7) = oneshot::channel();
+        let (tx8, rx8) = oneshot::channel();
+        pending.lock().unwrap().insert(7, tx7);
+        pending.lock().unwrap().insert(8, tx8);
+        let (wv_tx, _wv_rx) = futures::channel::mpsc::unbounded();
+
+        read_stdout_loop(std::io::Cursor::new(raw), wv_tx, pending, watched);
+
+        let r7 = futures::executor::block_on(rx7).unwrap().unwrap();
+        assert_eq!(r7, json!("bad\u{fffd}byte"));
+        let r8 = futures::executor::block_on(rx8).unwrap().unwrap();
+        assert_eq!(r8, json!({"ok": true}));
     }
 
     #[test]

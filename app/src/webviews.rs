@@ -442,7 +442,9 @@ impl WebViewHost {
             "touch" => {
                 // Real mouse events, because sites ignore scripted clicks.
                 let (x, y) = (msg["x"].as_f64().unwrap_or(0.), msg["y"].as_f64().unwrap_or(0.));
-                native::touch(wv, msg["action"].as_i64().unwrap_or(-1), x, y);
+                if x.is_finite() && y.is_finite() {
+                    native::touch(wv, msg["action"].as_i64().unwrap_or(-1), x, y);
+                }
             }
             "resize" => {
                 #[cfg(target_os = "linux")]
@@ -733,7 +735,7 @@ pub(crate) mod native {
 /// The WebView2 calls wry doesn't wrap.
 #[cfg(windows)]
 pub(crate) mod native {
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, LazyLock, Mutex};
     use webview2_com::Microsoft::Web::WebView2::Win32::*;
@@ -749,6 +751,36 @@ pub(crate) mod native {
     use wry::{WebView, WebViewExtWindows};
 
     static BLOCK_IMAGES: LazyLock<Mutex<HashMap<i64, Arc<AtomicBool>>>> = LazyLock::new(Mutex::default);
+    #[derive(Default)]
+    struct CropRegistry {
+        views: HashSet<isize>,
+        apps: HashMap<isize, usize>,
+    }
+
+    impl CropRegistry {
+        fn insert(&mut self, view: isize, app: isize) {
+            if self.views.insert(view) {
+                *self.apps.entry(app).or_insert(0) += 1;
+            }
+        }
+
+        fn remove(&mut self, view: isize, app: isize) {
+            if self.views.remove(&view) {
+                if let Some(count) = self.apps.get_mut(&app) {
+                    *count = count.saturating_sub(1);
+                    if *count == 0 {
+                        self.apps.remove(&app);
+                    }
+                }
+            }
+        }
+
+        fn blocks_hide(&self, view: isize, root: isize) -> bool {
+            self.views.contains(&view) || self.apps.contains_key(&root)
+        }
+    }
+
+    static CROPPED: LazyLock<Mutex<CropRegistry>> = LazyLock::new(Mutex::default);
 
     /// Every handler on a view gets every request that matches any of its filters, so each one checks the kind it wants.
     fn is_kind(args: &ICoreWebView2WebResourceRequestedEventArgs, kind: COREWEBVIEW2_WEB_RESOURCE_CONTEXT) -> bool {
@@ -774,9 +806,13 @@ pub(crate) mod native {
             let mut view = HWND::default();
             unsafe { controller.ParentWindow(&mut view) }.ok()?;
             let home = unsafe { GetParent(view) }.ok()?;
+            if view.0.is_null() || app.0.is_null() || view == app || home == app {
+                return None;
+            }
             let mut was = RECT::default();
             unsafe { GetClientRect(view, &mut was) }.ok()?;
             unsafe { SetParent(view, Some(app)) }.ok()?;
+            CROPPED.lock().unwrap_or_else(|e| e.into_inner()).insert(view.0 as isize, app.0 as isize);
             Some(Self { view, app, home, was, controller })
         }
 
@@ -803,13 +839,22 @@ pub(crate) mod native {
 
     impl Drop for Crop {
         fn drop(&mut self) {
+            CROPPED.lock().unwrap_or_else(|e| e.into_inner()).remove(self.view.0 as isize, self.app.0 as isize);
             unsafe {
-                SetWindowRgn(self.view, None, false);
-                let _ = SetParent(self.view, Some(self.home));
-                let _ = SetWindowPos(self.view, None, 0, 0, self.was.right, self.was.bottom, SWP_NOZORDER | SWP_NOACTIVATE);
-                let _ = self.controller.SetBounds(self.was);
+                let view_ok = !self.view.0.is_null() && IsWindow(Some(self.view)).as_bool();
+                let home_ok = !self.home.0.is_null() && IsWindow(Some(self.home)).as_bool();
+                if view_ok {
+                    SetWindowRgn(self.view, None, false);
+                    if home_ok {
+                        let _ = SetParent(self.view, Some(self.home));
+                        let _ = SetWindowPos(self.view, None, 0, 0, self.was.right, self.was.bottom, SWP_NOZORDER | SWP_NOACTIVATE);
+                    }
+                    let _ = self.controller.SetBounds(self.was);
+                }
             }
-            self.give_keys_back();
+            if !self.app.0.is_null() && unsafe { IsWindow(Some(self.app)).as_bool() } {
+                self.give_keys_back();
+            }
         }
     }
 
@@ -908,8 +953,17 @@ pub(crate) mod native {
     }
 
     /// Shown but far off screen and out of the taskbar, so pages still draw and lazy-load.
+    /// Never moves a cropped/reparented view's host window (which is the main app window).
     pub fn hide_window(wv: &WebView) {
+        let view = wv.hwnd();
         let hwnd = root(wv);
+        if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
+            return;
+        }
+        let blocked = CROPPED.lock().unwrap_or_else(|e| e.into_inner()).blocks_hide(view.0 as isize, hwnd.0 as isize);
+        if blocked {
+            return;
+        }
         unsafe {
             let _ = ShowWindow(hwnd, SW_HIDE);
             let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
@@ -936,15 +990,31 @@ pub(crate) mod native {
     /// action is 0 down, 1 up, 2 move. (x, y) are CSS pixels from the top-left.
     /// Sent through DevTools, so the page sees trusted mouse events.
     pub fn touch(wv: &WebView, action: i64, x: f64, y: f64) {
-        let (kind, buttons) = match action {
-            0 => ("mousePressed", 1),
-            1 => ("mouseReleased", 0),
-            2 => ("mouseMoved", 1),
-            _ => return,
-        };
-        let params = serde_json::json!({ "type": kind, "x": x, "y": y, "button": "left", "buttons": buttons, "clickCount": 1 }).to_string();
+        let Some(params) = super::finite_touch_params(action, x, y) else { return };
         let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
         let _ = unsafe { wv.webview().CallDevToolsProtocolMethod(w!("Input.dispatchMouseEvent"), &HSTRING::from(params), &done) };
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::CropRegistry;
+
+        #[test]
+        fn crop_registry_blocks_hiding_cropped_view_or_app_until_all_dropped() {
+            let mut reg = CropRegistry::default();
+            reg.insert(10, 100);
+            reg.insert(20, 100);
+            assert!(reg.blocks_hide(10, 999));
+            assert!(reg.blocks_hide(999, 100));
+            assert!(!reg.blocks_hide(30, 200));
+
+            reg.remove(10, 100);
+            assert!(!reg.blocks_hide(10, 999));
+            assert!(reg.blocks_hide(999, 100));
+
+            reg.remove(20, 100);
+            assert!(!reg.blocks_hide(999, 100));
+        }
     }
 }
 
@@ -1238,6 +1308,20 @@ fn rect(width: f64, height: f64) -> wry::Rect {
     }
 }
 
+#[cfg(any(windows, test))]
+fn finite_touch_params(action: i64, x: f64, y: f64) -> Option<String> {
+    if !x.is_finite() || !y.is_finite() {
+        return None;
+    }
+    let (kind, buttons) = match action {
+        0 => ("mousePressed", 1),
+        1 => ("mouseReleased", 0),
+        2 => ("mouseMoved", 1),
+        _ => return None,
+    };
+    Some(serde_json::json!({ "type": kind, "x": x, "y": y, "button": "left", "buttons": buttons, "clickCount": 1 }).to_string())
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1246,5 +1330,15 @@ mod tests {
         assert!(c.contains(r#"location.origin === "https://comix.to""#));
         assert!(c.contains(r#"location.hostname.endsWith('.' + "example.com")"#));
         assert_eq!(super::origin_check(&[]), "false");
+    }
+
+    #[test]
+    fn touch_params_reject_non_finite_and_bad_actions() {
+        assert!(super::finite_touch_params(0, f64::NAN, 10.0).is_none());
+        assert!(super::finite_touch_params(0, 10.0, f64::INFINITY).is_none());
+        assert!(super::finite_touch_params(2, f64::NEG_INFINITY, 10.0).is_none());
+        assert!(super::finite_touch_params(99, 1.0, 2.0).is_none());
+        let ok = super::finite_touch_params(0, 12.5, 34.0).unwrap();
+        assert!(ok.contains("\"mousePressed\"") && ok.contains("12.5"));
     }
 }

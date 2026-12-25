@@ -56,6 +56,10 @@ pub struct SeeAll {
 impl EventEmitter<OpenManga> for GlobalSearch {}
 impl EventEmitter<SeeAll> for GlobalSearch {}
 
+fn should_record_global_search(incognito: bool, query: &str) -> bool {
+    !incognito && !query.trim().is_empty()
+}
+
 impl GlobalSearch {
     pub fn new(registry: Entity<Registry>, store: Entity<Store>, cache: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| TextInput::new("Search every source…", cx));
@@ -72,11 +76,13 @@ impl GlobalSearch {
             return;
         }
         self.input.update(cx, |i, cx| i.set_text(query.clone(), cx));
-        self.recent.retain(|r| r != &query);
-        self.recent.insert(0, query.clone());
-        self.recent.truncate(8);
-        let saved_recent = self.recent.clone();
-        self.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.library_options.recent_global_searches = saved_recent));
+        if should_record_global_search(self.store.read(cx).prefs().incognito, &query) {
+            self.recent.retain(|r| r != &query);
+            self.recent.insert(0, query.clone());
+            self.recent.truncate(8);
+            let saved_recent = self.recent.clone();
+            self.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.library_options.recent_global_searches = saved_recent));
+        }
         self.query = query.clone();
         self.generation += 1;
         let generation = self.generation;
@@ -483,5 +489,17 @@ impl Render for GlobalSearch {
             })
             .children(rows);
         div().size_full().child(page).child(crate::scrollbar(self.scroll.clone()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_record_global_search;
+
+    #[test]
+    fn incognito_and_blank_queries_are_not_recorded() {
+        assert!(!should_record_global_search(true, "Solo Leveling"));
+        assert!(!should_record_global_search(false, "   "));
+        assert!(should_record_global_search(false, "Solo Leveling"));
     }
 }

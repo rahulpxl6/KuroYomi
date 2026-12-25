@@ -110,8 +110,21 @@ fn save_cached(key: &str, recs: &[Rec]) {
     }
 }
 
+/// Checks whether AniList recommendations may be fetched/cached for this series.
+pub fn check_privacy(incognito: bool, hidden: bool) -> Result<(), String> {
+    if incognito {
+        return Err("Recommendations are paused in Incognito mode.".into());
+    }
+    if hidden {
+        return Err("Recommendations are disabled for hidden series.".into());
+    }
+    Ok(())
+}
+
 /// Fetches AniList recommendations off the main thread, using a 7-day cache when available.
-pub fn fetch(title: &str) -> Result<Vec<Rec>, String> {
+/// Refuses both cache lookup/write and network access in Incognito or for hidden series.
+pub fn fetch_checked(title: &str, incognito: bool, hidden: bool) -> Result<Vec<Rec>, String> {
+    check_privacy(incognito, hidden)?;
     let key = title_key(title);
     if key.is_empty() {
         return Ok(vec![]);
@@ -179,5 +192,12 @@ mod tests {
         assert_eq!(recs[0].title, "Look Back");
         assert_eq!(recs[0].score, Some(86));
         assert_eq!(recs[0].rating, 42);
+    }
+
+    #[test]
+    fn fetch_checked_blocks_incognito_and_hidden_series() {
+        assert!(fetch_checked("Solo Leveling", true, false).is_err());
+        assert!(fetch_checked("Solo Leveling", false, true).is_err());
+        assert!(check_privacy(false, false).is_ok());
     }
 }

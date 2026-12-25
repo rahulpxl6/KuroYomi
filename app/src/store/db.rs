@@ -144,6 +144,7 @@ pub struct Db {
     conn: Option<Connection>,
     series: HashMap<String, Saved>,
     groups: HashMap<&'static str, u64>,
+    preserved_secrets: HashMap<String, String>,
 }
 
 fn hash(s: &str) -> u64 {
@@ -221,16 +222,21 @@ fn format_name(f: Format) -> &'static str {
 }
 
 fn settings(d: &Data) -> Settings {
-    settings_inner(d, false)
+    settings_inner(d, false, None)
 }
 
-fn settings_protected(d: &Data) -> Settings {
-    settings_inner(d, true)
+fn settings_protected(d: &Data, preserved: &HashMap<String, String>) -> Settings {
+    settings_inner(d, true, Some(preserved))
 }
 
-fn settings_inner(d: &Data, encrypt: bool) -> Settings {
-    let sec = |v: &str| {
+fn settings_inner(d: &Data, encrypt: bool, preserved: Option<&HashMap<String, String>>) -> Settings {
+    let sec = |field: &str, v: &str| {
         if encrypt {
+            if v.is_empty()
+                && let Some(raw) = preserved.and_then(|m| m.get(field))
+            {
+                return text(raw);
+            }
             text(&crate::security::protect_secret(v))
         } else {
             text(v)
@@ -361,7 +367,7 @@ fn settings_inner(d: &Data, encrypt: bool) -> Settings {
             ("allow_unredacted_logs", flag(p.allow_unredacted_logs)),
             ("webdav_url", text(&p.webdav_url)),
             ("webdav_user", text(&p.webdav_user)),
-            ("webdav_pass", sec(&p.webdav_pass)),
+            ("webdav_pass", sec("webdav_pass", &p.webdav_pass)),
             ("reader_page_layout", text(&p.reader_page_layout)),
             ("reader_rotate_wide", flag(p.reader_rotate_wide)),
             ("reader_disable_zoom_in", flag(p.reader_disable_zoom_in)),
@@ -380,21 +386,21 @@ fn settings_inner(d: &Data, encrypt: bool) -> Settings {
             ("app_lock_enabled", flag(p.app_lock_enabled)),
             ("app_lock_idle_mins", int(p.app_lock_idle_mins as i64)),
             ("app_lock_hello", flag(p.app_lock_hello)),
-            ("cbz_password", sec(&p.cbz_password)),
-            ("gdrive_token", sec(&p.gdrive_token)),
+            ("cbz_password", sec("cbz_password", &p.cbz_password)),
+            ("gdrive_token", sec("gdrive_token", &p.gdrive_token)),
             ("webdav_auto_sync", flag(p.webdav_auto_sync)),
             ("webdav_last_sync", int(p.webdav_last_sync)),
             ("self_hosted_kind", text(&p.self_hosted_kind)),
             ("self_hosted_url", text(&p.self_hosted_url)),
             ("self_hosted_user", text(&p.self_hosted_user)),
-            ("self_hosted_key", sec(&p.self_hosted_key)),
+            ("self_hosted_key", sec("self_hosted_key", &p.self_hosted_key)),
             ("doh_provider", text(&p.doh_provider)),
             ("doh_url", text(&p.doh_url)),
             ("data_saver", flag(p.data_saver)),
             ("data_saver_quality", int(p.data_saver_quality as i64)),
             ("data_saver_proxy", text(&p.data_saver_proxy)),
             ("log_level", text(&p.log_level)),
-            ("mangadex_refresh_token", sec(&p.mangadex_refresh_token)),
+            ("mangadex_refresh_token", sec("mangadex_refresh_token", &p.mangadex_refresh_token)),
             ("ocr_lang", text(&p.ocr_lang)),
             ("app_icon_mode", text(&p.app_icon_mode)),
             ("app_icon_shape", text(&p.app_icon_shape)),
@@ -404,7 +410,7 @@ fn settings_inner(d: &Data, encrypt: bool) -> Settings {
             ("page_cache_mb", opt(d.page_cache_mb)),
             ("categories_changed", flag(d.categories_changed)),
             ("sync.host", text(&s.host)),
-            ("sync.key", sec(&s.key)),
+            ("sync.key", sec("sync.key", &s.key)),
             ("sync.device_id", text(&s.device_id)),
             ("sync.cursor", int(s.cursor)),
             ("sync.v1_etag", text(&s.v1_etag)),
@@ -445,7 +451,13 @@ fn settings_inner(d: &Data, encrypt: bool) -> Settings {
 }
 
 /// Reads settings back over the defaults, so a key this version doesn't know about yet keeps its default.
-fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(String, String, Sql)>, fonts: Vec<(String, String)>) {
+fn apply_settings(
+    d: &mut Data,
+    scalars: HashMap<String, Sql>,
+    items: Vec<(String, String, Sql)>,
+    fonts: Vec<(String, String)>,
+    preserved: &mut HashMap<String, String>,
+) {
     let on = |k: &str, d: bool| match scalars.get(k) {
         Some(Sql::Integer(v)) => *v != 0,
         _ => d,
@@ -594,7 +606,18 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.allow_unredacted_logs = on("allow_unredacted_logs", p.allow_unredacted_logs);
     p.webdav_url = txt("webdav_url", &p.webdav_url);
     p.webdav_user = txt("webdav_user", &p.webdav_user);
-    p.webdav_pass = crate::security::unprotect_secret(&txt("webdav_pass", &p.webdav_pass));
+    let mut dec = |field: &str, current: &str| {
+        let raw = txt(field, current);
+        match crate::security::unprotect_secret_checked(&raw) {
+            Ok(plain) => plain,
+            Err(err) => {
+                crate::diag::record(1, "security", &format!("Could not decrypt {field}: {err}; preserving encrypted value in DB."));
+                preserved.insert(field.to_string(), raw);
+                String::new()
+            }
+        }
+    };
+    p.webdav_pass = dec("webdav_pass", &p.webdav_pass);
     p.reader_page_layout = txt("reader_page_layout", &p.reader_page_layout);
     p.reader_rotate_wide = on("reader_rotate_wide", p.reader_rotate_wide);
     p.reader_disable_zoom_in = on("reader_disable_zoom_in", p.reader_disable_zoom_in);
@@ -613,21 +636,21 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     p.app_lock_enabled = on("app_lock_enabled", p.app_lock_enabled);
     p.app_lock_idle_mins = num("app_lock_idle_mins", p.app_lock_idle_mins as i64).clamp(0, 240) as u32;
     p.app_lock_hello = on("app_lock_hello", p.app_lock_hello);
-    p.cbz_password = crate::security::unprotect_secret(&txt("cbz_password", &p.cbz_password));
-    p.gdrive_token = crate::security::unprotect_secret(&txt("gdrive_token", &p.gdrive_token));
+    p.cbz_password = dec("cbz_password", &p.cbz_password);
+    p.gdrive_token = dec("gdrive_token", &p.gdrive_token);
     p.webdav_auto_sync = on("webdav_auto_sync", p.webdav_auto_sync);
     p.webdav_last_sync = num("webdav_last_sync", p.webdav_last_sync);
     p.self_hosted_kind = txt("self_hosted_kind", &p.self_hosted_kind);
     p.self_hosted_url = txt("self_hosted_url", &p.self_hosted_url);
     p.self_hosted_user = txt("self_hosted_user", &p.self_hosted_user);
-    p.self_hosted_key = crate::security::unprotect_secret(&txt("self_hosted_key", &p.self_hosted_key));
+    p.self_hosted_key = dec("self_hosted_key", &p.self_hosted_key);
     p.doh_provider = txt("doh_provider", &p.doh_provider);
     p.doh_url = txt("doh_url", &p.doh_url);
     p.data_saver = on("data_saver", p.data_saver);
     p.data_saver_quality = num("data_saver_quality", p.data_saver_quality as i64).clamp(0, 95) as u32;
     p.data_saver_proxy = txt("data_saver_proxy", &p.data_saver_proxy);
     p.log_level = txt("log_level", &p.log_level);
-    p.mangadex_refresh_token = crate::security::unprotect_secret(&txt("mangadex_refresh_token", &p.mangadex_refresh_token));
+    p.mangadex_refresh_token = dec("mangadex_refresh_token", &p.mangadex_refresh_token);
     p.ocr_lang = txt("ocr_lang", &p.ocr_lang);
     p.app_icon_mode = txt("app_icon_mode", &p.app_icon_mode);
     p.app_icon_shape = txt("app_icon_shape", &p.app_icon_shape);
@@ -641,7 +664,7 @@ fn apply_settings(d: &mut Data, scalars: HashMap<String, Sql>, items: Vec<(Strin
     d.page_cache_mb = opt("page_cache_mb", d.page_cache_mb);
     d.categories_changed = on("categories_changed", d.categories_changed);
     d.sync.host = txt("sync.host", &d.sync.host);
-    d.sync.key = crate::security::unprotect_secret(&txt("sync.key", &d.sync.key));
+    d.sync.key = dec("sync.key", &d.sync.key);
     d.sync.device_id = txt("sync.device_id", &d.sync.device_id);
     d.sync.cursor = num("sync.cursor", d.sync.cursor);
     d.sync.v1_etag = txt("sync.v1_etag", &d.sync.v1_etag);
@@ -838,10 +861,10 @@ fn write_series(tx: &Transaction, key: &str, pos: usize, s: &Series) -> Res<()> 
 }
 
 /// Replaces the rows of the small tables, which are cheap enough to rewrite whole when any of them changes.
-fn write_group(tx: &Transaction, group: &str, d: &Data) -> Res<()> {
+fn write_group(tx: &Transaction, group: &str, d: &Data, preserved: &HashMap<String, String>) -> Res<()> {
     match group {
         "settings" => {
-            let s = settings_protected(d);
+            let s = settings_protected(d, preserved);
             for t in ["settings", "setting_items", "fonts"] {
                 tx.execute(&format!("DELETE FROM {t}"), [])?;
             }
@@ -876,7 +899,21 @@ fn write_group(tx: &Transaction, group: &str, d: &Data) -> Res<()> {
             tx.execute("DELETE FROM trackers", [])?;
             let mut put = tx.prepare_cached("INSERT INTO trackers(tracker, access, refresh, expires, user, user_id, score_format) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)")?;
             for (id, l) in &d.trackers {
-                put.execute(params![id, crate::security::protect_secret(&l.access), crate::security::protect_secret(&l.refresh), l.expires, l.user, l.user_id, l.score_format])?;
+                let access = if l.access.is_empty()
+                    && let Some(raw) = preserved.get(&format!("tracker:{id}:access"))
+                {
+                    raw.clone()
+                } else {
+                    crate::security::protect_secret(&l.access)
+                };
+                let refresh = if l.refresh.is_empty()
+                    && let Some(raw) = preserved.get(&format!("tracker:{id}:refresh"))
+                {
+                    raw.clone()
+                } else {
+                    crate::security::protect_secret(&l.refresh)
+                };
+                put.execute(params![id, access, refresh, l.expires, l.user, l.user_id, l.score_format])?;
             }
         }
     }
@@ -927,7 +964,7 @@ fn prepare(conn: &mut Connection, steps: &[&str]) -> Res<()> {
 
 impl Db {
     pub fn new(path: PathBuf) -> Self {
-        Db { path, conn: None, series: HashMap::new(), groups: HashMap::new() }
+        Db { path, conn: None, series: HashMap::new(), groups: HashMap::new(), preserved_secrets: HashMap::new() }
     }
 
     pub fn exists(&self) -> bool {
@@ -963,31 +1000,39 @@ impl Db {
         let conn = self.open()?;
         let mut data = Data::default();
         let mut hashes = HashMap::new();
+        let mut preserved = HashMap::new();
         {
             let scalars: HashMap<String, Sql> = conn.prepare("SELECT key, value FROM settings")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
             let items: Vec<(String, String, Sql)> = conn.prepare("SELECT key, sub, value FROM setting_items ORDER BY key, sub, pos")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
             let fonts: Vec<(String, String)> = conn.prepare("SELECT key, value FROM fonts")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
-            apply_settings(&mut data, scalars, items, fonts);
+            apply_settings(&mut data, scalars, items, fonts, &mut preserved);
             data.repos = conn.prepare("SELECT url, name, key FROM repos ORDER BY pos")?.query_map([], |r| Ok(Repo { url: r.get(0)?, name: r.get(1)?, key: r.get(2)? }))?.collect::<Result<_, _>>()?;
             data.categories = conn
                 .prepare("SELECT id, name, sort, flags, uid, version, modified FROM categories ORDER BY pos")?
                 .query_map([], |r| Ok(Category {id: r.get(0)?, name: r.get(1)?, order: r.get(2)?, flags: r.get(3)?, uid: r.get(4)?, version: r.get(5)?, modified: r.get(6)? }))?
                 .collect::<Result<_, _>>()?;
-            for row in conn.prepare("SELECT tracker, access, refresh, expires, user, user_id, score_format FROM trackers")?.query_map([], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    Login {
-                        access: crate::security::unprotect_secret(&r.get::<_, String>(1)?),
-                        refresh: crate::security::unprotect_secret(&r.get::<_, String>(2)?),
-                        expires: r.get(3)?,
-                        user: r.get(4)?,
-                        user_id: r.get(5)?,
-                        score_format: r.get(6)?,
-                    },
-                ))
-            })? {
-                let (id, login) = row?;
-                data.trackers.insert(id, login);
+            let tracker_rows: Vec<(i64, String, String, i64, String, i64, String)> = conn
+                .prepare("SELECT tracker, access, refresh, expires, user, user_id, score_format FROM trackers")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))?
+                .collect::<Result<_, _>>()?;
+            for (id, raw_access, raw_refresh, expires, user, user_id, score_format) in tracker_rows {
+                let access = match crate::security::unprotect_secret_checked(&raw_access) {
+                    Ok(plain) => plain,
+                    Err(err) => {
+                        crate::diag::record(1, "security", &format!("Could not decrypt tracker {id} access token: {err}; preserving encrypted value in DB."));
+                        preserved.insert(format!("tracker:{id}:access"), raw_access);
+                        String::new()
+                    }
+                };
+                let refresh = match crate::security::unprotect_secret_checked(&raw_refresh) {
+                    Ok(plain) => plain,
+                    Err(err) => {
+                        crate::diag::record(1, "security", &format!("Could not decrypt tracker {id} refresh token: {err}; preserving encrypted value in DB."));
+                        preserved.insert(format!("tracker:{id}:refresh"), raw_refresh);
+                        String::new()
+                    }
+                };
+                data.trackers.insert(id, Login { access, refresh, expires, user, user_id, score_format });
             }
             for (group, h) in group_hashes(&data) {
                 hashes.insert(group, h);
@@ -1189,6 +1234,7 @@ impl Db {
         }
         self.groups = hashes;
         self.series = saved;
+        self.preserved_secrets = preserved;
         Ok(Some(data))
     }
 
@@ -1225,12 +1271,13 @@ impl Db {
         old_series: &HashMap<String, Saved>,
         old_groups: &HashMap<&'static str, u64>,
     ) -> Res<(usize, HashMap<String, Saved>)> {
-        let conn = self.open()?;
+        self.open()?;
+        let conn = self.conn.as_mut().unwrap();
         let tx = conn.transaction()?;
         let mut writes = 0;
         for (group, h) in groups {
             if old_groups.get(group) != Some(h) {
-                write_group(&tx, group, data)?;
+                write_group(&tx, group, data, &self.preserved_secrets)?;
                 writes += 1;
             }
         }
@@ -1270,6 +1317,7 @@ impl Db {
             writes += 1;
         }
         tx.commit()?;
+        prune_preserved_secrets(&mut self.preserved_secrets, data, groups.iter().map(|(g, _)| *g));
         Ok((writes, next_series))
     }
 
@@ -1277,13 +1325,14 @@ impl Db {
     pub fn save_groups(&mut self, meta: &Data) -> Res<usize> {
         let groups = group_hashes(meta);
         let old_groups = std::mem::take(&mut self.groups);
-        let conn = self.open()?;
+        self.open()?;
+        let conn = self.conn.as_mut().unwrap();
         let res = (|| -> Res<usize> {
             let tx = conn.transaction()?;
             let mut writes = 0;
             for (group, h) in &groups {
                 if old_groups.get(group) != Some(h) {
-                    write_group(&tx, group, meta)?;
+                    write_group(&tx, group, meta, &self.preserved_secrets)?;
                     writes += 1;
                 }
             }
@@ -1292,6 +1341,7 @@ impl Db {
         })();
         match res {
             Ok(writes) => {
+                prune_preserved_secrets(&mut self.preserved_secrets, meta, groups.iter().map(|(g, _)| *g));
                 self.groups = groups.into_iter().collect();
                 Ok(writes)
             }
@@ -1313,14 +1363,15 @@ impl Db {
         }
         let old_groups = std::mem::take(&mut self.groups);
         let old_series = std::mem::take(&mut self.series);
+        self.open()?;
+        let conn = self.conn.as_mut().unwrap();
         let res = (|| -> Res<(usize, Vec<(String, Saved)>)> {
-            let conn = self.open()?;
             let tx = conn.transaction()?;
             let mut writes = 0;
             if let (Some(data), Some(groups)) = (meta, &groups) {
                 for (group, h) in groups {
                     if old_groups.get(group) != Some(h) {
-                        write_group(&tx, group, data)?;
+                        write_group(&tx, group, data, &self.preserved_secrets)?;
                         writes += 1;
                     }
                 }
@@ -1360,8 +1411,9 @@ impl Db {
         self.series = old_series;
         match res {
             Ok((writes, saved_entries)) => {
-                if let Some(groups) = groups {
-                    self.groups = groups.into_iter().collect();
+                if let (Some(data), Some(groups)) = (meta, &groups) {
+                    prune_preserved_secrets(&mut self.preserved_secrets, data, groups.iter().map(|(g, _)| *g));
+                    self.groups = groups.iter().copied().collect();
                 } else {
                     self.groups = old_groups;
                 }
@@ -2268,5 +2320,74 @@ mod tests {
         assert_eq!(saved[0].name, "Action");
         db.remove_saved_search(sid).unwrap();
         assert!(db.load_saved_searches().unwrap().is_empty());
+    }
+
+    #[test]
+    fn undecryptable_secrets_are_preserved_across_saves_until_replaced() {
+        let path = dir("preserve-secrets").join("library.db");
+        let mut db = Db::new(path.clone());
+        let data = Data::default();
+        db.save(data).unwrap();
+        let corrupt = "dpapi:!!!not-base64!!!";
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES('webdav_pass', ?1)", params![corrupt]).unwrap();
+            conn.execute(
+                "INSERT INTO trackers(tracker, access, refresh, expires, user, user_id, score_format) VALUES(1, ?1, '', 0, 'u', '1', '')",
+                params![corrupt],
+            )
+            .unwrap();
+        }
+        let mut loaded = db.load().unwrap().unwrap();
+        assert_eq!(loaded.prefs.webdav_pass, "");
+        assert_eq!(loaded.trackers.get(&1).unwrap().access, "");
+
+        loaded.prefs.webdav_url = "https://dav.example/".into();
+        loaded.trackers.get_mut(&1).unwrap().user = "u2".into();
+        db.save_groups(&loaded).unwrap();
+
+        let conn = Connection::open(&path).unwrap();
+        let raw_pass: String = conn.query_row("SELECT value FROM settings WHERE key = 'webdav_pass'", [], |r| r.get(0)).unwrap();
+        let raw_tok: String = conn.query_row("SELECT access FROM trackers WHERE tracker = 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(raw_pass, corrupt);
+        assert_eq!(raw_tok, corrupt);
+
+        loaded.prefs.webdav_pass = "new-pass".into();
+        db.save_groups(&loaded).unwrap();
+        assert!(!db.preserved_secrets.contains_key("webdav_pass"));
+        assert!(db.preserved_secrets.contains_key("tracker:1:access"));
+        let _ = std::fs::remove_file(&path);
+    }
+}
+
+fn prune_preserved_secrets<'a>(preserved: &mut HashMap<String, String>, d: &Data, groups: impl IntoIterator<Item = &'a str>) {
+    for group in groups {
+        match group {
+            "settings" => {
+                for (field, val) in [
+                    ("webdav_pass", d.prefs.webdav_pass.as_str()),
+                    ("cbz_password", d.prefs.cbz_password.as_str()),
+                    ("gdrive_token", d.prefs.gdrive_token.as_str()),
+                    ("self_hosted_key", d.prefs.self_hosted_key.as_str()),
+                    ("mangadex_refresh_token", d.prefs.mangadex_refresh_token.as_str()),
+                    ("sync.key", d.sync.key.as_str()),
+                ] {
+                    if !val.is_empty() {
+                        preserved.remove(field);
+                    }
+                }
+            }
+            "trackers" => {
+                for (id, l) in &d.trackers {
+                    if !l.access.is_empty() {
+                        preserved.remove(&format!("tracker:{id}:access"));
+                    }
+                    if !l.refresh.is_empty() {
+                        preserved.remove(&format!("tracker:{id}:refresh"));
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 }

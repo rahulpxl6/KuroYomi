@@ -155,10 +155,6 @@ pub struct SavedSearch {
     pub created_at: i64,
 }
 
-pub fn pin_hash(pin: &str) -> String {
-    crate::security::pin_hash(pin)
-}
-
 pub fn verify_pin(pin: &str, stored: &str) -> (bool, bool) {
     crate::security::verify_pin(pin, stored)
 }
@@ -2654,6 +2650,7 @@ impl Store {
     }
 
     pub fn edit_prefs(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Prefs)) {
+        let was_incognito = self.data.prefs.incognito;
         let before = (
             self.data.prefs.nsfw.clone(),
             self.data.prefs.nsfw_sources.clone(),
@@ -2662,6 +2659,9 @@ impl Store {
             self.data.prefs.show_excluded_updates,
         );
         f(&mut self.data.prefs);
+        if !was_incognito && self.data.prefs.incognito {
+            crate::discord::clear();
+        }
         let after = (
             &self.data.prefs.nsfw,
             &self.data.prefs.nsfw_sources,

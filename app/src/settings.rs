@@ -1145,7 +1145,13 @@ impl Settings {
             self.pin_note = "Use at least 4 characters for the PIN.".into();
             return cx.notify();
         }
-        let hash = crate::store::pin_hash(&pin);
+        let hash = match crate::security::try_pin_hash(&pin) {
+            Ok(h) => h,
+            Err(e) => {
+                self.pin_note = e.into();
+                return cx.notify();
+            }
+        };
         self.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.privacy_pin_hash = hash));
         self.pin_input.update(cx, |i, cx| i.clear(cx));
         self.pin_note = "Privacy PIN saved.".into();

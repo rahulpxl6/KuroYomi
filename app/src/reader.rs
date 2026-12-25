@@ -802,6 +802,9 @@ impl Reader {
 
     /// `usize::MAX` opens the chapter at its last page.
     fn open_chapter(&mut self, index: usize, start: usize, cx: &mut Context<Self>) {
+        if self.store.read(cx).prefs().incognito {
+            crate::discord::clear();
+        }
         if self.chapter != index {
             self.flush_session(cx);
         }
@@ -1404,6 +1407,7 @@ impl Reader {
     /// Saving the position also puts the series in History.
     fn save_progress(&mut self, cx: &mut Context<Self>) {
         if self.store.read(cx).prefs().incognito {
+            crate::discord::clear();
             return;
         }
         let seg = self.segment(self.page);

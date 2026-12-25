@@ -690,10 +690,26 @@ impl MangaView {
     fn toggle_recs(&mut self, cx: &mut Context<Self>) {
         self.recs_open = !self.recs_open;
         if self.recs_open && self.recs.is_none() && !self.recs_loading {
+            let (incognito, hidden) = {
+                let store = self.store.read(cx);
+                let url = self.manga["url"].as_str().unwrap_or_default();
+                let hidden = match store.get(&self.source.id, url) {
+                    Some(s) => {
+                        store.hides_series(crate::store::Area::Library, s)
+                            || s.categories.iter().any(|c| store.prefs().hidden_categories.contains(c))
+                    }
+                    None => store.hides(crate::store::Area::Library, &self.source.id),
+                };
+                (store.prefs().incognito, hidden)
+            };
+            if let Err(msg) = crate::recs::check_privacy(incognito, hidden) {
+                self.recs = Some(Err(msg));
+                return cx.notify();
+            }
             self.recs_loading = true;
             let title = self.title();
             cx.spawn(async move |this, cx| {
-                let res = cx.background_executor().spawn(async move { crate::recs::fetch(&title) }).await;
+                let res = cx.background_executor().spawn(async move { crate::recs::fetch_checked(&title, incognito, hidden) }).await;
                 let _ = this.update(cx, |this, cx| {
                     this.recs_loading = false;
                     this.recs = Some(res);

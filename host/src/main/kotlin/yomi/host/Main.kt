@@ -20,6 +20,7 @@ import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.model.UpdateStrategy
 import eu.kanade.tachiyomi.source.online.HttpSource
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -31,16 +32,14 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.float
-import kotlinx.serialization.json.int
+import kotlinx.serialization.json.floatOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.long
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.addSingleton
@@ -48,9 +47,13 @@ import uy.kohesive.injekt.api.addSingletonFactory
 import java.io.File
 import java.io.FileDescriptor
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.PrintStream
 import java.net.URLClassLoader
+import java.security.CodeSigner
 import java.security.MessageDigest
+import java.security.cert.Certificate
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.jar.JarFile
 
@@ -76,32 +79,35 @@ fun main(args: Array<String>) {
         val input = System.`in`.bufferedReader(Charsets.UTF_8)
         generateSequence(input::readLine).forEach { line ->
             if (line.isBlank()) return@forEach
+            val req = try {
+                Json.parseToJsonElement(line).jsonObject
+            } catch (e: Exception) {
+                Protocol.send(buildJsonObject { put("id", JsonNull); put("error", "bad request: ${e.message}") }.toString())
+                return@forEach
+            }
             // Events from the app's web views aren't requests.
-            if (line.contains("\"wvEvent\"")) {
-                runCatching { WebViews.onEvent(Json.parseToJsonElement(line).jsonObject) }.onFailure { it.printStackTrace() }
+            if (isWvEvent(req)) {
+                runCatching { WebViews.onEvent(req) }.onFailure { it.printStackTrace() }
                 return@forEach
             }
             scope.launch {
+                val id = req["id"] ?: JsonNull
                 val reply = try {
-                    val req = Json.parseToJsonElement(line).jsonObject
-                    val id = req["id"] ?: JsonNull
-                    try {
-                        buildJsonObject { put("id", id); put("result", host.handle(req)) }
-                    } catch (e: Throwable) {
-                        buildJsonObject {
-                            put("id", id)
-                            // Wrappers like ExceptionInInitializerError hide the real reason, so report the whole chain.
-                            put("error", generateSequence(e) { it.cause }.joinToString(" <- ") { "${it::class.java.name}: ${it.message}" })
-                            e.printStackTrace()
-                            System.err.println(android.util.Log.RULE)
-                            // Extensions may wrap it, so look through the cause chain.
-                            generateSequence(e) { it.cause }.filterIsInstance<CloudflareChallengeException>().firstOrNull()?.let {
-                                put("challenge", buildJsonObject { put("url", it.url); put("userAgent", it.userAgent) })
-                            }
+                    buildJsonObject { put("id", id); put("result", host.handle(req)) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    buildJsonObject {
+                        put("id", id)
+                        // Wrappers like ExceptionInInitializerError hide the real reason, so report the whole chain.
+                        put("error", generateSequence(e) { it.cause }.joinToString(" <- ") { "${it::class.java.name}: ${it.message}" })
+                        e.printStackTrace()
+                        System.err.println(android.util.Log.RULE)
+                        // Extensions may wrap it, so look through the cause chain.
+                        generateSequence(e) { it.cause }.filterIsInstance<CloudflareChallengeException>().firstOrNull()?.let {
+                            put("challenge", buildJsonObject { put("url", it.url); put("userAgent", it.userAgent) })
                         }
                     }
-                } catch (e: Exception) {
-                    buildJsonObject { put("id", JsonNull); put("error", "bad request: ${e.message}") }
                 }
                 Protocol.send(reply.toString())
             }
@@ -125,9 +131,9 @@ class Host {
     private val instantiateLock = Any()
 
     suspend fun handle(req: JsonObject): JsonElement {
-        fun str(k: String) = req[k]?.jsonPrimitive?.content ?: throw IllegalArgumentException("missing '$k'")
+        fun str(k: String) = req.s(k) ?: throw IllegalArgumentException("missing '$k'")
         fun source() = sources[str("source")] ?: throw IllegalArgumentException("unknown source ${str("source")}")
-        fun page() = req["page"]?.jsonPrimitive?.int ?: 1
+        fun page() = req.intOrNull("page") ?: 1
 
         return when (str("op")) {
             "inspect" -> inspect(File(str("jar")))
@@ -139,18 +145,18 @@ class Host {
             "search" -> source().let { src ->
                 val filters = src.getFilterList()
                 (req["filters"] as? JsonArray)?.let { filters.applyJson(it) }
-                val query = req["query"]?.jsonPrimitive?.content ?: ""
+                val query = req.s("query") ?: ""
                 val found = src.getSearchManga(page(), query, filters)
                 // Sites keep titles with a straight or a curly apostrophe, so try the other when nothing matches.
                 otherApostrophe(query)?.takeIf { page() == 1 && found.mangas.isEmpty() }?.let { src.getSearchManga(1, it, filters) } ?: found
             }.toJson()
             "update" -> {
-                val input = mangaFrom(req["manga"]!!.jsonObject)
+                val input = mangaFrom((req["manga"] as? JsonObject) ?: throw IllegalArgumentException("missing 'manga'"))
                 val u = source().getMangaUpdate(
                     input,
-                    req["chapters"]?.jsonArray?.map { chapterFrom(it.jsonObject) } ?: emptyList(),
-                    req["needsDetails"]?.jsonPrimitive?.booleanOrNull ?: true,
-                    req["needsChapters"]?.jsonPrimitive?.booleanOrNull ?: true,
+                    (req["chapters"] as? JsonArray)?.map { chapterFrom(it.jsonObject) } ?: emptyList(),
+                    req.boolOrNull("needsDetails") ?: true,
+                    req.boolOrNull("needsChapters") ?: true,
                 )
                 buildJsonObject {
                     // Like Mihon, never take the URL from details. Some return an empty one.
@@ -163,48 +169,46 @@ class Host {
             // The series' page on the site. Extensions that keep only an id in the url build the link here.
             "mangaUrl" -> {
                 val src = source() as? HttpSource ?: throw IllegalArgumentException("not an HttpSource")
-                val manga = mangaFrom(req["manga"]!!.jsonObject)
+                val manga = mangaFrom((req["manga"] as? JsonObject) ?: throw IllegalArgumentException("missing 'manga'"))
                 // Throwable, since one built against an API where this had a default throws AbstractMethodError.
-                val url = runCatching { src.getMangaUrl(manga) }.getOrNull()
-                    ?: if (manga.url.startsWith("http")) manga.url else src.baseUrl.trimEnd('/') + "/" + manga.url.trimStart('/')
+                val url = runCatching { src.getMangaUrl(manga) }
+                    .onFailure { if (it is CancellationException) throw it }
+                    .getOrNull()
+                    ?.takeIf { it.isNotBlank() }
+                    ?: resolveHttpUrl(src.baseUrl, manga.url)
                 JsonPrimitive(url)
             }
             // The chapter's page on the site, for its comments. Built the same way as "mangaUrl".
             "chapterUrl" -> {
                 val src = source() as? HttpSource ?: throw IllegalArgumentException("not an HttpSource")
-                val chapter = chapterFrom(req["chapter"]!!.jsonObject)
-                val url = runCatching { src.getChapterUrl(chapter) }.getOrNull()
-                    ?: if (chapter.url.startsWith("http")) chapter.url else src.baseUrl.trimEnd('/') + "/" + chapter.url.trimStart('/')
+                val chapter = chapterFrom((req["chapter"] as? JsonObject) ?: throw IllegalArgumentException("missing 'chapter'"))
+                val url = runCatching { src.getChapterUrl(chapter) }
+                    .onFailure { if (it is CancellationException) throw it }
+                    .getOrNull()
+                    ?.takeIf { it.isNotBlank() }
+                    ?: resolveHttpUrl(src.baseUrl, chapter.url)
                 JsonPrimitive(url)
             }
-            "pages" -> JsonArray(source().getPageList(chapterFrom(req["chapter"]!!.jsonObject)).map { it.toJson() })
+            "pages" -> JsonArray(source().getPageList(chapterFrom((req["chapter"] as? JsonObject) ?: throw IllegalArgumentException("missing 'chapter'"))).map { it.toJson() })
             // Downloads through the source's client so its interceptors (decryption, auth) run, then replies with the file path.
             "download" -> {
                 val src = source() as? HttpSource ?: throw IllegalArgumentException("not an HttpSource")
                 val request = (req["page"] as? JsonObject)?.let { p ->
-                    val page = Page(p["index"]!!.jsonPrimitive.int, p.s("url") ?: "", p.s("imageUrl"))
-                    if (page.imageUrl == null) page.imageUrl = src.getImageUrl(page)
+                    val index = p.intOrNull("index") ?: throw IllegalArgumentException("missing 'page.index'")
+                    val page = Page(index, p.s("url") ?: "", p.s("imageUrl"))
+                    if (page.imageUrl.isNullOrEmpty()) page.imageUrl = src.getImageUrl(page)
+                    if (page.imageUrl.isNullOrEmpty()) throw IllegalArgumentException("missing page imageUrl")
                     src.hostImageRequest(page)
                 } ?: GET(str("url"), src.headers)
                 val file = File.createTempFile("img", ".bin", downloadsDir())
-                val token = req["progress"]?.jsonPrimitive?.long
+                val token = req.longOrNull("progress")
                 try {
                     src.client.newCall(request).awaitSuccess().use { res ->
                         val total = res.body.contentLength()
                         val body = res.body.source()
                         file.sink().buffer().use { out ->
-                            val chunk = okio.Buffer()
-                            var done = 0L
-                            var shown = -1
-                            while (body.read(chunk, 65536) >= 0) {
-                                done += chunk.size
-                                out.write(chunk, chunk.size)
-                                // Without a length there's no percent.
-                                val pct = if (token != null && total > 0) (done * 100 / total).toInt().coerceAtMost(100) else -1
-                                if (pct != shown && pct >= 0) {
-                                    shown = pct
-                                    Protocol.send("""{"progress":$token,"pct":$pct}""")
-                                }
+                            copyDownloadCapped(body, out, total, MAX_DOWNLOAD_BYTES) { pct ->
+                                if (token != null) Protocol.send("""{"progress":$token,"pct":$pct}""")
                             }
                         }
                     }
@@ -216,7 +220,11 @@ class Host {
             }
             "setCookies" -> {
                 val url = str("url").toHttpUrl()
-                Injekt.get<NetworkHelper>().cookieJar.add(url, req["cookies"]!!.jsonArray.map { it.jsonPrimitive.content })
+                val cookies = (req["cookies"] as? JsonArray)?.map {
+                    (it as? JsonPrimitive)?.takeIf { p -> p !is JsonNull }?.content
+                        ?: throw IllegalArgumentException("invalid cookie value")
+                } ?: throw IllegalArgumentException("missing 'cookies'")
+                Injekt.get<NetworkHelper>().cookieJar.add(url, cookies)
                 JsonPrimitive(true)
             }
             // A browser with this user agent passed the challenge, so use it for the site from now on.
@@ -237,15 +245,15 @@ class Host {
                 JsonPrimitive(true)
             }
             "setDoh" -> {
-                val url = req["url"]?.jsonPrimitive?.content?.trim().orEmpty()
+                val url = req.s("url")?.trim().orEmpty()
                 Injekt.get<NetworkHelper>().doh.endpoint = url.ifEmpty { null }
                 JsonPrimitive(true)
             }
             "setDataSaver" -> {
                 val ds = Injekt.get<NetworkHelper>().dataSaver
-                ds.enabled = req["enabled"]?.jsonPrimitive?.booleanOrNull ?: false
-                ds.quality = (req["quality"]?.jsonPrimitive?.int ?: 65).coerceIn(40, 90)
-                ds.proxyPrefix = req["proxy"]?.jsonPrimitive?.content.orEmpty()
+                ds.enabled = req.boolOrNull("enabled") ?: false
+                ds.quality = (req.intOrNull("quality") ?: 65).coerceIn(40, 90)
+                ds.proxyPrefix = req.s("proxy").orEmpty()
                 JsonPrimitive(true)
             }
             else -> throw IllegalArgumentException("unknown op")
@@ -259,8 +267,7 @@ class Host {
         for (entry in jf.entries()) {
             if (entry.isDirectory || entry.name.startsWith("META-INF/")) continue
             jf.getInputStream(entry).use { while (it.read(buf) >= 0) {} } // reading verifies the entry's digest
-            val certs = entry.codeSigners?.map { it.signerCertPath.certificates.first() }
-                ?: throw SecurityException("unsigned entry ${entry.name}")
+            val certs = extractSignerCerts(entry.codeSigners, entry.name)
             for (cert in certs) {
                 if (seenCerts.add(cert)) signers += sha256(cert.encoded)
             }
@@ -305,14 +312,15 @@ class Host {
     private fun load(jar: File, signingKey: String): List<Source> {
         val (signers, manifest, extLib) = readJar(jar)
         extLibWarning(extLib)?.let { System.err.println("compat warning (${jar.name}): $it") }
-        if (signers != setOf(signingKey.lowercase())) throw SecurityException("signer $signers does not match $signingKey")
+        if (signers != setOf(signingKey.lowercase(Locale.ROOT))) throw SecurityException("signer $signers does not match $signingKey")
         val pkg = PKG_RE.find(manifest)?.groupValues?.get(1)
         val entry = ENTRY_RE.find(manifest)?.groupValues?.get(1)
             ?: throw IllegalArgumentException("no tachiyomi.extension.class in manifest")
+        val classes = resolveEntryClasses(entry, pkg)
         // One class loader per jar, never closed. Fine while updates need a restart.
         val loader = URLClassLoader(arrayOf(jar.toURI().toURL()), Host::class.java.classLoader)
         val list = synchronized(instantiateLock) {
-            entry.split(';').map { if (it.startsWith(".")) pkg + it else it }.flatMap { name ->
+            classes.flatMap { name ->
                 when (val obj = loader.loadClass(name).getDeclaredConstructor().newInstance()) {
                     is SourceFactory -> obj.createSources()
                     is Source -> listOf(obj)
@@ -372,7 +380,69 @@ private fun Page.toJson() = buildJsonObject {
     put("imageUrl", imageUrl)
 }
 
-private fun JsonObject.s(k: String) = (this[k] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content
+internal const val MAX_DOWNLOAD_BYTES: Long = 64L * 1024 * 1024
+
+internal fun isWvEvent(obj: JsonObject): Boolean = obj["wvEvent"] != null && obj["wvEvent"] !is JsonNull
+
+internal fun isHttpUrl(url: String): Boolean =
+    url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)
+
+internal fun resolveHttpUrl(baseUrl: String, url: String): String =
+    if (isHttpUrl(url)) url else baseUrl.trimEnd('/') + "/" + url.trimStart('/')
+
+internal fun copyDownloadCapped(
+    source: okio.BufferedSource,
+    out: okio.BufferedSink,
+    total: Long,
+    maxBytes: Long = MAX_DOWNLOAD_BYTES,
+    onProgress: (Int) -> Unit = {},
+): Long {
+    if (total > maxBytes) throw IOException("download size $total exceeds cap $maxBytes")
+    val chunk = okio.Buffer()
+    var done = 0L
+    var shown = -1
+    while (true) {
+        val read = source.read(chunk, 65536)
+        if (read < 0) break
+        done += read
+        if (done > maxBytes) throw IOException("download exceeded cap $maxBytes bytes")
+        out.write(chunk, chunk.size)
+        // Without a length there's no percent.
+        val pct = if (total > 0) (done * 100 / total).toInt().coerceAtMost(100) else -1
+        if (pct != shown && pct >= 0) {
+            shown = pct
+            onProgress(pct)
+        }
+    }
+    return done
+}
+
+internal fun extractSignerCerts(codeSigners: Array<CodeSigner>?, entryName: String): List<Certificate> {
+    if (codeSigners.isNullOrEmpty()) throw SecurityException("unsigned entry $entryName")
+    return codeSigners.map {
+        it.signerCertPath.certificates.firstOrNull()
+            ?: throw SecurityException("empty signer certificate chain for $entryName")
+    }
+}
+
+internal fun resolveEntryClasses(entry: String, pkg: String?): List<String> =
+    entry.split(';').mapNotNull { raw ->
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return@mapNotNull null
+        if (trimmed.startsWith(".")) {
+            val p = pkg?.takeIf { it.isNotBlank() }
+                ?: throw IllegalArgumentException("no package in manifest for relative class $trimmed")
+            p + trimmed
+        } else {
+            trimmed
+        }
+    }
+
+internal fun JsonObject.s(k: String) = (this[k] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content
+private fun JsonObject.intOrNull(k: String) = (this[k] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.intOrNull
+private fun JsonObject.longOrNull(k: String) = (this[k] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.longOrNull
+private fun JsonObject.floatOrNull(k: String) = (this[k] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.floatOrNull
+private fun JsonObject.boolOrNull(k: String) = (this[k] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.booleanOrNull
 
 private fun mangaFrom(o: JsonObject) = SManga.create().apply {
     url = o.s("url") ?: throw IllegalArgumentException("manga.url")
@@ -382,18 +452,18 @@ private fun mangaFrom(o: JsonObject) = SManga.create().apply {
     author = o.s("author")
     description = o.s("description")
     genre = o.s("genre")
-    status = o["status"]?.jsonPrimitive?.int ?: 0
+    status = o.intOrNull("status") ?: 0
     update_strategy = o.s("updateStrategy")?.let(UpdateStrategy::valueOf) ?: UpdateStrategy.ALWAYS_UPDATE
-    initialized = o["initialized"]?.jsonPrimitive?.boolean ?: false
+    initialized = o.boolOrNull("initialized") ?: false
     (o["memo"] as? JsonObject)?.let { memo = it }
 }
 
 private fun chapterFrom(o: JsonObject) = SChapter.create().apply {
     url = o.s("url") ?: throw IllegalArgumentException("chapter.url")
     name = o.s("name") ?: ""
-    chapter_number = o["chapterNumber"]?.jsonPrimitive?.float ?: -1f
+    chapter_number = o.floatOrNull("chapterNumber") ?: -1f
     scanlator = o.s("scanlator")
-    date_upload = o["dateUpload"]?.jsonPrimitive?.long ?: 0
+    date_upload = o.longOrNull("dateUpload") ?: 0
     (o["memo"] as? JsonObject)?.let { memo = it }
 }
 
