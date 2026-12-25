@@ -1564,11 +1564,40 @@ impl Store {
                 || (p.nsfw.mixed && p.mixed_sources.iter().any(|s| s == source)))
     }
 
-    /// Whether a series stays out of `area`, because of its source or because it's in a category marked NSFW.
+    /// Whether a series stays out of `area` because of NSFW settings (source or category).
+    /// Prefer [`Self::is_visible`] for UI/export gates so PIN-locked `hidden_categories` apply too.
     pub fn hides_series(&self, area: Area, s: &Series) -> bool {
         let p = &self.data.prefs;
         self.hides(area, &s.source)
             || (p.nsfw.get(area) && s.categories.iter().any(|c| p.nsfw_categories.contains(c)))
+    }
+
+    /// Whether all of a series's assigned categories are marked hidden (PIN-locked).
+    /// Uncategorized series and series also belonging to a visible category return `false`.
+    pub fn is_in_hidden_category(&self, s: &Series) -> bool {
+        let hidden = &self.data.prefs.hidden_categories;
+        !hidden.is_empty() && !s.categories.is_empty() && s.categories.iter().all(|c| hidden.contains(c))
+    }
+
+    /// Single visibility check combining NSFW rules for `area` and PIN-locked `hidden_categories`.
+    /// When `hidden_unlocked` is `false`, series whose categories are all hidden stay hidden.
+    pub fn is_visible(&self, area: Area, s: &Series, hidden_unlocked: bool) -> bool {
+        !self.hides_series(area, s) && (hidden_unlocked || !self.is_in_hidden_category(s))
+    }
+
+    /// Whether a series is in the library AND visible in `area` while hidden categories are locked.
+    /// Uses the cached `in_library` index first so non-library cards remain O(1).
+    pub fn in_visible_library(&self, area: Area, source: &str, url: &str) -> bool {
+        self.in_library(source, url)
+            && self.get(source, url).is_some_and(|s| self.is_visible(area, s, false))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_setup(&mut self, cats: Vec<Category>, series: Vec<Series>, f: impl FnOnce(&mut Prefs)) {
+        self.data.categories = cats;
+        self.data.series = series;
+        f(&mut self.data.prefs);
+        self.library_urls = Default::default();
     }
 
     /// Whether the category's tab is left off the Library page.
@@ -4047,4 +4076,57 @@ fn best_duplicate_prefers_tracked_downloaded_and_more_chapters() {
     assert_eq!(Store::best_duplicate_index(&[s1.clone(), s2.clone()], &|_| true, &[2, 0]), 0);
     s2.tracks.push(Track { tracker: 1, media_id: 42, ..Track::default() });
     assert_eq!(Store::best_duplicate_index(&[s1, s2], &|_| true, &[5, 0]), 1);
+}
+
+#[cfg(test)]
+#[test]
+fn is_visible_combines_nsfw_and_hidden_categories_consistently() {
+    let dir = std::env::temp_dir().join(format!("kuro-vis-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut store = Store::load(dir.join("library.json"));
+    store.data.prefs.hidden_categories = vec![10];
+    store.data.prefs.nsfw_categories = vec![20];
+    store.data.prefs.nsfw_sources = vec!["nsfw-src".into()];
+    store.data.prefs.nsfw.library = true;
+    store.data.prefs.nsfw.history = true;
+    store.data.prefs.nsfw.downloaded = true;
+    store.data.prefs.nsfw.updates = false;
+
+    let mk = |src: &str, url: &str, cats: Vec<i64>, in_lib: bool| {
+        let mut s = Series::new(src.into(), src.into(), serde_json::json!({ "url": url, "title": url }));
+        s.categories = cats;
+        s.in_library = in_lib;
+        s
+    };
+
+    let uncat = mk("safe", "/uncat", vec![], true);
+    let visible = mk("safe", "/vis", vec![1], true);
+    let hidden_only = mk("safe", "/hid", vec![10], true);
+    let dual = mk("safe", "/dual", vec![1, 10], true);
+    let nsfw_cat = mk("safe", "/ncat", vec![20], true);
+    let nsfw_src = mk("nsfw-src", "/nsrc", vec![1], true);
+    let not_in_lib = mk("safe", "/out", vec![1], false);
+
+    assert!(store.is_visible(Area::Library, &uncat, false));
+    assert!(store.is_visible(Area::Library, &visible, false));
+    assert!(!store.is_visible(Area::Library, &hidden_only, false));
+    assert!(store.is_visible(Area::Library, &hidden_only, true));
+    assert!(store.is_visible(Area::Library, &dual, false));
+    assert!(!store.is_visible(Area::Library, &nsfw_cat, false));
+    assert!(!store.is_visible(Area::Library, &nsfw_cat, true));
+    assert!(!store.is_visible(Area::Library, &nsfw_src, true));
+    // Updates NSFW toggle is off, so NSFW source/category are visible there when hidden cats unlocked.
+    assert!(store.is_visible(Area::Updates, &nsfw_cat, false));
+    assert!(store.is_visible(Area::Updates, &nsfw_src, false));
+    assert!(!store.is_visible(Area::Updates, &hidden_only, false));
+
+    store.data.series = vec![uncat, visible, hidden_only, dual, nsfw_cat, nsfw_src, not_in_lib];
+    store.library_urls = Default::default();
+    assert!(store.in_visible_library(Area::Library, "safe", "/vis"));
+    assert!(store.in_visible_library(Area::Library, "safe", "/dual"));
+    assert!(!store.in_visible_library(Area::Library, "safe", "/hid"));
+    assert!(!store.in_visible_library(Area::Library, "safe", "/ncat"));
+    assert!(!store.in_visible_library(Area::Library, "nsfw-src", "/nsrc"));
+    assert!(!store.in_visible_library(Area::Library, "safe", "/out"));
+    let _ = std::fs::remove_dir_all(&dir);
 }

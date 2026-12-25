@@ -1025,6 +1025,8 @@ impl Library {
     fn toggle_hidden_cats(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
         if self.show_hidden_cats {
             self.show_hidden_cats = false;
+            self.selected.clear();
+            self.bulk_mode = false;
             self.data_gen += 1;
             self.relayout = true;
             return cx.notify();
@@ -1048,11 +1050,14 @@ impl Library {
         let keys = self.selected.clone();
         let jobs: Vec<crate::downloads::Job> = {
             let registry = self.registry.read(cx);
-            self.store
-                .read(cx)
+            let store = self.store.read(cx);
+            store
                 .library()
                 .into_iter()
-                .filter(|s| keys.contains(&(s.source.clone(), s.url().to_string())))
+                .filter(|s| {
+                    keys.contains(&(s.source.clone(), s.url().to_string()))
+                        && store.is_visible(crate::store::Area::Library, s, self.show_hidden_cats)
+                })
                 .filter_map(|s| {
                     let source = registry.source(&s.source)?;
                     let list = s.visible();
@@ -1575,7 +1580,16 @@ impl Library {
         }
         let groups = self.duplicate_groups();
         let total_entries: usize = groups.iter().map(|(_, _, v)| v.len()).sum();
-        let cat_names: HashMap<i64, String> = self.store.read(cx).categories().into_iter().map(|c| (c.id, c.name)).collect();
+        let cat_names: HashMap<i64, String> = {
+            let store = self.store.read(cx);
+            let hidden = &store.prefs().hidden_categories;
+            store
+                .categories()
+                .into_iter()
+                .filter(|c| !store.hides_category(c.id) && (self.show_hidden_cats || !hidden.contains(&c.id)))
+                .map(|c| (c.id, c.name))
+                .collect()
+        };
         let mut cards: Vec<AnyElement> = Vec::with_capacity(groups.len());
         for (gi, (norm_key, reason, indices)) in groups.iter().enumerate() {
             let entries: Vec<Series> = indices.iter().map(|&i| self.series[i].clone()).collect();
@@ -3866,7 +3880,7 @@ impl Render for Library {
             (self.series, self.stats) = store
                 .library()
                 .into_iter()
-                .filter(|s| !store.hides_series(area, s))
+                .filter(|s| store.is_visible(area, s, self.show_hidden_cats))
                 .cloned()
                 .map(|mut s| {
                     let (stats, visible) = s.stats_and_visible();
@@ -3946,11 +3960,9 @@ impl Render for Library {
             self.built_view = None;
         }
         if self.errors_dirty && self.updates_page {
-            let hidden = &self.store.read(cx).prefs().hidden_categories;
             let count = if self.errors.messages.is_empty() { 0 } else { self.library_len };
             self.error_rows = Arc::new((0..count).filter(|&i| {
-                let cats = &self.series[i].categories;
-                (cats.is_empty() || !cats.iter().all(|id| hidden.contains(id))) && self.errors.messages.contains_key(&self.key_of(i))
+                self.errors.messages.contains_key(&self.key_of(i))
             }).collect());
             self.errors_dirty = false;
         }
@@ -3959,7 +3971,7 @@ impl Render for Library {
             self.series.truncate(self.library_len);
             let store = self.store.read(cx);
             let reading: Vec<_> = store.history().into_iter()
-                .filter(|s| !store.hides_series(crate::store::Area::History, s) && !self.is_hidden(s, cx))
+                .filter(|s| store.is_visible(crate::store::Area::History, s, self.show_hidden_cats))
                 .take(CONTINUE_READING_SIZE).collect();
             self.shelf = reading.into_iter().map(|r| {
                 self.series.iter().position(|s| s.source == r.source && s.url() == r.url()).unwrap_or_else(|| {
@@ -3992,7 +4004,6 @@ impl Render for Library {
             let at = self.category.and_then(|id| self.shelves.iter().position(|c| c.id == id)).map_or(0, |p| p + 1);
             self.dial_labels = Some((labels, at));
             let q = &self.query;
-            let hidden_cats = &self.store.read(cx).prefs().hidden_categories;
             let dupe_set: Option<HashSet<usize>> = self.show_dupes.then(|| {
                 duplicate_indices_union(&self.series[..self.library_len])
                     .into_iter()
@@ -4003,9 +4014,6 @@ impl Render for Library {
                 .filter(|&i| dupe_set.as_ref().is_none_or(|set| set.contains(&i)))
                 .filter(|&i| {
                     let s = &self.series[i];
-                    if !self.show_hidden_cats && self.category.is_none() && !hidden_cats.is_empty() && !s.categories.is_empty() && s.categories.iter().all(|c| hidden_cats.contains(c)) {
-                        return false;
-                    }
                     self.category.is_none_or(|o| s.categories.contains(&o)) && self.group.matches(&self.group_key, s)
                 })
                 .filter(|&i| {

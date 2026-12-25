@@ -172,8 +172,17 @@ fn rating(tracks: &[crate::store::Track]) -> Option<f32> {
 }
 
 pub fn summarize(store: &Store, sessions: &[SessionStat], today_ms: i64) -> Summary {
-    let lib = store.library();
-    let cats = store.categories();
+    let lib: Vec<_> = store
+        .library()
+        .into_iter()
+        .filter(|s| store.is_visible(crate::store::Area::Library, s, false))
+        .collect();
+    let hidden_cats = &store.prefs().hidden_categories;
+    let cats: Vec<_> = store
+        .categories()
+        .into_iter()
+        .filter(|c| !store.hides_category(c.id) && !hidden_cats.contains(&c.id))
+        .collect();
     let mut cat_map: HashMap<i64, usize> = HashMap::new();
     let mut total_chapters = 0;
     let mut scores = 0.;
@@ -784,4 +793,54 @@ fn normalizes_tracker_scores_and_skips_unrated() {
     let track = |tracker, score| crate::store::Track { tracker, score, ..Default::default() };
     assert_eq!(rating(&[track(1, 0.)]), None);
     assert_eq!(rating(&[track(1, 8.), track(2, 70.), track(3, 18.), track(7, 0.)]), Some(8.));
+}
+
+#[test]
+fn summarize_excludes_hidden_and_nsfw_series_and_categories() {
+    let dir = std::env::temp_dir().join(format!("kuro-stats-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut store = Store::load(dir.join("library.json"));
+    let cat = |id: i64, name: &str| crate::store::Category {
+        id,
+        name: name.into(),
+        order: id,
+        flags: 0,
+        uid: id,
+        version: 1,
+        modified: 1,
+    };
+    let mk = |src: &str, url: &str, genre: &str, cats: Vec<i64>| {
+        let mut s = crate::store::Series::new(
+            src.into(),
+            src.into(),
+            serde_json::json!({ "url": url, "title": url, "genre": genre, "status": 1 }),
+        );
+        s.in_library = true;
+        s.categories = cats;
+        s.chapters = std::sync::Arc::new(vec![serde_json::json!({ "url": "/c1", "name": "Ch. 1" })]);
+        s
+    };
+    store.test_setup(
+        vec![cat(1, "Action"), cat(10, "Secret"), cat(20, "Mature")],
+        vec![
+            mk("safe-a", "/ok", "Fantasy", vec![1]),
+            mk("safe-b", "/dual", "Fantasy", vec![1, 10]),
+            mk("secret-src", "/hid", "SecretGenre", vec![10]),
+            mk("safe-c", "/ncat", "NsfwGenre", vec![20]),
+            mk("nsfw-src", "/nsrc", "NsfwSrcGenre", vec![1]),
+        ],
+        |p| {
+            p.hidden_categories = vec![10];
+            p.nsfw_categories = vec![20];
+            p.nsfw_sources = vec!["nsfw-src".into()];
+            p.nsfw.library = true;
+        },
+    );
+    let sum = summarize(&store, &[], 0);
+    assert_eq!(sum.series_count, 2);
+    assert_eq!(sum.total_chapters, 2);
+    assert_eq!(sum.category_counts, vec![("Action".to_string(), 2)]);
+    assert_eq!(sum.top_genres, vec![("Fantasy".to_string(), 2)]);
+    assert!(!sum.top_sources.iter().any(|(s, _)| s == "secret-src" || s == "nsfw-src"));
+    let _ = std::fs::remove_dir_all(&dir);
 }

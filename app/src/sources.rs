@@ -216,7 +216,7 @@ impl SourcesView {
     fn compute_lib_counts(store: &Store) -> HashMap<String, usize> {
         let mut counts: HashMap<String, usize> = HashMap::new();
         for s in store.library() {
-            if !store.hides_series(Area::Library, s) {
+            if store.is_visible(Area::Library, s, false) {
                 *counts.entry(s.source.clone()).or_default() += 1;
             }
         }
@@ -742,7 +742,7 @@ impl SourcesView {
             store
                 .library()
                 .into_iter()
-                .filter(|s| s.source == src_id && !store.hides_series(Area::Library, s))
+                .filter(|s| s.source == src_id && store.is_visible(Area::Library, s, false))
                 .filter(|s| q.is_empty() || s.title().to_lowercase().contains(q))
                 .cloned()
                 .collect()
@@ -757,7 +757,7 @@ impl SourcesView {
             store
                 .library()
                 .into_iter()
-                .filter(|s| s.source == src_id && !store.hides_series(Area::Library, s) && self.migrate_selected.contains(s.url()))
+                .filter(|s| s.source == src_id && store.is_visible(Area::Library, s, false) && self.migrate_selected.contains(s.url()))
                 .cloned()
                 .collect()
         };
@@ -973,7 +973,7 @@ impl SourcesView {
         {
             let store = self.store.read(cx);
             for s in store.library() {
-                if !store.hides_series(Area::Library, s) {
+                if store.is_visible(Area::Library, s, false) {
                     by_source.entry(s.source.clone()).or_default().push(s.clone());
                 }
             }

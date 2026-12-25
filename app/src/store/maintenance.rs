@@ -93,13 +93,20 @@ impl Store {
 
     /// Exports the current library to `library-export.csv` or `library-export.md` inside `data_dir`.
     pub fn export_library_list(&self, markdown: bool) -> Result<PathBuf, String> {
+        let hidden = &self.data.prefs.hidden_categories;
         let cat_names: HashMap<i64, &str> = self
             .data
             .categories
             .iter()
+            .filter(|c| !self.hides_category(c.id) && !hidden.contains(&c.id))
             .map(|c| (c.id, c.name.as_str()))
             .collect();
-        let mut items: Vec<&Series> = self.data.series.iter().filter(|s| s.in_library).collect();
+        let mut items: Vec<&Series> = self
+            .data
+            .series
+            .iter()
+            .filter(|s| s.in_library && self.is_visible(crate::store::Area::Library, s, false))
+            .collect();
         items.sort_by_cached_key(|s| s.title().to_lowercase());
         let mut out = String::new();
         if markdown {
@@ -362,5 +369,48 @@ mod tests {
         assert_eq!(merged.len(), 3);
         assert_eq!(merged[0]["name"], "Ch. 1 (updated)");
         assert_eq!(merged[2]["_sourceId"], "sec");
+    }
+
+    #[test]
+    fn export_library_list_omits_hidden_and_nsfw_series() {
+        let dir = std::env::temp_dir().join(format!("kuro-exp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut store = Store::load(dir.join("library.json"));
+        store.data.categories = vec![
+            Category { id: 1, name: "Action".into(), order: 0, flags: 0, uid: 1, version: 1, modified: 1 },
+            Category { id: 10, name: "SecretCat".into(), order: 1, flags: 0, uid: 10, version: 1, modified: 1 },
+            Category { id: 20, name: "MatureCat".into(), order: 2, flags: 0, uid: 20, version: 1, modified: 1 },
+        ];
+        store.data.prefs.hidden_categories = vec![10];
+        store.data.prefs.nsfw_categories = vec![20];
+        store.data.prefs.nsfw_sources = vec!["nsfw-src".into()];
+        store.data.prefs.nsfw.library = true;
+        let mk = |src: &str, url: &str, title: &str, cats: Vec<i64>| {
+            let mut s = Series::new(src.into(), src.into(), serde_json::json!({ "url": url, "title": title }));
+            s.in_library = true;
+            s.categories = cats;
+            s
+        };
+        store.data.series = vec![
+            mk("safe", "/ok", "VisibleTitle", vec![1]),
+            mk("safe", "/dual", "DualTitle", vec![1, 10]),
+            mk("safe", "/hid", "HiddenTitle", vec![10]),
+            mk("safe", "/ncat", "NsfwCatTitle", vec![20]),
+            mk("nsfw-src", "/nsrc", "NsfwSrcTitle", vec![1]),
+        ];
+        for md in [false, true] {
+            let path = store.export_library_list(md).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(text.contains("VisibleTitle"));
+            assert!(text.contains("DualTitle"));
+            assert!(text.contains("Action"));
+            assert!(!text.contains("SecretCat"));
+            assert!(!text.contains("MatureCat"));
+            assert!(!text.contains("HiddenTitle"));
+            assert!(!text.contains("NsfwCatTitle"));
+            assert!(!text.contains("NsfwSrcTitle"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

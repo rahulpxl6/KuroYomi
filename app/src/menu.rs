@@ -127,11 +127,9 @@ impl SeriesMenu {
         let store = self.store.read(cx);
         let title = Series::title_key(target.manga["title"].as_str().unwrap_or_default());
         let tracks = store.get(&target.source.id, target.url()).map_or(&[][..], |s| s.tracks.as_slice());
-        let hidden = &store.prefs().hidden_categories;
         let matches: Vec<_> = store.all_series().iter()
             .filter(|s| s.matches_add(&target.source.id, target.url(), &title, tracks))
-            .filter(|s| !store.hides_series(crate::store::Area::Library, s))
-            .filter(|s| s.categories.is_empty() || !s.categories.iter().all(|id| hidden.contains(id)))
+            .filter(|s| store.is_visible(crate::store::Area::Library, s, false))
             .map(|s| Duplicate {
                 source: s.source.clone(),
                 url: s.url().into(),

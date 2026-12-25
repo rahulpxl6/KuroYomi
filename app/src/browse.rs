@@ -306,7 +306,7 @@ impl Browse {
         let hide = store.prefs().hide_library_browse;
         self.visible.clear();
         self.visible.extend((0..self.mangas.len()).filter(|&i| {
-            !hide || !self.source.as_ref().is_some_and(|s| store.in_library(&s.id, self.mangas[i]["url"].as_str().unwrap_or_default()))
+            !hide || !self.source.as_ref().is_some_and(|s| store.in_visible_library(crate::store::Area::Library, &s.id, self.mangas[i]["url"].as_str().unwrap_or_default()))
         }));
         cx.notify();
     }
@@ -389,7 +389,7 @@ impl Browse {
         let url = self.mangas[i]["thumbnailUrl"].as_str().map(str::to_string);
         let in_lib = self.source.as_ref().is_some_and(|s| {
             let murl = self.mangas[i]["url"].as_str().unwrap_or_default();
-            self.store.read(cx).in_library(&s.id, murl)
+            self.store.read(cx).in_visible_library(crate::store::Area::Library, &s.id, murl)
         });
         let image = self.covers.get(&self.cache, self.source.clone().map(Fetch::Cover), url.as_deref(), |b: &mut Browse| &mut b.covers, cx);
         let quick_src = self.source.clone();

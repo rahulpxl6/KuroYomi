@@ -124,13 +124,23 @@ impl Saved {
         .detach();
     }
 
+    fn row_visible(store: &Store, source_id: &str, url: &str) -> bool {
+        let saved = store.get(source_id, url);
+        !store.hides(crate::store::Area::Downloaded, source_id)
+            && saved.is_none_or(|s| store.is_visible(crate::store::Area::Downloaded, s, false))
+    }
+
     fn delete_read(&mut self, cx: &mut Context<Self>) {
         let store = self.store.read(cx);
         let to_del: Vec<(Source, String, Value)> = self
             .rows
             .iter()
             .filter_map(|row| {
-                let s = store.get(&row.source.id, row.manga["url"].as_str().unwrap_or_default())?;
+                let s_url = row.manga["url"].as_str().unwrap_or_default();
+                if !Self::row_visible(store, &row.source.id, s_url) {
+                    return None;
+                }
+                let s = store.get(&row.source.id, s_url)?;
                 let s_url = row.manga["url"].as_str().unwrap_or_default();
                 let title = row.manga["title"].as_str().unwrap_or_default().to_string();
                 let flags = s.read_flags(&row.chapters);
@@ -173,7 +183,17 @@ impl Saved {
     }
 
     fn delete_all(&mut self, cx: &mut Context<Self>) {
-        let dirs: Vec<std::path::PathBuf> = self.rows.iter().map(|r| r.folder.dir.clone()).collect();
+        let dirs: Vec<std::path::PathBuf> = {
+            let store = self.store.read(cx);
+            self.rows
+                .iter()
+                .filter(|r| Self::row_visible(store, &r.source.id, r.manga["url"].as_str().unwrap_or_default()))
+                .map(|r| r.folder.dir.clone())
+                .collect()
+        };
+        if dirs.is_empty() {
+            return;
+        }
         cx.spawn(async move |this, cx| {
             cx.background_executor().spawn(async move {
                 for dir in dirs {
@@ -270,9 +290,7 @@ impl Render for Saved {
         let mut shown: Vec<usize> = (0..self.rows.len())
             .filter(|&i| {
                 let row = &self.rows[i];
-                let saved = store.get(&row.source.id, row.manga["url"].as_str().unwrap_or_default());
-                let visible = !(store.hides(crate::store::Area::Downloaded, &row.source.id) || saved.is_some_and(|s| store.hides_series(crate::store::Area::Downloaded, s)));
-                if !visible {
+                if !Self::row_visible(store, &row.source.id, row.manga["url"].as_str().unwrap_or_default()) {
                     return false;
                 }
                 q.is_empty()
@@ -294,7 +312,7 @@ impl Render for Saved {
         } else {
             String::new()
         };
-        let has_rows = !self.rows.is_empty();
+        let has_rows = self.rows.iter().any(|r| Self::row_visible(store, &r.source.id, r.manga["url"].as_str().unwrap_or_default()));
         if self.confirm_all.is_some_and(|t| t.elapsed() > std::time::Duration::from_secs(4)) {
             self.confirm_all = None;
         }
@@ -404,4 +422,39 @@ fn downloads_list_newest_first_whatever_order_they_arrived_in() {
     let mut got = vec![ch(9), ch(1)];
     newest_first(&mut got, &[ch(1), ch(10), ch(9)]);
     assert_eq!(urls(&got), ["/c1", "/c9"]);
+}
+
+#[test]
+fn row_visible_hides_nsfw_and_hidden_category_downloads() {
+    let dir = std::env::temp_dir().join(format!("kuro-saved-vis-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut store = Store::load(dir.join("library.json"));
+    let mk_series = |src: &str, url: &str, cats: Vec<i64>| {
+        let mut s = crate::store::Series::new(src.into(), src.into(), json!({ "url": url, "title": url }));
+        s.in_library = true;
+        s.categories = cats;
+        s
+    };
+    store.test_setup(
+        vec![],
+        vec![
+            mk_series("safe", "/ok", vec![1]),
+            mk_series("safe", "/hid", vec![10]),
+            mk_series("safe", "/ncat", vec![20]),
+            mk_series("nsfw-src", "/nsrc", vec![1]),
+        ],
+        |p| {
+            p.hidden_categories = vec![10];
+            p.nsfw_categories = vec![20];
+            p.nsfw_sources = vec!["nsfw-src".into()];
+            p.nsfw.downloaded = true;
+        },
+    );
+    assert!(Saved::row_visible(&store, "safe", "/ok"));
+    assert!(!Saved::row_visible(&store, "safe", "/hid"));
+    assert!(!Saved::row_visible(&store, "safe", "/ncat"));
+    assert!(!Saved::row_visible(&store, "nsfw-src", "/nsrc"));
+    assert!(Saved::row_visible(&store, "safe", "/untracked"));
+    assert!(!Saved::row_visible(&store, "nsfw-src", "/untracked"));
+    let _ = std::fs::remove_dir_all(&dir);
 }

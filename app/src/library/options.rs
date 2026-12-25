@@ -125,8 +125,7 @@ impl Library {
     }
 
     pub(super) fn is_hidden(&self, s: &Series, cx: &App) -> bool {
-        let hidden = &self.store.read(cx).prefs().hidden_categories;
-        !self.show_hidden_cats && !s.categories.is_empty() && s.categories.iter().all(|id| hidden.contains(id))
+        !self.show_hidden_cats && self.store.read(cx).is_in_hidden_category(s)
     }
 
     pub(super) fn restore_view(&mut self, cx: &App) {

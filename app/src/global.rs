@@ -185,7 +185,7 @@ impl GlobalSearch {
                         let murl = manga["url"].as_str().unwrap_or_default();
                         let (in_lib, is_merged) = {
                             let st = self.store.read(cx);
-                            let in_lib = st.in_library(&source.id, murl);
+                            let in_lib = st.in_visible_library(crate::store::Area::Library, &source.id, murl);
                             let key = crate::store::LibraryOptions::series_key(&source.id, murl);
                             let merged = &st.prefs().library_options.merged_sources;
                             let is_merged = merged.contains_key(&key)

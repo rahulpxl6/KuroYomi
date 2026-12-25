@@ -243,7 +243,7 @@ impl Feed {
                 let (shown_limit, has_more, loading_more) = (data.shown, data.has_more || data.items.len() > data.shown, data.loading_more);
                 let store = self.store.read(cx);
                 let list: Vec<_> = data.items.iter().filter(|m| {
-                    !store.prefs().hide_library_feed || !store.in_library(&source.id, m["url"].as_str().unwrap_or_default())
+                    !store.prefs().hide_library_feed || !store.in_visible_library(crate::store::Area::Library, &source.id, m["url"].as_str().unwrap_or_default())
                 }).take(shown_limit).cloned().collect();
                 let shelf_x = (-f32::from(self.shelves[i].offset().x) / crate::zoom()).max(0.);
                 let stride = CARD + 14.;
@@ -258,7 +258,7 @@ impl Feed {
                         let title = manga["title"].as_str().unwrap_or("Untitled").to_string();
                         let url = manga["thumbnailUrl"].as_str().map(str::to_string);
                         let murl = manga["url"].as_str().unwrap_or_default();
-                        let in_lib = self.store.read(cx).in_library(&source.id, murl);
+                        let in_lib = self.store.read(cx).in_visible_library(crate::store::Area::Library, &source.id, murl);
                         let image = if near_vertical && j >= h_lo && j <= h_hi {
                             self.covers.get(&self.cache, Some(Fetch::Cover(source.clone())), url.as_deref(), |f: &mut Feed| &mut f.covers, cx)
                         } else {

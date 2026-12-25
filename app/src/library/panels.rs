@@ -86,20 +86,33 @@ impl Library {
             let mut missing = 0usize;
             for (idx, q) in entries.into_iter().enumerate() {
                 let ql = q.to_lowercase();
-                // 1) Fast local DB check first.
-                let local_hit: Option<(bool, String, String, String, String)> = this
+                enum LocalHit {
+                    Visible(bool, String, String, String, String),
+                    Hidden,
+                }
+                // 1) Fast local DB check first (never leak or mutate hidden/NSFW entries).
+                let local_hit: Option<LocalHit> = this
                     .read_with(cx, |this, cx| {
-                        this.store.read(cx).all_series().iter().find_map(|s| {
+                        let store = this.store.read(cx);
+                        store.all_series().iter().find_map(|s| {
                             let url_eq = s.url().eq_ignore_ascii_case(&q);
                             let full_url_eq = q.to_lowercase().ends_with(&s.url().to_lowercase()) && !s.url().is_empty() && s.url().len() > 3;
                             let title_eq = s.title().to_lowercase() == ql;
-                            (url_eq || full_url_eq || title_eq).then(|| {
-                                (s.in_library, s.source.clone(), s.url().to_string(), s.title().to_string(), s.source_name.clone())
-                            })
+                            if !(url_eq || full_url_eq || title_eq) {
+                                return None;
+                            }
+                            if !store.is_visible(crate::store::Area::Library, s, this.show_hidden_cats) {
+                                Some(LocalHit::Hidden)
+                            } else {
+                                Some(LocalHit::Visible(s.in_library, s.source.clone(), s.url().to_string(), s.title().to_string(), s.source_name.clone()))
+                            }
                         })
                     })
                     .unwrap_or(None);
-                if let Some((in_lib, src_id, url, title, src_name)) = local_hit {
+                if let Some(LocalHit::Hidden) = local_hit {
+                    results.push(format!("• Skipped: {q}"));
+                    skipped += 1;
+                } else if let Some(LocalHit::Visible(in_lib, src_id, url, title, src_name)) = local_hit {
                     if in_lib {
                         results.push(format!("• Already in library: {title} ({src_name})"));
                         skipped += 1;

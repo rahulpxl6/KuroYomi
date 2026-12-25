@@ -217,14 +217,17 @@ impl History {
         let index: HashMap<_, _> = store.all_series().iter().map(|s| ((s.source.as_str(), s.url()), s)).collect();
         let mut merged_events: Vec<_> = events
             .into_iter()
-            .filter(|e| !index.get(&(e.source.as_str(), e.url.as_str())).is_some_and(|s| store.hides_series(crate::store::Area::History, s)))
+            .filter(|e| match index.get(&(e.source.as_str(), e.url.as_str())) {
+                Some(s) => store.is_visible(crate::store::Area::History, s, false),
+                None => !store.hides(crate::store::Area::History, &e.source),
+            })
             .collect();
         let mut seen_series: std::collections::HashSet<(String, String)> =
             merged_events.iter().map(|e| (e.source.clone(), e.url.clone())).collect();
         self.rows = store
             .history()
             .into_iter()
-            .filter(|s| !store.hides_series(crate::store::Area::History, s))
+            .filter(|s| store.is_visible(crate::store::Area::History, s, false))
             .cloned()
             .map(|mut s| {
                 // Keep imported Mihon history visible in Timeline too when not yet in read_events.

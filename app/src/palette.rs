@@ -72,7 +72,7 @@ impl Root {
         let mut out: Vec<Entry> = store
             .library()
             .into_iter()
-            .filter(|s| !store.hides_series(crate::store::Area::Library, s))
+            .filter(|s| store.is_visible(crate::store::Area::Library, s, false))
             .filter(|s| hit(s.title()) || hit(&s.source_name))
             .map(|s| Entry {
                 group: "YOUR SERIES",
@@ -154,7 +154,15 @@ impl Root {
                 self.library.update(cx, |l, cx| l.check_for_updates(cx));
             }
             Go::RandomSeries => {
-                let list = self.store.read(cx).library().into_iter().filter(|s| !self.store.read(cx).hides_series(crate::store::Area::Library, s)).cloned().collect::<Vec<_>>();
+                let list = {
+                    let store = self.store.read(cx);
+                    store
+                        .library()
+                        .into_iter()
+                        .filter(|s| store.is_visible(crate::store::Area::Library, s, false))
+                        .cloned()
+                        .collect::<Vec<_>>()
+                };
                 if !list.is_empty() {
                     let idx = (store::now_ms().unsigned_abs() as usize) % list.len();
                     let s = list[idx].clone();

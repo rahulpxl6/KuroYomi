@@ -3099,19 +3099,21 @@ impl Render for MangaView {
                 .map(|s| s.tracks.iter().filter(|t| t.tracker > 0 && t.media_id > 0).map(|t| (t.tracker, t.media_id)).collect())
                 .unwrap_or_default();
             let mq = self.merge_search.read(cx).text.trim().to_lowercase();
-            let mut candidates: Vec<(bool, String, String, String, String, usize)> = self
-                .store
-                .read(cx)
-                .library()
-                .into_iter()
-                .filter(|s| !(s.source == ps && s.url() == pu))
-                .filter(|s| mq.is_empty() || s.title().to_lowercase().contains(&mq) || s.source_name.to_lowercase().contains(&mq))
-                .map(|s| {
-                    let is_match = (!my_key.is_empty() && crate::store::Series::title_key(s.title()) == my_key)
-                        || s.tracks.iter().any(|t| t.tracker > 0 && t.media_id > 0 && my_tracks.contains(&(t.tracker, t.media_id)));
-                    (is_match, s.source.clone(), s.url().to_string(), s.title().to_string(), s.source_name.clone(), s.chapters.len())
-                })
-                .collect();
+            let mut candidates: Vec<(bool, String, String, String, String, usize)> = {
+                let store = self.store.read(cx);
+                store
+                    .library()
+                    .into_iter()
+                    .filter(|s| !(s.source == ps && s.url() == pu))
+                    .filter(|s| store.is_visible(crate::store::Area::Library, s, false))
+                    .filter(|s| mq.is_empty() || s.title().to_lowercase().contains(&mq) || s.source_name.to_lowercase().contains(&mq))
+                    .map(|s| {
+                        let is_match = (!my_key.is_empty() && crate::store::Series::title_key(s.title()) == my_key)
+                            || s.tracks.iter().any(|t| t.tracker > 0 && t.media_id > 0 && my_tracks.contains(&(t.tracker, t.media_id)));
+                        (is_match, s.source.clone(), s.url().to_string(), s.title().to_string(), s.source_name.clone(), s.chapters.len())
+                    })
+                    .collect()
+            };
             candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.3.to_lowercase().cmp(&b.3.to_lowercase())));
             div()
                 .id("merge-modal")
