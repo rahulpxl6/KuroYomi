@@ -1,9 +1,10 @@
 //! A second database next to the library for what can be rebuilt: which pages are cached, and each repo's extension list.
 //! Losing it costs a refetch and nothing else, so it isn't backed up.
 
-use rusqlite::Connection;
+use rusqlite::{Connection, ErrorCode, OpenFlags};
 use std::path::Path;
 use std::sync::Mutex;
+use std::time::Duration;
 
 static CONN: Mutex<Option<Connection>> = Mutex::new(None);
 
@@ -23,6 +24,7 @@ CREATE TABLE IF NOT EXISTS anilist_recs (
 
 fn connect(path: &Path) -> rusqlite::Result<Connection> {
     let conn = Connection::open(path)?;
+    conn.busy_timeout(Duration::from_secs(2))?;
     let _: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     // 0 is a file made before layouts were numbered, which is layout 1.
@@ -30,7 +32,8 @@ fn connect(path: &Path) -> rusqlite::Result<Connection> {
     if version != 0 && version != VERSION {
         let tables: Vec<String> = conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
         for t in tables {
-            conn.execute_batch(&format!("DROP TABLE \"{t}\""))?;
+            let escaped = t.replace('"', "\"\"");
+            conn.execute_batch(&format!("DROP TABLE IF EXISTS \"{escaped}\""))?;
         }
     }
     conn.execute_batch(SCHEMA)?;
@@ -38,15 +41,45 @@ fn connect(path: &Path) -> rusqlite::Result<Connection> {
     Ok(conn)
 }
 
-/// Opens the cache database, starting over if the file is damaged, since everything in it can be rebuilt.
-pub fn open(path: &Path) {
-    let conn = connect(path).or_else(|_| {
-        for suffix in ["", "-wal", "-shm"] {
-            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+fn is_corrupt_err(err: &rusqlite::Error) -> bool {
+    matches!(
+        err,
+        rusqlite::Error::SqliteFailure(e, _)
+            if matches!(e.code, ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
+    )
+}
+
+fn file_looks_corrupt(path: &Path) -> bool {
+    let Ok(conn) = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY) else {
+        return false;
+    };
+    let _ = conn.busy_timeout(Duration::from_millis(500));
+    match conn.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0)) {
+        Ok(verdict) => verdict != "ok",
+        Err(e) => is_corrupt_err(&e),
+    }
+}
+
+fn open_or_reset(path: &Path) -> rusqlite::Result<Connection> {
+    match connect(path) {
+        Ok(conn) => Ok(conn),
+        Err(err) => {
+            // Never wipe cache.db on transient SQLITE_BUSY/lock/IO errors — only on verified corruption.
+            if is_corrupt_err(&err) || (path.exists() && file_looks_corrupt(path)) {
+                for suffix in ["", "-wal", "-shm"] {
+                    let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+                }
+                connect(path)
+            } else {
+                Err(err)
+            }
         }
-        connect(path)
-    });
-    *CONN.lock().unwrap() = conn.ok();
+    }
+}
+
+/// Opens the cache database, starting over only if the file is verified corrupt.
+pub fn open(path: &Path) {
+    *CONN.lock().unwrap() = open_or_reset(path).ok();
 }
 
 /// Runs `f` on the cache database, or answers None when it couldn't be opened.
@@ -84,5 +117,54 @@ mod tests {
         assert_eq!(version, VERSION);
         drop(conn);
         assert!(connect(&path).is_ok(), "a file already at this layout opens as it is");
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
+
+    #[test]
+    fn escapes_quoted_table_names_when_rebuilding_layout() {
+        let path = std::env::temp_dir().join(format!("nano-cache-quote-{}.db", std::process::id()));
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+        {
+            let old = Connection::open(&path).unwrap();
+            old.execute_batch("CREATE TABLE \"weird\"\"name\" (id INTEGER PRIMARY KEY);").unwrap();
+            old.pragma_update(None, "user_version", 99).unwrap();
+        }
+        let conn = connect(&path).unwrap();
+        let left: i64 = conn.query_row("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'weird\"name'", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0);
+        drop(conn);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
+
+    #[test]
+    fn resets_corrupt_file_but_preserves_locked_database() {
+        let path = std::env::temp_dir().join(format!("nano-cache-corrupt-{}.db", std::process::id()));
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+        std::fs::write(&path, vec![0xDEu8; 4096]).unwrap();
+        let conn = open_or_reset(&path).unwrap();
+        conn.execute("INSERT INTO pages(id, size, used) VALUES(7, 10, 20)", []).unwrap();
+        drop(conn);
+
+        // Hold an EXCLUSIVE lock so a second open hits SQLITE_BUSY — must NOT wipe existing data!
+        let locker = Connection::open(&path).unwrap();
+        locker.execute_batch("BEGIN EXCLUSIVE;").unwrap();
+        assert!(open_or_reset(&path).is_err());
+        drop(locker);
+
+        let reopened = open_or_reset(&path).unwrap();
+        let count: i64 = reopened.query_row("SELECT count(*) FROM pages WHERE id = 7", [], |r| r.get(0)).unwrap();
+        assert_eq!(count, 1, "transient lock error must not delete cache.db");
+        drop(reopened);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
     }
 }

@@ -166,19 +166,31 @@ fn keys(series: &[Series]) -> Vec<String> {
         .collect()
 }
 
-/// Copies the library to `to` as a consistent snapshot, replacing the last one only once the new one checks out.
+/// Copies the library to `to` as a consistent snapshot, atomically replacing the last one only once the new one checks out.
 pub fn backup(from: &Path, to: &Path) -> Res<()> {
+    if !from.is_file() {
+        return Err(format!("backup source does not exist: {}", from.display()).into());
+    }
     let tmp = to.with_extension("bak.new");
     let _ = std::fs::remove_file(&tmp);
-    Connection::open(from)?.execute("VACUUM INTO ?1", params![tmp.to_string_lossy()])?;
-    let verdict: String = Connection::open(&tmp)?.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
-    if verdict != "ok" {
+    let result = (|| -> Res<()> {
+        let src = Connection::open_with_flags(from, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        src.execute("VACUUM INTO ?1", params![tmp.to_string_lossy()])?;
+        drop(src);
+        let check = Connection::open(&tmp)?;
+        let verdict: String = check.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+        drop(check);
+        if verdict != "ok" {
+            return Err(format!("the copy failed its check: {verdict}").into());
+        }
+        // Rename replaces `to` atomically without deleting the last good backup first.
+        std::fs::rename(&tmp, to)?;
+        Ok(())
+    })();
+    if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
-        return Err(format!("the copy failed its check: {verdict}").into());
     }
-    let _ = std::fs::remove_file(to);
-    std::fs::rename(&tmp, to)?;
-    Ok(())
+    result
 }
 
 fn flag(v: bool) -> Sql {
@@ -906,8 +918,10 @@ fn prepare(conn: &mut Connection, steps: &[&str]) -> Res<()> {
             }
         }
     }
-    conn.execute_batch(SCHEMA)?;
-    conn.pragma_update(None, "user_version", latest)?;
+    let tx = conn.transaction()?;
+    tx.execute_batch(SCHEMA)?;
+    tx.pragma_update(None, "user_version", latest)?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -918,6 +932,13 @@ impl Db {
 
     pub fn exists(&self) -> bool {
         self.path.exists()
+    }
+
+    /// Checkpoints the WAL into the main database file and drops the connection handle.
+    pub fn checkpoint_and_close(&mut self) {
+        if let Some(conn) = self.conn.take() {
+            let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        }
     }
 
     fn open(&mut self) -> Res<&mut Connection> {

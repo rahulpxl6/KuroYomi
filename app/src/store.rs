@@ -268,13 +268,14 @@ impl Series {
         }
     }
 
-    /// In the library, read, or with an unsynced change.
+    /// In the library, read, tracked, or with an unsynced change.
     pub(crate) fn kept(&self) -> bool {
         self.in_library
             || self.progress.is_some()
             || !self.chapter_progress.is_empty()
             || !self.marks.is_empty()
             || !self.bookmarks.is_empty()
+            || !self.tracks.is_empty()
             || self.reader.as_ref().is_some_and(|r| !r.is_empty())
             || crate::sync::unsent(self)
             || crate::sync::unsent_v1(self)
@@ -1302,6 +1303,12 @@ pub fn now_ms() -> i64 {
         .map_or(0, |d| d.as_millis() as i64)
 }
 
+fn remove_wal_files(db_path: &Path) {
+    for suffix in ["-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", db_path.display()));
+    }
+}
+
 impl Store {
     /// Builds the database from a JSON copy of the library, and sets that file aside when it was the live one.
     fn rebuild_from(src: &Path, db_path: &Path, db: &mut db::Db, set_aside: bool) -> Option<Data> {
@@ -1318,17 +1325,26 @@ impl Store {
         // Built beside the real file and moved in once complete, so a crash can't leave half a library.
         let staging = db_path.with_extension("db.new");
         let _ = std::fs::remove_file(&staging);
+        remove_wal_files(&staging);
         let built = {
             let mut tmp = db::Db::new(staging.clone());
-            tmp.save(data.clone())
+            let res = tmp.save(data.clone());
+            tmp.checkpoint_and_close();
+            res
         };
+        remove_wal_files(&staging);
         if let Err(e) = built {
+            let _ = std::fs::remove_file(&staging);
             eprintln!("{}: {e}", staging.display());
             return Some(data);
         }
+        db.checkpoint_and_close();
+        remove_wal_files(db_path);
         if std::fs::rename(&staging, db_path).is_err() {
+            let _ = std::fs::remove_file(&staging);
             return Some(data);
         }
+        *db = db::Db::new(db_path.to_path_buf());
         match db.load() {
             Ok(Some(stored)) => {
                 if set_aside {
@@ -1401,10 +1417,18 @@ impl Store {
             .collect();
     }
 
-    /// Puts the last good database back, copying it over the missing one.
+    /// Puts the last good database back, atomically replacing the damaged file after clearing stale WAL/SHM files.
     fn restore_backup(db_path: &Path, db: &mut db::Db) -> Option<Data> {
         let backup = db_path.with_extension("db.bak");
-        std::fs::copy(&backup, db_path).ok()?;
+        let tmp = db_path.with_extension("db.restore");
+        let _ = std::fs::remove_file(&tmp);
+        std::fs::copy(&backup, &tmp).ok()?;
+        db.checkpoint_and_close();
+        remove_wal_files(db_path);
+        if std::fs::rename(&tmp, db_path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            return None;
+        }
         *db = db::Db::new(db_path.to_path_buf());
         match db.load() {
             Ok(Some(data)) => {
@@ -1414,6 +1438,7 @@ impl Store {
             _ => {
                 *db = db::Db::new(db_path.to_path_buf());
                 let _ = std::fs::remove_file(db_path);
+                remove_wal_files(db_path);
                 None
             }
         }
@@ -1614,25 +1639,31 @@ impl Store {
             s.set_progress(p);
         }
         let after_progress = s.progress.clone();
-        if self.data.prefs.track_on_mark_read && has_tracks && !s.tracks.is_empty() {
+        let final_src = source.to_string();
+        let final_url = s.url().to_string();
+        let moved_tracks: Vec<Track> = if self.data.prefs.track_on_mark_read && has_tracks && !s.tracks.is_empty() {
             let after = s.read_number();
             if after > before {
                 let now = now_ms();
-                let moved: Vec<usize> = (0..s.tracks.len()).filter(|&i| crate::track::advance(&mut s.tracks[i], after, now)).collect();
-                if !moved.is_empty() {
-                    let key = (s.source.clone(), s.url().to_string());
-                    for i in moved {
-                        let t = self.data.series[ix].tracks[i].clone();
-                        self.push_track(key.clone(), t, cx);
-                    }
-                }
+                s.tracks.iter_mut().filter_map(|t| crate::track::advance(t, after, now).then(|| t.clone())).collect()
+            } else {
+                vec![]
+            }
+        } else {
+            vec![]
+        };
+        let merged_keys = self.merged_target_keys();
+        if !moved_tracks.is_empty() {
+            let key = (final_src.clone(), final_url.clone());
+            for t in moved_tracks {
+                self.push_track(key.clone(), t, cx);
             }
         }
         if after_progress.is_some() && after_progress != before_progress {
             self.history_undo.clear();
             if !self.data.prefs.incognito && let Some(p) = &after_progress {
                 let db = self.db.clone();
-                let (src, url) = (source.to_string(), self.data.series[ix].url().to_string());
+                let (src, url) = (final_src.clone(), final_url.clone());
                 let p = p.clone();
                 if !cfg!(test) {
                     std::thread::spawn(move || {
@@ -1642,16 +1673,46 @@ impl Store {
                 }
             }
         }
-        if !self.data.series[ix].kept() {
-            self.data.series.remove(ix);
-            self.series_dirty_all = true;
-        } else if existed.is_some() {
-            let key = (self.data.series[ix].source.clone(), self.data.series[ix].url().to_string());
-            self.dirty_series_keys.insert(key);
+        // Re-find index after push_track() because edit_series() may retain/reorder self.data.series.
+        if let Some(cur_ix) = self.data.series.iter().position(|s| s.source == final_src && s.url() == final_url) {
+            if !Self::keep_series(&self.data.series[cur_ix], &merged_keys) {
+                self.data.series.remove(cur_ix);
+                self.series_dirty_all = true;
+            } else if existed.is_some() {
+                self.dirty_series_keys.insert((final_src, final_url));
+            }
         }
         self.save_soon(cx);
         cx.notify();
         out
+    }
+
+    fn merged_target_keys(&self) -> std::collections::HashSet<String> {
+        self.data
+            .prefs
+            .library_options
+            .merged_sources
+            .values()
+            .flatten()
+            .map(|m| LibraryOptions::series_key(&m.source, &m.url))
+            .collect()
+    }
+
+    fn keep_series(s: &Series, merged_keys: &std::collections::HashSet<String>) -> bool {
+        s.kept() || merged_keys.contains(&LibraryOptions::series_key(&s.source, s.url()))
+    }
+
+    pub(crate) fn apply_series_edit<T>(&mut self, f: impl FnOnce(&mut Vec<Series>) -> T) -> T {
+        let out = f(&mut self.data.series);
+        let merged_keys = self.merged_target_keys();
+        self.library_urls.take();
+        self.data.series.retain(|s| Self::keep_series(s, &merged_keys));
+        self.series_dirty_all = true;
+        out
+    }
+
+    pub(crate) fn edit_prefs_direct(&mut self, f: impl FnOnce(&mut Prefs)) {
+        f(&mut self.data.prefs);
     }
 
     pub fn local_dir(&self) -> PathBuf {
@@ -1681,7 +1742,11 @@ impl Store {
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let secs = now_ms() / 1000;
         let dest = dir.join(format!("nanoyomi-plus-{secs}.tachibk"));
-        std::fs::write(&dest, bytes).map_err(|e| format!("{}: {e}", dest.display()))?;
+        let tmp = dest.with_extension("tachibk.tmp");
+        if let Err(e) = std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, &dest)) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("{}: {e}", dest.display()));
+        }
         if let Ok(entries) = std::fs::read_dir(&dir) {
             let mut files: Vec<(std::time::SystemTime, PathBuf)> = entries
                 .filter_map(|e| e.ok())
@@ -1731,18 +1796,19 @@ impl Store {
             return false;
         }
         let at = now_ms();
+        let merged_keys = self.merged_target_keys();
         let mut dropped = false;
         for series in &mut self.data.series {
             if series.progress.is_none() { continue }
             let key = (series.source.clone(), series.url().to_string());
             if keys.contains(&key) && let Some(entry) = take_progress(series, at, timeline) {
-                dropped |= !series.kept();
+                dropped |= !Self::keep_series(series, &merged_keys);
                 self.history_undo.push(entry);
                 self.dirty_series_keys.insert(key);
             }
         }
         if dropped {
-            self.data.series.retain(Series::kept);
+            self.data.series.retain(|s| Self::keep_series(s, &merged_keys));
             self.series_dirty_all = true;
         }
         if !keys.is_empty() {
@@ -1864,10 +1930,7 @@ impl Store {
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut Vec<Series>) -> T,
     ) -> T {
-        let out = f(&mut self.data.series);
-        self.library_urls.take();
-        self.data.series.retain(Series::kept);
-        self.series_dirty_all = true;
+        let out = self.apply_series_edit(f);
         self.save_soon(cx);
         cx.notify();
         out
@@ -2636,7 +2699,7 @@ impl Store {
         cx.notify();
     }
 
-    fn save_meta(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn save_meta(&mut self, cx: &mut Context<Self>) {
         self.meta_dirty = true;
         if self.data.categories_changed {
             self.library_gen = self.library_gen.wrapping_add(1);
@@ -2663,7 +2726,7 @@ impl Store {
         }
     }
 
-    fn save_soon(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn save_soon(&mut self, cx: &mut Context<Self>) {
         if self.series_dirty_all || !self.dirty_series_keys.is_empty() {
             self.library_gen = self.library_gen.wrapping_add(1);
         }
@@ -3660,6 +3723,76 @@ fn a_broken_database_comes_back_from_the_last_backup() {
     assert_eq!(store.all_series().len(), 1);
     assert_eq!(store.all_series()[0].added_at, 42, "newer than the copy kept at the upgrade");
     assert!(dir.join("library.db.broken").exists());
+}
+
+#[cfg(test)]
+#[test]
+fn backup_keeps_previous_file_on_failure_and_auto_backup_is_atomic() {
+    let dir = std::env::temp_dir().join(format!("nano-bak-atomic-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dest = dir.join("library.db.bak");
+    std::fs::write(&dest, b"GOOD_PREV_BACKUP").unwrap();
+    // Missing or corrupt source must fail without creating an empty DB, deleting the existing backup, or leaving .bak.new.
+    let missing_src = dir.join("missing.db");
+    assert!(db::backup(&missing_src, &dest).is_err());
+    assert!(!missing_src.exists());
+    assert_eq!(std::fs::read(&dest).unwrap(), b"GOOD_PREV_BACKUP");
+    assert!(!dest.with_extension("bak.new").exists());
+    let corrupt_src = dir.join("corrupt.db");
+    std::fs::write(&corrupt_src, vec![0xABu8; 4096]).unwrap();
+    assert!(db::backup(&corrupt_src, &dest).is_err());
+    assert_eq!(std::fs::read(&dest).unwrap(), b"GOOD_PREV_BACKUP");
+    assert!(!dest.with_extension("bak.new").exists());
+
+    let auto_dir = dir.join("auto");
+    let written = Store::write_auto_backup(b"AUTO".to_vec(), auto_dir.clone(), 3).unwrap();
+    assert_eq!(std::fs::read(&written).unwrap(), b"AUTO");
+    assert!(!written.with_extension("tachibk.tmp").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(test)]
+#[test]
+fn restore_backup_ignores_stale_wal_file() {
+    let (dir, _json) = migrated("stale-wal");
+    let db_path = dir.join("library.db");
+    let bak = dir.join("library.db.bak");
+    assert!(bak.exists());
+    // Leave stale corrupt -wal/-shm directly beside db_path and call restore_backup directly.
+    std::fs::write(&db_path, vec![0xAB; 4096]).unwrap();
+    std::fs::write(format!("{}-wal", db_path.display()), vec![0xFF; 4096]).unwrap();
+    std::fs::write(format!("{}-shm", db_path.display()), vec![0xEE; 4096]).unwrap();
+    let mut db = db::Db::new(db_path.clone());
+    let data = Store::restore_backup(&db_path, &mut db).expect("restore_backup must succeed after removing stale WAL/SHM");
+    assert_eq!(data.series.len(), 1);
+    assert!(data.series[0].in_library);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(test)]
+#[test]
+fn kept_preserves_tracked_and_merged_non_library_series() {
+    let mut tracked = Series::new("1".into(), "S".into(), serde_json::json!({ "url": "/tracked" }));
+    assert!(!tracked.kept());
+    tracked.tracks.push(Track { tracker: 1, media_id: 42, ..Default::default() });
+    assert!(tracked.kept(), "non-library series with tracker link must stay kept");
+
+    let dir = std::env::temp_dir().join(format!("nano-kept-merged-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut store = Store::load(dir.join("library.json"));
+    store.edit_prefs_direct(|p| {
+        p.library_options.merged_sources.insert(
+            LibraryOptions::series_key("1", "/primary"),
+            vec![MergedSource { source: "2".into(), source_name: "S2".into(), url: "/secondary".into(), title: "Sec".into() }],
+        );
+    });
+    let sec = Series::new("2".into(), "S2".into(), serde_json::json!({ "url": "/secondary" }));
+    assert!(!sec.kept());
+    store.apply_series_edit(|list| list.push(sec));
+    assert!(store.get("2", "/secondary").is_some(), "merged secondary must not be dropped by apply_series_edit");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[cfg(test)]
