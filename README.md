@@ -15,7 +15,7 @@ Fork of [NanoYomi](https://github.com/SELECT-stupidity-FROM-discord/NanoYomi) (M
 
 ## Building from source
 
-Requires Rust (2024 edition), JDK 25 LTS (bytecode targets JVM 17), and [NASM](https://www.nasm.us) (x86-64).
+Requires Rust (2024 edition), JDK 17+ (JDK 25 LTS recommended; bytecode targets JVM 17), and [NASM](https://www.nasm.us) (x86-64).
 
 ```sh
 cd host && ./gradlew installDist

@@ -29,7 +29,14 @@ Copy-Item "app\target\$target\release\kuroyomi.exe" $nano
 Copy-Item -Recurse host\build\install\yomi-host "$nano\host"
 # QuickJS has no Windows ARM64 library, so ARM ships an x64 runtime
 $runtime = if ($arm) { $env:X64_JAVA_HOME } else { $env:JAVA_HOME }
-if (-not (Test-Path "$runtime\jmods")) { throw 'Set X64_JAVA_HOME to an x64 JDK 25' }
+if (-not $runtime -or -not (Test-Path "$runtime\jmods")) {
+    throw $(if ($arm) { 'Set X64_JAVA_HOME to an x64 JDK 25' } else { 'Set JAVA_HOME to an x64 JDK 25' })
+}
+$wantVer = (Select-String -Path "$runtime\release" -Pattern '^JAVA_VERSION=' -ErrorAction SilentlyContinue | Select-Object -First 1).Line
+$haveVer = (Select-String -Path "$env:JAVA_HOME\release" -Pattern '^JAVA_VERSION=' -ErrorAction SilentlyContinue | Select-Object -First 1).Line
+if (-not $wantVer -or $wantVer -ne $haveVer) {
+    throw "jlink ($haveVer) can't link jmods from ($wantVer)"
+}
 Run "$env:JAVA_HOME\bin\jlink.exe" --module-path "$runtime\jmods" `
     --add-modules 'java.base,java.desktop,java.instrument,java.logging,java.xml,jdk.unsupported,jdk.crypto.ec,jdk.charsets,java.sql,jdk.localedata' `
     '--include-locales=en,ja,ko,zh,es,pt,fr,de,it,ru,id,vi,th,tr,ar,pl,uk' `
