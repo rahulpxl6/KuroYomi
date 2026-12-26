@@ -213,6 +213,18 @@ impl History {
     }
 
     fn refresh(&mut self, events: Vec<crate::store::ReadEvent>, cx: &mut Context<Self>) {
+        // Ensure lazily unloaded non-library history series have chapters before computing Resume/caught-up state.
+        self.store.update(cx, |store, _| {
+            let need: Vec<(String, String)> = store
+                .history()
+                .into_iter()
+                .filter(|s| !s.chapters_loaded && store.is_visible(crate::store::Area::History, s, false))
+                .map(|s| (s.source.clone(), s.url().to_string()))
+                .collect();
+            for (src, url) in need {
+                store.ensure_chapters(&src, &url);
+            }
+        });
         let store = self.store.read(cx);
         let index: HashMap<_, _> = store.all_series().iter().map(|s| ((s.source.as_str(), s.url()), s)).collect();
         let mut merged_events: Vec<_> = events

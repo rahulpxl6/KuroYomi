@@ -232,7 +232,7 @@ impl Saved {
             (_, Some(s)) => s.manga.clone(),
             _ => json!({ "title": title, "url": format!("local:{}/{}", found.source_dir, title) }),
         };
-        let listed = from_library.map(|s| (*s.chapters).clone()).unwrap_or_default();
+        let listed = from_library.map(|s| (*store.chapters_of(s)).clone()).unwrap_or_default();
         let known = found.saved["chapters"].as_array().cloned().unwrap_or_default().into_iter().chain(listed.iter().cloned());
         let mut have = std::collections::HashSet::new();
         let mut chapters: Vec<Value> = known

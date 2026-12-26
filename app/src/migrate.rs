@@ -241,6 +241,16 @@ impl Migrate {
                 let manga = v["manga"].clone();
                 let chapters = v["chapters"].as_array().cloned().unwrap_or_default();
                 let mut from = from.clone();
+                if !from.chapters_loaded {
+                    let loaded = this.store.update(cx, |store, _| {
+                        store.ensure_chapters(&from.source, from.url());
+                        store.get(&from.source, from.url()).map(|s| s.chapters.clone())
+                    });
+                    if let Some(ch) = loaded {
+                        from.chapters = ch;
+                        from.chapters_loaded = true;
+                    }
+                }
                 from.migrate_read_marks();
                 let progress = from.progress.as_ref().filter(|_| with_chapters).and_then(|p| map_progress(p, &from.chapters, &chapters));
                 let (read, bookmarks) = if with_chapters { carry(&from, &chapters) } else { Default::default() };
@@ -544,7 +554,7 @@ impl Render for Migrate {
 #[test]
 fn read_chapters_and_bookmarks_carry_over_by_number() {
     let chapter = |url: &str, n: f64| json!({ "url": url, "name": format!("Ch. {n}"), "chapterNumber": n });
-    let mut from = Series { source: "1".into(), source_name: "A".into(), manga: json!({}), in_library: true, added_at: 0, chapters: std::sync::Arc::new(vec![chapter("/a/3", 3.), chapter("/a/2", 2.), chapter("/a/1", 1.)]), progress: None, hidden_scanlators: vec![], scanlators_chosen: false, sync: None, sync1: None, marks: Default::default(), bookmarks: Default::default(), categories: vec![], tracks: vec![], independent_chapters: true, history_cleared_at: 0, chapter_progress: Default::default(), reader: None };
+    let mut from = Series { source: "1".into(), source_name: "A".into(), manga: json!({}), in_library: true, added_at: 0, chapters: std::sync::Arc::new(vec![chapter("/a/3", 3.), chapter("/a/2", 2.), chapter("/a/1", 1.)]), progress: None, hidden_scanlators: vec![], scanlators_chosen: false, sync: None, sync1: None, marks: Default::default(), bookmarks: Default::default(), categories: vec![], tracks: vec![], independent_chapters: true, history_cleared_at: 0, chapter_progress: Default::default(), reader: None, chapter_count: 3, unread_count: 0, chapters_loaded: true };
     from.mark(&["/a/2".into()], true);
     from.toggle_bookmark("/a/3");
     let new = [chapter("/b/3", 3.), chapter("/b/2", 2.), chapter("/b/1", 1.)];

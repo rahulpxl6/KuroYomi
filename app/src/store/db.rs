@@ -22,6 +22,8 @@ type Chapters = Arc<Vec<Value>>;
 
 /// The first layout, which is what `SCHEMA` creates for a new file.
 const FIRST: i64 = 2;
+/// Latest schema layout (`FIRST` + legacy SQL `MIGRATIONS` + v11 normalized `chapters` / `series_id`).
+const LATEST: i64 = FIRST + MIGRATIONS.len() as i64 + 1;
 
 const MIGRATIONS: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS chapter_progress (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, chapter TEXT NOT NULL, page INTEGER NOT NULL, pages INTEGER NOT NULL, PRIMARY KEY (key, chapter)) WITHOUT ROWID;
@@ -201,35 +203,49 @@ CREATE UNIQUE INDEX IF NOT EXISTS categories_uid ON categories(uid) WHERE uid !=
 CREATE UNIQUE INDEX IF NOT EXISTS categories_name_nocase ON categories(name COLLATE NOCASE);
 CREATE TABLE IF NOT EXISTS trackers (tracker INTEGER PRIMARY KEY, access TEXT NOT NULL, refresh TEXT NOT NULL, expires INTEGER NOT NULL, user TEXT NOT NULL, user_id INTEGER NOT NULL, score_format TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS series (
-    key TEXT PRIMARY KEY, pos INTEGER NOT NULL, source TEXT NOT NULL, source_name TEXT NOT NULL, manga TEXT NOT NULL,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    key TEXT NOT NULL UNIQUE, pos INTEGER NOT NULL, source TEXT NOT NULL, source_name TEXT NOT NULL, manga TEXT NOT NULL,
     in_library INTEGER NOT NULL, added_at INTEGER NOT NULL, scanlators_chosen INTEGER NOT NULL, independent_chapters INTEGER NOT NULL,
-    history_cleared_at INTEGER NOT NULL, read_url TEXT, read_name TEXT, read_page INTEGER, read_pages INTEGER, read_at INTEGER);
+    history_cleared_at INTEGER NOT NULL, read_url TEXT, read_name TEXT, read_page INTEGER, read_pages INTEGER, read_at INTEGER,
+    chapter_count INTEGER NOT NULL DEFAULT 0, unread_count INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS series_pos ON series(pos);
 CREATE INDEX IF NOT EXISTS series_lib_source ON series(in_library, source);
 CREATE INDEX IF NOT EXISTS series_read_at ON series(read_at DESC);
-CREATE TABLE IF NOT EXISTS chapters (key TEXT PRIMARY KEY REFERENCES series(key) ON DELETE CASCADE, list TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS hidden_scanlators (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, pos INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (key, pos)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS chapters (
+    series_id INTEGER NOT NULL REFERENCES series(id) ON DELETE CASCADE,
+    pos INTEGER NOT NULL,
+    url TEXT NOT NULL,
+    name TEXT,
+    chapter_number REAL,
+    scanlator TEXT,
+    date_upload INTEGER,
+    memo TEXT,
+    extra TEXT,
+    PRIMARY KEY (series_id, pos)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS chapters_series_url ON chapters(series_id, url);
+CREATE TABLE IF NOT EXISTS hidden_scanlators (series_id INTEGER NOT NULL REFERENCES series(id) ON DELETE CASCADE, pos INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (series_id, pos)) WITHOUT ROWID;
 -- kind 0 is the series itself, 1 and 2 what the two sync files last saw, so the tables below hold all three.
-CREATE TABLE IF NOT EXISTS sent (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, kind INTEGER NOT NULL, in_library INTEGER NOT NULL, read_url TEXT, read_page INTEGER, read_at INTEGER, PRIMARY KEY (key, kind)) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS marks (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, kind INTEGER NOT NULL, chapter TEXT NOT NULL, read INTEGER NOT NULL, PRIMARY KEY (key, kind, chapter)) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS bookmarks (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, kind INTEGER NOT NULL, chapter TEXT NOT NULL, PRIMARY KEY (key, kind, chapter)) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS chapter_progress (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, chapter TEXT NOT NULL, page INTEGER NOT NULL, pages INTEGER NOT NULL, PRIMARY KEY (key, chapter)) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS series_categories (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, kind INTEGER NOT NULL CHECK (kind = 0), pos INTEGER NOT NULL, category INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE, PRIMARY KEY (key, kind, pos)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS sent (series_id INTEGER NOT NULL REFERENCES series(id) ON DELETE CASCADE, kind INTEGER NOT NULL, in_library INTEGER NOT NULL, read_url TEXT, read_page INTEGER, read_at INTEGER, PRIMARY KEY (series_id, kind)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS marks (series_id INTEGER NOT NULL REFERENCES series(id) ON DELETE CASCADE, kind INTEGER NOT NULL, chapter TEXT NOT NULL, read INTEGER NOT NULL, PRIMARY KEY (series_id, kind, chapter)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS bookmarks (series_id INTEGER NOT NULL REFERENCES series(id) ON DELETE CASCADE, kind INTEGER NOT NULL, chapter TEXT NOT NULL, PRIMARY KEY (series_id, kind, chapter)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS chapter_progress (series_id INTEGER NOT NULL REFERENCES series(id) ON DELETE CASCADE, chapter TEXT NOT NULL, page INTEGER NOT NULL, pages INTEGER NOT NULL, PRIMARY KEY (series_id, chapter)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS series_categories (series_id INTEGER NOT NULL REFERENCES series(id) ON DELETE CASCADE, kind INTEGER NOT NULL CHECK (kind = 0), pos INTEGER NOT NULL, category INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE, PRIMARY KEY (series_id, kind, pos)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS series_categories_category ON series_categories(category);
-CREATE TABLE IF NOT EXISTS sent_categories (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, kind INTEGER NOT NULL, pos INTEGER NOT NULL, category INTEGER NOT NULL, PRIMARY KEY (key, kind, pos)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS sent_categories (series_id INTEGER NOT NULL REFERENCES series(id) ON DELETE CASCADE, kind INTEGER NOT NULL, pos INTEGER NOT NULL, category INTEGER NOT NULL, PRIMARY KEY (series_id, kind, pos)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS sent_category_orders (
-    key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE,
+    series_id INTEGER NOT NULL REFERENCES series(id) ON DELETE CASCADE,
     kind INTEGER NOT NULL,
     pos INTEGER NOT NULL,
     category_order INTEGER NOT NULL,
-    PRIMARY KEY (key, kind, pos)
+    PRIMARY KEY (series_id, kind, pos)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS tracks (
-    key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, kind INTEGER NOT NULL, pos INTEGER NOT NULL, tracker INTEGER NOT NULL, library_id INTEGER NOT NULL,
+    series_id INTEGER NOT NULL REFERENCES series(id) ON DELETE CASCADE, kind INTEGER NOT NULL, pos INTEGER NOT NULL, tracker INTEGER NOT NULL, library_id INTEGER NOT NULL,
     media_id INTEGER NOT NULL, url TEXT NOT NULL, title TEXT NOT NULL, last_read REAL NOT NULL, total INTEGER NOT NULL, score REAL NOT NULL, status INTEGER NOT NULL,
-    started INTEGER NOT NULL, finished INTEGER NOT NULL, private INTEGER NOT NULL, PRIMARY KEY (key, kind, pos)) WITHOUT ROWID;
+    started INTEGER NOT NULL, finished INTEGER NOT NULL, private INTEGER NOT NULL, PRIMARY KEY (series_id, kind, pos)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS reader_prefs (
-    key TEXT PRIMARY KEY REFERENCES series(key) ON DELETE CASCADE,
+    series_id INTEGER PRIMARY KEY REFERENCES series(id) ON DELETE CASCADE,
     mode TEXT NOT NULL DEFAULT '', double_page INTEGER, shift_pages INTEGER, page_gap INTEGER,
     bg TEXT NOT NULL DEFAULT '', scale TEXT NOT NULL DEFAULT '', column_w INTEGER,
     crop_borders INTEGER, split_wide INTEGER, side_padding INTEGER, warm_strength INTEGER,
@@ -250,9 +266,172 @@ CREATE INDEX IF NOT EXISTS saved_searches_source_at ON saved_searches(source, cr
 
 /// What a series row looks like on disk, so a save can skip what hasn't changed.
 struct Saved {
+    id: i64,
     pos: usize,
     body: u64,
-    chapters: Chapters,
+    /// `None` when chapters were lazily skipped and must not be overwritten on save.
+    chapters: Option<Chapters>,
+}
+
+#[derive(Clone, Copy)]
+enum LoadMode {
+    All,
+    LazyNonLibrary,
+    #[cfg(test)]
+    LazyAll,
+}
+
+struct ChapterRow {
+    url: String,
+    name: Option<String>,
+    chapter_number: Option<f64>,
+    scanlator: Option<String>,
+    date_upload: Option<i64>,
+    memo: Option<String>,
+    extra: Option<String>,
+}
+
+/// Losslessly splits one chapter JSON object into normalized columns plus `extra` for any unknown/typed-mismatch/explicit-null fields.
+fn encode_chapter(v: &Value) -> ChapterRow {
+    let Some(obj) = v.as_object() else {
+        let mut raw = serde_json::Map::new();
+        raw.insert("__raw__".into(), v.clone());
+        return ChapterRow {
+            url: String::new(),
+            name: None,
+            chapter_number: None,
+            scanlator: None,
+            date_upload: None,
+            memo: None,
+            extra: Some(Value::Object(raw).to_string()),
+        };
+    };
+    let mut extra = serde_json::Map::new();
+    let mut url = String::new();
+    let mut name = None;
+    let mut chapter_number = None;
+    let mut scanlator = None;
+    let mut date_upload = None;
+    let mut memo = None;
+    for (k, val) in obj {
+        match k.as_str() {
+            "url" => match val.as_str() {
+                Some(s) => url = s.to_owned(),
+                None => {
+                    extra.insert(k.clone(), val.clone());
+                }
+            },
+            "name" => match val.as_str() {
+                Some(s) => name = Some(s.to_owned()),
+                None => {
+                    extra.insert(k.clone(), val.clone());
+                }
+            },
+            "chapterNumber" => match val.as_f64() {
+                Some(n) if val.as_number().is_some_and(|num| num.is_f64()) && n.is_finite() => {
+                    chapter_number = Some(n);
+                }
+                _ => {
+                    extra.insert(k.clone(), val.clone());
+                }
+            },
+            "scanlator" => match val.as_str() {
+                Some(s) => scanlator = Some(s.to_owned()),
+                None => {
+                    extra.insert(k.clone(), val.clone());
+                }
+            },
+            "dateUpload" => match val.as_i64() {
+                Some(n) => date_upload = Some(n),
+                None => {
+                    extra.insert(k.clone(), val.clone());
+                }
+            },
+            "memo" if val.is_object() => {
+                memo = Some(val.to_string());
+            }
+            _ => {
+                extra.insert(k.clone(), val.clone());
+            }
+        }
+    }
+    let extra = (!extra.is_empty()).then(|| Value::Object(extra).to_string());
+    ChapterRow { url, name, chapter_number, scanlator, date_upload, memo, extra }
+}
+
+/// Reconstructs the exact chapter JSON object from normalized columns + `extra`.
+fn decode_chapter(
+    url: String,
+    name: Option<String>,
+    chapter_number: Option<f64>,
+    scanlator: Option<String>,
+    date_upload: Option<i64>,
+    memo: Option<String>,
+    extra: Option<String>,
+) -> Res<Value> {
+    let mut obj = match extra {
+        Some(raw) => match serde_json::from_str::<Value>(&raw)? {
+            Value::Object(mut m) => {
+                if name.is_none()
+                    && chapter_number.is_none()
+                    && scanlator.is_none()
+                    && date_upload.is_none()
+                    && memo.is_none()
+                    && m.len() == 1
+                    && let Some(orig) = m.remove("__raw__")
+                {
+                    return Ok(orig);
+                }
+                m
+            }
+            other => return Ok(other),
+        },
+        None => serde_json::Map::new(),
+    };
+    if !obj.contains_key("url") {
+        obj.insert("url".into(), Value::String(url));
+    }
+    if let Some(s) = name {
+        obj.insert("name".into(), Value::String(s));
+    }
+    if let Some(n) = chapter_number
+        && let Some(num) = serde_json::Number::from_f64(n)
+    {
+        obj.insert("chapterNumber".into(), Value::Number(num));
+    }
+    if let Some(s) = scanlator {
+        obj.insert("scanlator".into(), Value::String(s));
+    }
+    if let Some(n) = date_upload {
+        obj.insert("dateUpload".into(), Value::Number(n.into()));
+    }
+    if let Some(m) = memo {
+        obj.insert("memo".into(), serde_json::from_str(&m)?);
+    }
+    Ok(Value::Object(obj))
+}
+
+fn write_chapters(tx: &Transaction, series_id: i64, list: &[Value]) -> Res<()> {
+    tx.prepare_cached("DELETE FROM chapters WHERE series_id = ?1")?.execute([series_id])?;
+    let mut ins = tx.prepare_cached(
+        "INSERT INTO chapters(series_id, pos, url, name, chapter_number, scanlator, date_upload, memo, extra)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+    )?;
+    for (pos, ch) in list.iter().enumerate() {
+        let row = encode_chapter(ch);
+        ins.execute(params![
+            series_id,
+            pos as i64,
+            row.url,
+            row.name,
+            row.chapter_number,
+            row.scanlator,
+            row.date_upload,
+            row.memo,
+            row.extra,
+        ])?;
+    }
+    Ok(())
 }
 
 pub struct Db {
@@ -874,16 +1053,28 @@ fn body(s: &mut Series) -> Res<String> {
     Ok(body?)
 }
 
-fn write_series(tx: &Transaction, key: &str, pos: usize, s: &Series) -> Res<()> {
+fn write_series(tx: &Transaction, key: &str, pos: usize, s: &Series) -> Res<i64> {
     let read = s.progress.as_ref();
-    tx.prepare_cached(
-        "INSERT INTO series(key, pos, source, source_name, manga, in_library, added_at, scanlators_chosen, independent_chapters, history_cleared_at, read_url, read_name, read_page, read_pages, read_at)
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
-         ON CONFLICT(key) DO UPDATE SET pos = excluded.pos, source = excluded.source, source_name = excluded.source_name, manga = excluded.manga, in_library = excluded.in_library,
+    let (ch_count, unread_count) = if s.chapters_loaded {
+        (s.chapters.len() as i64, s.stats().unread as i64)
+    } else {
+        (s.chapter_count as i64, s.unread_count as i64)
+    };
+    let series_id: i64 = tx.prepare_cached(
+        "INSERT INTO series(
+            key, pos, source, source_name, manga, in_library, added_at, scanlators_chosen, independent_chapters, history_cleared_at,
+            read_url, read_name, read_page, read_pages, read_at, chapter_count, unread_count
+         )
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+         ON CONFLICT(key) DO UPDATE SET
+            pos = excluded.pos, source = excluded.source, source_name = excluded.source_name, manga = excluded.manga, in_library = excluded.in_library,
             added_at = excluded.added_at, scanlators_chosen = excluded.scanlators_chosen, independent_chapters = excluded.independent_chapters, history_cleared_at = excluded.history_cleared_at,
-            read_url = excluded.read_url, read_name = excluded.read_name, read_page = excluded.read_page, read_pages = excluded.read_pages, read_at = excluded.read_at",
+            read_url = excluded.read_url, read_name = excluded.read_name, read_page = excluded.read_page, read_pages = excluded.read_pages, read_at = excluded.read_at,
+            chapter_count = CASE WHEN ?18 THEN excluded.chapter_count ELSE series.chapter_count END,
+            unread_count = CASE WHEN ?18 THEN excluded.unread_count ELSE series.unread_count END
+         RETURNING id",
     )?
-    .execute(params![
+    .query_row(params![
         key,
         pos as i64,
         s.source,
@@ -899,34 +1090,37 @@ fn write_series(tx: &Transaction, key: &str, pos: usize, s: &Series) -> Res<()> 
         read.map(|p| p.page as i64),
         read.map(|p| p.pages as i64),
         read.map(|p| p.at),
-    ])?;
+        ch_count,
+        unread_count,
+        s.chapters_loaded,
+    ], |r| r.get(0))?;
     for table in ["hidden_scanlators", "sent", "marks", "bookmarks", "chapter_progress", "series_categories", "sent_categories", "sent_category_orders", "tracks", "reader_prefs"] {
-        tx.prepare_cached(&format!("DELETE FROM {table} WHERE key = ?1"))?.execute([key])?;
+        tx.prepare_cached(&format!("DELETE FROM {table} WHERE series_id = ?1"))?.execute([series_id])?;
     }
-    let mut hidden = tx.prepare_cached("INSERT INTO hidden_scanlators(key, pos, name) VALUES(?1, ?2, ?3)")?;
+    let mut hidden = tx.prepare_cached("INSERT INTO hidden_scanlators(series_id, pos, name) VALUES(?1, ?2, ?3)")?;
     for (i, name) in s.hidden_scanlators.iter().enumerate() {
-        hidden.execute(params![key, i as i64, name])?;
+        hidden.execute(params![series_id, i as i64, name])?;
     }
-    let mut sent = tx.prepare_cached("INSERT INTO sent(key, kind, in_library, read_url, read_page, read_at) VALUES(?1, ?2, ?3, ?4, ?5, ?6)")?;
-    let mut mark = tx.prepare_cached("INSERT INTO marks(key, kind, chapter, read) VALUES(?1, ?2, ?3, ?4)")?;
-    let mut bookmark = tx.prepare_cached("INSERT INTO bookmarks(key, kind, chapter) VALUES(?1, ?2, ?3)")?;
-    let mut category = tx.prepare_cached("INSERT INTO series_categories(key, kind, pos, category) VALUES(?1, ?2, ?3, ?4)")?;
-    let mut sent_category = tx.prepare_cached("INSERT INTO sent_categories(key, kind, pos, category) VALUES(?1, ?2, ?3, ?4)")?;
+    let mut sent = tx.prepare_cached("INSERT INTO sent(series_id, kind, in_library, read_url, read_page, read_at) VALUES(?1, ?2, ?3, ?4, ?5, ?6)")?;
+    let mut mark = tx.prepare_cached("INSERT INTO marks(series_id, kind, chapter, read) VALUES(?1, ?2, ?3, ?4)")?;
+    let mut bookmark = tx.prepare_cached("INSERT INTO bookmarks(series_id, kind, chapter) VALUES(?1, ?2, ?3)")?;
+    let mut category = tx.prepare_cached("INSERT INTO series_categories(series_id, kind, pos, category) VALUES(?1, ?2, ?3, ?4)")?;
+    let mut sent_category = tx.prepare_cached("INSERT INTO sent_categories(series_id, kind, pos, category) VALUES(?1, ?2, ?3, ?4)")?;
     let mut category_order = tx.prepare_cached(
-        "INSERT INTO sent_category_orders(key, kind, pos, category_order) VALUES(?1, ?2, ?3, ?4)"
+        "INSERT INTO sent_category_orders(series_id, kind, pos, category_order) VALUES(?1, ?2, ?3, ?4)"
     )?;
     let mut track = tx.prepare_cached(
-        "INSERT INTO tracks(key, kind, pos, tracker, library_id, media_id, url, title, last_read, total, score, status, started, finished, private)
+        "INSERT INTO tracks(series_id, kind, pos, tracker, library_id, media_id, url, title, last_read, total, score, status, started, finished, private)
          VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
     )?;
     for v in views(s) {
         if let Some(x) = v.sent {
             let p = x.progress.as_ref();
-            sent.execute(params![key, v.kind, x.in_library, p.map(|p| p.0.as_str()), p.map(|p| p.1 as i64), p.map(|p| p.2)])?;
+            sent.execute(params![series_id, v.kind, x.in_library, p.map(|p| p.0.as_str()), p.map(|p| p.1 as i64), p.map(|p| p.2)])?;
 
             for (i, order) in x.category_orders.iter().enumerate() {
                 category_order.execute(params![
-                    key,
+                    series_id,
                     v.kind,
                     i as i64,
                     order
@@ -934,35 +1128,35 @@ fn write_series(tx: &Transaction, key: &str, pos: usize, s: &Series) -> Res<()> 
             }
         }
         for (chapter, read) in v.marks {
-            mark.execute(params![key, v.kind, chapter, read])?;
+            mark.execute(params![series_id, v.kind, chapter, read])?;
         }
         for chapter in v.bookmarks {
-            bookmark.execute(params![key, v.kind, chapter])?;
+            bookmark.execute(params![series_id, v.kind, chapter])?;
         }
         for (i, c) in v.categories.iter().enumerate() {
             if v.kind == 0 {
-                category.execute(params![key, v.kind, i as i64, c])?;
+                category.execute(params![series_id, v.kind, i as i64, c])?;
             } else {
-                sent_category.execute(params![key, v.kind, i as i64, c])?;
+                sent_category.execute(params![series_id, v.kind, i as i64, c])?;
             }
         }
         for (i, t) in v.tracks.iter().enumerate() {
-            track.execute(params![key, v.kind, i as i64, t.tracker, t.library_id, t.media_id, t.url, t.title, t.last_read as f64, t.total, t.score as f64, t.status, t.started, t.finished, t.private])?;
+            track.execute(params![series_id, v.kind, i as i64, t.tracker, t.library_id, t.media_id, t.url, t.title, t.last_read as f64, t.total, t.score as f64, t.status, t.started, t.finished, t.private])?;
         }
     }
-    let mut cp = tx.prepare_cached("INSERT INTO chapter_progress(key, chapter, page, pages) VALUES(?1, ?2, ?3, ?4)")?;
+    let mut cp = tx.prepare_cached("INSERT INTO chapter_progress(series_id, chapter, page, pages) VALUES(?1, ?2, ?3, ?4)")?;
     for (chapter, p) in &s.chapter_progress {
-        cp.execute(params![key, chapter, p.page as i64, p.pages as i64])?;
+        cp.execute(params![series_id, chapter, p.page as i64, p.pages as i64])?;
     }
     if let Some(r) = s.reader.as_ref().filter(|r| !r.is_empty()) {
         tx.prepare_cached(
             "INSERT INTO reader_prefs(
-                key, mode, double_page, shift_pages, page_gap, bg, scale, column_w,
+                series_id, mode, double_page, shift_pages, page_gap, bg, scale, column_w,
                 crop_borders, split_wide, side_padding, warm_strength, page_layout, rotate_wide
             ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         )?
         .execute(params![
-            key,
+            series_id,
             r.mode,
             r.double_page.map(i64::from),
             r.shift_pages.map(i64::from),
@@ -978,7 +1172,7 @@ fn write_series(tx: &Transaction, key: &str, pos: usize, s: &Series) -> Res<()> 
             r.rotate_wide.map(i64::from),
         ])?;
     }
-    Ok(())
+    Ok(series_id)
 }
 
 /// Replaces the rows of the small tables, which are cheap enough to rewrite whole when any of them changes.
@@ -1082,7 +1276,7 @@ pub fn too_new(path: &Path) -> bool {
     };
     let _ = conn.busy_timeout(Duration::from_secs(2));
     conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
-        .is_ok_and(|v| v > FIRST + MIGRATIONS.len() as i64)
+        .is_ok_and(|v| v > LATEST)
 }
 
 fn pre_migration_backup_path(path: &Path, from_version: i64) -> PathBuf {
@@ -1091,7 +1285,302 @@ fn pre_migration_backup_path(path: &Path, from_version: i64) -> PathBuf {
     path.with_file_name(name)
 }
 
-/// Brings a file up to the latest layout, or creates it. A file from another Nano is refused rather than guessed at.
+/// L2.1.2: upgrades layout 10 to layout 11 — surrogate `series.id` PK, normalized `chapters`,
+/// `series_id` FK across all 10 child tables, and materialized `chapter_count`/`unread_count`.
+/// Caller must disable `foreign_keys` before starting the transaction and re-enable + check after commit.
+fn migrate_to_v11(tx: &Transaction) -> Res<()> {
+    tx.execute_batch(
+        "CREATE TABLE series_new (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            key TEXT NOT NULL UNIQUE, pos INTEGER NOT NULL, source TEXT NOT NULL, source_name TEXT NOT NULL, manga TEXT NOT NULL,
+            in_library INTEGER NOT NULL, added_at INTEGER NOT NULL, scanlators_chosen INTEGER NOT NULL, independent_chapters INTEGER NOT NULL,
+            history_cleared_at INTEGER NOT NULL, read_url TEXT, read_name TEXT, read_page INTEGER, read_pages INTEGER, read_at INTEGER,
+            chapter_count INTEGER NOT NULL DEFAULT 0, unread_count INTEGER NOT NULL DEFAULT 0
+        );
+        INSERT INTO series_new(
+            key, pos, source, source_name, manga, in_library, added_at, scanlators_chosen, independent_chapters,
+            history_cleared_at, read_url, read_name, read_page, read_pages, read_at
+        )
+        SELECT
+            key, pos, source, source_name, manga, in_library, added_at, scanlators_chosen, independent_chapters,
+            history_cleared_at, read_url, read_name, read_page, read_pages, read_at
+        FROM series ORDER BY pos, key;
+
+        CREATE TABLE chapters_new (
+            series_id INTEGER NOT NULL REFERENCES series_new(id) ON DELETE CASCADE,
+            pos INTEGER NOT NULL,
+            url TEXT NOT NULL,
+            name TEXT,
+            chapter_number REAL,
+            scanlator TEXT,
+            date_upload INTEGER,
+            memo TEXT,
+            extra TEXT,
+            PRIMARY KEY (series_id, pos)
+        ) WITHOUT ROWID;
+
+        CREATE TABLE hidden_scanlators_new (
+            series_id INTEGER NOT NULL REFERENCES series_new(id) ON DELETE CASCADE,
+            pos INTEGER NOT NULL, name TEXT NOT NULL,
+            PRIMARY KEY (series_id, pos)
+        ) WITHOUT ROWID;
+        INSERT INTO hidden_scanlators_new(series_id, pos, name)
+        SELECT s.id, t.pos, t.name FROM hidden_scanlators t JOIN series_new s ON s.key = t.key;
+
+        CREATE TABLE sent_new (
+            series_id INTEGER NOT NULL REFERENCES series_new(id) ON DELETE CASCADE,
+            kind INTEGER NOT NULL, in_library INTEGER NOT NULL, read_url TEXT, read_page INTEGER, read_at INTEGER,
+            PRIMARY KEY (series_id, kind)
+        ) WITHOUT ROWID;
+        INSERT INTO sent_new(series_id, kind, in_library, read_url, read_page, read_at)
+        SELECT s.id, t.kind, t.in_library, t.read_url, t.read_page, t.read_at FROM sent t JOIN series_new s ON s.key = t.key;
+
+        CREATE TABLE marks_new (
+            series_id INTEGER NOT NULL REFERENCES series_new(id) ON DELETE CASCADE,
+            kind INTEGER NOT NULL, chapter TEXT NOT NULL, read INTEGER NOT NULL,
+            PRIMARY KEY (series_id, kind, chapter)
+        ) WITHOUT ROWID;
+        INSERT INTO marks_new(series_id, kind, chapter, read)
+        SELECT s.id, t.kind, t.chapter, t.read FROM marks t JOIN series_new s ON s.key = t.key;
+
+        CREATE TABLE bookmarks_new (
+            series_id INTEGER NOT NULL REFERENCES series_new(id) ON DELETE CASCADE,
+            kind INTEGER NOT NULL, chapter TEXT NOT NULL,
+            PRIMARY KEY (series_id, kind, chapter)
+        ) WITHOUT ROWID;
+        INSERT INTO bookmarks_new(series_id, kind, chapter)
+        SELECT s.id, t.kind, t.chapter FROM bookmarks t JOIN series_new s ON s.key = t.key;
+
+        CREATE TABLE chapter_progress_new (
+            series_id INTEGER NOT NULL REFERENCES series_new(id) ON DELETE CASCADE,
+            chapter TEXT NOT NULL, page INTEGER NOT NULL, pages INTEGER NOT NULL,
+            PRIMARY KEY (series_id, chapter)
+        ) WITHOUT ROWID;
+        INSERT INTO chapter_progress_new(series_id, chapter, page, pages)
+        SELECT s.id, t.chapter, t.page, t.pages FROM chapter_progress t JOIN series_new s ON s.key = t.key;
+
+        CREATE TABLE series_categories_new (
+            series_id INTEGER NOT NULL REFERENCES series_new(id) ON DELETE CASCADE,
+            kind INTEGER NOT NULL CHECK (kind = 0), pos INTEGER NOT NULL,
+            category INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+            PRIMARY KEY (series_id, kind, pos)
+        ) WITHOUT ROWID;
+        INSERT INTO series_categories_new(series_id, kind, pos, category)
+        SELECT s.id, t.kind, t.pos, t.category FROM series_categories t
+        JOIN series_new s ON s.key = t.key
+        WHERE t.kind = 0 AND t.category IN (SELECT id FROM categories);
+
+        CREATE TABLE sent_categories_new (
+            series_id INTEGER NOT NULL REFERENCES series_new(id) ON DELETE CASCADE,
+            kind INTEGER NOT NULL, pos INTEGER NOT NULL, category INTEGER NOT NULL,
+            PRIMARY KEY (series_id, kind, pos)
+        ) WITHOUT ROWID;
+        INSERT INTO sent_categories_new(series_id, kind, pos, category)
+        SELECT s.id, t.kind, t.pos, t.category FROM sent_categories t JOIN series_new s ON s.key = t.key;
+
+        CREATE TABLE sent_category_orders_new (
+            series_id INTEGER NOT NULL REFERENCES series_new(id) ON DELETE CASCADE,
+            kind INTEGER NOT NULL, pos INTEGER NOT NULL, category_order INTEGER NOT NULL,
+            PRIMARY KEY (series_id, kind, pos)
+        ) WITHOUT ROWID;
+        INSERT INTO sent_category_orders_new(series_id, kind, pos, category_order)
+        SELECT s.id, t.kind, t.pos, t.category_order FROM sent_category_orders t JOIN series_new s ON s.key = t.key;
+
+        CREATE TABLE tracks_new (
+            series_id INTEGER NOT NULL REFERENCES series_new(id) ON DELETE CASCADE,
+            kind INTEGER NOT NULL, pos INTEGER NOT NULL, tracker INTEGER NOT NULL, library_id INTEGER NOT NULL,
+            media_id INTEGER NOT NULL, url TEXT NOT NULL, title TEXT NOT NULL, last_read REAL NOT NULL, total INTEGER NOT NULL,
+            score REAL NOT NULL, status INTEGER NOT NULL, started INTEGER NOT NULL, finished INTEGER NOT NULL, private INTEGER NOT NULL,
+            PRIMARY KEY (series_id, kind, pos)
+        ) WITHOUT ROWID;
+        INSERT INTO tracks_new(series_id, kind, pos, tracker, library_id, media_id, url, title, last_read, total, score, status, started, finished, private)
+        SELECT s.id, t.kind, t.pos, t.tracker, t.library_id, t.media_id, t.url, t.title, t.last_read, t.total, t.score, t.status, t.started, t.finished, t.private
+        FROM tracks t JOIN series_new s ON s.key = t.key;
+
+        CREATE TABLE reader_prefs_new (
+            series_id INTEGER PRIMARY KEY REFERENCES series_new(id) ON DELETE CASCADE,
+            mode TEXT NOT NULL DEFAULT '', double_page INTEGER, shift_pages INTEGER, page_gap INTEGER,
+            bg TEXT NOT NULL DEFAULT '', scale TEXT NOT NULL DEFAULT '', column_w INTEGER,
+            crop_borders INTEGER, split_wide INTEGER, side_padding INTEGER, warm_strength INTEGER,
+            page_layout TEXT NOT NULL DEFAULT '', rotate_wide INTEGER
+        ) WITHOUT ROWID;
+        INSERT INTO reader_prefs_new(
+            series_id, mode, double_page, shift_pages, page_gap, bg, scale, column_w,
+            crop_borders, split_wide, side_padding, warm_strength, page_layout, rotate_wide
+        )
+        SELECT
+            s.id, t.mode, t.double_page, t.shift_pages, t.page_gap, t.bg, t.scale, t.column_w,
+            t.crop_borders, t.split_wide, t.side_padding, t.warm_strength, t.page_layout, t.rotate_wide
+        FROM reader_prefs t JOIN series_new s ON s.key = t.key;",
+    )?;
+
+    // Gather marks and hidden_scanlators per series_id so materialized unread_count matches Series::stats().
+    let mut marks_by_id: HashMap<i64, BTreeMap<String, bool>> = HashMap::new();
+    {
+        let mut stmt = tx.prepare("SELECT series_id, chapter, read FROM marks_new WHERE kind = 0")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?)))?;
+        for row in rows {
+            let (id, ch, read) = row?;
+            marks_by_id.entry(id).or_default().insert(ch, read);
+        }
+    }
+    let mut hidden_by_id: HashMap<i64, Vec<String>> = HashMap::new();
+    {
+        let mut stmt = tx.prepare("SELECT series_id, name FROM hidden_scanlators_new ORDER BY series_id, pos")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+        for row in rows {
+            let (id, name) = row?;
+            hidden_by_id.entry(id).or_default().push(name);
+        }
+    }
+    let series_meta: Vec<(i64, bool, Option<String>)> = {
+        let mut stmt = tx.prepare("SELECT id, scanlators_chosen, read_url FROM series_new")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    let meta_by_id: HashMap<i64, (bool, Option<String>)> = series_meta.into_iter().map(|(id, c, u)| (id, (c, u))).collect();
+
+    // Expand JSON chapters blobs into normalized rows and materialize chapter_count / unread_count.
+    let blobs: Vec<(i64, String)> = {
+        let mut stmt = tx.prepare("SELECT s.id, c.list FROM chapters c JOIN series_new s ON s.key = c.key")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    {
+        let mut ins = tx.prepare_cached(
+            "INSERT INTO chapters_new(series_id, pos, url, name, chapter_number, scanlator, date_upload, memo, extra)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        )?;
+        let mut upd = tx.prepare_cached("UPDATE series_new SET chapter_count = ?2, unread_count = ?3 WHERE id = ?1")?;
+        for (series_id, list_json) in blobs {
+            let list: Vec<Value> = serde_json::from_str(&list_json)?;
+            for (pos, ch) in list.iter().enumerate() {
+                let row = encode_chapter(ch);
+                ins.execute(params![
+                    series_id,
+                    pos as i64,
+                    row.url,
+                    row.name,
+                    row.chapter_number,
+                    row.scanlator,
+                    row.date_upload,
+                    row.memo,
+                    row.extra,
+                ])?;
+            }
+            let (chosen, read_url) = meta_by_id.get(&series_id).cloned().unwrap_or((false, None));
+            let mut s = Series::new(String::new(), String::new(), Value::Null);
+            s.scanlators_chosen = chosen;
+            s.hidden_scanlators = hidden_by_id.remove(&series_id).unwrap_or_default();
+            s.marks = marks_by_id.remove(&series_id).unwrap_or_default();
+            if let Some(chapter_url) = read_url {
+                s.progress = Some(Progress { chapter_url, chapter_name: String::new(), page: 0, pages: 0, at: 0 });
+            }
+            let ch_count = list.len();
+            s.chapters = Arc::new(list);
+            let unread = s.stats().unread;
+            upd.execute(params![series_id, ch_count as i64, unread as i64])?;
+        }
+    }
+
+    tx.execute_batch(
+        "DROP TABLE reader_prefs;
+         DROP TABLE tracks;
+         DROP TABLE sent_category_orders;
+         DROP TABLE sent_categories;
+         DROP TABLE series_categories;
+         DROP TABLE chapter_progress;
+         DROP TABLE bookmarks;
+         DROP TABLE marks;
+         DROP TABLE sent;
+         DROP TABLE hidden_scanlators;
+         DROP TABLE chapters;
+         DROP TABLE series;
+
+         ALTER TABLE series_new RENAME TO series;
+         ALTER TABLE chapters_new RENAME TO chapters;
+         ALTER TABLE hidden_scanlators_new RENAME TO hidden_scanlators;
+         ALTER TABLE sent_new RENAME TO sent;
+         ALTER TABLE marks_new RENAME TO marks;
+         ALTER TABLE bookmarks_new RENAME TO bookmarks;
+         ALTER TABLE chapter_progress_new RENAME TO chapter_progress;
+         ALTER TABLE series_categories_new RENAME TO series_categories;
+         ALTER TABLE sent_categories_new RENAME TO sent_categories;
+         ALTER TABLE sent_category_orders_new RENAME TO sent_category_orders;
+         ALTER TABLE tracks_new RENAME TO tracks;
+         ALTER TABLE reader_prefs_new RENAME TO reader_prefs;
+
+         CREATE INDEX IF NOT EXISTS series_pos ON series(pos);
+         CREATE INDEX IF NOT EXISTS series_lib_source ON series(in_library, source);
+         CREATE INDEX IF NOT EXISTS series_read_at ON series(read_at DESC);
+         CREATE INDEX IF NOT EXISTS chapters_series_url ON chapters(series_id, url);
+         CREATE INDEX IF NOT EXISTS series_categories_category ON series_categories(category);",
+    )?;
+    Ok(())
+}
+
+/// Brings a file up to `LATEST` (running SQL `MIGRATIONS` and v11 normalization), or creates it fresh.
+fn prepare_current(conn: &mut Connection, db_path: Option<&Path>) -> Res<()> {
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    let tables: i64 = conn.query_row("SELECT count(*) FROM sqlite_master WHERE type = 'table'", [], |r| r.get(0))?;
+    if tables == 0 {
+        conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+    } else {
+        if !(FIRST..=LATEST).contains(&version) {
+            return Err(format!("this library is laid out for another version of Nano (layout {version}, this one reads {FIRST} to {LATEST})").into());
+        }
+        if version < LATEST
+            && let Some(path) = db_path
+            && path.is_file()
+        {
+            let snap = pre_migration_backup_path(path, version);
+            backup(path, &snap)?;
+        }
+        for (i, sql) in MIGRATIONS.iter().enumerate() {
+            let to = FIRST + 1 + i as i64;
+            if version < to {
+                let tx = conn.transaction()?;
+                tx.execute_batch(sql)?;
+                tx.pragma_update(None, "user_version", to)?;
+                tx.commit()?;
+            }
+        }
+        if version < LATEST {
+            conn.pragma_update(None, "foreign_keys", "OFF")?;
+            let mig_res = (|| -> Res<()> {
+                let tx = conn.transaction()?;
+                migrate_to_v11(&tx)?;
+                tx.pragma_update(None, "user_version", LATEST)?;
+                tx.commit()?;
+                Ok(())
+            })();
+            let _ = conn.pragma_update(None, "foreign_keys", "ON");
+            mig_res?;
+            let fk_err: Option<String> = conn
+                .query_row("PRAGMA foreign_key_check", [], |r| r.get::<_, String>(0))
+                .ok();
+            if let Some(tbl) = fk_err {
+                return Err(format!("foreign key violation after v11 migration in {tbl}").into());
+            }
+        }
+    }
+    let tx = conn.transaction()?;
+    tx.execute_batch(SCHEMA)?;
+    tx.pragma_update(None, "user_version", LATEST)?;
+    tx.commit()?;
+    if tables > 0 {
+        let av: i64 = conn.query_row("PRAGMA auto_vacuum", [], |r| r.get(0))?;
+        if av != 2 {
+            conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+            conn.execute_batch("VACUUM;")?;
+        }
+    }
+    let _ = conn.execute_batch("PRAGMA optimize;");
+    Ok(())
+}
+
+/// Brings a file up to the latest layout for SQL-only step tests.
+#[cfg(test)]
 fn prepare(conn: &mut Connection, db_path: Option<&Path>, steps: &[&str]) -> Res<()> {
     let latest = FIRST + steps.len() as i64;
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
@@ -1176,14 +1665,66 @@ impl Db {
                     return Err(format!("database integrity check failed: {verdict}").into());
                 }
             }
-            prepare(&mut conn, Some(&self.path), MIGRATIONS)?;
+            prepare_current(&mut conn, Some(&self.path))?;
             self.conn = Some(conn);
         }
         Ok(self.conn.as_mut().unwrap())
     }
 
-    /// Reads everything back, or None when there is no database yet.
+    /// Reads everything back including all normalized chapters, or None when there is no database yet.
     pub fn load(&mut self) -> Res<Option<Data>> {
+        self.load_with_mode(LoadMode::All)
+    }
+
+    /// Reads metadata and library series chapters eagerly while skipping non-library chapters until opened.
+    pub fn load_lazy_non_library(&mut self) -> Res<Option<Data>> {
+        self.load_with_mode(LoadMode::LazyNonLibrary)
+    }
+
+    /// Reads series metadata and materialized counts without loading any chapters rows.
+    #[cfg(test)]
+    pub fn load_lazy(&mut self) -> Res<Option<Data>> {
+        self.load_with_mode(LoadMode::LazyAll)
+    }
+
+    /// Loads normalized chapters for one series on demand and records the `Arc` in `self.series` so re-save is a no-op.
+    pub fn load_chapters_for(&mut self, key: &str) -> Res<Chapters> {
+        let cached_id = self.series.get(key).map(|s| s.id);
+        let arc = {
+            let conn = self.open()?;
+            let series_id = match cached_id {
+                Some(id) => id,
+                None => conn.query_row("SELECT id FROM series WHERE key = ?1", [key], |r| r.get::<_, i64>(0))?,
+            };
+            let mut stmt = conn.prepare_cached(
+                "SELECT url, name, chapter_number, scanlator, date_upload, memo, extra
+                 FROM chapters WHERE series_id = ?1 ORDER BY pos",
+            )?;
+            let rows = stmt.query_map([series_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<f64>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, Option<i64>>(4)?,
+                    r.get::<_, Option<String>>(5)?,
+                    r.get::<_, Option<String>>(6)?,
+                ))
+            })?;
+            let mut list = Vec::new();
+            for row in rows {
+                let (url, name, num, scanlator, date, memo, extra) = row?;
+                list.push(decode_chapter(url, name, num, scanlator, date, memo, extra)?);
+            }
+            Arc::new(list)
+        };
+        if let Some(saved) = self.series.get_mut(key) {
+            saved.chapters = Some(arc.clone());
+        }
+        Ok(arc)
+    }
+
+    fn load_with_mode(&mut self, mode: LoadMode) -> Res<Option<Data>> {
         if !self.exists() {
             return Ok(None);
         }
@@ -1229,50 +1770,92 @@ impl Db {
             }
         }
         let mut keys: Vec<String> = vec![];
+        let mut ids: Vec<i64> = vec![];
         {
             let mut stmt = conn.prepare(
-                "SELECT s.key, s.source, s.source_name, s.manga, s.in_library, s.added_at, s.scanlators_chosen, s.independent_chapters, s.history_cleared_at,
-                        s.read_url, s.read_name, s.read_page, s.read_pages, s.read_at, c.list
-                 FROM series s LEFT JOIN chapters c ON c.key = s.key ORDER BY s.pos",
+                "SELECT id, key, source, source_name, manga, in_library, added_at, scanlators_chosen, independent_chapters, history_cleared_at,
+                        read_url, read_name, read_page, read_pages, read_at, chapter_count, unread_count
+                 FROM series ORDER BY pos",
             )?;
             let rows = stmt.query_map([], |r| {
-                let mut s = Series::new(r.get(1)?, r.get(2)?, Value::Null);
-                s.in_library = r.get(4)?;
-                s.added_at = r.get(5)?;
-                s.scanlators_chosen = r.get(6)?;
-                s.independent_chapters = r.get(7)?;
-                s.history_cleared_at = r.get(8)?;
-                if let Some(chapter_url) = r.get::<_, Option<String>>(9)? {
-                    s.progress = Some(Progress { chapter_url, chapter_name: r.get(10)?, page: r.get::<_, i64>(11)? as usize, pages: r.get::<_, i64>(12)? as usize, at: r.get(13)? });
+                let mut s = Series::new(r.get(2)?, r.get(3)?, Value::Null);
+                s.in_library = r.get(5)?;
+                s.added_at = r.get(6)?;
+                s.scanlators_chosen = r.get(7)?;
+                s.independent_chapters = r.get(8)?;
+                s.history_cleared_at = r.get(9)?;
+                if let Some(chapter_url) = r.get::<_, Option<String>>(10)? {
+                    s.progress = Some(Progress { chapter_url, chapter_name: r.get(11)?, page: r.get::<_, i64>(12)? as usize, pages: r.get::<_, i64>(13)? as usize, at: r.get(14)? });
                 }
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(3)?, r.get::<_, Option<String>>(14)?, s))
+                s.chapter_count = r.get::<_, i64>(15)?.max(0) as usize;
+                s.unread_count = r.get::<_, i64>(16)?.max(0) as usize;
+                s.chapters_loaded = match mode {
+                    LoadMode::All => true,
+                    LoadMode::LazyNonLibrary => s.in_library,
+                    #[cfg(test)]
+                    LoadMode::LazyAll => false,
+                };
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(4)?, s))
             })?;
             for row in rows {
-                let (key, manga, list, mut s) = row?;
+                let (id, key, manga, mut s) = row?;
                 s.manga = serde_json::from_str(&manga)?;
-                if let Some(list) = list {
-                    s.chapters = Arc::new(serde_json::from_str(&list)?);
-                }
+                ids.push(id);
                 keys.push(key);
                 data.series.push(s);
             }
         }
-        let index: HashMap<&str, usize> = keys.iter().enumerate().map(|(i, k)| (k.as_str(), i)).collect();
-        for row in conn.prepare("SELECT key, pos, name FROM hidden_scanlators ORDER BY key, pos")?.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(2)?)))? {
-            let (key, name) = row?;
-            if let Some(&i) = index.get(key.as_str()) {
+        let index: HashMap<i64, usize> = ids.iter().enumerate().map(|(i, &id)| (id, i)).collect();
+        match mode {
+            #[cfg(test)]
+            LoadMode::LazyAll => {}
+            LoadMode::All | LoadMode::LazyNonLibrary => {
+                let sql = if matches!(mode, LoadMode::All) {
+                    "SELECT series_id, url, name, chapter_number, scanlator, date_upload, memo, extra FROM chapters ORDER BY series_id, pos"
+                } else {
+                    "SELECT c.series_id, c.url, c.name, c.chapter_number, c.scanlator, c.date_upload, c.memo, c.extra
+                     FROM chapters c JOIN series s ON s.id = c.series_id WHERE s.in_library != 0 ORDER BY c.series_id, c.pos"
+                };
+                let mut grouped: HashMap<i64, Vec<Value>> = HashMap::new();
+                for row in conn.prepare(sql)?.query_map([], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                        r.get::<_, Option<f64>>(3)?,
+                        r.get::<_, Option<String>>(4)?,
+                        r.get::<_, Option<i64>>(5)?,
+                        r.get::<_, Option<String>>(6)?,
+                        r.get::<_, Option<String>>(7)?,
+                    ))
+                })? {
+                    let (sid, url, name, num, scanlator, date, memo, extra) = row?;
+                    if index.contains_key(&sid) {
+                        grouped.entry(sid).or_default().push(decode_chapter(url, name, num, scanlator, date, memo, extra)?);
+                    }
+                }
+                for (sid, list) in grouped {
+                    if let Some(&i) = index.get(&sid) {
+                        data.series[i].chapters = Arc::new(list);
+                    }
+                }
+            }
+        }
+        for row in conn.prepare("SELECT series_id, pos, name FROM hidden_scanlators ORDER BY series_id, pos")?.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(2)?)))? {
+            let (sid, name) = row?;
+            if let Some(&i) = index.get(&sid) {
                 data.series[i].hidden_scanlators.push(name);
             }
         }
-        for row in conn.prepare("SELECT key, kind, in_library, read_url, read_page, read_at FROM sent")?.query_map([], |r| {
+        for row in conn.prepare("SELECT series_id, kind, in_library, read_url, read_page, read_at FROM sent")?.query_map([], |r| {
             let progress = match r.get::<_, Option<String>>(3)? {
                 Some(url) => Some((url, r.get::<_, i64>(4)? as usize, r.get::<_, i64>(5)?)),
                 None => None,
             };
-            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, Snapshot { in_library: r.get(2)?, progress, ..Default::default() }))
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, Snapshot { in_library: r.get(2)?, progress, ..Default::default() }))
         })? {
-            let (key, kind, snapshot) = row?;
-            if let Some(&i) = index.get(key.as_str()) {
+            let (sid, kind, snapshot) = row?;
+            if let Some(&i) = index.get(&sid) {
                 let s = &mut data.series[i];
                 match kind {
                     1 => s.sync = Some(Meta { sent: snapshot }),
@@ -1281,42 +1864,42 @@ impl Db {
                 }
             }
         }
-        for row in conn.prepare("SELECT key, kind, chapter, read FROM marks")?.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, bool>(3)?)))? {
-            let (key, kind, chapter, read) = row?;
-            if let Some(p) = index.get(key.as_str()).and_then(|&i| part(&mut data.series[i], kind)) {
+        for row in conn.prepare("SELECT series_id, kind, chapter, read FROM marks")?.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, bool>(3)?)))? {
+            let (sid, kind, chapter, read) = row?;
+            if let Some(p) = index.get(&sid).and_then(|&i| part(&mut data.series[i], kind)) {
                 p.marks.insert(chapter, read);
             }
         }
-        for row in conn.prepare("SELECT key, kind, chapter FROM bookmarks")?.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)))? {
-            let (key, kind, chapter) = row?;
-            if let Some(p) = index.get(key.as_str()).and_then(|&i| part(&mut data.series[i], kind)) {
+        for row in conn.prepare("SELECT series_id, kind, chapter FROM bookmarks")?.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)))? {
+            let (sid, kind, chapter) = row?;
+            if let Some(p) = index.get(&sid).and_then(|&i| part(&mut data.series[i], kind)) {
                 p.bookmarks.insert(chapter);
             }
         }
-        for row in conn.prepare("SELECT key, chapter, page, pages FROM chapter_progress")?.query_map([], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?))
+        for row in conn.prepare("SELECT series_id, chapter, page, pages FROM chapter_progress")?.query_map([], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?))
         })? {
-            let (key, chapter, page, pages) = row?;
-            if let Some(&i) = index.get(key.as_str()) {
+            let (sid, chapter, page, pages) = row?;
+            if let Some(&i) = index.get(&sid) {
                 data.series[i].chapter_progress.insert(chapter, ChapterProgress { page: page.max(0) as usize, pages: pages.max(0) as usize });
             }
         }
-        for row in conn.prepare("SELECT key, kind, category FROM series_categories ORDER BY key, kind, pos")?.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))? {
-            let (key, kind, category) = row?;
-            if let Some(p) = index.get(key.as_str()).and_then(|&i| part(&mut data.series[i], kind)) {
+        for row in conn.prepare("SELECT series_id, kind, category FROM series_categories ORDER BY series_id, kind, pos")?.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))? {
+            let (sid, kind, category) = row?;
+            if let Some(p) = index.get(&sid).and_then(|&i| part(&mut data.series[i], kind)) {
                 p.categories.push(category);
             }
         }
-        for row in conn.prepare("SELECT key, kind, category FROM sent_categories ORDER BY key, kind, pos")?.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))? {
-            let (key, kind, category) = row?;
-            if let Some(p) = index.get(key.as_str()).and_then(|&i| part(&mut data.series[i], kind)) {
+        for row in conn.prepare("SELECT series_id, kind, category FROM sent_categories ORDER BY series_id, kind, pos")?.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))? {
+            let (sid, kind, category) = row?;
+            if let Some(p) = index.get(&sid).and_then(|&i| part(&mut data.series[i], kind)) {
                 p.categories.push(category);
             }
         }
-        for row in conn.prepare("SELECT key, kind, category_order FROM sent_category_orders ORDER BY key, kind, pos")?.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?,)))? {
-            let (key, kind, category_order) = row?;
+        for row in conn.prepare("SELECT series_id, kind, category_order FROM sent_category_orders ORDER BY series_id, kind, pos")?.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?,)))? {
+            let (sid, kind, category_order) = row?;
 
-            if let Some(&i) = index.get(key.as_str()) {
+            if let Some(&i) = index.get(&sid) {
                 let s = &mut data.series[i];
 
                 let snapshot = match kind {
@@ -1331,10 +1914,10 @@ impl Db {
             }
         }
         for row in conn
-            .prepare("SELECT key, kind, tracker, library_id, media_id, url, title, last_read, total, score, status, started, finished, private FROM tracks ORDER BY key, kind, pos")?
+            .prepare("SELECT series_id, kind, tracker, library_id, media_id, url, title, last_read, total, score, status, started, finished, private FROM tracks ORDER BY series_id, kind, pos")?
             .query_map([], |r| {
                 Ok((
-                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(0)?,
                     r.get::<_, i64>(1)?,
                     Track {
                         tracker: r.get(2)?,
@@ -1353,20 +1936,20 @@ impl Db {
                 ))
             })?
         {
-            let (key, kind, t) = row?;
-            if let Some(p) = index.get(key.as_str()).and_then(|&i| part(&mut data.series[i], kind)) {
+            let (sid, kind, t) = row?;
+            if let Some(p) = index.get(&sid).and_then(|&i| part(&mut data.series[i], kind)) {
                 p.tracks.push(t);
             }
         }
         for row in conn
             .prepare(
-                "SELECT key, mode, double_page, shift_pages, page_gap, bg, scale, column_w,
+                "SELECT series_id, mode, double_page, shift_pages, page_gap, bg, scale, column_w,
                         crop_borders, split_wide, side_padding, warm_strength, page_layout, rotate_wide
                  FROM reader_prefs",
             )?
             .query_map([], |r| {
                 Ok((
-                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(0)?,
                     ReaderPrefs {
                         mode: r.get(1)?,
                         double_page: r.get::<_, Option<i64>>(2)?.map(|v| v != 0),
@@ -1385,14 +1968,14 @@ impl Db {
                 ))
             })?
         {
-            let (key, rp) = row?;
-            if let Some(&i) = index.get(key.as_str()) {
+            let (sid, rp) = row?;
+            if let Some(&i) = index.get(&sid) {
                 data.series[i].reader = Some(rp);
             }
         }
         let mut saved = HashMap::new();
-        for (pos, (key, s)) in keys.iter().zip(data.series.iter_mut()).enumerate() {
-            saved.insert(key.clone(), Saved { pos, body: hash(&body(s)?), chapters: s.chapters.clone() });
+        for (pos, ((&id, key), s)) in ids.iter().zip(keys.iter()).zip(data.series.iter_mut()).enumerate() {
+            saved.insert(key.clone(), Saved { id, pos, body: hash(&body(s)?), chapters: s.chapters_loaded.then(|| s.chapters.clone()) });
         }
         self.groups = hashes;
         self.series = saved;
@@ -1445,37 +2028,48 @@ impl Db {
         }
         let mut next_series = HashMap::with_capacity(series.len());
         {
-            let mut mv = tx.prepare_cached("UPDATE series SET pos = ?2 WHERE key = ?1")?;
-            let mut chapters = tx.prepare_cached("INSERT INTO chapters(key, list) VALUES(?1, ?2) ON CONFLICT(key) DO UPDATE SET list = excluded.list")?;
+            let mut mv = tx.prepare_cached("UPDATE series SET pos = ?2 WHERE id = ?1")?;
+            let mut upd_counts = tx.prepare_cached("UPDATE series SET chapter_count = ?2, unread_count = ?3 WHERE id = ?1")?;
             for (pos, ((s, key), body)) in series.iter().zip(keys).zip(bodies).enumerate() {
                 let h = hash(body);
                 let old = old_series.get(key);
-                match old {
+                let series_id = match old {
                     Some(o) if o.body == h => {
                         if o.pos != pos {
-                            mv.execute(params![key, pos as i64])?;
+                            mv.execute(params![o.id, pos as i64])?;
                             writes += 1;
                         }
+                        o.id
                     }
                     _ => {
-                        write_series(&tx, key, pos, s)?;
                         writes += 1;
+                        write_series(&tx, key, pos, s)?
                     }
-                }
-                let changed = match old {
-                    Some(o) => !Arc::ptr_eq(&o.chapters, &s.chapters),
-                    None => !s.chapters.is_empty(),
                 };
-                if changed {
-                    chapters.execute(params![key, serde_json::to_string(&*s.chapters)?])?;
+                let ch_changed = s.chapters_loaded
+                    && match old {
+                        Some(o) => match o.chapters.as_ref() {
+                            Some(old_ch) => !Arc::ptr_eq(old_ch, &s.chapters),
+                            None => true,
+                        },
+                        None => !s.chapters.is_empty(),
+                    };
+                if ch_changed {
+                    write_chapters(&tx, series_id, &s.chapters)?;
+                    upd_counts.execute(params![series_id, s.chapters.len() as i64, s.stats().unread as i64])?;
                     writes += 1;
                 }
-                next_series.insert(key.clone(), Saved { pos, body: h, chapters: s.chapters.clone() });
+                let saved_ch = if s.chapters_loaded {
+                    Some(s.chapters.clone())
+                } else {
+                    old.and_then(|o| o.chapters.clone())
+                };
+                next_series.insert(key.clone(), Saved { id: series_id, pos, body: h, chapters: saved_ch });
             }
         }
-        let gone: HashSet<&String> = old_series.keys().filter(|k| !next_series.contains_key(*k)).collect();
-        for k in gone {
-            tx.execute("DELETE FROM series WHERE key = ?1", params![k])?;
+        let gone: Vec<i64> = old_series.iter().filter(|(k, _)| !next_series.contains_key(*k)).map(|(_, o)| o.id).collect();
+        for sid in gone {
+            tx.execute("DELETE FROM series WHERE id = ?1", params![sid])?;
             writes += 1;
         }
         tx.commit()?;
@@ -1540,31 +2134,42 @@ impl Db {
             }
             let mut saved_entries = Vec::with_capacity(updates.len());
             {
-                let mut mv = tx.prepare_cached("UPDATE series SET pos = ?2 WHERE key = ?1")?;
-                let mut chapters = tx.prepare_cached("INSERT INTO chapters(key, list) VALUES(?1, ?2) ON CONFLICT(key) DO UPDATE SET list = excluded.list")?;
+                let mut mv = tx.prepare_cached("UPDATE series SET pos = ?2 WHERE id = ?1")?;
+                let mut upd_counts = tx.prepare_cached("UPDATE series SET chapter_count = ?2, unread_count = ?3 WHERE id = ?1")?;
                 for (pos, key, h, s) in &updates {
                     let old = old_series.get(key);
-                    match old {
+                    let series_id = match old {
                         Some(o) if o.body == *h => {
                             if o.pos != *pos {
-                                mv.execute(params![key, *pos as i64])?;
+                                mv.execute(params![o.id, *pos as i64])?;
                                 writes += 1;
                             }
+                            o.id
                         }
                         _ => {
-                            write_series(&tx, key, *pos, s)?;
                             writes += 1;
+                            write_series(&tx, key, *pos, s)?
                         }
-                    }
-                    let ch_changed = match old {
-                        Some(o) => !Arc::ptr_eq(&o.chapters, &s.chapters),
-                        None => !s.chapters.is_empty(),
                     };
+                    let ch_changed = s.chapters_loaded
+                        && match old {
+                            Some(o) => match o.chapters.as_ref() {
+                                Some(old_ch) => !Arc::ptr_eq(old_ch, &s.chapters),
+                                None => true,
+                            },
+                            None => !s.chapters.is_empty(),
+                        };
                     if ch_changed {
-                        chapters.execute(params![key, serde_json::to_string(&*s.chapters)?])?;
+                        write_chapters(&tx, series_id, &s.chapters)?;
+                        upd_counts.execute(params![series_id, s.chapters.len() as i64, s.stats().unread as i64])?;
                         writes += 1;
                     }
-                    saved_entries.push((key.clone(), Saved { pos: *pos, body: *h, chapters: s.chapters.clone() }));
+                    let saved_ch = if s.chapters_loaded {
+                        Some(s.chapters.clone())
+                    } else {
+                        old.and_then(|o| o.chapters.clone())
+                    };
+                    saved_entries.push((key.clone(), Saved { id: series_id, pos: *pos, body: *h, chapters: saved_ch }));
                 }
             }
             tx.commit()?;
@@ -1944,6 +2549,9 @@ mod tests {
             history_cleared_at: 13,
             chapter_progress: [("/full/c1".to_string(), ChapterProgress { page: 4, pages: 20 })].into(),
             reader: Some(ReaderPrefs { mode: "rtl".into(), double_page: Some(true), shift_pages: Some(false), page_gap: Some(8), bg: "black".into(), scale: "width".into(), column_w: Some(1100), crop_borders: Some(true), split_wide: Some(true), side_padding: Some(10), warm_strength: Some(40), page_layout: "auto".into(), rotate_wide: Some(true) }),
+            chapter_count: 1,
+            unread_count: 0,
+            chapters_loaded: true,
         };
         Data {
             series: vec![series],
@@ -2418,7 +3026,7 @@ mod tests {
         assert_eq!(json_of(&back), json_of(&expected), "layout 2 holds the library full() built then, update this if full() grew a field the old file can't have");
         assert_eq!(db.save(back).unwrap(), 0, "a loaded library saves nothing");
         let version: i64 = Connection::open(&path).unwrap().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(version, FIRST + MIGRATIONS.len() as i64, "the file is marked as upgraded");
+        assert_eq!(version, LATEST, "the file is marked as upgraded");
     }
 
     /// Run once to make testdata/layout2.db again. Don't, unless layout 2 itself changes: its point is to be the old file.
@@ -2609,7 +3217,8 @@ mod tests {
         assert!(conn.execute("INSERT INTO categories(id, pos, name, sort, flags, uid, version, modified) VALUES(12, 12, 'alpha', 12, 0, 99, 0, 0)", []).is_err());
         assert!(conn.execute("INSERT INTO categories(id, pos, name, sort, flags, uid, version, modified) VALUES(13, 13, 'Gamma', 13, 0, 3, 0, 0)", []).is_err());
         // Orphan kind=0 rejected by FK.
-        assert!(conn.execute("INSERT INTO series_categories(key, kind, pos, category) VALUES('9\u{1}/full', 0, 9, 999)", []).is_err());
+        let sid: i64 = conn.query_row("SELECT id FROM series WHERE key = '9\u{1}/full'", [], |r| r.get(0)).unwrap();
+        assert!(conn.execute("INSERT INTO series_categories(series_id, kind, pos, category) VALUES(?1, 0, 9, 999)", [sid]).is_err());
         db.checkpoint_and_close();
 
         // Category reorder/swap/rename keeps series_categories intact; deleting a category cascades only that category.
@@ -2734,11 +3343,192 @@ mod tests {
         assert_eq!((rc.page_layout.as_str(), rc.rotate_wide), ("auto", Some(true)));
 
         let check = db.open().unwrap();
-        assert_eq!(check.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 10);
+        assert_eq!(check.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), LATEST);
         assert_eq!(check.query_row("PRAGMA auto_vacuum", [], |r| r.get::<_, i64>(0)).unwrap(), 2);
         let old_ext: i64 = check
             .query_row("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('reader_prefs_ext', 'reader_prefs_ext2')", [], |r| r.get(0))
             .unwrap();
         assert_eq!(old_ext, 0);
+        let fk_issues: i64 = check
+            .prepare("PRAGMA foreign_key_check")
+            .unwrap()
+            .query_map([], |_| Ok(1i64))
+            .unwrap()
+            .count() as i64;
+        assert_eq!(fk_issues, 0);
+    }
+
+    #[test]
+    fn normalized_chapters_lazy_load_and_series_id_fks_work() {
+        let path = dir("l212-normalized").join("library.db");
+        let mut d = Data::default();
+        let mut lib = Series::new("1".into(), "S".into(), json!({ "url": "/lib", "title": "Lib" }));
+        lib.in_library = true;
+        lib.chapters = Arc::new(vec![
+            json!({ "url": "/lib/c3", "name": "Ch.3", "chapterNumber": 3.0, "scanlator": null, "dateUpload": 1000, "memo": { "a": 1 }, "custom": true }),
+            json!({ "url": "/lib/c2", "name": "Ch.2", "chapterNumber": 2, "scanlator": "G" }),
+            json!({ "url": "/lib/c2", "name": "Ch.2 dup", "chapterNumber": 2.5 }),
+            json!({ "url": "/lib/c1", "name": "Ch.1", "chapterNumber": 1.0 }),
+            json!({ "url": "", "name": "Empty URL" }),
+        ]);
+        lib.marks.insert("/lib/c1".into(), true);
+        let mut non = Series::new("1".into(), "S".into(), json!({ "url": "/non", "title": "Non" }));
+        non.in_library = false;
+        non.chapters = Arc::new(vec![
+            json!({ "url": "/non/c2", "name": "Ch.2", "chapterNumber": 2.0, "scanlator": null }),
+            json!({ "url": "/non/c1", "name": "Ch.1", "chapterNumber": 1.0 }),
+        ]);
+        non.marks.insert("/non/c1".into(), true);
+        let expected_lib_unread = lib.stats().unread;
+        let expected_non_unread = non.stats().unread;
+        let expected_non_ch = non.chapters.clone();
+        let expected_lib_ch = lib.chapters.clone();
+        d.series = vec![lib, non];
+
+        let mut db = Db::new(path.clone());
+        db.save(d).unwrap();
+
+        // Check normalized schema, FKs, and materialized counts directly in SQLite.
+        {
+            let conn = db.open().unwrap();
+            assert_eq!(conn.query_row("SELECT count(*) FROM chapters", [], |r| r.get::<_, i64>(0)).unwrap(), 7);
+            let (lib_cnt, lib_unr): (i64, i64) = conn
+                .query_row("SELECT chapter_count, unread_count FROM series WHERE key = '1\u{1}/lib'", [], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap();
+            assert_eq!((lib_cnt as usize, lib_unr as usize), (5, expected_lib_unread));
+            for tbl in [
+                "chapters",
+                "hidden_scanlators",
+                "sent",
+                "marks",
+                "bookmarks",
+                "chapter_progress",
+                "series_categories",
+                "sent_categories",
+                "sent_category_orders",
+                "tracks",
+                "reader_prefs",
+            ] {
+                let has_fk = conn
+                    .prepare(&format!("SELECT \"table\", \"from\", \"to\", on_delete FROM pragma_foreign_key_list('{tbl}')"))
+                    .unwrap()
+                    .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)))
+                    .unwrap()
+                    .any(|r| r.is_ok_and(|x| x == ("series".into(), "series_id".into(), "id".into(), "CASCADE".into())));
+                assert!(has_fk, "missing series(id) CASCADE FK on {tbl}");
+            }
+        }
+
+        // LazyAll skips all chapters yet retains materialized counts and never wipes disk on save.
+        let mut lazy_db = Db::new(path.clone());
+        let mut lazy_data = lazy_db.load_lazy().unwrap().unwrap();
+        assert!(!lazy_data.series[0].chapters_loaded && lazy_data.series[0].chapters.is_empty());
+        assert_eq!((lazy_data.series[0].chapter_count, lazy_data.series[0].unread_count), (5, expected_lib_unread));
+        assert_eq!((lazy_data.series[1].chapter_count, lazy_data.series[1].unread_count), (2, expected_non_unread));
+        assert_eq!(lazy_data.series[1].stats().unread, expected_non_unread);
+        lazy_data.series[1].added_at = 999;
+        lazy_db.save(lazy_data.clone()).unwrap();
+        assert_eq!(lazy_db.open().unwrap().query_row("SELECT count(*) FROM chapters", [], |r| r.get::<_, i64>(0)).unwrap(), 7);
+
+        // On-demand load_chapters_for reconstructs exact JSON (including scanlator: null, int chapterNumber, extra, dup/empty URLs) and caches Arc.
+        let loaded_non = lazy_db.load_chapters_for("1\u{1}/non").unwrap();
+        assert_eq!(*loaded_non, *expected_non_ch);
+        lazy_data.series[1].chapters = loaded_non;
+        lazy_data.series[1].chapters_loaded = true;
+        assert_eq!(lazy_db.save(lazy_data).unwrap(), 0, "newly loaded unchanged chapters do not rewrite");
+
+        // LazyNonLibrary eagerly loads library chapters and lazily skips non-library chapters.
+        let mut partial_db = Db::new(path.clone());
+        let partial = partial_db.load_lazy_non_library().unwrap().unwrap();
+        assert!(partial.series[0].chapters_loaded);
+        assert_eq!(*partial.series[0].chapters, *expected_lib_ch);
+        assert!(!partial.series[1].chapters_loaded);
+        assert!(partial.series[1].chapters.is_empty());
+        assert_eq!(partial.series[1].chapter_count, 2);
+
+        // Deleting a series cascades deleting normalized chapters rows.
+        let mut del = partial;
+        del.series.remove(1);
+        partial_db.save(del).unwrap();
+        assert_eq!(partial_db.open().unwrap().query_row("SELECT count(*) FROM chapters", [], |r| r.get::<_, i64>(0)).unwrap(), 5);
+
+        // Direct row round-trip guard for non-object JSON chapter fallback.
+        let non_obj = json!(["weird", 123]);
+        let row = encode_chapter(&non_obj);
+        assert_eq!(decode_chapter(row.url, row.name, row.chapter_number, row.scanlator, row.date_upload, row.memo, row.extra).unwrap(), non_obj);
+    }
+
+    /// Opt-in real-DB migration test: set `KUROYOMI_MIGRATE_TEST_DB` to a scratch copy of `library.db`.
+    #[test]
+    #[ignore]
+    fn migrates_real_library_db_copy() {
+        use std::time::Instant;
+        let src = PathBuf::from(std::env::var("KUROYOMI_MIGRATE_TEST_DB").expect("set KUROYOMI_MIGRATE_TEST_DB"));
+        let before_bytes = std::fs::metadata(&src).unwrap().len();
+        let pre_conn = Connection::open_with_flags(&src, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let pre_series: i64 = pre_conn.query_row("SELECT count(*) FROM series", [], |r| r.get(0)).unwrap();
+        let pre_marks: i64 = pre_conn.query_row("SELECT count(*) FROM marks", [], |r| r.get(0)).unwrap();
+        let pre_cats: i64 = pre_conn.query_row("SELECT count(*) FROM categories", [], |r| r.get(0)).unwrap();
+        let pre_sc_k0: i64 = pre_conn.query_row("SELECT count(*) FROM series_categories WHERE kind = 0", [], |r| r.get(0)).unwrap();
+        let pre_sc_k12: i64 = pre_conn.query_row("SELECT count(*) FROM series_categories WHERE kind != 0", [], |r| r.get(0)).unwrap();
+        let pre_ch_total: usize = pre_conn
+            .prepare("SELECT list FROM chapters")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(|s| serde_json::from_str::<Vec<Value>>(&s.unwrap()).unwrap().len())
+            .sum();
+        drop(pre_conn);
+
+        let t_mig = Instant::now();
+        let mut db = Db::new(src.clone());
+        let eager = db.load().unwrap().unwrap();
+        let mig_plus_eager_ms = t_mig.elapsed().as_secs_f64() * 1000.0;
+        let post_ch_total: usize = eager.series.iter().map(|s| s.chapters.len()).sum();
+        assert_eq!(eager.series.len() as i64, pre_series);
+        assert_eq!(eager.categories.len() as i64, pre_cats);
+        assert_eq!(post_ch_total, pre_ch_total);
+        // Verify re-save writes zero rows right after migration.
+        assert_eq!(db.save(eager.clone()).unwrap(), 0);
+        // Check SQLite integrity, FKs, schema version, and materialized counts.
+        {
+            let conn = db.open().unwrap();
+            assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), LATEST);
+            assert_eq!(conn.query_row("PRAGMA auto_vacuum", [], |r| r.get::<_, i64>(0)).unwrap(), 2);
+            assert_eq!(conn.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
+            assert_eq!(conn.query_row("SELECT count(*) FROM marks", [], |r| r.get::<_, i64>(0)).unwrap(), pre_marks);
+            assert_eq!(conn.query_row("SELECT count(*) FROM series_categories", [], |r| r.get::<_, i64>(0)).unwrap(), pre_sc_k0);
+            assert_eq!(conn.query_row("SELECT count(*) FROM sent_categories", [], |r| r.get::<_, i64>(0)).unwrap(), pre_sc_k12);
+            assert_eq!(conn.query_row("SELECT count(*) FROM chapters", [], |r| r.get::<_, i64>(0)).unwrap(), pre_ch_total as i64);
+            let fk_issues = conn.prepare("PRAGMA foreign_key_check").unwrap().query_map([], |_| Ok(1i64)).unwrap().count();
+            assert_eq!(fk_issues, 0);
+            let mut stmt = conn.prepare("SELECT pos, chapter_count, unread_count FROM series ORDER BY pos").unwrap();
+            for row in stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))).unwrap() {
+                let (pos, cc, uc) = row.unwrap();
+                let s = &eager.series[pos as usize];
+                assert_eq!((cc as usize, uc as usize), (s.chapters.len(), s.stats().unread));
+            }
+        }
+        db.checkpoint_and_close();
+        let after_bytes = std::fs::metadata(&src).unwrap().len();
+
+        let t_eager = Instant::now();
+        let _ = Db::new(src.clone()).load().unwrap().unwrap();
+        let eager_ms = t_eager.elapsed().as_secs_f64() * 1000.0;
+
+        let t_partial = Instant::now();
+        let partial = Db::new(src.clone()).load_lazy_non_library().unwrap().unwrap();
+        let partial_ms = t_partial.elapsed().as_secs_f64() * 1000.0;
+        let partial_loaded_ch: usize = partial.series.iter().filter(|s| s.chapters_loaded).map(|s| s.chapters.len()).sum();
+
+        let t_lazy = Instant::now();
+        let lazy = Db::new(src.clone()).load_lazy().unwrap().unwrap();
+        let lazy_ms = t_lazy.elapsed().as_secs_f64() * 1000.0;
+        assert!(lazy.series.iter().all(|s| !s.chapters_loaded && s.chapters.is_empty()));
+
+        println!(
+            "REAL_V11_OK before={}B after={}B mig_plus_eager={:.1}ms eager={:.1}ms lazy_non_lib={:.1}ms (loaded_ch={}/{}) lazy_all={:.1}ms series={} ch={}",
+            before_bytes, after_bytes, mig_plus_eager_ms, eager_ms, partial_ms, partial_loaded_ch, pre_ch_total, lazy_ms, pre_series, pre_ch_total
+        );
     }
 }

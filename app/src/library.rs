@@ -4590,6 +4590,9 @@ mod tests {
             history_cleared_at: 0,
             chapter_progress: Default::default(),
             reader: None,
+            chapter_count: 0,
+            unread_count: 0,
+            chapters_loaded: true,
         };
         let list = vec![
             mk("s1", "/a", "Solo Leveling", 2, 105398),

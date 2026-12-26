@@ -77,6 +77,19 @@ pub struct Series {
     /// Per-series reader overrides (mode, layout, background, scaling, width).
     #[serde(default)]
     pub reader: Option<ReaderPrefs>,
+    /// Materialized chapter count from SQLite when chapters are lazily unloaded.
+    #[serde(skip)]
+    pub chapter_count: usize,
+    /// Materialized unread count from SQLite when chapters are lazily unloaded.
+    #[serde(skip)]
+    pub unread_count: usize,
+    /// Whether `chapters` has been loaded from SQLite (false only for lazily skipped rows).
+    #[serde(skip, default = "default_true")]
+    pub chapters_loaded: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// Optional per-series reader overrides. Empty fields inherit the global reading preferences.
@@ -261,6 +274,9 @@ impl Series {
             history_cleared_at: 0,
             chapter_progress: Default::default(),
             reader: None,
+            chapter_count: 0,
+            unread_count: 0,
+            chapters_loaded: true,
         }
     }
 
@@ -399,6 +415,14 @@ impl Series {
 
     /// What the library shows for this series.
     pub fn stats(&self) -> Stats {
+        if !self.chapters_loaded {
+            return Stats {
+                unread: self.unread_count,
+                not_read: self.unread_count,
+                caught_up: self.chapter_count > 0 && self.unread_count == 0,
+                read_fraction: None,
+            };
+        }
         self.stats_of(&self.counted())
     }
 
@@ -1556,7 +1580,7 @@ impl Store {
     pub fn load(path: PathBuf) -> Self {
         let db_path = path.with_extension("db");
         let mut db = db::Db::new(db_path.clone());
-        let mut data: Data = match db.load() {
+        let mut data: Data = match db.load_lazy_non_library() {
             Ok(Some(data)) => data,
             Ok(None) => Self::recover(&path, &db_path, &mut db),
             Err(e) => {
@@ -1570,6 +1594,13 @@ impl Store {
             Self::keep_a_backup(&db_path);
         }
         for s in &mut data.series {
+            if !s.chapters_loaded && !s.independent_chapters {
+                let key = format!("{}\u{1}{}", s.source, s.url());
+                if let Ok(ch) = db.load_chapters_for(&key) {
+                    s.chapters = ch;
+                    s.chapters_loaded = true;
+                }
+            }
             s.migrate_read_marks();
         }
         let overrides = db.load_overrides().unwrap_or_default();
@@ -1721,6 +1752,9 @@ impl Store {
                 self.data.series.len() - 1
             }
         };
+        if existed.is_some() && !self.data.series[ix].chapters_loaded {
+            self.ensure_chapters_at(ix);
+        }
         let was_saved = self.data.series[ix].in_library;
         let has_tracks = !self.data.series[ix].tracks.is_empty();
         let before = if has_tracks { self.data.series[ix].read_number() } else { 0. };
@@ -2058,6 +2092,51 @@ impl Store {
 
     pub fn all_series(&self) -> &[Series] {
         &self.data.series
+    }
+
+    pub(crate) fn ensure_chapters_at(&mut self, ix: usize) {
+        let Some(s) = self.data.series.get(ix) else { return };
+        if s.chapters_loaded {
+            return;
+        }
+        let key = format!("{}\u{1}{}", s.source, s.url());
+        let loaded = self.db.lock().unwrap_or_else(|e| e.into_inner()).load_chapters_for(&key);
+        if let Ok(ch) = loaded {
+            let s = &mut self.data.series[ix];
+            s.chapters = ch;
+            s.chapters_loaded = true;
+            s.chapter_count = s.chapters.len();
+            s.unread_count = s.stats().unread;
+        }
+    }
+
+    /// Lazily loads normalized chapters for one series if it was skipped at startup.
+    pub fn ensure_chapters(&mut self, source: &str, url: &str) {
+        if let Some(ix) = self.data.series.iter().position(|s| s.source == source && s.url() == url) {
+            self.ensure_chapters_at(ix);
+        }
+    }
+
+    /// Lazily loads chapters for all unloaded series (e.g. before full sync).
+    pub fn ensure_all_chapters(&mut self) {
+        for ix in 0..self.data.series.len() {
+            if !self.data.series[ix].chapters_loaded {
+                self.ensure_chapters_at(ix);
+            }
+        }
+    }
+
+    /// Returns a series' chapters without mutating `Store`, loading from SQLite on demand when lazy.
+    pub fn chapters_of(&self, s: &Series) -> Arc<Vec<Value>> {
+        if s.chapters_loaded {
+            return s.chapters.clone();
+        }
+        let key = format!("{}\u{1}{}", s.source, s.url());
+        self.db
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .load_chapters_for(&key)
+            .unwrap_or_else(|_| s.chapters.clone())
     }
 
     pub fn edit_series<T>(

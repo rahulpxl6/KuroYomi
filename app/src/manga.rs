@@ -213,7 +213,15 @@ impl MangaView {
     fn build(source: Source, cache: Entity<ImageCache>, store: Entity<Store>, manga: Value, local: Option<Vec<Value>>, cx: &mut Context<Self>) -> Self {
         let is_local = local.is_some();
         // Saved series show their stored chapters straight away until the update below lands.
-        let saved = store.read(cx).get(&source.id, manga["url"].as_str().unwrap_or_default()).cloned();
+        let saved = if is_local {
+            store.read(cx).get(&source.id, manga["url"].as_str().unwrap_or_default()).cloned()
+        } else {
+            let url = manga["url"].as_str().unwrap_or_default().to_string();
+            store.update(cx, |s, _| {
+                s.ensure_chapters(&source.id, &url);
+                s.get(&source.id, &url).cloned()
+            })
+        };
         let search = cx.new(|cx| TextInput::new("Search chapters…", cx));
         let downloads = crate::downloads::get(cx);
         let (dl_completed_gen, had_active_downloads) = {

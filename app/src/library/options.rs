@@ -562,6 +562,9 @@ fn boolean_fuzzy_and_autocomplete_work() {
         history_cleared_at: 0,
         chapter_progress: Default::default(),
         reader: None,
+        chapter_count: 0,
+        unread_count: 0,
+        chapters_loaded: true,
     };
     assert!(matches_smart_query_ov(&s, None, "(genre:romance || genre:action) && !status:completed"));
     assert!(!matches_smart_query_ov(&s, None, "(genre:romance || genre:comedy) && title:solo"));
@@ -643,6 +646,9 @@ fn smart_query_and_tag_priority_work_with_comma_separated_strings() {
         history_cleared_at: 0,
         chapter_progress: Default::default(),
         reader: None,
+        chapter_count: 0,
+        unread_count: 0,
+        chapters_loaded: true,
     };
     assert!(matches_smart_query(&s, None, "genre:manhwa status:ongoing"));
     assert!(!matches_smart_query(&s, None, "genre:romance"));
@@ -680,6 +686,9 @@ fn smart_query_and_tag_priority_work() {
         history_cleared_at: 0,
         chapter_progress: Default::default(),
         reader: None,
+        chapter_count: 0,
+        unread_count: 0,
+        chapters_loaded: true,
     };
     assert!(matches_smart_query(&s, None, "src:local \"solo leveling\""));
     assert!(matches_smart_query(&s, None, "author:chugong status:completed genre:manhwa tracked:no"));

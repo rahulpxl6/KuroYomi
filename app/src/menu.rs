@@ -167,7 +167,7 @@ impl SeriesMenu {
             });
         });
         crate::sync::run(self.store.clone(), cx);
-        let known = self.store.read(cx).get(&t.source.id, t.url()).is_some_and(|s| !s.chapters.is_empty());
+        let known = self.store.read(cx).get(&t.source.id, t.url()).is_some_and(|s| s.chapter_count > 0 || !s.chapters.is_empty());
         let prefs = self.store.read(cx).prefs();
         let chapters = !known && !prefs.skip_fetch_chapters;
         let details = !prefs.skip_fetch_metadata && t.source.id != crate::local::SOURCE_ID

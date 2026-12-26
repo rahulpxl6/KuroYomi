@@ -1057,7 +1057,10 @@ pub fn run(store: Entity<Store>, cx: &mut App) {
                 }
             }
             if full || store.read_with(cx, |s, _| s.sync_dirty()) {
-                let Upload { body, sent, categories, deleted } = store.read_with(cx, |s, _| s.sync_outgoing(full));
+                let Upload { body, sent, categories, deleted } = store.update(cx, |s, _| {
+                    s.ensure_all_chapters();
+                    s.sync_outgoing(full)
+                });
                 let reply = cx.background_executor().spawn({ let (cfg, deleted) = (cfg.clone(), deleted.clone()); async move { merge(&cfg, &body, full, &deleted) } }).await?;
                 taken += store.update(cx, |s, cx| {
                     s.mark_synced(sent, cx);
@@ -1283,9 +1286,19 @@ impl Store {
         let mut count = 0;
         let categories = self.categories();
         for s in self.all_series().iter().filter(|s| !s.url().is_empty() && (s.in_library || s.progress.is_some())) {
-            let raw = s.sync.as_ref().and_then(|_| Raw::load(&dir, &s.source, s.url()));
-            body.push(B_MANGA, &backup_manga(s, raw, &categories));
-            sources.insert(s.source.clone(), s.source_name.clone());
+            let owned;
+            let s_ref = if s.chapters_loaded {
+                s
+            } else {
+                let mut cloned = s.clone();
+                cloned.chapters = self.chapters_of(s);
+                cloned.chapters_loaded = true;
+                owned = cloned;
+                &owned
+            };
+            let raw = s_ref.sync.as_ref().and_then(|_| Raw::load(&dir, &s_ref.source, s_ref.url()));
+            body.push(B_MANGA, &backup_manga(s_ref, raw, &categories));
+            sources.insert(s_ref.source.clone(), s_ref.source_name.clone());
             count += 1;
         }
         put_sources(&mut body, sources);
@@ -1298,10 +1311,18 @@ impl Store {
     /// The library and history as a versioned native JSON backup file (excluding secrets), and how many series it holds.
     pub fn backup_json(&self) -> Result<(Vec<u8>, usize), String> {
         let categories = self.categories();
-        let series: Vec<&Series> = self
+        let series: Vec<Series> = self
             .all_series()
             .iter()
             .filter(|s| !s.url().is_empty() && (s.in_library || s.progress.is_some()))
+            .map(|s| {
+                let mut c = s.clone();
+                if !c.chapters_loaded {
+                    c.chapters = self.chapters_of(s);
+                    c.chapters_loaded = true;
+                }
+                c
+            })
             .collect();
         let count = series.len();
         let mut prefs = self.prefs().clone();
