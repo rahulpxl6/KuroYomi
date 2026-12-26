@@ -858,7 +858,7 @@ fn snapshot(cfg: &Config, cursor: i64) -> Result<Option<Reply>, String> {
     let host = cfg.host.trim().trim_end_matches('/');
     check_sync_https(cfg, host)?;
     let ag = sync_agent();
-    let res = crate::net::execute_with_retry(2, true, true, || {
+    let res = crate::net::execute_with_retry_for(&format!("{host}/api/sync/v2/snapshot"), 2, true, true, || {
         ag.get(format!("{host}/api/sync/v2/snapshot"))
             .config()
             .http_status_as_error(false)
@@ -889,7 +889,7 @@ fn merge(cfg: &Config, body: &Msg, full: bool, deleted: &[i64]) -> Result<Reply,
     let gz = gzip(&body.encode())?;
     let ag = sync_agent();
     let del_hdr = (!deleted.is_empty()).then(|| deleted.iter().map(i64::to_string).collect::<Vec<_>>().join(","));
-    let res = crate::net::execute_with_retry(2, false, true, || {
+    let res = crate::net::execute_with_retry_for(&format!("{host}/api/sync/v2/merge"), 2, false, true, || {
         let mut req = ag.post(format!("{host}/api/sync/v2/merge"))
             .config()
             .http_status_as_error(false)
@@ -927,7 +927,7 @@ fn v1_get(cfg: &Config, etag: &str) -> Result<V1Get, String> {
     let host = cfg.host.trim().trim_end_matches('/');
     check_sync_https(cfg, host)?;
     let ag = sync_agent();
-    let res = crate::net::execute_with_retry(2, true, true, || {
+    let res = crate::net::execute_with_retry_for(&format!("{host}/api/sync/content"), 2, true, true, || {
         let mut req = ag.get(format!("{host}/api/sync/content"))
             .config()
             .http_status_as_error(false)
@@ -958,7 +958,7 @@ fn v1_put(cfg: &Config, body: &Msg, etag: &str) -> Result<Option<String>, String
     check_sync_https(cfg, host)?;
     let gz = gzip(&body.encode())?;
     let ag = sync_agent();
-    let res = crate::net::execute_with_retry(2, true, true, || {
+    let res = crate::net::execute_with_retry_for(&format!("{host}/api/sync/content"), 2, true, true, || {
         ag.put(format!("{host}/api/sync/content"))
             .config()
             .http_status_as_error(false)
@@ -1313,6 +1313,7 @@ impl Store {
         prefs.self_hosted_key.clear();
         prefs.mangadex_refresh_token.clear();
         prefs.proxy_url.clear();
+        prefs.data_saver_proxy.clear();
         let prefs_val = serde_json::to_value(&prefs).map_err(|e| format!("Couldn't serialize preferences: {e}"))?;
         let doc = serde_json::json!({
             "format": "kuroyomi-backup",

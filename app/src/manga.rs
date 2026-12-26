@@ -1337,11 +1337,14 @@ impl MangaView {
                             this.dl_menu = false;
                             let jobs: Vec<_> = dl_read.iter().map(|&i| this.job(i)).collect();
                             cx.spawn(async move |this, cx| {
-                                cx.background_executor().spawn(async move {
+                                let (tx, rx) = futures::channel::oneshot::channel();
+                                crate::store::spawn_bg("dl-delete", move || {
                                     for job in jobs {
                                         crate::downloads::delete(&job.source, &job.title, &job.chapter);
                                     }
-                                }).await;
+                                    let _ = tx.send(());
+                                });
+                                let _ = rx.await;
                                 let _ = this.update(cx, |this, cx| {
                                     crate::downloads::bump_disk_gen();
                                     this.refresh_downloaded(cx);
@@ -1506,11 +1509,14 @@ impl MangaView {
                             return;
                         }
                         cx.spawn(async move |this, cx| {
-                            cx.background_executor().spawn(async move {
+                            let (tx, rx) = futures::channel::oneshot::channel();
+                            crate::store::spawn_bg("dl-delete", move || {
                                 for job in jobs {
                                     crate::downloads::delete(&job.source, &job.title, &job.chapter);
                                 }
-                            }).await;
+                                let _ = tx.send(());
+                            });
+                            let _ = rx.await;
                             let _ = this.update(cx, |this, cx| {
                                 crate::downloads::bump_disk_gen();
                                 this.refresh_downloaded(cx);
@@ -1568,9 +1574,12 @@ impl MangaView {
                         let job = this.job(i);
                         this.row_menu = None;
                         cx.spawn(async move |this, cx| {
-                            cx.background_executor().spawn(async move {
+                            let (tx, rx) = futures::channel::oneshot::channel();
+                            crate::store::spawn_bg("dl-delete", move || {
                                 crate::downloads::delete(&job.source, &job.title, &job.chapter);
-                            }).await;
+                                let _ = tx.send(());
+                            });
+                            let _ = rx.await;
                             let _ = this.update(cx, |this, cx| {
                                 crate::downloads::bump_disk_gen();
                                 this.refresh_downloaded(cx);

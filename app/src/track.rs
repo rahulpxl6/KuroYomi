@@ -610,7 +610,7 @@ pub fn password_login(tracker: i64, user: &str, password: &str) -> Result<Login,
     };
     if tracker == KITSU {
         let fields = [("grant_type", "password"), ("username", user), ("password", password), ("client_id", KITSU_CLIENT), ("client_secret", KITSU_SECRET)];
-        let res = agent().post(KITSU_TOKEN).send_form(fields).map_err(refused)?;
+        let res = try_agent()?.post(KITSU_TOKEN).send_form(fields).map_err(refused)?;
         let mut login = tokens(&read(Ok(res))?)?;
         let me = graphql(KITSU_GRAPHQL, &login, "query { currentAccount { id ratingSystem profile { name } } }", json!({}))?;
         login.user = me["currentAccount"]["profile"]["name"].as_str().unwrap_or(user).to_string();
@@ -619,7 +619,7 @@ pub fn password_login(tracker: i64, user: &str, password: &str) -> Result<Login,
         Ok(login)
     } else {
         let body = json!({ "username": user, "password": password }).to_string();
-        let res = agent().put(format!("{MU}/account/login")).header("Content-Type", "application/json").send(body).map_err(refused)?;
+        let res = try_agent()?.put(format!("{MU}/account/login")).header("Content-Type", "application/json").send(body).map_err(refused)?;
         let v = read(Ok(res))?;
         let mut login = Login { access: v["context"]["session_token"].as_str().ok_or("MangaUpdates sent no session")?.to_string(), ..Login::default() };
         login.user_id = v["context"]["uid"].as_i64().unwrap_or(0);
@@ -748,6 +748,11 @@ fn ua() -> String {
 
 fn agent() -> ureq::Agent {
     crate::net::agent(crate::net::Profile::HttpsStrict)
+}
+
+fn try_agent() -> Result<ureq::Agent, String> {
+    crate::net::ensure_proxy_valid_remote()?;
+    Ok(agent())
 }
 
 fn form(url: &str, fields: &[(&str, &str)]) -> Result<Value, String> {
@@ -960,7 +965,7 @@ pub fn search(tracker: i64, login: &Login, query: &str) -> Result<Vec<Found>, St
     if tracker == MAL {
         if let Some(raw_id) = parse_id_query(query) {
             let Ok(id) = raw_id.parse::<i64>() else { return Ok(vec![]) };
-            let res = agent()
+            let res = try_agent()?
                 .get(&format!("https://api.myanimelist.net/v2/manga/{id}"))
                 .header("Authorization", format!("Bearer {}", login.access))
                 .query_pairs([("fields", "id,title,num_chapters,media_type,start_date,main_picture")])
@@ -1143,7 +1148,7 @@ pub fn push(login: &Login, t: &mut Track) -> Result<(), String> {
             fields.push(("finish_date", &finished));
         }
         let url = format!("https://api.myanimelist.net/v2/manga/{}/my_list_status", t.media_id);
-        let res = agent().put(&url).header("Authorization", format!("Bearer {}", login.access)).send_form(fields);
+        let res = try_agent()?.put(&url).header("Authorization", format!("Bearer {}", login.access)).send_form(fields);
         read(res).map(|_| ())
     } else {
         let fuzzy = |ms: i64| {
@@ -1268,7 +1273,7 @@ fn kitsu_push(login: &Login, t: &mut Track) -> Result<(), String> {
 fn mu_search(login: &Login, query: &str) -> Result<Vec<Found>, String> {
     if let Some(raw_id) = parse_id_query(query) {
         let Ok(id) = raw_id.parse::<i64>() else { return Ok(vec![]) };
-        let res = agent()
+        let res = try_agent()?
             .get(&format!("{MU}/series/{id}"))
             .header("Authorization", format!("Bearer {}", login.access))
             .call();
@@ -1320,7 +1325,7 @@ fn mu_rating_from_response(res: Result<ureq::http::Response<ureq::Body>, ureq::E
 
 /// Fills `t` from your MangaUpdates lists. A 404 counts as not listed; transport/auth errors bubble up.
 fn mu_entry(login: &Login, t: &mut Track) -> Result<Option<()>, String> {
-    let res = agent()
+    let res = try_agent()?
         .get(&format!("{MU}/lists/series/{}", t.media_id))
         .header("Authorization", format!("Bearer {}", login.access))
         .call();
@@ -1331,7 +1336,7 @@ fn mu_entry(login: &Login, t: &mut Track) -> Result<Option<()>, String> {
     t.status = v["list_id"].as_i64().unwrap_or(0);
     t.last_read = v["status"]["chapter"].as_f64().unwrap_or(0.) as f32;
     // Preserve fetch state: only a 404 means "unrated"; GET failures must bubble up instead of becoming 0.0 -> DELETE.
-    let rating_res = agent()
+    let rating_res = try_agent()?
         .get(&format!("{MU}/series/{}/rating", t.media_id))
         .header("Authorization", format!("Bearer {}", login.access))
         .call();
@@ -1380,7 +1385,7 @@ fn mb_status_to(s: i64) -> &'static str {
 }
 
 fn mb_get(login: Option<&Login>, url: &str, query: &[(&str, &str)]) -> Result<Value, String> {
-    let mut req = agent().get(url).header("User-Agent", ua()).query_pairs(query.iter().copied());
+    let mut req = try_agent()?.get(url).header("User-Agent", ua()).query_pairs(query.iter().copied());
     if let Some(l) = login {
         req = req.header("Authorization", format!("Bearer {}", l.access));
     }
@@ -1414,7 +1419,7 @@ fn mb_found(m: &Value) -> Found {
 
 fn mb_search(query: &str) -> Result<Vec<Found>, String> {
     if let Some(id) = parse_id_query(query).and_then(|s| s.parse::<i64>().ok()) {
-        let res = agent().get(&format!("{MANGABAKA_API}/series/{id}")).header("User-Agent", ua()).call();
+        let res = try_agent()?.get(&format!("{MANGABAKA_API}/series/{id}")).header("User-Agent", ua()).call();
         return match res {
             Err(ureq::Error::StatusCode(404)) => Ok(vec![]),
             other => {
@@ -1429,7 +1434,7 @@ fn mb_search(query: &str) -> Result<Vec<Found>, String> {
 
 /// Fills `t` from your MangaBaka library, if there is an entry.
 fn mb_entry(login: &Login, t: &mut Track) -> Result<Option<()>, String> {
-    let res = agent()
+    let res = try_agent()?
         .get(&format!("{MANGABAKA_API}/my/library/{}", t.media_id))
         .header("User-Agent", ua())
         .header("Authorization", format!("Bearer {}", login.access))
@@ -1482,7 +1487,7 @@ fn mb_body(t: &Track, include_nulls: bool) -> Value {
 fn mb_add(login: &Login, t: &Track) -> Result<(), String> {
     let url = format!("{MANGABAKA_API}/my/library/{}", t.media_id);
     let body = mb_body(t, false).to_string();
-    let res = agent()
+    let res = try_agent()?
         .post(&url)
         .header("User-Agent", ua())
         .header("Authorization", format!("Bearer {}", login.access))
@@ -1494,7 +1499,7 @@ fn mb_add(login: &Login, t: &Track) -> Result<(), String> {
 fn mb_push(login: &Login, t: &mut Track) -> Result<(), String> {
     let url = format!("{MANGABAKA_API}/my/library/{}", t.media_id);
     let body = mb_body(t, true).to_string();
-    let res = agent()
+    let res = try_agent()?
         .put(&url)
         .header("User-Agent", ua())
         .header("Authorization", format!("Bearer {}", login.access))
@@ -1631,7 +1636,7 @@ fn bgm_found(m: &Value) -> Found {
 fn bgm_search(login: &Login, query: &str) -> Result<Vec<Found>, String> {
     if let Some(raw_id) = parse_id_query(query) {
         let Ok(id) = raw_id.parse::<i64>() else { return Ok(vec![]) };
-        let res = agent()
+        let res = try_agent()?
             .get(&format!("{BANGUMI_API}/v0/subjects/{id}"))
             .header("User-Agent", ua())
             .header("Authorization", format!("Bearer {}", login.access))
@@ -1658,7 +1663,7 @@ fn bgm_search(login: &Login, query: &str) -> Result<Vec<Found>, String> {
 
 fn bgm_entry(login: &Login, t: &mut Track) -> Result<Option<()>, String> {
     let user = encode(&login.user);
-    let res = agent()
+    let res = try_agent()?
         .get(&format!("{BANGUMI_API}/v0/users/{user}/collections/{}", t.media_id))
         .header("User-Agent", ua())
         .header("Authorization", format!("Bearer {}", login.access))
@@ -1733,7 +1738,7 @@ fn hikka_found(m: &Value) -> Found {
 
 fn hikka_search(login: &Login, query: &str) -> Result<Vec<Found>, String> {
     if let Some(slug) = parse_id_query(query) {
-        let res = agent()
+        let res = try_agent()?
             .get(&format!("{HIKKA_API}/manga/{}", encode(slug)))
             .header("User-Agent", ua())
             .header("Authorization", format!("Bearer {}", login.access))
@@ -1758,7 +1763,7 @@ fn hikka_search(login: &Login, query: &str) -> Result<Vec<Found>, String> {
 }
 
 fn hikka_get_raw(login: &Login, slug: &str) -> Result<Option<Value>, String> {
-    let res = agent()
+    let res = try_agent()?
         .get(&format!("{HIKKA_API}/read/manga/{}", encode(slug)))
         .header("User-Agent", ua())
         .header("Authorization", format!("Bearer {}", login.access))
@@ -1839,7 +1844,7 @@ fn comick_found(m: &Value) -> Option<Found> {
 
 fn comick_search(login: &Login, query: &str) -> Result<Vec<Found>, String> {
     if let Some(hid) = parse_id_query(query) {
-        let res = agent()
+        let res = try_agent()?
             .get(&format!("{COMICK_API}/titles/{}", encode(hid)))
             .header("User-Agent", ua())
             .header("Accept", "application/json")
@@ -1851,7 +1856,7 @@ fn comick_search(login: &Login, query: &str) -> Result<Vec<Found>, String> {
         };
     }
     let q: String = query.chars().take(100).collect();
-    let res = agent()
+    let res = try_agent()?
         .get(&format!("{COMICK_API}/titles"))
         .header("User-Agent", ua())
         .header("Accept", "application/json")
@@ -1864,7 +1869,7 @@ fn comick_search(login: &Login, query: &str) -> Result<Vec<Found>, String> {
 
 fn comick_entry(login: &Login, t: &mut Track) -> Result<Option<()>, String> {
     let Some(hid) = comick_i64_to_hid(t.media_id) else { return Ok(None) };
-    let res = agent()
+    let res = try_agent()?
         .get(&format!("{COMICK_API}/me/library/{hid}"))
         .header("User-Agent", ua())
         .header("Accept", "application/json")

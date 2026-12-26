@@ -45,7 +45,7 @@ if ($wantVer -ne $haveVer) {
 if ($haveVer -notmatch '^25(\.|$)') {
     throw "Expected JDK 25 LTS, got JAVA_VERSION=$haveVer (set JAVA_HOME to Microsoft OpenJDK 25 LTS)"
 }
-if ($runtimeArch -and $runtimeArch -notin @('x86_64', 'amd64')) {
+if (-not $runtimeArch -or $runtimeArch -notin @('x86_64', 'amd64')) {
     throw "Bundled runtime must be x64 for QuickJS, got OS_ARCH=$runtimeArch ($runtime)"
 }
 

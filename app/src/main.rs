@@ -357,7 +357,10 @@ pub fn custom_user_agent() -> Option<String> {
 
 /// Calls the host, and on a Cloudflare check solves it (with the user's solver if one is set) and retries once.
 pub async fn call(host: &Arc<Host>, cx: &mut AsyncApp, op: &str, params: Value) -> Result<Value, String> {
-    call_raw(host, cx, op, params).await.map_err(|e| readable(&e))
+    call_raw(host, cx, op, params)
+        .await
+        .map(|shared| Arc::try_unwrap(shared).unwrap_or_else(|a| (*a).clone()))
+        .map_err(|e| readable(&e))
 }
 
 /// Shown when a site wants a sign-in or its own check. Browse and the series page offer to open the site.
@@ -437,9 +440,9 @@ impl Drop for UpdateGuard {
     }
 }
 
-async fn call_raw(host: &Arc<Host>, cx: &mut AsyncApp, op: &str, params: Value) -> Result<Value, String> {
+async fn call_raw(host: &Arc<Host>, cx: &mut AsyncApp, op: &str, params: Value) -> UpdateResult {
     let Some(key) = update_key(op, &params) else {
-        return call_raw_inner(host, cx, op, params).await;
+        return call_raw_inner(host, cx, op, params).await.map(Arc::new);
     };
     let rx = {
         let mut map = INFLIGHT_UPDATES.lock().unwrap_or_else(|e| e.into_inner());
@@ -454,8 +457,7 @@ async fn call_raw(host: &Arc<Host>, cx: &mut AsyncApp, op: &str, params: Value) 
     };
     if let Some(rx) = rx {
         return match rx.await {
-            Ok(Ok(shared)) => Ok(Arc::try_unwrap(shared).unwrap_or_else(|a| (*a).clone())),
-            Ok(Err(e)) => Err(e),
+            Ok(res) => res,
             Err(_) => Err("Series update was interrupted".into()),
         };
     }
@@ -463,16 +465,13 @@ async fn call_raw(host: &Arc<Host>, cx: &mut AsyncApp, op: &str, params: Value) 
     let res = call_raw_inner(host, cx, op, params).await;
     guard.0 = None;
     let waiters = INFLIGHT_UPDATES.lock().unwrap_or_else(|e| e.into_inner()).remove(&key).unwrap_or_default();
-    if waiters.is_empty() {
-        return res;
-    }
     match res {
         Ok(val) => {
             let shared = Arc::new(val);
             for tx in waiters {
                 let _ = tx.send(Ok(Arc::clone(&shared)));
             }
-            Ok(Arc::try_unwrap(shared).unwrap_or_else(|a| (*a).clone()))
+            Ok(shared)
         }
         Err(err) => {
             for tx in waiters {
@@ -1149,6 +1148,9 @@ impl Root {
     }
 
     fn flush_on_quit(&mut self, cx: &mut Context<Self>) {
+        self.check.take();
+        self.check_sub.take();
+        self.ext_check.take();
         if let Some((reader, _)) = self.reader.as_ref() {
             reader.update(cx, |r, cx| r.flush_session(cx));
         }

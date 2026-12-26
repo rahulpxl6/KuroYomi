@@ -400,12 +400,44 @@ impl Render for StatsView {
         let (summary, has_sessions, _) = self.snapshot.clone().unwrap();
         if self.downloaded_info.is_none() && !self.dl_loading {
             self.dl_loading = true;
+            let (hidden_pairs, hidden_src_prefixes): (std::collections::HashSet<(String, String)>, Vec<String>) = {
+                let store = self.store.read(cx);
+                let mut pairs = std::collections::HashSet::new();
+                let mut src_prefixes = std::collections::HashSet::new();
+                for s in store.all_series() {
+                    if store.hides(crate::store::Area::Downloaded, &s.source) {
+                        src_prefixes.insert(format!("{} (", crate::downloads::valid_name(&s.source_name, 240)));
+                    }
+                    if !store.is_visible(crate::store::Area::Downloaded, s, false) {
+                        pairs.insert((
+                            crate::downloads::valid_name(&s.source_name, 240),
+                            crate::downloads::valid_name(s.title(), 240),
+                        ));
+                    }
+                }
+                (pairs, src_prefixes.into_iter().collect())
+            };
             cx.spawn(async move |this, cx| {
                 let info = cx
                     .background_executor()
                     .spawn(async move {
-                        let chs = crate::downloads::scan().len();
-                        let bytes = crate::downloads::dir().as_deref().map(crate::downloads::dir_size).unwrap_or(0);
+                        let mut chs = 0usize;
+                        let mut bytes = 0u64;
+                        for f in crate::downloads::scan() {
+                            if hidden_src_prefixes.iter().any(|p| f.source_dir.starts_with(p)) {
+                                continue;
+                            }
+                            let src_label = f.source_dir.rsplit_once(" (").map_or(f.source_dir.as_str(), |(n, _)| n);
+                            let key = (
+                                crate::downloads::valid_name(src_label, 240),
+                                crate::downloads::valid_name(&f.title, 240),
+                            );
+                            if hidden_pairs.contains(&key) {
+                                continue;
+                            }
+                            chs += f.names.len();
+                            bytes = bytes.saturating_add(crate::downloads::dir_size(&f.dir));
+                        }
                         (chs, bytes)
                     })
                     .await;

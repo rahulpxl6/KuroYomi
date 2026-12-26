@@ -1709,6 +1709,7 @@ fn prune_preserved_secrets<'a>(preserved: &mut HashMap<String, String>, d: &Data
                     ("gdrive_token", d.prefs.gdrive_token.as_str()),
                     ("self_hosted_key", d.prefs.self_hosted_key.as_str()),
                     ("mangadex_refresh_token", d.prefs.mangadex_refresh_token.as_str()),
+                    ("proxy_url", d.prefs.proxy_url.as_str()),
                     ("sync.key", d.sync.key.as_str()),
                 ] {
                     if !val.is_empty() {

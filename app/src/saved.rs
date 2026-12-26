@@ -170,11 +170,14 @@ impl Saved {
             return;
         }
         cx.spawn(async move |this, cx| {
-            cx.background_executor().spawn(async move {
+            let (tx, rx) = futures::channel::oneshot::channel();
+            crate::store::spawn_bg("dl-delete", move || {
                 for (src, title, ch) in to_del {
                     crate::downloads::delete(&src, &title, &ch);
                 }
-            }).await;
+                let _ = tx.send(());
+            });
+            let _ = rx.await;
             let _ = this.update(cx, |this, cx| {
                 crate::downloads::bump_disk_gen();
                 this.rescan(cx);
@@ -195,11 +198,14 @@ impl Saved {
             return;
         }
         cx.spawn(async move |this, cx| {
-            cx.background_executor().spawn(async move {
+            let (tx, rx) = futures::channel::oneshot::channel();
+            crate::store::spawn_bg("dl-delete-all", move || {
                 for dir in dirs {
                     let _ = std::fs::remove_dir_all(dir);
                 }
-            }).await;
+                let _ = tx.send(());
+            });
+            let _ = rx.await;
             let _ = this.update(cx, |this, cx| {
                 crate::downloads::bump_disk_gen();
                 this.rescan(cx);

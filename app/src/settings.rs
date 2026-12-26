@@ -576,6 +576,7 @@ impl Settings {
         cx.subscribe(&doh_url_input, |this, _, _: &InputEvent, cx| this.apply_network(cx)).detach();
 
         let proxy_input = plain("http://127.0.0.1:8080 or socks5h://host:1080", &p_init.proxy_url, cx);
+        proxy_input.update(cx, |i, _| i.secret = true);
         cx.observe(&proxy_input, |this, input, cx| {
             if input.read(cx).is_composing() { return }
             let v = input.read(cx).text.clone();
@@ -1747,12 +1748,13 @@ impl Settings {
             icon_glyph_idx,
             icon_accent,
         );
-        let hero_side_img = crate::app_icon::preview_image(
+        let hero_side_img = crate::app_icon::preview_image_ex(
             crate::app_icon::phys_px(22., window),
             if ui_light { crate::app_icon::IconMode::Light } else { crate::app_icon::IconMode::Obsidian },
             crate::app_icon::IconStyle::GlyphOnly,
             icon_glyph_idx,
             icon_accent,
+            false,
         );
 
         let studio_hero = div()
@@ -2120,6 +2122,9 @@ impl Settings {
             let cats = store.categories();
             let mut counts: std::collections::HashMap<i64, usize> = std::collections::HashMap::new();
             for s in store.library() {
+                if !store.is_visible(crate::store::Area::Library, s, false) {
+                    continue;
+                }
                 for &cid in &s.categories {
                     *counts.entry(cid).or_default() += 1;
                 }
@@ -2133,13 +2138,14 @@ impl Settings {
         let preview_w = self.cat_w.clone();
 
         let data = self.store.read(cx);
+        let cat_hidden = |id: i64| data.hides_category(id) || hidden_cats.contains(&id);
         let start_on = match prefs.start_on.as_str() {
-            v if v.parse().is_ok_and(|id| data.hides_category(id)) => String::new(),
+            v if v.parse().is_ok_and(cat_hidden) => String::new(),
             v => v.to_string(),
         };
         let fixed = |value: &str, label: &str| (value.to_string(), label.to_string());
         let start_chips: Vec<_> = std::iter::once(fixed("", "Library"))
-            .chain(categories.iter().filter(|c| !data.hides_category(c.id)).map(|c| (c.id.to_string(), c.name.clone())))
+            .chain(categories.iter().filter(|c| !cat_hidden(c.id)).map(|c| (c.id.to_string(), c.name.clone())))
             .chain([fixed("updates", "Updates"), fixed("history", "History")])
             .enumerate()
             .map(|(i, (value, label))| {

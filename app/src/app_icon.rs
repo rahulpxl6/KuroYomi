@@ -981,7 +981,7 @@ pub fn preview_image(
     preview_image_ex(size, mode, style, glyph_index, accent_override, size > 48)
 }
 
-fn preview_image_ex(
+pub(crate) fn preview_image_ex(
     size: u32,
     mode: IconMode,
     style: IconStyle,

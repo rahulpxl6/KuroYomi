@@ -304,7 +304,7 @@ fn build_agent(profile: Profile, cfg: &NetConfig, proxy: Option<Proxy>) -> Agent
         } else if let Some(env_p) = Proxy::try_from_env() {
             b = b.proxy(Some(env_p));
         }
-        if !cfg.doh_url.is_empty() && cfg.doh_url.starts_with("https://") {
+        if !cfg.doh_url.is_empty() && cfg.doh_url.len() >= 8 && cfg.doh_url[..8].eq_ignore_ascii_case("https://") {
             let resolver = DohResolver {
                 endpoint: cfg.doh_url.clone(),
                 use_native_certs: cfg.use_native_certs,
@@ -411,11 +411,22 @@ pub fn ensure_proxy_valid_for(target_url: &str) -> Result<(), String> {
 
 /// Returns `Err(ureq::Error::InvalidProxyUrl)` when the user configured a proxy URL that failed validation
 /// (so traffic is never silently leaked directly around a rejected/malformed proxy).
-fn check_active_proxy() -> Result<(), ureq::Error> {
-    if state().read().unwrap_or_else(|e| e.into_inner()).proxy_err.is_some() {
-        return Err(ureq::Error::InvalidProxyUrl);
+pub fn ensure_proxy_valid_remote() -> Result<(), String> {
+    if let Some(err) = proxy_error() {
+        return Err(err);
     }
     Ok(())
+}
+
+fn check_active_proxy(target_url: Option<&str>) -> Result<(), ureq::Error> {
+    let err = state().read().unwrap_or_else(|e| e.into_inner()).proxy_err.clone();
+    if let Some(url) = target_url {
+        check_proxy_err_for(err.as_deref(), url).map_err(|_| ureq::Error::InvalidProxyUrl)
+    } else if err.is_some() {
+        Err(ureq::Error::InvalidProxyUrl)
+    } else {
+        Ok(())
+    }
 }
 
 /// Validates and parses an HTTP/HTTPS/SOCKS4/SOCKS4a/SOCKS5/SOCKS5h proxy URL with loopback bypass.
@@ -615,12 +626,39 @@ pub fn execute_with_retry<F>(
     max_retries: usize,
     retry_500: bool,
     status_as_error: bool,
+    make_call: F,
+) -> Result<ureq::http::Response<Body>, ureq::Error>
+where
+    F: FnMut() -> Result<ureq::http::Response<Body>, ureq::Error>,
+{
+    execute_with_retry_inner(None, max_retries, retry_500, status_as_error, make_call)
+}
+
+/// Same as `execute_with_retry`, but allows loopback targets even when a remote proxy URL failed validation.
+pub fn execute_with_retry_for<F>(
+    target_url: &str,
+    max_retries: usize,
+    retry_500: bool,
+    status_as_error: bool,
+    make_call: F,
+) -> Result<ureq::http::Response<Body>, ureq::Error>
+where
+    F: FnMut() -> Result<ureq::http::Response<Body>, ureq::Error>,
+{
+    execute_with_retry_inner(Some(target_url), max_retries, retry_500, status_as_error, make_call)
+}
+
+fn execute_with_retry_inner<F>(
+    target_url: Option<&str>,
+    max_retries: usize,
+    retry_500: bool,
+    status_as_error: bool,
     mut make_call: F,
 ) -> Result<ureq::http::Response<Body>, ureq::Error>
 where
     F: FnMut() -> Result<ureq::http::Response<Body>, ureq::Error>,
 {
-    check_active_proxy()?;
+    check_active_proxy(target_url)?;
     let mut attempt = 0usize;
     loop {
         let res = make_call()?;
@@ -951,11 +989,15 @@ fn redact_auth_schemes(line: &str) -> String {
             if let Some(scheme) = SCHEMES.iter().find(|s| lower_rem.starts_with(**s)) {
                 let name = &line[i..i + scheme.len()];
                 let val_start = i + scheme.len();
-                let val_end = line[val_start..]
-                    .find(|c: char| {
-                        c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';' | '}' | ']' | ')' | '>')
-                    })
-                    .map_or(line.len(), |off| val_start + off);
+                let val_end = if *scheme == "digest " {
+                    digest_tail_end(line, val_start)
+                } else {
+                    line[val_start..]
+                        .find(|c: char| {
+                            c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';' | '}' | ']' | ')' | '>')
+                        })
+                        .map_or(line.len(), |off| val_start + off)
+                };
                 if val_end > val_start {
                     out.push_str(name);
                     out.push_str("[redacted]");
@@ -1110,7 +1152,123 @@ fn redact_json_secrets(line: &str) -> String {
     out
 }
 
-/// Redacts auth headers/schemes, URL credentials, query secrets, and JSON tokens before logging/export.
+fn digest_tail_end(line: &str, start: usize) -> usize {
+    let bytes = line.as_bytes();
+    let mut i = start;
+    let mut saw_param = false;
+    loop {
+        while i < bytes.len() && bytes[i] == b' ' {
+            i += 1;
+        }
+        let key_start = i;
+        while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'-') {
+            i += 1;
+        }
+        if i == key_start || i >= bytes.len() || bytes[i] != b'=' {
+            if !saw_param {
+                return line[start..]
+                    .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';' | '}' | ']' | ')' | '>'))
+                    .map_or(line.len(), |off| start + off);
+            }
+            return key_start;
+        }
+        saw_param = true;
+        i += 1;
+        if i < bytes.len() && bytes[i] == b'"' {
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+        } else {
+            while i < bytes.len() && !matches!(bytes[i], b',' | b';' | b' ' | b'\t' | b'}' | b']' | b')' | b'>') {
+                i += 1;
+            }
+        }
+        let after_val = i;
+        while i < bytes.len() && bytes[i] == b' ' {
+            i += 1;
+        }
+        if i < bytes.len() && bytes[i] == b',' {
+            i += 1;
+            continue;
+        }
+        return after_val;
+    }
+}
+
+/// Scrubs OS usernames in local home-directory paths (Windows `C:\Users\<user>`, macOS `/Users/<user>`,
+/// Linux `/home/<user>`) without touching URLs such as `https://example.com/users/alice`.
+fn redact_local_paths(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        // Windows: <Drive>:\Users\<name> or <Drive>:/Users/<name>
+        if i + 9 <= bytes.len()
+            && bytes[i].is_ascii_alphabetic()
+            && bytes[i + 1] == b':'
+            && matches!(bytes[i + 2], b'\\' | b'/')
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+            && line[i + 3..].len() >= 6
+            && line[i + 3..i + 9].eq_ignore_ascii_case("users\\")
+                || (i + 9 <= bytes.len()
+                    && bytes[i].is_ascii_alphabetic()
+                    && bytes[i + 1] == b':'
+                    && matches!(bytes[i + 2], b'\\' | b'/')
+                    && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+                    && line[i + 3..].len() >= 6
+                    && line[i + 3..i + 9].eq_ignore_ascii_case("users/"))
+        {
+            out.push_str(&line[i..i + 9]);
+            let user_start = i + 9;
+            let user_end = line[user_start..]
+                .find(|c: char| matches!(c, '\\' | '/' | '"' | '\'' | ',' | ';' | ')' | ']' | '}') || c.is_whitespace())
+                .map_or(line.len(), |off| user_start + off);
+            if user_end > user_start {
+                out.push_str("[redacted]");
+                i = user_end;
+                continue;
+            }
+        }
+        // POSIX: /home/<name> or /Users/<name> (not preceded by URL/path word chars)
+        let boundary = i == 0 || matches!(bytes[i - 1], b' ' | b'\t' | b'"' | b'\'' | b'(' | b'[' | b'=' | b':' | b';' | b',');
+        if boundary {
+            let prefix = if line[i..].starts_with("/home/") {
+                Some("/home/")
+            } else if line[i..].starts_with("/Users/") {
+                Some("/Users/")
+            } else {
+                None
+            };
+            if let Some(p) = prefix {
+                let user_start = i + p.len();
+                let user_end = line[user_start..]
+                    .find(|c: char| matches!(c, '/' | '\\' | '"' | '\'' | ',' | ';' | ')' | ']' | '}') || c.is_whitespace())
+                    .map_or(line.len(), |off| user_start + off);
+                if user_end > user_start {
+                    out.push_str(p);
+                    out.push_str("[redacted]");
+                    i = user_end;
+                    continue;
+                }
+            }
+        }
+        let ch = line[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Redacts auth headers/schemes, URL credentials, query secrets, JSON tokens, and local usernames before logging/export.
 pub fn redact_sensitive(input: &str) -> String {
     let mut out = Vec::new();
     for line in input.lines() {
@@ -1139,6 +1297,7 @@ pub fn redact_sensitive(input: &str) -> String {
         let clean = redact_auth_schemes(&clean);
         let clean = redact_json_secrets(&clean);
         let clean = redact_query_and_kv_secrets(&clean);
+        let clean = redact_local_paths(&clean);
         out.push(clean);
     }
     out.join("\n")
@@ -1258,5 +1417,23 @@ mod tests {
         assert_eq!(read_string_capped(res, 1024).unwrap(), "ok");
         assert_eq!(hits.load(Ordering::SeqCst), 2);
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn redacts_inline_digest_and_local_usernames_without_mangling_urls() {
+        let line = r#"warn Digest username="alice", realm="r", response="secret123" next"#;
+        assert_eq!(redact_sensitive(line), "warn Digest [redacted] next");
+        let win = r#"migrated C:\Users\alice\AppData\Roaming\KuroYomi from C:/Users/bob/old"#;
+        assert_eq!(
+            redact_sensitive(win),
+            r"migrated C:\Users\[redacted]\AppData\Roaming\KuroYomi from C:/Users/[redacted]/old"
+        );
+        let posix = "path=/home/alice/.local/share/kuroyomi dir=/Users/bob/Library url=https://example.com/users/carol";
+        assert_eq!(
+            redact_sensitive(posix),
+            "path=/home/[redacted]/.local/share/kuroyomi dir=/Users/[redacted]/Library url=https://example.com/users/carol"
+        );
+        let url_only = "https://example.com/home/dave";
+        assert_eq!(redact_sensitive(url_only), url_only);
     }
 }

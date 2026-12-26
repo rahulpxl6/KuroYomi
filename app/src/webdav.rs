@@ -28,7 +28,7 @@ pub fn upload(base_url: &str, user: &str, pass: &str, data: Vec<u8>) -> Result<S
     let has_creds = !user.trim().is_empty() || !pass.is_empty() || crate::net::url_has_userinfo(&url);
     crate::net::check_remote_https("WebDAV", &url, has_creds, crate::net::allow_insecure_http())?;
     let ag = crate::net::agent(crate::net::Profile::Default);
-    let resp = crate::net::execute_with_retry(2, true, false, || {
+    let resp = crate::net::execute_with_retry_for(&url, 2, true, false, || {
         let mut req = ag
             .put(&url)
             .config()
@@ -54,7 +54,7 @@ pub fn download(base_url: &str, user: &str, pass: &str) -> Result<Vec<u8>, Strin
     let has_creds = !user.trim().is_empty() || !pass.is_empty() || crate::net::url_has_userinfo(&url);
     crate::net::check_remote_https("WebDAV", &url, has_creds, crate::net::allow_insecure_http())?;
     let ag = crate::net::agent(crate::net::Profile::Default);
-    let resp = crate::net::execute_with_retry(2, true, false, || {
+    let resp = crate::net::execute_with_retry_for(&url, 2, true, false, || {
         let mut req = ag.get(&url).config().http_status_as_error(false).build();
         if !user.trim().is_empty() || !pass.is_empty() {
             req = req.header("Authorization", auth_header(user.trim(), pass));
@@ -76,7 +76,7 @@ pub fn head_etag(base_url: &str, user: &str, pass: &str) -> Result<Option<String
     let has_creds = !user.trim().is_empty() || !pass.is_empty() || crate::net::url_has_userinfo(&url);
     crate::net::check_remote_https("WebDAV", &url, has_creds, crate::net::allow_insecure_http())?;
     let ag = crate::net::agent(crate::net::Profile::Default);
-    let resp = crate::net::execute_with_retry(2, true, false, || {
+    let resp = crate::net::execute_with_retry_for(&url, 2, true, false, || {
         let mut req = ag.head(&url).config().http_status_as_error(false).build();
         if !user.trim().is_empty() || !pass.is_empty() {
             req = req.header("Authorization", auth_header(user.trim(), pass));

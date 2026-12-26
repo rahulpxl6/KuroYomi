@@ -345,7 +345,7 @@ impl SeriesMenu {
                     .child(div().truncate().text_size(u(12.)).text_color(rgb(theme::muted())).child(entry.description.clone())))
                 .child(small_button(("duplicate-migrate", i), "Migrate", false).on_click(cx.listener(move |this, _, _, cx| {
                     this.close(cx);
-                    if let Some(s) = this.store.read(cx).get(&source, &url).filter(|s| s.in_library).cloned() {
+                    if let Some(s) = this.store.read(cx).get(&source, &url).filter(|s| this.store.read(cx).is_visible(crate::store::Area::Library, s, false) && s.in_library).cloned() {
                         cx.emit(crate::library::BulkMigrate(vec![s]));
                     }
                 })))
@@ -373,14 +373,15 @@ impl SeriesMenu {
         let (t, at) = self.open.clone()?;
         let window_width = window.viewport_size().width;
         let saved = self.store.read(cx).get(&t.source.id, t.url());
+        let visible_saved = saved.filter(|s| self.store.read(cx).is_visible(crate::store::Area::Library, s, false));
         let chapters = t.local.clone().unwrap_or_else(|| saved.map(Series::visible).unwrap_or_default());
         let flags = saved.map(|s| s.read_flags(&chapters)).unwrap_or_else(|| vec![false; chapters.len()]);
         let has_chapters = !chapters.is_empty();
-        let started = saved.is_some_and(|s| s.progress.is_some());
-        let in_library = saved.is_some_and(|s| s.in_library);
+        let started = visible_saved.is_some_and(|s| s.progress.is_some());
+        let in_library = visible_saved.is_some_and(|s| s.in_library);
         let unread = flags.contains(&false);
         let any_read = flags.contains(&true);
-        let mine = saved.map(|s| s.categories.clone()).unwrap_or_default();
+        let mine = visible_saved.map(|s| s.categories.clone()).unwrap_or_default();
         let urls: Rc<Vec<String>> = Rc::new(chapters.iter().filter_map(|c| c["url"].as_str().map(String::from)).collect());
         let (all_read, all_unread) = (urls.clone(), urls);
         let on_disk = t.local.clone().unwrap_or_default();
