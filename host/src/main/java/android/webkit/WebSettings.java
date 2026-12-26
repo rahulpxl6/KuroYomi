@@ -8,8 +8,19 @@ public class WebSettings {
     private int cacheMode = LOAD_DEFAULT;
     static final String DEFAULT_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36";
 
-    // Pages see the WebKit browser they really run in. Claiming Chrome from WebKit fails Cloudflare's Turnstile.
-    static final String ENGINE_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15";
+    // Match the real host OS engine family so Windows/Linux/macOS WebViews stay consistent.
+    static final String ENGINE_UA = engineUaForOs(System.getProperty("os.name", ""));
+
+    private static String engineUaForOs(String osName) {
+        String os = osName.toLowerCase(java.util.Locale.ROOT);
+        if (os.contains("mac")) {
+            return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15";
+        }
+        if (os.contains("linux")) {
+            return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15";
+        }
+        return DEFAULT_UA;
+    }
 
     public static String getDefaultUserAgent(android.content.Context context) { return DEFAULT_UA; }
 

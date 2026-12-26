@@ -16,6 +16,9 @@ import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.addSingleton
+import uy.kohesive.injekt.api.get
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.InetAddress
@@ -251,5 +254,84 @@ class NetworkShimsTest {
         assertNull(reloaded.forHost("example.com"))
         assertFalse(file.exists())
         dir.deleteRecursively()
+    }
+
+    @Test
+    fun clientHintsAlignWithOverriddenUserAgentAndDropForFirefox() {
+        val b1 = Request.Builder()
+            .url("https://example.com/")
+            .header("Sec-CH-UA", "\"Chromium\";v=\"130\", \"Google Chrome\";v=\"130\", \"Not.A/Brand\";v=\"99\"")
+            .header("Sec-CH-UA-Platform", "\"Linux\"")
+            .header("Sec-CH-UA-Mobile", "?1")
+        val req1 = b1.build()
+        val mut1 = req1.newBuilder()
+        assertTrue(
+            UserAgentOverrides.alignClientHints(
+                mut1,
+                req1,
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36",
+            ),
+        )
+        val out1 = mut1.build()
+        assertEquals("\"Chromium\";v=\"145\", \"Google Chrome\";v=\"145\", \"Not.A/Brand\";v=\"99\"", out1.header("Sec-CH-UA"))
+        assertEquals("\"Windows\"", out1.header("Sec-CH-UA-Platform"))
+        assertEquals("?0", out1.header("Sec-CH-UA-Mobile"))
+
+        val mut2 = req1.newBuilder()
+        assertTrue(UserAgentOverrides.alignClientHints(mut2, req1, "Mozilla/5.0 Firefox/140.0"))
+        val out2 = mut2.build()
+        assertNull(out2.header("Sec-CH-UA"))
+        assertNull(out2.header("Sec-CH-UA-Platform"))
+        assertNull(out2.header("Sec-CH-UA-Mobile"))
+
+        // Edge UA with differing Chrome/Edg majors + high-entropy hints must pick Edg/ and drop stale high-entropy headers.
+        val edgeReq = Request.Builder()
+            .url("https://example.com/")
+            .header("Sec-CH-UA", "\"Chromium\";v=\"130\", \"Google Chrome\";v=\"130\", \"Not.A/Brand\";v=\"99\"")
+            .header("Sec-CH-UA-Full-Version-List", "\"130.0.0.0\"")
+            .header("Sec-CH-UA-Arch", "\"x86\"")
+            .build()
+        val edgeMut = edgeReq.newBuilder()
+        assertTrue(
+            UserAgentOverrides.alignClientHints(
+                edgeMut,
+                edgeReq,
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36 Edg/143.0.0.0",
+            ),
+        )
+        val edgeOut = edgeMut.build()
+        assertEquals("\"Chromium\";v=\"143\", \"Microsoft Edge\";v=\"143\", \"Not.A/Brand\";v=\"99\"", edgeOut.header("Sec-CH-UA"))
+        assertNull(edgeOut.header("Sec-CH-UA-Full-Version-List"))
+        assertNull(edgeOut.header("Sec-CH-UA-Arch"))
+    }
+
+    @Test
+    fun cookieManagerRemovesSessionAndAllCookies() {
+        val dir = Files.createTempDirectory("cm-test").toFile()
+        val helper = runCatching { Injekt.get<NetworkHelper>() }
+            .getOrElse {
+                android.content.Context.setDataDir(dir)
+                NetworkHelper(android.app.Application()).also { h -> Injekt.addSingleton(h) }
+            }
+        val cm = android.webkit.CookieManager.getInstance()
+        try {
+            helper.cookieJar.clear()
+            assertFalse(cm.hasCookies())
+            cm.setCookie("https://example.com/", "sess=1; Path=/")
+            cm.setCookie("https://example.com/", "perm=2; Path=/; Max-Age=3600")
+            assertTrue(cm.hasCookies())
+            var sessRemoved = false
+            cm.removeSessionCookies { sessRemoved = it }
+            assertTrue(sessRemoved)
+            assertEquals("perm=2", cm.getCookie("https://example.com/"))
+            var allRemoved = false
+            cm.removeAllCookies { allRemoved = it }
+            assertTrue(allRemoved)
+            assertFalse(cm.hasCookies())
+            assertNull(cm.getCookie("https://example.com/"))
+        } finally {
+            helper.cookieJar.clear()
+            dir.deleteRecursively()
+        }
     }
 }

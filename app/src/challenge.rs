@@ -9,15 +9,152 @@ use gpui::{
     App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Render, Size,
     StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, WindowHandle, div, px, rgb,
 };
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::Duration;
 
+static HOST_LOCKS: LazyLock<Mutex<HashMap<String, Weak<async_lock::Mutex<()>>>>> = LazyLock::new(Mutex::default);
+static CHECK_UI_LOCK: LazyLock<Arc<async_lock::Mutex<()>>> = LazyLock::new(|| Arc::new(async_lock::Mutex::new(())));
+
+/// Normalizes a URL into a lowercase host key (IPv6-safe) for per-host challenge locking.
+pub fn host_key_from_url(url: &str) -> String {
+    let trimmed = url.trim();
+    let rest = trimmed.split_once("://").map_or(trimmed, |(_, r)| r);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let hostport = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
+    if let Some(after) = hostport.strip_prefix('[')
+        && let Some((v6, tail)) = after.split_once(']')
+        && !v6.is_empty()
+        && (tail.is_empty() || tail.starts_with(':'))
+    {
+        return format!("[{}]", v6.to_ascii_lowercase());
+    }
+    let host = hostport.split_once(':').map_or(hostport, |(h, _)| h).trim().trim_end_matches('.');
+    if host.is_empty() {
+        trimmed.to_ascii_lowercase()
+    } else {
+        host.to_ascii_lowercase()
+    }
+}
+
+/// Returns a per-host async mutex so different sites can solve challenges concurrently without racing the same site.
+pub fn host_lock(host_key: &str) -> Arc<async_lock::Mutex<()>> {
+    let mut map = HOST_LOCKS.lock().unwrap_or_else(|e| e.into_inner());
+    if map.len() > 64 {
+        map.retain(|_, w| w.strong_count() > 0);
+    }
+    if let Some(existing) = map.get(host_key).and_then(Weak::upgrade) {
+        return existing;
+    }
+    let next = Arc::new(async_lock::Mutex::new(()));
+    map.insert(host_key.to_string(), Arc::downgrade(&next));
+    next
+}
+
+fn registrable_domain(host: &str) -> String {
+    let clean = host.trim().trim_start_matches('.').trim_end_matches('.').to_ascii_lowercase();
+    if clean.is_empty() || clean.contains(':') || clean.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        return clean;
+    }
+    let labels: Vec<&str> = clean.split('.').filter(|l| !l.is_empty()).collect();
+    if labels.len() <= 2 {
+        return labels.join(".");
+    }
+    let tail2 = format!("{}.{}", labels[labels.len() - 2], labels[labels.len() - 1]);
+    const MULTI_TLD: &[&str] = &[
+        "co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "net.au", "org.au",
+        "co.jp", "ne.jp", "or.jp", "com.br", "com.mx", "co.kr", "co.in",
+        "com.tw", "com.hk", "co.nz", "co.za", "co.id", "com.sg", "com.ar",
+        "com.tr", "com.vn", "co.th", "com.ph", "com.my", "com.pe", "com.co",
+        "pages.dev", "github.io", "workers.dev", "netlify.app", "vercel.app",
+        "blogspot.com", "wordpress.com",
+    ];
+    if MULTI_TLD.contains(&tail2.as_str()) && labels.len() >= 3 {
+        labels[labels.len() - 3..].join(".")
+    } else {
+        tail2
+    }
+}
+
+fn url_scheme_and_host(url: &str) -> Option<(String, String)> {
+    let (scheme, rest) = url.trim().split_once("://")?;
+    let scheme_l = scheme.to_ascii_lowercase();
+    if scheme_l != "http" && scheme_l != "https" {
+        return None;
+    }
+    let auth = rest.split(['/', '?', '#']).next()?;
+    let hostport = auth.rsplit_once('@').map_or(auth, |(_, hp)| hp);
+    let host = if let Some(after) = hostport.strip_prefix('[') {
+        let (v6, tail) = after.split_once(']')?;
+        if v6.is_empty() || !(tail.is_empty() || tail.starts_with(':')) {
+            return None;
+        }
+        v6.to_ascii_lowercase()
+    } else {
+        let h = hostport.split_once(':').map_or(hostport, |(h, _)| h).trim().trim_end_matches('.');
+        if h.is_empty() { return None; }
+        h.to_ascii_lowercase()
+    };
+    Some((scheme_l, host))
+}
+
+fn filter_site_cookies(cookies: &[wry::cookie::Cookie<'static>], target_url: &str, visited_urls: &[String]) -> Vec<(String, Vec<String>)> {
+    let mut allowed_bases: HashSet<String> = HashSet::new();
+    let mut default_scheme = "https".to_string();
+    if let Some((scheme, host)) = url_scheme_and_host(target_url) {
+        default_scheme = scheme;
+        allowed_bases.insert(registrable_domain(&host));
+    }
+    for u in visited_urls {
+        if let Some((_, host)) = url_scheme_and_host(u) {
+            let base = registrable_domain(&host);
+            if base != "cloudflare.com" && base != "challenges.cloudflare.com" {
+                allowed_bases.insert(base);
+            }
+        }
+    }
+    let mut grouped: HashMap<String, Vec<String>> = HashMap::new();
+    for c in cookies {
+        let domain = c
+            .domain()
+            .map(|d| d.trim().trim_start_matches('.').trim_end_matches('.').to_ascii_lowercase())
+            .filter(|d| !d.is_empty())
+            .or_else(|| url_scheme_and_host(target_url).map(|(_, h)| h))
+            .unwrap_or_default();
+        if domain.is_empty() {
+            continue;
+        }
+        let base = registrable_domain(&domain);
+        if !allowed_bases.contains(&base) {
+            continue;
+        }
+        let scheme = if c.secure() == Some(true) { "https" } else { default_scheme.as_str() };
+        let host_fmt = if domain.contains(':') && !domain.starts_with('[') {
+            format!("[{domain}]")
+        } else {
+            domain
+        };
+        let path = c.path().unwrap_or("/");
+        let path_fmt = if path.starts_with('/') { path.to_string() } else { format!("/{path}") };
+        let cookie_url = format!("{scheme}://{host_fmt}{path_fmt}");
+        grouped.entry(cookie_url).or_default().push(c.to_string());
+    }
+    let mut out: Vec<(String, Vec<String>)> = grouped.into_iter().collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
 const PAGE_PASSED_JS: &str = r#"(() => {
-  const challenge = /just a moment|attention required|un instant/i.test(document.title || '')
-    || !!document.querySelector('#challenge-form, #challenge-running, #challenge-stage, #cf-challenge-running, [name="cf-turnstile-response"]');
+  const challenge = /just a moment|attention required|un instant|checking your browser/i.test(document.title || '')
+    || !!document.querySelector('#challenge-form, #challenge-running, #challenge-stage, #cf-challenge-running, #cf-please-wait, .cf-browser-verification, [name="cf-turnstile-response"]');
   return document.readyState === 'complete' && !challenge && !!document.body && document.body.innerText.trim().length > 0;
+})()"#;
+
+const HAS_CHALLENGE_JS: &str = r#"(() => {
+  return /just a moment|attention required|un instant|checking your browser/i.test(document.title || '')
+    || !!document.querySelector('#challenge-form, #challenge-running, #challenge-stage, #cf-challenge-running, #cf-please-wait, .cf-browser-verification, [name="cf-turnstile-response"]');
 })()"#;
 
 /// The checkbox as [left, top, width, height], or [] once it's solved.
@@ -52,7 +189,7 @@ const PILL_AFTER: Duration = Duration::from_secs(2);
 
 /// A check closes itself when passed, a sign-in waits for you to close it.
 enum Mode {
-    Check(oneshot::Sender<bool>),
+    Check(oneshot::Sender<Result<bool, String>>),
     SignIn(oneshot::Sender<()>),
     /// An extension's own view, borrowed while it wants a tap.
     #[cfg_attr(target_os = "linux", allow(dead_code))]
@@ -81,18 +218,24 @@ pub struct Check {
     widget: Option<[f32; 4]>,
     /// Ticked, so it hides while the page finishes.
     solved: bool,
+    /// Keeps per-host / single-slot UI locks alive until the panel finishes closing.
+    _locks: Vec<async_lock::MutexGuardArc<()>>,
     _sub: Subscription,
 }
 
 impl Drop for Check {
     fn drop(&mut self) {
+        crate::webviews::native::clear_isolated_world(&self.webview);
         // Tear down non-extension pages immediately so embedded iframes (like YouTube) stop and free memory.
         if !self.extension {
             crate::webviews::native::stop(&self.webview);
+            #[cfg(not(target_os = "linux"))]
             let _ = self.webview.load_url("about:blank");
         }
         #[cfg(target_os = "linux")]
-        crate::webviews::native::close(&self.webview);
+        if !self.extension {
+            crate::webviews::native::close(&self.webview);
+        }
         // Destroying a view that has the keyboard leaves macOS delivering each unused key up to three times
         #[cfg(not(target_os = "linux"))]
         let _ = self.webview.focus_parent();
@@ -101,6 +244,11 @@ impl Drop for Check {
             let _ = self.webview.zoom(1.);
         }
     }
+}
+
+pub fn live_webview(cx: &App) -> Option<Rc<wry::WebView>> {
+    let main = main_window(cx)?;
+    main.read_with(cx, |root, cx| root.check.as_ref().map(|c| c.read(cx).webview.clone())).ok().flatten()
 }
 
 pub fn browser_user_agent(_extension_agent: String) -> String {
@@ -115,45 +263,99 @@ fn main_window(cx: &App) -> Option<WindowHandle<crate::Root>> {
     cx.windows().into_iter().find_map(|w| w.downcast::<crate::Root>())
 }
 
-/// Resolves true once the clearance cookie reaches the host. Errors if the user closes the panel.
-pub fn solve(cx: &mut App, host: Arc<Host>, url: String, user_agent: String) -> oneshot::Receiver<bool> {
+/// Resolves `Ok(true)` once the clearance cookie reaches the host, or `Err(reason)` if unavailable/cancelled/timed out.
+pub fn solve(cx: &mut App, host: Arc<Host>, url: String, user_agent: String) -> oneshot::Receiver<Result<bool, String>> {
     let (tx, rx) = oneshot::channel();
-    open(cx, host, url, user_agent, "Verify to continue", Mode::Check(tx));
+    cx.spawn(async move |cx| {
+        let ui_guard = CHECK_UI_LOCK.lock_arc().await;
+        let create_guard = crate::webviews::create_lock().lock_arc().await;
+        cx.update(|cx| open(cx, host, url, user_agent, "Verify to continue", Mode::Check(tx), vec![ui_guard]));
+        drop(create_guard);
+    })
+    .detach();
     rx
 }
 
-/// Opens the site to sign in. Resolves once the panel is closed and its cookies are with the host.
+/// Opens the site to sign in under the same per-host & UI locks as `solve()`. Resolves once closed and cookies are flushed.
 pub fn browse(cx: &mut App, source: &crate::Source) -> oneshot::Receiver<()> {
     let (tx, rx) = oneshot::channel();
     let (host, url) = (source.host.clone(), source.base_url.clone());
-    // Callers are click handlers, and the window can't be updated again until theirs returns.
-    cx.defer(move |cx| open(cx, host, url, browser_user_agent(String::new()), "Sign in, then close this", Mode::SignIn(tx)));
+    let hlock = host_lock(&host_key_from_url(&url));
+    cx.spawn(async move |cx| {
+        let host_guard = hlock.lock_arc().await;
+        let ui_guard = CHECK_UI_LOCK.lock_arc().await;
+        let create_guard = crate::webviews::create_lock().lock_arc().await;
+        cx.update(|cx| {
+            open(
+                cx,
+                host,
+                url,
+                browser_user_agent(String::new()),
+                "Sign in, then close this",
+                Mode::SignIn(tx),
+                vec![host_guard, ui_guard],
+            );
+        });
+        drop(create_guard);
+    })
+    .detach();
     rx
 }
 
-fn open(cx: &mut App, host: Arc<Host>, url: String, user_agent: String, title: &'static str, mode: Mode) {
-    let Some(main) = main_window(cx) else { return };
-    let _ = main.update(cx, |root, window, cx| {
-        let mut context = crate::webviews::context();
-        let mut builder = crate::webviews::builder(&mut context).with_url(&url).with_bounds(rect(crate::titlebar::viewport(window)));
-        if !user_agent.is_empty() {
-            builder = builder.with_user_agent(&user_agent);
+fn open(
+    cx: &mut App,
+    host: Arc<Host>,
+    url: String,
+    user_agent: String,
+    title: &'static str,
+    mode: Mode,
+    locks: Vec<async_lock::MutexGuardArc<()>>,
+) {
+    let Some(main) = main_window(cx) else {
+        tracing::warn!(target: "challenge", "main window unavailable for verification");
+        match mode {
+            Mode::Check(tx) => {
+                let _ = tx.send(Err("Main window is not available for verification.".into()));
+            }
+            Mode::SignIn(_done) => {
+                // Drop `done` without sending so callers (`browse.rs`/`manga.rs`) don't reload after open failure.
+            }
+            Mode::Extension => {}
         }
-        // Linux can't embed WebKitGTK in gpui's window, so the panel's view lives in its own window.
-        #[cfg(target_os = "linux")]
-        let built = crate::webviews::native::build(builder, 600., 724.);
-        #[cfg(not(target_os = "linux"))]
-        let built = builder.build_as_child(window);
+        return;
+    };
+    let _ = main.update(cx, |root, window, cx| {
+        let built = crate::webviews::with_context(|context| {
+            let mut builder = crate::webviews::builder(context).with_url(&url).with_bounds(rect(crate::titlebar::viewport(window)));
+            if !user_agent.is_empty() {
+                builder = builder.with_user_agent(&user_agent);
+            }
+            // Linux can't embed WebKitGTK in gpui's window, so the panel's view lives in its own window.
+            #[cfg(target_os = "linux")]
+            let built = crate::webviews::native::build(builder, 600., 724.);
+            #[cfg(not(target_os = "linux"))]
+            let built = builder.build_as_child(window);
+            built
+        });
         let webview = match built {
             Ok(wv) => wv,
             Err(e) => {
                 tracing::warn!(target: "challenge", "system webview unavailable: {e}");
+                match mode {
+                    Mode::Check(tx) => {
+                        let _ = tx.send(Err(format!("System WebView is unavailable: {e}")));
+                    }
+                    Mode::SignIn(_done) => {
+                        // Drop `done` without sending so callers don't reload after open failure.
+                    }
+                    Mode::Extension => {}
+                }
                 return;
             }
         };
         let root_weak = cx.weak_entity();
         let store = root.store.clone();
-        let check = cx.new(|cx| Check::new(Rc::new(webview), host, url, user_agent, title, mode, root_weak, store, window, cx));
+        let check = cx.new(|cx| Check::new(Rc::new(webview), host, url, user_agent, title, mode, root_weak, store, locks, window, cx));
         root.check_sub = Some(cx.observe(&check, |_, _, cx| cx.notify()));
         root.check = Some(check);
         cx.notify();
@@ -170,7 +372,7 @@ pub fn sync_extension(cx: &mut App, shown: Option<(i64, Rc<wry::WebView>, Arc<Ho
         }
         root.ext_check = shown.map(|(id, webview, host)| {
             let (root_weak, store) = (cx.weak_entity(), root.store.clone());
-            let check = cx.new(|cx| Check::new(webview, host, String::new(), String::new(), "Verify to continue", Mode::Extension, root_weak, store, window, cx));
+            let check = cx.new(|cx| Check::new(webview, host, String::new(), String::new(), "Verify to continue", Mode::Extension, root_weak, store, Vec::new(), window, cx));
             let sub = cx.observe(&check, |_, _, cx| cx.notify());
             (id, check, sub)
         });
@@ -184,7 +386,19 @@ impl Check {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn new(webview: Rc<wry::WebView>, host: Arc<Host>, url: String, user_agent: String, title: &'static str, mode: Mode, root: WeakEntity<crate::Root>, store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        webview: Rc<wry::WebView>,
+        host: Arc<Host>,
+        url: String,
+        user_agent: String,
+        title: &'static str,
+        mode: Mode,
+        root: WeakEntity<crate::Root>,
+        store: Entity<Store>,
+        locks: Vec<async_lock::MutexGuardArc<()>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         // Kept drawn off to the side so the page runs at full speed.
         crate::webviews::native::keep_running_hidden(&webview);
         #[cfg(not(target_os = "linux"))]
@@ -198,7 +412,7 @@ impl Check {
         if !sign_in && can_crop {
             let _ = webview.zoom(ZOOM.into());
         }
-        let site = url.split("//").nth(1).and_then(|r| r.split('/').next()).unwrap_or(&url).to_string();
+        let site = host_key_from_url(&url);
         let close_root = root.clone();
         #[cfg(target_os = "linux")]
         let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -215,15 +429,21 @@ impl Check {
                 Mode::SignIn(done) => (None, Some(done)),
                 Mode::Extension => (None, None),
             };
-            // A stale clearance would look like an instant solve, so clear it and reload.
+            // Record pre-existing cf_clearance values for the target site only (shared cookie store holds all sites).
+            let target_base = url_scheme_and_host(&url).map(|(_, h)| registrable_domain(&h)).unwrap_or_default();
             let mut stale: Option<Vec<String>> = None;
+            let mut deleted_stale = false;
+            let mut challenge_ticks = 0u32;
+            let mut visited_urls: Vec<String> = vec![url.clone()];
             let started = std::time::Instant::now();
             // Two passing checks in a row count as solved.
-            let passed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let agent = Arc::new(std::sync::Mutex::new(user_agent.clone()));
+            let passed = Arc::new(AtomicBool::new(false));
+            let saw_challenge = Arc::new(AtomicBool::new(false));
+            let agent = Arc::new(Mutex::new(user_agent.clone()));
             let mut clear_ticks = 0;
             let mut shown = sign_in;
-            let mut last = Vec::new();
+            let mut sign_in_tick = 0u32;
+            let mut last: Vec<wry::cookie::Cookie<'static>> = Vec::new();
             if sign_in {
                 let _ = this.update(cx, |this: &mut Check, cx| {
                     this.shown = true;
@@ -244,6 +464,9 @@ impl Check {
                     if sign_in {
                         break;
                     }
+                    if let Some(tx) = tx.take() {
+                        let _ = tx.send(Err("Verification was cancelled".into()));
+                    }
                     return;
                 }
                 if !sign_in && !shown && started.elapsed() > PILL_AFTER {
@@ -261,70 +484,133 @@ impl Check {
                 }
                 // Give up eventually, or every queued page waits behind it.
                 if !sign_in && started.elapsed() > TIMEOUT {
+                    if let Some(tx) = tx.take() {
+                        let _ = tx.send(Err("Verification timed out".into()));
+                    }
                     finish(cx);
                     return;
                 }
-                // This errors once the panel is gone, which means the user closed it.
-                let Ok(cookies) = this.update(cx, |this: &mut Check, _| this.webview.cookies_for_url(&url)) else {
+                // Clone the Rc out of Check so cookies_for_url runs without holding a GPUI Entity borrow.
+                let Ok((wv_rc, current_url)) = this.update(cx, |this: &mut Check, _| {
+                    (this.webview.clone(), this.webview.url().ok())
+                }) else {
                     break;
                 };
-                let cookies = cookies.unwrap_or_default();
+                if let Some(cur) = current_url
+                    && cur.starts_with("http")
+                    && !visited_urls.iter().any(|u| u == &cur)
+                    && visited_urls.len() < 16
+                {
+                    visited_urls.push(cur);
+                }
                 if sign_in {
-                    last = cookies;
+                    sign_in_tick = sign_in_tick.wrapping_add(1);
+                    // Throttle cookie snapshots during SignIn so idle panels don't pump Win32 every second.
+                    if sign_in_tick == 1 || sign_in_tick.is_multiple_of(3) {
+                        last = collect_scoped_cookies(&wv_rc, &url, &visited_urls);
+                    }
+                    if agent.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+                        let agent_cb = agent.clone();
+                        crate::webviews::read_page(&wv_rc, "navigator.userAgent", move |r| {
+                            if let Ok(ua) = serde_json::from_str::<String>(&r)
+                                && !ua.is_empty()
+                            {
+                                *agent_cb.lock().unwrap_or_else(|e| e.into_inner()) = ua;
+                            }
+                        });
+                    }
                     continue;
                 }
-                let old = cookies.iter().filter(|c| c.name() == "cf_clearance").map(|c| c.value().to_string()).collect::<Vec<_>>();
-                let Some(stale) = &stale else {
-                    if !old.is_empty() {
-                        let _ = this.update(cx, |this: &mut Check, _| {
-                            for c in cookies.iter().filter(|c| c.name() == "cf_clearance") {
-                                let _ = this.webview.delete_cookie(c);
-                            }
-                            let _ = this.webview.load_url(&url);
-                        });
-                    }
-                    stale = Some(old);
-                    continue;
-                };
-                // Solved when a new clearance shows up, or the page stops being a challenge.
-                clear_ticks = if passed.swap(false, Ordering::Relaxed) { clear_ticks + 1 } else { 0 };
-                let p = passed.clone();
-                let own_agent = user_agent.is_empty().then(|| agent.clone());
-                let _ = this.update(cx, |this: &mut Check, _| {
-                    if let Some(agent) = own_agent {
-                        let _ = this.webview.evaluate_script_with_callback("navigator.userAgent", move |r| {
-                            if let Ok(ua) = serde_json::from_str::<String>(&r) {
-                                *agent.lock().unwrap_or_else(|e| e.into_inner()) = ua;
-                            }
-                        });
-                    }
-                    crate::webviews::read_page(&this.webview, PAGE_PASSED_JS, move |r| {
-                        if r == "true" {
-                            p.store(true, Ordering::Relaxed);
-                        }
+                let all_cookies = collect_scoped_cookies(&wv_rc, &url, &visited_urls);
+                let url_cookies = all_cookies
+                    .iter()
+                    .filter(|c| {
+                        c.name() == "cf_clearance"
+                            && c.domain()
+                                .map(|d| registrable_domain(d) == target_base)
+                                .unwrap_or(false)
                     })
+                    .map(|c| c.value().to_string())
+                    .collect::<Vec<_>>();
+                let stale_list = stale.get_or_insert_with(|| url_cookies.clone());
+                let saw_pass = passed.swap(false, Ordering::Relaxed);
+                let is_challenged = saw_challenge.swap(false, Ordering::Relaxed);
+                if saw_pass {
+                    clear_ticks += 1;
+                    challenge_ticks = 0;
+                } else {
+                    clear_ticks = 0;
+                    if is_challenged {
+                        challenge_ticks += 1;
+                    }
+                }
+                // Only clear this site's stale cf_clearance if an actual challenge page stays stuck for 4+ seconds.
+                if !deleted_stale && challenge_ticks >= 4 && !url_cookies.is_empty() && url_cookies.iter().all(|v| stale_list.contains(v)) {
+                    deleted_stale = true;
+                    for c in all_cookies.iter().filter(|c| {
+                        c.name() == "cf_clearance"
+                            && c.domain()
+                                .map(|d| registrable_domain(d) == target_base)
+                                .unwrap_or(false)
+                    }) {
+                        let _ = wv_rc.delete_cookie(c);
+                    }
+                    let _ = wv_rc.load_url(&url);
+                    continue;
+                }
+                let needs_agent = agent.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
+                let agent_cb = needs_agent.then(|| agent.clone());
+                let p = passed.clone();
+                let ch_flag = saw_challenge.clone();
+                if let Some(a) = agent_cb {
+                    crate::webviews::read_page(&wv_rc, "navigator.userAgent", move |r| {
+                        if let Ok(ua) = serde_json::from_str::<String>(&r)
+                            && !ua.is_empty()
+                        {
+                            *a.lock().unwrap_or_else(|e| e.into_inner()) = ua;
+                        }
+                    });
+                }
+                crate::webviews::read_page(&wv_rc, PAGE_PASSED_JS, move |r| {
+                    if r == "true" {
+                        p.store(true, Ordering::Relaxed);
+                    }
                 });
-                if !old.iter().any(|v| !stale.contains(v)) && clear_ticks < 2 {
+                crate::webviews::read_page(&wv_rc, HAS_CHALLENGE_JS, move |r| {
+                    if r == "true" {
+                        ch_flag.store(true, Ordering::Relaxed);
+                    }
+                });
+                if !url_cookies.iter().any(|v| !stale_list.contains(v)) && clear_ticks < 2 {
                     continue;
                 }
                 let passed_agent = agent.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 if passed_agent.is_empty() {
                     continue;
                 }
-                // The full Set-Cookie form, which the host parses.
-                let header_values = cookies.iter().map(|c| c.to_string()).collect();
-                let ok = host.set_cookies(&url, header_values).await.is_ok()
-                    // The webview passed with this agent, so the host keeps using it for the site.
-                    && host.call("setUserAgent", serde_json::json!({ "url": url, "userAgent": passed_agent })).await.is_ok();
+                let groups = filter_site_cookies(&all_cookies, &url, &visited_urls);
+                let mut ok = true;
+                for (cookie_url, header_values) in groups {
+                    if host.set_cookies(&cookie_url, header_values).await.is_err() {
+                        ok = false;
+                    }
+                }
+                if ok {
+                    ok = host.call("setUserAgent", serde_json::json!({ "url": url, "userAgent": passed_agent })).await.is_ok();
+                }
                 if let Some(tx) = tx.take() {
-                    let _ = tx.send(ok);
+                    let _ = tx.send(Ok(ok));
                 }
                 finish(cx);
                 return;
             }
-            // Closing the panel ends a sign-in, so hand over its cookies.
-            let header_values = last.iter().map(|c| c.to_string()).collect();
-            let _ = host.set_cookies(&url, header_values).await;
+            if let Some(tx) = tx.take() {
+                let _ = tx.send(Err("Verification was cancelled".into()));
+            }
+            // Closing the panel ends a sign-in, so hand over its site & SSO subdomain cookies.
+            for (cookie_url, header_values) in filter_site_cookies(&last, &url, &visited_urls) {
+                let _ = host.set_cookies(&cookie_url, header_values).await;
+            }
             let signed_in_agent = agent.lock().unwrap_or_else(|e| e.into_inner()).clone();
             if !signed_in_agent.is_empty() {
                 let _ = host.call("setUserAgent", serde_json::json!({ "url": url, "userAgent": signed_in_agent })).await;
@@ -359,6 +645,7 @@ impl Check {
             picture: None,
             widget: None,
             solved: false,
+            _locks: locks,
             _sub: sub,
         }
     }
@@ -422,7 +709,8 @@ impl Check {
 
     fn watch_widget(window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
-            let answer = Arc::new(std::sync::Mutex::new(None::<Option<Vec<f32>>>));
+            let answer = Arc::new(Mutex::new(None::<Option<Vec<f32>>>));
+            let in_flight = Arc::new(AtomicBool::new(false));
             let started = std::time::Instant::now();
             loop {
                 cx.background_executor().timer(Duration::from_millis(250)).await;
@@ -430,17 +718,26 @@ impl Check {
                     if let Some(found) = answer.lock().unwrap_or_else(|e| e.into_inner()).take() {
                         this.found(found, cx);
                     }
+                    // Stop polling once the challenge widget is solved.
+                    if this.solved {
+                        return false;
+                    }
                     // Waits a moment for the checkbox before falling back to the whole page.
                     if this.extension && !this.shown && (this.widget.is_some() || started.elapsed() > Duration::from_secs(2)) {
                         this.shown = true;
                         cx.notify();
                     }
-                    let answer = answer.clone();
-                    crate::webviews::read_page(&this.webview, WIDGET_JS, move |r| {
-                        *answer.lock().unwrap_or_else(|e| e.into_inner()) = Some(serde_json::from_str(&r).ok().flatten());
-                    });
+                    if !in_flight.swap(true, Ordering::AcqRel) {
+                        let answer = answer.clone();
+                        let flag = in_flight.clone();
+                        crate::webviews::read_page(&this.webview, WIDGET_JS, move |r| {
+                            *answer.lock().unwrap_or_else(|e| e.into_inner()) = Some(serde_json::from_str(&r).ok().flatten());
+                            flag.store(false, Ordering::Release);
+                        });
+                    }
+                    true
                 });
-                if open.is_err() {
+                if !matches!(open, Ok(true)) {
                     break;
                 }
             }
@@ -620,6 +917,80 @@ fn bounds(x: f32, y: f32, w: f32, h: f32) -> wry::Rect {
     }
 }
 
+fn collect_scoped_cookies(wv: &wry::WebView, target_url: &str, visited_urls: &[String]) -> Vec<wry::cookie::Cookie<'static>> {
+    let mut query_urls: HashSet<String> = HashSet::new();
+    let mut add_url_and_base = |u: &str| {
+        if let Some((scheme, host)) = url_scheme_and_host(u) {
+            let base = registrable_domain(&host);
+            if base == "cloudflare.com" || base == "challenges.cloudflare.com" {
+                return;
+            }
+            let h_fmt = if host.contains(':') && !host.starts_with('[') { format!("[{host}]") } else { host };
+            query_urls.insert(u.to_string());
+            query_urls.insert(format!("{scheme}://{h_fmt}/"));
+            if !base.is_empty() && base != h_fmt {
+                query_urls.insert(format!("{scheme}://{base}/"));
+            }
+        }
+    };
+    add_url_and_base(target_url);
+    for u in visited_urls {
+        add_url_and_base(u);
+    }
+    let mut seen: HashSet<(String, String, String)> = HashSet::new();
+    let mut out = Vec::new();
+    for u in query_urls {
+        if let Ok(list) = wv.cookies_for_url(&u) {
+            for c in list {
+                let dom = c.domain().unwrap_or("").trim().trim_start_matches('.').to_ascii_lowercase();
+                let key = (c.name().to_string(), dom, c.path().unwrap_or("/").to_string());
+                if seen.insert(key) {
+                    out.push(c);
+                }
+            }
+        }
+    }
+    out
+}
+
 fn rect(s: Size<Pixels>) -> wry::Rect {
     bounds(0., 0., f32::from(s.width), f32::from(s.height))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_key_handles_ipv6_userinfo_and_case() {
+        assert_eq!(host_key_from_url("https://User:Pw@Example.COM:443/manga"), "example.com");
+        assert_eq!(host_key_from_url("http://[::1]:8080/test"), "[::1]");
+        assert_eq!(host_key_from_url("https://site.org./"), "site.org");
+    }
+
+    #[test]
+    fn per_host_locks_are_distinct_per_host_and_shared_for_same_host() {
+        let a1 = host_lock("a.test");
+        let a2 = host_lock("a.test");
+        let b = host_lock("b.test");
+        assert!(Arc::ptr_eq(&a1, &a2));
+        assert!(!Arc::ptr_eq(&a1, &b));
+    }
+
+    #[test]
+    fn site_cookie_filter_includes_sso_subdomains_and_groups_by_origin() {
+        let c_main = wry::cookie::Cookie::build(("cf_clearance", "ok")).domain(".example.co.uk").path("/").secure(true).build();
+        let c_sso = wry::cookie::Cookie::build(("session", "s1")).domain("auth.example.co.uk").path("/").secure(true).build();
+        let c_other_uk = wry::cookie::Cookie::build(("track", "no")).domain("evil.co.uk").path("/").secure(true).build();
+        let c_redir = wry::cookie::Cookie::build(("sso", "r1")).domain("login.partner.org").path("/").secure(true).build();
+        let c_cf = wry::cookie::Cookie::build(("__cf_bm", "skip")).domain(".cloudflare.com").path("/").secure(true).build();
+        let visited = vec!["https://www.example.co.uk/".into(), "https://login.partner.org/auth".into(), "https://challenges.cloudflare.com/".into()];
+        let groups = filter_site_cookies(&[c_main, c_sso, c_other_uk, c_redir, c_cf], "https://www.example.co.uk/manga", &visited);
+        let urls: Vec<&str> = groups.iter().map(|(u, _)| u.as_str()).collect();
+        assert!(urls.contains(&"https://example.co.uk/"));
+        assert!(urls.contains(&"https://auth.example.co.uk/"));
+        assert!(urls.contains(&"https://login.partner.org/"));
+        assert!(!urls.contains(&"https://evil.co.uk/"));
+        assert!(!urls.contains(&"https://cloudflare.com/"));
+    }
 }

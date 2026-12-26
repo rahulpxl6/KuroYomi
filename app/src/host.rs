@@ -252,8 +252,9 @@ struct ReplayState {
     mangadex_auth: Option<(u64, Value)>,
     /// Per-host `setUserAgent` overrides (`host -> (seq, payload)`).
     user_agents: HashMap<String, (u64, Value)>,
-    /// Per-host `browserOnly` marks (`host -> payload`).
-    browser_only: HashMap<String, Value>,
+    /// Per-host `browserOnly` marks (`host -> (seq, payload)`).
+    browser_only: HashMap<String, (u64, Value)>,
+    browser_only_cleared_seq: u64,
     /// Keyed by raw jar path string; stores `(replay_seq, payload)` and skips removed files/tombstones.
     loaded_jars: HashMap<String, (u64, Value)>,
     /// Tracks latest `unload` sequence per package so a stale in-flight `load` never resurrects it.
@@ -341,7 +342,10 @@ impl Host {
             r.seq = r.seq.wrapping_add(1);
             r.seq
         };
-        let replay_payload = matches!(op, "setDoh" | "setDataSaver" | "setMangaDexAuth" | "setUserAgent" | "browserOnly")
+        let replay_payload = matches!(
+            op,
+            "setDoh" | "setDataSaver" | "setMangaDexAuth" | "setUserAgent" | "browserOnly" | "clearCookies" | "resetBrowserOnly"
+        )
             .then(|| params.clone());
         let saved_unload_pkg = (op == "unload").then(|| params["pkg"].as_str().map(str::to_owned)).flatten();
         let reply = call_inner(&self.inner, op, params).await;
@@ -409,6 +413,10 @@ impl Host {
 
     pub async fn clear_cookies(&self) -> Reply {
         self.call("clearCookies", json!({})).await
+    }
+
+    pub async fn reset_browser_only(&self) -> Reply {
+        self.call("resetBrowserOnly", json!({})).await
     }
 
     pub async fn set_doh(&self, url: &str) -> Reply {
@@ -719,9 +727,25 @@ fn record_replay_state(r: &mut ReplayState, op: &str, params: Value, seq: u64) {
         }
         "browserOnly" => {
             let host = replay_host_key(&params);
-            if !host.is_empty() {
-                r.browser_only.insert(host, params);
+            if !host.is_empty()
+                && seq > r.browser_only_cleared_seq
+                && r.browser_only.get(&host).is_none_or(|(s, _)| seq >= *s)
+            {
+                r.browser_only.insert(host, (seq, params));
             }
+        }
+        "clearCookies" => {
+            r.user_agents.retain(|_, (s, _)| *s > seq);
+            if seq > r.browser_only_cleared_seq {
+                r.browser_only_cleared_seq = seq;
+            }
+            r.browser_only.retain(|_, (s, _)| *s > seq);
+        }
+        "resetBrowserOnly" => {
+            if seq > r.browser_only_cleared_seq {
+                r.browser_only_cleared_seq = seq;
+            }
+            r.browser_only.retain(|_, (s, _)| *s > seq);
         }
         _ => {}
     }
@@ -736,7 +760,7 @@ fn replay_state(inner: Arc<HostInner>) {
         });
         let jars: Vec<(String, Value)> = r.loaded_jars.iter().map(|(k, (_, v))| (k.clone(), v.clone())).collect();
         let uas: Vec<Value> = r.user_agents.values().map(|(_, v)| v.clone()).collect();
-        let bos: Vec<Value> = r.browser_only.values().cloned().collect();
+        let bos: Vec<Value> = r.browser_only.values().map(|(_, v)| v.clone()).collect();
         (
             r.doh_url.as_ref().map(|(_, u)| u.clone()),
             r.data_saver.as_ref().map(|(_, v)| v.clone()),
@@ -1475,6 +1499,19 @@ mod tests {
         assert_eq!(r.user_agents["example.com"].1["userAgent"], "UA-new");
         record_replay_state(&mut r, "browserOnly", json!({"url": "https://Cf.Example.COM/x"}), 6);
         assert!(r.browser_only.contains_key("cf.example.com"));
+        record_replay_state(&mut r, "resetBrowserOnly", json!({}), 7);
+        assert!(r.browser_only.is_empty());
+        record_replay_state(&mut r, "browserOnly", json!({"url": "https://Again.Example.COM/x"}), 8);
+        record_replay_state(&mut r, "clearCookies", json!({}), 9);
+        assert!(r.browser_only.is_empty());
+        assert!(r.user_agents.is_empty());
+        // Out-of-order stale browserOnly (seq < 9) must not resurrect after clearCookies.
+        record_replay_state(&mut r, "browserOnly", json!({"url": "https://stale.example.com/x"}), 8);
+        assert!(r.browser_only.is_empty());
+        record_replay_state(&mut r, "browserOnly", json!({"url": "https://fresh.example.com/x"}), 11);
+        assert!(r.browser_only.contains_key("fresh.example.com"));
+        record_replay_state(&mut r, "setUserAgent", json!({"url": "https://post-clear.example.com/", "userAgent": "UA-after"}), 10);
+        assert_eq!(r.user_agents["post-clear.example.com"].1["userAgent"], "UA-after");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

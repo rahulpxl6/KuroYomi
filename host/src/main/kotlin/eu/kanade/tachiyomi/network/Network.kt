@@ -78,6 +78,7 @@ class NetworkHelper(context: Context) {
     fun clearAll() {
         cookieJar.clear()
         userAgents.clear()
+        BrowserFetch.clear()
         runCatching { httpCache.evictAll() }
     }
 
@@ -192,15 +193,87 @@ class UserAgentOverrides(private val file: File) : okhttp3.Interceptor {
         val req = chain.request()
         val (ua, isExact) = lookup(req.url.host) ?: return chain.proceed(req)
         val existing = req.header("User-Agent")
-        if (existing == ua) return chain.proceed(req)
         // Preserve explicit per-extension CDN/API UAs on subdomains; always match exact challenged hosts.
         if (!isExact && !existing.isNullOrBlank() && existing != NetworkHelper.USER_AGENT) {
             return chain.proceed(req)
         }
-        return chain.proceed(req.newBuilder().header("User-Agent", ua).build())
+        val builder = req.newBuilder()
+        var changed = false
+        if (existing != ua) {
+            builder.header("User-Agent", ua)
+            changed = true
+        }
+        if (alignClientHints(builder, req, ua)) changed = true
+        return chain.proceed(if (changed) builder.build() else req)
     }
 
     companion object {
+        // Match Edg/ before Chrome/ because Edge UAs include both tokens (sometimes differing majors).
+        private val EDGE_MAJOR_RE = Regex("""Edg/(\d+)\.""")
+        private val CHROME_MAJOR_RE = Regex("""(?:Chrome|Chromium)/(\d+)\.""")
+        private val HIGH_ENTROPY_HINTS = listOf(
+            "Sec-CH-UA-Full-Version-List",
+            "Sec-CH-UA-Full-Version",
+            "Sec-CH-UA-Platform-Version",
+            "Sec-CH-UA-Arch",
+            "Sec-CH-UA-Bitness",
+            "Sec-CH-UA-Model",
+        )
+
+        internal fun alignClientHints(builder: okhttp3.Request.Builder, req: okhttp3.Request, ua: String): Boolean {
+            val hasAnyHint = req.header("Sec-CH-UA") != null ||
+                req.header("Sec-CH-UA-Platform") != null ||
+                req.header("Sec-CH-UA-Mobile") != null ||
+                HIGH_ENTROPY_HINTS.any { req.header(it) != null }
+            if (!hasAnyHint) return false
+            val edgeMajor = EDGE_MAJOR_RE.find(ua)?.groupValues?.get(1)
+            val major = edgeMajor ?: CHROME_MAJOR_RE.find(ua)?.groupValues?.get(1)
+            var changed = false
+            if (major == null) {
+                // Non-Chromium UA (e.g. Firefox/Safari): never send conflicting Chromium Sec-CH-UA hints.
+                if (req.header("Sec-CH-UA") != null) { builder.removeHeader("Sec-CH-UA"); changed = true }
+                if (req.header("Sec-CH-UA-Platform") != null) { builder.removeHeader("Sec-CH-UA-Platform"); changed = true }
+                if (req.header("Sec-CH-UA-Mobile") != null) { builder.removeHeader("Sec-CH-UA-Mobile"); changed = true }
+                HIGH_ENTROPY_HINTS.forEach { h ->
+                    if (req.header(h) != null) { builder.removeHeader(h); changed = true }
+                }
+                return changed
+            }
+            val brand = if (edgeMajor != null) "Microsoft Edge" else "Google Chrome"
+            val chUa = "\"Chromium\";v=\"$major\", \"$brand\";v=\"$major\", \"Not.A/Brand\";v=\"99\""
+            var identityChanged = false
+            if (req.header("Sec-CH-UA") != null && req.header("Sec-CH-UA") != chUa) {
+                builder.header("Sec-CH-UA", chUa)
+                changed = true
+                identityChanged = true
+            }
+            val platform = when {
+                ua.contains("Windows", ignoreCase = true) -> "\"Windows\""
+                ua.contains("Macintosh", ignoreCase = true) || ua.contains("Mac OS X", ignoreCase = true) -> "\"macOS\""
+                ua.contains("Android", ignoreCase = true) -> "\"Android\""
+                ua.contains("Linux", ignoreCase = true) -> "\"Linux\""
+                else -> null
+            }
+            if (platform != null && req.header("Sec-CH-UA-Platform") != null && req.header("Sec-CH-UA-Platform") != platform) {
+                builder.header("Sec-CH-UA-Platform", platform)
+                changed = true
+                identityChanged = true
+            }
+            val mobile = if (ua.contains("Mobile", ignoreCase = true) || ua.contains("Android", ignoreCase = true)) "?1" else "?0"
+            if (req.header("Sec-CH-UA-Mobile") != null && req.header("Sec-CH-UA-Mobile") != mobile) {
+                builder.header("Sec-CH-UA-Mobile", mobile)
+                changed = true
+                identityChanged = true
+            }
+            if (identityChanged) {
+                // Drop stale high-entropy hints that no longer match the rewritten UA major/platform.
+                HIGH_ENTROPY_HINTS.forEach { h ->
+                    if (req.header(h) != null) { builder.removeHeader(h); changed = true }
+                }
+            }
+            return changed
+        }
+
         internal fun normalizeHost(host: String): String =
             host.trim().trimEnd('.').lowercase(java.util.Locale.ROOT)
 
@@ -295,7 +368,8 @@ private fun writeAtomically(file: File, content: String) {
 class HostCookieJar(private val file: File, private val flushDelayMs: Long = 500L) : okhttp3.CookieJar {
     private val cookies = LinkedHashMap<String, okhttp3.Cookie>()
     private val lock = Any()
-    private val ipcQueue = ArrayDeque<Pair<String, List<String>>>()
+    private val ipcQueue = ArrayDeque<Pair<Long, Pair<String, List<String>>>>()
+    private var ipcGen = 0L
     private var ipcRunning = false
     private var dirty = false
     private var pendingFlush: java.util.concurrent.ScheduledFuture<*>? = null
@@ -333,7 +407,7 @@ class HostCookieJar(private val file: File, private val flushDelayMs: Long = 500
         val shouldDrain = synchronized(lock) {
             cookies.forEach { this.cookies[key(it)] = it }
             scheduleFlushLocked()
-            ipcQueue.addLast(url.toString() to cookies.map { it.toString() })
+            ipcQueue.addLast(ipcGen to (url.toString() to cookies.map { it.toString() }))
             if (!ipcRunning) {
                 ipcRunning = true
                 true
@@ -351,7 +425,8 @@ class HostCookieJar(private val file: File, private val flushDelayMs: Long = 500
                     ipcRunning = false
                     return
                 }
-                ipcQueue.removeFirst()
+                val item = ipcQueue.removeFirst()
+                if (item.first != ipcGen) continue else item.second
             }
             yomi.host.WebViews.cookiesStored(next.first, next.second)
         }
@@ -375,15 +450,34 @@ class HostCookieJar(private val file: File, private val flushDelayMs: Long = 500
         if (parsed.isNotEmpty()) saveFromResponse(url, parsed)
     }
 
-    fun clear() {
-        synchronized(lock) {
-            pendingFlush?.cancel(false)
-            pendingFlush = null
-            dirty = false
-            cookies.clear()
-            ipcQueue.clear()
-            runCatching { file.delete() }
+    fun hasCookies(): Boolean = synchronized(lock) {
+        val now = System.currentTimeMillis()
+        if (cookies.values.removeIf { it.expiresAt < now }) {
+            scheduleFlushLocked()
         }
+        cookies.isNotEmpty()
+    }
+
+    fun clear() {
+        removeAll()
+    }
+
+    fun removeAll(): Boolean = synchronized(lock) {
+        val had = cookies.isNotEmpty() || file.exists()
+        pendingFlush?.cancel(false)
+        pendingFlush = null
+        dirty = false
+        cookies.clear()
+        ipcGen += 1
+        ipcQueue.clear()
+        runCatching { file.delete() }
+        had
+    }
+
+    fun removeSessionCookies(): Boolean = synchronized(lock) {
+        val removed = cookies.values.removeIf { !it.persistent }
+        if (removed) scheduleFlushLocked()
+        removed
     }
 
     fun flush() {

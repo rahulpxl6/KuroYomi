@@ -3,17 +3,139 @@
 
 use crate::host::Host;
 use futures::StreamExt;
+use futures::channel::{mpsc, oneshot};
 use gpui::{App, AppContext, Context, IntoElement, Render, Styled, Window, div, px, size};
 #[cfg(not(target_os = "linux"))]
 use gpui::{Bounds, WindowBounds, WindowHandle, WindowOptions};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, OnceLock};
+
+static CLEARING_COOKIES: AtomicBool = AtomicBool::new(false);
+static CREATE_LOCK: LazyLock<Arc<async_lock::Mutex<()>>> = LazyLock::new(|| Arc::new(async_lock::Mutex::new(())));
+
+/// Serializes WebView construction so Windows `wait_with_pump` never re-enters `WEB_CONTEXT.borrow_mut()`.
+pub fn create_lock() -> Arc<async_lock::Mutex<()>> {
+    CREATE_LOCK.clone()
+}
+
+pub struct ClearCookiesGuard;
+
+impl Drop for ClearCookiesGuard {
+    fn drop(&mut self) {
+        CLEARING_COOKIES.store(false, Ordering::Release);
+    }
+}
+
+/// Suppresses cookie sync-back to `HostCookieJar` until the returned guard is dropped.
+pub fn begin_cookie_clear() -> ClearCookiesGuard {
+    CLEARING_COOKIES.store(true, Ordering::Release);
+    ClearCookiesGuard
+}
 
 /// More than this means an extension is leaking views.
 // Fixed cap. Queue instead if an extension ever needs more.
 const MAX_VIEWS: usize = 6;
+const MAX_KNOWN_COOKIES: usize = 4096;
+
+#[derive(Hash, PartialEq, Eq, Clone, Debug)]
+struct CookieKey {
+    name: String,
+    domain: String,
+    path: String,
+}
+
+#[derive(Default)]
+struct CookieCache {
+    entries: HashMap<CookieKey, (String, u64)>,
+    seq: u64,
+}
+
+impl CookieCache {
+    fn insert(&mut self, key: CookieKey, value: String) -> bool {
+        self.seq = self.seq.wrapping_add(1);
+        let seq = self.seq;
+        if let Some((cur, stamp)) = self.entries.get_mut(&key) {
+            *stamp = seq;
+            if *cur == value {
+                return false;
+            }
+            *cur = value;
+            return true;
+        }
+        if self.entries.len() >= MAX_KNOWN_COOKIES
+            && let Some(oldest) = self.entries.iter().min_by_key(|(_, (_, s))| *s).map(|(k, _)| k.clone())
+        {
+            self.entries.remove(&oldest);
+        }
+        self.entries.insert(key, (value, seq));
+        true
+    }
+
+    fn put_returning_prev(&mut self, key: CookieKey, value: String) -> Option<String> {
+        self.seq = self.seq.wrapping_add(1);
+        let seq = self.seq;
+        if let Some((cur, stamp)) = self.entries.get_mut(&key) {
+            *stamp = seq;
+            return Some(std::mem::replace(cur, value));
+        }
+        if self.entries.len() >= MAX_KNOWN_COOKIES
+            && let Some(oldest) = self.entries.iter().min_by_key(|(_, (_, s))| *s).map(|(k, _)| k.clone())
+        {
+            self.entries.remove(&oldest);
+        }
+        self.entries.insert(key, (value, seq));
+        None
+    }
+
+    fn remove(&mut self, key: &CookieKey) {
+        self.entries.remove(key);
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
+fn cookie_host_from_url(url: &str) -> Option<String> {
+    let rest = url.split_once("://")?.1;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let hostport = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
+    if hostport.is_empty() {
+        return None;
+    }
+    if let Some(after_open) = hostport.strip_prefix('[') {
+        let (ipv6, tail) = after_open.split_once(']')?;
+        if ipv6.is_empty() || !(tail.is_empty() || tail.starts_with(':')) {
+            return None;
+        }
+        return Some(ipv6.to_ascii_lowercase());
+    }
+    let host = hostport.split_once(':').map_or(hostport, |(h, _)| h);
+    let clean = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    (!clean.is_empty()).then_some(clean)
+}
+
+fn cookie_key_of(c: &wry::cookie::Cookie<'_>, fallback_domain: &str) -> (CookieKey, String) {
+    let domain = c
+        .domain()
+        .unwrap_or(fallback_domain)
+        .trim()
+        .trim_start_matches('.')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    let path = c.path().unwrap_or("/").to_string();
+    (CookieKey { name: c.name().to_string(), domain, path }, c.value().to_string())
+}
 
 /// Runs in every view: console capture and the reply channel scripts use.
 const BOOTSTRAP: &str = r#"(() => {
@@ -116,8 +238,10 @@ pub struct WebViewHost {
     views: HashMap<i64, Rc<wry::WebView>>,
     /// The view shown to the user (a captcha to tap), if any. The window is only visible then.
     presented: Option<i64>,
-    /// Cookies the views already had or have handed to the host.
-    known_cookies: HashSet<String>,
+    /// Cookies the views already had or have handed to the host (bounded LRU to stop echo loops).
+    known_cookies: CookieCache,
+    cookie_wake: mpsc::UnboundedSender<()>,
+    cookie_tx: mpsc::UnboundedSender<(String, Vec<String>)>,
 }
 
 impl Render for WebViewHost {
@@ -183,6 +307,11 @@ pub fn start(cx: &mut App, host: Arc<Host>) {
                         }
                     }
                 };
+                let _create_guard = if msg["wv"].as_str() == Some("create") {
+                    Some(create_lock().lock_arc().await)
+                } else {
+                    None
+                };
                 let shown_done = handle.update(cx, |this, window, _| this.handle(msg, Some(window))).unwrap_or(false);
                 // The view is shown inside the app's window instead of this one.
                 #[cfg(not(target_os = "linux"))]
@@ -228,6 +357,15 @@ pub fn shutdown(cx: &mut App) {
     for handle in handles {
         let _ = handle.update(cx, |this, window, _| {
             this.presented = None;
+            #[cfg(windows)]
+            for (id, wv) in &this.views {
+                native::cleanup(*id);
+                native::clear_isolated_world(wv);
+            }
+            #[cfg(target_os = "macos")]
+            for id in this.views.keys() {
+                native::cleanup(*id);
+            }
             #[cfg(target_os = "linux")]
             for (_, wv) in this.views.drain() {
                 native::close(&wv);
@@ -235,10 +373,6 @@ pub fn shutdown(cx: &mut App) {
             #[cfg(not(target_os = "linux"))]
             {
                 this.hide_window();
-                #[cfg(windows)]
-                for id in this.views.keys() {
-                    native::cleanup(*id);
-                }
                 this.views.clear();
             }
             this.known_cookies.clear();
@@ -247,30 +381,150 @@ pub fn shutdown(cx: &mut App) {
     }
 }
 
+/// Clears live WebView cookies/browsing data without deleting an active locked profile directory.
+/// When no WebView is live, removes `<data_dir>/webview` and legacy `<data_dir>/EBWebView` on a worker thread.
+/// Reports only WebView status; the caller composes the combined host + WebView message.
+pub fn clear_browsing_data(cx: &mut App, data_dir: &Path) -> oneshot::Receiver<Result<String, String>> {
+    let (tx, rx) = oneshot::channel();
+    let mut live_view: Option<Rc<wry::WebView>> = None;
+    if let Some(handle) = cx.windows().into_iter().find_map(|w| w.downcast::<WebViewHost>()) {
+        let _ = handle.update(cx, |this, _, _| {
+            live_view = this.views.values().next().cloned();
+        });
+    }
+    if live_view.is_none() {
+        live_view = crate::challenge::live_webview(cx);
+    }
+    if let Some(wv) = live_view {
+        native::clear_browsing_data(&wv, tx);
+        return rx;
+    }
+    let targets = [data_dir.join("webview"), data_dir.join("EBWebView")];
+    std::thread::spawn(move || {
+        let mut removed = 0usize;
+        let mut errors = Vec::new();
+        for dir in targets {
+            if !dir.exists() {
+                continue;
+            }
+            match std::fs::remove_dir_all(&dir) {
+                Ok(()) => removed += 1,
+                Err(e) => errors.push(format!("{}: {e}", dir.file_name().unwrap_or_default().to_string_lossy())),
+            }
+        }
+        let outcome = if errors.is_empty() {
+            if removed > 0 {
+                Ok("WebView profile data cleared.".into())
+            } else {
+                Ok("no WebView data on disk.".into())
+            }
+        } else {
+            Err(format!("could not remove WebView data ({})", errors.join("; ")))
+        };
+        let _ = tx.send(outcome);
+    });
+    rx
+}
+
+/// Clears `WebViewHost`'s cached cookie deduplication table after host and WebView clears both finish.
+pub fn clear_known_cookies(cx: &mut App) {
+    if let Some(handle) = cx.windows().into_iter().find_map(|w| w.downcast::<WebViewHost>()) {
+        let _ = handle.update(cx, |this, _, _| {
+            this.known_cookies.clear();
+        });
+    }
+}
+
 impl WebViewHost {
     fn new(host: Arc<Host>, cx: &mut Context<Self>) -> Self {
-        // Android has one cookie store, so extensions expect to read the cookies their views were given.
+        // Single FIFO cookie-sync loop: wakes on pageFinished / present / unpresent / cancel / destroy.
+        // While a view is actively presented (interactive captcha/sign-in), also checks every 2s for JS-set cookies.
+        let (cookie_wake, mut wake_rx) = mpsc::unbounded::<()>();
+        let (cookie_tx, mut cookie_rx) = mpsc::unbounded::<(String, Vec<String>)>();
+        let host_tx = host.clone();
+        cx.spawn(async move |_, _| {
+            while let Some((url, cookies)) = cookie_rx.next().await {
+                if CLEARING_COOKIES.load(Ordering::Acquire) {
+                    continue;
+                }
+                let _ = host_tx.set_cookies(&url, cookies).await;
+            }
+        })
+        .detach();
+        let tx_loop = cookie_tx.clone();
         cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
-                let Ok((host, fresh)) = this.update(cx, |this: &mut Self, _| (this.host.clone(), this.new_cookies())) else { break };
-                for (url, cookies) in fresh {
-                    let _ = host.set_cookies(&url, cookies).await;
+                let presented = this.update(cx, |this: &mut Self, _| this.presented.is_some()).unwrap_or(false);
+                if presented {
+                    let tick = cx.background_executor().timer(std::time::Duration::from_secs(2));
+                    futures::select! {
+                        msg = wake_rx.next() => {
+                            if msg.is_none() {
+                                break;
+                            }
+                        }
+                        _ = futures::FutureExt::fuse(tick) => {}
+                    }
+                } else if wake_rx.next().await.is_none() {
+                    break;
+                }
+                if CLEARING_COOKIES.load(Ordering::Acquire) {
+                    continue;
+                }
+                let Ok(fresh) = this.update(cx, |this: &mut Self, _| this.new_cookies()) else { break };
+                for pair in fresh {
+                    if CLEARING_COOKIES.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let _ = tx_loop.unbounded_send(pair);
                 }
             }
         })
         .detach();
-        WebViewHost { host, views: HashMap::new(), presented: None, known_cookies: HashSet::new() }
+        WebViewHost { host, views: HashMap::new(), presented: None, known_cookies: CookieCache::default(), cookie_wake, cookie_tx }
+    }
+
+    fn sync_view_cookies_now(&mut self, view: i64) {
+        if CLEARING_COOKIES.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(wv) = self.views.get(&view) else { return };
+        let Ok(url) = wv.url() else { return };
+        let fallback = cookie_host_from_url(&url).unwrap_or_default();
+        let Ok(cookies) = wv.cookies_for_url(&url) else { return };
+        let fresh: Vec<String> = cookies
+            .iter()
+            .filter(|c| {
+                let (key, val) = cookie_key_of(c, &fallback);
+                self.known_cookies.insert(key, val)
+            })
+            .map(|c| c.to_string())
+            .collect();
+        if !fresh.is_empty() {
+            // Single FIFO sender guarantees cookies reach the host strictly in order before destroy/presentClosed.
+            let _ = self.cookie_tx.unbounded_send((url, fresh));
+        }
     }
 
     /// Cookies set or changed in a view since the last look, by the view's address.
     fn new_cookies(&mut self) -> Vec<(String, Vec<String>)> {
+        if CLEARING_COOKIES.load(Ordering::Acquire) {
+            return Vec::new();
+        }
         self.views
             .values()
             .filter_map(|wv| {
                 let url = wv.url().ok()?;
+                let fallback = cookie_host_from_url(&url).unwrap_or_default();
                 let cookies = wv.cookies_for_url(&url).ok()?;
-                let fresh: Vec<String> = cookies.iter().map(|c| c.to_string()).filter(|c| self.known_cookies.insert(c.clone())).collect();
+                let fresh: Vec<String> = cookies
+                    .iter()
+                    .filter(|c| {
+                        let (key, val) = cookie_key_of(c, &fallback);
+                        self.known_cookies.insert(key, val)
+                    })
+                    .map(|c| c.to_string())
+                    .collect();
                 (!fresh.is_empty()).then_some((url, fresh))
             })
             .collect()
@@ -290,6 +544,7 @@ impl WebViewHost {
 
     fn cancel_presented(&mut self) {
         if let Some(view) = self.presented.take() {
+            self.sync_view_cookies_now(view);
             self.event(view, "presentClosed", json!({}));
         }
         self.hide_window();
@@ -318,8 +573,11 @@ impl WebViewHost {
             }
             match self.build(view, msg["width"].as_f64().unwrap_or(411.), msg["height"].as_f64().unwrap_or(891.), window) {
                 Ok(wv) => {
-                    // What the store already holds may be older than the host's copy, so only later changes go back.
-                    self.known_cookies.extend(wv.cookies().unwrap_or_default().iter().map(|c| c.to_string()));
+                    // Seed with canonical keys so pre-existing cookies aren't immediately echoed back.
+                    for c in wv.cookies().unwrap_or_default() {
+                        let (key, val) = cookie_key_of(&c, "");
+                        self.known_cookies.insert(key, val);
+                    }
                     if self.views.is_empty() && self.presented.is_none() {
                         native::hide_window(&wv);
                     }
@@ -336,25 +594,39 @@ impl WebViewHost {
             // WebKit's cookie store is shared by every view, so any view will do.
             if let Some(wv) = self.views.values().next() {
                 let url = s("url");
-                let host = url.split("://").nth(1).and_then(|r| r.split(['/', ':']).next()).unwrap_or_default().to_string();
+                let host = cookie_host_from_url(&url).unwrap_or_default();
                 for raw in msg["cookies"].as_array().into_iter().flatten().filter_map(|c| c.as_str()) {
                     if let Ok(mut c) = wry::cookie::Cookie::parse(raw.to_string()) {
-                        if c.domain().is_none() {
+                        if c.domain().is_none() && !host.is_empty() {
                             c.set_domain(host.clone());
                         }
                         if c.path().is_none() {
                             c.set_path("/");
                         }
-                        let _ = wv.set_cookie(&c);
+                        let (key, val) = cookie_key_of(&c, &host);
+                        // Record before writing so the next cookie sync won't echo host-pushed cookies back;
+                        // restore any prior cached value on failure.
+                        let prev = self.known_cookies.put_returning_prev(key.clone(), val);
+                        if wv.set_cookie(&c).is_err() {
+                            match prev {
+                                Some(old) => {
+                                    self.known_cookies.insert(key, old);
+                                }
+                                None => self.known_cookies.remove(&key),
+                            }
+                        }
                     }
                 }
             }
             return false;
         }
         if op == "destroy" {
+            self.sync_view_cookies_now(view);
             native::cleanup(view);
             if let Some(wv) = self.views.get(&view) {
+                native::clear_isolated_world(wv);
                 native::stop(wv);
+                #[cfg(not(target_os = "linux"))]
                 let _ = wv.load_url("about:blank");
             }
             #[cfg(target_os = "linux")]
@@ -373,6 +645,7 @@ impl WebViewHost {
             if self.presented != Some(view) {
                 return false;
             }
+            self.sync_view_cookies_now(view);
             self.presented = None;
             self.hide_window();
             return true;
@@ -381,6 +654,7 @@ impl WebViewHost {
             #[cfg(not(target_os = "linux"))]
             if self.views.contains_key(&view) {
                 self.presented = Some(view);
+                let _ = self.cookie_wake.unbounded_send(());
             }
             #[cfg(target_os = "linux")]
             {
@@ -405,6 +679,7 @@ impl WebViewHost {
                     window.activate_window();
                 }
                 self.presented = Some(view);
+                let _ = self.cookie_wake.unbounded_send(());
             }
             return false;
         }
@@ -467,7 +742,7 @@ impl WebViewHost {
                 let url = s("url");
                 let _ = if headers.is_empty() { wv.load_url(&url) } else { wv.load_url_with_headers(&url, headers) };
             }
-            "loadHtml" => native::load_html(wv, &s("html"), &s("baseUrl"), msg["mimeType"].as_str()),
+            "loadHtml" => native::load_html(view, wv, &s("html"), &s("baseUrl"), msg["mimeType"].as_str()),
             "eval" => {
                 let script = s("script");
                 let js = match msg["cb"].as_i64() {
@@ -545,37 +820,42 @@ impl WebViewHost {
     fn build(&self, view: i64, width: f64, height: f64, _window: Option<&mut Window>) -> wry::Result<wry::WebView> {
         let ipc_host = self.host.clone();
         let load_host = self.host.clone();
-        let mut context = context();
-        let b = builder(&mut context)
-            .with_bounds(rect(width, height))
-            .with_initialization_script_for_main_only(BOOTSTRAP, false)
-            .with_ipc_handler(move |req| {
-                let Ok(mut m) = serde_json::from_str::<Value>(req.body()) else { return };
-                let kind = m["t"].as_str().unwrap_or_default().to_string();
-                if let Some(o) = m.as_object_mut() {
-                    o.remove("t");
-                }
-                m["wvEvent"] = kind.into();
-                m["view"] = view.into();
-                debug("wv<", &m.to_string());
-                ipc_host.notify(&m);
-            })
-            .with_on_page_load_handler(move |event, url| {
-                let kind = match event {
-                    wry::PageLoadEvent::Started => "pageStarted",
-                    wry::PageLoadEvent::Finished => "pageFinished",
-                };
-                debug("wv<", &format!("{kind} {view} {url}"));
-                load_host.notify(&json!({ "wvEvent": kind, "view": view, "url": url }));
-            });
-        // WebKitGTK can't be a child of gpui's window, so Linux gives each view its own GTK window.
-        #[cfg(target_os = "linux")]
-        let wv = native::build(b, width, height)?;
-        #[cfg(not(target_os = "linux"))]
-        let wv = b.build_as_child(_window.expect("the host window"))?;
-        native::keep_running_hidden(&wv);
-        native::prepare_image_blocker();
-        Ok(wv)
+        let cookie_wake = self.cookie_wake.clone();
+        with_context(|context| {
+            let b = builder(context)
+                .with_bounds(rect(width, height))
+                .with_initialization_script_for_main_only(BOOTSTRAP, false)
+                .with_ipc_handler(move |req| {
+                    let Ok(mut m) = serde_json::from_str::<Value>(req.body()) else { return };
+                    let kind = m["t"].as_str().unwrap_or_default().to_string();
+                    if let Some(o) = m.as_object_mut() {
+                        o.remove("t");
+                    }
+                    m["wvEvent"] = kind.into();
+                    m["view"] = view.into();
+                    debug("wv<", &m.to_string());
+                    ipc_host.notify(&m);
+                })
+                .with_on_page_load_handler(move |event, url| {
+                    let kind = match event {
+                        wry::PageLoadEvent::Started => "pageStarted",
+                        wry::PageLoadEvent::Finished => {
+                            let _ = cookie_wake.unbounded_send(());
+                            "pageFinished"
+                        }
+                    };
+                    debug("wv<", &format!("{kind} {view} {url}"));
+                    load_host.notify(&json!({ "wvEvent": kind, "view": view, "url": url }));
+                });
+            // WebKitGTK can't be a child of gpui's window, so Linux gives each view its own GTK window.
+            #[cfg(target_os = "linux")]
+            let wv = native::build(b, width, height)?;
+            #[cfg(not(target_os = "linux"))]
+            let wv = b.build_as_child(_window.expect("the host window"))?;
+            native::keep_running_hidden(&wv);
+            native::prepare_image_blocker();
+            Ok(wv)
+        })
     }
 }
 
@@ -599,16 +879,22 @@ pub(crate) mod native {
 
     thread_local! {
         static BLOCK_IMAGES_RULE: RefCell<Option<Retained<WKContentRuleList>>> = const { RefCell::new(None) };
-        static PENDING_CONTROLLERS: RefCell<Vec<Retained<WKUserContentController>>> = const { RefCell::new(Vec::new()) };
+        static PENDING_CONTROLLERS: RefCell<Vec<(i64, Retained<WKUserContentController>)>> = const { RefCell::new(Vec::new()) };
         static COMPILING_RULE: Cell<bool> = const { Cell::new(false) };
     }
 
     // A separate script world shares the page's DOM, and the page can't see what runs in it.
-    pub fn read_page(wv: &WebView, js: &str, done: impl Fn(String) + 'static) {
-        let Some(mtm) = objc2::MainThreadMarker::new() else { return };
+    pub fn read_page(wv: &WebView, js: &str, done: impl FnOnce(String) + Send + 'static) {
+        let Some(mtm) = objc2::MainThreadMarker::new() else {
+            done("null".into());
+            return;
+        };
+        let done_cell = std::cell::RefCell::new(Some(done));
         let handler = block2::RcBlock::new(move |value: *mut objc2::runtime::AnyObject, _: *mut NSError| {
             let text = unsafe { value.as_ref() }.and_then(|v| v.downcast_ref::<NSString>()).map(|s| s.to_string());
-            done(text.unwrap_or_else(|| "null".into()));
+            if let Some(cb) = done_cell.borrow_mut().take() {
+                cb(text.unwrap_or_else(|| "null".into()));
+            }
         });
         let js = NSString::from_str(&format!("JSON.stringify(\n{js}\n)"));
         unsafe {
@@ -632,7 +918,7 @@ pub(crate) mod native {
             {
                 BLOCK_IMAGES_RULE.with(|cell| *cell.borrow_mut() = Some(rule.clone()));
                 let waiting: Vec<_> = PENDING_CONTROLLERS.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
-                for ctrl in waiting {
+                for (_, ctrl) in waiting {
                     unsafe { ctrl.addContentRuleList(&rule) };
                 }
             }
@@ -646,13 +932,15 @@ pub(crate) mod native {
         }
     }
 
-    pub fn set_images(_view: i64, wv: &WebView, allow_images: bool) {
+    pub fn set_images(view: i64, wv: &WebView, allow_images: bool) {
         let ctrl = wv.manager();
         if allow_images {
             PENDING_CONTROLLERS.with(|cell| {
-                cell.borrow_mut().retain(|c| !std::ptr::eq(Retained::as_ptr(c), Retained::as_ptr(&ctrl)));
+                cell.borrow_mut().retain(|(id, c)| *id != view && !std::ptr::eq(Retained::as_ptr(c), Retained::as_ptr(&ctrl)));
             });
-            unsafe { ctrl.removeAllContentRuleLists() };
+            if let Some(rule) = BLOCK_IMAGES_RULE.with(|cell| cell.borrow().clone()) {
+                unsafe { ctrl.removeContentRuleList(&rule) };
+            }
             return;
         }
         if let Some(rule) = BLOCK_IMAGES_RULE.with(|cell| cell.borrow().clone()) {
@@ -661,14 +949,40 @@ pub(crate) mod native {
         }
         PENDING_CONTROLLERS.with(|cell| {
             let mut list = cell.borrow_mut();
-            if !list.iter().any(|c| std::ptr::eq(Retained::as_ptr(c), Retained::as_ptr(&ctrl))) {
-                list.push(ctrl);
+            if !list.iter().any(|(id, c)| *id == view && std::ptr::eq(Retained::as_ptr(c), Retained::as_ptr(&ctrl))) {
+                list.push((view, ctrl));
             }
         });
         prepare_image_blocker();
     }
 
-    pub fn cleanup(_view: i64) {}
+    pub fn cleanup(view: i64) {
+        PENDING_CONTROLLERS.with(|cell| {
+            cell.borrow_mut().retain(|(id, _)| *id != view);
+        });
+    }
+
+    pub fn clear_isolated_world(_wv: &WebView) {}
+
+    pub fn clear_browsing_data(wv: &WebView, tx: futures::channel::oneshot::Sender<Result<String, String>>) {
+        let mut errs = Vec::new();
+        match wv.cookies() {
+            Ok(list) => {
+                for c in list {
+                    if let Err(e) = wv.delete_cookie(&c) {
+                        errs.push(e.to_string());
+                    }
+                }
+            }
+            Err(e) => errs.push(e.to_string()),
+        }
+        let outcome = if errs.is_empty() {
+            Ok("Cleared live WebView cookies (WKWebView manages its own disk cache).".into())
+        } else {
+            Err(format!("Failed to delete some WebView cookies: {}", errs.join("; ")))
+        };
+        let _ = tx.send(outcome);
+    }
 
     /// A box in the app's window around a web view, so only that part of its page shows and takes clicks.
     pub struct Crop {
@@ -727,7 +1041,7 @@ pub(crate) mod native {
         unsafe { wv.webview().setCustomUserAgent(Some(&NSString::from_str(ua))) };
     }
 
-    pub fn load_html(wv: &WebView, html: &str, base: &str, _mime: Option<&str>) {
+    pub fn load_html(_view: i64, wv: &WebView, html: &str, base: &str, _mime: Option<&str>) {
         unsafe {
             let base = NSURL::URLWithString(&NSString::from_str(base));
             let _ = wv.webview().loadHTMLString_baseURL(&NSString::from_str(html), base.as_deref());
@@ -747,7 +1061,7 @@ pub(crate) mod native {
         }
     }
 
-    /// Stops WebKit throttling hidden views or pausing covered pages. It's private API, so only if present.
+    /// Stops WebKit throttling hidden views or pausing covered pages and mutes audio via private API when present.
     pub fn keep_running_hidden(wv: &WebView) {
         let wk = wv.webview();
         unsafe {
@@ -758,6 +1072,11 @@ pub(crate) mod native {
                 let _: () = objc2::msg_send![&*wk, _setWindowOcclusionDetectionEnabled: false];
             } else {
                 tracing::debug!(target: "webviews", "no occlusion switch in this WebKit");
+            }
+            let mute_sel = objc2::sel!(_setPageMuted:);
+            let can_mute: bool = objc2::msg_send![&*wk, respondsToSelector: mute_sel];
+            if can_mute {
+                let _: () = objc2::msg_send![&*wk, _setPageMuted: true];
             }
         }
     }
@@ -816,11 +1135,12 @@ pub(crate) mod native {
 /// The WebView2 calls wry doesn't wrap.
 #[cfg(windows)]
 pub(crate) mod native {
+    use std::cell::RefCell;
     use std::collections::{HashMap, HashSet};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, LazyLock, Mutex};
     use webview2_com::Microsoft::Web::WebView2::Win32::*;
-    use webview2_com::{CallDevToolsProtocolMethodCompletedHandler, WebResourceRequestedEventHandler};
+    use webview2_com::{CallDevToolsProtocolMethodCompletedHandler, ClearBrowsingDataCompletedHandler, WebResourceRequestedEventHandler};
     use windows::Win32::Foundation::{HWND, RECT};
     use windows::Win32::Graphics::Gdi::{CreateRectRgn, SetWindowRgn};
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -831,7 +1151,66 @@ pub(crate) mod native {
     use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use wry::{WebView, WebViewExtWindows};
 
-    static BLOCK_IMAGES: LazyLock<Mutex<HashMap<i64, Arc<AtomicBool>>>> = LazyLock::new(Mutex::default);
+    struct FilterReg {
+        webview: ICoreWebView2,
+        token: i64,
+        filter: String,
+        kind: COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
+    }
+
+    #[derive(Default)]
+    struct ViewNativeState {
+        filter_refs: HashMap<(String, i32), usize>,
+        image: Option<(Arc<AtomicBool>, FilterReg)>,
+        doc: Option<FilterReg>,
+    }
+
+    impl ViewNativeState {
+        fn add_filter(&mut self, webview: &ICoreWebView2, filter: &str, kind: COREWEBVIEW2_WEB_RESOURCE_CONTEXT) -> bool {
+            let key = (filter.to_string(), kind.0);
+            let count = self.filter_refs.entry(key.clone()).or_insert(0);
+            if *count == 0
+                && unsafe { webview.AddWebResourceRequestedFilter(&HSTRING::from(filter), kind) }.is_err()
+            {
+                self.filter_refs.remove(&key);
+                return false;
+            }
+            *count += 1;
+            true
+        }
+
+        fn release_filter(&mut self, webview: &ICoreWebView2, filter: &str, kind: COREWEBVIEW2_WEB_RESOURCE_CONTEXT) {
+            let key = (filter.to_string(), kind.0);
+            if let Some(count) = self.filter_refs.get_mut(&key) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    self.filter_refs.remove(&key);
+                    let _ = unsafe { webview.RemoveWebResourceRequestedFilter(&HSTRING::from(filter), kind) };
+                }
+            }
+        }
+
+        fn remove_reg(&mut self, reg: FilterReg) {
+            let _ = unsafe { reg.webview.remove_WebResourceRequested(reg.token) };
+            self.release_filter(&reg.webview, &reg.filter, reg.kind);
+        }
+    }
+
+    type EvalCb = Box<dyn FnOnce(String) + Send>;
+
+    struct IsolatedWorld {
+        context_id: Option<i64>,
+        creating: bool,
+        pending: Vec<(String, EvalCb)>,
+    }
+
+    thread_local! {
+        // WebView2 COM objects are STA main-thread bound; keep registries thread-local.
+        static VIEW_STATES: RefCell<HashMap<i64, ViewNativeState>> = RefCell::new(HashMap::new());
+        static WORLD_IDS: RefCell<HashMap<usize, u64>> = RefCell::new(HashMap::new());
+        static NEXT_WORLD_ID: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+        static ISOLATED_WORLDS: RefCell<HashMap<u64, IsolatedWorld>> = RefCell::new(HashMap::new());
+    }
     #[derive(Default)]
     struct CropRegistry {
         views: HashSet<isize>,
@@ -942,20 +1321,35 @@ pub(crate) mod native {
     pub fn prepare_image_blocker() {}
 
     pub fn set_images(view: i64, wv: &WebView, allow_images: bool) {
-        let blocked = !allow_images;
-        if let Some(flag) = BLOCK_IMAGES.lock().unwrap_or_else(|e| e.into_inner()).get(&view) {
-            flag.store(blocked, Ordering::Relaxed);
+        if allow_images {
+            VIEW_STATES.with(|states| {
+                if let Some(state) = states.borrow_mut().get_mut(&view)
+                    && let Some((flag, reg)) = state.image.take()
+                {
+                    flag.store(false, Ordering::Relaxed);
+                    state.remove_reg(reg);
+                }
+            });
             return;
         }
-        if allow_images {
+        let already = VIEW_STATES.with(|states| {
+            if let Some(state) = states.borrow_mut().get_mut(&view)
+                && let Some((flag, _)) = &state.image
+            {
+                flag.store(true, Ordering::Relaxed);
+                return true;
+            }
+            false
+        });
+        if already {
             return;
         }
         let flag = Arc::new(AtomicBool::new(true));
-        BLOCK_IMAGES.lock().unwrap_or_else(|e| e.into_inner()).insert(view, flag.clone());
+        let flag_cb = flag.clone();
         let (webview, env) = (wv.webview(), wv.environment());
         let handler = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
             let Some(args) = args else { return Ok(()) };
-            if !flag.load(Ordering::Relaxed) || !is_kind(&args, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE) {
+            if !flag_cb.load(Ordering::Relaxed) || !is_kind(&args, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE) {
                 return Ok(());
             }
             unsafe {
@@ -964,15 +1358,248 @@ pub(crate) mod native {
             }
             Ok(())
         }));
-        unsafe {
-            let mut token = Default::default();
-            let _ = webview.AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE);
-            let _ = webview.add_WebResourceRequested(&handler, &mut token);
-        }
+        let filter = "*";
+        let kind = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE;
+        VIEW_STATES.with(|states| {
+            let mut map = states.borrow_mut();
+            let state = map.entry(view).or_default();
+            if !state.add_filter(&webview, filter, kind) {
+                return;
+            }
+            let mut token = 0i64;
+            if unsafe { webview.add_WebResourceRequested(&handler, &mut token) }.is_ok() {
+                state.image = Some((flag, FilterReg { webview, token, filter: filter.to_string(), kind }));
+            } else {
+                state.release_filter(&webview, filter, kind);
+            }
+        });
     }
 
     pub fn cleanup(view: i64) {
-        BLOCK_IMAGES.lock().unwrap_or_else(|e| e.into_inner()).remove(&view);
+        VIEW_STATES.with(|states| {
+            if let Some(mut state) = states.borrow_mut().remove(&view) {
+                if let Some((flag, reg)) = state.image.take() {
+                    flag.store(false, Ordering::Relaxed);
+                    state.remove_reg(reg);
+                }
+                if let Some(reg) = state.doc.take() {
+                    state.remove_reg(reg);
+                }
+            }
+        });
+    }
+
+    pub fn clear_isolated_world(wv: &WebView) {
+        let raw = wv.webview().as_raw() as usize;
+        let pending = WORLD_IDS.with(|ids| {
+            let Some(world_id) = ids.borrow_mut().remove(&raw) else {
+                return Vec::new();
+            };
+            ISOLATED_WORLDS.with(|worlds| {
+                worlds.borrow_mut().remove(&world_id).map_or_else(Vec::new, |mut w| std::mem::take(&mut w.pending))
+            })
+        });
+        // Invoke callbacks strictly after releasing RefCell borrows.
+        for (_, cb) in pending {
+            cb("null".into());
+        }
+    }
+
+    fn eval_in_context(webview: ICoreWebView2, key: u64, ctx_id: i64, js: &str, done: EvalCb) {
+        let params = serde_json::json!({
+            "expression": js,
+            "contextId": ctx_id,
+            "returnByValue": true,
+            "awaitPromise": false,
+        })
+        .to_string();
+        let done_cell = Arc::new(Mutex::new(Some(done)));
+        let done_cb = done_cell.clone();
+        let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |err, raw| {
+            let out = if err.is_ok() {
+                super::parse_cdp_eval(&raw, || {
+                    ISOLATED_WORLDS.with(|worlds| {
+                        if let Some(w) = worlds.borrow_mut().get_mut(&key) {
+                            w.context_id = None;
+                        }
+                    });
+                })
+            } else {
+                ISOLATED_WORLDS.with(|worlds| {
+                    if let Some(w) = worlds.borrow_mut().get_mut(&key) {
+                        w.context_id = None;
+                    }
+                });
+                "null".into()
+            };
+            if let Some(cb) = done_cb.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                cb(out);
+            }
+            Ok(())
+        }));
+        if unsafe { webview.CallDevToolsProtocolMethod(w!("Runtime.evaluate"), &HSTRING::from(params), &handler) }.is_err() {
+            ISOLATED_WORLDS.with(|worlds| {
+                if let Some(w) = worlds.borrow_mut().get_mut(&key) {
+                    w.context_id = None;
+                }
+            });
+            if let Some(cb) = done_cell.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                cb("null".into());
+            }
+        }
+    }
+
+    fn fail_pending_world(key: u64) {
+        let pending = ISOLATED_WORLDS.with(|worlds| {
+            let mut map = worlds.borrow_mut();
+            if let Some(w) = map.get_mut(&key) {
+                w.creating = false;
+                w.context_id = None;
+                return std::mem::take(&mut w.pending);
+            }
+            Vec::new()
+        });
+        for (_, cb) in pending {
+            cb("null".into());
+        }
+    }
+
+    /// Evaluates `js` inside a CDP isolated world so Cloudflare Turnstile in the main world cannot detect reads.
+    pub fn read_page(wv: &WebView, js: &str, done: impl FnOnce(String) + Send + 'static) {
+        let webview = wv.webview();
+        let raw = webview.as_raw() as usize;
+        let key = WORLD_IDS.with(|ids| {
+            let mut map = ids.borrow_mut();
+            *map.entry(raw).or_insert_with(|| NEXT_WORLD_ID.with(|c| {
+                let id = c.get();
+                c.set(id + 1);
+                id
+            }))
+        });
+        let done: EvalCb = Box::new(done);
+        let cached = ISOLATED_WORLDS.with(|worlds| {
+            let mut map = worlds.borrow_mut();
+            let entry = map.entry(key).or_insert_with(|| IsolatedWorld {
+                context_id: None,
+                creating: false,
+                pending: Vec::new(),
+            });
+            if let Some(cid) = entry.context_id {
+                return Some((cid, done));
+            }
+            entry.pending.push((js.to_string(), done));
+            None
+        });
+        if let Some((cid, cb)) = cached {
+            eval_in_context(webview, key, cid, js, cb);
+            return;
+        }
+        let should_create = ISOLATED_WORLDS.with(|worlds| {
+            let mut map = worlds.borrow_mut();
+            let Some(entry) = map.get_mut(&key) else { return false };
+            if entry.creating {
+                false
+            } else {
+                entry.creating = true;
+                true
+            }
+        });
+        if !should_create {
+            return;
+        }
+        let wv_for_world = webview.clone();
+        let tree_handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |err, raw| {
+            let frame_id = if err.is_ok() {
+                serde_json::from_str::<serde_json::Value>(&raw)
+                    .ok()
+                    .and_then(|v| v["frameTree"]["frame"]["id"].as_str().map(str::to_owned))
+            } else {
+                None
+            };
+            let Some(frame_id) = frame_id else {
+                fail_pending_world(key);
+                return Ok(());
+            };
+            let params = serde_json::json!({ "frameId": frame_id, "worldName": "kuroyomi" }).to_string();
+            let wv_eval = wv_for_world.clone();
+            let create_handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |err, raw| {
+                let ctx_id = if err.is_ok() {
+                    serde_json::from_str::<serde_json::Value>(&raw)
+                        .ok()
+                        .and_then(|v| v["executionContextId"].as_i64())
+                } else {
+                    None
+                };
+                let Some(ctx_id) = ctx_id else {
+                    fail_pending_world(key);
+                    return Ok(());
+                };
+                let pending = ISOLATED_WORLDS.with(|worlds| {
+                    let mut map = worlds.borrow_mut();
+                    // Do not resurrect an entry cleared while CDP world creation was in flight.
+                    let Some(entry) = map.get_mut(&key) else {
+                        return Vec::new();
+                    };
+                    entry.context_id = Some(ctx_id);
+                    entry.creating = false;
+                    std::mem::take(&mut entry.pending)
+                });
+                for (expr, cb) in pending {
+                    eval_in_context(wv_eval.clone(), key, ctx_id, &expr, cb);
+                }
+                Ok(())
+            }));
+            if unsafe { wv_for_world.CallDevToolsProtocolMethod(w!("Page.createIsolatedWorld"), &HSTRING::from(params), &create_handler) }.is_err() {
+                fail_pending_world(key);
+            }
+            Ok(())
+        }));
+        if unsafe { webview.CallDevToolsProtocolMethod(w!("Page.getFrameTree"), w!("{}"), &tree_handler) }.is_err() {
+            fail_pending_world(key);
+        }
+    }
+
+    pub fn clear_browsing_data(wv: &WebView, tx: futures::channel::oneshot::Sender<Result<String, String>>) {
+        let tx = Arc::new(Mutex::new(Some(tx)));
+        if let Ok(wv13) = wv.webview().cast::<ICoreWebView2_13>()
+            && let Ok(profile) = unsafe { wv13.Profile() }
+            && let Ok(profile2) = profile.cast::<ICoreWebView2Profile2>()
+        {
+            let tx_cb = tx.clone();
+            let handler = ClearBrowsingDataCompletedHandler::create(Box::new(move |err| {
+                let outcome = match err {
+                    Ok(()) => Ok("Cleared WebView2 browsing data and cookies.".into()),
+                    Err(e) => Err(format!("WebView2 clear failed: {e}")),
+                };
+                if let Some(sender) = tx_cb.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                    let _ = sender.send(outcome);
+                }
+                Ok(())
+            }));
+            if unsafe { profile2.ClearBrowsingDataAll(&handler) }.is_ok() {
+                return;
+            }
+        }
+        // Fallback if WebView2 runtime lacks ICoreWebView2Profile2.
+        let mut errs = Vec::new();
+        match wv.cookies() {
+            Ok(list) => {
+                for c in list {
+                    if let Err(e) = wv.delete_cookie(&c) {
+                        errs.push(e.to_string());
+                    }
+                }
+            }
+            Err(e) => errs.push(e.to_string()),
+        }
+        let outcome = if errs.is_empty() {
+            Ok("Cleared WebView2 cookies (profile clear API unavailable for disk cache).".into())
+        } else {
+            Err(format!("Failed to delete some WebView2 cookies: {}", errs.join("; ")))
+        };
+        if let Some(sender) = tx.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let _ = sender.send(outcome);
+        }
     }
 
     /// Chromium otherwise slows or pauses pages in a hidden or covered window.
@@ -993,36 +1620,72 @@ pub(crate) mod native {
     }
 
     /// Navigates to `base` and answers that one request with `html`, so the page gets the site's origin, as on Android.
-    pub fn load_html(wv: &WebView, html: &str, base: &str, mime: Option<&str>) {
-        if !base.starts_with("http") {
+    pub fn load_html(view: i64, wv: &WebView, html: &str, base: &str, mime: Option<&str>) {
+        let Some((target, filter)) = super::load_html_target(base) else {
             let _ = wv.load_html(html);
             return;
-        }
+        };
         let (webview, env) = (wv.webview(), wv.environment());
-        let body = html.as_bytes().to_vec();
+        let body = Arc::new(Mutex::new(Some(html.as_bytes().to_vec())));
         let content_type = HSTRING::from(format!("Content-Type: {}", super::sanitize_load_mime(mime)));
         let served = Arc::new(AtomicBool::new(false));
-        // ponytail: each call leaves a spent handler behind; remove them by token if views ever load many documents.
+        let target_cb = target.clone();
         let handler = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
             let Some(args) = args else { return Ok(()) };
-            if !is_kind(&args, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT) || served.swap(true, Ordering::SeqCst) {
+            if !is_kind(&args, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT) {
                 return Ok(());
             }
+            let req_uri = unsafe {
+                let Ok(req) = args.Request() else { return Ok(()) };
+                let mut uri = windows::core::PWSTR::null();
+                if req.Uri(&mut uri).is_err() || uri.is_null() {
+                    return Ok(());
+                }
+                let s = uri.to_string().unwrap_or_default();
+                windows::Win32::System::Com::CoTaskMemFree(Some(uri.0 as *const _));
+                s
+            };
+            if !super::matches_load_target(&req_uri, &target_cb) || served.swap(true, Ordering::SeqCst) {
+                return Ok(());
+            }
+            let Some(bytes) = body.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+                return Ok(());
+            };
             unsafe {
-                let stream = SHCreateMemStream(Some(&body));
+                let stream = SHCreateMemStream(Some(&bytes));
                 let response = env.CreateWebResourceResponse(stream.as_ref(), 200, w!("OK"), &content_type)?;
                 args.SetResponse(&response)?;
             }
             Ok(())
         }));
-        unsafe {
-            let mut token = Default::default();
-            let filter = HSTRING::from(format!("{}*", base.trim_end_matches('/')));
-            let ok = webview.AddWebResourceRequestedFilter(&filter, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT).is_ok()
-                && webview.add_WebResourceRequested(&handler, &mut token).is_ok();
-            if !ok || webview.Navigate(&HSTRING::from(base)).is_err() {
-                let _ = wv.load_html(html);
+        let kind = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT;
+        let registered = VIEW_STATES.with(|states| {
+            let mut map = states.borrow_mut();
+            let state = map.entry(view).or_default();
+            if let Some(prev) = state.doc.take() {
+                state.remove_reg(prev);
             }
+            if !state.add_filter(&webview, &filter, kind) {
+                return false;
+            }
+            let mut token = 0i64;
+            if unsafe { webview.add_WebResourceRequested(&handler, &mut token) }.is_ok() {
+                state.doc = Some(FilterReg { webview: webview.clone(), token, filter: filter.clone(), kind });
+                true
+            } else {
+                state.release_filter(&webview, &filter, kind);
+                false
+            }
+        });
+        if !registered || unsafe { webview.Navigate(&HSTRING::from(target.as_str())) }.is_err() {
+            VIEW_STATES.with(|states| {
+                if let Some(state) = states.borrow_mut().get_mut(&view)
+                    && let Some(prev) = state.doc.take()
+                {
+                    state.remove_reg(prev);
+                }
+            });
+            let _ = wv.load_html(html);
         }
     }
 
@@ -1102,25 +1765,51 @@ pub(crate) mod native {
 
 #[cfg(target_os = "linux")]
 pub(crate) mod native {
+    use futures::StreamExt;
+    use futures::channel::mpsc;
     use gpui::App;
     use gtk::prelude::*;
     use javascriptcore::ValueExt;
     use std::cell::{Cell, RefCell};
+    use std::collections::HashSet;
     use std::rc::Rc;
-    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex, OnceLock};
     use webkit2gtk::{SettingsExt, URIResponseExt, UserContentInjectedFrames, UserContentManagerExt, UserScript, UserScriptInjectionTime, WebResourceExt, WebViewExt};
     use wry::{WebView, WebViewBuilderExtUnix, WebViewExtUnix};
 
-    /// GTK has its own loop, so gpui's loop turns it.
-    // ponytail: polls every 16ms even when idle, drive it from GLib's fd if the wakeups matter.
+    static ACTIVE_GTK_VIEWS: AtomicUsize = AtomicUsize::new(0);
+    static GTK_WAKE: OnceLock<Mutex<Option<mpsc::UnboundedSender<()>>>> = OnceLock::new();
+    thread_local! {
+        static GTK_WINDOWS: RefCell<HashSet<usize>> = RefCell::new(HashSet::new());
+    }
+
+    fn wake_gtk() {
+        if let Some(m) = GTK_WAKE.get()
+            && let Some(tx) = m.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+        {
+            let _ = tx.unbounded_send(());
+        }
+    }
+
+    /// GTK has its own loop, so gpui's loop turns it only while at least one WebKit view exists (zero idle wakeups otherwise).
     pub fn start(cx: &mut App) {
         if let Err(e) = gtk::init() {
             tracing::warn!(target: "webviews", "gtk: {e}");
             return;
         }
+        let (tx, mut rx) = mpsc::unbounded::<()>();
+        let slot = GTK_WAKE.get_or_init(|| Mutex::new(None));
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
         cx.spawn(async move |cx| {
             loop {
-                cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
+                if ACTIVE_GTK_VIEWS.load(Ordering::Acquire) == 0 && !gtk::events_pending() {
+                    if rx.next().await.is_none() {
+                        break;
+                    }
+                } else {
+                    cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
+                }
                 while gtk::events_pending() {
                     gtk::main_iteration_do(false);
                 }
@@ -1137,6 +1826,12 @@ pub(crate) mod native {
         window.add(&vbox);
         window.show_all();
         let wv = b.build_gtk(&vbox)?;
+        let win_key = window.as_ptr() as usize;
+        let inserted = GTK_WINDOWS.with(|set| set.borrow_mut().insert(win_key));
+        if inserted {
+            ACTIVE_GTK_VIEWS.fetch_add(1, Ordering::Release);
+        }
+        wake_gtk();
         if super::wv_debug_enabled() {
             wv.webview().connect_resource_load_started(|_, resource, _| {
                 let uri = resource.uri().map(|u| u.to_string()).unwrap_or_default();
@@ -1157,10 +1852,13 @@ pub(crate) mod native {
     }
 
     /// Runs in a world of its own, so the page can't see it.
-    pub fn read_page(wv: &WebView, js: &str, done: impl Fn(String) + 'static) {
+    pub fn read_page(wv: &WebView, js: &str, done: impl FnOnce(String) + Send + 'static) {
+        let done_cell = std::cell::RefCell::new(Some(done));
         wv.webview().run_javascript_in_world(js, "nano", None::<&gtk::gio::Cancellable>, move |result| {
             let json = result.ok().and_then(|r| r.js_value()).and_then(|v| v.to_json(0));
-            done(json.map_or_else(|| "null".into(), |j| j.to_string()));
+            if let Some(cb) = done_cell.borrow_mut().take() {
+                cb(json.map_or_else(|| "null".into(), |j| j.to_string()));
+            }
         });
     }
 
@@ -1208,8 +1906,36 @@ pub(crate) mod native {
     pub fn close(wv: &WebView) {
         hide_window(wv);
         if let Some(w) = window(wv) {
+            let win_key = w.as_ptr() as usize;
+            let removed = GTK_WINDOWS.with(|set| set.borrow_mut().remove(&win_key));
+            if removed {
+                let _ = ACTIVE_GTK_VIEWS.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| Some(n.saturating_sub(1)));
+            }
             unsafe { w.destroy() };
         }
+        wake_gtk();
+    }
+
+    pub fn clear_isolated_world(_wv: &WebView) {}
+
+    pub fn clear_browsing_data(wv: &WebView, tx: futures::channel::oneshot::Sender<Result<String, String>>) {
+        let mut errs = Vec::new();
+        match wv.cookies() {
+            Ok(list) => {
+                for c in list {
+                    if let Err(e) = wv.delete_cookie(&c) {
+                        errs.push(e.to_string());
+                    }
+                }
+            }
+            Err(e) => errs.push(e.to_string()),
+        }
+        let outcome = if errs.is_empty() {
+            Ok("Cleared live WebView cookies (WKWebView manages its own disk cache).".into())
+        } else {
+            Err(format!("Failed to delete some WebView cookies: {}", errs.join("; ")))
+        };
+        let _ = tx.send(outcome);
     }
 
     pub fn prepare_image_blocker() {}
@@ -1232,7 +1958,7 @@ pub(crate) mod native {
         }
     }
 
-    pub fn load_html(wv: &WebView, html: &str, base: &str, _mime: Option<&str>) {
+    pub fn load_html(_view: i64, wv: &WebView, html: &str, base: &str, _mime: Option<&str>) {
         wv.webview().load_html(html, (!base.is_empty()).then_some(base));
     }
 
@@ -1282,7 +2008,9 @@ pub(crate) mod native {
 
     pub fn show_window(_: &WebView) {}
 
-    pub fn keep_running_hidden(_: &WebView) {}
+    pub fn keep_running_hidden(wv: &WebView) {
+        wv.webview().set_is_muted(true);
+    }
 
     /// Runs at the start of every page, in every frame.
     pub fn add_script(wv: &WebView, js: &str) {
@@ -1309,16 +2037,24 @@ pub(crate) mod native {
             let held = if action == 3 || (action == 0 && *kind == gtk::gdk::EventType::MotionNotify) { 0 } else { gtk::gdk::ModifierType::BUTTON1_MASK.bits() };
             unsafe {
                 let raw: *mut gtk::gdk::ffi::GdkEvent = event.to_glib_none_mut().0;
-                // Button and motion events share their leading fields.
-                let e = raw as *mut gtk::gdk::ffi::GdkEventButton;
-                (*e).window = window.to_glib_full();
-                (*e).send_event = 1;
-                (*e).x = x;
-                (*e).y = y;
-                (*e).x_root = x;
-                (*e).y_root = y;
-                (*e).state = held;
-                if *kind != gtk::gdk::EventType::MotionNotify {
+                if *kind == gtk::gdk::EventType::MotionNotify {
+                    let e = raw as *mut gtk::gdk::ffi::GdkEventMotion;
+                    (*e).window = window.to_glib_full();
+                    (*e).send_event = 1;
+                    (*e).x = x;
+                    (*e).y = y;
+                    (*e).x_root = x;
+                    (*e).y_root = y;
+                    (*e).state = held;
+                } else {
+                    let e = raw as *mut gtk::gdk::ffi::GdkEventButton;
+                    (*e).window = window.to_glib_full();
+                    (*e).send_event = 1;
+                    (*e).x = x;
+                    (*e).y = y;
+                    (*e).x_root = x;
+                    (*e).y_root = y;
+                    (*e).state = held;
                     (*e).button = 1;
                 }
                 gtk::gdk::ffi::gdk_event_set_device(raw, pointer.to_glib_none().0);
@@ -1329,9 +2065,28 @@ pub(crate) mod native {
     }
 }
 
-/// Where web views keep site data. A portable copy keeps it in its own folder, though macOS ignores that.
-pub fn context() -> wry::WebContext {
-    wry::WebContext::new(crate::portable::data().map(|d| d.join("webview")))
+static WEB_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+pub fn set_data_dir(dir: PathBuf) {
+    let _ = WEB_DATA_DIR.set(dir);
+}
+
+fn web_data_dir() -> Option<PathBuf> {
+    WEB_DATA_DIR.get().cloned().or_else(|| crate::portable::data().map(|d| d.join("webview")))
+}
+
+thread_local! {
+    /// Single shared WebContext so all WebViews share one browser profile and process.
+    static WEB_CONTEXT: RefCell<Option<wry::WebContext>> = const { RefCell::new(None) };
+}
+
+/// Runs `f` with the single shared `wry::WebContext` (never dropped while views remain alive).
+pub fn with_context<R>(f: impl FnOnce(&mut wry::WebContext) -> R) -> R {
+    WEB_CONTEXT.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let ctx = guard.get_or_insert_with(|| wry::WebContext::new(web_data_dir()));
+        f(ctx)
+    })
 }
 
 /// Every WebView Nano makes starts here. WebView2 refuses a second view whose browser options differ.
@@ -1358,12 +2113,9 @@ fn origin_check(rules: &[String]) -> String {
     if checks.is_empty() { "false".into() } else { checks.join(" || ") }
 }
 
-/// Runs `js`, an expression, unseen by the page's scripts, since Cloudflare asks forever once it sees a read.
-pub fn read_page(wv: &wry::WebView, js: &str, done: impl Fn(String) + Send + 'static) {
-    #[cfg(not(windows))]
+/// Runs `js`, an expression, in an isolated world unseen by the page's scripts (Cloudflare Turnstile checks main world).
+pub fn read_page(wv: &wry::WebView, js: &str, done: impl FnOnce(String) + Send + 'static) {
     native::read_page(wv, js, done);
-    #[cfg(windows)]
-    let _ = wv.evaluate_script_with_callback(js, done);
 }
 
 fn wv_debug_enabled() -> bool {
@@ -1406,6 +2158,76 @@ fn finite_touch_params(action: i64, x: f64, y: f64) -> Option<String> {
 
 const MAX_INTERCEPT_BYTES: u64 = 64 * 1024 * 1024;
 const INTERCEPT_CHUNK_BYTES: usize = 48 * 1024;
+
+#[cfg(any(windows, test))]
+fn load_html_target(base: &str) -> Option<(String, String)> {
+    let trimmed = base.trim().split('#').next()?.trim();
+    let (scheme, rest) = trimmed.split_once("://")?;
+    let scheme_lower = scheme.to_ascii_lowercase();
+    if scheme_lower != "http" && scheme_lower != "https" {
+        return None;
+    }
+    if rest.is_empty() {
+        return None;
+    }
+    let has_path = rest.contains('/') || rest.contains('?');
+    if !has_path {
+        let target = format!("{trimmed}/");
+        // Trailing slash before `*` prevents `https://example.com*` from matching `https://example.com.evil.com/`.
+        let filter = format!("{trimmed}/*");
+        return Some((target, filter));
+    }
+    let (auth_and_path, _query) = rest.split_once('?').map_or((rest, None), |(a, q)| (a, Some(q)));
+    if !auth_and_path.contains('/') {
+        let (auth, q) = rest.split_once('?')?;
+        let target = format!("{scheme}://{auth}/?{q}");
+        let filter = format!("{scheme}://{auth}/*");
+        return Some((target, filter));
+    }
+    Some((trimmed.to_string(), format!("{trimmed}*")))
+}
+
+#[cfg(any(windows, test))]
+fn matches_load_target(uri: &str, target: &str) -> bool {
+    let norm = |s: &str| {
+        let base = s.split('#').next().unwrap_or(s);
+        let Some((scheme, rest)) = base.split_once("://") else { return base.to_string() };
+        let scheme_l = scheme.to_ascii_lowercase();
+        let (auth, tail) = rest.split_once('/').map_or((rest, ""), |(a, t)| (a, t));
+        let auth_l = auth.to_ascii_lowercase();
+        let auth_norm = if scheme_l == "https" {
+            auth_l.strip_suffix(":443").unwrap_or(&auth_l)
+        } else if scheme_l == "http" {
+            auth_l.strip_suffix(":80").unwrap_or(&auth_l)
+        } else {
+            &auth_l
+        };
+        format!("{scheme_l}://{auth_norm}/{tail}")
+    };
+    norm(uri) == norm(target)
+}
+
+#[cfg(any(windows, test))]
+fn parse_cdp_eval(raw: &str, on_stale_ctx: impl FnOnce()) -> String {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return "null".into();
+    };
+    if v.get("exceptionDetails").is_some() {
+        let desc = v["exceptionDetails"]["exception"]["description"].as_str().unwrap_or("");
+        if desc.contains("Cannot find context") || desc.contains("Execution context was destroyed") {
+            on_stale_ctx();
+        }
+        return "null".into();
+    }
+    if v["error"]["code"].as_i64() == Some(-32000) || v["code"].as_i64() == Some(-32000) {
+        on_stale_ctx();
+        return "null".into();
+    }
+    match v["result"].get("value") {
+        Some(val) => serde_json::to_string(val).unwrap_or_else(|_| "null".into()),
+        None => "null".into(),
+    }
+}
 
 #[cfg(any(windows, test))]
 fn sanitize_load_mime(mime: Option<&str>) -> String {
@@ -1545,5 +2367,58 @@ mod tests {
         assert!(super::finite_touch_params(99, 1.0, 2.0).is_none());
         let ok = super::finite_touch_params(0, 12.5, 34.0).unwrap();
         assert!(ok.contains("\"mousePressed\"") && ok.contains("12.5"));
+    }
+
+    #[test]
+    fn cookie_host_and_cache_handle_ipv6_and_lru() {
+        assert_eq!(super::cookie_host_from_url("http://[::1]:8080/foo").as_deref(), Some("::1"));
+        assert_eq!(super::cookie_host_from_url("https://user:pw@Example.COM:443/a?b=1").as_deref(), Some("example.com"));
+        assert_eq!(super::cookie_host_from_url("not-a-url"), None);
+        assert_eq!(super::cookie_host_from_url("http://[::1]evil/foo"), None);
+
+        let mut cache = super::CookieCache::default();
+        let k = super::CookieKey { name: "cf_clearance".into(), domain: "example.com".into(), path: "/".into() };
+        assert!(cache.insert(k.clone(), "v1".into()));
+        assert!(!cache.insert(k.clone(), "v1".into()));
+        assert!(cache.insert(k.clone(), "v2".into()));
+        for i in 0..super::MAX_KNOWN_COOKIES {
+            let ki = super::CookieKey { name: format!("c{i}"), domain: "example.com".into(), path: "/".into() };
+            cache.insert(ki, "x".into());
+        }
+        assert_eq!(cache.len(), super::MAX_KNOWN_COOKIES);
+        assert!(cache.insert(k, "v2".into()), "oldest key should have been evicted by LRU");
+    }
+
+    #[test]
+    fn load_html_target_blocks_prefix_domain_spoofing() {
+        assert!(super::load_html_target("httpfoo://example.com").is_none());
+        let (target, filter) = super::load_html_target("https://example.com").unwrap();
+        assert_eq!(target, "https://example.com/");
+        assert_eq!(filter, "https://example.com/*");
+        assert!(super::matches_load_target("https://EXAMPLE.com/#frag", &target));
+        assert!(!super::matches_load_target("https://example.com.evil.com/", &target));
+
+        let (t2, f2) = super::load_html_target("https://example.com/reader/1").unwrap();
+        assert_eq!(f2, "https://example.com/reader/1*");
+        assert!(super::matches_load_target("https://example.com/reader/1", &t2));
+        assert!(super::matches_load_target("https://example.com:443/reader/1", &t2));
+        assert!(!super::matches_load_target("https://example.com/reader/10", &t2));
+    }
+
+    #[test]
+    fn parse_cdp_eval_handles_values_and_stale_context() {
+        let mut invalidated = false;
+        assert_eq!(super::parse_cdp_eval(r#"{"result":{"type":"boolean","value":true}}"#, || invalidated = true), "true");
+        assert!(!invalidated);
+        assert_eq!(super::parse_cdp_eval(r#"{"result":{"type":"object","value":[10,20,300,65]}}"#, || invalidated = true), "[10,20,300,65]");
+        assert_eq!(super::parse_cdp_eval(r#"{"result":{"type":"undefined"}}"#, || invalidated = true), "null");
+        assert_eq!(super::parse_cdp_eval(r#"{"exceptionDetails":{"exception":{"description":"Cannot find context with specified id"}}}"#, || invalidated = true), "null");
+        assert!(invalidated);
+        let mut inv2 = false;
+        assert_eq!(super::parse_cdp_eval(r#"{"error":{"code":-32000,"message":"stale"}}"#, || inv2 = true), "null");
+        assert!(inv2);
+        let mut inv3 = false;
+        assert_eq!(super::parse_cdp_eval(r#"{"code":-32000,"message":"top"}"#, || inv3 = true), "null");
+        assert!(inv3);
     }
 }

@@ -27,10 +27,10 @@ open class CookieManager {
     open fun acceptCookie(): Boolean = true
     open fun setAcceptThirdPartyCookies(webview: WebView, accept: Boolean) {}
     open fun acceptThirdPartyCookies(webview: WebView): Boolean = true
-    open fun hasCookies(): Boolean = true
-    open fun flush() {}
-    open fun removeAllCookies(callback: ValueCallback<Boolean>?) { callback?.onReceiveValue(false) }
-    open fun removeSessionCookies(callback: ValueCallback<Boolean>?) { callback?.onReceiveValue(false) }
+    open fun hasCookies(): Boolean = jar.hasCookies()
+    open fun flush() { jar.flush() }
+    open fun removeAllCookies(callback: ValueCallback<Boolean>?) { callback?.onReceiveValue(jar.removeAll()) }
+    open fun removeSessionCookies(callback: ValueCallback<Boolean>?) { callback?.onReceiveValue(jar.removeSessionCookies()) }
 
     companion object {
         private val instance = CookieManager()

@@ -72,6 +72,7 @@ fun main(args: Array<String>) {
     val app = Application()
     downloadsDir().deleteRecursively() // leftovers from a run that crashed before the app read them
     WebViews.wvInterceptDir().deleteRecursively()
+    BrowserFetch.cacheDir().deleteRecursively()
     val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
     Injekt.addSingleton<Application>(app)
     Injekt.addSingleton(NetworkHelper(app))
@@ -358,6 +359,7 @@ class Host {
                 BrowserFetch.add(str("url").toHttpUrl().host)
                 JsonPrimitive(true)
             }
+            "resetBrowserOnly" -> JsonPrimitive(BrowserFetch.clear())
             "settings" -> withSourceLock(sourceId()) { withActiveSource(sourceId()) { settingsOf(it) } }
             "setSetting" -> withSourceLock(sourceId()) { withActiveSource(sourceId()) { setSetting(it, str("key"), req["value"] ?: JsonNull) } }
             "cookies" -> JsonArray(Injekt.get<NetworkHelper>().cookieJar.loadForRequest(str("url").toHttpUrl()).map { JsonPrimitive("${it.name}=${it.value}") })

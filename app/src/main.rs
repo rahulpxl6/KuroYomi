@@ -343,9 +343,7 @@ impl Source {
     }
 }
 
-/// One Cloudflare solve at a time. Requests that hit the same check wait and reuse its cookie.
-// One lock for all sites. Per-host locks if two sites often challenge at once.
-static SOLVING: async_lock::Mutex<()> = async_lock::Mutex::new(());
+// Per-host challenge locks live in `challenge::host_lock` so different sites solve concurrently.
 
 pub fn set_custom_user_agent(ua: &str) {
     net::set_custom_user_agent(ua);
@@ -485,9 +483,10 @@ async fn call_raw(host: &Arc<Host>, cx: &mut AsyncApp, op: &str, params: Value) 
 async fn call_raw_inner(host: &Arc<Host>, cx: &mut AsyncApp, op: &str, params: Value) -> Result<Value, String> {
     // Per-source serialization lives in Host.kt (withSourceLock); no 30s polling needed here.
     match host.call(op, params.clone()).await {
-        Err(HostError::Challenge { .. }) => {
-            let _solving = SOLVING.lock().await;
-            // Another request may have solved it while we waited.
+        Err(HostError::Challenge { url: first_url, .. }) => {
+            let hlock = challenge::host_lock(&challenge::host_key_from_url(&first_url));
+            let _solving = hlock.lock_arc().await;
+            // Another request to this same host may have solved it while we waited.
             let (url, user_agent) = match host.call(op, params.clone()).await {
                 Err(HostError::Challenge { url, user_agent }) => (url, user_agent),
                 other => return other.map_err(|e| e.to_string()),
@@ -514,16 +513,17 @@ async fn call_raw_inner(host: &Arc<Host>, cx: &mut AsyncApp, op: &str, params: V
             let custom_ua = net::custom_user_agent();
             let effective_ua = custom_ua.unwrap_or_else(|| challenge::browser_user_agent(user_agent));
             let solved = cx.update(|cx| challenge::solve(cx, host.clone(), url.clone(), effective_ua));
-            if solved.await.unwrap_or(false) {
-                match host.call(op, params.clone()).await {
+            match solved.await {
+                Ok(Ok(true)) => match host.call(op, params.clone()).await {
                     Err(HostError::Challenge { .. }) => {
                         let _ = host.call("browserOnly", serde_json::json!({ "url": url })).await;
                         host.call(op, params).await.map_err(|e| e.to_string())
                     }
                     other => other.map_err(|e| e.to_string()),
-                }
-            } else {
-                Err("Verification was cancelled".into())
+                },
+                Ok(Ok(false)) => Err("Verification could not apply site cookies or user agent".into()),
+                Ok(Err(msg)) => Err(msg),
+                Err(_) => Err("Verification was cancelled".into()),
             }
         }
         other => other.map_err(|e| e.to_string()),
@@ -753,6 +753,9 @@ struct Root {
     lock_failures: u32,
     lock_retry_at: Option<std::time::Instant>,
     legacy_data_notice: Option<String>,
+    toast: Option<(String, bool, u64)>,
+    toast_seq: u64,
+    clearing_cookies: bool,
     host_handle: Arc<Host>,
     data_dir: PathBuf,
     root_hwnd: Option<isize>,
@@ -1231,6 +1234,9 @@ impl Root {
             lock_failures: 0,
             lock_retry_at: None,
             legacy_data_notice: LEGACY_FALLBACK_NOTE.get().cloned(),
+            toast: None,
+            toast_seq: 0,
+            clearing_cookies: false,
             host_handle,
             data_dir,
             root_hwnd: security::window_hwnd(window),
@@ -1556,12 +1562,54 @@ impl Root {
                     settings::SettingsEvent::OpenExtensions => this.show(Tab::Extensions, window, cx),
                     settings::SettingsEvent::OpenShortcuts => this.open_shortcuts(cx),
                     settings::SettingsEvent::ApplyAppIcon => app_icon::apply_to_window(window),
+                    settings::SettingsEvent::ResetBrowserOnly => {
+                        let host = this.host_handle.clone();
+                        let settings_ent = this.settings.clone();
+                        cx.spawn(async move |this, cx| {
+                            let res = host.reset_browser_only().await;
+                            let (msg, is_err) = match res {
+                                Ok(v) => {
+                                    let n = v.as_i64().unwrap_or(0);
+                                    diag::record(2, "network", &format!("Reset browser-only hosts ({n} cleared)"));
+                                    (format!("Reset {n} browser-only host/session entry(ies)."), false)
+                                }
+                                Err(e) => {
+                                    diag::record(1, "network", &format!("Reset browser-only hosts failed: {e}"));
+                                    (format!("Couldn't reset browser-only hosts: {e}"), true)
+                                }
+                            };
+                            let _ = this.update(cx, |this, cx| {
+                                if let Some(s) = &settings_ent {
+                                    s.update(cx, |s, cx| s.set_maint_note(msg.clone(), cx));
+                                }
+                                this.show_toast(msg, is_err, cx);
+                            });
+                        })
+                        .detach();
+                    }
                 }));
                 self.settings = Some(settings);
             }
             _ => {}
         }
         cx.notify();
+    }
+
+    fn show_toast(&mut self, msg: String, is_error: bool, cx: &mut Context<Self>) {
+        self.toast_seq = self.toast_seq.wrapping_add(1);
+        let seq = self.toast_seq;
+        self.toast = Some((msg, is_error, seq));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.toast.as_ref().is_some_and(|(_, _, s)| *s == seq) {
+                    this.toast = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn open_manga(&mut self, ev: &OpenManga, window: &mut Window, cx: &mut Context<Self>) {
@@ -1980,14 +2028,44 @@ impl Root {
             }))
             .on_action(cx.listener(|this, _: &ClearHostCookies, _, cx| {
                 if this.locked {
+                    if let Some(s) = &this.settings {
+                        s.update(cx, |s, cx| s.set_cookie_note("Unlock the app before clearing cookies.".into(), false, cx));
+                    }
                     return;
                 }
+                if this.clearing_cookies {
+                    return;
+                }
+                this.clearing_cookies = true;
                 let host = this.host_handle.clone();
-                let wv_dir = this.data_dir.join("EBWebView");
-                cx.spawn(async move |_, _| {
-                    let _ = host.clear_cookies().await;
-                    let _ = std::fs::remove_dir_all(&wv_dir);
-                    diag::record(2, "privacy", "Cleared extension cookies and WebView data");
+                let data_dir = this.data_dir.clone();
+                let settings_ent = this.settings.clone();
+                if let Some(s) = &settings_ent {
+                    s.update(cx, |s, cx| s.set_cookie_note("Clearing cookies & WebView data…".into(), true, cx));
+                }
+                // Suppress WebView->Host cookie sync while clearing, and clear WebView2 *before*
+                // host.clear_cookies() destroys BrowserFetch views (prevents aborted clear & resurrection).
+                let clear_guard = webviews::begin_cookie_clear();
+                let wv_rx = webviews::clear_browsing_data(cx, &data_dir);
+                cx.spawn(async move |this, cx| {
+                    let wv_res = wv_rx.await.unwrap_or_else(|_| Err("WebView clear task ended unexpectedly".into()));
+                    let host_res = host.clear_cookies().await;
+                    let (msg, is_err) = match (host_res, wv_res) {
+                        (Ok(_), Ok(wv_msg)) => (format!("Cleared host cookies; {wv_msg}"), false),
+                        (Ok(_), Err(we)) => (format!("Cleared host cookies; {we}"), true),
+                        (Err(he), Ok(wv_msg)) => (format!("Host cookie clear failed ({he}); {wv_msg}"), true),
+                        (Err(he), Err(we)) => (format!("Host cookie clear failed ({he}); {we}"), true),
+                    };
+                    diag::record(if is_err { 1 } else { 2 }, "privacy", &msg);
+                    let _ = this.update(cx, |this, cx| {
+                        webviews::clear_known_cookies(cx);
+                        drop(clear_guard);
+                        this.clearing_cookies = false;
+                        if let Some(s) = &settings_ent {
+                            s.update(cx, |s, cx| s.set_cookie_note(msg.clone(), false, cx));
+                        }
+                        this.show_toast(msg, is_err, cx);
+                    });
                 })
                 .detach();
             }))
@@ -2120,6 +2198,43 @@ impl Root {
                                 .h(u(26.))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.legacy_data_notice = None;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            })
+            .when_some(self.toast.clone(), |d, (note, is_err, _)| {
+                let bottom_px = if self.library.read(cx).checking().is_some() { 76. } else { 20. };
+                d.child(
+                    div()
+                        .id("app-toast")
+                        .absolute()
+                        .right(u(20.))
+                        .bottom(u(bottom_px))
+                        .max_w(u(420.))
+                        .px(u(14.))
+                        .py(u(10.))
+                        .rounded(u(8.))
+                        .bg(rgb(theme::surface()))
+                        .border_1()
+                        .border_color(rgb(if is_err { 0xC94A4A } else { theme::line() }))
+                        .shadow_lg()
+                        .flex()
+                        .items_center()
+                        .gap(u(10.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(u(12.))
+                                .text_color(rgb(theme::body()))
+                                .child(note),
+                        )
+                        .child(
+                            ui::action_button("app-toast-dismiss", "Dismiss", ui::ButtonTone::Secondary)
+                                .h(u(24.))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.toast = None;
                                     cx.notify();
                                 })),
                         ),
@@ -2573,6 +2688,7 @@ fn main() {
         load_fonts(cx);
         fonts::load(cx);
         downloads::init(cx);
+        webviews::set_data_dir(data_dir.join("webview"));
         webviews::start(cx, host.clone());
         #[cfg(target_os = "macos")]
         macro_rules! shortcut {
@@ -2642,8 +2758,8 @@ fn main() {
         if let Ok(url) = std::env::var("NANO_CHALLENGE_TEST") {
             let host = host.clone();
             cx.spawn(async move |cx| {
-                let ua = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
-                let solved = cx.update(|cx| challenge::solve(cx, host, url, ua.into())).await;
+                let ua = challenge::browser_user_agent(String::new());
+                let solved = cx.update(|cx| challenge::solve(cx, host, url, ua)).await;
                 tracing::info!(target: "challenge", "challenge solved: {solved:?}");
             })
             .detach();

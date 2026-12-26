@@ -16,16 +16,54 @@ pub fn url() -> Option<String> {
     Some(URL.lock().unwrap_or_else(|e| e.into_inner()).clone()).filter(|u| !u.is_empty())
 }
 
+/// Parses `base` into a `host:port` string suitable for `to_socket_addrs()`, handling IPv6 literals and userinfo.
+fn parse_solver_hostport(base: &str) -> Option<String> {
+    let trimmed = base.trim();
+    let (default_port, after_scheme) = if let Some(r) = trimmed.strip_prefix("https://").or_else(|| trimmed.strip_prefix("HTTPS://")) {
+        (443u16, r)
+    } else if let Some(r) = trimmed.strip_prefix("http://").or_else(|| trimmed.strip_prefix("HTTP://")) {
+        (80u16, r)
+    } else {
+        (80u16, trimmed)
+    };
+    let authority = after_scheme.split(['/', '?', '#']).next()?;
+    let hostport = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp).trim();
+    if hostport.is_empty() {
+        return None;
+    }
+    if let Some(rest) = hostport.strip_prefix('[') {
+        let (addr, tail) = rest.split_once(']')?;
+        if addr.is_empty() {
+            return None;
+        }
+        if tail.is_empty() {
+            return Some(format!("[{addr}]:{default_port}"));
+        }
+        let port = tail.strip_prefix(':')?;
+        if port.is_empty() || port.parse::<u16>().is_err() {
+            return None;
+        }
+        return Some(format!("[{addr}]:{port}"));
+    }
+    if let Some((host, port)) = hostport.rsplit_once(':') {
+        if host.is_empty() || host.contains(':') || port.parse::<u16>().is_err() {
+            return None;
+        }
+        Some(format!("{host}:{port}"))
+    } else {
+        Some(format!("{hostport}:{default_port}"))
+    }
+}
+
 /// Checks that something is listening. Byparr's /health runs a whole solve, so it's too slow for this.
 pub fn running(base: &str) -> bool {
-    let default_port = if base.starts_with("https://") { 443 } else { 80 };
-    let hostport = base.split("://").nth(1).unwrap_or(base).split('/').next().unwrap_or_default();
-    let hostport = if hostport.contains(':') { hostport.to_string() } else { format!("{hostport}:{default_port}") };
-    hostport
-        .to_socket_addrs()
-        .ok()
-        .and_then(|mut a| a.next())
-        .is_some_and(|addr| TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok())
+    let Some(hostport) = parse_solver_hostport(base) else {
+        return false;
+    };
+    let Ok(addrs) = hostport.to_socket_addrs() else {
+        return false;
+    };
+    addrs.into_iter().any(|addr| TcpStream::connect_timeout(&addr, Duration::from_millis(1500)).is_ok())
 }
 
 #[derive(Debug)]
@@ -64,8 +102,9 @@ fn parse(status: u16, v: &Value) -> Result<Solved, String> {
     let user_agent = s["userAgent"].as_str().filter(|u| !u.is_empty()).ok_or("Solver: no user agent")?.to_string();
     let now = crate::store::now_ms() / 1000;
     let cookies = s["cookies"].as_array().into_iter().flatten().filter_map(|c| set_cookie(c, now)).collect::<Vec<_>>();
-    if !cookies.iter().any(|c| c.starts_with("cf_clearance=")) {
-        return Err("Solver: no cf_clearance cookie".into());
+    // Accept non-Cloudflare cookies (e.g. DDoS-Guard `__ddg*` or session tokens) as long as cookies were returned.
+    if cookies.is_empty() {
+        return Err("Solver: no cookies returned".into());
     }
     Ok(Solved { cookies, user_agent })
 }
@@ -107,5 +146,24 @@ mod tests {
         assert_eq!(solved.cookies[1], "sid=1; Domain=example.com; Path=/");
         assert!(parse(408, &json!({ "detail": "Timed out" })).unwrap_err().contains("Timed out"));
         assert!(parse(200, &json!({ "status": "ok", "solution": { "userAgent": "x", "cookies": [] } })).is_err());
+
+        // Non-cf_clearance solutions (e.g. DDoS-Guard) must be accepted.
+        let ddos = json!({ "status": "ok", "solution": {
+            "userAgent": "Mozilla/5.0 Chrome/142.0.0.0",
+            "cookies": [{ "name": "__ddg1_", "value": "tok", "domain": "example.com", "path": "/" }]
+        }});
+        let s2 = parse(200, &ddos).unwrap();
+        assert_eq!(s2.cookies[0], "__ddg1_=tok; Domain=example.com; Path=/");
+    }
+
+    #[test]
+    fn parses_ipv6_and_userinfo_solver_urls() {
+        assert_eq!(parse_solver_hostport("http://[::1]:8191/v1").as_deref(), Some("[::1]:8191"));
+        assert_eq!(parse_solver_hostport("http://[::1]/").as_deref(), Some("[::1]:80"));
+        assert_eq!(parse_solver_hostport("https://[::1]").as_deref(), Some("[::1]:443"));
+        assert_eq!(parse_solver_hostport("https://user:pass@solver.example.com/path").as_deref(), Some("solver.example.com:443"));
+        assert_eq!(parse_solver_hostport("http://127.0.0.1:8191"), Some("127.0.0.1:8191".into()));
+        assert_eq!(parse_solver_hostport("http://[::1]:bad"), None);
+        assert_eq!(parse_solver_hostport("http://"), None);
     }
 }

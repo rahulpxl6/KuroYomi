@@ -19,6 +19,7 @@ pub enum SettingsEvent {
     OpenExtensions,
     OpenShortcuts,
     ApplyAppIcon,
+    ResetBrowserOnly,
 }
 
 impl EventEmitter<SettingsEvent> for Settings {}
@@ -337,6 +338,7 @@ const SETTING_INDEX: &[(&str, &str, SettingsPage)] = &[
     ("Clear non-library DB", "cleanup database cache", SettingsPage::Advanced),
     ("Reset reader overrides", "per-series reader defaults", SettingsPage::Advanced),
     ("Refresh covers", "clear refetch artwork", SettingsPage::Advanced),
+    ("Reset browser-only hosts", "cloudflare browser fetch reset webview fallback", SettingsPage::Advanced),
     ("App folders", "data downloads local fonts open", SettingsPage::Advanced),
     // About
     ("Version & build", "kuroyomi license mpl github upstream", SettingsPage::About),
@@ -414,6 +416,7 @@ pub struct Settings {
     last_md_rt: String,
     md_note: String,
     cookie_note: String,
+    clearing_cookies: bool,
     qr_open: bool,
     qr_import_input: Entity<TextInput>,
     qr_note: String,
@@ -747,6 +750,7 @@ impl Settings {
             last_md_rt,
             md_note: String::new(),
             cookie_note: String::new(),
+            clearing_cookies: false,
             qr_open: false,
             qr_import_input,
             qr_note: String::new(),
@@ -757,6 +761,17 @@ impl Settings {
             scroll: Default::default(),
             font_scroll: Default::default(),
         }
+    }
+
+    pub fn set_cookie_note(&mut self, msg: String, clearing: bool, cx: &mut Context<Self>) {
+        self.cookie_note = msg;
+        self.clearing_cookies = clearing;
+        cx.notify();
+    }
+
+    pub fn set_maint_note(&mut self, msg: String, cx: &mut Context<Self>) {
+        self.maint_note = msg;
+        cx.notify();
     }
 
     fn go_to(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
@@ -4519,9 +4534,10 @@ impl Settings {
             |p, v| p.allow_unredacted_logs = !v,
         );
         let armed_cookies = self.confirm_maint == Some("cookies");
+        let clearing_cookies = self.clearing_cookies;
         let clear_cookies_row = row(
             "Cookies & WebView data",
-            "Wipes extension host cookies, per-site User-Agents, OkHttp cache and WebView2 data.",
+            "Wipes extension host cookies, per-site User-Agents, browser-only hosts, OkHttp cache and WebView2 data.",
             div()
                 .flex()
                 .flex_wrap()
@@ -4531,17 +4547,27 @@ impl Settings {
                 .child(
                     ui::action_button_compact(
                         "clear-cookies-btn",
-                        if armed_cookies { "Confirm clear?" } else { "Clear cookies" },
-                        if armed_cookies { ButtonTone::Danger } else { ButtonTone::Secondary },
+                        if clearing_cookies {
+                            "Clearing…"
+                        } else if armed_cookies {
+                            "Confirm clear?"
+                        } else {
+                            "Clear cookies"
+                        },
+                        if armed_cookies && !clearing_cookies { ButtonTone::Danger } else { ButtonTone::Secondary },
                     )
                     .on_click(cx.listener(|this, _, window, cx| {
+                        if this.clearing_cookies {
+                            return;
+                        }
                         if this.confirm_maint != Some("cookies") {
                             this.confirm_maint = Some("cookies");
                             return cx.notify();
                         }
                         this.confirm_maint = None;
+                        this.clearing_cookies = true;
+                        this.cookie_note = "Clearing cookies & WebView data…".into();
                         window.dispatch_action(Box::new(crate::ClearHostCookies), cx);
-                        this.cookie_note = "Cookies & WebView cache cleared.".into();
                         cx.notify();
                     })),
                 ),
@@ -4818,6 +4844,19 @@ impl Settings {
                                 let count = this.store.update(cx, |s, cx| s.reset_reader_overrides(cx));
                                 this.maint_note = format!("Reset per-series reader settings on {count} series.");
                             }
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        ui::action_button_compact(
+                            "maint-reset-browser-only",
+                            "Reset browser-only hosts",
+                            ButtonTone::Secondary,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.confirm_maint = None;
+                            this.maint_note = "Resetting browser-only hosts…".into();
+                            cx.emit(SettingsEvent::ResetBrowserOnly);
                             cx.notify();
                         })),
                     )
