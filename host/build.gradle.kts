@@ -59,7 +59,9 @@ application {
     applicationDefaultJvmArgs = listOf(
         // Bitmap and Canvas use AWT, which mustn't open a window or a Dock icon.
         "-Djava.awt.headless=true",
-        "-Xmx64m", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1", "-Xss256k",
+        "-Xms16m", "-Xmx96m", "-XX:+UseSerialGC",
+        "-XX:MinHeapFreeRatio=15", "-XX:MaxHeapFreeRatio=35",
+        "-XX:TieredStopAtLevel=1", "-Xss512k",
         "-XX:ReservedCodeCacheSize=24m", "-XX:MaxMetaspaceSize=96m",
     )
 }

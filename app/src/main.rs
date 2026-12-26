@@ -2563,7 +2563,11 @@ fn main() {
     theme::set_pure_black(first.prefs().pure_black);
     theme::apply(&first.prefs().theme, &first.prefs().accent);
     fonts::choose(&first.prefs().fonts);
-    let heap_mb = first.prefs().host_heap_mb.unwrap_or_else(host::auto_heap_mb);
+    let heap_mb = first
+        .prefs()
+        .host_heap_mb
+        .unwrap_or_else(host::auto_heap_mb)
+        .max(host::MIN_HEAP_MB);
     let _ = host::LAUNCH_HEAP_MB.set(heap_mb);
     let host = match Host::spawn(&host::host_bin(), &data_dir.join("host"), heap_mb) {
         Ok(h) => h,

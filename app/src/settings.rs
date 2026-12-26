@@ -3760,7 +3760,7 @@ impl Settings {
                 })),
         );
 
-        let chosen = prefs.host_heap_mb;
+        let chosen = prefs.host_heap_mb.map(|m| m.max(crate::host::MIN_HEAP_MB));
         let auto = crate::host::auto_heap_mb();
         let effective = chosen.unwrap_or(auto);
         let restart = crate::host::LAUNCH_HEAP_MB.get().is_some_and(|m| *m != effective);

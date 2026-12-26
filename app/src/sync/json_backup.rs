@@ -561,7 +561,7 @@ impl Store {
                     parsed.download_page_concurrency = parsed.download_page_concurrency.clamp(1, 16);
                     parsed.data_saver_quality = parsed.data_saver_quality.clamp(10, 100);
                     parsed.app_lock_idle_mins = parsed.app_lock_idle_mins.min(24 * 60);
-                    parsed.host_heap_mb = parsed.host_heap_mb.map(|mb| mb.clamp(64, 4096));
+                    parsed.host_heap_mb = parsed.host_heap_mb.map(|mb| mb.clamp(crate::host::MIN_HEAP_MB, 4096));
                     self.edit_prefs_direct(|p| *p = parsed);
                     meta_changed = true;
                 }
