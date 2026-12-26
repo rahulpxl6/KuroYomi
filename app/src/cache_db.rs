@@ -23,21 +23,37 @@ CREATE TABLE IF NOT EXISTS anilist_recs (
 ";
 
 fn connect(path: &Path) -> rusqlite::Result<Connection> {
+    let existed = path.is_file() && std::fs::metadata(path).is_ok_and(|m| m.len() > 0);
     let conn = Connection::open(path)?;
-    conn.busy_timeout(Duration::from_secs(2))?;
+    conn.busy_timeout(Duration::from_millis(5000))?;
+    // Must run before `journal_mode = WAL`, which writes page 1 and locks in auto_vacuum = 0.
+    if !existed {
+        conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+    }
     let _: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
+    conn.pragma_update(None, "journal_size_limit", 67_108_864i64)?;
     // 0 is a file made before layouts were numbered, which is layout 1.
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    let mut rebuilt = false;
     if version != 0 && version != VERSION {
         let tables: Vec<String> = conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
         for t in tables {
             let escaped = t.replace('"', "\"\"");
             conn.execute_batch(&format!("DROP TABLE IF EXISTS \"{escaped}\""))?;
         }
+        rebuilt = true;
     }
     conn.execute_batch(SCHEMA)?;
     conn.pragma_update(None, "user_version", VERSION)?;
+    if rebuilt {
+        let av: i64 = conn.query_row("PRAGMA auto_vacuum", [], |r| r.get(0))?;
+        if av != 2 {
+            conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+            conn.execute_batch("VACUUM;")?;
+        }
+    }
+    let _ = conn.execute_batch("PRAGMA optimize;");
     Ok(conn)
 }
 
@@ -92,7 +108,7 @@ pub fn checkpoint_and_close() {
     if let Ok(mut slot) = CONN.lock()
         && let Some(conn) = slot.take()
     {
-        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        let _ = conn.execute_batch("PRAGMA optimize; PRAGMA wal_checkpoint(TRUNCATE);");
     }
 }
 
@@ -124,10 +140,26 @@ mod tests {
         assert_eq!(conn.query_row("SELECT count(*) FROM pages", [], |r| r.get::<_, i64>(0)).unwrap(), 1, "the old rows went with the old table");
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         assert_eq!(version, VERSION);
+        let busy: i64 = conn.query_row("PRAGMA busy_timeout", [], |r| r.get(0)).unwrap();
+        let limit: i64 = conn.query_row("PRAGMA journal_size_limit", [], |r| r.get(0)).unwrap();
+        assert_eq!(busy, 5000);
+        assert_eq!(limit, 67_108_864);
         drop(conn);
         assert!(connect(&path).is_ok(), "a file already at this layout opens as it is");
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+        // Brand-new cache DB uses INCREMENTAL auto_vacuum.
+        let fresh = std::env::temp_dir().join(format!("nano-cache-fresh-{}.db", std::process::id()));
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", fresh.display()));
+        }
+        let fc = connect(&fresh).unwrap();
+        let av: i64 = fc.query_row("PRAGMA auto_vacuum", [], |r| r.get(0)).unwrap();
+        assert_eq!(av, 2);
+        drop(fc);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", fresh.display()));
         }
     }
 

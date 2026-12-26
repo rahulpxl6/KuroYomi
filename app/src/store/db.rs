@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 type Chapters = Arc<Vec<Value>>;
@@ -82,6 +83,112 @@ const MIGRATIONS: &[&str] = &[
     WHERE sc.kind != 0;
     ",
     "ALTER TABLE categories ADD COLUMN modified INTEGER NOT NULL DEFAULT 0;",
+    // L2.1.1: enforce category uniqueness, split sync category snapshots for real FK, and add missing query indexes.
+    "
+    WITH dup_uids AS (
+        SELECT id, ROW_NUMBER() OVER (PARTITION BY uid ORDER BY pos, id) AS rn
+        FROM categories
+        WHERE uid != 0
+    )
+    UPDATE categories SET uid = 0 WHERE id IN (SELECT id FROM dup_uids WHERE rn > 1);
+
+    WITH dup_names AS (
+        SELECT id, ROW_NUMBER() OVER (PARTITION BY name COLLATE NOCASE ORDER BY pos, id) AS rn
+        FROM categories
+    )
+    UPDATE categories SET name = name || ' (' || id || ')' WHERE id IN (SELECT id FROM dup_names WHERE rn > 1);
+
+    CREATE UNIQUE INDEX IF NOT EXISTS categories_uid ON categories(uid) WHERE uid != 0;
+    CREATE UNIQUE INDEX IF NOT EXISTS categories_name_nocase ON categories(name COLLATE NOCASE);
+
+    CREATE TABLE IF NOT EXISTS sent_categories (
+        key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE,
+        kind INTEGER NOT NULL,
+        pos INTEGER NOT NULL,
+        category INTEGER NOT NULL,
+        PRIMARY KEY (key, kind, pos)
+    ) WITHOUT ROWID;
+    INSERT OR IGNORE INTO sent_categories (key, kind, pos, category)
+    SELECT key, kind, pos, category FROM series_categories WHERE kind != 0;
+
+    CREATE TABLE series_categories_new (
+        key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE,
+        kind INTEGER NOT NULL CHECK (kind = 0),
+        pos INTEGER NOT NULL,
+        category INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+        PRIMARY KEY (key, kind, pos)
+    ) WITHOUT ROWID;
+    INSERT INTO series_categories_new (key, kind, pos, category)
+    SELECT key, kind, pos, category FROM series_categories
+    WHERE kind = 0 AND category IN (SELECT id FROM categories);
+    DROP TABLE series_categories;
+    ALTER TABLE series_categories_new RENAME TO series_categories;
+    CREATE INDEX IF NOT EXISTS series_categories_category ON series_categories(category);
+
+    CREATE TABLE IF NOT EXISTS read_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, url TEXT NOT NULL, chapter_url TEXT NOT NULL, chapter_name TEXT NOT NULL, page INTEGER NOT NULL, pages INTEGER NOT NULL, at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS reading_sessions (
+        day TEXT NOT NULL, series_key TEXT NOT NULL, seconds INTEGER NOT NULL, pages INTEGER NOT NULL, chapters INTEGER NOT NULL, PRIMARY KEY (day, series_key)) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS saved_searches (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, name TEXT NOT NULL, query TEXT NOT NULL, filters_json TEXT NOT NULL, created_at INTEGER NOT NULL);
+
+    CREATE INDEX IF NOT EXISTS read_events_series_at ON read_events(source, url, chapter_url, at DESC);
+    CREATE INDEX IF NOT EXISTS reading_sessions_series ON reading_sessions(series_key);
+    CREATE INDEX IF NOT EXISTS saved_searches_source_at ON saved_searches(source, created_at DESC);
+    CREATE INDEX IF NOT EXISTS series_lib_source ON series(in_library, source);
+    CREATE INDEX IF NOT EXISTS series_read_at ON series(read_at DESC);
+    ",
+    // L2.1.3: merge reader_prefs, reader_prefs_ext, and reader_prefs_ext2 into one table.
+    "
+    CREATE TABLE IF NOT EXISTS reader_prefs (
+        key TEXT PRIMARY KEY REFERENCES series(key) ON DELETE CASCADE,
+        mode TEXT NOT NULL DEFAULT '', double_page INTEGER, shift_pages INTEGER, page_gap INTEGER,
+        bg TEXT NOT NULL DEFAULT '', scale TEXT NOT NULL DEFAULT '', column_w INTEGER
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS reader_prefs_ext (
+        key TEXT PRIMARY KEY REFERENCES series(key) ON DELETE CASCADE,
+        crop_borders INTEGER, split_wide INTEGER, side_padding INTEGER, warm_strength INTEGER
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS reader_prefs_ext2 (
+        key TEXT PRIMARY KEY REFERENCES series(key) ON DELETE CASCADE,
+        page_layout TEXT NOT NULL DEFAULT '', rotate_wide INTEGER
+    ) WITHOUT ROWID;
+
+    CREATE TABLE reader_prefs_new (
+        key TEXT PRIMARY KEY REFERENCES series(key) ON DELETE CASCADE,
+        mode TEXT NOT NULL DEFAULT '', double_page INTEGER, shift_pages INTEGER, page_gap INTEGER,
+        bg TEXT NOT NULL DEFAULT '', scale TEXT NOT NULL DEFAULT '', column_w INTEGER,
+        crop_borders INTEGER, split_wide INTEGER, side_padding INTEGER, warm_strength INTEGER,
+        page_layout TEXT NOT NULL DEFAULT '', rotate_wide INTEGER
+    ) WITHOUT ROWID;
+
+    INSERT INTO reader_prefs_new (
+        key, mode, double_page, shift_pages, page_gap, bg, scale, column_w,
+        crop_borders, split_wide, side_padding, warm_strength, page_layout, rotate_wide
+    )
+    SELECT
+        k.key,
+        COALESCE(r.mode, ''), r.double_page, r.shift_pages, r.page_gap,
+        COALESCE(r.bg, ''), COALESCE(r.scale, ''), r.column_w,
+        e.crop_borders, e.split_wide, e.side_padding, e.warm_strength,
+        COALESCE(e2.page_layout, ''), e2.rotate_wide
+    FROM (
+        SELECT key FROM reader_prefs
+        UNION
+        SELECT key FROM reader_prefs_ext
+        UNION
+        SELECT key FROM reader_prefs_ext2
+    ) k
+    LEFT JOIN reader_prefs r ON r.key = k.key
+    LEFT JOIN reader_prefs_ext e ON e.key = k.key
+    LEFT JOIN reader_prefs_ext2 e2 ON e2.key = k.key
+    WHERE k.key IN (SELECT key FROM series);
+
+    DROP TABLE reader_prefs_ext2;
+    DROP TABLE reader_prefs_ext;
+    DROP TABLE reader_prefs;
+    ALTER TABLE reader_prefs_new RENAME TO reader_prefs;
+    ",
 ];
 
 const SCHEMA: &str = "
@@ -90,12 +197,16 @@ CREATE TABLE IF NOT EXISTS setting_items (key TEXT NOT NULL, sub TEXT NOT NULL, 
 CREATE TABLE IF NOT EXISTS fonts (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS repos (pos INTEGER PRIMARY KEY, url TEXT NOT NULL, name TEXT NOT NULL, key TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS categories (id INTEGER PRIMARY KEY, pos INTEGER NOT NULL UNIQUE, name TEXT NOT NULL, sort INTEGER NOT NULL UNIQUE, flags INTEGER NOT NULL, uid INTEGER NOT NULL, version INTEGER NOT NULL, modified INTEGER NOT NULL DEFAULT 0);
+CREATE UNIQUE INDEX IF NOT EXISTS categories_uid ON categories(uid) WHERE uid != 0;
+CREATE UNIQUE INDEX IF NOT EXISTS categories_name_nocase ON categories(name COLLATE NOCASE);
 CREATE TABLE IF NOT EXISTS trackers (tracker INTEGER PRIMARY KEY, access TEXT NOT NULL, refresh TEXT NOT NULL, expires INTEGER NOT NULL, user TEXT NOT NULL, user_id INTEGER NOT NULL, score_format TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS series (
     key TEXT PRIMARY KEY, pos INTEGER NOT NULL, source TEXT NOT NULL, source_name TEXT NOT NULL, manga TEXT NOT NULL,
     in_library INTEGER NOT NULL, added_at INTEGER NOT NULL, scanlators_chosen INTEGER NOT NULL, independent_chapters INTEGER NOT NULL,
     history_cleared_at INTEGER NOT NULL, read_url TEXT, read_name TEXT, read_page INTEGER, read_pages INTEGER, read_at INTEGER);
 CREATE INDEX IF NOT EXISTS series_pos ON series(pos);
+CREATE INDEX IF NOT EXISTS series_lib_source ON series(in_library, source);
+CREATE INDEX IF NOT EXISTS series_read_at ON series(read_at DESC);
 CREATE TABLE IF NOT EXISTS chapters (key TEXT PRIMARY KEY REFERENCES series(key) ON DELETE CASCADE, list TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS hidden_scanlators (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, pos INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (key, pos)) WITHOUT ROWID;
 -- kind 0 is the series itself, 1 and 2 what the two sync files last saw, so the tables below hold all three.
@@ -103,7 +214,9 @@ CREATE TABLE IF NOT EXISTS sent (key TEXT NOT NULL REFERENCES series(key) ON DEL
 CREATE TABLE IF NOT EXISTS marks (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, kind INTEGER NOT NULL, chapter TEXT NOT NULL, read INTEGER NOT NULL, PRIMARY KEY (key, kind, chapter)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS bookmarks (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, kind INTEGER NOT NULL, chapter TEXT NOT NULL, PRIMARY KEY (key, kind, chapter)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS chapter_progress (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, chapter TEXT NOT NULL, page INTEGER NOT NULL, pages INTEGER NOT NULL, PRIMARY KEY (key, chapter)) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS series_categories (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, kind INTEGER NOT NULL, pos INTEGER NOT NULL, category INTEGER NOT NULL, PRIMARY KEY (key, kind, pos)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS series_categories (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, kind INTEGER NOT NULL CHECK (kind = 0), pos INTEGER NOT NULL, category INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE, PRIMARY KEY (key, kind, pos)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS series_categories_category ON series_categories(category);
+CREATE TABLE IF NOT EXISTS sent_categories (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, kind INTEGER NOT NULL, pos INTEGER NOT NULL, category INTEGER NOT NULL, PRIMARY KEY (key, kind, pos)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS sent_category_orders (
     key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE,
     kind INTEGER NOT NULL,
@@ -116,20 +229,23 @@ CREATE TABLE IF NOT EXISTS tracks (
     media_id INTEGER NOT NULL, url TEXT NOT NULL, title TEXT NOT NULL, last_read REAL NOT NULL, total INTEGER NOT NULL, score REAL NOT NULL, status INTEGER NOT NULL,
     started INTEGER NOT NULL, finished INTEGER NOT NULL, private INTEGER NOT NULL, PRIMARY KEY (key, kind, pos)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS reader_prefs (
-    key TEXT PRIMARY KEY REFERENCES series(key) ON DELETE CASCADE, mode TEXT NOT NULL, double_page INTEGER, shift_pages INTEGER, page_gap INTEGER, bg TEXT NOT NULL, scale TEXT NOT NULL, column_w INTEGER) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS reader_prefs_ext (
-    key TEXT PRIMARY KEY REFERENCES series(key) ON DELETE CASCADE, crop_borders INTEGER, split_wide INTEGER, side_padding INTEGER, warm_strength INTEGER) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS reader_prefs_ext2 (
-    key TEXT PRIMARY KEY REFERENCES series(key) ON DELETE CASCADE, page_layout TEXT NOT NULL DEFAULT '', rotate_wide INTEGER) WITHOUT ROWID;
+    key TEXT PRIMARY KEY REFERENCES series(key) ON DELETE CASCADE,
+    mode TEXT NOT NULL DEFAULT '', double_page INTEGER, shift_pages INTEGER, page_gap INTEGER,
+    bg TEXT NOT NULL DEFAULT '', scale TEXT NOT NULL DEFAULT '', column_w INTEGER,
+    crop_borders INTEGER, split_wide INTEGER, side_padding INTEGER, warm_strength INTEGER,
+    page_layout TEXT NOT NULL DEFAULT '', rotate_wide INTEGER) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS read_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, url TEXT NOT NULL, chapter_url TEXT NOT NULL, chapter_name TEXT NOT NULL, page INTEGER NOT NULL, pages INTEGER NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS read_events_at ON read_events(at DESC);
+CREATE INDEX IF NOT EXISTS read_events_series_at ON read_events(source, url, chapter_url, at DESC);
 CREATE TABLE IF NOT EXISTS reading_sessions (
     day TEXT NOT NULL, series_key TEXT NOT NULL, seconds INTEGER NOT NULL, pages INTEGER NOT NULL, chapters INTEGER NOT NULL, PRIMARY KEY (day, series_key)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS reading_sessions_series ON reading_sessions(series_key);
 CREATE TABLE IF NOT EXISTS series_overrides (
     key TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', author TEXT NOT NULL DEFAULT '', artist TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '', genre TEXT NOT NULL DEFAULT '', status INTEGER, cover_path TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '') WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS saved_searches (
     id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, name TEXT NOT NULL, query TEXT NOT NULL, filters_json TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS saved_searches_source_at ON saved_searches(source, created_at DESC);
 ";
 
 /// What a series row looks like on disk, so a save can skip what hasn't changed.
@@ -784,7 +900,7 @@ fn write_series(tx: &Transaction, key: &str, pos: usize, s: &Series) -> Res<()> 
         read.map(|p| p.pages as i64),
         read.map(|p| p.at),
     ])?;
-    for table in ["hidden_scanlators", "sent", "marks", "bookmarks", "chapter_progress", "series_categories", "sent_category_orders", "tracks", "reader_prefs", "reader_prefs_ext", "reader_prefs_ext2"] {
+    for table in ["hidden_scanlators", "sent", "marks", "bookmarks", "chapter_progress", "series_categories", "sent_categories", "sent_category_orders", "tracks", "reader_prefs"] {
         tx.prepare_cached(&format!("DELETE FROM {table} WHERE key = ?1"))?.execute([key])?;
     }
     let mut hidden = tx.prepare_cached("INSERT INTO hidden_scanlators(key, pos, name) VALUES(?1, ?2, ?3)")?;
@@ -795,6 +911,7 @@ fn write_series(tx: &Transaction, key: &str, pos: usize, s: &Series) -> Res<()> 
     let mut mark = tx.prepare_cached("INSERT INTO marks(key, kind, chapter, read) VALUES(?1, ?2, ?3, ?4)")?;
     let mut bookmark = tx.prepare_cached("INSERT INTO bookmarks(key, kind, chapter) VALUES(?1, ?2, ?3)")?;
     let mut category = tx.prepare_cached("INSERT INTO series_categories(key, kind, pos, category) VALUES(?1, ?2, ?3, ?4)")?;
+    let mut sent_category = tx.prepare_cached("INSERT INTO sent_categories(key, kind, pos, category) VALUES(?1, ?2, ?3, ?4)")?;
     let mut category_order = tx.prepare_cached(
         "INSERT INTO sent_category_orders(key, kind, pos, category_order) VALUES(?1, ?2, ?3, ?4)"
     )?;
@@ -823,7 +940,11 @@ fn write_series(tx: &Transaction, key: &str, pos: usize, s: &Series) -> Res<()> 
             bookmark.execute(params![key, v.kind, chapter])?;
         }
         for (i, c) in v.categories.iter().enumerate() {
-            category.execute(params![key, v.kind, i as i64, c])?;
+            if v.kind == 0 {
+                category.execute(params![key, v.kind, i as i64, c])?;
+            } else {
+                sent_category.execute(params![key, v.kind, i as i64, c])?;
+            }
         }
         for (i, t) in v.tracks.iter().enumerate() {
             track.execute(params![key, v.kind, i as i64, t.tracker, t.library_id, t.media_id, t.url, t.title, t.last_read as f64, t.total, t.score as f64, t.status, t.started, t.finished, t.private])?;
@@ -835,7 +956,10 @@ fn write_series(tx: &Transaction, key: &str, pos: usize, s: &Series) -> Res<()> 
     }
     if let Some(r) = s.reader.as_ref().filter(|r| !r.is_empty()) {
         tx.prepare_cached(
-            "INSERT INTO reader_prefs(key, mode, double_page, shift_pages, page_gap, bg, scale, column_w) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO reader_prefs(
+                key, mode, double_page, shift_pages, page_gap, bg, scale, column_w,
+                crop_borders, split_wide, side_padding, warm_strength, page_layout, rotate_wide
+            ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         )?
         .execute(params![
             key,
@@ -846,25 +970,13 @@ fn write_series(tx: &Transaction, key: &str, pos: usize, s: &Series) -> Res<()> 
             r.bg,
             r.scale,
             r.column_w.map(i64::from),
+            r.crop_borders.map(i64::from),
+            r.split_wide.map(i64::from),
+            r.side_padding.map(i64::from),
+            r.warm_strength.map(i64::from),
+            r.page_layout,
+            r.rotate_wide.map(i64::from),
         ])?;
-        if r.crop_borders.is_some() || r.split_wide.is_some() || r.side_padding.is_some() || r.warm_strength.is_some() {
-            tx.prepare_cached(
-                "INSERT INTO reader_prefs_ext(key, crop_borders, split_wide, side_padding, warm_strength) VALUES(?1, ?2, ?3, ?4, ?5)",
-            )?
-            .execute(params![
-                key,
-                r.crop_borders.map(i64::from),
-                r.split_wide.map(i64::from),
-                r.side_padding.map(i64::from),
-                r.warm_strength.map(i64::from),
-            ])?;
-        }
-        if !r.page_layout.is_empty() || r.rotate_wide.is_some() {
-            tx.prepare_cached(
-                "INSERT INTO reader_prefs_ext2(key, page_layout, rotate_wide) VALUES(?1, ?2, ?3)",
-            )?
-            .execute(params![key, r.page_layout, r.rotate_wide.map(i64::from)])?;
-        }
     }
     Ok(())
 }
@@ -898,8 +1010,29 @@ fn write_group(tx: &Transaction, group: &str, d: &Data, preserved: &HashMap<Stri
             }
         }
         "categories" => {
-            tx.execute("DELETE FROM categories", [])?;
-            let mut put = tx.prepare_cached("INSERT INTO categories(id, pos, name, sort, flags, uid, version, modified) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)")?;
+            // Upsert instead of DELETE-all so ON DELETE CASCADE never wipes surviving series_categories rows.
+            let keep: HashSet<i64> = d.categories.iter().map(|c| c.id).collect();
+            let existing: Vec<i64> = tx
+                .prepare("SELECT id FROM categories")?
+                .query_map([], |r| r.get(0))?
+                .collect::<Result<_, _>>()?;
+            let mut del = tx.prepare_cached("DELETE FROM categories WHERE id = ?1")?;
+            for id in &existing {
+                if !keep.contains(id) {
+                    del.execute(params![id])?;
+                }
+            }
+            let min_ord: i64 = tx.query_row("SELECT COALESCE(MIN(MIN(pos, sort)), 0) FROM categories", [], |r| r.get(0))?;
+            let park_base = min_ord.min(0) - 1;
+            let mut park = tx.prepare_cached("UPDATE categories SET pos = ?2, sort = ?2, name = ?3, uid = 0 WHERE id = ?1")?;
+            for (idx, id) in existing.iter().filter(|id| keep.contains(id)).enumerate() {
+                let slot = park_base - idx as i64;
+                park.execute(params![id, slot, format!("\u{1}tmp\u{1}{id}")])?;
+            }
+            let mut put = tx.prepare_cached(
+                "INSERT INTO categories(id, pos, name, sort, flags, uid, version, modified) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT(id) DO UPDATE SET pos = excluded.pos, name = excluded.name, sort = excluded.sort, flags = excluded.flags, uid = excluded.uid, version = excluded.version, modified = excluded.modified",
+            )?;
             for (i, c) in d.categories.iter().enumerate() {
                 put.execute(params![c.id, i as i64, c.name, c.order, c.flags, c.uid, c.version, c.modified])?;
             }
@@ -939,20 +1072,42 @@ fn group_hashes(d: &Data) -> [(&'static str, u64); 4] {
     ]
 }
 
-/// Whether a newer Nano wrote this library, so this one can't read it.
+/// Whether a newer Nano wrote this library, so this one can't read it. Opens read-only.
 pub fn too_new(path: &Path) -> bool {
-    let read = |c: Connection| c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0));
-    path.exists() && Connection::open(path).and_then(read).is_ok_and(|v| v > FIRST + MIGRATIONS.len() as i64)
+    if !path.is_file() {
+        return false;
+    }
+    let Ok(conn) = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) else {
+        return false;
+    };
+    let _ = conn.busy_timeout(Duration::from_secs(2));
+    conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+        .is_ok_and(|v| v > FIRST + MIGRATIONS.len() as i64)
+}
+
+fn pre_migration_backup_path(path: &Path, from_version: i64) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".pre-v{from_version}.bak"));
+    path.with_file_name(name)
 }
 
 /// Brings a file up to the latest layout, or creates it. A file from another Nano is refused rather than guessed at.
-fn prepare(conn: &mut Connection, steps: &[&str]) -> Res<()> {
+fn prepare(conn: &mut Connection, db_path: Option<&Path>, steps: &[&str]) -> Res<()> {
     let latest = FIRST + steps.len() as i64;
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     let tables: i64 = conn.query_row("SELECT count(*) FROM sqlite_master WHERE type = 'table'", [], |r| r.get(0))?;
-    if tables > 0 {
+    if tables == 0 {
+        conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+    } else {
         if !(FIRST..=latest).contains(&version) {
             return Err(format!("this library is laid out for another version of Nano (layout {version}, this one reads {FIRST} to {latest})").into());
+        }
+        if version < latest
+            && let Some(path) = db_path
+            && path.is_file()
+        {
+            let snap = pre_migration_backup_path(path, version);
+            backup(path, &snap)?;
         }
         for (i, sql) in steps.iter().enumerate() {
             let to = FIRST + 1 + i as i64;
@@ -968,6 +1123,14 @@ fn prepare(conn: &mut Connection, steps: &[&str]) -> Res<()> {
     tx.execute_batch(SCHEMA)?;
     tx.pragma_update(None, "user_version", latest)?;
     tx.commit()?;
+    if tables > 0 {
+        let av: i64 = conn.query_row("PRAGMA auto_vacuum", [], |r| r.get(0))?;
+        if av != 2 {
+            conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+            conn.execute_batch("VACUUM;")?;
+        }
+    }
+    let _ = conn.execute_batch("PRAGMA optimize;");
     Ok(())
 }
 
@@ -985,7 +1148,7 @@ impl Db {
     pub fn checkpoint_and_close(&mut self) {
         self.closed = true;
         if let Some(conn) = self.conn.take() {
-            let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+            let _ = conn.execute_batch("PRAGMA optimize; PRAGMA wal_checkpoint(TRUNCATE);");
         }
     }
 
@@ -994,13 +1157,26 @@ impl Db {
             return Err("database is closed for shutdown".into());
         }
         if self.conn.is_none() {
+            let existed = self.path.is_file() && std::fs::metadata(&self.path).is_ok_and(|m| m.len() > 0);
             let mut conn = Connection::open(&self.path)?;
+            conn.busy_timeout(Duration::from_millis(5000))?;
+            // Must run before `journal_mode = WAL`, which writes page 1 and locks in auto_vacuum = 0.
+            if !existed {
+                conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+            }
             let _: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
             conn.pragma_update(None, "synchronous", "NORMAL")?;
             conn.pragma_update(None, "foreign_keys", "ON")?;
             conn.pragma_update(None, "cache_size", -16384i64)?;
             conn.pragma_update(None, "temp_store", "MEMORY")?;
-            prepare(&mut conn, MIGRATIONS)?;
+            conn.pragma_update(None, "journal_size_limit", 67_108_864i64)?;
+            if existed {
+                let verdict: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+                if verdict != "ok" {
+                    return Err(format!("database integrity check failed: {verdict}").into());
+                }
+            }
+            prepare(&mut conn, Some(&self.path), MIGRATIONS)?;
             self.conn = Some(conn);
         }
         Ok(self.conn.as_mut().unwrap())
@@ -1131,6 +1307,12 @@ impl Db {
                 p.categories.push(category);
             }
         }
+        for row in conn.prepare("SELECT key, kind, category FROM sent_categories ORDER BY key, kind, pos")?.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))? {
+            let (key, kind, category) = row?;
+            if let Some(p) = index.get(key.as_str()).and_then(|&i| part(&mut data.series[i], kind)) {
+                p.categories.push(category);
+            }
+        }
         for row in conn.prepare("SELECT key, kind, category_order FROM sent_category_orders ORDER BY key, kind, pos")?.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?,)))? {
             let (key, kind, category_order) = row?;
 
@@ -1177,7 +1359,11 @@ impl Db {
             }
         }
         for row in conn
-            .prepare("SELECT key, mode, double_page, shift_pages, page_gap, bg, scale, column_w FROM reader_prefs")?
+            .prepare(
+                "SELECT key, mode, double_page, shift_pages, page_gap, bg, scale, column_w,
+                        crop_borders, split_wide, side_padding, warm_strength, page_layout, rotate_wide
+                 FROM reader_prefs",
+            )?
             .query_map([], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
@@ -1189,12 +1375,12 @@ impl Db {
                         bg: r.get(5)?,
                         scale: r.get(6)?,
                         column_w: r.get::<_, Option<i64>>(7)?.map(|v| v.max(0) as u32),
-                        crop_borders: None,
-                        split_wide: None,
-                        side_padding: None,
-                        warm_strength: None,
-                        page_layout: String::new(),
-                        rotate_wide: None,
+                        crop_borders: r.get::<_, Option<i64>>(8)?.map(|v| v != 0),
+                        split_wide: r.get::<_, Option<i64>>(9)?.map(|v| v != 0),
+                        side_padding: r.get::<_, Option<i64>>(10)?.map(|v| v.max(0) as u32),
+                        warm_strength: r.get::<_, Option<i64>>(11)?.map(|v| v.max(0) as u32),
+                        page_layout: r.get(12)?,
+                        rotate_wide: r.get::<_, Option<i64>>(13)?.map(|v| v != 0),
                     },
                 ))
             })?
@@ -1202,44 +1388,6 @@ impl Db {
             let (key, rp) = row?;
             if let Some(&i) = index.get(key.as_str()) {
                 data.series[i].reader = Some(rp);
-            }
-        }
-        for row in conn
-            .prepare("SELECT key, crop_borders, split_wide, side_padding, warm_strength FROM reader_prefs_ext")?
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, Option<i64>>(1)?.map(|v| v != 0),
-                    r.get::<_, Option<i64>>(2)?.map(|v| v != 0),
-                    r.get::<_, Option<i64>>(3)?.map(|v| v.max(0) as u32),
-                    r.get::<_, Option<i64>>(4)?.map(|v| v.max(0) as u32),
-                ))
-            })?
-        {
-            let (key, crop_borders, split_wide, side_padding, warm_strength) = row?;
-            if let Some(&i) = index.get(key.as_str()) {
-                let rp = data.series[i].reader.get_or_insert_with(ReaderPrefs::default);
-                rp.crop_borders = crop_borders;
-                rp.split_wide = split_wide;
-                rp.side_padding = side_padding;
-                rp.warm_strength = warm_strength;
-            }
-        }
-        for row in conn
-            .prepare("SELECT key, page_layout, rotate_wide FROM reader_prefs_ext2")?
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, Option<i64>>(2)?.map(|v| v != 0),
-                ))
-            })?
-        {
-            let (key, page_layout, rotate_wide) = row?;
-            if let Some(&i) = index.get(key.as_str()) {
-                let rp = data.series[i].reader.get_or_insert_with(ReaderPrefs::default);
-                rp.page_layout = page_layout;
-                rp.rotate_wide = rotate_wide;
             }
         }
         let mut saved = HashMap::new();
@@ -2290,13 +2438,13 @@ mod tests {
         let steps = ["ALTER TABLE series ADD COLUMN note TEXT NOT NULL DEFAULT 'none'", "CREATE INDEX series_source ON series(source)"];
         let mut conn = Connection::open(&path).unwrap();
         conn.pragma_update(None, "user_version", FIRST).unwrap();
-        prepare(&mut conn, &steps).unwrap();
+        prepare(&mut conn, None, &steps).unwrap();
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         assert_eq!(version, FIRST + 2);
         let note: String = conn.query_row("SELECT note FROM series", [], |r| r.get(0)).unwrap();
         assert_eq!(note, "none", "old rows get the default");
         assert_eq!(conn.query_row("SELECT count(*) FROM marks", [], |r| r.get::<_, i64>(0)).unwrap(), 6, "the other tables are untouched");
-        prepare(&mut conn, &steps).unwrap();
+        prepare(&mut conn, None, &steps).unwrap();
         let again: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         assert_eq!(again, FIRST + 2, "a second launch runs nothing");
     }
@@ -2308,7 +2456,7 @@ mod tests {
         let mut conn = Connection::open(&path).unwrap();
         conn.pragma_update(None, "user_version", FIRST).unwrap();
         let steps = ["ALTER TABLE series ADD COLUMN half TEXT; ALTER TABLE nothing_here ADD COLUMN x TEXT"];
-        assert!(prepare(&mut conn, &steps).is_err());
+        assert!(prepare(&mut conn, None, &steps).is_err());
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         assert_eq!(version, FIRST, "still the old layout");
         assert!(conn.query_row("SELECT half FROM series", [], |r| r.get::<_, String>(0)).is_err(), "and the first half of the step was undone");
@@ -2320,9 +2468,9 @@ mod tests {
         Db::new(path.clone()).save(full()).unwrap();
         let mut conn = Connection::open(&path).unwrap();
         conn.pragma_update(None, "user_version", FIRST + 5).unwrap();
-        assert!(prepare(&mut conn, &[]).is_err(), "newer than this Nano knows");
+        assert!(prepare(&mut conn, None, &[]).is_err(), "newer than this Nano knows");
         conn.pragma_update(None, "user_version", 0).unwrap();
-        assert!(prepare(&mut conn, &[]).is_err(), "the unnumbered layout from before layout 2");
+        assert!(prepare(&mut conn, None, &[]).is_err(), "the unnumbered layout from before layout 2");
     }
 
     #[test]
@@ -2414,5 +2562,183 @@ mod tests {
         assert!(!db.preserved_secrets.contains_key("webdav_pass"));
         assert!(db.preserved_secrets.contains_key("tracker:1:access"));
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn pragmas_indexes_constraints_and_pre_migration_backup_work() {
+        let d = dir("l211-pragmas");
+        let path = d.join("library.db");
+        let mut db = Db::new(path.clone());
+        db.save(full()).unwrap();
+        let conn = db.open().unwrap();
+        let busy: i64 = conn.query_row("PRAGMA busy_timeout", [], |r| r.get(0)).unwrap();
+        let limit: i64 = conn.query_row("PRAGMA journal_size_limit", [], |r| r.get(0)).unwrap();
+        let av: i64 = conn.query_row("PRAGMA auto_vacuum", [], |r| r.get(0)).unwrap();
+        assert_eq!(busy, 5000);
+        assert_eq!(limit, 67_108_864);
+        assert_eq!(av, 2, "fresh DB uses INCREMENTAL auto_vacuum");
+        for idx in [
+            "categories_uid",
+            "categories_name_nocase",
+            "series_categories_category",
+            "read_events_series_at",
+            "reading_sessions_series",
+            "saved_searches_source_at",
+            "series_lib_source",
+            "series_read_at",
+        ] {
+            let found: i64 = conn
+                .query_row("SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = ?1", [idx], |r| r.get(0))
+                .unwrap();
+            assert_eq!(found, 1, "missing index {idx}");
+        }
+        let fk: (String, String, String, String) = conn
+            .prepare("SELECT \"table\", \"from\", \"to\", on_delete FROM pragma_foreign_key_list('series_categories')")
+            .unwrap()
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.0 == "categories")
+            .expect("missing FK to categories");
+        assert_eq!(fk, ("categories".into(), "category".into(), "id".into(), "CASCADE".into()));
+        // Duplicate uid = 0 allowed; duplicate non-zero uid and case-insensitive duplicate name rejected.
+        conn.execute("INSERT INTO categories(id, pos, name, sort, flags, uid, version, modified) VALUES(10, 10, 'Alpha', 10, 0, 0, 0, 0)", []).unwrap();
+        conn.execute("INSERT INTO categories(id, pos, name, sort, flags, uid, version, modified) VALUES(11, 11, 'Beta', 11, 0, 0, 0, 0)", []).unwrap();
+        assert!(conn.execute("INSERT INTO categories(id, pos, name, sort, flags, uid, version, modified) VALUES(12, 12, 'alpha', 12, 0, 99, 0, 0)", []).is_err());
+        assert!(conn.execute("INSERT INTO categories(id, pos, name, sort, flags, uid, version, modified) VALUES(13, 13, 'Gamma', 13, 0, 3, 0, 0)", []).is_err());
+        // Orphan kind=0 rejected by FK.
+        assert!(conn.execute("INSERT INTO series_categories(key, kind, pos, category) VALUES('9\u{1}/full', 0, 9, 999)", []).is_err());
+        db.checkpoint_and_close();
+
+        // Category reorder/swap/rename keeps series_categories intact; deleting a category cascades only that category.
+        let mut db = Db::new(path.clone());
+        let mut loaded = db.load().unwrap().unwrap();
+        loaded.categories.push(Category { id: 20, name: "SwapA".into(), order: 20, flags: 0, uid: 200, version: 1, modified: 0 });
+        loaded.categories.push(Category { id: 21, name: "SwapB".into(), order: 21, flags: 0, uid: 201, version: 1, modified: 0 });
+        loaded.series[0].categories = vec![2, 20];
+        db.save(loaded.clone()).unwrap();
+        loaded.categories.swap(0, 1);
+        let (a_idx, b_idx) = (
+            loaded.categories.iter().position(|c| c.id == 20).unwrap(),
+            loaded.categories.iter().position(|c| c.id == 21).unwrap(),
+        );
+        loaded.categories[a_idx].name = "SwapB".into();
+        loaded.categories[b_idx].name = "SwapA".into();
+        loaded.categories[a_idx].order = 21;
+        loaded.categories[b_idx].order = 20;
+        loaded.categories[a_idx].uid = 201;
+        loaded.categories[b_idx].uid = 200;
+        db.save_groups(&loaded).unwrap();
+        let back = Db::new(path.clone()).load().unwrap().unwrap();
+        assert_eq!(back.series[0].categories, vec![2, 20], "category swap/rename must not cascade-wipe memberships");
+        // Verify sent_categories kept non-existent remote category IDs from sync snapshots.
+        assert_eq!(back.series[0].sync.as_ref().unwrap().sent.categories, vec![11, 12]);
+        assert_eq!(back.series[0].sync1.as_ref().unwrap().sent.categories, vec![21, 22]);
+        // Deleting a category removes its series_categories rows via FK cascade.
+        let mut del_db = Db::new(path.clone());
+        let mut del = del_db.load().unwrap().unwrap();
+        del.categories.retain(|c| c.id != 20);
+        del_db.save_groups(&del).unwrap();
+        let remaining: Vec<i64> = del_db
+            .open()
+            .unwrap()
+            .prepare("SELECT category FROM series_categories ORDER BY pos")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(remaining, vec![2]);
+
+        // layout2 migration creates pre-migration snapshot backup and converts auto_vacuum to INCREMENTAL.
+        let l2 = layout_2();
+        let mut l2_db = Db::new(l2.clone());
+        let _ = l2_db.load().unwrap().unwrap();
+        assert!(l2.with_file_name("library.db.pre-v2.bak").is_file());
+        let l2_av: i64 = l2_db.open().unwrap().query_row("PRAGMA auto_vacuum", [], |r| r.get(0)).unwrap();
+        assert_eq!(l2_av, 2);
+
+        // Startup quick_check rejects corrupt DB.
+        let bad = dir("corrupt-open").join("library.db");
+        std::fs::write(&bad, vec![0xBAu8; 4096]).unwrap();
+        assert!(Db::new(bad).load().is_err());
+    }
+
+    #[test]
+    fn layout_8_migrates_category_dups_orphans_and_merged_reader_prefs() {
+        let path = dir("v8-migrate").join("library.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.pragma_update(None, "auto_vacuum", "NONE").unwrap();
+        conn.execute_batch(
+            "CREATE TABLE settings (key TEXT PRIMARY KEY, value);
+             CREATE TABLE setting_items (key TEXT NOT NULL, sub TEXT NOT NULL, pos INTEGER NOT NULL, value, PRIMARY KEY (key, sub, pos)) WITHOUT ROWID;
+             CREATE TABLE fonts (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE repos (pos INTEGER PRIMARY KEY, url TEXT NOT NULL, name TEXT NOT NULL, key TEXT NOT NULL);
+             CREATE TABLE categories (id INTEGER PRIMARY KEY, pos INTEGER NOT NULL UNIQUE, name TEXT NOT NULL, sort INTEGER NOT NULL UNIQUE, flags INTEGER NOT NULL, uid INTEGER NOT NULL, version INTEGER NOT NULL, modified INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE trackers (tracker INTEGER PRIMARY KEY, access TEXT NOT NULL, refresh TEXT NOT NULL, expires INTEGER NOT NULL, user TEXT NOT NULL, user_id INTEGER NOT NULL, score_format TEXT NOT NULL DEFAULT '');
+             CREATE TABLE series (key TEXT PRIMARY KEY, pos INTEGER NOT NULL, source TEXT NOT NULL, source_name TEXT NOT NULL, manga TEXT NOT NULL, in_library INTEGER NOT NULL, added_at INTEGER NOT NULL, scanlators_chosen INTEGER NOT NULL, independent_chapters INTEGER NOT NULL, history_cleared_at INTEGER NOT NULL, read_url TEXT, read_name TEXT, read_page INTEGER, read_pages INTEGER, read_at INTEGER);
+             CREATE TABLE chapters (key TEXT PRIMARY KEY REFERENCES series(key) ON DELETE CASCADE, list TEXT NOT NULL);
+             CREATE TABLE hidden_scanlators (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, pos INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (key, pos)) WITHOUT ROWID;
+             CREATE TABLE sent (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, kind INTEGER NOT NULL, in_library INTEGER NOT NULL, read_url TEXT, read_page INTEGER, read_at INTEGER, PRIMARY KEY (key, kind)) WITHOUT ROWID;
+             CREATE TABLE marks (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, kind INTEGER NOT NULL, chapter TEXT NOT NULL, read INTEGER NOT NULL, PRIMARY KEY (key, kind, chapter)) WITHOUT ROWID;
+             CREATE TABLE bookmarks (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, kind INTEGER NOT NULL, chapter TEXT NOT NULL, PRIMARY KEY (key, kind, chapter)) WITHOUT ROWID;
+             CREATE TABLE chapter_progress (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, chapter TEXT NOT NULL, page INTEGER NOT NULL, pages INTEGER NOT NULL, PRIMARY KEY (key, chapter)) WITHOUT ROWID;
+             CREATE TABLE series_categories (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, kind INTEGER NOT NULL, pos INTEGER NOT NULL, category INTEGER NOT NULL, PRIMARY KEY (key, kind, pos)) WITHOUT ROWID;
+             CREATE TABLE sent_category_orders (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, kind INTEGER NOT NULL, pos INTEGER NOT NULL, category_order INTEGER NOT NULL, PRIMARY KEY (key, kind, pos)) WITHOUT ROWID;
+             CREATE TABLE tracks (key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE, kind INTEGER NOT NULL, pos INTEGER NOT NULL, tracker INTEGER NOT NULL, library_id INTEGER NOT NULL, media_id INTEGER NOT NULL, url TEXT NOT NULL, title TEXT NOT NULL, last_read REAL NOT NULL, total INTEGER NOT NULL, score REAL NOT NULL, status INTEGER NOT NULL, started INTEGER NOT NULL, finished INTEGER NOT NULL, private INTEGER NOT NULL, PRIMARY KEY (key, kind, pos)) WITHOUT ROWID;
+             CREATE TABLE reader_prefs (key TEXT PRIMARY KEY REFERENCES series(key) ON DELETE CASCADE, mode TEXT NOT NULL, double_page INTEGER, shift_pages INTEGER, page_gap INTEGER, bg TEXT NOT NULL, scale TEXT NOT NULL, column_w INTEGER) WITHOUT ROWID;
+             CREATE TABLE reader_prefs_ext (key TEXT PRIMARY KEY REFERENCES series(key) ON DELETE CASCADE, crop_borders INTEGER, split_wide INTEGER, side_padding INTEGER, warm_strength INTEGER) WITHOUT ROWID;
+             CREATE TABLE reader_prefs_ext2 (key TEXT PRIMARY KEY REFERENCES series(key) ON DELETE CASCADE, page_layout TEXT NOT NULL DEFAULT '', rotate_wide INTEGER) WITHOUT ROWID;
+             CREATE TABLE read_events (id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, url TEXT NOT NULL, chapter_url TEXT NOT NULL, chapter_name TEXT NOT NULL, page INTEGER NOT NULL, pages INTEGER NOT NULL, at INTEGER NOT NULL);
+             CREATE TABLE reading_sessions (day TEXT NOT NULL, series_key TEXT NOT NULL, seconds INTEGER NOT NULL, pages INTEGER NOT NULL, chapters INTEGER NOT NULL, PRIMARY KEY (day, series_key)) WITHOUT ROWID;
+             CREATE TABLE series_overrides (key TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', author TEXT NOT NULL DEFAULT '', artist TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '', genre TEXT NOT NULL DEFAULT '', status INTEGER, cover_path TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '') WITHOUT ROWID;
+             CREATE TABLE saved_searches (id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, name TEXT NOT NULL, query TEXT NOT NULL, filters_json TEXT NOT NULL, created_at INTEGER NOT NULL);
+
+             INSERT INTO categories VALUES(1, 0, 'Action', 0, 0, 77, 1, 0);
+             INSERT INTO categories VALUES(2, 1, 'action', 1, 0, 77, 1, 0);
+             INSERT INTO categories VALUES(3, 2, 'Drama', 2, 0, 0, 1, 0);
+             INSERT INTO series VALUES('1\u{1}/a', 0, '1', 'S', '{\"url\":\"/a\",\"title\":\"A\"}', 1, 1, 0, 0, 0, NULL, NULL, NULL, NULL, NULL);
+             INSERT INTO series VALUES('1\u{1}/b', 1, '1', 'S', '{\"url\":\"/b\",\"title\":\"B\"}', 1, 1, 0, 0, 0, NULL, NULL, NULL, NULL, NULL);
+             INSERT INTO series VALUES('1\u{1}/c', 2, '1', 'S', '{\"url\":\"/c\",\"title\":\"C\"}', 1, 1, 0, 0, 0, NULL, NULL, NULL, NULL, NULL);
+             INSERT INTO sent VALUES('1\u{1}/a', 1, 1, NULL, NULL, NULL);
+             INSERT INTO series_categories VALUES('1\u{1}/a', 0, 0, 1);
+             INSERT INTO series_categories VALUES('1\u{1}/a', 0, 1, 999);
+             INSERT INTO series_categories VALUES('1\u{1}/a', 1, 0, 88);
+             INSERT INTO reader_prefs VALUES('1\u{1}/a', 'rtl', 1, 0, 6, 'black', 'width', 900);
+             INSERT INTO reader_prefs_ext VALUES('1\u{1}/a', 1, 0, 12, 35);
+             INSERT INTO reader_prefs_ext2 VALUES('1\u{1}/a', 'double', 1);
+             INSERT INTO reader_prefs_ext VALUES('1\u{1}/b', 1, NULL, 8, NULL);
+             INSERT INTO reader_prefs_ext2 VALUES('1\u{1}/c', 'auto', 1);
+             PRAGMA user_version = 8;",
+        )
+        .unwrap();
+        drop(conn);
+
+        let mut db = Db::new(path.clone());
+        let loaded = db.load().unwrap().unwrap();
+        assert!(path.with_file_name("library.db.pre-v8.bak").is_file());
+        assert_eq!(loaded.categories[0].name, "Action");
+        assert_eq!(loaded.categories[0].uid, 77);
+        assert_eq!(loaded.categories[1].name, "action (2)");
+        assert_eq!(loaded.categories[1].uid, 0);
+        assert_eq!(loaded.series[0].categories, vec![1], "orphan kind=0 pruned");
+        assert_eq!(loaded.series[0].sync.as_ref().unwrap().sent.categories, vec![88], "kind=1 snapshot preserved in sent_categories");
+        let ra = loaded.series[0].reader.as_ref().unwrap();
+        assert_eq!((ra.mode.as_str(), ra.double_page, ra.shift_pages, ra.page_gap, ra.bg.as_str(), ra.scale.as_str(), ra.column_w), ("rtl", Some(true), Some(false), Some(6), "black", "width", Some(900)));
+        assert_eq!((ra.crop_borders, ra.split_wide, ra.side_padding, ra.warm_strength, ra.page_layout.as_str(), ra.rotate_wide), (Some(true), Some(false), Some(12), Some(35), "double", Some(true)));
+        let rb = loaded.series[1].reader.as_ref().unwrap();
+        assert_eq!((rb.mode.as_str(), rb.crop_borders, rb.side_padding), ("", Some(true), Some(8)));
+        let rc = loaded.series[2].reader.as_ref().unwrap();
+        assert_eq!((rc.page_layout.as_str(), rc.rotate_wide), ("auto", Some(true)));
+
+        let check = db.open().unwrap();
+        assert_eq!(check.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 10);
+        assert_eq!(check.query_row("PRAGMA auto_vacuum", [], |r| r.get::<_, i64>(0)).unwrap(), 2);
+        let old_ext: i64 = check
+            .query_row("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('reader_prefs_ext', 'reader_prefs_ext2')", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(old_ext, 0);
     }
 }
