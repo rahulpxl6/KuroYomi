@@ -459,12 +459,6 @@ pub struct Db {
     preserved_secrets: HashMap<String, String>,
 }
 
-fn hash(s: &str) -> u64 {
-    let mut h = DefaultHasher::new();
-    s.hash(&mut h);
-    h.finish()
-}
-
 /// A row key per series, counting repeats so two with the same source and url, or none, both survive.
 fn keys(series: &[Series]) -> Vec<String> {
     let mut seen: HashMap<String, usize> = HashMap::new();
@@ -1690,14 +1684,153 @@ fn write_group(tx: &Transaction, group: &str, d: &Data, preserved: &HashMap<Stri
     Ok(())
 }
 
-/// What each group would write, hashed, so a save can tell which groups changed.
+fn hash_sql(h: &mut DefaultHasher, v: &Sql) {
+    match v {
+        Sql::Null => 0u8.hash(h),
+        Sql::Integer(i) => {
+            1u8.hash(h);
+            i.hash(h);
+        }
+        Sql::Real(f) => {
+            2u8.hash(h);
+            f.to_bits().hash(h);
+        }
+        Sql::Text(t) => {
+            3u8.hash(h);
+            t.hash(h);
+        }
+        Sql::Blob(b) => {
+            4u8.hash(h);
+            b.hash(h);
+        }
+    }
+}
+
+/// Typed zero-allocation group hashes — never formats plaintext secrets with `{:?}`.
 fn group_hashes(d: &Data) -> [(&'static str, u64); 4] {
+    let mut sh = DefaultHasher::new();
+    let s = settings(d);
+    s.scalars.len().hash(&mut sh);
+    for (k, v) in &s.scalars {
+        k.hash(&mut sh);
+        hash_sql(&mut sh, v);
+    }
+    s.items.len().hash(&mut sh);
+    for (k, sub, pos, v) in &s.items {
+        k.hash(&mut sh);
+        sub.hash(&mut sh);
+        pos.hash(&mut sh);
+        hash_sql(&mut sh, v);
+    }
+    s.fonts.hash(&mut sh);
+
+    let mut rh = DefaultHasher::new();
+    d.repos.len().hash(&mut rh);
+    for r in &d.repos {
+        r.url.hash(&mut rh);
+        r.name.hash(&mut rh);
+        r.key.hash(&mut rh);
+    }
+
+    let mut ch = DefaultHasher::new();
+    d.categories.len().hash(&mut ch);
+    for c in &d.categories {
+        c.id.hash(&mut ch);
+        c.name.hash(&mut ch);
+        c.order.hash(&mut ch);
+        c.flags.hash(&mut ch);
+        c.uid.hash(&mut ch);
+        c.version.hash(&mut ch);
+        c.modified.hash(&mut ch);
+    }
+
+    let mut th = DefaultHasher::new();
+    d.trackers.len().hash(&mut th);
+    for (id, l) in &d.trackers {
+        id.hash(&mut th);
+        l.access.hash(&mut th);
+        l.refresh.hash(&mut th);
+        l.expires.hash(&mut th);
+        l.user.hash(&mut th);
+        l.user_id.hash(&mut th);
+        l.score_format.hash(&mut th);
+    }
+
     [
-        ("settings", hash(&format!("{:?}", settings(d)))),
-        ("repos", hash(&format!("{:?}", d.repos))),
-        ("categories", hash(&format!("{:?}", d.categories))),
-        ("trackers", hash(&format!("{:?}", d.trackers))),
+        ("settings", sh.finish()),
+        ("repos", rh.finish()),
+        ("categories", ch.finish()),
+        ("trackers", th.finish()),
     ]
+}
+
+/// Opens a dedicated read-only WAL-compatible connection for non-blocking async queries.
+pub fn open_readonly(path: &Path) -> Res<Connection> {
+    let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    conn.busy_timeout(Duration::from_millis(5000))?;
+    conn.pragma_update(None, "query_only", "ON")?;
+    conn.pragma_update(None, "temp_store", "MEMORY")?;
+    Ok(conn)
+}
+
+pub fn load_chapters_conn(conn: &Connection, key: &str) -> Res<Chapters> {
+    let series_id: i64 = conn.query_row("SELECT id FROM series WHERE key = ?1", [key], |r| r.get(0))?;
+    let mut stmt = conn.prepare_cached(
+        "SELECT url, name, chapter_number, scanlator, date_upload, memo, extra
+         FROM chapters WHERE series_id = ?1 ORDER BY pos",
+    )?;
+    let rows = stmt.query_map([series_id], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, Option<String>>(1)?,
+            r.get::<_, Option<f64>>(2)?,
+            r.get::<_, Option<String>>(3)?,
+            r.get::<_, Option<i64>>(4)?,
+            r.get::<_, Option<String>>(5)?,
+            r.get::<_, Option<String>>(6)?,
+        ))
+    })?;
+    let mut list = Vec::new();
+    for row in rows {
+        let (url, name, num, scanlator, date, memo, extra) = row?;
+        list.push(decode_chapter(url, name, num, scanlator, date, memo, extra)?);
+    }
+    Ok(Arc::new(list))
+}
+
+pub fn read_events_conn(conn: &Connection, limit: usize) -> Res<Vec<ReadEvent>> {
+    let rows = conn
+        .prepare_cached("SELECT id, source, url, chapter_url, chapter_name, page, pages, at FROM read_events ORDER BY at DESC LIMIT ?1")?
+        .query_map(params![limit as i64], |r| {
+            Ok(ReadEvent {
+                id: r.get(0)?,
+                source: r.get(1)?,
+                url: r.get(2)?,
+                chapter_url: r.get(3)?,
+                chapter_name: r.get(4)?,
+                page: r.get::<_, i64>(5)?.max(0) as usize,
+                pages: r.get::<_, i64>(6)?.max(0) as usize,
+                at: r.get(7)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+pub fn session_stats_conn(conn: &Connection) -> Res<Vec<SessionStat>> {
+    let rows = conn
+        .prepare_cached("SELECT day, series_key, seconds, pages, chapters FROM reading_sessions ORDER BY day DESC")?
+        .query_map([], |r| {
+            Ok(SessionStat {
+                day: r.get(0)?,
+                series_key: r.get(1)?,
+                seconds: r.get::<_, i64>(2)?.max(0) as u64,
+                pages: r.get::<_, i64>(3)?.max(0) as u64,
+                chapters: r.get::<_, i64>(4)?.max(0) as u64,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
 }
 
 /// Whether a newer Nano wrote this library, so this one can't read it. Opens read-only.
@@ -2060,6 +2193,10 @@ fn prepare(conn: &mut Connection, db_path: Option<&Path>, steps: &[&str]) -> Res
 impl Db {
     pub fn new(path: PathBuf) -> Self {
         Db { path, conn: None, closed: false, series: HashMap::new(), groups: HashMap::new(), preserved_secrets: HashMap::new() }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
     }
 
     pub fn exists(&self) -> bool {
@@ -2638,27 +2775,13 @@ impl Db {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn read_events(&mut self, limit: usize) -> Res<Vec<ReadEvent>> {
         if !self.exists() {
             return Ok(vec![]);
         }
         let conn = self.open()?;
-        let rows = conn
-            .prepare("SELECT id, source, url, chapter_url, chapter_name, page, pages, at FROM read_events ORDER BY at DESC LIMIT ?1")?
-            .query_map(params![limit as i64], |r| {
-                Ok(ReadEvent {
-                    id: r.get(0)?,
-                    source: r.get(1)?,
-                    url: r.get(2)?,
-                    chapter_url: r.get(3)?,
-                    chapter_name: r.get(4)?,
-                    page: r.get::<_, i64>(5)?.max(0) as usize,
-                    pages: r.get::<_, i64>(6)?.max(0) as usize,
-                    at: r.get(7)?,
-                })
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(rows)
+        read_events_conn(conn, limit)
     }
 
     pub fn read_events_by_ids(&mut self, ids: &[i64]) -> Res<Vec<ReadEvent>> {
@@ -2760,24 +2883,13 @@ impl Db {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn session_stats(&mut self) -> Res<Vec<SessionStat>> {
         if !self.exists() {
             return Ok(vec![]);
         }
         let conn = self.open()?;
-        let rows = conn
-            .prepare("SELECT day, series_key, seconds, pages, chapters FROM reading_sessions ORDER BY day DESC")?
-            .query_map([], |r| {
-                Ok(SessionStat {
-                    day: r.get(0)?,
-                    series_key: r.get(1)?,
-                    seconds: r.get::<_, i64>(2)?.max(0) as u64,
-                    pages: r.get::<_, i64>(3)?.max(0) as u64,
-                    chapters: r.get::<_, i64>(4)?.max(0) as u64,
-                })
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(rows)
+        session_stats_conn(conn)
     }
 
     pub fn load_overrides(&mut self) -> Res<HashMap<(String, String), SeriesOverride>> {

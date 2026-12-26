@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod actor;
 mod db;
 mod maintenance;
 
@@ -1356,16 +1357,10 @@ pub fn drain_bg() {
     }
 }
 
-enum Pending {
-    Full(Data),
-    Groups(Data),
-    Subset(Option<Data>, Vec<(usize, Series)>),
-}
-
 pub struct Store {
     library_urls: std::cell::OnceCell<std::collections::HashMap<String, std::collections::HashSet<String>>>,
     path: PathBuf,
-    db: Arc<Mutex<db::Db>>,
+    db: actor::DbActor,
     history_undo_gen: u64,
     /// What was just removed from the library, for Undo, and when
     library_undo: Vec<Series>,
@@ -1629,7 +1624,7 @@ impl Store {
             library_undo: vec![],
             library_undo_at: Instant::now(),
             path,
-            db: Arc::new(Mutex::new(db)),
+            db: actor::DbActor::spawn(db),
             data,
             saving: false,
             dirty: false,
@@ -1748,7 +1743,6 @@ impl Store {
             Some(ix) => ix,
             None => {
                 self.data.series.push(Series::new(source.into(), source_name.into(), manga.clone()));
-                self.series_dirty_all = true;
                 self.data.series.len() - 1
             }
         };
@@ -1811,16 +1805,16 @@ impl Store {
         if after_progress.is_some() && after_progress != before_progress {
             self.history_undo.clear();
             self.history_events_undo.clear();
-            if !self.data.prefs.incognito && let Some(p) = &after_progress {
-                let db = self.db.clone();
-                let (src, url) = (final_src.clone(), final_url.clone());
-                let p = p.clone();
-                if !cfg!(test) {
-                    spawn_bg("read-event", move || {
-                        let mut db = db.lock().unwrap_or_else(|e| e.into_inner());
-                        let _ = db.record_read_event(&src, &url, &p.chapter_url, &p.chapter_name, p.page, p.pages, p.at);
-                    });
-                }
+            if !self.data.prefs.incognito && let Some(p) = &after_progress && !cfg!(test) {
+                self.db.record_read_event(
+                    final_src.clone(),
+                    final_url.clone(),
+                    p.chapter_url.clone(),
+                    p.chapter_name.clone(),
+                    p.page,
+                    p.pages,
+                    p.at,
+                );
             }
         }
         // Re-find index after push_track() because edit_series() may retain/reorder self.data.series.
@@ -1828,7 +1822,7 @@ impl Store {
             if !Self::keep_series(&self.data.series[cur_ix], &merged_keys) {
                 self.data.series.remove(cur_ix);
                 self.series_dirty_all = true;
-            } else if existed.is_some() {
+            } else {
                 self.dirty_series_keys.insert((final_src, final_url));
             }
         }
@@ -1938,8 +1932,7 @@ impl Store {
     pub fn read_events(&self, limit: usize, cx: &gpui::App) -> gpui::Task<Vec<ReadEvent>> {
         let db = self.db.clone();
         cx.background_executor().spawn(async move {
-            let mut db = db.lock().unwrap_or_else(|e| e.into_inner());
-            db.read_events(limit).unwrap_or_default()
+            db.read_events_ro(limit)
         })
     }
 
@@ -1950,19 +1943,16 @@ impl Store {
         keys: &std::collections::HashSet<(String, String)>,
         cx: &mut Context<Self>,
     ) -> bool {
-        let deleted_events = {
-            let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-            let snap = match db.read_events_by_ids(ids) {
+        let deleted_events = if ids.is_empty() {
+            vec![]
+        } else {
+            match self.db.snapshot_and_delete_read_events(ids.to_vec()) {
                 Ok(ev) => ev,
                 Err(e) => {
-                    tracing::warn!(target: "store", "could not snapshot read events before delete: {e}");
+                    tracing::warn!(target: "store", "could not snapshot/delete read events: {e}");
                     return false;
                 }
-            };
-            if db.delete_read_events(ids).is_err() {
-                return false;
             }
-            snap
         };
         let at = now_ms();
         let merged_keys = self.merged_target_keys();
@@ -1999,23 +1989,14 @@ impl Store {
         }
         let day = crate::manga::ymd(now_ms());
         let key = format!("{source}\u{1}{url}");
-        let db = self.db.clone();
-        if cfg!(test) {
-            let mut db = db.lock().unwrap_or_else(|e| e.into_inner());
-            let _ = db.record_session(&day, &key, seconds, pages, chapters);
-        } else {
-            spawn_bg("read-session", move || {
-                let mut db = db.lock().unwrap_or_else(|e| e.into_inner());
-                let _ = db.record_session(&day, &key, seconds, pages, chapters);
-            });
-        }
+        // Routed strictly through the single-writer actor FIFO — zero detached thread races.
+        self.db.record_session(day, key, seconds, pages, chapters);
     }
 
     pub fn session_stats(&self, cx: &gpui::App) -> gpui::Task<Vec<SessionStat>> {
         let db = self.db.clone();
         cx.background_executor().spawn(async move {
-            let mut db = db.lock().unwrap_or_else(|e| e.into_inner());
-            db.session_stats().unwrap_or_default()
+            db.session_stats_ro()
         })
     }
 
@@ -2034,11 +2015,7 @@ impl Store {
     pub fn set_override(&mut self, source: &str, url: &str, ov: SeriesOverride, cx: &mut Context<Self>) {
         let key = (source.to_string(), url.to_string());
         let db_key = format!("{source}\u{1}{url}");
-        let db_res = {
-            let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-            db.set_override(&db_key, &ov)
-        };
-        if db_res.is_ok() {
+        if self.db.set_override(db_key, ov.clone()).is_ok() {
             if ov.is_empty() {
                 self.overrides.remove(&key);
             } else {
@@ -2055,11 +2032,7 @@ impl Store {
 
     pub fn add_saved_search(&mut self, source: &str, name: &str, query: &str, filters_json: &str, cx: &mut Context<Self>) {
         let at = now_ms();
-        let id = {
-            let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-            db.add_saved_search(source, name, query, filters_json, at).ok()
-        };
-        if let Some(id) = id {
+        if let Ok(id) = self.db.add_saved_search(source.to_string(), name.to_string(), query.to_string(), filters_json.to_string(), at) {
             self.saved_searches.insert(0, SavedSearch {
                 id,
                 source: source.to_string(),
@@ -2073,11 +2046,7 @@ impl Store {
     }
 
     pub fn remove_saved_search(&mut self, id: i64, cx: &mut Context<Self>) {
-        let ok = {
-            let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-            db.remove_saved_search(id).is_ok()
-        };
-        if ok {
+        if self.db.remove_saved_search(id).is_ok() {
             self.saved_searches.retain(|s| s.id != id);
             cx.notify();
         }
@@ -2100,8 +2069,7 @@ impl Store {
             return;
         }
         let key = format!("{}\u{1}{}", s.source, s.url());
-        let loaded = self.db.lock().unwrap_or_else(|e| e.into_inner()).load_chapters_for(&key);
-        if let Ok(ch) = loaded {
+        if let Ok(ch) = self.db.load_chapters_writer(key) {
             let s = &mut self.data.series[ix];
             s.chapters = ch;
             s.chapters_loaded = true;
@@ -2126,16 +2094,14 @@ impl Store {
         }
     }
 
-    /// Returns a series' chapters without mutating `Store`, loading from SQLite on demand when lazy.
+    /// Returns a series' chapters without mutating `Store`, loading from the RO connection on demand when lazy.
     pub fn chapters_of(&self, s: &Series) -> Arc<Vec<Value>> {
         if s.chapters_loaded {
             return s.chapters.clone();
         }
         let key = format!("{}\u{1}{}", s.source, s.url());
         self.db
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .load_chapters_for(&key)
+            .chapters_of_ro(&key)
             .unwrap_or_else(|_| s.chapters.clone())
     }
 
@@ -2365,21 +2331,11 @@ impl Store {
 
     /// Clears reading progress and Timeline events, keeping snapshots of both for Undo.
     pub fn clear_history(&mut self, cx: &mut Context<Self>) {
-        let events = {
-            let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-            match db.all_read_events() {
-                Ok(snap) => {
-                    if let Err(e) = db.clear_read_events() {
-                        tracing::warn!(target: "store", "could not clear read events: {e}");
-                        vec![]
-                    } else {
-                        snap
-                    }
-                }
-                Err(e) => {
-                    tracing::warn!(target: "store", "could not snapshot read events before clear: {e}");
-                    vec![]
-                }
+        let events = match self.db.snapshot_and_clear_read_events() {
+            Ok(snap) => snap,
+            Err(e) => {
+                tracing::warn!(target: "store", "could not snapshot/clear read events: {e}");
+                vec![]
             }
         };
         let at = now_ms();
@@ -2398,11 +2354,10 @@ impl Store {
             return;
         }
         let saved_events = std::mem::take(&mut self.history_events_undo);
-        if !saved_events.is_empty() {
-            let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-            if let Err(e) = db.restore_read_events(&saved_events) {
-                tracing::warn!(target: "store", "could not restore read events on undo: {e}");
-            }
+        if !saved_events.is_empty()
+            && let Err(e) = self.db.restore_read_events(saved_events)
+        {
+            tracing::warn!(target: "store", "could not restore read events on undo: {e}");
         }
         let saved = std::mem::take(&mut self.history_undo);
         if !saved.is_empty() {
@@ -2993,7 +2948,7 @@ impl Store {
         }
     }
 
-    fn take_pending(&mut self) -> Option<Pending> {
+    fn take_pending(&mut self) -> Option<actor::SaveJob> {
         if !self.dirty {
             self.saving = false;
             return None;
@@ -3003,9 +2958,9 @@ impl Store {
         let meta_dirty = std::mem::take(&mut self.meta_dirty);
         let keys = std::mem::take(&mut self.dirty_series_keys);
         let job = if all {
-            Pending::Full(self.data.clone())
+            actor::SaveJob::Full(self.data.clone())
         } else if keys.is_empty() {
-            Pending::Groups(self.clone_meta())
+            actor::SaveJob::Groups(self.clone_meta())
         } else {
             let mut unique = true;
             let mut subset = Vec::with_capacity(keys.len());
@@ -3019,17 +2974,18 @@ impl Store {
                     subset.push((pos, item.clone()));
                 }
             }
-            if unique && subset.len() <= 32 {
-                Pending::Subset(meta_dirty.then(|| self.clone_meta()), subset)
+            if unique && subset.len() <= 128 {
+                actor::SaveJob::Subset(meta_dirty.then(|| self.clone_meta()), subset)
             } else {
-                Pending::Full(self.data.clone())
+                actor::SaveJob::Full(self.data.clone())
             }
         };
         Some(job)
     }
 
-    /// Synchronously drains pending undo auto-deletes, background DB/delete threads, dirty state,
-    /// and checkpoints/closes `library.db`. Idempotent so both `on_app_quit` and `Drop` can call it.
+    /// Synchronously drains pending undo auto-deletes, background backup/delete threads, dirty state,
+    /// and shuts down the DB writer actor after checkpointing `library.db`.
+    /// Idempotent so both `on_app_quit` and `Drop` can call it.
     pub fn flush(&mut self) {
         let dirs_to_delete = self.take_library_undo_deletes();
         if !dirs_to_delete.is_empty() {
@@ -3039,19 +2995,10 @@ impl Store {
         }
         drain_bg();
         if let Some(job) = self.take_pending() {
-            let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-            let res = match job {
-                Pending::Full(snapshot) => db.save(snapshot),
-                Pending::Groups(meta) => db.save_groups(&meta),
-                Pending::Subset(meta, changed) => db.save_subset(meta.as_ref(), changed),
-            };
-            if let Err(e) = res {
-                tracing::error!(target: "store", "save: {e}");
-            }
+            self.db.enqueue_save_noreply(job);
             self.saving = false;
         }
-        let mut db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-        db.checkpoint_and_close();
+        self.db.shutdown();
     }
 
     pub(crate) fn save_soon(&mut self, cx: &mut Context<Self>) {
@@ -3066,23 +3013,16 @@ impl Store {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
-                let Ok(Some((db, job))) = this.update(cx, |s, _| {
+                let Ok(Some(done)) = this.update(cx, |s, _| {
                     let job = s.take_pending()?;
-                    Some((s.db.clone(), job))
+                    Some(s.db.enqueue_save(job))
                 }) else {
                     return;
                 };
+                // Await completion off the UI thread so edits during a slow write coalesce naturally.
                 cx.background_executor()
                     .spawn(async move {
-                        let mut db = db.lock().unwrap_or_else(|e| e.into_inner());
-                        let res = match job {
-                            Pending::Full(snapshot) => db.save(snapshot),
-                            Pending::Groups(meta) => db.save_groups(&meta),
-                            Pending::Subset(meta, changed) => db.save_subset(meta.as_ref(), changed),
-                        };
-                        if let Err(e) = res {
-                            tracing::error!(target: "store", "save: {e}");
-                        }
+                        let _ = done.recv();
                     })
                     .await;
                 let more = this
@@ -4416,13 +4356,58 @@ fn spawn_bg_drains_and_store_flush_persists_dirty_state() {
     store.dirty = true;
     store.meta_dirty = true;
     store.flush();
-    // Second call must stay idempotent after checkpoint_and_close(), and closed Db must refuse late saves.
+    // Second call must stay idempotent after shutdown(), and closed actor must refuse late saves.
     store.flush();
-    assert!(store.db.lock().unwrap_or_else(|e| e.into_inner()).save(store.data.clone()).is_err());
+    assert!(store.db.save_sync(actor::SaveJob::Full(store.data.clone())).is_err());
     drop(store);
 
     let reloaded = Store::load(json_path);
     assert_eq!(reloaded.prefs().theme, "yomi");
     drop(reloaded);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(test)]
+#[test]
+fn db_actor_serializes_events_sessions_and_serves_ro_reads() {
+    let dir = std::env::temp_dir().join(format!("kuro-actor-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("library.db");
+    let mut db = db::Db::new(db_path.clone());
+    let mut data = Data::default();
+    let mut s = Series::new("1".into(), "S".into(), serde_json::json!({ "url": "/a", "title": "A" }));
+    s.chapters = Arc::new(vec![serde_json::json!({ "url": "/a/c1", "name": "Ch.1" })]);
+    data.series.push(s);
+    db.save(data).unwrap();
+
+    let actor = actor::DbActor::spawn(db);
+    // Fire-and-forget FIFO writes followed immediately by snapshot+clear must observe ALL queued writes!
+    actor.record_read_event("1".into(), "/a".into(), "/a/c1".into(), "Ch.1".into(), 1, 10, 1_763_337_600_000);
+    actor.record_read_event("1".into(), "/a".into(), "/a/c2".into(), "Ch.2".into(), 2, 10, 1_763_337_601_000);
+    actor.record_session("2026-12-26".into(), "1\u{1}/a".into(), 30, 5, 1);
+    actor.record_session("2026-12-26".into(), "1\u{1}/a".into(), 45, 7, 0);
+
+    let cleared = actor.snapshot_and_clear_read_events().unwrap();
+    assert_eq!(cleared.len(), 2, "FIFO order guarantees both queued events landed before clear");
+    assert!(actor.read_events_ro(10).is_empty());
+
+    actor.restore_read_events(cleared).unwrap();
+    let ro_events = actor.read_events_ro(10);
+    assert_eq!(ro_events.len(), 2);
+
+    let ro_sessions = actor.session_stats_ro();
+    assert_eq!(ro_sessions.len(), 1);
+    assert_eq!((ro_sessions[0].seconds, ro_sessions[0].pages, ro_sessions[0].chapters), (75, 12, 1));
+
+    let ro_chapters = actor.chapters_of_ro("1\u{1}/a").unwrap();
+    assert_eq!(ro_chapters.len(), 1);
+    assert_eq!(ro_chapters[0]["url"], "/a/c1");
+
+    // Shut down twice to verify idempotency and closed-channel errors.
+    actor.shutdown();
+    actor.shutdown();
+    assert!(actor.save_sync(actor::SaveJob::Full(Data::default())).is_err());
+    assert!(actor.set_override("1\u{1}/a".into(), SeriesOverride::default()).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
