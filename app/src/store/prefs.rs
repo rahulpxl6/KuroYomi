@@ -654,6 +654,12 @@ impl Store {
         {
             self.library_gen = self.library_gen.wrapping_add(1);
         }
+        self.apply_runtime_prefs();
+        self.save_meta(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn apply_runtime_prefs(&self) {
         crate::net::set_redact_logs(!self.data.prefs.allow_unredacted_logs);
         crate::net::configure(
             &self.data.prefs.doh_provider,
@@ -672,8 +678,10 @@ impl Store {
             &self.data.prefs.app_icon_glyph,
             self.data.prefs.app_icon_fixed_accent,
         );
-        self.save_meta(cx);
-        cx.notify();
+        crate::solver::set_url(&self.data.solver_url);
+        if let Some(mb) = self.data.page_cache_mb {
+            crate::page_cache::set_cap_mb(mb);
+        }
     }
 
     pub fn solver_url(&self) -> &str {

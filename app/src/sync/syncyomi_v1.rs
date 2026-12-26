@@ -2,12 +2,13 @@
 
 use super::proto::{
     B_MANGA, B_SOURCES, C_ORDER, C_URL, MAX_SYNC_BYTES, M_CHAPTERS, M_HISTORY, M_SOURCE, M_TRACKING, M_URL, Msg,
-    Raw, Reply, T_LIBRARY_ID, Val, gunzip, gzip, merge_series, outgoing_since, put_sources, reply_from,
+    Raw, Reply, T_LIBRARY_ID, Val, decode_source_id, encode_source_id, gunzip, gzip, load_raw_map,
+    merge_series_indexed, outgoing_since_mode, put_sources, reply_from, save_raw_batch, series_index,
 };
 use super::{Config, Meta, Sent, Snapshot, check_sync_https, dirty1, status_error, sync_agent};
 use crate::store::{Category, Series, Store, now_ms};
 use gpui::Entity;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub(super) enum V1Get {
     Missing,
@@ -74,14 +75,15 @@ pub(super) fn v1_put(cfg: &Config, body: &Msg, etag: &str) -> Result<Option<Stri
 }
 
 /// Keeps the old whole-library file in step too, if the server has one.
-pub(super) async fn v1_pass(store: &Entity<Store>, cfg: &mut Config, cx: &mut gpui::AsyncApp) -> Result<usize, String> {
+pub(super) async fn v1_pass(store: &Entity<Store>, cfg: &mut Config, expected_gen: u64, cx: &mut gpui::AsyncApp) -> Result<usize, String> {
+    let stale = |cx: &gpui::AsyncApp| store.read_with(cx, |s, _| s.sync_gen() != expected_gen);
     let fetch = store.read_with(cx, |s, _| s.sync_dirty_v1() || !s.sync_dir().join("v1").exists());
     // Changes or no copy yet, so fetch it.
     let etag = if fetch { String::new() } else { cfg.v1_etag.clone() };
     let c = cfg.clone();
     enum V1Parsed {
         Skip,
-        Got { bytes: Vec<u8>, tag: String, remote: Msg, reply: Reply },
+        Got { bytes: Vec<u8>, tag: String, remote: Msg, reply: Box<Reply> },
     }
     let parsed = cx
         .background_executor()
@@ -90,7 +92,7 @@ pub(super) async fn v1_pass(store: &Entity<Store>, cfg: &mut Config, cx: &mut gp
                 V1Get::Got(bytes, tag) => {
                     let raw = gunzip(bytes.clone())?;
                     let remote = Msg::parse(&raw).ok_or("The server's old library file couldn't be read")?;
-                    let reply = reply_from(&remote, 0, false);
+                    let reply = Box::new(reply_from(&remote, 0, false));
                     Ok::<_, String>(V1Parsed::Got { bytes, tag, remote, reply })
                 }
                 V1Get::Missing | V1Get::Unchanged => Ok(V1Parsed::Skip),
@@ -98,29 +100,75 @@ pub(super) async fn v1_pass(store: &Entity<Store>, cfg: &mut Config, cx: &mut gp
         })
         .await?;
     let V1Parsed::Got { bytes, tag, remote, reply } = parsed else { return Ok(0) };
-    let taken = store.update(cx, |s, cx| s.apply_v1(&reply, cx));
-    cfg.v1_etag = tag.clone();
-    let (mut body, sent) = store.read_with(cx, |s, _| s.v1_outgoing(&remote));
-    let repaired = fill_library_ids(&mut body);
-    if sent.is_empty() && !repaired {
-        store.update(cx, |s, cx| s.set_v1_etag(tag, cx));
-        return Ok(taken);
+    if stale(cx) {
+        return Ok(0);
     }
-    // The file is replaced whole, so keep the last one we saw.
-    let kept = store.read_with(cx, |s, _| s.sync_dir().join("v1-before-upload.bin"));
-    let c = cfg.clone();
-    let put = cx
+    let (v1_dir, existing_keys) = store.read_with(cx, |s, _| {
+        (s.sync_dir().join("v1"), s.existing_sync_keys(&reply.mangas))
+    });
+    let preloaded = cx
         .background_executor()
         .spawn(async move {
+            let _ = std::fs::create_dir_all(&v1_dir);
+            load_raw_map(&v1_dir, &existing_keys)
+        })
+        .await;
+    if stale(cx) {
+        return Ok(0);
+    }
+    let (taken, to_save) = store.update(cx, |s, cx| s.apply_v1_mem(&reply, &preloaded, cx));
+    if !to_save.is_empty() && !stale(cx) {
+        let save_dir = store.read_with(cx, |s, _| s.sync_dir().join("v1"));
+        cx.background_executor()
+            .spawn(async move { save_raw_batch(&save_dir, &to_save) })
+            .await;
+    }
+    if stale(cx) {
+        return Ok(taken);
+    }
+    cfg.v1_etag = tag.clone();
+    let (local_series, categories, kept, v1_dir) = store.read_with(cx, |s, _| {
+        let dir = s.sync_dir();
+        (s.all_series().to_vec(), s.categories(), dir.join("v1-before-upload.bin"), dir.join("v1"))
+    });
+    let c = cfg.clone();
+    let tag_put = tag.clone();
+    let merged = cx
+        .background_executor()
+        .spawn(async move {
+            let (mut body, sent) = v1_merge(&local_series, &remote, now_ms(), &categories);
+            let repaired = fill_library_ids(&mut body);
+            if sent.is_empty() && !repaired {
+                return Ok::<_, String>(None);
+            }
+            // The file is replaced whole, so keep the last one we saw.
             let _ = crate::fs_util::atomic_write(&kept, &bytes);
-            v1_put(&c, &body, &tag)
+            let put = v1_put(&c, &body, &tag_put)?;
+            Ok(Some((put, sent)))
         })
         .await?;
+    if stale(cx) {
+        return Ok(taken);
+    }
+    let Some((put, sent)) = merged else {
+        store.update(cx, |s, cx| s.set_v1_etag(tag, cx));
+        return Ok(taken);
+    };
     match put {
         Some(new_tag) => {
+            let batch: Vec<(String, String, Raw)> =
+                sent.iter().map(|s| (s.source.clone(), s.url.clone(), s.raw.clone())).collect();
+            if !batch.is_empty() {
+                cx.background_executor()
+                    .spawn(async move { save_raw_batch(&v1_dir, &batch) })
+                    .await;
+            }
+            if stale(cx) {
+                return Ok(taken);
+            }
             cfg.v1_etag = new_tag.clone();
             store.update(cx, |s, cx| {
-                s.mark_synced_v1(sent, cx);
+                s.mark_synced_v1_mem(sent, cx);
                 s.set_v1_etag(new_tag, cx);
             });
         }
@@ -151,15 +199,25 @@ pub(super) fn fill_library_ids(body: &mut Msg) -> bool {
     filled
 }
 
-/// The old file with our changes laid into it.
+/// The old file with our changes laid into it (O(R + S) via prebuilt `(source, url)` index).
 pub(super) fn v1_merge(series: &[Series], remote: &Msg, now: i64, categories: &[Category]) -> (Msg, Vec<Sent>) {
     let mut body = remote.clone();
+    let mut body_index: HashMap<(String, String), usize> = HashMap::new();
+    for (i, (n, v)) in body.0.iter().enumerate() {
+        if let (&B_MANGA, Val::Bytes(b)) = (n, v)
+            && let Some(m) = Msg::parse(b)
+        {
+            body_index.entry((decode_source_id(m.int(M_SOURCE)), m.str(M_URL))).or_insert(i);
+        }
+    }
     let mut sent = vec![];
     let mut sources: HashMap<String, String> = HashMap::new();
     for s in series.iter().filter(|s| dirty1(s, categories)) {
-        let at = body.0.iter().position(|(n, v)| {
-            matches!((n, v), (&B_MANGA, Val::Bytes(b)) if Msg::parse(b).is_some_and(|m| (m.int(M_SOURCE) as u64).to_string() == s.source && m.str(M_URL) == s.url()))
-        });
+        if encode_source_id(&s.source).is_none() {
+            continue;
+        }
+        let key = (s.source.clone(), s.url().to_string());
+        let at = body_index.get(&key).copied();
         let theirs = at.and_then(|i| match &body.0[i].1 {
             Val::Bytes(b) => Msg::parse(b),
             _ => None,
@@ -169,10 +227,10 @@ pub(super) fn v1_merge(series: &[Series], remote: &Msg, now: i64, categories: &[
             raw.update(m);
             raw
         });
-        let (out, raw) = outgoing_since(s, s.sync1.as_ref().map(|m| &m.sent), raw, now, categories);
+        let (out, raw) = outgoing_since_mode(s, s.sync1.as_ref().map(|m| &m.sent), raw, now, categories, true);
         // Their chapters and history stay, ours replace or join them.
         let mut full = raw.manga.clone();
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         if let Some(t) = &theirs {
             for c in t.all(M_CHAPTERS).filter_map(Msg::parse) {
                 let url = c.str(C_URL);
@@ -193,12 +251,16 @@ pub(super) fn v1_merge(series: &[Series], remote: &Msg, now: i64, categories: &[
         }
         match at {
             Some(i) => body.0[i].1 = Val::Bytes(full.encode()),
-            None => body.push(B_MANGA, &full),
+            None => {
+                let pos = body.0.len();
+                body.push(B_MANGA, &full);
+                body_index.entry(key).or_insert(pos);
+            }
         }
         sources.insert(s.source.clone(), s.source_name.clone());
-        sent.push(Sent { source: s.source.clone(), url: s.url().to_string(), snapshot: Snapshot::of(s, categories), raw });
+        sent.push(Sent { source: s.source.clone(), url: s.url().to_string(), snapshot: Snapshot::for_v1(s), raw });
     }
-    let known: std::collections::HashSet<String> = remote.all(B_SOURCES).filter_map(Msg::parse).map(|m| (m.int(2) as u64).to_string()).collect();
+    let known: HashSet<String> = remote.all(B_SOURCES).filter_map(Msg::parse).map(|m| decode_source_id(m.int(2))).collect();
     sources.retain(|id, _| !known.contains(id));
     put_sources(&mut body, sources);
     (body, sent)
@@ -210,41 +272,42 @@ impl Store {
         self.all_series().iter().any(|s| dirty1(s, &categories))
     }
 
-    pub(super) fn v1_outgoing(&self, remote: &Msg) -> (Msg, Vec<Sent>) {
-        v1_merge(self.all_series(), remote, now_ms(), &self.categories())
-    }
-
-    pub(super) fn mark_synced_v1(&mut self, sent: Vec<Sent>, cx: &mut gpui::Context<Self>) {
-        let dir = self.sync_dir().join("v1");
-        for s in &sent {
-            s.raw.save(&dir, &s.source, &s.url);
-        }
+    pub(super) fn mark_synced_v1_mem(&mut self, sent: Vec<Sent>, cx: &mut gpui::Context<Self>) {
         self.edit_series(cx, |series| {
+            let index = series_index(series);
             for x in sent {
-                if let Some(s) = series.iter_mut().find(|s| s.source == x.source && s.url() == x.url) {
-                    s.sync1 = Some(Meta { sent: x.snapshot });
+                if let Some(&ix) = index.get(&(x.source, x.url)) {
+                    series[ix].sync1 = Some(Meta { sent: x.snapshot });
                 }
             }
         });
     }
 
-    pub(super) fn apply_v1(&mut self, reply: &Reply, cx: &mut gpui::Context<Self>) -> usize {
-        let dir = self.sync_dir().join("v1");
-        let mut taken = 0;
-        for m in &reply.mangas {
-            let (source, url) = ((m.int(M_SOURCE) as u64).to_string(), m.str(M_URL));
-            self.ensure_chapters(&source, &url);
-        }
+    pub(super) fn apply_v1_mem(
+        &mut self,
+        reply: &Reply,
+        preloaded: &HashMap<(String, String), Raw>,
+        cx: &mut gpui::Context<Self>,
+    ) -> (usize, Vec<(String, String, Raw)>) {
+        let keys: Vec<(String, String)> = reply
+            .mangas
+            .iter()
+            .map(|m| (decode_source_id(m.int(M_SOURCE)), m.str(M_URL)))
+            .collect();
+        self.ensure_chapters_for_keys(&keys);
         let categories = self.categories();
+        let mut taken = 0;
+        let mut to_save = Vec::new();
         self.edit_series(cx, |series| {
-            for m in &reply.mangas {
-                let (source, url) = ((m.int(M_SOURCE) as u64).to_string(), m.str(M_URL));
-                if let Some((_, raw)) = merge_series(series, m, Raw::load(&dir, &source, &url), &reply.sources, true, &categories) {
-                    raw.save(&dir, &source, &url);
+            let mut index = series_index(series);
+            for (m, key) in reply.mangas.iter().zip(keys) {
+                let raw = preloaded.get(&key).cloned();
+                if let Some((_, raw)) = merge_series_indexed(series, &mut index, m, raw, &reply.sources, true, &categories) {
+                    to_save.push((key.0, key.1, raw));
                     taken += 1;
                 }
             }
         });
-        taken
+        (taken, to_save)
     }
 }

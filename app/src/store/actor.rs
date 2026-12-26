@@ -46,6 +46,14 @@ enum DbCmd {
         events: Vec<ReadEvent>,
         reply: Sender<Result<(), String>>,
     },
+    MergeReadEvents {
+        events: Vec<ReadEvent>,
+        reply: Sender<Result<(), String>>,
+    },
+    MergeSessions {
+        sessions: Vec<SessionStat>,
+        reply: Sender<Result<(), String>>,
+    },
     SetOverride {
         key: String,
         ov: SeriesOverride,
@@ -79,7 +87,7 @@ struct DbActorInner {
 }
 
 #[derive(Clone)]
-pub(super) struct DbActor {
+pub(crate) struct DbActor {
     inner: Arc<DbActorInner>,
 }
 
@@ -122,6 +130,12 @@ fn writer_loop(mut db: db::Db, rx: Receiver<DbCmd>) {
             }
             DbCmd::RestoreReadEvents { events, reply } => {
                 let _ = reply.send(db.restore_read_events(&events).map_err(|e| e.to_string()));
+            }
+            DbCmd::MergeReadEvents { events, reply } => {
+                let _ = reply.send(db.merge_read_events(&events).map_err(|e| e.to_string()));
+            }
+            DbCmd::MergeSessions { sessions, reply } => {
+                let _ = reply.send(db.merge_sessions(&sessions).map_err(|e| e.to_string()));
             }
             DbCmd::SetOverride { key, ov, reply } => {
                 let _ = reply.send(db.set_override(&key, &ov).map_err(|e| e.to_string()));
@@ -200,7 +214,7 @@ impl DbActor {
     }
 
     /// Queues a save onto the writer FIFO without blocking and returns a completion receiver.
-    pub fn enqueue_save(&self, job: SaveJob) -> Receiver<Result<usize, String>> {
+    pub(super) fn enqueue_save(&self, job: SaveJob) -> Receiver<Result<usize, String>> {
         let (rtx, rrx) = mpsc::channel();
         if let Err(e) = self.send(DbCmd::Save(Box::new(job), Some(rtx))) {
             let (err_tx, err_rx) = mpsc::channel();
@@ -211,13 +225,13 @@ impl DbActor {
     }
 
     #[cfg(test)]
-    pub fn save_sync(&self, job: SaveJob) -> Result<usize, String> {
+    pub(super) fn save_sync(&self, job: SaveJob) -> Result<usize, String> {
         self.enqueue_save(job)
             .recv()
             .unwrap_or_else(|_| Err("database is closed for shutdown".into()))
     }
 
-    pub fn enqueue_save_noreply(&self, job: SaveJob) {
+    pub(super) fn enqueue_save_noreply(&self, job: SaveJob) {
         let _ = self.send(DbCmd::Save(Box::new(job), None));
     }
 
@@ -254,6 +268,18 @@ impl DbActor {
     pub fn restore_read_events(&self, events: Vec<ReadEvent>) -> Result<(), String> {
         let (reply, rx) = mpsc::channel();
         self.send(DbCmd::RestoreReadEvents { events, reply })?;
+        rx.recv().unwrap_or_else(|_| Err("database writer stopped".into()))
+    }
+
+    pub fn merge_read_events(&self, events: Vec<ReadEvent>) -> Result<(), String> {
+        let (reply, rx) = mpsc::channel();
+        self.send(DbCmd::MergeReadEvents { events, reply })?;
+        rx.recv().unwrap_or_else(|_| Err("database writer stopped".into()))
+    }
+
+    pub fn merge_sessions(&self, sessions: Vec<SessionStat>) -> Result<(), String> {
+        let (reply, rx) = mpsc::channel();
+        self.send(DbCmd::MergeSessions { sessions, reply })?;
         rx.recv().unwrap_or_else(|_| Err("database writer stopped".into()))
     }
 

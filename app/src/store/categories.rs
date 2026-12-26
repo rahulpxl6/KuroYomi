@@ -199,9 +199,19 @@ impl Store {
         self.data.deleted_category_uids.clone()
     }
 
-    /// Clears what a merge carried.
+    /// Clears what a merge carried, and persists server-stamped `modified`/`version` so servers that drop field 603 don't loop.
     pub(crate) fn categories_sent(&mut self, sent: &[Category], deleted: &[i64]) {
         self.data.deleted_category_uids.retain(|u| !deleted.contains(u));
+        for c in &mut self.data.categories {
+            if let Some(s) = sent.iter().find(|s| s.id == c.id && s.name == c.name && s.order == c.order) {
+                if c.modified == 0 && s.modified > 0 {
+                    c.modified = s.modified;
+                }
+                if s.version > c.version {
+                    c.version = s.version;
+                }
+            }
+        }
         let now = &self.data.categories;
         // Later changes stay marked.
         if now.len() == sent.len() && now.iter().all(|c| sent.iter().any(|s| s.id == c.id && s.order == c.order && s.name == c.name)) {
@@ -253,6 +263,10 @@ impl Store {
         for (mut c, slot) in server.into_iter().zip(found) {
             if let Some(i) = slot {
                 c.id = local[i].id;
+                if c.modified == 0 && local[i].modified > 0 {
+                    c.modified = local[i].modified;
+                    c.version = c.version.max(local[i].version);
+                }
                 local[i] = c;
             } else {
                 c.id = next_id;

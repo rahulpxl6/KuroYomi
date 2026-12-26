@@ -110,6 +110,8 @@ pub struct Store {
     dirty_series_keys: std::collections::HashSet<(String, String)>,
     library_gen: u64,
     pub sync_status: SyncStatus,
+    /// Bumped whenever sync host/key changes so in-flight background sync runs cannot write stale state.
+    sync_gen: u64,
     /// A sync was asked for while one was running
     sync_again: bool,
     /// The last tracker update that failed, shown on the series page.
@@ -307,6 +309,7 @@ impl Store {
             series_dirty_all: false,
             dirty_series_keys: Default::default(),
             library_gen: 1,
+            sync_gen: 0,
             sync_again: false,
             sync_status: SyncStatus::Idle,
             track_error: None,
@@ -470,11 +473,11 @@ impl Store {
         }
     }
 
-    pub fn prepare_auto_backup(&self) -> Result<(Vec<u8>, PathBuf, usize), String> {
-        let (bytes, _) = self.backup()?;
+    pub fn prepare_auto_backup_snapshot(&self) -> (crate::sync::BackupSnapshot, PathBuf, usize) {
+        let snap = self.backup_snapshot();
         let dir = self.backup_dir();
         let keep = if self.data.prefs.auto_backup_count == 0 { 5 } else { self.data.prefs.auto_backup_count as usize };
-        Ok((bytes, dir, keep))
+        (snap, dir, keep)
     }
 
     pub fn write_auto_backup(bytes: Vec<u8>, dir: PathBuf, keep: usize) -> Result<PathBuf, String> {
@@ -544,6 +547,160 @@ impl Store {
         }
     }
 
+    /// Lazily loads normalized chapters for many `(source, url)` keys in O(K + S).
+    pub(crate) fn ensure_chapters_for_keys(&mut self, keys: &[(String, String)]) {
+        if keys.is_empty() || self.data.series.iter().all(|s| s.chapters_loaded) {
+            return;
+        }
+        let mut index: HashMap<(String, String), usize> = HashMap::with_capacity(self.data.series.len());
+        for (i, s) in self.data.series.iter().enumerate() {
+            if !s.chapters_loaded {
+                index.entry((s.source.clone(), s.url().to_string())).or_insert(i);
+            }
+        }
+        for key in keys {
+            if let Some(ix) = index.remove(key) {
+                self.ensure_chapters_at(ix);
+            }
+        }
+    }
+
+    /// Returns a read-only handle for background backup reads (`chapters`, `read_events`, `reading_sessions`).
+    pub(crate) fn backup_db_reader(&self) -> actor::DbActor {
+        self.db.clone()
+    }
+
+    pub(crate) fn all_overrides(&self) -> &HashMap<(String, String), SeriesOverride> {
+        &self.overrides
+    }
+
+    pub(crate) fn all_saved_searches(&self) -> &[SavedSearch] {
+        &self.saved_searches
+    }
+
+    pub(crate) fn all_languages(&self) -> &HashMap<String, Vec<String>> {
+        &self.data.languages
+    }
+
+    pub(crate) fn all_sites(&self) -> &HashMap<String, Vec<String>> {
+        &self.data.sites
+    }
+
+    pub(crate) fn zoom_raw(&self) -> Option<f32> {
+        self.data.zoom
+    }
+
+    pub(crate) fn page_cache_mb_raw(&self) -> Option<u32> {
+        self.data.page_cache_mb
+    }
+
+    pub(crate) fn merge_repos(&mut self, incoming: Vec<crate::extensions::Repo>) -> bool {
+        let mut changed = false;
+        for r in incoming {
+            let url = r.url.trim();
+            if url.is_empty()
+                || !url.starts_with("https://")
+                || url.contains("..")
+                || url.chars().any(|c| c.is_whitespace() || c.is_control() || c == '\\')
+                || (!r.key.is_empty() && (r.key.len() != 64 || !r.key.bytes().all(|b| b.is_ascii_hexdigit())))
+            {
+                tracing::warn!(target: "sync", "skipping invalid backup repo URL or signing key");
+                continue;
+            }
+            if !self.data.repos.iter().any(|x| x.url == r.url) {
+                self.data.repos.push(r);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    pub(crate) fn merge_string_list_map(dst: &mut HashMap<String, Vec<String>>, incoming: HashMap<String, Vec<String>>) -> bool {
+        let mut changed = false;
+        for (k, vals) in incoming {
+            let entry = dst.entry(k).or_default();
+            for v in vals {
+                if !entry.contains(&v) {
+                    entry.push(v);
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    pub(crate) fn merge_languages(&mut self, incoming: HashMap<String, Vec<String>>) -> bool {
+        Self::merge_string_list_map(&mut self.data.languages, incoming)
+    }
+
+    pub(crate) fn merge_sites(&mut self, incoming: HashMap<String, Vec<String>>) -> bool {
+        Self::merge_string_list_map(&mut self.data.sites, incoming)
+    }
+
+    pub(crate) fn merge_override_entry(&mut self, source: &str, url: &str, donor: &SeriesOverride) {
+        if donor.is_empty() {
+            return;
+        }
+        let key = (source.to_string(), url.to_string());
+        let mut merged = self.overrides.get(&key).cloned().unwrap_or_default();
+        if merge_series_override_into(&mut merged, donor) && !merged.is_empty() {
+            let db_key = format!("{source}\u{1}{url}");
+            match self.db.set_override(db_key, merged.clone()) {
+                Ok(()) => {
+                    self.overrides.insert(key, merged);
+                    self.library_gen = self.library_gen.wrapping_add(1);
+                }
+                Err(e) => tracing::warn!(target: "store", "merge_override_entry({source}, {url}): {e}"),
+            }
+        }
+    }
+
+    pub(crate) fn merge_saved_searches(&mut self, incoming: Vec<SavedSearch>) {
+        for ss in incoming {
+            if self.saved_searches.iter().any(|x| {
+                x.source == ss.source && x.name == ss.name && x.query == ss.query && x.filters_json == ss.filters_json
+            }) {
+                continue;
+            }
+            match self.db.add_saved_search(ss.source.clone(), ss.name.clone(), ss.query.clone(), ss.filters_json.clone(), ss.created_at) {
+                Ok(id) => {
+                    self.saved_searches.push(SavedSearch { id, ..ss });
+                }
+                Err(e) => tracing::warn!(target: "store", "merge_saved_searches({}): {e}", ss.source),
+            }
+        }
+    }
+
+    pub(crate) fn merge_backup_history(&mut self, events: Vec<ReadEvent>, sessions: Vec<SessionStat>) {
+        if !events.is_empty()
+            && let Err(e) = self.db.merge_read_events(events)
+        {
+            tracing::warn!(target: "store", "merge_read_events: {e}");
+        }
+        if !sessions.is_empty()
+            && let Err(e) = self.db.merge_sessions(sessions)
+        {
+            tracing::warn!(target: "store", "merge_sessions: {e}");
+        }
+    }
+
+    pub(crate) fn set_meta_fields(&mut self, zoom: Option<f32>, solver_url: Option<String>, page_cache_mb: Option<u32>) -> bool {
+        let mut changed = false;
+        if let Some(z) = zoom && self.data.zoom.is_none() {
+            self.data.zoom = Some(z);
+            changed = true;
+        }
+        if let Some(u) = solver_url && !u.is_empty() && self.data.solver_url.is_empty() {
+            self.data.solver_url = u;
+            changed = true;
+        }
+        if let Some(mb) = page_cache_mb && self.data.page_cache_mb.is_none() {
+            self.data.page_cache_mb = Some(mb);
+            changed = true;
+        }
+        changed
+    }
+
     /// Lazily loads chapters for all unloaded series (e.g. before full sync).
     pub fn ensure_all_chapters(&mut self) {
         for ix in 0..self.data.series.len() {
@@ -583,21 +740,56 @@ impl Store {
         &self.data.sync
     }
 
-    /// A new server or key starts over.
-    pub fn set_sync_account(&mut self, host: &str, key: &str, cx: &mut Context<Self>) {
+    /// Removes cached `.pb` payloads (and the v1 pre-upload snapshot) for the previous sync account.
+    pub(crate) fn purge_sync_cache(sync_dir: &Path) {
+        for dir in [sync_dir.to_path_buf(), sync_dir.join("v1")] {
+            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_file() && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pb"))
+                    && let Err(e) = std::fs::remove_file(&path)
+                {
+                    tracing::warn!(target: "sync", "remove stale {}: {e}", path.display());
+                }
+            }
+        }
+        let prev_v1 = sync_dir.join("v1-before-upload.bin");
+        if prev_v1.is_file()
+            && let Err(e) = std::fs::remove_file(&prev_v1)
+        {
+            tracing::warn!(target: "sync", "remove stale {}: {e}", prev_v1.display());
+        }
+    }
+
+    pub(crate) fn sync_gen(&self) -> u64 {
+        self.sync_gen
+    }
+
+    pub(crate) fn apply_sync_account(&mut self, host: &str, key: &str) -> bool {
         let (host, key) = (host.trim().trim_end_matches('/'), key.trim());
         if self.data.sync.host == host && self.data.sync.key == key {
-            return;
+            return false;
         }
+        self.sync_gen = self.sync_gen.wrapping_add(1);
         self.data.sync.host = host.into();
         self.data.sync.key = key.into();
         self.data.sync.cursor = 0;
         self.data.sync.v1_etag.clear();
-        self.edit_series(cx, |series| {
+        Self::purge_sync_cache(&self.dir().join("sync"));
+        self.apply_series_edit(|series| {
             series
                 .iter_mut()
-                .for_each(|s| (s.sync, s.sync1) = (None, None))
+                .for_each(|s| (s.sync, s.sync1) = (None, None));
         });
+        true
+    }
+
+    /// A new server or key starts over.
+    pub fn set_sync_account(&mut self, host: &str, key: &str, cx: &mut Context<Self>) {
+        if self.apply_sync_account(host, key) {
+            self.save_meta(cx);
+            cx.notify();
+        }
     }
 
     pub fn set_v1_etag(&mut self, etag: String, cx: &mut Context<Self>) {

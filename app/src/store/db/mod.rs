@@ -143,9 +143,14 @@ pub fn load_chapters_conn(conn: &Connection, key: &str) -> Res<Chapters> {
 }
 
 pub fn read_events_conn(conn: &Connection, limit: usize) -> Res<Vec<ReadEvent>> {
+    let sql_limit = if limit == usize::MAX {
+        -1i64
+    } else {
+        limit.min(i64::MAX as usize) as i64
+    };
     let rows = conn
         .prepare_cached("SELECT id, source, url, chapter_url, chapter_name, page, pages, at FROM read_events ORDER BY at DESC LIMIT ?1")?
-        .query_map(params![limit as i64], |r| {
+        .query_map(params![sql_limit], |r| {
             Ok(ReadEvent {
                 id: r.get(0)?,
                 source: r.get(1)?,
@@ -916,6 +921,52 @@ impl Db {
             )?;
             for e in events {
                 ins.execute(params![e.id, e.source, e.url, e.chapter_url, e.chapter_name, e.page as i64, e.pages as i64, e.at])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Merges backed-up read events without colliding on AUTOINCREMENT `id`s.
+    pub fn merge_read_events(&mut self, events: &[ReadEvent]) -> Res<()> {
+        if events.is_empty() {
+            return Ok(());
+        }
+        let tx = self.open()?.transaction()?;
+        {
+            let mut exists = tx.prepare_cached(
+                "SELECT 1 FROM read_events WHERE source = ?1 AND url = ?2 AND chapter_url = ?3 AND at = ?4 LIMIT 1",
+            )?;
+            let mut ins = tx.prepare_cached(
+                "INSERT INTO read_events(source, url, chapter_url, chapter_name, page, pages, at) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            )?;
+            for e in events {
+                let already = exists.exists(params![e.source, e.url, e.chapter_url, e.at])?;
+                if !already {
+                    ins.execute(params![e.source, e.url, e.chapter_url, e.chapter_name, e.page as i64, e.pages as i64, e.at])?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Merges backed-up reading sessions taking the max per `(day, series_key)` so re-imports never double-count.
+    pub fn merge_sessions(&mut self, sessions: &[SessionStat]) -> Res<()> {
+        if sessions.is_empty() {
+            return Ok(());
+        }
+        let tx = self.open()?.transaction()?;
+        {
+            let mut put = tx.prepare_cached(
+                "INSERT INTO reading_sessions(day, series_key, seconds, pages, chapters) VALUES(?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(day, series_key) DO UPDATE SET
+                     seconds = MAX(seconds, excluded.seconds),
+                     pages = MAX(pages, excluded.pages),
+                     chapters = MAX(chapters, excluded.chapters)",
+            )?;
+            for s in sessions {
+                put.execute(params![s.day, s.series_key, s.seconds as i64, s.pages as i64, s.chapters as i64])?;
             }
         }
         tx.commit()?;

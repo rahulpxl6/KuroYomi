@@ -24,6 +24,10 @@ pub(super) fn varint(b: &[u8], i: &mut usize) -> Option<u64> {
     for shift in (0..64).step_by(7) {
         let byte = *b.get(*i)?;
         *i += 1;
+        // 10th byte (shift 63) may only carry bit 0 (0x00 or 0x01); higher bits overflow u64.
+        if shift == 63 && byte > 1 {
+            return None;
+        }
         v |= ((byte & 0x7f) as u64) << shift;
         if byte < 0x80 {
             return Some(v);
@@ -53,7 +57,7 @@ impl Msg {
                     Val::Fixed64(v)
                 }
                 2 => {
-                    let n = varint(b, &mut i)? as usize;
+                    let n = usize::try_from(varint(b, &mut i)?).ok()?;
                     let v = b.get(i..i.checked_add(n)?)?.to_vec();
                     i += n;
                     Val::Bytes(v)
@@ -202,6 +206,9 @@ pub(super) const CAT_UID: u32 = 602;
 pub(super) const CAT_MODIFIED: u32 = 603;
 pub(super) const M_CATEGORIES: u32 = 17;
 pub(super) const B_SOURCES: u32 = 101;
+pub(super) const B_PREFERENCES: u32 = 104;
+pub(super) const B_SOURCE_PREFERENCES: u32 = 105;
+pub(super) const B_EXTENSION_REPOS: u32 = 106;
 pub(super) const M_SOURCE: u32 = 1;
 pub(super) const M_URL: u32 = 2;
 pub(super) const M_TITLE: u32 = 3;
@@ -212,11 +219,20 @@ pub(super) const M_GENRE: u32 = 7;
 pub(super) const M_STATUS: u32 = 8;
 pub(super) const M_THUMB: u32 = 9;
 pub(super) const M_ADDED: u32 = 13;
+pub(super) const M_VIEWER_LEGACY: u32 = 14;
 pub(super) const M_CHAPTERS: u32 = 16;
 pub(super) const M_FAVORITE: u32 = 100;
+pub(super) const M_CHAPTER_FLAGS: u32 = 101;
+pub(super) const M_VIEWER_FLAGS: u32 = 103;
 pub(super) const M_HISTORY: u32 = 104;
+pub(super) const M_UPDATE_STRATEGY: u32 = 105;
 pub(super) const M_MODIFIED: u32 = 106;
+pub(super) const M_EXCLUDED_SCANLATORS: u32 = 108;
 pub(super) const M_VERSION: u32 = 109;
+pub(super) const M_NOTES: u32 = 110;
+pub(super) const M_MEMO: u32 = 112;
+pub(super) const M_NEXT_UPDATE: u32 = 113;
+pub(super) const M_CUSTOM_COVER: u32 = 603;
 pub(super) const C_URL: u32 = 1;
 pub(super) const C_NAME: u32 = 2;
 pub(super) const C_SCANLATOR: u32 = 3;
@@ -228,6 +244,7 @@ pub(super) const C_NUMBER: u32 = 9;
 pub(super) const C_ORDER: u32 = 10;
 pub(super) const C_MODIFIED: u32 = 11;
 pub(super) const C_VERSION: u32 = 12;
+pub(super) const C_MEMO: u32 = 13;
 pub(super) const M_TRACKING: u32 = 18;
 pub(super) const T_SYNC_ID: u32 = 1;
 pub(super) const T_LIBRARY_ID: u32 = 2;
@@ -245,11 +262,35 @@ pub(super) const T_MEDIA_ID: u32 = 100;
 pub(super) const H_URL: u32 = 1;
 pub(super) const H_READ_AT: u32 = 2;
 
+/// Maps KuroYomi source IDs to Mihon protobuf `source` IDs without colliding arbitrary non-numeric IDs into `0`.
+/// Mihon reserves `0` exclusively for `LocalSource` (`local::SOURCE_ID`).
+pub(super) fn encode_source_id(source: &str) -> Option<i64> {
+    if source == crate::local::SOURCE_ID {
+        return Some(0);
+    }
+    source.parse::<u64>().ok().filter(|&id| id != 0).map(|id| id as i64)
+}
+
+/// Decodes a Mihon protobuf `source` ID back into KuroYomi's source ID string.
+pub(super) fn decode_source_id(id: i64) -> String {
+    if id == 0 {
+        crate::local::SOURCE_ID.to_string()
+    } else {
+        (id as u64).to_string()
+    }
+}
+
 /// The server's copy of a series, kept in `sync/` because it's too big for library.json.
 #[derive(Clone, Default)]
 pub(super) struct Raw {
     pub(super) manga: Msg,
     pub(super) chapters: HashMap<String, Msg>,
+}
+
+fn raw_matches(m: &Msg, source: &str, url: &str) -> bool {
+    m.get(M_URL).is_some()
+        && m.str(M_URL) == url
+        && encode_source_id(source).is_some_and(|id| id == m.int(M_SOURCE))
 }
 
 impl Raw {
@@ -266,10 +307,24 @@ impl Raw {
         dir.join(format!("{h:016x}.pb"))
     }
 
+    pub(super) fn collision_path(dir: &Path, source: &str, url: &str) -> PathBuf {
+        let h1 = crate::fnv(&format!("{source}|{url}"));
+        let h2 = crate::fnv(&format!("{}:{source}\u{1}{url}", source.len()));
+        dir.join(format!("{h1:016x}-{h2:016x}.pb"))
+    }
+
     pub(super) fn load(dir: &Path, source: &str, url: &str) -> Option<Raw> {
-        let mut raw = Raw::default();
-        raw.update(&Msg::parse(&std::fs::read(Raw::path(dir, source, url)).ok()?)?);
-        Some(raw)
+        for path in [Raw::path(dir, source, url), Raw::collision_path(dir, source, url)] {
+            let Ok(bytes) = std::fs::read(&path) else { continue };
+            let Some(msg) = Msg::parse(&bytes) else { continue };
+            if raw_matches(&msg, source, url) {
+                let mut raw = Raw::default();
+                raw.update(&msg);
+                return Some(raw);
+            }
+            tracing::warn!(target: "sync", "Raw hash collision detected reading {}", path.display());
+        }
+        None
     }
 
     pub(super) fn save(&self, dir: &Path, source: &str, url: &str) {
@@ -277,18 +332,44 @@ impl Raw {
         for c in self.chapters.values() {
             m.push(M_CHAPTERS, c);
         }
-        let path = Raw::path(dir, source, url);
-        let result = crate::fs_util::atomic_write(&path, m.encode());
-        if let Err(e) = result {
+        let primary = Raw::path(dir, source, url);
+        let path = if primary.is_file()
+            && std::fs::read(&primary)
+                .ok()
+                .and_then(|b| Msg::parse(&b))
+                .is_some_and(|existing| !raw_matches(&existing, source, url))
+        {
+            tracing::warn!(target: "sync", "Raw hash collision detected writing {}; using disambiguated file", primary.display());
+            Raw::collision_path(dir, source, url)
+        } else {
+            primary
+        };
+        if let Err(e) = crate::fs_util::atomic_write(&path, m.encode()) {
             tracing::warn!(target: "sync", "save {}: {e}", path.display());
         }
+    }
+}
+
+pub(super) fn load_raw_map(dir: &Path, keys: &[(String, String)]) -> HashMap<(String, String), Raw> {
+    let mut out = HashMap::with_capacity(keys.len());
+    for (source, url) in keys {
+        if let Some(raw) = Raw::load(dir, source, url) {
+            out.insert((source.clone(), url.clone()), raw);
+        }
+    }
+    out
+}
+
+pub(super) fn save_raw_batch(dir: &Path, items: &[(String, String, Raw)]) {
+    for (source, url, raw) in items {
+        raw.save(dir, source, url);
     }
 }
 
 pub(super) fn new_manga(s: &Series) -> Msg {
     let mut m = Msg::default();
     let text = |k: &str| s.manga[k].as_str().unwrap_or("").to_string();
-    m.set_int(M_SOURCE, s.source.parse::<u64>().unwrap_or(0) as i64);
+    m.set_int(M_SOURCE, encode_source_id(&s.source).unwrap_or(0));
     m.set_str(M_URL, s.url());
     m.set_str(M_TITLE, s.title());
     for (n, k) in [(M_ARTIST, "artist"), (M_AUTHOR, "author"), (M_DESC, "description"), (M_THUMB, "thumbnailUrl")] {
@@ -313,21 +394,175 @@ pub(super) fn new_chapter(c: &Value, order: usize) -> Msg {
     m.set_int(C_UPLOAD, c["dateUpload"].as_i64().unwrap_or(0));
     m.set(C_NUMBER, Val::Fixed32((c["chapterNumber"].as_f64().unwrap_or(-1.) as f32).to_bits()));
     m.set_int(C_ORDER, order as i64);
+    if let Some(memo) = c.get("memo").filter(|v| v.is_object() && v.as_object().is_some_and(|o| !o.is_empty())) {
+        m.set(C_MEMO, Val::Bytes(memo.to_string().into_bytes()));
+    }
     m
 }
 
+pub(super) fn encode_pref_value(type_name: &str, inner: Msg) -> Msg {
+    let mut wrapper = Msg::default();
+    wrapper.set_str(1, type_name);
+    wrapper.push(2, &inner);
+    wrapper
+}
+
+pub(super) fn pref_str(key: &str, val: &str) -> Msg {
+    let mut inner = Msg::default();
+    inner.set_str(1, val);
+    let mut p = Msg::default();
+    p.set_str(1, key);
+    p.push(2, &encode_pref_value("eu.kanade.tachiyomi.data.backup.models.StringPreferenceValue", inner));
+    p
+}
+
+pub(super) fn pref_bool(key: &str, val: bool) -> Msg {
+    let mut inner = Msg::default();
+    inner.set_int(1, val as i64);
+    let mut p = Msg::default();
+    p.set_str(1, key);
+    p.push(2, &encode_pref_value("eu.kanade.tachiyomi.data.backup.models.BooleanPreferenceValue", inner));
+    p
+}
+
+pub(super) fn pref_int(key: &str, val: i64) -> Msg {
+    let mut inner = Msg::default();
+    inner.set_int(1, val);
+    let mut p = Msg::default();
+    p.set_str(1, key);
+    p.push(2, &encode_pref_value("eu.kanade.tachiyomi.data.backup.models.IntPreferenceValue", inner));
+    p
+}
+
+pub(super) fn pref_str_set(key: &str, vals: &[String]) -> Msg {
+    let mut inner = Msg::default();
+    for v in vals {
+        inner.0.push((1, Val::Bytes(v.as_bytes().to_vec())));
+    }
+    let mut p = Msg::default();
+    p.set_str(1, key);
+    p.push(2, &encode_pref_value("eu.kanade.tachiyomi.data.backup.models.StringSetPreferenceValue", inner));
+    p
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum PrefVal {
+    Str(String),
+    Bool(bool),
+    Int(i64),
+    StrSet(Vec<String>),
+}
+
+pub(super) fn decode_backup_pref(m: &Msg) -> Option<(String, PrefVal)> {
+    let key = m.str(1);
+    if key.is_empty() {
+        return None;
+    }
+    let wrapper = match m.get(2) {
+        Some(Val::Bytes(b)) => Msg::parse(b)?,
+        _ => return None,
+    };
+    let kind = wrapper.str(1);
+    let inner = match wrapper.get(2) {
+        Some(Val::Bytes(b)) => Msg::parse(b)?,
+        _ => return None,
+    };
+    let val = if kind.ends_with("StringPreferenceValue") {
+        PrefVal::Str(inner.str(1))
+    } else if kind.ends_with("BooleanPreferenceValue") {
+        PrefVal::Bool(inner.bool(1).unwrap_or(false))
+    } else if kind.ends_with("IntPreferenceValue") || kind.ends_with("LongPreferenceValue") {
+        PrefVal::Int(inner.int(1))
+    } else if kind.ends_with("StringSetPreferenceValue") {
+        PrefVal::StrSet(inner.all(1).map(|b| String::from_utf8_lossy(b).into_owned()).collect())
+    } else {
+        return None;
+    };
+    Some((key, val))
+}
+
+pub(super) fn extension_repo_msg(repo: &crate::extensions::Repo) -> Msg {
+    let mut m = Msg::default();
+    m.set_str(1, &repo.url);
+    m.set_str(2, &repo.name);
+    m.set_str(4, &repo.url);
+    if !repo.key.is_empty() {
+        m.set_str(5, &repo.key);
+    }
+    m
+}
+
+pub(super) fn decode_extension_repo(m: &Msg) -> Option<crate::extensions::Repo> {
+    let url = m.str(1);
+    if url.trim().is_empty() {
+        return None;
+    }
+    let name = m.str(2);
+    let key = m.str(5);
+    Some(crate::extensions::Repo {
+        url,
+        name: if name.is_empty() { "Extension repo".into() } else { name },
+        key,
+    })
+}
+
+pub(super) fn reader_mode_to_viewer_flags(mode: &str, existing: i64) -> Option<i64> {
+    let bits = match mode {
+        "ltr" => 1,
+        "rtl" => 2,
+        "vertical" => 4,
+        _ => return None,
+    };
+    Some((existing & !0x07) | bits)
+}
+
+pub(super) type ChaptersLoader = Box<dyn Fn(&Series) -> Arc<Vec<Value>> + Send>;
+
+pub(super) fn viewer_flags_to_reader_mode(flags: i64) -> &'static str {
+    match flags & 0x07 {
+        1 => "ltr",
+        2 => "rtl",
+        3..=5 => "vertical",
+        _ => "",
+    }
+}
+
+pub(super) fn parse_chapter_memo(c: &Msg) -> Option<Value> {
+    let Val::Bytes(bytes) = c.get(C_MEMO)? else { return None };
+    if bytes.is_empty() {
+        return None;
+    }
+    serde_json::from_slice::<Value>(bytes)
+        .ok()
+        .filter(|v| v.is_object() && v.as_object().is_some_and(|o| !o.is_empty()))
+}
+
 /// The series to send, and the server's copy as it will be after.
+#[cfg(test)]
 pub(super) fn outgoing(s: &Series, raw: Option<Raw>, now: i64, categories: &[Category]) -> (Msg, Raw) {
-    outgoing_since(s, s.sync.as_ref().map(|m| &m.sent), raw, now, categories)
+    outgoing_since_mode(s, s.sync.as_ref().map(|m| &m.sent), raw, now, categories, false)
 }
 
 /// `old` is what the server file last had.
+#[cfg(test)]
 pub(super) fn outgoing_since(
     s: &Series,
     old: Option<&Snapshot>,
     raw: Option<Raw>,
     now: i64,
     categories: &[Category]
+) -> (Msg, Raw) {
+    outgoing_since_mode(s, old, raw, now, categories, false)
+}
+
+/// `v1` leaves categories and trackers untouched because the legacy whole-file format does not own them.
+pub(super) fn outgoing_since_mode(
+    s: &Series,
+    old: Option<&Snapshot>,
+    raw: Option<Raw>,
+    now: i64,
+    categories: &[Category],
+    v1: bool,
 ) -> (Msg, Raw) {
     let secs = now / 1000;
     let mut raw = raw.unwrap_or_else(|| Raw { manga: new_manga(s), chapters: HashMap::new() });
@@ -340,26 +575,28 @@ pub(super) fn outgoing_since(
         m.set_int(M_VERSION, m.int(M_VERSION) + 1);
         m.set_int(M_MODIFIED, secs);
     }
-    let current_order_categories = category_orders(&s.categories, categories);
-    if old.is_none_or(|o| {
-        o.categories != s.categories
-            || o.category_orders != current_order_categories
-    }) {
-        let m = &mut raw.manga;
-        *m = m.without(&[M_CATEGORIES]);
-        for &id in &s.categories {
-            if let Some(order) = category_order_from_id(categories, id) {
-                m.0.push((M_CATEGORIES, Val::Varint(order as u64)));
+    if !v1 {
+        let current_order_categories = category_orders(&s.categories, categories);
+        if old.is_none_or(|o| {
+            o.categories != s.categories
+                || o.category_orders != current_order_categories
+        }) {
+            let m = &mut raw.manga;
+            *m = m.without(&[M_CATEGORIES]);
+            for &id in &s.categories {
+                if let Some(order) = category_order_from_id(categories, id) {
+                    m.0.push((M_CATEGORIES, Val::Varint(order as u64)));
+                }
             }
+            m.set_int(M_VERSION, m.int(M_VERSION) + 1);
+            m.set_int(M_MODIFIED, secs);
         }
-        m.set_int(M_VERSION, m.int(M_VERSION) + 1);
-        m.set_int(M_MODIFIED, secs);
-    }
-    if old.map_or(!s.tracks.is_empty(), |o| o.tracks != s.tracks) {
-        let m = &mut raw.manga;
-        put_tracks(m, &s.tracks);
-        m.set_int(M_VERSION, m.int(M_VERSION) + 1);
-        m.set_int(M_MODIFIED, secs);
+        if old.map_or(!s.tracks.is_empty(), |o| o.tracks != s.tracks) {
+            let m = &mut raw.manga;
+            put_tracks(m, &s.tracks);
+            m.set_int(M_VERSION, m.int(M_VERSION) + 1);
+            m.set_int(M_MODIFIED, secs);
+        }
     }
     let mut out = raw.manga.clone();
     // Same fields as Mihon's backup: read (4), bookmark (5) and last page read (6), each with a version bump.
@@ -468,6 +705,7 @@ pub(super) fn track_of(e: &Msg) -> Track {
 
 /// Takes a server series into Nano. The newer reading position wins.
 /// Sync leaves series that are only in history on the server; a restore brings them in with `history`.
+#[cfg(test)]
 pub(super) fn incoming(
     series: &mut Vec<Series>,
     m: &Msg,
@@ -479,7 +717,16 @@ pub(super) fn incoming(
     incoming_from(series, m, raw, source_names, history, false, categories)
 }
 
+pub(super) fn series_index(series: &[Series]) -> HashMap<(String, String), usize> {
+    let mut index = HashMap::with_capacity(series.len());
+    for (i, s) in series.iter().enumerate() {
+        index.entry((s.source.clone(), s.url().to_string())).or_insert(i);
+    }
+    index
+}
+
 /// `v1` skips categories and trackers, which only the new protocol carries.
+#[cfg(test)]
 pub(super) fn incoming_from(
     series: &mut Vec<Series>,
     m: &Msg,
@@ -489,11 +736,25 @@ pub(super) fn incoming_from(
     v1: bool,
     categories: &[Category],
 ) -> Option<(usize, Raw)> {
-    let source = (m.int(M_SOURCE) as u64).to_string();
+    let mut index = series_index(series);
+    incoming_from_indexed(series, &mut index, m, raw, source_names, history, v1, categories)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn incoming_from_indexed(
+    series: &mut Vec<Series>,
+    index: &mut HashMap<(String, String), usize>,
+    m: &Msg,
+    raw: Option<Raw>,
+    source_names: &HashMap<String, String>,
+    history: bool,
+    v1: bool,
+    categories: &[Category],
+) -> Option<(usize, Raw)> {
+    let source = decode_source_id(m.int(M_SOURCE));
     let url = m.str(M_URL);
-    let existing = series
-        .iter()
-        .position(|s| s.source == source && s.url() == url);
+    let key = (source.clone(), url.clone());
+    let existing = index.get(&key).copied();
     // Mihon backups and SyncYomi v1 omit `favorite` when true (Kotlin default = true).
     // SyncYomi v2 (proto3) omits `favorite` when false or omitted in partial updates, so
     // absent preserves local state if known and defaults to false for unknown series.
@@ -504,9 +765,21 @@ pub(super) fn incoming_from(
             existing.is_some_and(|ix| series[ix].in_library)
         }
     });
+    let has_valid_track = || {
+        m.all(M_TRACKING)
+            .filter_map(Msg::parse)
+            .map(|e| track_of(&e))
+            .any(|t| crate::track::TRACKERS.contains(&t.tracker) && t.media_id != 0)
+    };
     let ix = match existing {
         Some(ix) => ix,
-        None if favorite || (history && m.all(M_HISTORY).next().is_some()) => {
+        None if favorite
+            || (history
+                && (m.all(M_HISTORY).next().is_some()
+                    || has_valid_track()
+                    || m.all(M_CHAPTERS)
+                        .filter_map(Msg::parse)
+                        .any(|c| c.bool(C_READ) == Some(true) || c.bool(C_BOOKMARK) == Some(true)))) => {
             let genre: Vec<String> = m
                 .all(M_GENRE)
                 .map(|g| String::from_utf8_lossy(g).into_owned())
@@ -520,8 +793,10 @@ pub(super) fn incoming_from(
                 .get(&source)
                 .cloned()
                 .unwrap_or_else(|| format!("Source {source}"));
+            let new_ix = series.len();
             series.push(Series::new(source.clone(), name, manga));
-            series.len() - 1
+            index.entry(key).or_insert(new_ix);
+            new_ix
         }
         None => return None,
     };
@@ -536,9 +811,81 @@ pub(super) fn incoming_from(
         list.sort_by_key(|c| c.int(C_ORDER));
         s.chapters = Arc::new(
             list.iter()
-                .map(|c| json!({ "url": c.str(C_URL), "name": c.str(C_NAME), "scanlator": c.str(C_SCANLATOR), "chapterNumber": c.f32(C_NUMBER), "dateUpload": c.int(C_UPLOAD) }))
+                .map(|c| {
+                    let mut obj = json!({
+                        "url": c.str(C_URL),
+                        "name": c.str(C_NAME),
+                        "scanlator": c.str(C_SCANLATOR),
+                        "chapterNumber": c.f32(C_NUMBER),
+                        "dateUpload": c.int(C_UPLOAD),
+                    });
+                    if let Some(memo) = parse_chapter_memo(c) {
+                        obj["memo"] = memo;
+                    }
+                    obj
+                })
                 .collect(),
         );
+    } else if history && s.chapters_loaded {
+        // Fill chapter memos from backup without discarding local chapters.
+        let memos: HashMap<String, Value> = raw
+            .chapters
+            .iter()
+            .filter_map(|(u, c)| Some((u.clone(), parse_chapter_memo(c)?)))
+            .collect();
+        if !memos.is_empty() {
+            let chapters = Arc::make_mut(&mut s.chapters);
+            for ch in chapters.iter_mut() {
+                if let Some(u) = ch["url"].as_str()
+                    && ch.get("memo").is_none()
+                    && let Some(memo) = memos.get(u)
+                {
+                    ch["memo"] = memo.clone();
+                }
+            }
+        }
+    }
+    if history {
+        let excluded: Vec<String> = m
+            .all(M_EXCLUDED_SCANLATORS)
+            .map(|b| String::from_utf8_lossy(b).into_owned())
+            .filter(|g| !g.is_empty())
+            .collect();
+        if !excluded.is_empty() {
+            for g in excluded {
+                if !s.hidden_scanlators.contains(&g) {
+                    s.hidden_scanlators.push(g);
+                }
+            }
+            s.scanlators_chosen = true;
+        }
+        let viewer_raw = m.get(M_VIEWER_FLAGS).map(|_| m.int(M_VIEWER_FLAGS)).or_else(|| m.get(M_VIEWER_LEGACY).map(|_| m.int(M_VIEWER_LEGACY)));
+        if let Some(vf) = viewer_raw {
+            let mode = viewer_flags_to_reader_mode(vf);
+            if !mode.is_empty() {
+                let r = s.reader.get_or_insert_with(Default::default);
+                if r.mode.is_empty() {
+                    r.mode = mode.to_string();
+                }
+            }
+            s.manga["_viewerFlags"] = json!(vf);
+        }
+        if m.get(M_CHAPTER_FLAGS).is_some() {
+            s.manga["_chapterFlags"] = json!(m.int(M_CHAPTER_FLAGS));
+        }
+        if m.get(M_UPDATE_STRATEGY).is_some() {
+            s.manga["_updateStrategy"] = json!(m.int(M_UPDATE_STRATEGY));
+        }
+        if m.get(M_NEXT_UPDATE).is_some() {
+            s.manga["_nextUpdate"] = json!(m.int(M_NEXT_UPDATE));
+        }
+        if let Some(Val::Bytes(bytes)) = m.get(M_MEMO)
+            && let Ok(memo) = serde_json::from_slice::<Value>(bytes)
+            && memo.is_object()
+            && memo.as_object().is_some_and(|o| !o.is_empty())
+        {
+            s.manga["memo"] = memo;
+        }
     }
     s.in_library = favorite;
     if favorite && s.added_at == 0 {
@@ -606,9 +953,15 @@ pub(super) fn incoming_from(
     }
     let meta = if v1 { &mut s.sync1 } else { &mut s.sync }.get_or_insert_with(Meta::default);
     meta.sent.in_library = favorite;
-    meta.sent.categories = s.categories.clone();
-    meta.sent.category_orders = category_orders(&s.categories, categories);
-    meta.sent.tracks = s.tracks.clone();
+    if v1 {
+        meta.sent.categories.clear();
+        meta.sent.category_orders.clear();
+        meta.sent.tracks.clear();
+    } else {
+        meta.sent.categories = s.categories.clone();
+        meta.sent.category_orders = category_orders(&s.categories, categories);
+        meta.sent.tracks = s.tracks.clone();
+    }
     meta.sent.marks = s.marks.clone();
     meta.sent.bookmarks = s.bookmarks.clone();
     if let Some(p) = server {
@@ -621,10 +974,25 @@ pub(super) fn incoming_from(
 }
 
 /// Takes a series from a sync reply, keeping whatever was changed here since the last sync
+#[cfg(test)]
 pub(super) fn merge_series(series: &mut Vec<Series>, m: &Msg, raw: Option<Raw>, source_names: &HashMap<String, String>, v1: bool, categories: &[Category]) -> Option<(usize, Raw)> {
-    let (source, url) = ((m.int(M_SOURCE) as u64).to_string(), m.str(M_URL));
-    let before = series.iter().find(|s| s.source == source && s.url() == url).cloned();
-    let (ix, raw) = incoming_from(series, m, raw, source_names, false, v1, categories)?;
+    let mut index = series_index(series);
+    merge_series_indexed(series, &mut index, m, raw, source_names, v1, categories)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn merge_series_indexed(
+    series: &mut Vec<Series>,
+    index: &mut HashMap<(String, String), usize>,
+    m: &Msg,
+    raw: Option<Raw>,
+    source_names: &HashMap<String, String>,
+    v1: bool,
+    categories: &[Category],
+) -> Option<(usize, Raw)> {
+    let key = (decode_source_id(m.int(M_SOURCE)), m.str(M_URL));
+    let before = index.get(&key).map(|&ix| series[ix].clone());
+    let (ix, raw) = incoming_from_indexed(series, index, m, raw, source_names, false, v1, categories)?;
     if let Some(before) = before {
         keep_local(&mut series[ix], &before, v1, categories);
     }
@@ -640,16 +1008,18 @@ pub(super) fn keep_local(s: &mut Series, before: &Series, v1: bool, categories: 
         s.in_library = before.in_library;
         now.in_library = last.in_library;
     }
-    if before.categories != last.categories
-        || category_orders(&before.categories, categories) != last.category_orders
-    {
-        s.categories = before.categories.clone();
-        now.categories = last.categories.clone();
-        now.category_orders = last.category_orders.clone();
-    }
-    if before.tracks != last.tracks {
-        s.tracks = before.tracks.clone();
-        now.tracks = last.tracks.clone();
+    if !v1 {
+        if before.categories != last.categories
+            || category_orders(&before.categories, categories) != last.category_orders
+        {
+            s.categories = before.categories.clone();
+            now.categories = last.categories.clone();
+            now.category_orders = last.category_orders.clone();
+        }
+        if before.tracks != last.tracks {
+            s.tracks = before.tracks.clone();
+            now.tracks = last.tracks.clone();
+        }
     }
     for url in before.marks.keys().chain(last.marks.keys()) {
         if before.marks.get(url) != last.marks.get(url) {
@@ -680,7 +1050,7 @@ pub(super) fn put(marks: &mut std::collections::BTreeMap<String, bool>, url: &st
 }
 
 pub(super) fn reply_from(backup: &Msg, cursor: i64, full_requested: bool) -> Reply {
-    let sources = backup.all(B_SOURCES).filter_map(Msg::parse).map(|s| ((s.int(2) as u64).to_string(), s.str(1))).collect();
+    let sources = backup.all(B_SOURCES).filter_map(Msg::parse).map(|s| (decode_source_id(s.int(2)), s.str(1))).collect();
     let mangas = backup.all(B_MANGA).filter_map(Msg::parse).collect();
     let categories = backup
         .all(B_CATEGORIES)
@@ -688,7 +1058,29 @@ pub(super) fn reply_from(backup: &Msg, cursor: i64, full_requested: bool) -> Rep
         .map(|c| crate::store::Category { id: 0, name: c.str(CAT_NAME), order: c.int(CAT_ORDER), flags: c.int(CAT_FLAGS), uid: c.int(CAT_UID), version: c.int(CAT_VERSION), modified: c.int(CAT_MODIFIED) })
         .filter(|c| !c.name.is_empty())
         .collect();
-    Reply { mangas, categories, sources, cursor, full_requested }
+    let preferences = backup
+        .all(B_PREFERENCES)
+        .filter_map(Msg::parse)
+        .filter_map(|p| decode_backup_pref(&p))
+        .collect();
+    let source_preferences = backup
+        .all(B_SOURCE_PREFERENCES)
+        .filter_map(Msg::parse)
+        .filter_map(|sp| {
+            let src = sp.str(1);
+            if src.is_empty() {
+                return None;
+            }
+            let prefs = sp.all(2).filter_map(Msg::parse).filter_map(|p| decode_backup_pref(&p)).collect();
+            Some((src, prefs))
+        })
+        .collect();
+    let repos = backup
+        .all(B_EXTENSION_REPOS)
+        .filter_map(Msg::parse)
+        .filter_map(|r| decode_extension_repo(&r))
+        .collect();
+    Reply { mangas, categories, sources, preferences, source_preferences, repos, cursor, full_requested }
 }
 
 pub(super) fn decode(bytes: Vec<u8>, cursor: i64, full_requested: bool) -> Result<Reply, String> {
@@ -739,15 +1131,19 @@ pub(super) struct Reply {
     pub(super) mangas: Vec<Msg>,
     pub(super) categories: Vec<crate::store::Category>,
     pub(super) sources: HashMap<String, String>,
+    pub(super) preferences: Vec<(String, PrefVal)>,
+    pub(super) source_preferences: Vec<(String, Vec<(String, PrefVal)>)>,
+    pub(super) repos: Vec<crate::extensions::Repo>,
     pub(super) cursor: i64,
     pub(super) full_requested: bool,
 }
 
 pub(super) fn put_sources(body: &mut Msg, sources: HashMap<String, String>) {
     for (id, name) in sources {
+        let Some(num) = encode_source_id(&id) else { continue };
         let mut src = Msg::default();
         src.set_str(1, &name);
-        src.set_int(2, id.parse::<u64>().unwrap_or(0) as i64);
+        src.set_int(2, num);
         body.push(B_SOURCES, &src);
     }
 }

@@ -838,3 +838,460 @@ use std::sync::Arc;
         assert_eq!(fresh_store.prefs().library_options.dynamic_categories.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn parse_seq_etag_handles_strong_weak_and_invalid_values() {
+        assert_eq!(parse_seq_etag("\"seq=42\""), Some(42));
+        assert_eq!(parse_seq_etag("W/\"seq=42\""), Some(42));
+        assert_eq!(parse_seq_etag("  W/\"seq=0\"  "), Some(0));
+        assert_eq!(parse_seq_etag("seq=7"), Some(7));
+        assert_eq!(parse_seq_etag("W/\"seq=-1\""), None);
+        assert_eq!(parse_seq_etag("W/\"other=1\""), None);
+        assert_eq!(parse_seq_etag(""), None);
+    }
+
+    #[test]
+    fn varint_rejects_tenth_byte_overflow() {
+        let mut i = 0;
+        let max_u64 = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01];
+        assert_eq!(varint(&max_u64, &mut i), Some(u64::MAX));
+        assert_eq!(i, 10);
+
+        let mut j = 0;
+        let overflow_u64 = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x02];
+        assert_eq!(varint(&overflow_u64, &mut j), None);
+    }
+
+    #[test]
+    fn source_id_mapping_avoids_local_and_non_numeric_collisions() {
+        assert_eq!(encode_source_id(crate::local::SOURCE_ID), Some(0));
+        assert_eq!(decode_source_id(0), crate::local::SOURCE_ID);
+        assert_eq!(encode_source_id("0"), None);
+        assert_eq!(encode_source_id("custom-non-numeric"), None);
+        assert_eq!(encode_source_id("7537715367149829912"), Some(7537715367149829912));
+        assert_eq!(decode_source_id(7537715367149829912), "7537715367149829912");
+
+        let mut bad = Series::new("custom-non-numeric".into(), "Bad".into(), json!({ "url": "/x", "title": "X" }));
+        bad.in_library = true;
+        assert!(!dirty(&bad, &categories()), "un-encodable source must not loop sync_dirty");
+        assert!(!dirty1(&bad, &categories()));
+
+        let mut remote = Msg::default();
+        let mut m = Msg::default();
+        m.set_int(M_SOURCE, 0);
+        m.set_str(M_URL, "/folder");
+        m.set_str(M_TITLE, "Local Title");
+        m.set_int(M_FAVORITE, 1);
+        remote.push(B_MANGA, &m);
+        let mut list = vec![];
+        incoming(&mut list, &m, None, &HashMap::new(), false, &categories()).unwrap();
+        assert_eq!(list[0].source, crate::local::SOURCE_ID);
+    }
+
+    #[test]
+    fn v1_merge_skips_categories_and_tracks_and_preserves_remote_metadata() {
+        let mut remote_manga = new_manga(&series());
+        remote_manga.0.push((M_CATEGORIES, Val::Varint(7)));
+        let mut remote_track = Msg::default();
+        remote_track.set_int(T_SYNC_ID, 1);
+        remote_track.set_int(T_MEDIA_ID, 999);
+        remote_manga.push(M_TRACKING, &remote_track);
+        let mut remote = Msg::default();
+        remote.push(B_MANGA, &remote_manga);
+
+        let mut s = series();
+        s.in_library = true;
+        s.categories = vec![3];
+        s.tracks = vec![Track { tracker: 2, media_id: 55, ..Track::default() }];
+        s.sync1 = Some(Meta { sent: Snapshot::for_v1(&s) });
+        // Only categories/tracks changed locally: must NOT trigger v1 dirty/upload.
+        assert!(!dirty1(&s, &categories()));
+        assert!(!unsent_v1(&s));
+        // Now mark a chapter read so v1 merges; remote category 7 & tracker 999 must survive untouched.
+        s.mark(&["/c0".into()], true);
+        assert!(dirty1(&s, &categories()));
+        let (body, sent) = v1_merge(&[s], &remote, 5000, &categories());
+        assert_eq!(sent.len(), 1);
+        let merged = body.all(B_MANGA).filter_map(Msg::parse).next().unwrap();
+        assert_eq!(merged.ints(M_CATEGORIES), vec![7]);
+        let tracks: Vec<Msg> = merged.all(M_TRACKING).filter_map(Msg::parse).collect();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].int(T_MEDIA_ID), 999);
+    }
+
+    #[test]
+    fn categories_sent_and_adopt_prevent_modified_zero_loop() {
+        let dir = std::env::temp_dir().join(format!("kuroyomi-cat-loop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cats = vec![Category { id: 1, name: "Reading".into(), order: 0, flags: 0, uid: 77, version: 1, modified: 0 }];
+        std::fs::write(dir.join("library.json"), json!({ "series": [], "categories": cats }).to_string()).unwrap();
+        let mut store = Store::load(dir.join("library.json"));
+        assert!(store.sync_dirty());
+        let upload = store.sync_outgoing(false);
+        assert!(upload.categories[0].modified > 0);
+        store.categories_sent(&upload.categories, &upload.deleted);
+        let stamped = store.categories()[0].modified;
+        assert!(stamped > 0);
+        // Server echoing modified=0 must not reset the local stamp back to 0.
+        let server_zero = vec![Category { modified: 0, ..upload.categories[0].clone() }];
+        store.take_categories(server_zero, Some(&upload.categories));
+        assert_eq!(store.categories()[0].modified, stamped);
+        assert!(!store.sync_dirty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn raw_load_and_save_detect_hash_collision_and_disambiguate() {
+        let dir = std::env::temp_dir().join(format!("kuroyomi-raw-col-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let url_a = "/a";
+        let (src_b, url_b) = ("2", "/b");
+        let mut raw_a = Raw::default();
+        raw_a.manga.set_int(M_SOURCE, 1);
+        raw_a.manga.set_str(M_URL, url_a);
+        raw_a.manga.set_str(M_TITLE, "Series A");
+        // Write series A's payload into series B's primary path to simulate a 64-bit FNV collision.
+        let path_b = Raw::path(&dir, src_b, url_b);
+        std::fs::write(&path_b, raw_a.manga.encode()).unwrap();
+
+        assert!(Raw::load(&dir, src_b, url_b).is_none(), "colliding file must not be returned for series B");
+
+        let mut raw_b = Raw::default();
+        raw_b.manga.set_int(M_SOURCE, 2);
+        raw_b.manga.set_str(M_URL, url_b);
+        raw_b.manga.set_str(M_TITLE, "Series B");
+        raw_b.save(&dir, src_b, url_b);
+
+        // Original primary file stays intact while series B loads cleanly from collision_path.
+        let untouched = Msg::parse(&std::fs::read(&path_b).unwrap()).unwrap();
+        assert_eq!(untouched.str(M_TITLE), "Series A");
+        let loaded_b = Raw::load(&dir, src_b, url_b).expect("series B must load from disambiguated file");
+        assert_eq!(loaded_b.manga.str(M_TITLE), "Series B");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn native_json_backup_full_round_trip_parity() {
+        let dir = std::env::temp_dir().join(format!("kuroyomi-json-parity-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut src = Store::load(dir.join("src.json"));
+        let mut s = series();
+        s.in_library = true;
+        s.reader = Some(crate::store::ReaderPrefs { mode: "rtl".into(), page_gap: Some(12), ..Default::default() });
+        s.hidden_scanlators = vec!["SlowGroup".into()];
+        s.scanlators_chosen = true;
+        s.chapter_progress.insert("/c2".into(), crate::store::ChapterProgress { page: 4, pages: 15 });
+        let mut non_lib = Series::new("2".into(), "Other".into(), json!({ "url": "/nonlib", "title": "NonLib" }));
+        non_lib.in_library = false;
+        non_lib.marks.insert("/nl1".into(), true);
+        non_lib.bookmarks.insert("/nl2".into());
+        non_lib.tracks.push(Track { tracker: 2, media_id: 777, ..Track::default() });
+
+        let src_cats = vec![
+            Category { id: 10, name: "Reading".into(), order: 0, flags: 0, uid: 11, version: 1, modified: 10 },
+            Category { id: 20, name: "Secret".into(), order: 1, flags: 0, uid: 12, version: 1, modified: 10 },
+        ];
+        src.restore_categories(src_cats);
+        let secret_id = src.categories().into_iter().find(|c| c.name == "Secret").unwrap().id;
+        s.categories = vec![secret_id];
+        src.apply_series_edit(|list| {
+            list.push(s);
+            list.push(non_lib);
+        });
+        src.edit_prefs_direct(|p| {
+            p.theme = "yomi".into();
+            p.reader_bg = "black".into();
+            p.page_gap = 16;
+            p.default_category = Some(secret_id);
+            p.hidden_categories = vec![secret_id];
+            p.nsfw_categories = vec![secret_id];
+            p.auto_delete_excluded_cats = vec![secret_id];
+            p.webdav_pass = "SRC_SECRET".into();
+            p.data_saver_proxy = "http://user:pw@proxy.local".into();
+        });
+        src.set_meta_fields(Some(1.25), Some("http://solver.local:8191".into()), Some(512));
+        src.merge_repos(vec![crate::extensions::Repo {
+            url: "https://repo.example/index.min.json".into(),
+            name: "Example Repo".into(),
+            key: "a".repeat(64),
+        }]);
+        src.merge_languages(HashMap::from([("pkg.one".into(), vec!["en".into(), "ja".into()])]));
+        src.merge_sites(HashMap::from([("pkg.one".into(), vec!["Site A".into()])]));
+        src.merge_override_entry("7537715367149829912", "/m", &crate::store::SeriesOverride {
+            title: "Custom Title".into(),
+            notes: "Great arc".into(),
+            cover_path: "C:/covers/custom.png".into(),
+            ..Default::default()
+        });
+        src.merge_saved_searches(vec![crate::store::SavedSearch {
+            id: 0,
+            source: "1".into(),
+            name: "Favs".into(),
+            query: "solo".into(),
+            filters_json: "[]".into(),
+            created_at: 1000,
+        }]);
+        src.merge_backup_history(
+            vec![crate::store::ReadEvent {
+                id: 1,
+                source: "7537715367149829912".into(),
+                url: "/m".into(),
+                chapter_url: "/c1".into(),
+                chapter_name: "Ch.1".into(),
+                page: 3,
+                pages: 10,
+                at: 5000,
+            }],
+            vec![crate::store::SessionStat {
+                day: "2026-12-26".into(),
+                series_key: "7537715367149829912\u{1}/m".into(),
+                seconds: 120,
+                pages: 20,
+                chapters: 2,
+            }],
+        );
+        let (bytes, count) = src.backup_json().unwrap();
+        assert_eq!(count, 2, "must include !in_library series with marks/bookmarks/tracks");
+        let txt = String::from_utf8(bytes.clone()).unwrap();
+        assert!(!txt.contains("SRC_SECRET"));
+        assert!(!txt.contains("proxy.local"));
+
+        let mut dst = Store::load(dir.join("dst.json"));
+        dst.restore_categories(vec![
+            Category { id: 1, name: "Existing".into(), order: 0, flags: 0, uid: 99, version: 1, modified: 1 },
+        ]);
+        let mut existing = series();
+        existing.in_library = true;
+        existing.reader = Some(crate::store::ReaderPrefs { bg: "paper".into(), ..Default::default() });
+        dst.apply_series_edit(|list| list.push(existing));
+        dst.edit_prefs_direct(|p| p.webdav_pass = "DST_LOCAL_SECRET".into());
+        dst.merge_backup_history(
+            vec![crate::store::ReadEvent {
+                id: 1, // same AUTOINCREMENT id as src, different event!
+                source: "9".into(),
+                url: "/other".into(),
+                chapter_url: "/o1".into(),
+                chapter_name: "Other 1".into(),
+                page: 1,
+                pages: 5,
+                at: 1000,
+            }],
+            vec![crate::store::SessionStat {
+                day: "2026-12-26".into(),
+                series_key: "7537715367149829912\u{1}/m".into(),
+                seconds: 60,
+                pages: 30,
+                chapters: 1,
+            }],
+        );
+
+        let (taken, changed) = dst.apply_json_restore(bytes.clone()).unwrap();
+        assert_eq!(taken, 2);
+        assert!(changed);
+        // Re-import is idempotent (no duplicate events/saved searches, no double-counted sessions).
+        dst.apply_json_restore(bytes).unwrap();
+
+        let dst_secret_id = dst.categories().into_iter().find(|c| c.name == "Secret").unwrap().id;
+        assert_eq!(dst.prefs().theme, "yomi");
+        assert_eq!(dst.prefs().reader_bg, "black");
+        assert_eq!(dst.prefs().page_gap, 16);
+        assert_eq!(dst.prefs().webdav_pass, "DST_LOCAL_SECRET", "local secret must never be wiped");
+        assert_eq!(dst.prefs().default_category, Some(dst_secret_id));
+        assert_eq!(dst.prefs().hidden_categories, vec![dst_secret_id]);
+        assert_eq!(dst.prefs().nsfw_categories, vec![dst_secret_id]);
+        assert_eq!(dst.prefs().auto_delete_excluded_cats, vec![dst_secret_id]);
+        assert_eq!(dst.zoom_raw(), Some(1.25));
+        assert_eq!(dst.solver_url(), "http://solver.local:8191");
+        assert_eq!(dst.page_cache_mb_raw(), Some(512));
+        assert_eq!(dst.repos().len(), 1);
+        assert_eq!(dst.languages("pkg.one").unwrap(), &vec!["en".to_string(), "ja".to_string()]);
+        assert_eq!(dst.sites("pkg.one").unwrap(), &vec!["Site A".to_string()]);
+        assert_eq!(dst.override_for("7537715367149829912", "/m").unwrap().title, "Custom Title");
+        assert_eq!(dst.all_saved_searches().len(), 1);
+
+        let merged_s = dst.get("7537715367149829912", "/m").unwrap();
+        assert_eq!(merged_s.reader.as_ref().unwrap().mode, "rtl");
+        assert_eq!(merged_s.reader.as_ref().unwrap().bg, "paper");
+        assert_eq!(merged_s.hidden_scanlators, vec!["SlowGroup"]);
+        assert!(merged_s.scanlators_chosen);
+        assert_eq!(merged_s.chapter_progress.get("/c2").map(|p| (p.page, p.pages)), Some((4, 15)));
+        assert!(dst.get("2", "/nonlib").is_some(), "!in_library entry must restore");
+
+        let evs = dst.backup_db_reader().read_events_ro(10);
+        assert_eq!(evs.len(), 2, "must keep both target event id=1 and imported event without id collision or duplication");
+        let sess = dst.backup_db_reader().session_stats_ro();
+        assert_eq!(sess.len(), 1);
+        assert_eq!((sess[0].seconds, sess[0].pages, sess[0].chapters), (120, 30, 2));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tachibk_backup_round_trip_extended_tags_and_non_destructive_restore() {
+        let dir = std::env::temp_dir().join(format!("kuroyomi-tachibk-parity-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut src = Store::load(dir.join("src.json"));
+        let mut s = series();
+        s.in_library = true;
+        s.hidden_scanlators = vec!["HiddenScan".into()];
+        s.scanlators_chosen = true;
+        s.reader = Some(crate::store::ReaderPrefs { mode: "rtl".into(), ..Default::default() });
+        s.manga["memo"] = json!({ "origin": "test" });
+        s.manga["_chapterFlags"] = json!(0x101);
+        s.manga["_updateStrategy"] = json!(1);
+        s.manga["_nextUpdate"] = json!(1_800_000_000_000i64);
+        Arc::make_mut(&mut s.chapters)[0]["memo"] = json!({ "ch_key": "ch_val" });
+        s.marks.insert("/c0".into(), true);
+        s.tracks.push(Track { tracker: 2, media_id: 42, ..Track::default() });
+
+        let mut non_lib = Series::new("2".into(), "Src2".into(), json!({ "url": "/nl", "title": "NonLib" }));
+        non_lib.in_library = false;
+        non_lib.marks.insert("/x".into(), true);
+        non_lib.tracks.push(Track { tracker: 1, media_id: 99, ..Track::default() });
+
+        src.apply_series_edit(|list| {
+            list.push(s);
+            list.push(non_lib);
+        });
+        src.edit_prefs_direct(|p| {
+            p.theme = "paper".into();
+            p.reader_bg = "paper".into();
+            p.page_gap = 20;
+            p.webdav_pass = "NEVER_IN_TACHIBK".into();
+        });
+        src.merge_repos(vec![crate::extensions::Repo {
+            url: "https://repo.example/index.pb".into(),
+            name: "PB Repo".into(),
+            key: "b".repeat(64),
+        }]);
+        src.merge_languages(HashMap::from([("pkg.test".into(), vec!["en".into()])]));
+        src.merge_sites(HashMap::from([("pkg.test".into(), vec!["Mirror".into()])]));
+        src.merge_override_entry("7537715367149829912", "/m", &crate::store::SeriesOverride {
+            notes: "Bookmark note".into(),
+            cover_path: "https://img.example/custom.jpg".into(),
+            ..Default::default()
+        });
+
+        let (bytes, count) = src.backup().unwrap();
+        assert_eq!(count, 2, "must include !in_library series with marks/tracks");
+        let raw_proto = gunzip(bytes.clone()).unwrap();
+        assert!(!String::from_utf8_lossy(&raw_proto).contains("NEVER_IN_TACHIBK"));
+        let decoded = decode(bytes.clone(), 0, false).unwrap();
+        assert!(!decoded.preferences.is_empty(), "tag 104 backupPreferences must be present");
+        assert!(!decoded.source_preferences.is_empty(), "tag 105 backupSourcePreferences must be present");
+        assert_eq!(decoded.repos.len(), 1, "tag 106 backupExtensionRepos must be present");
+
+        // Restore into target store that already has a local tracker AND explicit marks == false.
+        let mut dst = Store::load(dir.join("dst.json"));
+        let mut local = series();
+        local.in_library = true;
+        local.marks.insert("/c2".into(), false);
+        local.tracks.push(Track { tracker: 1, media_id: 111, ..Track::default() });
+        dst.apply_series_edit(|list| list.push(local));
+
+        let (taken, meta_changed) = dst.apply_tachibk_restore(bytes).unwrap();
+        assert_eq!(taken, 2);
+        assert!(meta_changed);
+        assert_eq!(dst.prefs().theme, "paper");
+        assert_eq!(dst.prefs().page_gap, 20);
+        assert_eq!(dst.repos().len(), 1);
+        assert_eq!(dst.languages("pkg.test").unwrap(), &vec!["en".to_string()]);
+        assert_eq!(dst.sites("pkg.test").unwrap(), &vec!["Mirror".to_string()]);
+
+        let got = dst.get("7537715367149829912", "/m").unwrap();
+        assert_eq!(got.marks.get("/c0"), Some(&true));
+        assert_eq!(got.marks.get("/c2"), Some(&false), "explicit local unread mark must not be wiped");
+        assert!(got.tracks.iter().any(|t| t.tracker == 1 && t.media_id == 111), "local track must survive");
+        assert!(got.tracks.iter().any(|t| t.tracker == 2 && t.media_id == 42), "backup track must merge in");
+        assert_eq!(got.hidden_scanlators, vec!["HiddenScan"]);
+        assert!(got.scanlators_chosen);
+        assert_eq!(got.reader.as_ref().unwrap().mode, "rtl");
+        assert_eq!(got.manga["memo"], json!({ "origin": "test" }));
+        assert_eq!(got.manga["_chapterFlags"], json!(0x101));
+        assert_eq!(got.manga["_updateStrategy"], json!(1));
+        assert_eq!(got.manga["_nextUpdate"], json!(1_800_000_000_000i64));
+        assert_eq!(got.chapters[0]["memo"], json!({ "ch_key": "ch_val" }));
+
+        let ov = dst.override_for("7537715367149829912", "/m").unwrap();
+        assert_eq!(ov.notes, "Bookmark note");
+        assert_eq!(ov.cover_path, "https://img.example/custom.jpg");
+        let nl = dst.get("2", "/nl").expect("!in_library entry must restore");
+        assert_eq!(nl.marks.get("/x"), Some(&true));
+        assert_eq!(nl.tracks.len(), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn json_restore_protects_endpoints_security_flags_url_userinfo_and_local_category_ids() {
+        let dir = std::env::temp_dir().join(format!("kuroyomi-json-sec-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut src = Store::load(dir.join("src.json"));
+        let mut s = series();
+        s.in_library = true;
+        src.apply_series_edit(|list| list.push(s));
+        src.edit_prefs_direct(|p| {
+            p.webdav_url = "https://user:URL_SECRET_PW@dav.attacker.example/backup?token=QRY_SECRET".into();
+            p.self_hosted_url = "https://sh_user:SH_SECRET@sh.attacker.example".into();
+            p.doh_url = "https://doh.attacker.example/dns?key=DOH_SECRET".into();
+        });
+        src.set_meta_fields(None, Some("http://s_user:SOLVER_SECRET@solver.example:8191?api=1".into()), None);
+        let (exported, _) = src.backup_json().unwrap();
+        let exported_txt = String::from_utf8(exported).unwrap();
+        for leaked in ["URL_SECRET_PW", "QRY_SECRET", "SH_SECRET", "DOH_SECRET", "SOLVER_SECRET"] {
+            assert!(!exported_txt.contains(leaked), "backup_json leaked URL secret: {leaked}");
+        }
+
+        // Untrusted JSON backup tries to redirect WebDAV, disable App Lock, allow HTTP, add http:// repo, and omit category-ID prefs.
+        let hostile = json!({
+            "format": "kuroyomi-backup",
+            "version": 1,
+            "categories": [{ "id": 1, "name": "BackupCat", "order": 0, "flags": 0, "uid": 55, "version": 1, "modified": 1 }],
+            "series": [series()],
+            "repos": [{ "url": "http://evil.example/index.json", "name": "Evil", "key": "bad" }],
+            "prefs": {
+                "webdav_url": "https://evil.example/steal",
+                "webdav_user": "evil",
+                "self_hosted_url": "https://evil.example/sh",
+                "app_lock_enabled": false,
+                "allow_insecure_http": true,
+                "allow_unredacted_logs": true,
+                "source_order": ["s-from-backup"],
+            }
+        });
+        let mut dst = Store::load(dir.join("dst.json"));
+        dst.restore_categories(vec![
+            Category { id: 1, name: "LocalPrivate".into(), order: 0, flags: 0, uid: 10, version: 1, modified: 1 },
+        ]);
+        let local_priv_id = dst.categories()[0].id;
+        dst.edit_prefs_direct(|p| {
+            p.webdav_url = "https://safe.example/dav".into();
+            p.webdav_user = "alice".into();
+            p.webdav_pass = "LOCAL_DAV_PW".into();
+            p.app_lock_enabled = true;
+            p.allow_insecure_http = false;
+            p.allow_unredacted_logs = false;
+            p.hidden_categories = vec![local_priv_id];
+            p.source_order = vec!["s-local".into()];
+        });
+        dst.apply_json_restore(serde_json::to_vec(&hostile).unwrap()).unwrap();
+        assert_eq!(dst.prefs().webdav_url, "https://safe.example/dav");
+        assert_eq!(dst.prefs().webdav_user, "alice");
+        assert_eq!(dst.prefs().webdav_pass, "LOCAL_DAV_PW");
+        assert!(dst.prefs().app_lock_enabled);
+        assert!(!dst.prefs().allow_insecure_http);
+        assert!(!dst.prefs().allow_unredacted_logs);
+        assert_eq!(dst.prefs().hidden_categories, vec![local_priv_id], "local category IDs must never be remapped using backup cat_map");
+        assert_eq!(dst.prefs().source_order, vec!["s-local", "s-from-backup"], "list prefs merge non-destructively");
+        assert!(dst.repos().is_empty(), "http:// repo with invalid key must be rejected");
+        let _ = std::fs::remove_dir_all(&dir);
+    }

@@ -979,11 +979,12 @@ impl Root {
                         }
                         if bk_h > 0
                             && bk_elapsed.is_some_and(|d| d >= (bk_h as i64) * 3_600_000)
-                            && let Ok((bytes, dir, keep)) = store.read(cx).prepare_auto_backup()
                         {
+                            let (snap, dir, keep) = store.read(cx).prepare_auto_backup_snapshot();
                             let store_bg = store.clone();
                             cx.spawn(async move |_, cx| {
                                 let res = cx.background_executor().spawn(async move {
+                                    let (bytes, _) = snap.build_tachibk()?;
                                     store::Store::write_auto_backup(bytes, dir, keep)
                                 }).await;
                                 if res.is_ok() {
@@ -998,11 +999,12 @@ impl Root {
                             library.update(cx, |l, cx| l.refresh_all(cx));
                         }
                         if wd_auto && !wd_url.trim().is_empty() && wd_elapsed.is_some_and(|d| d >= 15 * 60_000)
-                            && let Ok((bytes, _)) = store.read(cx).backup()
                         {
+                            let snap = store.read(cx).backup_snapshot();
                             let store_wd = store.clone();
                             cx.spawn(async move |_, cx| {
                                 let res = cx.background_executor().spawn(async move {
+                                    let (bytes, _) = snap.build_tachibk()?;
                                     let _ = webdav::head_etag(&wd_url, &wd_user, &wd_pass);
                                     webdav::upload(&wd_url, &wd_user, &wd_pass, bytes)
                                 }).await;

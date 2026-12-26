@@ -894,19 +894,37 @@ impl Settings {
     }
 
     fn export_backup(&mut self, cx: &mut Context<Self>) {
-        let (bytes, count) = match self.store.read(cx).backup() {
-            Ok(x) => x,
-            Err(e) => {
-                self.backup_note = e;
-                return cx.notify();
-            }
-        };
+        let snap = self.store.read(cx).backup_snapshot();
+        self.backup_note = "Preparing backup…".into();
+        cx.notify();
         let home = std::env::home_dir().unwrap_or_default();
         let rx = cx.prompt_for_new_path(&home, Some("kuroyomi.tachibk"));
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(path))) = rx.await else { return };
-            let note = match crate::fs_util::atomic_write(&path, bytes) {
-                Ok(()) => format!("Saved {count} series to {}", path.display()),
+            let built = cx.background_executor().spawn(async move { snap.build_tachibk() }).await;
+            let (bytes, count) = match built {
+                Ok(x) => x,
+                Err(e) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.backup_note = e;
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+            let Ok(Ok(Some(path))) = rx.await else {
+                let _ = this.update(cx, |this, cx| {
+                    this.backup_note.clear();
+                    cx.notify();
+                });
+                return;
+            };
+            let display = path.display().to_string();
+            let write_res = cx
+                .background_executor()
+                .spawn(async move { crate::fs_util::atomic_write(&path, bytes) })
+                .await;
+            let note = match write_res {
+                Ok(()) => format!("Saved {count} series to {display}"),
                 Err(e) => format!("Couldn't save the backup: {e}"),
             };
             let _ = this.update(cx, |this, cx| {
@@ -918,19 +936,37 @@ impl Settings {
     }
 
     fn export_backup_json(&mut self, cx: &mut Context<Self>) {
-        let (bytes, count) = match self.store.read(cx).backup_json() {
-            Ok(x) => x,
-            Err(e) => {
-                self.backup_note = e;
-                return cx.notify();
-            }
-        };
+        let snap = self.store.read(cx).backup_json_snapshot();
+        self.backup_note = "Preparing JSON backup…".into();
+        cx.notify();
         let home = std::env::home_dir().unwrap_or_default();
         let rx = cx.prompt_for_new_path(&home, Some("kuroyomi-backup.json"));
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(path))) = rx.await else { return };
-            let note = match crate::fs_util::atomic_write(&path, bytes) {
-                Ok(()) => format!("Saved {count} series (JSON v1, no secrets) to {}", path.display()),
+            let built = cx.background_executor().spawn(async move { snap.build_json() }).await;
+            let (bytes, count) = match built {
+                Ok(x) => x,
+                Err(e) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.backup_note = e;
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+            let Ok(Ok(Some(path))) = rx.await else {
+                let _ = this.update(cx, |this, cx| {
+                    this.backup_note.clear();
+                    cx.notify();
+                });
+                return;
+            };
+            let display = path.display().to_string();
+            let write_res = cx
+                .background_executor()
+                .spawn(async move { crate::fs_util::atomic_write(&path, bytes) })
+                .await;
+            let note = match write_res {
+                Ok(()) => format!("Saved {count} series (JSON v1, no secrets) to {display}"),
                 Err(e) => format!("Couldn't save the backup: {e}"),
             };
             let _ = this.update(cx, |this, cx| {
@@ -974,10 +1010,14 @@ impl Settings {
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = rx.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
+            let read_res = cx
+                .background_executor()
+                .spawn(async move {
+                    std::fs::read(&path).map_err(|e| format!("Couldn't open the file: {e}"))
+                })
+                .await;
             let _ = this.update(cx, |this, cx| {
-                let restored = std::fs::read(&path)
-                    .map_err(|e| format!("Couldn't open the file: {e}"))
-                    .and_then(|b| this.store.update(cx, |s, cx| s.restore(b, cx)));
+                let restored = read_res.and_then(|b| this.store.update(cx, |s, cx| s.restore(b, cx)));
                 this.backup_note = match restored {
                     Ok(n) => {
                         crate::sync::run(this.store.clone(), cx);
@@ -3885,31 +3925,25 @@ impl Settings {
                             .collect(),
                     ))
                     .child(ui::action_button_compact("abk-now", "Backup now", ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
-                        match this.store.read(cx).prepare_auto_backup() {
-                            Ok((bytes, dir, keep)) => {
-                                this.auto_backup_note = "Saving backup…".into();
+                        let (snap, dir, keep) = this.store.read(cx).prepare_auto_backup_snapshot();
+                        this.auto_backup_note = "Saving backup…".into();
+                        cx.notify();
+                        cx.spawn(async move |this, cx| {
+                            let res = cx.background_executor().spawn(async move {
+                                let (bytes, _) = snap.build_tachibk()?;
+                                crate::store::Store::write_auto_backup(bytes, dir, keep)
+                            }).await;
+                            let _ = this.update(cx, |this, cx| {
+                                match res {
+                                    Ok(p) => {
+                                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |pr| pr.last_auto_backup = crate::store::now_ms()));
+                                        this.auto_backup_note = format!("Saved {}", p.display());
+                                    }
+                                    Err(e) => this.auto_backup_note = e,
+                                }
                                 cx.notify();
-                                cx.spawn(async move |this, cx| {
-                                    let res = cx.background_executor().spawn(async move {
-                                        crate::store::Store::write_auto_backup(bytes, dir, keep)
-                                    }).await;
-                                    let _ = this.update(cx, |this, cx| {
-                                        match res {
-                                            Ok(p) => {
-                                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |pr| pr.last_auto_backup = crate::store::now_ms()));
-                                                this.auto_backup_note = format!("Saved {}", p.display());
-                                            }
-                                            Err(e) => this.auto_backup_note = e,
-                                        }
-                                        cx.notify();
-                                    });
-                                }).detach();
-                            }
-                            Err(e) => {
-                                this.auto_backup_note = e;
-                                cx.notify();
-                            }
-                        }
+                            });
+                        }).detach();
                     }))),
             ))
             .child(row(
@@ -3959,22 +3993,19 @@ impl Settings {
                     .gap(u(8.))
                     .child(ui::action_button_compact("wd-upload", "Upload backup", ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
                         let p = this.store.read(cx).prefs().clone();
-                        match this.store.read(cx).backup().map(|(bytes, _)| bytes) {
-                            Ok(bytes) => {
-                                this.webdav_note = "Uploading…".into();
+                        let snap = this.store.read(cx).backup_snapshot();
+                        this.webdav_note = "Uploading…".into();
+                        cx.notify();
+                        cx.spawn(async move |this, cx| {
+                            let res = cx.background_executor().spawn(async move {
+                                let (bytes, _) = snap.build_tachibk()?;
+                                crate::webdav::upload(&p.webdav_url, &p.webdav_user, &p.webdav_pass, bytes)
+                            }).await;
+                            let _ = this.update(cx, |this, cx| {
+                                this.webdav_note = res.unwrap_or_else(|e| e);
                                 cx.notify();
-                                cx.spawn(async move |this, cx| {
-                                    let res = cx.background_executor().spawn(async move {
-                                        crate::webdav::upload(&p.webdav_url, &p.webdav_user, &p.webdav_pass, bytes)
-                                    }).await;
-                                    let _ = this.update(cx, |this, cx| {
-                                        this.webdav_note = res.unwrap_or_else(|e| e);
-                                        cx.notify();
-                                    });
-                                }).detach();
-                            }
-                            Err(e) => { this.webdav_note = e; cx.notify(); }
-                        }
+                            });
+                        }).detach();
                     })))
                     .child(ui::action_button_compact("wd-restore", "Restore backup", ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                         let p = this.store.read(cx).prefs().clone();
@@ -4019,20 +4050,19 @@ impl Settings {
                     .child(ui::action_button_compact("gd-oauth-help", "Get token", ButtonTone::Secondary).on_click(|_, _, cx| cx.open_url(crate::gdrive::OAUTH_HELP_URL)))
                     .child(ui::action_button_compact("gd-upload", "Upload", ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
                         let tok = this.store.read(cx).prefs().gdrive_token.clone();
-                        match this.store.read(cx).backup().map(|(b, _)| b) {
-                            Ok(bytes) => {
-                                this.gdrive_note = "Uploading…".into();
+                        let snap = this.store.read(cx).backup_snapshot();
+                        this.gdrive_note = "Uploading…".into();
+                        cx.notify();
+                        cx.spawn(async move |this, cx| {
+                            let res = cx.background_executor().spawn(async move {
+                                let (bytes, _) = snap.build_tachibk()?;
+                                crate::gdrive::upload(&tok, bytes)
+                            }).await;
+                            let _ = this.update(cx, |this, cx| {
+                                this.gdrive_note = res.unwrap_or_else(|e| e);
                                 cx.notify();
-                                cx.spawn(async move |this, cx| {
-                                    let res = cx.background_executor().spawn(async move { crate::gdrive::upload(&tok, bytes) }).await;
-                                    let _ = this.update(cx, |this, cx| {
-                                        this.gdrive_note = res.unwrap_or_else(|e| e);
-                                        cx.notify();
-                                    });
-                                }).detach();
-                            }
-                            Err(e) => { this.gdrive_note = e; cx.notify(); }
-                        }
+                            });
+                        }).detach();
                     })))
                     .child(ui::action_button_compact("gd-restore", "Restore", ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                         let tok = this.store.read(cx).prefs().gdrive_token.clone();

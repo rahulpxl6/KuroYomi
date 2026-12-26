@@ -109,8 +109,9 @@ pub struct ReaderPrefs {
 }
 
 /// One chapter read event stored locally for the multi-chapter History log.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadEvent {
+    #[serde(default)]
     pub id: i64,
     pub source: String,
     pub url: String,
@@ -122,7 +123,7 @@ pub struct ReadEvent {
 }
 
 /// Aggregated reading time and volume for one calendar day and series.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionStat {
     pub day: String,
     pub series_key: String,
@@ -150,7 +151,7 @@ impl SeriesOverride {
     }
 }
 
-pub(super) fn merge_reader_prefs_into(target: &mut Option<ReaderPrefs>, donor: &Option<ReaderPrefs>) {
+pub(crate) fn merge_reader_prefs_into(target: &mut Option<ReaderPrefs>, donor: &Option<ReaderPrefs>) {
     let Some(d) = donor else { return };
     let t = target.get_or_insert_with(ReaderPrefs::default);
     if t.mode.is_empty() && !d.mode.is_empty() {
@@ -179,7 +180,7 @@ pub(super) fn merge_reader_prefs_into(target: &mut Option<ReaderPrefs>, donor: &
     }
 }
 
-pub(super) fn merge_series_override_into(target: &mut SeriesOverride, donor: &SeriesOverride) -> bool {
+pub(crate) fn merge_series_override_into(target: &mut SeriesOverride, donor: &SeriesOverride) -> bool {
     let mut changed = false;
     for (t, d) in [
         (&mut target.title, &donor.title),
@@ -209,8 +210,9 @@ pub(super) fn merge_series_override_into(target: &mut SeriesOverride, donor: &Se
 }
 
 /// Saved source query + filter preset stored locally.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedSearch {
+    #[serde(default)]
     pub id: i64,
     pub source: String,
     pub name: String,

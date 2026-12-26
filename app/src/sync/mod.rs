@@ -13,9 +13,12 @@ mod tachibk;
 #[cfg(test)]
 mod tests;
 
-use proto::{Raw, Upload};
+pub use tachibk::BackupSnapshot;
+
+use proto::{Raw, Upload, encode_source_id, load_raw_map, save_raw_batch};
+use std::collections::HashMap;
 use syncyomi_v1::v1_pass;
-use syncyomi_v2::{merge, snapshot};
+use syncyomi_v2::{build_sync_outgoing, merge, snapshot};
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(default)]
@@ -62,6 +65,18 @@ impl Snapshot {
         }
     }
 
+    pub(super) fn for_v1(s: &Series) -> Self {
+        Snapshot {
+            in_library: s.in_library,
+            progress: s.progress.as_ref().map(|p| (p.chapter_url.clone(), p.page, p.at)),
+            marks: s.marks.clone(),
+            bookmarks: s.bookmarks.clone(),
+            categories: vec![],
+            category_orders: vec![],
+            tracks: vec![],
+        }
+    }
+
     // Excludes category_orders check
     // For local data persistence checks
     pub(super) fn matches_series(&self, s: &Series) -> bool {
@@ -71,6 +86,13 @@ impl Snapshot {
             && self.bookmarks == s.bookmarks
             && self.categories == s.categories
             && self.tracks == s.tracks
+    }
+
+    pub(super) fn matches_v1(&self, s: &Series) -> bool {
+        self.in_library == s.in_library
+            && self.progress == s.progress.as_ref().map(|p| (p.chapter_url.clone(), p.page, p.at))
+            && self.marks == s.marks
+            && self.bookmarks == s.bookmarks
     }
 }
 
@@ -89,22 +111,24 @@ pub fn unsent(s: &Series) -> bool {
 /// Local data retention rule for the database
 /// Changed here since the old whole-library file last had it.
 pub fn unsent_v1(s: &Series) -> bool {
-    s.sync1.as_ref().is_some_and(|m| !m.sent.matches_series(s))
+    s.sync1.as_ref().is_some_and(|m| !m.sent.matches_v1(s))
 }
 
 pub(super) fn dirty(s: &Series, categories: &[Category]) -> bool {
-    dirty_in(s, &s.sync, categories)
+    dirty_in(s, &s.sync, categories, false)
 }
 
 pub(super) fn dirty1(s: &Series, categories: &[Category]) -> bool {
-    dirty_in(s, &s.sync1, categories)
+    dirty_in(s, &s.sync1, categories, true)
 }
 
-pub(super) fn dirty_in(s: &Series, meta: &Option<Meta>, categories: &[Category]) -> bool {
+pub(super) fn dirty_in(s: &Series, meta: &Option<Meta>, categories: &[Category], v1: bool) -> bool {
     !s.url().is_empty()
+        && encode_source_id(&s.source).is_some()
         && match meta {
+            Some(m) if v1 => !m.sent.matches_v1(s),
             Some(m) => m.sent != Snapshot::of(s, categories),
-            None => s.in_library || s.progress.is_some() || !s.marks.is_empty() || !s.bookmarks.is_empty() || !s.tracks.is_empty(),
+            None => s.in_library || s.progress.is_some() || !s.marks.is_empty() || !s.bookmarks.is_empty() || (!v1 && !s.tracks.is_empty()),
         }
 }
 
@@ -131,8 +155,10 @@ pub(super) fn status_error(e: ureq::Error) -> String {
 /// Uses the snapshot when there's nothing to send, and a merge when there is.
 pub fn run(store: Entity<Store>, cx: &mut App) {
     let Some(cfg) = store.update(cx, |s, cx| s.start_sync(cx)) else { return };
+    let expected_gen = store.read(cx).sync_gen();
     cx.spawn(async move |cx| {
         let mut cfg = cfg;
+        let stale = |cx: &gpui::AsyncApp| store.read_with(cx, |s, _| s.sync_gen() != expected_gen);
         let result: Result<usize, String> = async {
             let mut taken = 0;
             // No cursor means send everything.
@@ -143,33 +169,114 @@ pub fn run(store: Entity<Store>, cx: &mut App) {
             if full || !dirty || unstamped {
                 let (c, cursor) = (cfg.clone(), if unstamped { 0 } else { cfg.cursor });
                 if let Some(reply) = cx.background_executor().spawn(async move { snapshot(&c, cursor) }).await? {
+                    if stale(cx) {
+                        return Ok(taken);
+                    }
                     cfg.cursor = reply.cursor;
-                    taken = store.update(cx, |s, cx| s.apply_sync(&reply, reply.cursor, None, cx));
+                    let (dir, existing_keys) = store.read_with(cx, |s, _| {
+                        (s.sync_dir(), s.existing_sync_keys(&reply.mangas))
+                    });
+                    let preloaded = cx
+                        .background_executor()
+                        .spawn(async move { load_raw_map(&dir, &existing_keys) })
+                        .await;
+                    if stale(cx) {
+                        return Ok(taken);
+                    }
+                    let (count, to_save) = store.update(cx, |s, cx| {
+                        s.apply_sync_mem(&reply, reply.cursor, None, &preloaded, cx)
+                    });
+                    taken = count;
+                    if !to_save.is_empty() && !stale(cx) {
+                        let save_dir = store.read_with(cx, |s, _| s.sync_dir());
+                        cx.background_executor()
+                            .spawn(async move { save_raw_batch(&save_dir, &to_save) })
+                            .await;
+                    }
                 }
             }
+            if stale(cx) {
+                return Ok(taken);
+            }
             if full || store.read_with(cx, |s, _| s.sync_dirty()) {
-                let Upload { body, sent, categories, deleted } = store.update(cx, |s, _| {
+                let prep = store.update(cx, |s, _| {
                     s.ensure_all_chapters();
-                    s.sync_outgoing(full)
+                    s.prepare_sync_outgoing(full)
                 });
-                let reply = cx.background_executor().spawn({ let (cfg, deleted) = (cfg.clone(), deleted.clone()); async move { merge(&cfg, &body, full, &deleted) } }).await?;
-                taken += store.update(cx, |s, cx| {
-                    s.mark_synced(sent, cx);
+                let (c, del_cfg) = (cfg.clone(), prep.deleted.clone());
+                let (Upload { body: _, sent, categories, deleted }, reply, mut raw_map) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let upload = build_sync_outgoing(prep);
+                        let reply = merge(&c, &upload.body, full, &del_cfg)?;
+                        let raw_map: HashMap<(String, String), Raw> =
+                            upload.sent.iter().map(|s| ((s.source.clone(), s.url.clone()), s.raw.clone())).collect();
+                        Ok::<_, String>((upload, reply, raw_map))
+                    })
+                    .await?;
+                if stale(cx) {
+                    return Ok(taken);
+                }
+                let save_dir = store.read_with(cx, |s, _| s.sync_dir());
+                let sent_batch: Vec<(String, String, Raw)> =
+                    sent.iter().map(|s| (s.source.clone(), s.url.clone(), s.raw.clone())).collect();
+                if !sent_batch.is_empty() {
+                    let sd = save_dir.clone();
+                    cx.background_executor()
+                        .spawn(async move { save_raw_batch(&sd, &sent_batch) })
+                        .await;
+                }
+                let (dir, extra_keys) = store.read_with(cx, |s, _| {
+                    let keys: Vec<(String, String)> = s
+                        .existing_sync_keys(&reply.mangas)
+                        .into_iter()
+                        .filter(|k| !raw_map.contains_key(k))
+                        .collect();
+                    (s.sync_dir(), keys)
+                });
+                if !extra_keys.is_empty() {
+                    let loaded = cx
+                        .background_executor()
+                        .spawn(async move { load_raw_map(&dir, &extra_keys) })
+                        .await;
+                    raw_map.extend(loaded);
+                }
+                if stale(cx) {
+                    return Ok(taken);
+                }
+                let (count, to_save) = store.update(cx, |s, cx| {
+                    s.mark_synced_mem(sent, cx);
                     s.categories_sent(&categories, &deleted);
-                    s.apply_sync(&reply, if reply.full_requested { 0 } else { reply.cursor }, Some(&categories), cx)
+                    s.apply_sync_mem(&reply, if reply.full_requested { 0 } else { reply.cursor }, Some(&categories), &raw_map, cx)
                 });
+                taken += count;
+                if !to_save.is_empty() && !stale(cx) {
+                    cx.background_executor()
+                        .spawn(async move { save_raw_batch(&save_dir, &to_save) })
+                        .await;
+                }
+            }
+            if stale(cx) {
+                return Ok(taken);
             }
             // The old file can't fail the sync; ensure unloaded non-library chapters are present before v1 outgoing too.
             if store.read_with(cx, |s, _| s.sync_dirty_v1()) {
                 store.update(cx, |s, _| s.ensure_all_chapters());
             }
-            taken += v1_pass(&store, &mut cfg, cx).await.unwrap_or_else(|e| {
+            taken += v1_pass(&store, &mut cfg, expected_gen, cx).await.unwrap_or_else(|e| {
                 tracing::warn!(target: "sync", "old library file: {}", crate::webdav::redact_log(&e));
                 0
             });
             Ok(taken)
         }
         .await;
+        if stale(cx) {
+            store.update(cx, |s, cx| {
+                s.sync_status = crate::store::SyncStatus::Idle;
+                cx.notify();
+            });
+            return;
+        }
         if store.update(cx, |s, cx| s.finish_sync(result, cx)) {
             cx.update(|cx| run(store, cx));
         }

@@ -1267,3 +1267,50 @@ fn db_actor_serializes_events_sessions_and_serves_ro_reads() {
     assert!(actor.set_override("1\u{1}/a".into(), SeriesOverride::default()).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn set_sync_account_purges_stale_pb_and_v1_cache() {
+    let dir = std::env::temp_dir().join(format!("kuroyomi-sync-purge-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let sync_dir = dir.join("sync");
+    let v1_dir = sync_dir.join("v1");
+    std::fs::create_dir_all(&v1_dir).unwrap();
+    let v2_pb = sync_dir.join("abcdef0123456789.pb");
+    let v1_pb = v1_dir.join("1234567890abcdef.pb");
+    let v1_bin = sync_dir.join("v1-before-upload.bin");
+    let keep_txt = sync_dir.join("keep.txt");
+    for p in [&v2_pb, &v1_pb, &v1_bin, &keep_txt] {
+        std::fs::write(p, b"old-account").unwrap();
+    }
+
+    let mut store = Store::load(dir.join("library.json"));
+    let mut s = Series::new("1".into(), "S".into(), serde_json::json!({ "url": "/a", "title": "A" }));
+    s.in_library = true;
+    s.sync = Some(crate::sync::Meta::default());
+    s.sync1 = Some(crate::sync::Meta::default());
+    store.apply_series_edit(|list| list.push(s));
+    store.data.sync.host = "https://old.example".into();
+    store.data.sync.key = "old-key".into();
+    store.data.sync.cursor = 42;
+    store.data.sync.v1_etag = "\"etag-old\"".into();
+
+    // Same account is a no-op and leaves cache intact.
+    assert!(!store.apply_sync_account("https://old.example/", " old-key "));
+    assert!(v2_pb.exists() && v1_pb.exists() && v1_bin.exists());
+
+    // Changing account resets cursor/etag/sync snapshots, bumps sync_gen, and purges stale .pb + v1 snapshot files.
+    let gen_before = store.sync_gen();
+    assert!(store.apply_sync_account("https://new.example/", "new-key"));
+    assert_eq!(store.sync_gen(), gen_before.wrapping_add(1));
+    assert_eq!(store.sync_config().host, "https://new.example");
+    assert_eq!(store.sync_config().key, "new-key");
+    assert_eq!(store.sync_config().cursor, 0);
+    assert!(store.sync_config().v1_etag.is_empty());
+    assert!(store.all_series()[0].sync.is_none());
+    assert!(store.all_series()[0].sync1.is_none());
+    assert!(!v2_pb.exists(), "sync/*.pb must be removed on account change");
+    assert!(!v1_pb.exists(), "sync/v1/*.pb must be removed on account change");
+    assert!(!v1_bin.exists(), "v1-before-upload.bin must be removed on account change");
+    assert!(keep_txt.exists(), "unrelated files should stay untouched");
+    let _ = std::fs::remove_dir_all(&dir);
+}
