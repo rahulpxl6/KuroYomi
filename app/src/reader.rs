@@ -1482,7 +1482,7 @@ impl Reader {
             self.session_chapters += 1;
             if allow_delete {
                 let title = manga["title"].as_str().unwrap_or_default().to_string();
-                let src = source.clone();
+                let src = source.for_chapter(&ch);
                 crate::store::spawn_bg("dl-delete", move || crate::downloads::delete(&src, &title, &ch));
             }
         }

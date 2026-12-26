@@ -149,15 +149,37 @@ impl Saved {
                     .iter()
                     .zip(flags)
                     .filter(|(ch, read)| {
-                        *read
-                            && ch["url"]
-                                .as_str()
-                                .is_some_and(|cu| {
-                                    let p = store.prefs();
-                                    !(p.auto_delete_keep_bookmarked && s.bookmarks.contains(cu))
-                                        && (p.auto_delete_excluded_cats.is_empty()
-                                            || !s.categories.iter().any(|c| p.auto_delete_excluded_cats.contains(c)))
-                                })
+                        if !*read || row.source.id == crate::local::SOURCE_ID {
+                            return false;
+                        }
+                        let Some(cu) = ch["url"].as_str() else { return false };
+                        let p = store.prefs();
+                        if p.auto_delete_keep_bookmarked && s.bookmarks.contains(cu) {
+                            return false;
+                        }
+                        if !p.auto_delete_excluded_cats.is_empty()
+                            && s.categories.iter().any(|c| p.auto_delete_excluded_cats.contains(c))
+                        {
+                            return false;
+                        }
+                        if let Some(sec_src) = ch["_sourceId"].as_str().filter(|id| !id.is_empty()) {
+                            if sec_src == crate::local::SOURCE_ID {
+                                return false;
+                            }
+                            if let Some(sec_url) = ch["_mangaUrl"].as_str()
+                                && let Some(sec) = store.get(sec_src, sec_url)
+                            {
+                                if p.auto_delete_keep_bookmarked && sec.bookmarks.contains(cu) {
+                                    return false;
+                                }
+                                if !p.auto_delete_excluded_cats.is_empty()
+                                    && sec.categories.iter().any(|c| p.auto_delete_excluded_cats.contains(c))
+                                {
+                                    return false;
+                                }
+                            }
+                        }
+                        true
                     })
                     .map(|(ch, _)| (row.source.for_chapter(ch), title.clone(), ch.clone()))
                     .collect::<Vec<_>>();

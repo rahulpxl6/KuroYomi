@@ -531,7 +531,7 @@ pub(super) fn incoming_from(
     let had = |field| -> HashSet<String> { raw.chapters.iter().filter(|(_, c)| synced && c.bool(field) == Some(true)).map(|(url, _)| url.clone()).collect() };
     let (had_read, had_bookmark) = (had(C_READ), had(C_BOOKMARK));
     raw.update(m);
-    if s.chapters.is_empty() {
+    if s.chapters_loaded && s.chapters.is_empty() {
         let mut list: Vec<&Msg> = raw.chapters.values().collect();
         list.sort_by_key(|c| c.int(C_ORDER));
         s.chapters = Arc::new(

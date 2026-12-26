@@ -26,6 +26,16 @@ fn connect(path: &Path) -> rusqlite::Result<Connection> {
     let existed = path.is_file() && std::fs::metadata(path).is_ok_and(|m| m.len() > 0);
     let conn = Connection::open(path)?;
     conn.busy_timeout(Duration::from_millis(5000))?;
+    // Check integrity before `journal_mode = WAL` can mutate page 1 of a subtly corrupt file.
+    if existed {
+        let verdict: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+        if verdict != "ok" {
+            return Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(ErrorCode::DatabaseCorrupt as i32),
+                Some(format!("cache integrity check failed: {verdict}")),
+            ));
+        }
+    }
     // Must run before `journal_mode = WAL`, which writes page 1 and locks in auto_vacuum = 0.
     if !existed {
         conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
@@ -35,23 +45,19 @@ fn connect(path: &Path) -> rusqlite::Result<Connection> {
     conn.pragma_update(None, "journal_size_limit", 67_108_864i64)?;
     // 0 is a file made before layouts were numbered, which is layout 1.
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    let mut rebuilt = false;
     if version != 0 && version != VERSION {
         let tables: Vec<String> = conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
         for t in tables {
             let escaped = t.replace('"', "\"\"");
             conn.execute_batch(&format!("DROP TABLE IF EXISTS \"{escaped}\""))?;
         }
-        rebuilt = true;
     }
     conn.execute_batch(SCHEMA)?;
     conn.pragma_update(None, "user_version", VERSION)?;
-    if rebuilt {
-        let av: i64 = conn.query_row("PRAGMA auto_vacuum", [], |r| r.get(0))?;
-        if av != 2 {
-            conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
-            conn.execute_batch("VACUUM;")?;
-        }
+    let av: i64 = conn.query_row("PRAGMA auto_vacuum", [], |r| r.get(0))?;
+    if av != 2 {
+        conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+        conn.execute_batch("VACUUM;")?;
     }
     let _ = conn.execute_batch("PRAGMA optimize;");
     Ok(conn)
@@ -95,7 +101,14 @@ fn open_or_reset(path: &Path) -> rusqlite::Result<Connection> {
 
 /// Opens the cache database, starting over only if the file is verified corrupt.
 pub fn open(path: &Path) {
-    *CONN.lock().unwrap_or_else(|e| e.into_inner()) = open_or_reset(path).ok();
+    let conn = match open_or_reset(path) {
+        Ok(c) => Some(c),
+        Err(e) => {
+            tracing::warn!(target: "cache_db", "could not open {}: {e}", path.display());
+            None
+        }
+    };
+    *CONN.lock().unwrap_or_else(|e| e.into_inner()) = conn;
 }
 
 /// Runs `f` on the cache database, or answers None when it couldn't be opened.
@@ -160,6 +173,23 @@ mod tests {
         drop(fc);
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", fresh.display()));
+        }
+        // Existing v1 cache DB with auto_vacuum = 0 is converted to INCREMENTAL without requiring a layout rebuild.
+        let legacy = std::env::temp_dir().join(format!("nano-cache-av-{}.db", std::process::id()));
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", legacy.display()));
+        }
+        {
+            let old = Connection::open(&legacy).unwrap();
+            old.pragma_update(None, "auto_vacuum", "NONE").unwrap();
+            old.execute_batch(SCHEMA).unwrap();
+            old.pragma_update(None, "user_version", VERSION).unwrap();
+        }
+        let upgraded = connect(&legacy).unwrap();
+        assert_eq!(upgraded.query_row("PRAGMA auto_vacuum", [], |r| r.get::<_, i64>(0)).unwrap(), 2);
+        drop(upgraded);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", legacy.display()));
         }
     }
 

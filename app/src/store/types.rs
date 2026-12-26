@@ -53,7 +53,7 @@ pub struct Series {
     /// Bookmarked chapters, by url.
     #[serde(default)]
     pub bookmarks: std::collections::BTreeSet<String>,
-    /// The categories it's in, by their `order`, as Mihon's backup does.
+    /// The categories it's in, by internal `id` (sync/backup translates to `order`).
     #[serde(default)]
     pub categories: Vec<i64>,
     /// Tracker entries, as Mihon's backup keeps them.
@@ -437,8 +437,6 @@ impl Series {
             .map(|c| self.marks.get(c["url"].as_str().unwrap_or_default()) == Some(&true))
             .collect()
     }
-    /// Whether each chapter counts as new: newer than the one being read, or marked unread.
-    /// An unstarted series has nothing new, so its whole list isn't a backlog.
     /// Whether each chapter counts as new: explicitly marked unread, or unread and newer than the latest read chapter.
     /// An unstarted series without manual unread marks has nothing new, so its whole list isn't a backlog.
     pub fn new_flags(&self, list: &[Value]) -> Vec<bool> {
@@ -461,16 +459,24 @@ impl Series {
     }
 
     pub fn unread(&self) -> usize {
+        if !self.chapters_loaded {
+            return self.unread_count;
+        }
         self.new_flags(&self.counted()).iter().filter(|n| **n).count()
     }
 
     /// What the library shows for this series.
     pub fn stats(&self) -> Stats {
         if !self.chapters_loaded {
+            let not_read = if self.progress.is_none() && self.marks.is_empty() {
+                self.chapter_count
+            } else {
+                self.unread_count
+            };
             return Stats {
                 unread: self.unread_count,
-                not_read: self.unread_count,
-                caught_up: self.chapter_count > 0 && self.unread_count == 0,
+                not_read,
+                caught_up: false,
                 read_fraction: None,
             };
         }
@@ -592,7 +598,7 @@ impl Series {
             return;
         }
         if let Some(p) = &self.progress
-            && self.marks.get(&p.chapter_url) != Some(&false)
+            && !self.marks.contains_key(&p.chapter_url)
         {
             self.chapter_progress.insert(p.chapter_url.clone(), ChapterProgress { page: p.page, pages: p.pages });
         }

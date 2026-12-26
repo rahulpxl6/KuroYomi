@@ -3,6 +3,7 @@
 use super::Res;
 use rusqlite::{Connection, params};
 use std::path::Path;
+use std::time::Duration;
 
 /// Copies the library to `to` as a consistent snapshot, atomically replacing the last one only once the new one checks out.
 pub fn backup(from: &Path, to: &Path) -> Res<()> {
@@ -13,6 +14,7 @@ pub fn backup(from: &Path, to: &Path) -> Res<()> {
     let _ = std::fs::remove_file(&tmp);
     let result = (|| -> Res<()> {
         let src = Connection::open_with_flags(from, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        src.busy_timeout(Duration::from_millis(5000))?;
         src.execute("VACUUM INTO ?1", params![tmp.to_string_lossy()])?;
         drop(src);
         let check = Connection::open(&tmp)?;

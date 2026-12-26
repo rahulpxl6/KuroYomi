@@ -120,14 +120,17 @@ impl Store {
     pub fn set_override(&mut self, source: &str, url: &str, ov: SeriesOverride, cx: &mut Context<Self>) {
         let key = (source.to_string(), url.to_string());
         let db_key = format!("{source}\u{1}{url}");
-        if self.db.set_override(db_key, ov.clone()).is_ok() {
-            if ov.is_empty() {
-                self.overrides.remove(&key);
-            } else {
-                self.overrides.insert(key, ov);
+        match self.db.set_override(db_key, ov.clone()) {
+            Ok(()) => {
+                if ov.is_empty() {
+                    self.overrides.remove(&key);
+                } else {
+                    self.overrides.insert(key, ov);
+                }
+                self.library_gen = self.library_gen.wrapping_add(1);
+                cx.notify();
             }
-            self.library_gen = self.library_gen.wrapping_add(1);
-            cx.notify();
+            Err(e) => tracing::warn!(target: "store", "set_override({source}, {url}): {e}"),
         }
     }
 
@@ -137,23 +140,29 @@ impl Store {
 
     pub fn add_saved_search(&mut self, source: &str, name: &str, query: &str, filters_json: &str, cx: &mut Context<Self>) {
         let at = now_ms();
-        if let Ok(id) = self.db.add_saved_search(source.to_string(), name.to_string(), query.to_string(), filters_json.to_string(), at) {
-            self.saved_searches.insert(0, SavedSearch {
-                id,
-                source: source.to_string(),
-                name: name.to_string(),
-                query: query.to_string(),
-                filters_json: filters_json.to_string(),
-                created_at: at,
-            });
-            cx.notify();
+        match self.db.add_saved_search(source.to_string(), name.to_string(), query.to_string(), filters_json.to_string(), at) {
+            Ok(id) => {
+                self.saved_searches.insert(0, SavedSearch {
+                    id,
+                    source: source.to_string(),
+                    name: name.to_string(),
+                    query: query.to_string(),
+                    filters_json: filters_json.to_string(),
+                    created_at: at,
+                });
+                cx.notify();
+            }
+            Err(e) => tracing::warn!(target: "store", "add_saved_search({source}): {e}"),
         }
     }
 
     pub fn remove_saved_search(&mut self, id: i64, cx: &mut Context<Self>) {
-        if self.db.remove_saved_search(id).is_ok() {
-            self.saved_searches.retain(|s| s.id != id);
-            cx.notify();
+        match self.db.remove_saved_search(id) {
+            Ok(()) => {
+                self.saved_searches.retain(|s| s.id != id);
+                cx.notify();
+            }
+            Err(e) => tracing::warn!(target: "store", "remove_saved_search({id}): {e}"),
         }
     }
 
@@ -173,8 +182,11 @@ impl Store {
         }
         if changed && !merged.is_empty() {
             let db_key = format!("{}\u{1}{}", keep.0, keep.1);
-            if self.db.set_override(db_key, merged.clone()).is_ok() {
-                self.overrides.insert(keep.clone(), merged);
+            match self.db.set_override(db_key, merged.clone()) {
+                Ok(()) => {
+                    self.overrides.insert(keep.clone(), merged);
+                }
+                Err(e) => tracing::warn!(target: "store", "merge_overrides({}, {}): {e}", keep.0, keep.1),
             }
         }
     }

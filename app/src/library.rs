@@ -1406,9 +1406,25 @@ impl Library {
                                             }
                                             let auto = store.prefs().auto_download;
                                             store.update(&source.id, &source.name, &manga, cx, |s| {
-                                                let known: HashSet<String> = s.chapters.iter().filter_map(|c| c["url"].as_str().map(str::to_string)).collect();
+                                                let known: HashSet<(String, String)> = s
+                                                    .chapters
+                                                    .iter()
+                                                    .filter_map(|c| {
+                                                        let u = c["url"].as_str()?;
+                                                        let src = c["_sourceId"].as_str().filter(|x| !x.is_empty()).unwrap_or(&source.id);
+                                                        Some((src.to_string(), u.to_string()))
+                                                    })
+                                                    .collect();
                                                 let fresh = if auto && s.in_library && !known.is_empty() {
-                                                    chapters.iter().filter(|c| c["url"].as_str().is_some_and(|u| !known.contains(u))).cloned().collect()
+                                                    chapters
+                                                        .iter()
+                                                        .filter(|c| {
+                                                            c["url"].as_str().is_some_and(|u| {
+                                                                !known.contains(&(source.id.clone(), u.to_string()))
+                                                            })
+                                                        })
+                                                        .cloned()
+                                                        .collect()
                                                 } else {
                                                     vec![]
                                                 };
@@ -1418,7 +1434,16 @@ impl Library {
                                                     return vec![];
                                                 }
                                                 let visible = s.visible();
-                                                fresh.into_iter().filter(|c: &Value| visible.iter().any(|v| v["url"] == c["url"])).rev().collect::<Vec<Value>>()
+                                                fresh
+                                                    .into_iter()
+                                                    .filter(|c: &Value| {
+                                                        visible.iter().any(|v| {
+                                                            v["url"] == c["url"]
+                                                                && v["_sourceId"].as_str().filter(|x| !x.is_empty()).unwrap_or(&source.id) == source.id
+                                                        })
+                                                    })
+                                                    .rev()
+                                                    .collect::<Vec<Value>>()
                                             })
                                         });
                                         if !new.is_empty() {
@@ -3991,6 +4016,10 @@ impl Render for Library {
             self.shelf = reading.into_iter().map(|r| {
                 self.series.iter().position(|s| s.source == r.source && s.url() == r.url()).unwrap_or_else(|| {
                     let mut extra = r.clone();
+                    if !extra.chapters_loaded {
+                        extra.chapters = store.chapters_of(r);
+                        extra.chapters_loaded = true;
+                    }
                     extra.chapters = Arc::new(extra.visible());
                     extra.hidden_scanlators.clear();
                     extra.scanlators_chosen = true;

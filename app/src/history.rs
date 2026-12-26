@@ -899,7 +899,10 @@ impl Render for History {
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     if this.confirm_clear.take().is_some_and(|t| t.elapsed() <= CONFIRM_FOR) {
                                         if this.selecting { return this.delete_selection(cx) }
-                                        this.store.update(cx, |s, cx| s.clear_history(cx));
+                                        if !this.store.update(cx, |s, cx| s.clear_history(cx)) {
+                                            this.delete_error = true;
+                                            cx.notify();
+                                        }
                                     } else {
                                         this.confirm_clear = Some(Instant::now());
                                         cx.spawn(async move |this, cx| {

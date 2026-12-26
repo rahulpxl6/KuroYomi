@@ -119,6 +119,7 @@ impl Library {
                     } else {
                         let _ = this.update(cx, |this, cx| {
                             this.store.update(cx, |store, cx| {
+                                store.ensure_chapters(&src_id, &url);
                                 store.edit_series(cx, |all| {
                                     if let Some(s) = all.iter_mut().find(|s| s.source == src_id && s.url() == url) {
                                         s.in_library = true;

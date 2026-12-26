@@ -82,7 +82,13 @@ pub(super) const MIGRATIONS: &[&str] = &[
         SELECT id, ROW_NUMBER() OVER (PARTITION BY name COLLATE NOCASE ORDER BY pos, id) AS rn
         FROM categories
     )
-    UPDATE categories SET name = name || ' (' || id || ')' WHERE id IN (SELECT id FROM dup_names WHERE rn > 1);
+    UPDATE categories
+    SET name = CASE
+        WHEN EXISTS (SELECT 1 FROM categories c2 WHERE c2.name = categories.name || ' (' || categories.id || ')' COLLATE NOCASE)
+            THEN name || ' (' || id || '-' || pos || ')'
+        ELSE name || ' (' || id || ')'
+    END
+    WHERE id IN (SELECT id FROM dup_names WHERE rn > 1);
 
     CREATE UNIQUE INDEX IF NOT EXISTS categories_uid ON categories(uid) WHERE uid != 0;
     CREATE UNIQUE INDEX IF NOT EXISTS categories_name_nocase ON categories(name COLLATE NOCASE);
@@ -95,7 +101,8 @@ pub(super) const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (key, kind, pos)
     ) WITHOUT ROWID;
     INSERT OR IGNORE INTO sent_categories (key, kind, pos, category)
-    SELECT key, kind, pos, category FROM series_categories WHERE kind != 0;
+    SELECT key, kind, pos, category FROM series_categories
+    WHERE kind != 0 AND key IN (SELECT key FROM series);
 
     CREATE TABLE series_categories_new (
         key TEXT NOT NULL REFERENCES series(key) ON DELETE CASCADE,
@@ -106,7 +113,7 @@ pub(super) const MIGRATIONS: &[&str] = &[
     ) WITHOUT ROWID;
     INSERT INTO series_categories_new (key, kind, pos, category)
     SELECT key, kind, pos, category FROM series_categories
-    WHERE kind = 0 AND category IN (SELECT id FROM categories);
+    WHERE kind = 0 AND key IN (SELECT key FROM series) AND category IN (SELECT id FROM categories);
     DROP TABLE series_categories;
     ALTER TABLE series_categories_new RENAME TO series_categories;
     CREATE INDEX IF NOT EXISTS series_categories_category ON series_categories(category);
@@ -184,7 +191,7 @@ pub(super) fn pre_migration_backup_path(path: &Path, from_version: i64) -> PathB
 }
 
 /// L2.1.2: upgrades layout 10 to layout 11 — surrogate `series.id` PK, normalized `chapters`,
-/// `series_id` FK across all 10 child tables, and materialized `chapter_count`/`unread_count`.
+/// `series_id` FK across all 11 child tables, and materialized `chapter_count`/`unread_count`.
 /// Caller must disable `foreign_keys` before starting the transaction and re-enable + check after commit.
 pub(super) fn migrate_to_v11(tx: &Transaction) -> Res<()> {
     tx.execute_batch(
@@ -454,11 +461,10 @@ pub(super) fn prepare_current(conn: &mut Connection, db_path: Option<&Path>) -> 
             })();
             let _ = conn.pragma_update(None, "foreign_keys", "ON");
             mig_res?;
-            let fk_err: Option<String> = conn
-                .query_row("PRAGMA foreign_key_check", [], |r| r.get::<_, String>(0))
-                .ok();
-            if let Some(tbl) = fk_err {
-                return Err(format!("foreign key violation after v11 migration in {tbl}").into());
+            match conn.query_row("PRAGMA foreign_key_check", [], |r| r.get::<_, String>(0)) {
+                Ok(tbl) => return Err(format!("foreign key violation after v11 migration in {tbl}").into()),
+                Err(rusqlite::Error::QueryReturnedNoRows) => {}
+                Err(e) => return Err(e.into()),
             }
         }
     }

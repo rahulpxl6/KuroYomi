@@ -2,7 +2,7 @@
 use super::*;
 
 fn csv_cell(s: &str) -> String {
-    let trimmed = s.trim_start_matches(' ');
+    let trimmed = s.trim_start();
     let needs_prefix = s.starts_with(['=', '+', '-', '@', '\t', '\r'])
         || trimmed.starts_with(['=', '+', '-', '@']);
     let safe = if needs_prefix {
@@ -238,6 +238,15 @@ impl Store {
         let Some(p_ix) = self.data.series.iter().position(|s| s.source == primary_source && s.url() == primary_url) else {
             return (0, Vec::new());
         };
+        self.ensure_chapters_at(p_ix);
+        for (src, url) in secondaries {
+            if src == primary_source && url == primary_url {
+                continue;
+            }
+            if let Some(s_ix) = self.data.series.iter().position(|s| s.source == *src && s.url() == *url) {
+                self.ensure_chapters_at(s_ix);
+            }
+        }
         let p_key = LibraryOptions::series_key(primary_source, primary_url);
         let mut existing_keys: std::collections::HashSet<(String, String)> = self.data.series[p_ix]
             .chapters
@@ -248,16 +257,20 @@ impl Store {
                 Some((src.to_owned(), u.to_owned()))
             })
             .collect();
+        let primary_chapters_snap = self.data.series[p_ix].chapters.clone();
         let mut added_chapters = 0usize;
         let mut new_merged: Vec<MergedSource> = Vec::new();
         let mut merged_donor_keys: Vec<(String, String)> = Vec::new();
         let mut extra_chapters: Vec<Value> = Vec::new();
+        let mut donor_added_at: Vec<i64> = Vec::new();
+        let mut donor_hidden: Vec<String> = Vec::new();
         let mut donor_cats: Vec<i64> = Vec::new();
         let mut donor_tracks: Vec<Track> = Vec::new();
         let mut donor_readers: Vec<Option<ReaderPrefs>> = Vec::new();
         let mut donor_marks: Vec<(String, bool)> = Vec::new();
         let mut donor_bookmarks: Vec<String> = Vec::new();
         let mut donor_progress: Vec<(String, ChapterProgress)> = Vec::new();
+        let mut newest_progress: Option<Progress> = self.data.series[p_ix].progress.clone();
         for (src, url) in secondaries {
             if src == primary_source && url == primary_url {
                 continue;
@@ -273,12 +286,29 @@ impl Store {
                 title: sec.title().to_owned(),
                 was_in_library: sec.in_library,
             };
+            if sec.added_at > 0 {
+                donor_added_at.push(sec.added_at);
+            }
+            donor_hidden.extend(sec.hidden_scanlators.iter().cloned());
             donor_cats.extend(sec.categories.iter().copied());
             donor_tracks.extend(sec.tracks.iter().cloned());
             donor_readers.push(sec.reader.clone());
+            if let Some(sp) = sec.progress.as_ref()
+                && newest_progress.as_ref().is_none_or(|np| sp.at > np.at)
+            {
+                let mut target_all = (*primary_chapters_snap).clone();
+                target_all.extend(extra_chapters.iter().cloned());
+                target_all.extend(sec.chapters.iter().cloned());
+                if let Some(mapped) = crate::migrate::map_progress(sp, &sec.chapters, &target_all) {
+                    newest_progress = Some(mapped);
+                } else {
+                    newest_progress = Some(sp.clone());
+                }
+            }
             for ch in sec.chapters.iter() {
                 let Some(ch_url) = ch["url"].as_str() else { continue };
-                if !existing_keys.insert((meta.source.clone(), ch_url.to_owned())) {
+                let ch_src = ch["_sourceId"].as_str().filter(|s| !s.is_empty()).unwrap_or(&meta.source);
+                if !existing_keys.insert((ch_src.to_owned(), ch_url.to_owned())) {
                     continue;
                 }
                 if let Some(&m) = sec.marks.get(ch_url) {
@@ -291,7 +321,9 @@ impl Store {
                     donor_progress.push((ch_url.to_owned(), cp));
                 }
                 let mut tagged = ch.clone();
-                if let Some(obj) = tagged.as_object_mut() {
+                if let Some(obj) = tagged.as_object_mut()
+                    && !obj.get("_sourceId").and_then(Value::as_str).is_some_and(|s| !s.is_empty())
+                {
                     obj.insert("_sourceId".into(), Value::String(meta.source.clone()));
                     obj.insert("_sourceName".into(), Value::String(meta.source_name.clone()));
                     obj.insert("_mangaUrl".into(), Value::String(meta.url.clone()));
@@ -311,6 +343,14 @@ impl Store {
         let mut list = (*primary.chapters).clone();
         list.extend(extra_chapters);
         primary.chapters = Arc::new(list);
+        for ts in donor_added_at {
+            primary.added_at = if primary.added_at == 0 { ts } else { primary.added_at.min(ts) };
+        }
+        for grp in donor_hidden {
+            if !primary.hidden_scanlators.contains(&grp) {
+                primary.hidden_scanlators.push(grp);
+            }
+        }
         for c in donor_cats {
             if !primary.categories.contains(&c) {
                 primary.categories.push(c);
@@ -330,6 +370,11 @@ impl Store {
         primary.bookmarks.extend(donor_bookmarks);
         for (u, cp) in donor_progress {
             primary.chapter_progress.entry(u).or_insert(cp);
+        }
+        if let Some(np) = newest_progress
+            && primary.progress.as_ref().is_none_or(|p| np.at > p.at)
+        {
+            primary.set_progress(np);
         }
         let entry = self.data.prefs.library_options.merged_sources.entry(p_key).or_default();
         for m in new_merged {
@@ -379,6 +424,8 @@ impl Store {
         if list.is_empty() {
             self.data.prefs.library_options.merged_sources.remove(&p_key);
         }
+        self.ensure_chapters(primary_source, primary_url);
+        self.ensure_chapters(secondary_source, secondary_url);
         if let Some(p) = self.data.series.iter_mut().find(|s| s.source == primary_source && s.url() == primary_url) {
             let mut kept: Vec<Value> = Vec::with_capacity(p.chapters.len());
             let mut removed_urls: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -450,6 +497,7 @@ impl Store {
         let Some(ix) = self.data.series.iter().position(|s| s.source == source && s.url() == url) else {
             return 0;
         };
+        self.ensure_chapters_at(ix);
         let dups = self.data.prefs.mark_duplicates_read;
         let marked = apply_track_progress_to_local(&mut self.data.series[ix], dups);
         if marked == 0 {
@@ -472,7 +520,9 @@ fn apply_track_progress_to_local(s: &mut Series, dups: bool) -> usize {
         return 0;
     }
     let visible = s.visible();
-    let to_mark: Vec<String> = visible
+    let visible_urls: std::collections::HashSet<&str> =
+        visible.iter().filter_map(|c| c["url"].as_str()).collect();
+    let mut to_mark: Vec<String> = visible
         .iter()
         .filter_map(|c| {
             let u = c["url"].as_str()?;
@@ -487,7 +537,22 @@ fn apply_track_progress_to_local(s: &mut Series, dups: bool) -> usize {
     if to_mark.is_empty() {
         return 0;
     }
-    s.mark_chapters(&to_mark, true, dups);
+    // Expand duplicates only to visible, unmarked chapters so explicit `false` and hidden scanlators survive.
+    if dups {
+        let mut selected: std::collections::HashSet<String> = to_mark.iter().cloned().collect();
+        for group in duplicate_chapters(&s.chapters) {
+            let url_at = |i: &usize| s.chapters[*i]["url"].as_str().unwrap_or_default();
+            if group.iter().any(|i| selected.contains(url_at(i))) {
+                for i in &group {
+                    let u = url_at(i);
+                    if !u.is_empty() && visible_urls.contains(u) && !s.marks.contains_key(u) && selected.insert(u.to_owned()) {
+                        to_mark.push(u.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    s.mark(&to_mark, true);
     to_mark.len()
 }
 
@@ -504,6 +569,8 @@ mod tests {
         assert_eq!(csv_cell("-title"), "'-title");
         assert_eq!(csv_cell("@cmd"), "'@cmd");
         assert_eq!(csv_cell(" =1+1"), "' =1+1");
+        assert_eq!(csv_cell(" \t=1"), "' \t=1");
+        assert_eq!(csv_cell("\u{00a0}=1"), "'\u{00a0}=1");
         assert_eq!(csv_cell("\t=1"), "'\t=1");
         assert_eq!(csv_cell("=1,\"2\""), "\"'=1,\"\"2\"\"\"");
         assert_eq!(md_cell("A | B\nC"), "A \\| B C");
@@ -547,6 +614,25 @@ mod tests {
         assert!(!s.marks.contains_key("/c2"), "hidden scanlator chapter must not be marked");
         assert_eq!(s.marks.get("/c3"), Some(&true));
         assert!(!s.marks.contains_key("/c4"));
+
+        // With mark_duplicates_read=true, explicit unread (`false`) and hidden scanlators still survive.
+        let mut s2 = Series::new("1".into(), "S".into(), serde_json::json!({ "url": "/m2" }));
+        s2.chapters = Arc::new(vec![
+            serde_json::json!({ "url": "/a1", "name": "Ch. 1", "chapterNumber": 1.0, "scanlator": "GroupA" }),
+            serde_json::json!({ "url": "/b1", "name": "Ch. 1", "chapterNumber": 1.0, "scanlator": "GroupB" }),
+            serde_json::json!({ "url": "/h1", "name": "Ch. 1", "chapterNumber": 1.0, "scanlator": "HiddenGrp" }),
+            serde_json::json!({ "url": "/c1", "name": "Ch. 1", "chapterNumber": 1.0, "scanlator": "GroupC" }),
+        ]);
+        s2.scanlators_chosen = true;
+        s2.hidden_scanlators = vec!["HiddenGrp".into()];
+        s2.marks.insert("/b1".into(), false);
+        s2.tracks.push(Track { tracker: 1, last_read: 1.0, ..Track::default() });
+        let marked2 = apply_track_progress_to_local(&mut s2, true);
+        assert_eq!(marked2, 2, "marks visible unmarked duplicates /a1 and /c1 only");
+        assert_eq!(s2.marks.get("/a1"), Some(&true));
+        assert_eq!(s2.marks.get("/c1"), Some(&true));
+        assert_eq!(s2.marks.get("/b1"), Some(&false), "duplicate explicit unread must stay false");
+        assert!(!s2.marks.contains_key("/h1"), "hidden duplicate must stay unmarked");
     }
 
     #[test]

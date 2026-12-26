@@ -159,7 +159,10 @@ pub fn run(store: Entity<Store>, cx: &mut App) {
                     s.apply_sync(&reply, if reply.full_requested { 0 } else { reply.cursor }, Some(&categories), cx)
                 });
             }
-            // The old file can't fail the sync.
+            // The old file can't fail the sync; ensure unloaded non-library chapters are present before v1 outgoing too.
+            if store.read_with(cx, |s, _| s.sync_dirty_v1()) {
+                store.update(cx, |s, _| s.ensure_all_chapters());
+            }
             taken += v1_pass(&store, &mut cfg, cx).await.unwrap_or_else(|e| {
                 tracing::warn!(target: "sync", "old library file: {}", crate::webdav::redact_log(&e));
                 0

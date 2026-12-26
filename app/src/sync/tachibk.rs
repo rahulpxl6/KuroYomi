@@ -81,6 +81,7 @@ pub(super) fn restore_series(
                     .extend(old.marks.into_iter().filter(|(_, read)| *read));
                 s.bookmarks.extend(old.bookmarks);
                 s.sync = old.sync;
+                s.seed_chapter_progress();
             }
             taken += 1;
         }
@@ -135,6 +136,10 @@ impl Store {
             return Err("That backup has no series in it".into());
         }
         self.restore_categories(reply.categories.clone());
+        for m in &reply.mangas {
+            let (source, url) = ((m.int(M_SOURCE) as u64).to_string(), m.str(M_URL));
+            self.ensure_chapters(&source, &url);
+        }
         let categories = self.categories();
         let mut taken = 0;
         self.edit_series(cx, |series| {

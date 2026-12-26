@@ -148,7 +148,7 @@ pub struct Prefs {
     /// Same, for sources in extensions that mix 18+ content in with the rest.
     #[serde(default)]
     pub mixed_sources: Vec<String>,
-    /// Categories marked NSFW, by their `order`.
+    /// Categories marked NSFW, by internal `id`.
     #[serde(default)]
     pub nsfw_categories: Vec<i64>,
     /// Theme preset id ("" or "kuro" for the default warm-dark Kuro theme with Violet accent; "yomi" for dark-void Violet; legacy "nano" maps to "kuro").

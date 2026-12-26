@@ -29,6 +29,7 @@ pub(super) fn restore_json_series(
         inc.sync1 = None;
         match series.iter().position(|x| x.source == inc.source && x.url() == inc.url()) {
             None => {
+                inc.chapter_progress.retain(|ch_url, _| inc.marks.get(ch_url) != Some(&false));
                 if let Some(p) = inc.progress.take()
                     && p.at > inc.history_cleared_at
                 {
@@ -47,7 +48,7 @@ pub(super) fn restore_json_series(
                 if cur.added_at == 0 || (inc.added_at > 0 && inc.added_at < cur.added_at) {
                     cur.added_at = inc.added_at;
                 }
-                if cur.chapters.is_empty() && !inc.chapters.is_empty() {
+                if cur.chapters_loaded && cur.chapters.is_empty() && !inc.chapters.is_empty() {
                     cur.chapters = inc.chapters;
                 }
                 for (ch_url, cp) in inc.chapter_progress {
@@ -148,6 +149,9 @@ impl Store {
         // Key by category ID (not sort order) so Series.categories resolves accurately.
         let cat_map: std::collections::HashMap<i64, String> = incoming_cats.iter().map(|c| (c.id, c.name.clone())).collect();
         self.restore_categories(incoming_cats);
+        for inc in &incoming_series {
+            self.ensure_chapters(&inc.source, inc.url());
+        }
         let categories = self.categories();
         let taken = self.apply_series_edit(|series| restore_json_series(series, incoming_series, &cat_map, &categories));
         // Merge smart/source categories non-destructively if present.

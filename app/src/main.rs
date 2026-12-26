@@ -2507,7 +2507,16 @@ fn main() {
                 app_id: Some("io.github.rahulpxl6.kuroyomi".into()),
                 ..Default::default()
             },
-            |window, cx| cx.new(|cx| Root::new(host, data_dir, first, window, cx)),
+            |window, cx| {
+                let root = cx.new(|cx| Root::new(host, data_dir, first, window, cx));
+                let weak_root = root.downgrade();
+                window.on_window_should_close(cx, move |_window, cx| {
+                    // Flush reader session + store before GPUI removes Root from cx.windows().
+                    let _ = weak_root.update(cx, |this, cx| this.flush_on_quit(cx));
+                    true
+                });
+                root
+            },
         );
         cx.spawn(async move |cx| {
             if let Err(e) = opened.await {

@@ -146,6 +146,10 @@ impl Store {
             self.take_categories(reply.categories.clone(), sent);
         }
         let categories = self.categories();
+        for m in &reply.mangas {
+            let (source, url) = ((m.int(M_SOURCE) as u64).to_string(), m.str(M_URL));
+            self.ensure_chapters(&source, &url);
+        }
         let dir = self.sync_dir();
         let mut taken = 0;
         self.edit_series(cx, |series| {

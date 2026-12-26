@@ -264,7 +264,7 @@ use std::collections::BTreeMap;
         let d = full();
         Db::new(path.clone()).save(d.clone()).unwrap();
         let back = Db::new(path.clone()).load().unwrap().unwrap();
-        assert_eq!(json_of(&back), json_of(&d), "a field was not saved, add it to db.rs");
+        assert_eq!(json_of(&back), json_of(&d), "a field was not saved, add it to store/db/");
         // And once more through a library that was already loaded, which saves nothing it didn't change.
         let mut db = Db::new(path.clone());
         let loaded = db.load().unwrap().unwrap();
@@ -1232,6 +1232,52 @@ use std::collections::BTreeMap;
         assert_eq!((p.page, p.pages), (0, 0));
         assert_eq!(loaded.series[0].sync.as_ref().unwrap().sent.progress.as_ref().unwrap().1, 0);
         assert_eq!(loaded.prefs.host_heap_mb, None);
+    }
+
+    #[test]
+    fn migration_6_handles_orphan_keys_and_colliding_category_names() {
+        let path = dir("mig6-edge").join("library.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        conn.execute_batch(
+            "CREATE TABLE series (key TEXT PRIMARY KEY, in_library INTEGER NOT NULL DEFAULT 0, source TEXT NOT NULL DEFAULT '', read_at INTEGER);
+             CREATE TABLE categories (id INTEGER PRIMARY KEY, pos INTEGER NOT NULL UNIQUE, name TEXT NOT NULL, sort INTEGER NOT NULL UNIQUE, flags INTEGER NOT NULL, uid INTEGER NOT NULL, version INTEGER NOT NULL, modified INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE series_categories (key TEXT NOT NULL, kind INTEGER NOT NULL, pos INTEGER NOT NULL, category INTEGER NOT NULL, PRIMARY KEY (key, kind, pos)) WITHOUT ROWID;
+             INSERT INTO series(key) VALUES ('s1');
+             INSERT INTO categories VALUES (1, 0, 'Action', 0, 0, 0, 1, 0);
+             INSERT INTO categories VALUES (2, 1, 'action', 1, 0, 0, 1, 0);
+             INSERT INTO categories VALUES (3, 2, 'Action (2)', 2, 0, 0, 1, 0);
+             INSERT INTO series_categories VALUES ('s1', 0, 0, 1), ('orphan', 0, 0, 1), ('orphan', 1, 0, 99), ('s1', 1, 0, 99);",
+        )
+        .unwrap();
+        conn.execute_batch(MIGRATIONS[6]).unwrap();
+        let names: Vec<String> = conn
+            .prepare("SELECT name FROM categories ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(names, vec!["Action", "action (2-1)", "Action (2)"]);
+        assert_eq!(conn.query_row("SELECT count(*) FROM series_categories", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        assert_eq!(conn.query_row("SELECT count(*) FROM sent_categories", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+    }
+
+    #[test]
+    fn save_groups_and_subset_preserve_caches_when_closed() {
+        let path = dir("closed-cache").join("library.db");
+        let mut db = Db::new(path);
+        let d = data();
+        db.save(d.clone()).unwrap();
+        assert!(!db.groups.is_empty() && !db.series.is_empty());
+        let g_len = db.groups.len();
+        let s_len = db.series.len();
+        db.checkpoint_and_close();
+        assert!(db.save_groups(&d).is_err());
+        assert_eq!(db.groups.len(), g_len);
+        assert!(db.save_subset(Some(&d), vec![(0, d.series[0].clone())]).is_err());
+        assert_eq!(db.groups.len(), g_len);
+        assert_eq!(db.series.len(), s_len);
     }
 
     fn schema_snapshot(conn: &Connection) -> Vec<(String, String, Option<String>)> {

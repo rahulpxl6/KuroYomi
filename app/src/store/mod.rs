@@ -70,8 +70,8 @@ pub enum SyncStatus {
     Failed(String),
 }
 
-/// Tracks background persistence/delete threads (`keep_a_backup`, `record_read_event`,
-/// `record_session`, `downloads::delete`) so shutdown drains them before closing SQLite.
+/// Tracks background persistence/delete threads (`keep_a_backup`, `undo-auto-delete`,
+/// `downloads::delete`) so shutdown drains them before closing SQLite.
 static BG_THREADS: std::sync::LazyLock<Mutex<Vec<std::thread::JoinHandle<()>>>> =
     std::sync::LazyLock::new(|| Mutex::new(Vec::new()));
 
@@ -267,8 +267,14 @@ impl Store {
             s.migrate_read_marks();
             s.seed_chapter_progress();
         }
-        let overrides = db.load_overrides().unwrap_or_default();
-        let saved_searches = db.load_saved_searches().unwrap_or_default();
+        let overrides = db.load_overrides().unwrap_or_else(|e| {
+            tracing::warn!(target: "store", "load_overrides: {e}");
+            Default::default()
+        });
+        let saved_searches = db.load_saved_searches().unwrap_or_else(|e| {
+            tracing::warn!(target: "store", "load_saved_searches: {e}");
+            Default::default()
+        });
         crate::net::set_redact_logs(!data.prefs.allow_unredacted_logs);
         crate::net::configure(
             &data.prefs.doh_provider,
@@ -407,6 +413,9 @@ impl Store {
             if !Self::keep_series(&self.data.series[cur_ix], &merged_keys) {
                 self.data.series.remove(cur_ix);
                 self.series_dirty_all = true;
+            } else if final_url != url {
+                // Key changed in place: force full save so save_subset cannot orphan the old SQLite row.
+                self.series_dirty_all = true;
             } else {
                 self.dirty_series_keys.insert((final_src, final_url));
             }
@@ -514,12 +523,17 @@ impl Store {
             return;
         }
         let key = format!("{}\u{1}{}", s.source, s.url());
-        if let Ok(ch) = self.db.load_chapters_writer(key) {
-            let s = &mut self.data.series[ix];
-            s.chapters = ch;
-            s.chapters_loaded = true;
-            s.chapter_count = s.chapters.len();
-            s.unread_count = s.stats().unread;
+        match self.db.load_chapters_writer(key) {
+            Ok(ch) => {
+                let s = &mut self.data.series[ix];
+                s.chapters = ch;
+                s.chapters_loaded = true;
+                s.chapter_count = s.chapters.len();
+                s.unread_count = s.stats().unread;
+            }
+            Err(e) => {
+                tracing::warn!(target: "store", "ensure_chapters_at({}): {e}", s.url());
+            }
         }
     }
 
@@ -547,7 +561,10 @@ impl Store {
         let key = format!("{}\u{1}{}", s.source, s.url());
         self.db
             .chapters_of_ro(&key)
-            .unwrap_or_else(|_| s.chapters.clone())
+            .unwrap_or_else(|e| {
+                tracing::warn!(target: "store", "chapters_of({}): {e}", s.url());
+                s.chapters.clone()
+            })
     }
 
     pub fn edit_series<T>(
@@ -653,7 +670,7 @@ impl Store {
         }
     }
 
-    fn take_pending(&mut self) -> Option<actor::SaveJob> {
+    fn take_pending(&mut self) -> Option<(actor::SaveJob, PendingFlags)> {
         if !self.dirty {
             self.saving = false;
             return None;
@@ -662,12 +679,22 @@ impl Store {
         let all = std::mem::take(&mut self.series_dirty_all);
         let meta_dirty = std::mem::take(&mut self.meta_dirty);
         let keys = std::mem::take(&mut self.dirty_series_keys);
+        if !all && !meta_dirty && keys.is_empty() {
+            self.saving = false;
+            return None;
+        }
+        let flags = PendingFlags {
+            all,
+            meta_dirty,
+            keys: keys.clone(),
+        };
         let job = if all {
             actor::SaveJob::Full(self.data.clone())
         } else if keys.is_empty() {
             actor::SaveJob::Groups(self.clone_meta())
         } else {
             let mut unique = true;
+            let mut missing = false;
             let mut subset = Vec::with_capacity(keys.len());
             for (src, url) in &keys {
                 let mut matches = self.data.series.iter().enumerate().filter(|(_, x)| x.source == *src && x.url() == *url);
@@ -677,15 +704,25 @@ impl Store {
                         break;
                     }
                     subset.push((pos, item.clone()));
+                } else {
+                    missing = true;
+                    break;
                 }
             }
-            if unique && subset.len() <= 128 {
+            if unique && !missing && subset.len() <= 128 {
                 actor::SaveJob::Subset(meta_dirty.then(|| self.clone_meta()), subset)
             } else {
                 actor::SaveJob::Full(self.data.clone())
             }
         };
-        Some(job)
+        Some((job, flags))
+    }
+
+    fn restore_pending(&mut self, flags: PendingFlags) {
+        self.dirty = true;
+        self.series_dirty_all |= flags.all;
+        self.meta_dirty |= flags.meta_dirty;
+        self.dirty_series_keys.extend(flags.keys);
     }
 
     /// Synchronously drains pending undo auto-deletes, background backup/delete threads, dirty state,
@@ -699,7 +736,7 @@ impl Store {
             }
         }
         drain_bg();
-        if let Some(job) = self.take_pending() {
+        if let Some((job, _)) = self.take_pending() {
             self.db.enqueue_save_noreply(job);
             self.saving = false;
         }
@@ -718,20 +755,27 @@ impl Store {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
-                let Ok(Some(done)) = this.update(cx, |s, _| {
-                    let job = s.take_pending()?;
-                    Some(s.db.enqueue_save(job))
+                let Ok(Some((done, flags))) = this.update(cx, |s, _| {
+                    let (job, flags) = s.take_pending()?;
+                    Some((s.db.enqueue_save(job), flags))
                 }) else {
                     return;
                 };
                 // Await completion off the UI thread so edits during a slow write coalesce naturally.
-                cx.background_executor()
+                let res = cx
+                    .background_executor()
                     .spawn(async move {
-                        let _ = done.recv();
+                        done.recv().unwrap_or_else(|_| Err("database writer stopped".into()))
                     })
                     .await;
                 let more = this
                     .update(cx, |s, _| {
+                        if let Err(e) = res {
+                            tracing::error!(target: "store", "save failed; restoring dirty flags: {e}");
+                            s.restore_pending(flags);
+                            s.saving = false;
+                            return false;
+                        }
                         if s.dirty {
                             true
                         } else {
@@ -747,6 +791,12 @@ impl Store {
         })
         .detach();
     }
+}
+
+struct PendingFlags {
+    all: bool,
+    meta_dirty: bool,
+    keys: std::collections::HashSet<(String, String)>,
 }
 
 impl Drop for Store {

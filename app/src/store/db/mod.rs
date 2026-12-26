@@ -185,7 +185,7 @@ pub fn too_new(path: &Path) -> bool {
     let Ok(conn) = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) else {
         return false;
     };
-    let _ = conn.busy_timeout(Duration::from_secs(2));
+    let _ = conn.busy_timeout(Duration::from_secs(5));
     conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
         .is_ok_and(|v| v > LATEST)
 }
@@ -220,6 +220,13 @@ impl Db {
             let existed = self.path.is_file() && std::fs::metadata(&self.path).is_ok_and(|m| m.len() > 0);
             let mut conn = Connection::open(&self.path)?;
             conn.busy_timeout(Duration::from_millis(5000))?;
+            // Check integrity before `journal_mode = WAL` can mutate page 1 of a subtly corrupt file.
+            if existed {
+                let verdict: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+                if verdict != "ok" {
+                    return Err(format!("database integrity check failed: {verdict}").into());
+                }
+            }
             // Must run before `journal_mode = WAL`, which writes page 1 and locks in auto_vacuum = 0.
             if !existed {
                 conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
@@ -230,12 +237,6 @@ impl Db {
             conn.pragma_update(None, "cache_size", -16384i64)?;
             conn.pragma_update(None, "temp_store", "MEMORY")?;
             conn.pragma_update(None, "journal_size_limit", 67_108_864i64)?;
-            if existed {
-                let verdict: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
-                if verdict != "ok" {
-                    return Err(format!("database integrity check failed: {verdict}").into());
-                }
-            }
             prepare_current(&mut conn, Some(&self.path))?;
             self.conn = Some(conn);
         }
@@ -646,8 +647,8 @@ impl Db {
     /// Saves only changed settings/repos/categories/trackers without cloning or hashing series.
     pub fn save_groups(&mut self, meta: &Data) -> Res<usize> {
         let groups = group_hashes(meta);
-        let old_groups = std::mem::take(&mut self.groups);
         self.open()?;
+        let old_groups = std::mem::take(&mut self.groups);
         let conn = self.conn.as_mut().unwrap();
         let res = (|| -> Res<usize> {
             let tx = conn.transaction()?;
@@ -683,9 +684,9 @@ impl Db {
             let new_h = series_hashes(&s);
             updates.push((pos, key, new_h, s));
         }
+        self.open()?;
         let old_groups = std::mem::take(&mut self.groups);
         let old_series = std::mem::take(&mut self.series);
-        self.open()?;
         let conn = self.conn.as_mut().unwrap();
         let res = (|| -> Res<(usize, Vec<(String, Saved)>)> {
             let tx = conn.transaction()?;
@@ -790,6 +791,7 @@ impl Db {
         read_events_conn(conn, limit)
     }
 
+    #[cfg(test)]
     pub fn read_events_by_ids(&mut self, ids: &[i64]) -> Res<Vec<ReadEvent>> {
         if ids.is_empty() || !self.exists() {
             return Ok(vec![]);
@@ -818,6 +820,7 @@ impl Db {
         Ok(out)
     }
 
+    #[cfg(test)]
     pub fn all_read_events(&mut self) -> Res<Vec<ReadEvent>> {
         if !self.exists() {
             return Ok(vec![]);
@@ -841,6 +844,67 @@ impl Db {
         Ok(rows)
     }
 
+    pub fn snapshot_and_delete_read_events(&mut self, ids: &[i64]) -> Res<Vec<ReadEvent>> {
+        if ids.is_empty() || !self.exists() {
+            return Ok(vec![]);
+        }
+        let tx = self.open()?.transaction()?;
+        let mut out = Vec::with_capacity(ids.len());
+        {
+            let mut sel = tx.prepare("SELECT id, source, url, chapter_url, chapter_name, page, pages, at FROM read_events WHERE id = ?1")?;
+            let mut del = tx.prepare("DELETE FROM read_events WHERE id = ?1")?;
+            for id in ids {
+                match sel.query_row(params![id], |r| {
+                    Ok(ReadEvent {
+                        id: r.get(0)?,
+                        source: r.get(1)?,
+                        url: r.get(2)?,
+                        chapter_url: r.get(3)?,
+                        chapter_name: r.get(4)?,
+                        page: r.get::<_, i64>(5)?.max(0) as usize,
+                        pages: r.get::<_, i64>(6)?.max(0) as usize,
+                        at: r.get(7)?,
+                    })
+                }) {
+                    Ok(ev) => out.push(ev),
+                    Err(rusqlite::Error::QueryReturnedNoRows) => {}
+                    Err(e) => return Err(e.into()),
+                }
+                del.execute(params![id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(out)
+    }
+
+    pub fn snapshot_and_clear_read_events(&mut self) -> Res<Vec<ReadEvent>> {
+        if !self.exists() {
+            return Ok(vec![]);
+        }
+        let tx = self.open()?.transaction()?;
+        let out = {
+            let rows = tx
+                .prepare("SELECT id, source, url, chapter_url, chapter_name, page, pages, at FROM read_events ORDER BY at DESC")?
+                .query_map([], |r| {
+                    Ok(ReadEvent {
+                        id: r.get(0)?,
+                        source: r.get(1)?,
+                        url: r.get(2)?,
+                        chapter_url: r.get(3)?,
+                        chapter_name: r.get(4)?,
+                        page: r.get::<_, i64>(5)?.max(0) as usize,
+                        pages: r.get::<_, i64>(6)?.max(0) as usize,
+                        at: r.get(7)?,
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            tx.execute("DELETE FROM read_events", [])?;
+            rows
+        };
+        tx.commit()?;
+        Ok(out)
+    }
+
     pub fn restore_read_events(&mut self, events: &[ReadEvent]) -> Res<()> {
         if events.is_empty() {
             return Ok(());
@@ -858,6 +922,7 @@ impl Db {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn delete_read_events(&mut self, ids: &[i64]) -> Res<()> {
         if ids.is_empty() || !self.exists() { return Ok(()) }
         let tx = self.open()?.transaction()?;
@@ -871,6 +936,7 @@ impl Db {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn clear_read_events(&mut self) -> Res<()> {
         if !self.exists() {
             return Ok(());

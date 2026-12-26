@@ -155,12 +155,13 @@ impl Store {
     }
 
     /// Clears reading progress and Timeline events, keeping snapshots of both for Undo.
-    pub fn clear_history(&mut self, cx: &mut Context<Self>) {
+    /// Returns `false` (leaving series progress untouched) if snapshotting/clearing Timeline events fails.
+    pub fn clear_history(&mut self, cx: &mut Context<Self>) -> bool {
         let events = match self.db.snapshot_and_clear_read_events() {
             Ok(snap) => snap,
             Err(e) => {
-                tracing::warn!(target: "store", "could not snapshot/clear read events: {e}");
-                vec![]
+                tracing::error!(target: "store", "could not snapshot/clear read events: {e}");
+                return false;
             }
         };
         let at = now_ms();
@@ -171,6 +172,7 @@ impl Store {
         if any {
             self.schedule_undo_dismiss(cx);
         }
+        true
     }
 
     /// Restores series progress and Timeline events from the current Undo snapshot without overwriting newer reading progress.
@@ -180,9 +182,10 @@ impl Store {
         }
         let saved_events = std::mem::take(&mut self.history_events_undo);
         if !saved_events.is_empty()
-            && let Err(e) = self.db.restore_read_events(saved_events)
+            && let Err(e) = self.db.restore_read_events(saved_events.clone())
         {
-            tracing::warn!(target: "store", "could not restore read events on undo: {e}");
+            tracing::error!(target: "store", "could not restore read events on undo: {e}");
+            self.history_events_undo = saved_events;
         }
         let saved = std::mem::take(&mut self.history_undo);
         if !saved.is_empty() {

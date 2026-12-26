@@ -115,20 +115,10 @@ fn writer_loop(mut db: db::Db, rx: Receiver<DbCmd>) {
                 }
             }
             DbCmd::SnapshotAndDeleteReadEvents { ids, reply } => {
-                let res = (|| -> Result<Vec<ReadEvent>, String> {
-                    let snap = db.read_events_by_ids(&ids).map_err(|e| e.to_string())?;
-                    db.delete_read_events(&ids).map_err(|e| e.to_string())?;
-                    Ok(snap)
-                })();
-                let _ = reply.send(res);
+                let _ = reply.send(db.snapshot_and_delete_read_events(&ids).map_err(|e| e.to_string()));
             }
             DbCmd::SnapshotAndClearReadEvents { reply } => {
-                let res = (|| -> Result<Vec<ReadEvent>, String> {
-                    let snap = db.all_read_events().map_err(|e| e.to_string())?;
-                    db.clear_read_events().map_err(|e| e.to_string())?;
-                    Ok(snap)
-                })();
-                let _ = reply.send(res);
+                let _ = reply.send(db.snapshot_and_clear_read_events().map_err(|e| e.to_string()));
             }
             DbCmd::RestoreReadEvents { events, reply } => {
                 let _ = reply.send(db.restore_read_events(&events).map_err(|e| e.to_string()));
@@ -300,13 +290,19 @@ impl DbActor {
     /// Reads Timeline events via the dedicated read-only connection without stalling on the writer actor.
     pub fn read_events_ro(&self, limit: usize) -> Vec<ReadEvent> {
         self.with_reader(|conn| db::read_events_conn(conn, limit).map_err(|e| e.to_string()))
-            .unwrap_or_default()
+            .unwrap_or_else(|e| {
+                tracing::warn!(target: "store", "read_events_ro: {e}");
+                vec![]
+            })
     }
 
     /// Reads reading sessions via the dedicated read-only connection without stalling on the writer actor.
     pub fn session_stats_ro(&self) -> Vec<SessionStat> {
         self.with_reader(|conn| db::session_stats_conn(conn).map_err(|e| e.to_string()))
-            .unwrap_or_default()
+            .unwrap_or_else(|e| {
+                tracing::warn!(target: "store", "session_stats_ro: {e}");
+                vec![]
+            })
     }
 
     /// Idempotently closes the writer channel, drains all queued writes, checkpoints WAL, and drops the RO reader.
@@ -327,6 +323,8 @@ impl DbActor {
 
 impl Drop for DbActorInner {
     fn drop(&mut self) {
+        self.closed.store(true, Ordering::SeqCst);
+        let _ = self.reader.get_mut().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(tx) = self.tx.get_mut().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = tx.send(DbCmd::Shutdown);
         }

@@ -295,7 +295,14 @@ pub(super) fn parse_json_pref<T: serde::de::DeserializeOwned + Default>(
             }
         },
         Some(other) => {
-            let msg = format!("Unexpected SQL type for JSON setting '{key}': {other:?}");
+            let kind = match other {
+                Sql::Null => "null",
+                Sql::Integer(_) => "integer",
+                Sql::Real(_) => "real",
+                Sql::Text(_) => "text",
+                Sql::Blob(_) => "blob",
+            };
+            let msg = format!("Unexpected SQL type '{kind}' for JSON setting '{key}'");
             tracing::error!(target: "store", "{msg}");
             crate::diag::record(1, "store", &msg);
             T::default()
@@ -662,7 +669,7 @@ pub(super) fn hash_sql(h: &mut DefaultHasher, v: &Sql) {
     }
 }
 
-/// Typed zero-allocation group hashes — never formats plaintext secrets with `{:?}`.
+/// Typed group hashes — never formats plaintext secrets with `{:?}`.
 pub(super) fn group_hashes(d: &Data) -> [(&'static str, u64); 4] {
     let mut sh = DefaultHasher::new();
     let s = settings(d);
@@ -765,6 +772,11 @@ pub(super) fn prune_preserved_secrets<'a>(preserved: &mut HashMap<String, String
                 }
             }
             "trackers" => {
+                preserved.retain(|k, _| {
+                    let Some(rest) = k.strip_prefix("tracker:") else { return true };
+                    let Some((id_str, _)) = rest.split_once(':') else { return true };
+                    id_str.parse::<i64>().is_ok_and(|id| d.trackers.contains_key(&id))
+                });
                 for (id, l) in &d.trackers {
                     if !l.access.is_empty() {
                         preserved.remove(&format!("tracker:{id}:access"));

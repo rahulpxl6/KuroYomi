@@ -231,6 +231,10 @@ impl Store {
     pub(super) fn apply_v1(&mut self, reply: &Reply, cx: &mut gpui::Context<Self>) -> usize {
         let dir = self.sync_dir().join("v1");
         let mut taken = 0;
+        for m in &reply.mangas {
+            let (source, url) = ((m.int(M_SOURCE) as u64).to_string(), m.str(M_URL));
+            self.ensure_chapters(&source, &url);
+        }
         let categories = self.categories();
         self.edit_series(cx, |series| {
             for m in &reply.mangas {
