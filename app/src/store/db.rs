@@ -264,11 +264,27 @@ CREATE TABLE IF NOT EXISTS saved_searches (
 CREATE INDEX IF NOT EXISTS saved_searches_source_at ON saved_searches(source, created_at DESC);
 ";
 
+/// Per-section in-process hashes so a save only diffs the child tables that actually changed
+/// and hot progress writes never touch `sync`/`sync1` snapshots or unrelated marks.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct SeriesHashes {
+    core: u64,
+    hidden: u64,
+    chapter_progress: u64,
+    reader: u64,
+    live_marks: u64,
+    live_bookmarks: u64,
+    live_categories: u64,
+    live_tracks: u64,
+    sync: u64,
+    sync1: u64,
+}
+
 /// What a series row looks like on disk, so a save can skip what hasn't changed.
 struct Saved {
     id: i64,
     pos: usize,
-    body: u64,
+    hashes: SeriesHashes,
     /// `None` when chapters were lazily skipped and must not be overwritten on save.
     chapters: Option<Chapters>,
 }
@@ -1006,27 +1022,6 @@ fn apply_settings(
     }
 }
 
-/// The marks, bookmarks, categories and tracks of the series itself or of one of its sync snapshots.
-struct View<'a> {
-    kind: i64,
-    marks: &'a BTreeMap<String, bool>,
-    bookmarks: &'a BTreeSet<String>,
-    categories: &'a [i64],
-    tracks: &'a [Track],
-    sent: Option<&'a Snapshot>,
-}
-
-fn views(s: &Series) -> Vec<View<'_>> {
-    let mut v = vec![View { kind: 0, marks: &s.marks, bookmarks: &s.bookmarks, categories: &s.categories, tracks: &s.tracks, sent: None }];
-    for (kind, meta) in [(1, &s.sync), (2, &s.sync1)] {
-        if let Some(m) = meta {
-            let x = &m.sent;
-            v.push(View { kind, marks: &x.marks, bookmarks: &x.bookmarks, categories: &x.categories, tracks: &x.tracks, sent: Some(x) });
-        }
-    }
-    v
-}
-
 struct Part<'a> {
     marks: &'a mut BTreeMap<String, bool>,
     bookmarks: &'a mut BTreeSet<String>,
@@ -1045,134 +1040,573 @@ fn part(s: &mut Series, kind: i64) -> Option<Part<'_>> {
     }
 }
 
-/// The series as one text, minus its chapters, which only exists to tell whether anything changed.
-fn body(s: &mut Series) -> Res<String> {
-    let chapters = std::mem::take(&mut s.chapters);
-    let body = serde_json::to_string(&*s);
-    s.chapters = chapters;
-    Ok(body?)
+fn hash_value(h: &mut DefaultHasher, v: &Value) {
+    match v {
+        Value::Null => 0u8.hash(h),
+        Value::Bool(b) => {
+            1u8.hash(h);
+            b.hash(h);
+        }
+        Value::Number(n) => {
+            2u8.hash(h);
+            if let Some(i) = n.as_i64() {
+                0u8.hash(h);
+                i.hash(h);
+            } else if let Some(u) = n.as_u64() {
+                1u8.hash(h);
+                u.hash(h);
+            } else if let Some(f) = n.as_f64() {
+                2u8.hash(h);
+                f.to_bits().hash(h);
+            }
+        }
+        Value::String(s) => {
+            3u8.hash(h);
+            s.hash(h);
+        }
+        Value::Array(arr) => {
+            4u8.hash(h);
+            arr.len().hash(h);
+            for item in arr {
+                hash_value(h, item);
+            }
+        }
+        Value::Object(map) => {
+            5u8.hash(h);
+            map.len().hash(h);
+            for (k, item) in map {
+                k.hash(h);
+                hash_value(h, item);
+            }
+        }
+    }
 }
 
-fn write_series(tx: &Transaction, key: &str, pos: usize, s: &Series) -> Res<i64> {
-    let read = s.progress.as_ref();
-    let (ch_count, unread_count) = if s.chapters_loaded {
-        (s.chapters.len() as i64, s.stats().unread as i64)
-    } else {
-        (s.chapter_count as i64, s.unread_count as i64)
-    };
-    let series_id: i64 = tx.prepare_cached(
-        "INSERT INTO series(
-            key, pos, source, source_name, manga, in_library, added_at, scanlators_chosen, independent_chapters, history_cleared_at,
-            read_url, read_name, read_page, read_pages, read_at, chapter_count, unread_count
-         )
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
-         ON CONFLICT(key) DO UPDATE SET
-            pos = excluded.pos, source = excluded.source, source_name = excluded.source_name, manga = excluded.manga, in_library = excluded.in_library,
-            added_at = excluded.added_at, scanlators_chosen = excluded.scanlators_chosen, independent_chapters = excluded.independent_chapters, history_cleared_at = excluded.history_cleared_at,
-            read_url = excluded.read_url, read_name = excluded.read_name, read_page = excluded.read_page, read_pages = excluded.read_pages, read_at = excluded.read_at,
-            chapter_count = CASE WHEN ?18 THEN excluded.chapter_count ELSE series.chapter_count END,
-            unread_count = CASE WHEN ?18 THEN excluded.unread_count ELSE series.unread_count END
-         RETURNING id",
-    )?
-    .query_row(params![
-        key,
-        pos as i64,
-        s.source,
-        s.source_name,
-        s.manga.to_string(),
-        s.in_library,
-        s.added_at,
-        s.scanlators_chosen,
-        s.independent_chapters,
-        s.history_cleared_at,
-        read.map(|p| p.chapter_url.as_str()),
-        read.map(|p| p.chapter_name.as_str()),
-        read.map(|p| p.page as i64),
-        read.map(|p| p.pages as i64),
-        read.map(|p| p.at),
-        ch_count,
-        unread_count,
-        s.chapters_loaded,
-    ], |r| r.get(0))?;
-    for table in ["hidden_scanlators", "sent", "marks", "bookmarks", "chapter_progress", "series_categories", "sent_categories", "sent_category_orders", "tracks", "reader_prefs"] {
-        tx.prepare_cached(&format!("DELETE FROM {table} WHERE series_id = ?1"))?.execute([series_id])?;
+fn hash_tracks(tracks: &[Track]) -> u64 {
+    let mut h = DefaultHasher::new();
+    tracks.len().hash(&mut h);
+    for t in tracks {
+        t.tracker.hash(&mut h);
+        t.library_id.hash(&mut h);
+        t.media_id.hash(&mut h);
+        t.url.hash(&mut h);
+        t.title.hash(&mut h);
+        t.last_read.to_bits().hash(&mut h);
+        t.total.hash(&mut h);
+        t.score.to_bits().hash(&mut h);
+        t.status.hash(&mut h);
+        t.started.hash(&mut h);
+        t.finished.hash(&mut h);
+        t.private.hash(&mut h);
     }
-    let mut hidden = tx.prepare_cached("INSERT INTO hidden_scanlators(series_id, pos, name) VALUES(?1, ?2, ?3)")?;
-    for (i, name) in s.hidden_scanlators.iter().enumerate() {
-        hidden.execute(params![series_id, i as i64, name])?;
+    h.finish()
+}
+
+fn hash_snapshot(meta: &Option<Meta>) -> u64 {
+    let mut h = DefaultHasher::new();
+    match meta {
+        None => 0u8.hash(&mut h),
+        Some(m) => {
+            let x = &m.sent;
+            1u8.hash(&mut h);
+            x.in_library.hash(&mut h);
+            x.progress.hash(&mut h);
+            x.marks.hash(&mut h);
+            x.bookmarks.hash(&mut h);
+            x.categories.hash(&mut h);
+            x.category_orders.hash(&mut h);
+            hash_tracks(&x.tracks).hash(&mut h);
+        }
     }
-    let mut sent = tx.prepare_cached("INSERT INTO sent(series_id, kind, in_library, read_url, read_page, read_at) VALUES(?1, ?2, ?3, ?4, ?5, ?6)")?;
-    let mut mark = tx.prepare_cached("INSERT INTO marks(series_id, kind, chapter, read) VALUES(?1, ?2, ?3, ?4)")?;
-    let mut bookmark = tx.prepare_cached("INSERT INTO bookmarks(series_id, kind, chapter) VALUES(?1, ?2, ?3)")?;
-    let mut category = tx.prepare_cached("INSERT INTO series_categories(series_id, kind, pos, category) VALUES(?1, ?2, ?3, ?4)")?;
-    let mut sent_category = tx.prepare_cached("INSERT INTO sent_categories(series_id, kind, pos, category) VALUES(?1, ?2, ?3, ?4)")?;
-    let mut category_order = tx.prepare_cached(
-        "INSERT INTO sent_category_orders(series_id, kind, pos, category_order) VALUES(?1, ?2, ?3, ?4)"
-    )?;
-    let mut track = tx.prepare_cached(
+    h.finish()
+}
+
+fn hash_reader(r: &Option<ReaderPrefs>) -> u64 {
+    let mut h = DefaultHasher::new();
+    match r.as_ref().filter(|p| !p.is_empty()) {
+        None => 0u8.hash(&mut h),
+        Some(p) => {
+            1u8.hash(&mut h);
+            p.mode.hash(&mut h);
+            p.double_page.hash(&mut h);
+            p.shift_pages.hash(&mut h);
+            p.page_gap.hash(&mut h);
+            p.bg.hash(&mut h);
+            p.scale.hash(&mut h);
+            p.column_w.hash(&mut h);
+            p.crop_borders.hash(&mut h);
+            p.split_wide.hash(&mut h);
+            p.side_padding.hash(&mut h);
+            p.warm_strength.hash(&mut h);
+            p.page_layout.hash(&mut h);
+            p.rotate_wide.hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
+fn hash_of<T: Hash>(v: &T) -> u64 {
+    let mut h = DefaultHasher::new();
+    v.hash(&mut h);
+    h.finish()
+}
+
+fn hash_chapter_progress(map: &BTreeMap<String, ChapterProgress>) -> u64 {
+    let mut h = DefaultHasher::new();
+    map.len().hash(&mut h);
+    for (k, p) in map {
+        k.hash(&mut h);
+        p.page.hash(&mut h);
+        p.pages.hash(&mut h);
+    }
+    h.finish()
+}
+
+/// Computes independent hashes for core columns, each live child table, and each sync snapshot.
+fn series_hashes(s: &Series) -> SeriesHashes {
+    let mut core = DefaultHasher::new();
+    s.source.hash(&mut core);
+    s.source_name.hash(&mut core);
+    hash_value(&mut core, &s.manga);
+    s.in_library.hash(&mut core);
+    s.added_at.hash(&mut core);
+    s.scanlators_chosen.hash(&mut core);
+    s.independent_chapters.hash(&mut core);
+    s.history_cleared_at.hash(&mut core);
+    match &s.progress {
+        None => 0u8.hash(&mut core),
+        Some(p) => {
+            1u8.hash(&mut core);
+            p.chapter_url.hash(&mut core);
+            p.chapter_name.hash(&mut core);
+            p.page.hash(&mut core);
+            p.pages.hash(&mut core);
+            p.at.hash(&mut core);
+        }
+    }
+    SeriesHashes {
+        core: core.finish(),
+        hidden: hash_of(&s.hidden_scanlators),
+        chapter_progress: hash_chapter_progress(&s.chapter_progress),
+        reader: hash_reader(&s.reader),
+        live_marks: hash_of(&s.marks),
+        live_bookmarks: hash_of(&s.bookmarks),
+        live_categories: hash_of(&s.categories),
+        live_tracks: hash_tracks(&s.tracks),
+        sync: hash_snapshot(&s.sync),
+        sync1: hash_snapshot(&s.sync1),
+    }
+}
+
+fn sync_marks(tx: &Transaction, series_id: i64, kind: i64, marks: &BTreeMap<String, bool>, is_new: bool) -> Res<()> {
+    if !is_new {
+        let existing: HashMap<String, bool> = tx
+            .prepare_cached("SELECT chapter, read FROM marks WHERE series_id = ?1 AND kind = ?2")?
+            .query_map(params![series_id, kind], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        let mut del = tx.prepare_cached("DELETE FROM marks WHERE series_id = ?1 AND kind = ?2 AND chapter = ?3")?;
+        for ch in existing.keys() {
+            if !marks.contains_key(ch) {
+                del.execute(params![series_id, kind, ch])?;
+            }
+        }
+        let mut up = tx.prepare_cached(
+            "INSERT INTO marks(series_id, kind, chapter, read) VALUES(?1, ?2, ?3, ?4)
+             ON CONFLICT(series_id, kind, chapter) DO UPDATE SET read = excluded.read",
+        )?;
+        for (ch, &read) in marks {
+            if existing.get(ch) != Some(&read) {
+                up.execute(params![series_id, kind, ch, read])?;
+            }
+        }
+        return Ok(());
+    }
+    let mut ins = tx.prepare_cached("INSERT INTO marks(series_id, kind, chapter, read) VALUES(?1, ?2, ?3, ?4)")?;
+    for (ch, &read) in marks {
+        ins.execute(params![series_id, kind, ch, read])?;
+    }
+    Ok(())
+}
+
+fn sync_bookmarks(tx: &Transaction, series_id: i64, kind: i64, bookmarks: &BTreeSet<String>, is_new: bool) -> Res<()> {
+    if !is_new {
+        let existing: HashSet<String> = tx
+            .prepare_cached("SELECT chapter FROM bookmarks WHERE series_id = ?1 AND kind = ?2")?
+            .query_map(params![series_id, kind], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        let mut del = tx.prepare_cached("DELETE FROM bookmarks WHERE series_id = ?1 AND kind = ?2 AND chapter = ?3")?;
+        for ch in &existing {
+            if !bookmarks.contains(ch) {
+                del.execute(params![series_id, kind, ch])?;
+            }
+        }
+        let mut ins = tx.prepare_cached("INSERT OR IGNORE INTO bookmarks(series_id, kind, chapter) VALUES(?1, ?2, ?3)")?;
+        for ch in bookmarks {
+            if !existing.contains(ch) {
+                ins.execute(params![series_id, kind, ch])?;
+            }
+        }
+        return Ok(());
+    }
+    let mut ins = tx.prepare_cached("INSERT INTO bookmarks(series_id, kind, chapter) VALUES(?1, ?2, ?3)")?;
+    for ch in bookmarks {
+        ins.execute(params![series_id, kind, ch])?;
+    }
+    Ok(())
+}
+
+fn sync_chapter_progress(tx: &Transaction, series_id: i64, map: &BTreeMap<String, ChapterProgress>, is_new: bool) -> Res<()> {
+    if !is_new {
+        let existing: HashMap<String, (i64, i64)> = tx
+            .prepare_cached("SELECT chapter, page, pages FROM chapter_progress WHERE series_id = ?1")?
+            .query_map([series_id], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?
+            .collect::<Result<_, _>>()?;
+        let mut del = tx.prepare_cached("DELETE FROM chapter_progress WHERE series_id = ?1 AND chapter = ?2")?;
+        for ch in existing.keys() {
+            if !map.contains_key(ch) {
+                del.execute(params![series_id, ch])?;
+            }
+        }
+        let mut up = tx.prepare_cached(
+            "INSERT INTO chapter_progress(series_id, chapter, page, pages) VALUES(?1, ?2, ?3, ?4)
+             ON CONFLICT(series_id, chapter) DO UPDATE SET page = excluded.page, pages = excluded.pages",
+        )?;
+        for (ch, p) in map {
+            let pair = (p.page as i64, p.pages as i64);
+            if existing.get(ch) != Some(&pair) {
+                up.execute(params![series_id, ch, pair.0, pair.1])?;
+            }
+        }
+        return Ok(());
+    }
+    let mut ins = tx.prepare_cached("INSERT INTO chapter_progress(series_id, chapter, page, pages) VALUES(?1, ?2, ?3, ?4)")?;
+    for (ch, p) in map {
+        ins.execute(params![series_id, ch, p.page as i64, p.pages as i64])?;
+    }
+    Ok(())
+}
+
+fn sync_hidden_scanlators(tx: &Transaction, series_id: i64, list: &[String], is_new: bool) -> Res<()> {
+    if !is_new {
+        let existing: HashMap<i64, String> = tx
+            .prepare_cached("SELECT pos, name FROM hidden_scanlators WHERE series_id = ?1")?
+            .query_map([series_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        tx.prepare_cached("DELETE FROM hidden_scanlators WHERE series_id = ?1 AND pos >= ?2")?
+            .execute(params![series_id, list.len() as i64])?;
+        let mut up = tx.prepare_cached(
+            "INSERT INTO hidden_scanlators(series_id, pos, name) VALUES(?1, ?2, ?3)
+             ON CONFLICT(series_id, pos) DO UPDATE SET name = excluded.name",
+        )?;
+        for (i, name) in list.iter().enumerate() {
+            let pos = i as i64;
+            if existing.get(&pos).map(String::as_str) != Some(name.as_str()) {
+                up.execute(params![series_id, pos, name])?;
+            }
+        }
+        return Ok(());
+    }
+    let mut ins = tx.prepare_cached("INSERT INTO hidden_scanlators(series_id, pos, name) VALUES(?1, ?2, ?3)")?;
+    for (i, name) in list.iter().enumerate() {
+        ins.execute(params![series_id, i as i64, name])?;
+    }
+    Ok(())
+}
+
+fn sync_i64_pos_table(tx: &Transaction, table: &str, col: &str, series_id: i64, kind: i64, vals: &[i64], is_new: bool) -> Res<()> {
+    if !is_new {
+        let existing: HashMap<i64, i64> = tx
+            .prepare_cached(&format!("SELECT pos, {col} FROM {table} WHERE series_id = ?1 AND kind = ?2"))?
+            .query_map(params![series_id, kind], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        tx.prepare_cached(&format!("DELETE FROM {table} WHERE series_id = ?1 AND kind = ?2 AND pos >= ?3"))?
+            .execute(params![series_id, kind, vals.len() as i64])?;
+        let mut up = tx.prepare_cached(&format!(
+            "INSERT INTO {table}(series_id, kind, pos, {col}) VALUES(?1, ?2, ?3, ?4)
+             ON CONFLICT(series_id, kind, pos) DO UPDATE SET {col} = excluded.{col}"
+        ))?;
+        for (i, &v) in vals.iter().enumerate() {
+            let pos = i as i64;
+            if existing.get(&pos) != Some(&v) {
+                up.execute(params![series_id, kind, pos, v])?;
+            }
+        }
+        return Ok(());
+    }
+    let mut ins = tx.prepare_cached(&format!("INSERT INTO {table}(series_id, kind, pos, {col}) VALUES(?1, ?2, ?3, ?4)"))?;
+    for (i, &v) in vals.iter().enumerate() {
+        ins.execute(params![series_id, kind, i as i64, v])?;
+    }
+    Ok(())
+}
+
+fn track_eq(a: &Track, b: &Track) -> bool {
+    a.tracker == b.tracker
+        && a.library_id == b.library_id
+        && a.media_id == b.media_id
+        && a.url == b.url
+        && a.title == b.title
+        && a.last_read.to_bits() == b.last_read.to_bits()
+        && a.total == b.total
+        && a.score.to_bits() == b.score.to_bits()
+        && a.status == b.status
+        && a.started == b.started
+        && a.finished == b.finished
+        && a.private == b.private
+}
+
+fn sync_tracks(tx: &Transaction, series_id: i64, kind: i64, tracks: &[Track], is_new: bool) -> Res<()> {
+    if !is_new {
+        let existing: HashMap<i64, Track> = tx
+            .prepare_cached(
+                "SELECT pos, tracker, library_id, media_id, url, title, last_read, total, score, status, started, finished, private
+                 FROM tracks WHERE series_id = ?1 AND kind = ?2",
+            )?
+            .query_map(params![series_id, kind], |r| {
+                Ok((
+                    r.get(0)?,
+                    Track {
+                        tracker: r.get(1)?,
+                        library_id: r.get(2)?,
+                        media_id: r.get(3)?,
+                        url: r.get(4)?,
+                        title: r.get(5)?,
+                        last_read: r.get::<_, f64>(6)? as f32,
+                        total: r.get(7)?,
+                        score: r.get::<_, f64>(8)? as f32,
+                        status: r.get(9)?,
+                        started: r.get(10)?,
+                        finished: r.get(11)?,
+                        private: r.get(12)?,
+                    },
+                ))
+            })?
+            .collect::<Result<_, _>>()?;
+        tx.prepare_cached("DELETE FROM tracks WHERE series_id = ?1 AND kind = ?2 AND pos >= ?3")?
+            .execute(params![series_id, kind, tracks.len() as i64])?;
+        let mut up = tx.prepare_cached(
+            "INSERT INTO tracks(series_id, kind, pos, tracker, library_id, media_id, url, title, last_read, total, score, status, started, finished, private)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+             ON CONFLICT(series_id, kind, pos) DO UPDATE SET
+                tracker = excluded.tracker, library_id = excluded.library_id, media_id = excluded.media_id, url = excluded.url, title = excluded.title,
+                last_read = excluded.last_read, total = excluded.total, score = excluded.score, status = excluded.status,
+                started = excluded.started, finished = excluded.finished, private = excluded.private",
+        )?;
+        for (i, t) in tracks.iter().enumerate() {
+            let pos = i as i64;
+            if existing.get(&pos).is_none_or(|old| !track_eq(old, t)) {
+                up.execute(params![series_id, kind, pos, t.tracker, t.library_id, t.media_id, t.url, t.title, t.last_read as f64, t.total, t.score as f64, t.status, t.started, t.finished, t.private])?;
+            }
+        }
+        return Ok(());
+    }
+    let mut ins = tx.prepare_cached(
         "INSERT INTO tracks(series_id, kind, pos, tracker, library_id, media_id, url, title, last_read, total, score, status, started, finished, private)
          VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
     )?;
-    for v in views(s) {
-        if let Some(x) = v.sent {
-            let p = x.progress.as_ref();
-            sent.execute(params![series_id, v.kind, x.in_library, p.map(|p| p.0.as_str()), p.map(|p| p.1 as i64), p.map(|p| p.2)])?;
+    for (i, t) in tracks.iter().enumerate() {
+        ins.execute(params![series_id, kind, i as i64, t.tracker, t.library_id, t.media_id, t.url, t.title, t.last_read as f64, t.total, t.score as f64, t.status, t.started, t.finished, t.private])?;
+    }
+    Ok(())
+}
 
-            for (i, order) in x.category_orders.iter().enumerate() {
-                category_order.execute(params![
-                    series_id,
-                    v.kind,
-                    i as i64,
-                    order
-                ])?;
+fn sync_reader_prefs(tx: &Transaction, series_id: i64, reader: &Option<ReaderPrefs>, is_new: bool) -> Res<()> {
+    match reader.as_ref().filter(|r| !r.is_empty()) {
+        None => {
+            if !is_new {
+                tx.prepare_cached("DELETE FROM reader_prefs WHERE series_id = ?1")?.execute([series_id])?;
             }
         }
-        for (chapter, read) in v.marks {
-            mark.execute(params![series_id, v.kind, chapter, read])?;
+        Some(r) => {
+            tx.prepare_cached(
+                "INSERT INTO reader_prefs(
+                    series_id, mode, double_page, shift_pages, page_gap, bg, scale, column_w,
+                    crop_borders, split_wide, side_padding, warm_strength, page_layout, rotate_wide
+                 ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                 ON CONFLICT(series_id) DO UPDATE SET
+                    mode = excluded.mode, double_page = excluded.double_page, shift_pages = excluded.shift_pages, page_gap = excluded.page_gap,
+                    bg = excluded.bg, scale = excluded.scale, column_w = excluded.column_w, crop_borders = excluded.crop_borders,
+                    split_wide = excluded.split_wide, side_padding = excluded.side_padding, warm_strength = excluded.warm_strength,
+                    page_layout = excluded.page_layout, rotate_wide = excluded.rotate_wide",
+            )?
+            .execute(params![
+                series_id,
+                r.mode,
+                r.double_page.map(i64::from),
+                r.shift_pages.map(i64::from),
+                r.page_gap.map(i64::from),
+                r.bg,
+                r.scale,
+                r.column_w.map(i64::from),
+                r.crop_borders.map(i64::from),
+                r.split_wide.map(i64::from),
+                r.side_padding.map(i64::from),
+                r.warm_strength.map(i64::from),
+                r.page_layout,
+                r.rotate_wide.map(i64::from),
+            ])?;
         }
-        for chapter in v.bookmarks {
-            bookmark.execute(params![series_id, v.kind, chapter])?;
-        }
-        for (i, c) in v.categories.iter().enumerate() {
-            if v.kind == 0 {
-                category.execute(params![series_id, v.kind, i as i64, c])?;
-            } else {
-                sent_category.execute(params![series_id, v.kind, i as i64, c])?;
+    }
+    Ok(())
+}
+
+fn sync_sent(tx: &Transaction, series_id: i64, kind: i64, meta: Option<&Meta>, is_new: bool) -> Res<()> {
+    let Some(meta) = meta else {
+        if !is_new {
+            for table in ["sent", "marks", "bookmarks", "sent_categories", "sent_category_orders", "tracks"] {
+                tx.prepare_cached(&format!("DELETE FROM {table} WHERE series_id = ?1 AND kind = ?2"))?
+                    .execute(params![series_id, kind])?;
             }
         }
-        for (i, t) in v.tracks.iter().enumerate() {
-            track.execute(params![series_id, v.kind, i as i64, t.tracker, t.library_id, t.media_id, t.url, t.title, t.last_read as f64, t.total, t.score as f64, t.status, t.started, t.finished, t.private])?;
-        }
-    }
-    let mut cp = tx.prepare_cached("INSERT INTO chapter_progress(series_id, chapter, page, pages) VALUES(?1, ?2, ?3, ?4)")?;
-    for (chapter, p) in &s.chapter_progress {
-        cp.execute(params![series_id, chapter, p.page as i64, p.pages as i64])?;
-    }
-    if let Some(r) = s.reader.as_ref().filter(|r| !r.is_empty()) {
+        return Ok(());
+    };
+    let x = &meta.sent;
+    let p = x.progress.as_ref();
+    tx.prepare_cached(
+        "INSERT INTO sent(series_id, kind, in_library, read_url, read_page, read_at) VALUES(?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(series_id, kind) DO UPDATE SET
+            in_library = excluded.in_library, read_url = excluded.read_url, read_page = excluded.read_page, read_at = excluded.read_at
+         WHERE in_library != excluded.in_library OR read_url IS NOT excluded.read_url
+            OR read_page IS NOT excluded.read_page OR read_at IS NOT excluded.read_at",
+    )?
+    .execute(params![series_id, kind, x.in_library, p.map(|p| p.0.as_str()), p.map(|p| p.1 as i64), p.map(|p| p.2)])?;
+    sync_marks(tx, series_id, kind, &x.marks, is_new)?;
+    sync_bookmarks(tx, series_id, kind, &x.bookmarks, is_new)?;
+    sync_i64_pos_table(tx, "sent_categories", "category", series_id, kind, &x.categories, is_new)?;
+    sync_i64_pos_table(tx, "sent_category_orders", "category_order", series_id, kind, &x.category_orders, is_new)?;
+    sync_tracks(tx, series_id, kind, &x.tracks, is_new)?;
+    Ok(())
+}
+
+/// Inserts a new series or updates only the changed core columns and child tables via delta upserts.
+fn write_series_delta(
+    tx: &Transaction,
+    key: &str,
+    pos: usize,
+    s: &Series,
+    new_h: &SeriesHashes,
+    old: Option<&Saved>,
+) -> Res<(i64, bool)> {
+    let is_new = old.is_none();
+    let old_h = old.map(|o| &o.hashes);
+    let core_changed = old_h.is_none_or(|h| h.core != new_h.core);
+    let counts_dirty = s.chapters_loaded
+        && old_h.is_none_or(|h| h.core != new_h.core || h.hidden != new_h.hidden || h.live_marks != new_h.live_marks);
+    let mut changed = false;
+
+    let series_id = if core_changed {
+        changed = true;
+        let read = s.progress.as_ref();
+        let (ch_count, unread_count) = if s.chapters_loaded {
+            (s.chapters.len() as i64, s.stats().unread as i64)
+        } else {
+            (s.chapter_count as i64, s.unread_count as i64)
+        };
         tx.prepare_cached(
-            "INSERT INTO reader_prefs(
-                series_id, mode, double_page, shift_pages, page_gap, bg, scale, column_w,
-                crop_borders, split_wide, side_padding, warm_strength, page_layout, rotate_wide
-            ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            "INSERT INTO series(
+                key, pos, source, source_name, manga, in_library, added_at, scanlators_chosen, independent_chapters, history_cleared_at,
+                read_url, read_name, read_page, read_pages, read_at, chapter_count, unread_count
+             )
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+             ON CONFLICT(key) DO UPDATE SET
+                pos = excluded.pos, source = excluded.source, source_name = excluded.source_name, manga = excluded.manga, in_library = excluded.in_library,
+                added_at = excluded.added_at, scanlators_chosen = excluded.scanlators_chosen, independent_chapters = excluded.independent_chapters, history_cleared_at = excluded.history_cleared_at,
+                read_url = excluded.read_url, read_name = excluded.read_name, read_page = excluded.read_page, read_pages = excluded.read_pages, read_at = excluded.read_at,
+                chapter_count = CASE WHEN ?18 THEN excluded.chapter_count ELSE series.chapter_count END,
+                unread_count = CASE WHEN ?18 THEN excluded.unread_count ELSE series.unread_count END
+             RETURNING id",
         )?
-        .execute(params![
-            series_id,
-            r.mode,
-            r.double_page.map(i64::from),
-            r.shift_pages.map(i64::from),
-            r.page_gap.map(i64::from),
-            r.bg,
-            r.scale,
-            r.column_w.map(i64::from),
-            r.crop_borders.map(i64::from),
-            r.split_wide.map(i64::from),
-            r.side_padding.map(i64::from),
-            r.warm_strength.map(i64::from),
-            r.page_layout,
-            r.rotate_wide.map(i64::from),
-        ])?;
+        .query_row(params![
+            key,
+            pos as i64,
+            s.source,
+            s.source_name,
+            s.manga.to_string(),
+            s.in_library,
+            s.added_at,
+            s.scanlators_chosen,
+            s.independent_chapters,
+            s.history_cleared_at,
+            read.map(|p| p.chapter_url.as_str()),
+            read.map(|p| p.chapter_name.as_str()),
+            read.map(|p| p.page as i64),
+            read.map(|p| p.pages as i64),
+            read.map(|p| p.at),
+            ch_count,
+            unread_count,
+            s.chapters_loaded,
+        ], |r| r.get(0))?
+    } else {
+        let o = old.unwrap();
+        if o.pos != pos {
+            tx.prepare_cached("UPDATE series SET pos = ?2 WHERE id = ?1")?.execute(params![o.id, pos as i64])?;
+            changed = true;
+        }
+        if counts_dirty {
+            tx.prepare_cached(
+                "UPDATE series SET chapter_count = ?2, unread_count = ?3
+                 WHERE id = ?1 AND (chapter_count != ?2 OR unread_count != ?3)",
+            )?
+            .execute(params![o.id, s.chapters.len() as i64, s.stats().unread as i64])?;
+        }
+        o.id
+    };
+
+    if old_h.is_none_or(|h| h.hidden != new_h.hidden)
+        && (!is_new || !s.hidden_scanlators.is_empty())
+    {
+        sync_hidden_scanlators(tx, series_id, &s.hidden_scanlators, is_new)?;
+        changed |= !is_new;
     }
-    Ok(series_id)
+    if old_h.is_none_or(|h| h.chapter_progress != new_h.chapter_progress)
+        && (!is_new || !s.chapter_progress.is_empty())
+    {
+        sync_chapter_progress(tx, series_id, &s.chapter_progress, is_new)?;
+        changed |= !is_new;
+    }
+    if old_h.is_none_or(|h| h.reader != new_h.reader)
+        && (!is_new || s.reader.as_ref().is_some_and(|r| !r.is_empty()))
+    {
+        sync_reader_prefs(tx, series_id, &s.reader, is_new)?;
+        changed |= !is_new;
+    }
+    if old_h.is_none_or(|h| h.live_marks != new_h.live_marks)
+        && (!is_new || !s.marks.is_empty())
+    {
+        sync_marks(tx, series_id, 0, &s.marks, is_new)?;
+        changed |= !is_new;
+    }
+    if old_h.is_none_or(|h| h.live_bookmarks != new_h.live_bookmarks)
+        && (!is_new || !s.bookmarks.is_empty())
+    {
+        sync_bookmarks(tx, series_id, 0, &s.bookmarks, is_new)?;
+        changed |= !is_new;
+    }
+    if old_h.is_none_or(|h| h.live_categories != new_h.live_categories)
+        && (!is_new || !s.categories.is_empty())
+    {
+        sync_i64_pos_table(tx, "series_categories", "category", series_id, 0, &s.categories, is_new)?;
+        changed |= !is_new;
+    }
+    if old_h.is_none_or(|h| h.live_tracks != new_h.live_tracks)
+        && (!is_new || !s.tracks.is_empty())
+    {
+        sync_tracks(tx, series_id, 0, &s.tracks, is_new)?;
+        changed |= !is_new;
+    }
+    if old_h.is_none_or(|h| h.sync != new_h.sync)
+        && (!is_new || s.sync.is_some())
+    {
+        sync_sent(tx, series_id, 1, s.sync.as_ref(), is_new)?;
+        changed |= !is_new;
+    }
+    if old_h.is_none_or(|h| h.sync1 != new_h.sync1)
+        && (!is_new || s.sync1.is_some())
+    {
+        sync_sent(tx, series_id, 2, s.sync1.as_ref(), is_new)?;
+        changed |= !is_new;
+    }
+    Ok((series_id, changed))
 }
 
 /// Replaces the rows of the small tables, which are cheap enough to rewrite whole when any of them changes.
@@ -1974,8 +2408,8 @@ impl Db {
             }
         }
         let mut saved = HashMap::new();
-        for (pos, ((&id, key), s)) in ids.iter().zip(keys.iter()).zip(data.series.iter_mut()).enumerate() {
-            saved.insert(key.clone(), Saved { id, pos, body: hash(&body(s)?), chapters: s.chapters_loaded.then(|| s.chapters.clone()) });
+        for (pos, ((&id, key), s)) in ids.iter().zip(keys.iter()).zip(data.series.iter()).enumerate() {
+            saved.insert(key.clone(), Saved { id, pos, hashes: series_hashes(s), chapters: s.chapters_loaded.then(|| s.chapters.clone()) });
         }
         self.groups = hashes;
         self.series = saved;
@@ -1985,12 +2419,12 @@ impl Db {
 
     /// Writes what changed since the last save and answers how many rows that took.
     pub fn save(&mut self, mut data: Data) -> Res<usize> {
-        let mut series = std::mem::take(&mut data.series);
+        let series = std::mem::take(&mut data.series);
         let keys = keys(&series);
-        let bodies: Vec<String> = series.iter_mut().map(body).collect::<Result<_, _>>()?;
+        let hashes: Vec<SeriesHashes> = series.iter().map(series_hashes).collect();
         let groups = group_hashes(&data);
         let (old_series, old_groups) = (std::mem::take(&mut self.series), std::mem::take(&mut self.groups));
-        match self.write(&data, &groups, &series, &keys, &bodies, &old_series, &old_groups) {
+        match self.write(&data, &groups, &series, &keys, &hashes, &old_series, &old_groups) {
             Ok((writes, next_series)) => {
                 self.series = next_series;
                 self.groups = groups.into_iter().collect();
@@ -2012,7 +2446,7 @@ impl Db {
         groups: &[(&'static str, u64); 4],
         series: &[Series],
         keys: &[String],
-        bodies: &[String],
+        hashes: &[SeriesHashes],
         old_series: &HashMap<String, Saved>,
         old_groups: &HashMap<&'static str, u64>,
     ) -> Res<(usize, HashMap<String, Saved>)> {
@@ -2028,24 +2462,13 @@ impl Db {
         }
         let mut next_series = HashMap::with_capacity(series.len());
         {
-            let mut mv = tx.prepare_cached("UPDATE series SET pos = ?2 WHERE id = ?1")?;
             let mut upd_counts = tx.prepare_cached("UPDATE series SET chapter_count = ?2, unread_count = ?3 WHERE id = ?1")?;
-            for (pos, ((s, key), body)) in series.iter().zip(keys).zip(bodies).enumerate() {
-                let h = hash(body);
+            for (pos, ((s, key), &new_h)) in series.iter().zip(keys).zip(hashes).enumerate() {
                 let old = old_series.get(key);
-                let series_id = match old {
-                    Some(o) if o.body == h => {
-                        if o.pos != pos {
-                            mv.execute(params![o.id, pos as i64])?;
-                            writes += 1;
-                        }
-                        o.id
-                    }
-                    _ => {
-                        writes += 1;
-                        write_series(&tx, key, pos, s)?
-                    }
-                };
+                let (series_id, row_changed) = write_series_delta(&tx, key, pos, s, &new_h, old)?;
+                if row_changed {
+                    writes += 1;
+                }
                 let ch_changed = s.chapters_loaded
                     && match old {
                         Some(o) => match o.chapters.as_ref() {
@@ -2064,7 +2487,7 @@ impl Db {
                 } else {
                     old.and_then(|o| o.chapters.clone())
                 };
-                next_series.insert(key.clone(), Saved { id: series_id, pos, body: h, chapters: saved_ch });
+                next_series.insert(key.clone(), Saved { id: series_id, pos, hashes: new_h, chapters: saved_ch });
             }
         }
         let gone: Vec<i64> = old_series.iter().filter(|(k, _)| !next_series.contains_key(*k)).map(|(_, o)| o.id).collect();
@@ -2111,11 +2534,11 @@ impl Db {
     /// Saves only changed metadata groups and a subset of uniquely keyed series rows.
     pub fn save_subset(&mut self, meta: Option<&Data>, mut changed: Vec<(usize, Series)>) -> Res<usize> {
         let groups = meta.map(group_hashes);
-        let mut updates: Vec<(usize, String, u64, Series)> = Vec::with_capacity(changed.len());
-        for (pos, mut s) in changed.drain(..) {
+        let mut updates: Vec<(usize, String, SeriesHashes, Series)> = Vec::with_capacity(changed.len());
+        for (pos, s) in changed.drain(..) {
             let key = format!("{}\u{1}{}", s.source, s.url());
-            let h = hash(&body(&mut s)?);
-            updates.push((pos, key, h, s));
+            let new_h = series_hashes(&s);
+            updates.push((pos, key, new_h, s));
         }
         let old_groups = std::mem::take(&mut self.groups);
         let old_series = std::mem::take(&mut self.series);
@@ -2134,23 +2557,13 @@ impl Db {
             }
             let mut saved_entries = Vec::with_capacity(updates.len());
             {
-                let mut mv = tx.prepare_cached("UPDATE series SET pos = ?2 WHERE id = ?1")?;
                 let mut upd_counts = tx.prepare_cached("UPDATE series SET chapter_count = ?2, unread_count = ?3 WHERE id = ?1")?;
-                for (pos, key, h, s) in &updates {
+                for (pos, key, new_h, s) in &updates {
                     let old = old_series.get(key);
-                    let series_id = match old {
-                        Some(o) if o.body == *h => {
-                            if o.pos != *pos {
-                                mv.execute(params![o.id, *pos as i64])?;
-                                writes += 1;
-                            }
-                            o.id
-                        }
-                        _ => {
-                            writes += 1;
-                            write_series(&tx, key, *pos, s)?
-                        }
-                    };
+                    let (series_id, row_changed) = write_series_delta(&tx, key, *pos, s, new_h, old)?;
+                    if row_changed {
+                        writes += 1;
+                    }
                     let ch_changed = s.chapters_loaded
                         && match old {
                             Some(o) => match o.chapters.as_ref() {
@@ -2169,7 +2582,7 @@ impl Db {
                     } else {
                         old.and_then(|o| o.chapters.clone())
                     };
-                    saved_entries.push((key.clone(), Saved { id: series_id, pos: *pos, body: *h, chapters: saved_ch }));
+                    saved_entries.push((key.clone(), Saved { id: series_id, pos: *pos, hashes: *new_h, chapters: saved_ch }));
                 }
             }
             tx.commit()?;
@@ -3530,5 +3943,104 @@ mod tests {
             "REAL_V11_OK before={}B after={}B mig_plus_eager={:.1}ms eager={:.1}ms lazy_non_lib={:.1}ms (loaded_ch={}/{}) lazy_all={:.1}ms series={} ch={}",
             before_bytes, after_bytes, mig_plus_eager_ms, eager_ms, partial_ms, partial_loaded_ch, pre_ch_total, lazy_ms, pre_series, pre_ch_total
         );
+    }
+
+    #[test]
+    fn delta_upserts_decouple_sync_snapshots_and_hot_progress_writes() {
+        let path = dir("l214-delta").join("library.db");
+        let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/big", "title": "Big" }));
+        s.in_library = true;
+        s.chapters = Arc::new((0..1000).rev().map(|i| json!({ "url": format!("/big/c{i}"), "name": format!("Ch.{i}"), "chapterNumber": i as f64 })).collect());
+        let mut snap_marks = BTreeMap::new();
+        for i in 0..1000 {
+            let u = format!("/big/c{i}");
+            s.marks.insert(u.clone(), true);
+            snap_marks.insert(u, true);
+        }
+        s.bookmarks.insert("/big/c5".into());
+        s.hidden_scanlators = vec!["ScanA".into(), "ScanB".into()];
+        s.categories = vec![2];
+        s.tracks = vec![Track { tracker: 1, library_id: 1, media_id: 2, url: "/t".into(), title: "Big".into(), last_read: 5.0, total: 1000, score: 8.5, status: 1, started: 0, finished: 0, private: false }];
+        s.set_progress(Progress { chapter_url: "/big/c10".into(), chapter_name: "Ch.10".into(), page: 2, pages: 20, at: 1000 });
+        s.sync = Some(Meta {
+            sent: Snapshot {
+                in_library: true,
+                progress: Some(("/big/c10".into(), 2, 1000)),
+                marks: snap_marks.clone(),
+                bookmarks: ["/big/c5".into()].into(),
+                categories: vec![2],
+                category_orders: vec![1],
+                tracks: s.tracks.clone(),
+            },
+        });
+        s.sync1 = Some(Meta {
+            sent: Snapshot {
+                in_library: true,
+                progress: Some(("/big/c10".into(), 2, 1000)),
+                marks: snap_marks,
+                bookmarks: ["/big/c5".into()].into(),
+                categories: vec![2],
+                category_orders: vec![1],
+                tracks: s.tracks.clone(),
+            },
+        });
+        s.reader = Some(ReaderPrefs { mode: "vertical".into(), ..Default::default() });
+        let mut d = Data {
+            categories: vec![
+                Category { id: 2, name: "Reading".into(), order: 1, flags: 0, uid: 10, version: 1, modified: 0 },
+                Category { id: 3, name: "Done".into(), order: 2, flags: 0, uid: 11, version: 1, modified: 0 },
+            ],
+            series: vec![s],
+            ..Default::default()
+        };
+
+        let mut db = Db::new(path.clone());
+        db.save(d.clone()).unwrap();
+
+        // 0. No-op re-save touches zero SQLite rows.
+        let c0 = db.open().unwrap().total_changes();
+        assert_eq!(db.save(d.clone()).unwrap(), 0);
+        assert_eq!(db.open().unwrap().total_changes() - c0, 0);
+
+        // 1. Hot page flip updates only `series` + 1 `chapter_progress` row (not 6,000+ rows!).
+        let c1 = db.open().unwrap().total_changes();
+        d.series[0].set_progress(Progress { chapter_url: "/big/c10".into(), chapter_name: "Ch.10".into(), page: 3, pages: 20, at: 1001 });
+        assert_eq!(db.save(d.clone()).unwrap(), 1);
+        let flip_changes = db.open().unwrap().total_changes() - c1;
+        assert_eq!(flip_changes, 2, "1 page flip must mutate only series + 1 chapter_progress row, got {flip_changes}");
+
+        // 2. Single mark toggle updates only 1 `marks` row (+ 1 `unread_count` row if changed).
+        let c2 = db.open().unwrap().total_changes();
+        d.series[0].marks.insert("/big/c999".into(), false);
+        assert_eq!(db.save(d.clone()).unwrap(), 1);
+        let mark_changes = db.open().unwrap().total_changes() - c2;
+        assert!(mark_changes <= 2, "1 mark toggle must mutate <=2 rows, got {mark_changes}");
+
+        // 3. Updating sync snapshot touches only `marks(kind=1)` (1 row), never live or sync1!
+        let c3 = db.open().unwrap().total_changes();
+        d.series[0].sync.as_mut().unwrap().sent.marks.insert("/big/c1000".into(), true);
+        assert_eq!(db.save(d.clone()).unwrap(), 1);
+        let sync_changes = db.open().unwrap().total_changes() - c3;
+        assert_eq!(sync_changes, 1, "1 sync mark change must mutate only 1 row, got {sync_changes}");
+
+        // 4. Deleting marks, bookmarks, categories, tracks, hidden_scanlators, reader_prefs, and sync1 round-trips identically.
+        d.series[0].marks.remove("/big/c0");
+        d.series[0].bookmarks.remove("/big/c5");
+        d.series[0].categories = vec![3];
+        d.series[0].tracks.clear();
+        d.series[0].hidden_scanlators.pop();
+        d.series[0].reader = None;
+        d.series[0].sync1 = None;
+        db.save(d.clone()).unwrap();
+
+        let mut verify_db = Db::new(path);
+        let back = verify_db.load().unwrap().unwrap();
+        assert_eq!(json_of(&back), json_of(&d));
+        let (cc, uc): (i64, i64) = verify_db
+            .open()
+            .unwrap()
+            .query_row("SELECT chapter_count, unread_count FROM series LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!((cc as usize, uc as usize), (back.series[0].chapters.len(), back.series[0].stats().unread));
     }
 }
