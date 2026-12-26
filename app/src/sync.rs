@@ -1235,6 +1235,7 @@ fn restore_json_series(
                 {
                     inc.set_progress(p);
                 }
+                inc.seed_chapter_progress();
                 series.push(inc);
                 taken += 1;
             }
@@ -1250,12 +1251,18 @@ fn restore_json_series(
                 if cur.chapters.is_empty() && !inc.chapters.is_empty() {
                     cur.chapters = inc.chapters;
                 }
+                for (ch_url, cp) in inc.chapter_progress {
+                    if cur.marks.get(&ch_url) != Some(&false) {
+                        cur.chapter_progress.entry(ch_url).or_insert(cp);
+                    }
+                }
                 if let Some(np) = inc.progress {
                     let cur_at = cur.progress.as_ref().map_or(0, |op| op.at);
                     if np.at > cur.history_cleared_at && (cur.progress.is_none() || np.at > cur_at) {
                         cur.set_progress(np);
                     }
                 }
+                cur.seed_chapter_progress();
                 for (u, read) in inc.marks {
                     cur.marks.entry(u).and_modify(|v| *v = *v || read).or_insert(read);
                 }

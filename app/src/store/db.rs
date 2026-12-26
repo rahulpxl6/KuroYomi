@@ -47,11 +47,10 @@ const MIGRATIONS: &[&str] = &[
     FROM categories;
     DROP TABLE categories;
     ALTER TABLE categories_new RENAME TO categories;",
-    // Update category references to use id instead of order
+    // Update category references to use id instead of order (all kinds, including sync snapshots)
     "
     DELETE FROM series_categories
-    WHERE kind = 0
-    AND category NOT IN (
+    WHERE category NOT IN (
         SELECT sort FROM categories
     );
 
@@ -548,6 +547,16 @@ fn settings_inner(d: &Data, encrypt: bool, preserved: Option<&HashMap<String, St
             text(v)
         }
     };
+    let json_pref = |field: &str, encoded: String, default_json: &str| {
+        if encrypt
+            && encoded == default_json
+            && let Some(raw) = preserved.and_then(|m| m.get(field))
+        {
+            return text(raw);
+        }
+        text(&encoded)
+    };
+    let default_lib_opts = serde_json::to_string(&crate::store::LibraryOptions::default()).expect("serializable default library settings");
     let (p, n, s) = (&d.prefs, &d.prefs.nsfw, &d.sync);
     let opt = |v: Option<u32>| v.map_or(Sql::Null, |v| int(v as i64));
     let mut out = Settings {
@@ -626,7 +635,7 @@ fn settings_inner(d: &Data, encrypt: bool, preserved: Option<&HashMap<String, St
             ("show_excluded_updates", flag(p.show_excluded_updates)),
             ("download_ahead", int(p.download_ahead as i64)),
             ("chapter_filter", text(&p.chapter_filter)),
-            ("library_options", Sql::Text(serde_json::to_string(&p.library_options).expect("serializable library settings"))),
+            ("library_options", json_pref("json:library_options", serde_json::to_string(&p.library_options).expect("serializable library settings"), &default_lib_opts)),
             ("mark_duplicates_read", flag(p.mark_duplicates_read)),
             ("hide_library_feed", flag(p.hide_library_feed)),
             ("hide_library_browse", flag(p.hide_library_browse)),
@@ -653,8 +662,8 @@ fn settings_inner(d: &Data, encrypt: bool, preserved: Option<&HashMap<String, St
             ("date_format", text(&p.date_format)),
             ("custom_user_agent", text(&p.custom_user_agent)),
             ("auto_delete_on_manual_mark", flag(p.auto_delete_on_manual_mark)),
-            ("auto_delete_excluded_cats", Sql::Text(serde_json::to_string(&p.auto_delete_excluded_cats).expect("serializable categories"))),
-            ("reader_hidden_buttons", Sql::Text(serde_json::to_string(&p.reader_hidden_buttons).expect("serializable buttons"))),
+            ("auto_delete_excluded_cats", json_pref("json:auto_delete_excluded_cats", serde_json::to_string(&p.auto_delete_excluded_cats).expect("serializable categories"), "[]")),
+            ("reader_hidden_buttons", json_pref("json:reader_hidden_buttons", serde_json::to_string(&p.reader_hidden_buttons).expect("serializable buttons"), "[]")),
             ("preserve_position_on_read", flag(p.preserve_position_on_read)),
             ("track_on_mark_read", flag(p.track_on_mark_read)),
             ("track_two_way_sync", flag(p.track_two_way_sync)),
@@ -687,7 +696,7 @@ fn settings_inner(d: &Data, encrypt: bool, preserved: Option<&HashMap<String, St
             ("download_skip_queue_retry", flag(p.download_skip_queue_retry)),
             ("download_group_by_source", flag(p.download_group_by_source)),
             ("auto_delete_on_remove", flag(p.auto_delete_on_remove)),
-            ("trusted_extensions", Sql::Text(serde_json::to_string(&p.trusted_extensions).expect("serializable trusted extensions"))),
+            ("trusted_extensions", json_pref("json:trusted_extensions", serde_json::to_string(&p.trusted_extensions).expect("serializable trusted extensions"), "[]")),
             ("history_panorama", flag(p.history_panorama)),
             ("app_lock_enabled", flag(p.app_lock_enabled)),
             ("app_lock_idle_mins", int(p.app_lock_idle_mins as i64)),
@@ -760,6 +769,33 @@ fn settings_inner(d: &Data, encrypt: bool, preserved: Option<&HashMap<String, St
     out
 }
 
+fn parse_json_pref<T: serde::de::DeserializeOwned + Default>(
+    scalars: &HashMap<String, Sql>,
+    key: &str,
+    preserved: &mut HashMap<String, String>,
+) -> T {
+    match scalars.get(key) {
+        None | Some(Sql::Null) => T::default(),
+        Some(Sql::Text(raw)) if raw.trim().is_empty() => T::default(),
+        Some(Sql::Text(raw)) => match serde_json::from_str::<T>(raw) {
+            Ok(val) => val,
+            Err(err) => {
+                let msg = format!("Corrupt JSON setting '{key}': {err}; preserving raw value in DB.");
+                tracing::error!(target: "store", "{msg}");
+                crate::diag::record(1, "store", &msg);
+                preserved.insert(format!("json:{key}"), raw.clone());
+                T::default()
+            }
+        },
+        Some(other) => {
+            let msg = format!("Unexpected SQL type for JSON setting '{key}': {other:?}");
+            tracing::error!(target: "store", "{msg}");
+            crate::diag::record(1, "store", &msg);
+            T::default()
+        }
+    }
+}
+
 /// Reads settings back over the defaults, so a key this version doesn't know about yet keeps its default.
 fn apply_settings(
     d: &mut Data,
@@ -777,7 +813,7 @@ fn apply_settings(
         _ => d,
     };
     let opt = |k: &str, d: Option<u32>| match scalars.get(k) {
-        Some(Sql::Integer(v)) => Some(*v as u32),
+        Some(Sql::Integer(v)) => u32::try_from(*v).ok(),
         Some(Sql::Null) => None,
         _ => d,
     };
@@ -869,7 +905,7 @@ fn apply_settings(
     p.show_excluded_updates = on("show_excluded_updates", p.show_excluded_updates);
     p.download_ahead = num("download_ahead", p.download_ahead as i64).clamp(0, 5) as u32;
     p.chapter_filter = txt("chapter_filter", &p.chapter_filter);
-    p.library_options = serde_json::from_str(&txt("library_options", "")).unwrap_or_default();
+    p.library_options = parse_json_pref(&scalars, "library_options", preserved);
     p.mark_duplicates_read = on("mark_duplicates_read", p.mark_duplicates_read);
     p.hide_library_feed = on("hide_library_feed", p.hide_library_feed);
     p.hide_library_browse = on("hide_library_browse", p.hide_library_browse);
@@ -896,8 +932,8 @@ fn apply_settings(
     p.date_format = txt("date_format", &p.date_format);
     p.custom_user_agent = txt("custom_user_agent", &p.custom_user_agent);
     p.auto_delete_on_manual_mark = on("auto_delete_on_manual_mark", p.auto_delete_on_manual_mark);
-    p.auto_delete_excluded_cats = serde_json::from_str(&txt("auto_delete_excluded_cats", "")).unwrap_or_default();
-    p.reader_hidden_buttons = serde_json::from_str(&txt("reader_hidden_buttons", "")).unwrap_or_default();
+    p.auto_delete_excluded_cats = parse_json_pref(&scalars, "auto_delete_excluded_cats", preserved);
+    p.reader_hidden_buttons = parse_json_pref(&scalars, "reader_hidden_buttons", preserved);
     p.preserve_position_on_read = on("preserve_position_on_read", p.preserve_position_on_read);
     p.track_on_mark_read = on("track_on_mark_read", p.track_on_mark_read);
     p.track_two_way_sync = on("track_two_way_sync", p.track_two_way_sync);
@@ -914,6 +950,7 @@ fn apply_settings(
     p.hide_history_nav = on("hide_history_nav", p.hide_history_nav);
     p.hide_feed_nav = on("hide_feed_nav", p.hide_feed_nav);
     p.allow_unredacted_logs = on("allow_unredacted_logs", p.allow_unredacted_logs);
+    p.trusted_extensions = parse_json_pref(&scalars, "trusted_extensions", preserved);
     p.webdav_url = txt("webdav_url", &p.webdav_url);
     p.webdav_user = txt("webdav_user", &p.webdav_user);
     let mut dec = |field: &str, current: &str| {
@@ -941,7 +978,6 @@ fn apply_settings(
     p.download_skip_queue_retry = on("download_skip_queue_retry", p.download_skip_queue_retry);
     p.download_group_by_source = on("download_group_by_source", p.download_group_by_source);
     p.auto_delete_on_remove = on("auto_delete_on_remove", p.auto_delete_on_remove);
-    p.trusted_extensions = serde_json::from_str(&txt("trusted_extensions", "")).unwrap_or_default();
     p.history_panorama = on("history_panorama", p.history_panorama);
     p.app_lock_enabled = on("app_lock_enabled", p.app_lock_enabled);
     p.app_lock_idle_mins = num("app_lock_idle_mins", p.app_lock_idle_mins as i64).clamp(0, 240) as u32;
@@ -2356,7 +2392,13 @@ impl Db {
                 s.independent_chapters = r.get(8)?;
                 s.history_cleared_at = r.get(9)?;
                 if let Some(chapter_url) = r.get::<_, Option<String>>(10)? {
-                    s.progress = Some(Progress { chapter_url, chapter_name: r.get(11)?, page: r.get::<_, i64>(12)? as usize, pages: r.get::<_, i64>(13)? as usize, at: r.get(14)? });
+                    s.progress = Some(Progress {
+                        chapter_url,
+                        chapter_name: r.get(11)?,
+                        page: r.get::<_, i64>(12)?.max(0) as usize,
+                        pages: r.get::<_, i64>(13)?.max(0) as usize,
+                        at: r.get(14)?,
+                    });
                 }
                 s.chapter_count = r.get::<_, i64>(15)?.max(0) as usize;
                 s.unread_count = r.get::<_, i64>(16)?.max(0) as usize;
@@ -2420,7 +2462,7 @@ impl Db {
         }
         for row in conn.prepare("SELECT series_id, kind, in_library, read_url, read_page, read_at FROM sent")?.query_map([], |r| {
             let progress = match r.get::<_, Option<String>>(3)? {
-                Some(url) => Some((url, r.get::<_, i64>(4)? as usize, r.get::<_, i64>(5)?)),
+                Some(url) => Some((url, r.get::<_, i64>(4)?.max(0) as usize, r.get::<_, i64>(5)?)),
                 None => None,
             };
             Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, Snapshot { in_library: r.get(2)?, progress, ..Default::default() }))
@@ -2994,6 +3036,32 @@ fn prune_preserved_secrets<'a>(preserved: &mut HashMap<String, String>, d: &Data
                         preserved.remove(field);
                     }
                 }
+                for (field, current, default) in [
+                    (
+                        "json:library_options",
+                        serde_json::to_string(&d.prefs.library_options).ok(),
+                        serde_json::to_string(&crate::store::LibraryOptions::default()).ok(),
+                    ),
+                    (
+                        "json:auto_delete_excluded_cats",
+                        serde_json::to_string(&d.prefs.auto_delete_excluded_cats).ok(),
+                        Some("[]".to_string()),
+                    ),
+                    (
+                        "json:reader_hidden_buttons",
+                        serde_json::to_string(&d.prefs.reader_hidden_buttons).ok(),
+                        Some("[]".to_string()),
+                    ),
+                    (
+                        "json:trusted_extensions",
+                        serde_json::to_string(&d.prefs.trusted_extensions).ok(),
+                        Some("[]".to_string()),
+                    ),
+                ] {
+                    if current.is_some() && current != default {
+                        preserved.remove(field);
+                    }
+                }
             }
             "trackers" => {
                 for (id, l) in &d.trackers {
@@ -3387,9 +3455,12 @@ mod tests {
         let mut expected = full();
         for s in &mut expected.series {
             if let Some(sync) = &mut s.sync {
+                // Migration 3 drops orphaned kind=1,2 category orders instead of shifting them into unrelated IDs.
+                sync.sent.categories.clear();
                 sync.sent.category_orders.clear();
             }
             if let Some(sync1) = &mut s.sync1 {
+                sync1.sent.categories.clear();
                 sync1.sent.category_orders.clear();
             }
         }
@@ -4154,5 +4225,90 @@ mod tests {
             .query_row("SELECT chapter_count, unread_count FROM series LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?)))
             .unwrap();
         assert_eq!((cc as usize, uc as usize), (back.series[0].chapters.len(), back.series[0].stats().unread));
+    }
+
+    #[test]
+    fn migration_3_drops_orphan_sent_category_rows() {
+        let path = dir("mig3-orphans").join("library.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE categories (id INTEGER PRIMARY KEY, pos INTEGER NOT NULL UNIQUE, name TEXT NOT NULL, sort INTEGER NOT NULL UNIQUE, flags INTEGER NOT NULL, uid INTEGER NOT NULL, version INTEGER NOT NULL);
+             CREATE TABLE series_categories (key TEXT NOT NULL, kind INTEGER NOT NULL, pos INTEGER NOT NULL, category INTEGER NOT NULL, PRIMARY KEY (key, kind, pos)) WITHOUT ROWID;
+             CREATE TABLE setting_items (key TEXT NOT NULL, sub TEXT NOT NULL, pos INTEGER NOT NULL, value, PRIMARY KEY (key, sub, pos)) WITHOUT ROWID;
+             INSERT INTO categories VALUES (1, 0, 'Keep', 0, 0, 1, 1);
+             INSERT INTO categories VALUES (3, 1, 'Other', 2, 0, 2, 1);
+             INSERT INTO series_categories VALUES ('s1', 0, 0, 0), ('s1', 0, 1, 1);
+             INSERT INTO series_categories VALUES ('s1', 1, 0, 0), ('s1', 1, 1, 1);
+             INSERT INTO series_categories VALUES ('s1', 2, 0, 2), ('s1', 2, 1, 1);",
+        )
+        .unwrap();
+        // Order 1 was deleted, so 1 + 1 = 2 must NOT collide with real category id=3 or persist as orphan.
+        conn.execute_batch(MIGRATIONS[3]).unwrap();
+        let rows: Vec<(String, i64, i64)> = conn
+            .prepare("SELECT key, kind, category FROM series_categories ORDER BY kind, category")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(rows, vec![("s1".into(), 0, 1), ("s1".into(), 1, 1), ("s1".into(), 2, 3)]);
+    }
+
+    #[test]
+    fn corrupt_json_prefs_log_error_and_are_preserved_until_replaced() {
+        let path = dir("corrupt-json").join("library.db");
+        let mut db = Db::new(path.clone());
+        db.save(Data::default()).unwrap();
+        let corrupt = "{not-valid-json";
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES('library_options', ?1)", params![corrupt]).unwrap();
+            conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES('trusted_extensions', ?1)", params![corrupt]).unwrap();
+        }
+        let mut loaded = db.load().unwrap().unwrap();
+        let after = crate::diag::snapshot_text();
+        assert!(after.contains("Corrupt JSON setting 'library_options'"), "corrupt library_options must record diagnostic error");
+        assert!(after.contains("Corrupt JSON setting 'trusted_extensions'"), "corrupt trusted_extensions must record diagnostic error");
+        assert!(db.preserved_secrets.contains_key("json:library_options"));
+        assert!(db.preserved_secrets.contains_key("json:trusted_extensions"));
+
+        // Unrelated setting save must preserve raw corrupt JSON on disk.
+        loaded.prefs.theme = "yomi".into();
+        db.save_groups(&loaded).unwrap();
+        let conn = Connection::open(&path).unwrap();
+        let raw_opts: String = conn.query_row("SELECT value FROM settings WHERE key = 'library_options'", [], |r| r.get(0)).unwrap();
+        let raw_ext: String = conn.query_row("SELECT value FROM settings WHERE key = 'trusted_extensions'", [], |r| r.get(0)).unwrap();
+        assert_eq!(raw_opts, corrupt);
+        assert_eq!(raw_ext, corrupt);
+
+        // Explicitly changing trusted_extensions replaces and clears its preserved entry.
+        loaded.prefs.trusted_extensions.push("ext.ok".into());
+        db.save_groups(&loaded).unwrap();
+        assert!(!db.preserved_secrets.contains_key("json:trusted_extensions"));
+        let replaced: String = conn.query_row("SELECT value FROM settings WHERE key = 'trusted_extensions'", [], |r| r.get(0)).unwrap();
+        assert_eq!(replaced, r#"["ext.ok"]"#);
+    }
+
+    #[test]
+    fn negative_progress_and_opt_integers_are_clamped_safely() {
+        let path = dir("neg-ints").join("library.db");
+        let mut db = Db::new(path.clone());
+        let mut d = data();
+        d.series[0].progress = Some(Progress { chapter_url: "/a/1".into(), chapter_name: "Ch.1".into(), page: 1, pages: 10, at: 5 });
+        let mut m = Meta::default();
+        m.sent.progress = Some(("/a/1".into(), 1, 5));
+        d.series[0].sync = Some(m);
+        db.save(d).unwrap();
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute("UPDATE series SET read_page = -7, read_pages = -2", []).unwrap();
+            conn.execute("UPDATE sent SET read_page = -3 WHERE kind = 1", []).unwrap();
+            conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES('host_heap_mb', -128)", []).unwrap();
+        }
+        let loaded = Db::new(path).load().unwrap().unwrap();
+        let p = loaded.series[0].progress.as_ref().unwrap();
+        assert_eq!((p.page, p.pages), (0, 0));
+        assert_eq!(loaded.series[0].sync.as_ref().unwrap().sent.progress.as_ref().unwrap().1, 0);
+        assert_eq!(loaded.prefs.host_heap_mb, None);
     }
 }

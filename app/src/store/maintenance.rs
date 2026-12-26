@@ -2,10 +2,18 @@
 use super::*;
 
 fn csv_cell(s: &str) -> String {
-    if s.contains([',', '"', '\n', '\r']) {
-        format!("\"{}\"", s.replace('"', "\"\""))
+    let trimmed = s.trim_start_matches(' ');
+    let needs_prefix = s.starts_with(['=', '+', '-', '@', '\t', '\r'])
+        || trimmed.starts_with(['=', '+', '-', '@']);
+    let safe = if needs_prefix {
+        format!("'{s}")
     } else {
         s.to_owned()
+    };
+    if safe.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", safe.replace('"', "\"\""))
+    } else {
+        safe
     }
 }
 
@@ -68,6 +76,7 @@ impl Store {
     }
 
     /// Central auto-delete check shared by reader completion and manual mark-as-read actions.
+    /// Also respects merged secondary sources (never auto-deletes Local chapters or excluded/bookmarked secondaries).
     pub fn auto_delete_allowed(&self, source: &str, url: &str, ch_url: &str, manual: bool) -> bool {
         if source == crate::local::SOURCE_ID {
             return false;
@@ -88,11 +97,30 @@ impl Store {
         {
             return false;
         }
+        for ch in s.chapters.iter().filter(|c| c["url"].as_str() == Some(ch_url)) {
+            if let Some(sec_src) = ch["_sourceId"].as_str().filter(|id| !id.is_empty()) {
+                if sec_src == crate::local::SOURCE_ID {
+                    return false;
+                }
+                if let Some(sec_url) = ch["_mangaUrl"].as_str()
+                    && let Some(sec) = self.get(sec_src, sec_url)
+                {
+                    if p.auto_delete_keep_bookmarked && sec.bookmarks.contains(ch_url) {
+                        return false;
+                    }
+                    if !p.auto_delete_excluded_cats.is_empty()
+                        && sec.categories.iter().any(|c| p.auto_delete_excluded_cats.contains(c))
+                    {
+                        return false;
+                    }
+                }
+            }
+        }
         true
     }
 
-    /// Exports the current library to `library-export.csv` or `library-export.md` inside `data_dir`.
-    pub fn export_library_list(&self, markdown: bool) -> Result<PathBuf, String> {
+    /// Formats the visible library as CSV or Markdown without writing to disk.
+    pub fn format_library_export(&self, markdown: bool) -> String {
         let hidden = &self.data.prefs.hidden_categories;
         let cat_names: HashMap<i64, &str> = self
             .data
@@ -124,7 +152,7 @@ impl Store {
                 .filter_map(|id| cat_names.get(id).copied())
                 .collect::<Vec<_>>()
                 .join("; ");
-            let total = s.chapters.len();
+            let total = if s.chapters_loaded { s.chapters.len() } else { s.chapter_count };
             let read = total.saturating_sub(stats.not_read);
             let status = status_name(s.manga["status"].as_i64());
             let trackers = s
@@ -159,9 +187,22 @@ impl Store {
                 ));
             }
         }
+        out
+    }
+
+    /// Exports the visible library to a caller-chosen CSV or Markdown path atomically.
+    #[cfg(test)]
+    pub fn export_library_list_to(&self, markdown: bool, path: &Path) -> Result<PathBuf, String> {
+        let out = self.format_library_export(markdown);
+        crate::fs_util::atomic_write(path, out).map_err(|e| e.to_string())?;
+        Ok(path.to_path_buf())
+    }
+
+    /// Exports the current library to `library-export.csv` or `library-export.md` inside `data_dir`.
+    #[cfg(test)]
+    pub fn export_library_list(&self, markdown: bool) -> Result<PathBuf, String> {
         let path = self.dir().join(if markdown { "library-export.md" } else { "library-export.csv" });
-        crate::fs_util::atomic_write(&path, out).map_err(|e| e.to_string())?;
-        Ok(path)
+        self.export_library_list_to(markdown, &path)
     }
 
     pub fn merged_sources_for(&self, source: &str, url: &str) -> Vec<MergedSource> {
@@ -169,7 +210,8 @@ impl Store {
         self.data.prefs.library_options.merged_sources.get(&key).cloned().unwrap_or_default()
     }
 
-    /// Merges secondary series' chapters into `primary` non-destructively, tagging each with its source.
+    /// Merges secondary series' chapters and state into `primary` non-destructively, tagging each
+    /// chapter with its originating source and keying duplicates by `(source, url)`.
     pub fn merge_series(
         &mut self,
         primary_source: &str,
@@ -177,18 +219,45 @@ impl Store {
         secondaries: &[(String, String)],
         cx: &mut Context<Self>,
     ) -> usize {
+        let (added_chapters, merged_donor_keys) = self.apply_merge_series(primary_source, primary_url, secondaries);
+        if !merged_donor_keys.is_empty() {
+            let keep = (primary_source.to_owned(), primary_url.to_owned());
+            self.merge_overrides(&keep, &merged_donor_keys);
+            self.save_soon(cx);
+            cx.notify();
+        }
+        added_chapters
+    }
+
+    fn apply_merge_series(
+        &mut self,
+        primary_source: &str,
+        primary_url: &str,
+        secondaries: &[(String, String)],
+    ) -> (usize, Vec<(String, String)>) {
         let Some(p_ix) = self.data.series.iter().position(|s| s.source == primary_source && s.url() == primary_url) else {
-            return 0;
+            return (0, Vec::new());
         };
         let p_key = LibraryOptions::series_key(primary_source, primary_url);
-        let mut added_chapters = 0;
-        let mut new_merged = Vec::new();
-        let mut extra_chapters = Vec::new();
-        let existing_urls: std::collections::HashSet<String> = self.data.series[p_ix]
+        let mut existing_keys: std::collections::HashSet<(String, String)> = self.data.series[p_ix]
             .chapters
             .iter()
-            .filter_map(|c| c["url"].as_str().map(str::to_owned))
+            .filter_map(|c| {
+                let u = c["url"].as_str()?;
+                let src = c["_sourceId"].as_str().filter(|s| !s.is_empty()).unwrap_or(primary_source);
+                Some((src.to_owned(), u.to_owned()))
+            })
             .collect();
+        let mut added_chapters = 0usize;
+        let mut new_merged: Vec<MergedSource> = Vec::new();
+        let mut merged_donor_keys: Vec<(String, String)> = Vec::new();
+        let mut extra_chapters: Vec<Value> = Vec::new();
+        let mut donor_cats: Vec<i64> = Vec::new();
+        let mut donor_tracks: Vec<Track> = Vec::new();
+        let mut donor_readers: Vec<Option<ReaderPrefs>> = Vec::new();
+        let mut donor_marks: Vec<(String, bool)> = Vec::new();
+        let mut donor_bookmarks: Vec<String> = Vec::new();
+        let mut donor_progress: Vec<(String, ChapterProgress)> = Vec::new();
         for (src, url) in secondaries {
             if src == primary_source && url == primary_url {
                 continue;
@@ -202,11 +271,24 @@ impl Store {
                 source_name: sec.source_name.clone(),
                 url: sec.url().to_owned(),
                 title: sec.title().to_owned(),
+                was_in_library: sec.in_library,
             };
+            donor_cats.extend(sec.categories.iter().copied());
+            donor_tracks.extend(sec.tracks.iter().cloned());
+            donor_readers.push(sec.reader.clone());
             for ch in sec.chapters.iter() {
                 let Some(ch_url) = ch["url"].as_str() else { continue };
-                if existing_urls.contains(ch_url) {
+                if !existing_keys.insert((meta.source.clone(), ch_url.to_owned())) {
                     continue;
+                }
+                if let Some(&m) = sec.marks.get(ch_url) {
+                    donor_marks.push((ch_url.to_owned(), m));
+                }
+                if sec.bookmarks.contains(ch_url) {
+                    donor_bookmarks.push(ch_url.to_owned());
+                }
+                if let Some(&cp) = sec.chapter_progress.get(ch_url) {
+                    donor_progress.push((ch_url.to_owned(), cp));
                 }
                 let mut tagged = ch.clone();
                 if let Some(obj) = tagged.as_object_mut() {
@@ -219,15 +301,36 @@ impl Store {
                 added_chapters += 1;
             }
             sec.in_library = false;
+            merged_donor_keys.push((meta.source.clone(), meta.url.clone()));
             new_merged.push(meta);
         }
         if new_merged.is_empty() {
-            return 0;
+            return (0, Vec::new());
         }
         let primary = &mut self.data.series[p_ix];
         let mut list = (*primary.chapters).clone();
         list.extend(extra_chapters);
         primary.chapters = Arc::new(list);
+        for c in donor_cats {
+            if !primary.categories.contains(&c) {
+                primary.categories.push(c);
+            }
+        }
+        for track in donor_tracks {
+            if !primary.tracks.iter().any(|t| t.tracker == track.tracker) {
+                primary.tracks.push(track);
+            }
+        }
+        for r in donor_readers {
+            merge_reader_prefs_into(&mut primary.reader, &r);
+        }
+        for (u, m) in donor_marks {
+            primary.marks.entry(u).or_insert(m);
+        }
+        primary.bookmarks.extend(donor_bookmarks);
+        for (u, cp) in donor_progress {
+            primary.chapter_progress.entry(u).or_insert(cp);
+        }
         let entry = self.data.prefs.library_options.merged_sources.entry(p_key).or_default();
         for m in new_merged {
             if !entry.iter().any(|e| e.source == m.source && e.url == m.url) {
@@ -237,12 +340,11 @@ impl Store {
         self.library_urls.take();
         self.meta_dirty = true;
         self.series_dirty_all = true;
-        self.save_soon(cx);
-        cx.notify();
-        added_chapters
+        (added_chapters, merged_donor_keys)
     }
 
-    /// Detaches a merged secondary source, stripping its chapters and restoring it to the library.
+    /// Detaches a merged secondary source, stripping its chapters, cleaning orphaned marks,
+    /// and restoring its original `in_library` flag.
     pub fn unmerge_source(
         &mut self,
         primary_source: &str,
@@ -251,51 +353,88 @@ impl Store {
         secondary_url: &str,
         cx: &mut Context<Self>,
     ) -> bool {
-        let p_key = LibraryOptions::series_key(primary_source, primary_url);
-        let Some(list) = self.data.prefs.library_options.merged_sources.get_mut(&p_key) else {
-            return false;
-        };
-        let before = list.len();
-        list.retain(|m| !(m.source == secondary_source && m.url == secondary_url));
-        if list.len() == before {
+        if !self.apply_unmerge_source(primary_source, primary_url, secondary_source, secondary_url) {
             return false;
         }
-        if list.is_empty() {
-            self.data.prefs.library_options.merged_sources.remove(&p_key);
-        }
-        if let Some(p) = self.data.series.iter_mut().find(|s| s.source == primary_source && s.url() == primary_url) {
-            let kept: Vec<Value> = p
-                .chapters
-                .iter()
-                .filter(|c| {
-                    !(c["_sourceId"].as_str() == Some(secondary_source)
-                        && c["_mangaUrl"].as_str() == Some(secondary_url))
-                })
-                .cloned()
-                .collect();
-            p.chapters = Arc::new(kept);
-        }
-        if let Some(sec) = self.data.series.iter_mut().find(|s| s.source == secondary_source && s.url() == secondary_url) {
-            sec.in_library = true;
-        }
-        self.library_urls.take();
-        self.meta_dirty = true;
-        self.series_dirty_all = true;
         self.save_soon(cx);
         cx.notify();
         true
     }
 
+    fn apply_unmerge_source(
+        &mut self,
+        primary_source: &str,
+        primary_url: &str,
+        secondary_source: &str,
+        secondary_url: &str,
+    ) -> bool {
+        let p_key = LibraryOptions::series_key(primary_source, primary_url);
+        let Some(list) = self.data.prefs.library_options.merged_sources.get_mut(&p_key) else {
+            return false;
+        };
+        let Some(pos) = list.iter().position(|m| m.source == secondary_source && m.url == secondary_url) else {
+            return false;
+        };
+        let removed_meta = list.remove(pos);
+        if list.is_empty() {
+            self.data.prefs.library_options.merged_sources.remove(&p_key);
+        }
+        if let Some(p) = self.data.series.iter_mut().find(|s| s.source == primary_source && s.url() == primary_url) {
+            let mut kept: Vec<Value> = Vec::with_capacity(p.chapters.len());
+            let mut removed_urls: std::collections::HashSet<String> = std::collections::HashSet::new();
+            for c in p.chapters.iter() {
+                if c["_sourceId"].as_str() == Some(secondary_source)
+                    && c["_mangaUrl"].as_str() == Some(secondary_url)
+                {
+                    if let Some(u) = c["url"].as_str() {
+                        removed_urls.insert(u.to_owned());
+                    }
+                } else {
+                    kept.push(c.clone());
+                }
+            }
+            if !removed_urls.is_empty() {
+                let kept_urls: std::collections::HashSet<String> = kept
+                    .iter()
+                    .filter_map(|c| c["url"].as_str().map(str::to_owned))
+                    .collect();
+                let orphan_urls: std::collections::HashSet<String> =
+                    removed_urls.into_iter().filter(|u| !kept_urls.contains(u)).collect();
+                if !orphan_urls.is_empty() {
+                    p.marks.retain(|u, _| !orphan_urls.contains(u));
+                    p.bookmarks.retain(|u| !orphan_urls.contains(u));
+                    p.chapter_progress.retain(|u, _| !orphan_urls.contains(u));
+                    if p.progress.as_ref().is_some_and(|pr| orphan_urls.contains(&pr.chapter_url)) {
+                        p.progress = None;
+                    }
+                }
+            }
+            p.chapters = Arc::new(kept);
+        }
+        if let Some(sec) = self.data.series.iter_mut().find(|s| s.source == secondary_source && s.url() == secondary_url) {
+            sec.in_library = removed_meta.was_in_library;
+        }
+        self.library_urls.take();
+        self.meta_dirty = true;
+        self.series_dirty_all = true;
+        true
+    }
+
     /// Preserves `_sourceId`-tagged merged chapters from `existing` when refreshing the primary series.
-    pub fn merge_refreshed_chapters(existing: &[Value], mut fresh: Vec<Value>) -> Vec<Value> {
-        let mut seen: std::collections::HashSet<String> = fresh
+    /// Chapters are deduplicated by `(source, url)` so secondary chapters sharing a URL path survive refresh.
+    pub fn merge_refreshed_chapters(primary_source: &str, existing: &[Value], mut fresh: Vec<Value>) -> Vec<Value> {
+        let mut seen: std::collections::HashSet<(String, String)> = fresh
             .iter()
-            .filter_map(|c| c["url"].as_str().map(str::to_string))
+            .filter_map(|c| {
+                let u = c["url"].as_str()?;
+                let src = c["_sourceId"].as_str().filter(|s| !s.is_empty()).unwrap_or(primary_source);
+                Some((src.to_owned(), u.to_owned()))
+            })
             .collect();
         for ch in existing {
-            if ch["_sourceId"].as_str().is_some_and(|s| !s.is_empty())
+            if let Some(src) = ch["_sourceId"].as_str().filter(|s| !s.is_empty())
                 && let Some(u) = ch["url"].as_str()
-                && seen.insert(u.to_string())
+                && seen.insert((src.to_owned(), u.to_owned()))
             {
                 fresh.push(ch.clone());
             }
@@ -303,7 +442,7 @@ impl Store {
         fresh
     }
 
-    /// Marks local chapters read up to the highest linked tracker progress when two-way sync is enabled.
+    /// Marks visible, unmarked local chapters read up to the highest linked tracker progress.
     pub fn sync_tracks_to_local(&mut self, source: &str, url: &str, cx: &mut Context<Self>) -> usize {
         if !self.data.prefs.track_two_way_sync {
             return 0;
@@ -311,36 +450,45 @@ impl Store {
         let Some(ix) = self.data.series.iter().position(|s| s.source == source && s.url() == url) else {
             return 0;
         };
-        let max_remote = self.data.series[ix]
-            .tracks
-            .iter()
-            .map(|t| t.last_read as f64)
-            .fold(0.0_f64, f64::max);
-        if max_remote <= 0.0 {
-            return 0;
-        }
         let dups = self.data.prefs.mark_duplicates_read;
-        let to_mark: Vec<String> = self.data.series[ix]
-            .chapters
-            .iter()
-            .filter_map(|c| {
-                let u = c["url"].as_str()?;
-                if self.data.series[ix].marks.get(u) == Some(&true) {
-                    return None;
-                }
-                let n = crate::migrate::chapter_number(c)?;
-                (n <= max_remote).then(|| u.to_owned())
-            })
-            .collect();
-        if to_mark.is_empty() {
+        let marked = apply_track_progress_to_local(&mut self.data.series[ix], dups);
+        if marked == 0 {
             return 0;
         }
-        self.data.series[ix].mark_chapters(&to_mark, true, dups);
-        self.series_dirty_all = true;
+        self.dirty_series_keys.insert((source.to_owned(), url.to_owned()));
         self.save_soon(cx);
         cx.notify();
-        to_mark.len()
+        marked
     }
+}
+
+fn apply_track_progress_to_local(s: &mut Series, dups: bool) -> usize {
+    let max_remote = s
+        .tracks
+        .iter()
+        .map(|t| t.last_read as f64)
+        .fold(0.0_f64, f64::max);
+    if max_remote <= 0.0 {
+        return 0;
+    }
+    let visible = s.visible();
+    let to_mark: Vec<String> = visible
+        .iter()
+        .filter_map(|c| {
+            let u = c["url"].as_str()?;
+            // Respect both already-read (`true`) and explicitly marked-unread (`false`) chapters.
+            if s.marks.contains_key(u) {
+                return None;
+            }
+            let n = crate::migrate::chapter_number(c)?;
+            (n <= max_remote).then(|| u.to_owned())
+        })
+        .collect();
+    if to_mark.is_empty() {
+        return 0;
+    }
+    s.mark_chapters(&to_mark, true, dups);
+    to_mark.len()
 }
 
 #[cfg(test)]
@@ -351,6 +499,13 @@ mod tests {
     fn csv_and_markdown_escape_special_chars() {
         assert_eq!(csv_cell("A, B"), "\"A, B\"");
         assert_eq!(csv_cell("Say \"Hi\""), "\"Say \"\"Hi\"\"\"");
+        assert_eq!(csv_cell("=SUM(A1:A2)"), "'=SUM(A1:A2)");
+        assert_eq!(csv_cell("+Anima"), "'+Anima");
+        assert_eq!(csv_cell("-title"), "'-title");
+        assert_eq!(csv_cell("@cmd"), "'@cmd");
+        assert_eq!(csv_cell(" =1+1"), "' =1+1");
+        assert_eq!(csv_cell("\t=1"), "'\t=1");
+        assert_eq!(csv_cell("=1,\"2\""), "\"'=1,\"\"2\"\"\"");
         assert_eq!(md_cell("A | B\nC"), "A \\| B C");
     }
 
@@ -359,15 +514,130 @@ mod tests {
         let existing = vec![
             serde_json::json!({ "url": "/p/1", "name": "Ch. 1" }),
             serde_json::json!({ "url": "/s/2", "name": "Ch. 2", "_sourceId": "sec", "_mangaUrl": "/s" }),
+            serde_json::json!({ "url": "/p/1", "name": "Ch. 1 (sec)", "_sourceId": "sec", "_mangaUrl": "/s" }),
         ];
         let fresh = vec![
             serde_json::json!({ "url": "/p/1", "name": "Ch. 1 (updated)" }),
             serde_json::json!({ "url": "/p/3", "name": "Ch. 3" }),
         ];
-        let merged = Store::merge_refreshed_chapters(&existing, fresh);
-        assert_eq!(merged.len(), 3);
+        let merged = Store::merge_refreshed_chapters("pri", &existing, fresh);
+        assert_eq!(merged.len(), 4);
         assert_eq!(merged[0]["name"], "Ch. 1 (updated)");
         assert_eq!(merged[2]["_sourceId"], "sec");
+        assert_eq!(merged[3]["url"], "/p/1");
+        assert_eq!(merged[3]["_sourceId"], "sec");
+    }
+
+    #[test]
+    fn sync_tracks_respects_explicit_unread_and_hidden_scanlators() {
+        let mut s = Series::new("1".into(), "S".into(), serde_json::json!({ "url": "/m" }));
+        s.chapters = Arc::new(vec![
+            serde_json::json!({ "url": "/c1", "name": "Ch. 1", "chapterNumber": 1.0, "scanlator": "GroupA" }),
+            serde_json::json!({ "url": "/c2", "name": "Ch. 2", "chapterNumber": 2.0, "scanlator": "HiddenGrp" }),
+            serde_json::json!({ "url": "/c3", "name": "Ch. 3", "chapterNumber": 3.0, "scanlator": "GroupA" }),
+            serde_json::json!({ "url": "/c4", "name": "Ch. 4", "chapterNumber": 4.0, "scanlator": "GroupA" }),
+        ]);
+        s.scanlators_chosen = true;
+        s.hidden_scanlators = vec!["HiddenGrp".into()];
+        s.marks.insert("/c1".into(), false);
+        s.tracks.push(Track { tracker: 1, last_read: 3.0, ..Track::default() });
+        let marked = apply_track_progress_to_local(&mut s, false);
+        assert_eq!(marked, 1);
+        assert_eq!(s.marks.get("/c1"), Some(&false), "explicit unread mark must stay false");
+        assert!(!s.marks.contains_key("/c2"), "hidden scanlator chapter must not be marked");
+        assert_eq!(s.marks.get("/c3"), Some(&true));
+        assert!(!s.marks.contains_key("/c4"));
+    }
+
+    #[test]
+    fn merge_unmerge_and_auto_delete_handle_secondaries_cleanly() {
+        let dir = std::env::temp_dir().join(format!("kuro-merge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut store = Store::load(dir.join("library.json"));
+        store.data.prefs.auto_delete_read = true;
+        store.data.prefs.auto_delete_keep_bookmarked = true;
+        store.data.prefs.auto_delete_excluded_cats = vec![99];
+
+        let mut primary = Series::new("pri".into(), "Primary".into(), serde_json::json!({ "url": "/p", "title": "Title" }));
+        primary.in_library = true;
+        primary.chapters = Arc::new(vec![
+            serde_json::json!({ "url": "/shared", "name": "Ch. 1", "chapterNumber": 1.0 }),
+        ]);
+        primary.marks.insert("/shared".into(), true);
+
+        let mut sec_in = Series::new("sec1".into(), "Sec1".into(), serde_json::json!({ "url": "/s1", "title": "Title" }));
+        sec_in.in_library = true;
+        sec_in.categories = vec![5];
+        sec_in.tracks.push(Track { tracker: 2, media_id: 77, ..Track::default() });
+        sec_in.reader = Some(ReaderPrefs { mode: "vertical".into(), page_gap: Some(12), ..ReaderPrefs::default() });
+        sec_in.chapters = Arc::new(vec![
+            serde_json::json!({ "url": "/shared", "name": "Ch. 1", "chapterNumber": 1.0 }),
+            serde_json::json!({ "url": "/s1-only", "name": "Ch. 2", "chapterNumber": 2.0 }),
+        ]);
+        sec_in.marks.insert("/s1-only".into(), false);
+        sec_in.bookmarks.insert("/s1-only".into());
+        sec_in.chapter_progress.insert("/s1-only".into(), ChapterProgress { page: 4, pages: 10 });
+
+        let mut sec_out = Series::new(crate::local::SOURCE_ID.into(), "Local".into(), serde_json::json!({ "url": "/loc", "title": "Title" }));
+        sec_out.in_library = false;
+        sec_out.chapters = Arc::new(vec![
+            serde_json::json!({ "url": "/loc-ch1", "name": "Ch. 1", "chapterNumber": 1.0 }),
+        ]);
+        sec_out.marks.insert("/loc-ch1".into(), true);
+
+        // Second series from the same source sharing /s1-only tests cross-secondary dedup.
+        let mut sec_same_src = Series::new("sec1".into(), "Sec1".into(), serde_json::json!({ "url": "/s1-alt", "title": "Title" }));
+        sec_same_src.in_library = false;
+        sec_same_src.chapters = Arc::new(vec![
+            serde_json::json!({ "url": "/s1-only", "name": "Ch. 2", "chapterNumber": 2.0 }),
+            serde_json::json!({ "url": "/s1-alt-only", "name": "Ch. 3", "chapterNumber": 3.0 }),
+        ]);
+
+        store.data.series = vec![primary, sec_in, sec_out, sec_same_src];
+        store.overrides.insert(
+            ("sec1".into(), "/s1".into()),
+            SeriesOverride { author: "DonorAuthor".into(), notes: "note-1".into(), ..SeriesOverride::default() },
+        );
+
+        let (added, donors) = store.apply_merge_series(
+            "pri",
+            "/p",
+            &[
+                ("sec1".into(), "/s1".into()),
+                ("sec1".into(), "/s1-alt".into()),
+                (crate::local::SOURCE_ID.into(), "/loc".into()),
+            ],
+        );
+        store.merge_overrides(&("pri".into(), "/p".into()), &donors);
+        // /shared (sec1) + /s1-only (sec1) + /s1-alt-only (sec1 alt; /s1-only deduped) + /loc-ch1 (local) = 4.
+        assert_eq!(added, 4);
+        let p = store.get("pri", "/p").unwrap();
+        assert_eq!(p.chapters.len(), 5);
+        assert_eq!(p.categories, vec![5]);
+        assert_eq!(p.tracks.len(), 1);
+        assert_eq!(p.reader.as_ref().unwrap().mode, "vertical");
+        assert_eq!(p.marks.get("/s1-only"), Some(&false));
+        assert!(p.bookmarks.contains("/s1-only"));
+        assert_eq!(p.chapter_progress.get("/s1-only").map(|c| c.page), Some(4));
+        assert_eq!(store.override_for("pri", "/p").unwrap().author, "DonorAuthor");
+        assert!(!store.auto_delete_allowed("pri", "/p", "/loc-ch1", false), "merged local chapter must never auto-delete");
+        assert!(!store.auto_delete_allowed("pri", "/p", "/s1-only", false), "bookmarked merged chapter must not auto-delete");
+
+        // Unmerging sec_out must NOT flip its original in_library=false to true.
+        assert!(store.apply_unmerge_source("pri", "/p", crate::local::SOURCE_ID, "/loc"));
+        assert!(!store.get(crate::local::SOURCE_ID, "/loc").unwrap().in_library);
+        assert!(!store.get("pri", "/p").unwrap().marks.contains_key("/loc-ch1"), "orphan mark cleaned on unmerge");
+
+        // Unmerging sec_in restores in_library=true, cleans /s1-only mark/bm/progress, and keeps primary's /shared mark.
+        assert!(store.apply_unmerge_source("pri", "/p", "sec1", "/s1"));
+        assert!(store.get("sec1", "/s1").unwrap().in_library);
+        let p_after = store.get("pri", "/p").unwrap();
+        assert_eq!(p_after.marks.get("/shared"), Some(&true), "primary chapter sharing URL keeps its mark");
+        assert!(!p_after.marks.contains_key("/s1-only"));
+        assert!(!p_after.bookmarks.contains("/s1-only"));
+        assert!(!p_after.chapter_progress.contains_key("/s1-only"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

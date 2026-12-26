@@ -158,6 +158,64 @@ impl SeriesOverride {
     }
 }
 
+pub(super) fn merge_reader_prefs_into(target: &mut Option<ReaderPrefs>, donor: &Option<ReaderPrefs>) {
+    let Some(d) = donor else { return };
+    let t = target.get_or_insert_with(ReaderPrefs::default);
+    if t.mode.is_empty() && !d.mode.is_empty() {
+        t.mode = d.mode.clone();
+    }
+    if t.bg.is_empty() && !d.bg.is_empty() {
+        t.bg = d.bg.clone();
+    }
+    if t.scale.is_empty() && !d.scale.is_empty() {
+        t.scale = d.scale.clone();
+    }
+    if t.page_layout.is_empty() && !d.page_layout.is_empty() {
+        t.page_layout = d.page_layout.clone();
+    }
+    t.double_page = t.double_page.or(d.double_page);
+    t.shift_pages = t.shift_pages.or(d.shift_pages);
+    t.page_gap = t.page_gap.or(d.page_gap);
+    t.column_w = t.column_w.or(d.column_w);
+    t.crop_borders = t.crop_borders.or(d.crop_borders);
+    t.split_wide = t.split_wide.or(d.split_wide);
+    t.side_padding = t.side_padding.or(d.side_padding);
+    t.warm_strength = t.warm_strength.or(d.warm_strength);
+    t.rotate_wide = t.rotate_wide.or(d.rotate_wide);
+    if t.is_empty() {
+        *target = None;
+    }
+}
+
+pub(super) fn merge_series_override_into(target: &mut SeriesOverride, donor: &SeriesOverride) -> bool {
+    let mut changed = false;
+    for (t, d) in [
+        (&mut target.title, &donor.title),
+        (&mut target.author, &donor.author),
+        (&mut target.artist, &donor.artist),
+        (&mut target.description, &donor.description),
+        (&mut target.genre, &donor.genre),
+        (&mut target.cover_path, &donor.cover_path),
+    ] {
+        if t.is_empty() && !d.is_empty() {
+            *t = d.clone();
+            changed = true;
+        }
+    }
+    if target.status.is_none() && donor.status.is_some() {
+        target.status = donor.status;
+        changed = true;
+    }
+    if !donor.notes.is_empty() && !target.notes.contains(donor.notes.as_str()) {
+        if !target.notes.is_empty() {
+            target.notes.push_str("\n\n");
+        }
+        target.notes.push_str(&donor.notes);
+        changed = true;
+    }
+    changed
+}
+
 /// Saved source query + filter preset stored locally.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SavedSearch {
@@ -508,19 +566,31 @@ impl Series {
         self.chapter_progress.get(url).filter(|p| p.partial()).map_or(0, |p| p.page)
     }
 
-    /// Where Continue reading lands in `list`, which is newest first
+    /// Where Continue reading lands in `list`, which is newest first.
     pub fn resume_at(&self, list: &[Value]) -> Option<(usize, usize)> {
-        let Some(p) = &self.progress else { return Some((list.len().checked_sub(1)?, 0)) };
-        let url = |c: &Value| c["url"].as_str().unwrap_or_default().to_string();
+        fn url(c: &Value) -> &str {
+            c["url"].as_str().unwrap_or_default()
+        }
+        let first_unread = || {
+            list.iter()
+                .enumerate()
+                .rev()
+                .find(|(_, c)| self.marks.get(url(c)) != Some(&true))
+                .map(|(i, _)| (i, 0))
+        };
+        let Some(p) = &self.progress else { return first_unread() };
         if let Some(i) = list.iter().position(|c| url(c) == p.chapter_url) {
             return Some((i, p.page));
         }
-        // The saved chapter isn't listed, so go on to the next unread one after it and never back
-        let at = self.chapters.iter().position(|c| url(c) == p.chapter_url)?;
+        // The saved chapter isn't listed, so go on to the next unread one after it and never back.
+        // If it no longer exists in the chapter list at all, fall back to the first unread chapter.
+        let Some(at) = self.chapters.iter().position(|c| url(c) == p.chapter_url) else {
+            return first_unread();
+        };
         self.chapters[..at]
             .iter()
             .rev()
-            .filter(|c| self.marks.get(&url(c)) != Some(&true))
+            .filter(|c| self.marks.get(url(c)) != Some(&true))
             .find_map(|c| list.iter().position(|l| url(l) == url(c)))
             .map(|i| (i, 0))
     }
@@ -740,6 +810,7 @@ pub struct MergedSource {
     pub source_name: String,
     pub url: String,
     pub title: String,
+    pub was_in_library: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq, Eq)]
@@ -1477,9 +1548,12 @@ impl Store {
 
             // Convert category references in the previous sync snapshots too.
             if let Some(meta) = &mut series.sync {
-                for category in &mut meta.sent.categories {
-                    *category += 1;
-                }
+                meta.sent.categories = meta
+                    .sent
+                    .categories
+                    .iter()
+                    .filter_map(|order| category_ids.get(order).copied())
+                    .collect();
 
                 meta.sent.category_orders = meta.sent.categories
                     .iter()
@@ -1488,9 +1562,12 @@ impl Store {
             }
 
             if let Some(meta) = &mut series.sync1 {
-                for category in &mut meta.sent.categories {
-                    *category += 1;
-                }
+                meta.sent.categories = meta
+                    .sent
+                    .categories
+                    .iter()
+                    .filter_map(|order| category_ids.get(order).copied())
+                    .collect();
 
                 meta.sent.category_orders = meta.sent.categories
                     .iter()
@@ -1597,6 +1674,7 @@ impl Store {
                 }
             }
             s.migrate_read_marks();
+            s.seed_chapter_progress();
         }
         let overrides = db.load_overrides().unwrap_or_default();
         let saved_searches = db.load_saved_searches().unwrap_or_default();
@@ -2116,8 +2194,30 @@ impl Store {
         out
     }
 
+    fn merge_overrides(&mut self, keep: &(String, String), donors: &[(String, String)]) {
+        let mut merged = self.overrides.get(keep).cloned().unwrap_or_default();
+        let mut changed = false;
+        for d_key in donors {
+            if d_key == keep {
+                continue;
+            }
+            if let Some(d_ov) = self.overrides.get(d_key)
+                && merge_series_override_into(&mut merged, d_ov)
+            {
+                changed = true;
+            }
+        }
+        if changed && !merged.is_empty() {
+            let db_key = format!("{}\u{1}{}", keep.0, keep.1);
+            if self.db.set_override(db_key, merged.clone()).is_ok() {
+                self.overrides.insert(keep.clone(), merged);
+            }
+        }
+    }
+
     /// Merges duplicate library entries into `keep`, carrying over read marks, bookmarks,
-    /// categories, trackers, and newer progress matched by chapter number/name.
+    /// chapter progress, categories, tracks, reader prefs, overrides, and newer progress
+    /// matched in O(D + T) by chapter number/name.
     /// Does not delete downloads on disk or erase history on merged-away entries.
     pub fn merge_duplicate_group(
         &mut self,
@@ -2128,7 +2228,8 @@ impl Store {
         let now = now_ms();
         let keep = keep.clone();
         let drop_keys = drop_keys.to_vec();
-        self.edit_series(cx, |series| {
+        let mut merged_donor_keys = Vec::new();
+        let merged = self.edit_series(cx, |series| {
             let Some(keep_idx) = series
                 .iter()
                 .position(|s| s.source == keep.0 && s.url() == keep.1)
@@ -2147,6 +2248,7 @@ impl Store {
                 {
                     let mut snap = d.clone();
                     snap.migrate_read_marks();
+                    merged_donor_keys.push((src.clone(), url.clone()));
                     donors.push(snap);
                     d.in_library = false;
                     d.added_at = now;
@@ -2158,12 +2260,40 @@ impl Store {
             }
             Self::merge_series_into(&mut series[keep_idx], donors);
             merged
-        })
+        });
+        if merged > 0 {
+            self.merge_overrides(&keep, &merged_donor_keys);
+        }
+        merged
     }
 
     fn merge_series_into(target: &mut Series, donors: Vec<Series>) {
         target.in_library = true;
         target.migrate_read_marks();
+        // Build O(T) lookup maps once instead of scanning target chapters per donor chapter.
+        let mut by_num: HashMap<i64, String> = HashMap::with_capacity(target.chapters.len());
+        let mut by_name: HashMap<String, String> = HashMap::with_capacity(target.chapters.len());
+        for nc in target.chapters.iter() {
+            let Some(nu) = nc["url"].as_str() else { continue };
+            if let Some(k) = number_key(nc) {
+                by_num.entry(k).or_insert_with(|| nu.to_owned());
+            }
+            if let Some(nm) = nc["name"].as_str().filter(|s| !s.is_empty()) {
+                by_name.entry(nm.to_lowercase()).or_insert_with(|| nu.to_owned());
+            }
+        }
+        let match_url = |ch: &Value| -> Option<&str> {
+            if let Some(k) = number_key(ch)
+                && let Some(u) = by_num.get(&k)
+            {
+                return Some(u.as_str());
+            }
+            let nm = ch["name"].as_str()?;
+            if nm.is_empty() {
+                return None;
+            }
+            by_name.get(&nm.to_lowercase()).map(String::as_str)
+        };
         for d in donors {
             target.added_at = match (target.added_at, d.added_at) {
                 (0, b) => b,
@@ -2180,34 +2310,36 @@ impl Store {
                     target.tracks.push(track);
                 }
             }
+            merge_reader_prefs_into(&mut target.reader, &d.reader);
             let mut read_urls = Vec::new();
+            let mut unread_urls = Vec::new();
             let mut bm_urls = Vec::new();
             for old_ch in d.chapters.iter() {
                 let Some(old_url) = old_ch["url"].as_str() else {
                     continue;
                 };
-                let is_read = d.marks.get(old_url) == Some(&true);
+                let mark = d.marks.get(old_url).copied();
                 let is_bm = d.bookmarks.contains(old_url);
-                if !is_read && !is_bm {
+                let cp = d.chapter_progress.get(old_url).copied();
+                if mark.is_none() && !is_bm && cp.is_none() {
                     continue;
                 }
-                let num = crate::migrate::chapter_number(old_ch);
-                let name = old_ch["name"].as_str().map(str::to_lowercase);
-                if let Some(new_ch) = target.chapters.iter().find(|nc| {
-                    num.is_some_and(|n| {
-                        crate::migrate::chapter_number(nc).is_some_and(|m| (m - n).abs() < 0.001)
-                    }) || name
-                        .as_deref()
-                        .is_some_and(|nm| nc["name"].as_str().is_some_and(|s| s.to_lowercase() == nm))
-                }) && let Some(nu) = new_ch["url"].as_str()
-                {
-                    if is_read {
-                        read_urls.push(nu.to_string());
+                if let Some(nu) = match_url(old_ch) {
+                    match mark {
+                        Some(true) => read_urls.push(nu.to_string()),
+                        Some(false) => unread_urls.push(nu.to_string()),
+                        None => {}
                     }
                     if is_bm {
                         bm_urls.push(nu.to_string());
                     }
+                    if let Some(cp) = cp {
+                        target.chapter_progress.entry(nu.to_string()).or_insert(cp);
+                    }
                 }
+            }
+            for u in unread_urls {
+                target.marks.entry(u).or_insert(false);
             }
             if !read_urls.is_empty() {
                 target.mark(&read_urls, true);
@@ -2482,6 +2614,24 @@ impl Store {
         self.data.categories.iter().map(|c| c.id).max().unwrap_or(0) + 1
     }
 
+    fn new_category_uid(&self) -> i64 {
+        loop {
+            let mut buf = [0u8; 8];
+            if getrandom::fill(&mut buf).is_err() {
+                let base = now_ms().wrapping_abs() ^ ((std::process::id() as i64) << 20);
+                let mut candidate = base.max(1);
+                while self.data.categories.iter().any(|c| c.uid == candidate) {
+                    candidate = candidate.saturating_add(1);
+                }
+                return candidate;
+            }
+            let uid = (i64::from_le_bytes(buf) & 0x7fff_ffff_ffff_ffff).max(1);
+            if !self.data.categories.iter().any(|c| c.uid == uid) {
+                return uid;
+            }
+        }
+    }
+
     pub fn add_category(&mut self, name: &str, cx: &mut Context<Self>) {
         let name = name.trim();
         if name.is_empty() || self.data.categories.iter().any(|c| c.name.eq_ignore_ascii_case(name)) {
@@ -2492,7 +2642,7 @@ impl Store {
         let id = self.get_new_category_id();
         let order = self.data.categories.iter().map(|c| c.order).max().map_or(1, |o| o + 1);
         // Mihon gives each category a random uid for sync to match on.
-        let uid = (now_ms() ^ (std::process::id() as i64) << 20).abs();
+        let uid = self.new_category_uid();
         self.data.categories.push(Category { id, name: name.into(), order, flags: 0, uid, version: 1, modified: 0 });
         self.data.categories_changed = true;
         self.save_meta(cx);
@@ -2564,6 +2714,8 @@ impl Store {
         // A new category can reuse the number, so forget it here too
         self.data.prefs.nsfw_categories.retain(|i| *i != id);
         self.data.prefs.hidden_categories.retain(|i| *i != id);
+        self.data.prefs.auto_delete_excluded_cats.retain(|i| *i != id);
+        self.data.prefs.library_options.categories.remove(&id);
         if self.data.prefs.default_category == Some(id) {
             self.data.prefs.default_category = None;
         }
@@ -4024,7 +4176,7 @@ fn kept_preserves_tracked_and_merged_non_library_series() {
     store.edit_prefs_direct(|p| {
         p.library_options.merged_sources.insert(
             LibraryOptions::series_key("1", "/primary"),
-            vec![MergedSource { source: "2".into(), source_name: "S2".into(), url: "/secondary".into(), title: "Sec".into() }],
+            vec![MergedSource { source: "2".into(), source_name: "S2".into(), url: "/secondary".into(), title: "Sec".into(), was_in_library: false }],
         );
     });
     let sec = Series::new("2".into(), "S2".into(), serde_json::json!({ "url": "/secondary" }));
@@ -4110,14 +4262,14 @@ fn old_json_category_orders_are_migrated_to_ids() {
 
     series.sync = Some(Meta {
         sent: Snapshot {
-            categories: vec![0, 2],
+            categories: vec![0, 2, 99],
             ..Default::default()
         },
     });
 
     series.sync1 = Some(Meta {
         sent: Snapshot {
-            categories: vec![0, 2],
+            categories: vec![0, 2, 99],
             ..Default::default()
         },
     });
@@ -4207,6 +4359,9 @@ fn merging_duplicates_carries_reads_bookmarks_categories_tracks_and_newer_progre
     donor.categories = vec![1, 2];
     donor.chapters = Arc::new(vec![ch("/b/1", 1.), ch("/b/2", 2.), ch("/b/3", 3.)]);
     donor.mark(&["/b/1".into(), "/b/2".into()], true);
+    donor.marks.insert("/b/3".into(), false);
+    donor.chapter_progress.insert("/b/3".into(), ChapterProgress { page: 4, pages: 12 });
+    donor.reader = Some(ReaderPrefs { mode: "vertical".into(), page_gap: Some(8), ..ReaderPrefs::default() });
     donor.toggle_bookmark("/b/3");
     donor.set_progress(Progress { chapter_url: "/b/2".into(), chapter_name: "Ch. 2".into(), page: 5, pages: 15, at: 50 });
     donor.tracks.push(Track { tracker: 1, media_id: 99, ..Track::default() });
@@ -4218,11 +4373,60 @@ fn merging_duplicates_carries_reads_bookmarks_categories_tracks_and_newer_progre
     assert_eq!(keep.categories, vec![1, 2]);
     assert_eq!(keep.marks.get("/a/1"), Some(&true));
     assert_eq!(keep.marks.get("/a/2"), Some(&true));
+    assert_eq!(keep.marks.get("/a/3"), Some(&false));
+    assert_eq!(keep.chapter_progress.get("/a/3").map(|c| (c.page, c.pages)), Some((4, 12)));
+    assert_eq!(keep.reader.as_ref().map(|r| (r.mode.as_str(), r.page_gap)), Some(("vertical", Some(8))));
     assert!(keep.bookmarks.contains("/a/3"));
     assert_eq!(keep.progress.as_ref().unwrap().chapter_url, "/a/2");
     assert_eq!(keep.progress.as_ref().unwrap().page, 5);
     assert_eq!(keep.tracks.len(), 2);
     assert_eq!(keep.tracks.iter().find(|t| t.tracker == 1).unwrap().media_id, 10);
+
+    let mut ov = SeriesOverride { title: "KeepTitle".into(), notes: "keep note".into(), ..SeriesOverride::default() };
+    let d_ov = SeriesOverride { title: "DonorTitle".into(), artist: "DonorArtist".into(), status: Some(2), notes: "donor note".into(), ..SeriesOverride::default() };
+    assert!(merge_series_override_into(&mut ov, &d_ov));
+    assert_eq!(ov.title, "KeepTitle");
+    assert_eq!(ov.artist, "DonorArtist");
+    assert_eq!(ov.status, Some(2));
+    assert_eq!(ov.notes, "keep note\n\ndonor note");
+}
+
+#[cfg(test)]
+#[test]
+fn resume_at_falls_back_to_first_unread_when_unstarted_or_missing() {
+    let mut s = Series::new("1".into(), "S".into(), serde_json::json!({ "url": "/m" }));
+    s.chapters = Arc::new((0..3).rev().map(|i| serde_json::json!({ "url": format!("/c{i}") })).collect());
+    let all = s.chapters.to_vec();
+    s.mark(&["/c0".into()], true);
+    assert_eq!(s.resume_at(&all), Some((1, 0)), "unstarted skips read chapter /c0 and picks /c1");
+    s.progress = Some(Progress { chapter_url: "/removed".into(), chapter_name: "".into(), page: 2, pages: 5, at: 1 });
+    assert_eq!(s.resume_at(&all), Some((1, 0)), "missing progress url falls back to first unread");
+    s.mark(&["/c1".into(), "/c2".into()], true);
+    s.progress = None;
+    assert_eq!(s.resume_at(&all), None, "all read returns None");
+}
+
+#[cfg(test)]
+#[test]
+fn category_uids_are_unique_nonzero_and_forget_cleans_prefs() {
+    let dir = std::env::temp_dir().join(format!("kuro-catuid-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut store = Store::load(dir.join("library.json"));
+    let mut seen = std::collections::HashSet::new();
+    for i in 0..32 {
+        let uid = store.new_category_uid();
+        assert!(uid > 0, "category uid must be positive and non-zero");
+        assert!(seen.insert(uid), "category uids must not collide");
+        store.data.categories.push(Category { id: i + 1, name: format!("C{i}"), order: i, flags: 0, uid, version: 1, modified: 0 });
+    }
+    store.data.prefs.auto_delete_excluded_cats = vec![1, 2];
+    store.data.prefs.library_options.categories.insert(1, CategoryView::default());
+    store.data.prefs.library_options.categories.insert(2, CategoryView::default());
+    store.forget_category(1, false);
+    assert_eq!(store.data.prefs.auto_delete_excluded_cats, vec![2]);
+    assert!(!store.data.prefs.library_options.categories.contains_key(&1));
+    assert!(store.data.prefs.library_options.categories.contains_key(&2));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[cfg(test)]

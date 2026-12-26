@@ -454,7 +454,7 @@ impl MangaView {
                         this.manga = v["manga"].clone();
                         this.desc_blocks = this.manga["description"].as_str().filter(|t| !t.trim().is_empty()).map(crate::rich::parse).unwrap_or_default();
                         let fresh = v["chapters"].as_array().cloned().unwrap_or_default();
-                        this.chapters = Arc::new(crate::store::Store::merge_refreshed_chapters(&this.chapters, fresh));
+                        this.chapters = Arc::new(crate::store::Store::merge_refreshed_chapters(&this.source.id, &this.chapters, fresh));
                         this.groups = scanlator_counts(&this.chapters);
                         this.changed(cx);
                         this.status = "".into();

@@ -941,6 +941,29 @@ impl Settings {
         .detach();
     }
 
+    fn export_library_list(&mut self, markdown: bool, cx: &mut Context<Self>) {
+        let (default_name, label) = if markdown {
+            ("kuroyomi-library.md", "Markdown")
+        } else {
+            ("kuroyomi-library.csv", "CSV")
+        };
+        let content = self.store.read(cx).format_library_export(markdown);
+        let home = std::env::home_dir().unwrap_or_default();
+        let rx = cx.prompt_for_new_path(&home, Some(default_name));
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = rx.await else { return };
+            let note = match crate::fs_util::atomic_write(&path, content) {
+                Ok(()) => format!("Exported {label} to {}", path.display()),
+                Err(e) => format!("Export failed: {e}"),
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.maint_note = note;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn import_backup(&mut self, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: true,
@@ -4051,18 +4074,10 @@ impl Settings {
                             .flex()
                             .gap(u(6.))
                             .child(ui::action_button_compact("maint-export-csv", "Export CSV", ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
-                                this.maint_note = match this.store.read(cx).export_library_list(false) {
-                                    Ok(p) => format!("Exported CSV to {}", p.display()),
-                                    Err(e) => format!("Export failed: {e}"),
-                                };
-                                cx.notify();
+                                this.export_library_list(false, cx);
                             })))
                             .child(ui::action_button_compact("maint-export-md", "Export Markdown", ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
-                                this.maint_note = match this.store.read(cx).export_library_list(true) {
-                                    Ok(p) => format!("Exported Markdown to {}", p.display()),
-                                    Err(e) => format!("Export failed: {e}"),
-                                };
-                                cx.notify();
+                                this.export_library_list(true, cx);
                             }))),
                     ),
             )

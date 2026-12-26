@@ -1412,7 +1412,7 @@ impl Library {
                                                 } else {
                                                     vec![]
                                                 };
-                                                let merged = crate::store::Store::merge_refreshed_chapters(&s.chapters, chapters);
+                                                let merged = crate::store::Store::merge_refreshed_chapters(&source.id, &s.chapters, chapters);
                                                 s.chapters = Arc::new(merged);
                                                 if fresh.is_empty() {
                                                     return vec![];
