@@ -247,48 +247,51 @@ class HostShims31cTest {
         val sent = captureProtocol {
             val view = WebView(Application())
             val prevDensity = view.resources.displayMetrics.density
-            view.resources.displayMetrics.density = 0f
-            assertTrue(WebViews.cssWidth(view) > 0)
-            assertTrue(WebViews.cssHeight(view) > 0)
-            val ev = android.view.MotionEvent.obtain(0L, 0L, android.view.MotionEvent.ACTION_DOWN, 10f, 20f, 0)
-            assertTrue(view.dispatchTouchEvent(ev))
+            try {
+                view.resources.displayMetrics.density = 0f
+                assertTrue(WebViews.cssWidth(view) > 0)
+                assertTrue(WebViews.cssHeight(view) > 0)
+                val ev = android.view.MotionEvent.obtain(0L, 0L, android.view.MotionEvent.ACTION_DOWN, 10f, 20f, 0)
+                assertTrue(view.dispatchTouchEvent(ev))
 
-            val encoded = Base64.getEncoder().encodeToString("<b>hi</b>".toByteArray())
-            view.loadData(encoded, "text/html", "base64")
-            val latin1 = Base64.getEncoder().encodeToString(byteArrayOf(0xE9.toByte()))
-            view.loadData(latin1, "text/html; charset=ISO-8859-1", "base64")
-            view.loadData("<script>x</script>", "text/plain", "utf-8")
+                val encoded = Base64.getEncoder().encodeToString("<b>hi</b>".toByteArray())
+                view.loadData(encoded, "text/html", "base64")
+                val latin1 = Base64.getEncoder().encodeToString(byteArrayOf(0xE9.toByte()))
+                view.loadData(latin1, "text/html; charset=ISO-8859-1", "base64")
+                view.loadData("<script>x</script>", "text/plain", "utf-8")
 
-            val cbEmpty = WebViews.callback(ValueCallback { cbValues.add(it); cbLatch.countDown() })
-            val cbNull = WebViews.callback(ValueCallback { cbValues.add(it); cbLatch.countDown() })
-            WebViews.onEvent(buildJsonObject { put("wvEvent", "eval"); put("cb", cbEmpty); put("value", "") })
-            WebViews.onEvent(buildJsonObject { put("wvEvent", "eval"); put("cb", cbNull); put("value", JsonNull) })
+                val cbEmpty = WebViews.callback(ValueCallback { cbValues.add(it); cbLatch.countDown() })
+                val cbNull = WebViews.callback(ValueCallback { cbValues.add(it); cbLatch.countDown() })
+                WebViews.onEvent(buildJsonObject { put("wvEvent", "eval"); put("cb", cbEmpty); put("value", "") })
+                WebViews.onEvent(buildJsonObject { put("wvEvent", "eval"); put("cb", cbNull); put("value", JsonNull) })
 
-            val glue = SupportLibReflectionUtil.createWebViewProviderFactory()
-            val factory = java.lang.reflect.Proxy.newProxyInstance(
-                javaClass.classLoader,
-                arrayOf(GlueFactory::class.java),
-                glue,
-            ) as GlueFactory
-            val providerHandler = factory.createWebView(view)
-            val provider = java.lang.reflect.Proxy.newProxyInstance(
-                javaClass.classLoader,
-                arrayOf(GlueProvider::class.java),
-                providerHandler,
-            ) as GlueProvider
-            provider.addWebMessageListener("msg", arrayOf("*"), InvocationHandler { _, _, _ -> null })
-            provider.addWebMessageListener(null, null, null) // null-guarded
-            provider.removeWebMessageListener(null) // null-guarded
-            provider.removeWebMessageListener("msg")
-            assertTrue(view.listeners.isEmpty())
-            view.removeJavascriptInterface("unregistered") // must NOT emit removeInterface
-            view.addJavascriptInterface(object {}, "bridge")
-            view.removeJavascriptInterface("bridge")
-            view.destroy()
-            assertTrue(view.interfaces.isEmpty())
-            assertTrue(view.listeners.isEmpty())
-            assertNull(view.getWebChromeClient())
-            view.resources.displayMetrics.density = prevDensity
+                val glue = SupportLibReflectionUtil.createWebViewProviderFactory()
+                val factory = java.lang.reflect.Proxy.newProxyInstance(
+                    javaClass.classLoader,
+                    arrayOf(GlueFactory::class.java),
+                    glue,
+                ) as GlueFactory
+                val providerHandler = factory.createWebView(view)
+                val provider = java.lang.reflect.Proxy.newProxyInstance(
+                    javaClass.classLoader,
+                    arrayOf(GlueProvider::class.java),
+                    providerHandler,
+                ) as GlueProvider
+                provider.addWebMessageListener("msg", arrayOf("*"), InvocationHandler { _, _, _ -> null })
+                provider.addWebMessageListener(null, null, null) // null-guarded
+                provider.removeWebMessageListener(null) // null-guarded
+                provider.removeWebMessageListener("msg")
+                assertTrue(view.listeners.isEmpty())
+                view.removeJavascriptInterface("unregistered") // must NOT emit removeInterface
+                view.addJavascriptInterface(object {}, "bridge")
+                view.removeJavascriptInterface("bridge")
+                view.destroy()
+                assertTrue(view.interfaces.isEmpty())
+                assertTrue(view.listeners.isEmpty())
+                assertNull(view.getWebChromeClient())
+            } finally {
+                view.resources.displayMetrics.density = prevDensity
+            }
         }
         assertTrue(cbLatch.await(5, TimeUnit.SECONDS))
         assertEquals(listOf("", "null"), cbValues.toList())

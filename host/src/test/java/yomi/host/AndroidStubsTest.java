@@ -141,16 +141,22 @@ class AndroidStubsTest {
             z.write("page".getBytes(StandardCharsets.UTF_8));
         }
         long a = Archive.readNew();
-        Archive.readSupportFormatAll(a);
-        Archive.readOpenFileName(a, (cbz.getPath() + "\0").getBytes(StandardCharsets.UTF_8), 10240);
-        long e = Archive.readNextHeader(a);
-        assertEquals("001.jpg", ArchiveEntry.pathnameUtf8(e));
-        assertEquals(ArchiveEntry.AE_IFREG, ArchiveEntry.filetype(e));
-        try (ParcelFileDescriptor fd = ParcelFileDescriptor.open(page, ParcelFileDescriptor.MODE_WRITE_ONLY | ParcelFileDescriptor.MODE_CREATE)) {
-            Archive.readDataIntoFd(a, fd.getFd());
+        try {
+            Archive.readSupportFormatAll(a);
+            Archive.readOpenFileName(a, (cbz.getPath() + "\0").getBytes(StandardCharsets.UTF_8), 10240);
+            long e = Archive.readNextHeader(a);
+            assertEquals("001.jpg", ArchiveEntry.pathnameUtf8(e));
+            assertEquals(ArchiveEntry.AE_IFREG, ArchiveEntry.filetype(e));
+            try (ParcelFileDescriptor fd = ParcelFileDescriptor.open(page, ParcelFileDescriptor.MODE_WRITE_ONLY | ParcelFileDescriptor.MODE_CREATE)) {
+                Archive.readDataIntoFd(a, fd.getFd());
+            }
+            assertEquals("page", Files.readString(page.toPath()));
+            assertEquals(0, Archive.readNextHeader(a), "end of archive");
+        } finally {
+            Archive.readFree(a);
+            page.delete();
+            cbz.delete();
+            dir.delete();
         }
-        assertEquals("page", Files.readString(page.toPath()));
-        assertEquals(0, Archive.readNextHeader(a), "end of archive");
-        Archive.readFree(a);
     }
 }
