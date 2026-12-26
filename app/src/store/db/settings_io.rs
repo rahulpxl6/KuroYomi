@@ -212,6 +212,7 @@ pub(super) fn settings_inner(d: &Data, encrypt: bool, preserved: Option<&HashMap
             ("gdrive_token", sec("gdrive_token", &p.gdrive_token)),
             ("webdav_auto_sync", flag(p.webdav_auto_sync)),
             ("webdav_last_sync", int(p.webdav_last_sync)),
+            ("webdav_last_etag", text(&p.webdav_last_etag)),
             ("self_hosted_kind", text(&p.self_hosted_kind)),
             ("self_hosted_url", text(&p.self_hosted_url)),
             ("self_hosted_user", text(&p.self_hosted_user)),
@@ -226,6 +227,8 @@ pub(super) fn settings_inner(d: &Data, encrypt: bool, preserved: Option<&HashMap
             ("data_saver_proxy", text(&p.data_saver_proxy)),
             ("log_level", text(&p.log_level)),
             ("mangadex_refresh_token", sec("mangadex_refresh_token", &p.mangadex_refresh_token)),
+            ("mangadex_access_token", sec("mangadex_access_token", &p.mangadex_access_token)),
+            ("mangadex_token_expires_at", int(p.mangadex_token_expires_at)),
             ("ocr_lang", text(&p.ocr_lang)),
             ("app_icon_mode", text(&p.app_icon_mode)),
             ("app_icon_shape", text(&p.app_icon_shape)),
@@ -500,6 +503,7 @@ pub(super) fn apply_settings(
     p.gdrive_token = dec("gdrive_token", &p.gdrive_token);
     p.webdav_auto_sync = on("webdav_auto_sync", p.webdav_auto_sync);
     p.webdav_last_sync = num("webdav_last_sync", p.webdav_last_sync);
+    p.webdav_last_etag = txt("webdav_last_etag", &p.webdav_last_etag);
     p.self_hosted_kind = txt("self_hosted_kind", &p.self_hosted_kind);
     p.self_hosted_url = txt("self_hosted_url", &p.self_hosted_url);
     p.self_hosted_user = txt("self_hosted_user", &p.self_hosted_user);
@@ -514,6 +518,8 @@ pub(super) fn apply_settings(
     p.data_saver_proxy = txt("data_saver_proxy", &p.data_saver_proxy);
     p.log_level = txt("log_level", &p.log_level);
     p.mangadex_refresh_token = dec("mangadex_refresh_token", &p.mangadex_refresh_token);
+    p.mangadex_access_token = dec("mangadex_access_token", &p.mangadex_access_token);
+    p.mangadex_token_expires_at = num("mangadex_token_expires_at", p.mangadex_token_expires_at);
     p.ocr_lang = txt("ocr_lang", &p.ocr_lang);
     p.app_icon_mode = txt("app_icon_mode", &p.app_icon_mode);
     p.app_icon_shape = txt("app_icon_shape", &p.app_icon_shape);
@@ -737,6 +743,7 @@ pub(super) fn prune_preserved_secrets<'a>(preserved: &mut HashMap<String, String
                     ("gdrive_token", d.prefs.gdrive_token.as_str()),
                     ("self_hosted_key", d.prefs.self_hosted_key.as_str()),
                     ("mangadex_refresh_token", d.prefs.mangadex_refresh_token.as_str()),
+                    ("mangadex_access_token", d.prefs.mangadex_access_token.as_str()),
                     ("proxy_url", d.prefs.proxy_url.as_str()),
                     ("sync.key", d.sync.key.as_str()),
                 ] {

@@ -99,7 +99,7 @@ impl SettingsPage {
             Self::Library => "Startup view, cover badges, categories and global update rules.",
             Self::Reader => "Default reading mode, image scaling, tap zones, controls and OCR.",
             Self::Downloads => "Download location, CBZ format, concurrency and automatic cleanup.",
-            Self::Tracking => "External manga trackers, enhanced self-hosted servers and source auth.",
+            Self::Tracking => "External manga trackers, self-hosted connection test preview and source auth.",
             Self::Connections => "Local Discord Rich Presence and SyncYomi cross-device sync.",
             Self::Browse => "Local source folder, extension memory, sideload trust and NSFW filters.",
             Self::DataStorage => "Disk usage, caches, local/cloud backups and library exports.",
@@ -295,7 +295,7 @@ const SETTING_INDEX: &[(&str, &str, SettingsPage)] = &[
     ("Auto-link tracker", "prompt tracker add library", SettingsPage::Tracking),
     ("Update tracker when marked read", "push progress manual mark read", SettingsPage::Tracking),
     ("Two-way tracker sync", "sync ahead progress tracker", SettingsPage::Tracking),
-    ("Self-hosted server", "komga kavita suwayomi enhanced tracker api key", SettingsPage::Tracking),
+    ("Self-hosted server (preview)", "komga kavita suwayomi enhanced tracker api key preview connection test", SettingsPage::Tracking),
     ("MangaDex auto-renew auth", "oauth refresh token mangadex renew", SettingsPage::Tracking),
     // Connections
     ("Discord Rich Presence", "rpc ipc local status reading", SettingsPage::Connections),
@@ -411,9 +411,13 @@ pub struct Settings {
     ds_proxy_input: Entity<TextInput>,
     net_note: String,
     md_rt_input: Entity<TextInput>,
+    last_md_rt: String,
     md_note: String,
     cookie_note: String,
     qr_open: bool,
+    qr_import_input: Entity<TextInput>,
+    qr_note: String,
+    qr_copied: Option<&'static str>,
     auto_backup_note: String,
     update_installing: bool,
     update_install_note: String,
@@ -423,7 +427,18 @@ pub struct Settings {
 
 impl Settings {
     pub fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
-        cx.observe(&store, |_, _, cx| cx.notify()).detach();
+        cx.observe(&store, |this, store, cx| {
+            let cur_rt = store.read(cx).prefs().mangadex_refresh_token.clone();
+            if cur_rt != this.last_md_rt {
+                if this.md_rt_input.read(cx).text == cur_rt {
+                    this.last_md_rt = cur_rt;
+                } else if !this.md_rt_input.read(cx).is_composing() {
+                    this.last_md_rt = cur_rt.clone();
+                    this.md_rt_input.update(cx, |i, cx| i.set_text(cur_rt, cx));
+                }
+            }
+            cx.notify();
+        }).detach();
         let plain = |placeholder: &str, text: &str, cx: &mut Context<Self>| {
             let (placeholder, text) = (placeholder.to_string(), text.to_string());
             cx.new(|cx| {
@@ -442,6 +457,16 @@ impl Settings {
         let sync_host = sync_field("http://your-server:8282", &cfg.host, cx);
         let sync_key = sync_field("Enter API key", &cfg.key, cx);
         sync_key.update(cx, |i, _| i.secret = true);
+        cx.observe(&sync_host, |this, _, cx| {
+            if this.qr_open && !this.sync_host.read(cx).text.trim().is_empty() && !this.sync_key.read(cx).text.trim().is_empty() {
+                this.store.update(cx, |s, cx| { let _ = s.ensure_sync_device_id(cx); });
+            }
+        }).detach();
+        cx.observe(&sync_key, |this, _, cx| {
+            if this.qr_open && !this.sync_host.read(cx).text.trim().is_empty() && !this.sync_key.read(cx).text.trim().is_empty() {
+                this.store.update(cx, |s, cx| { let _ = s.ensure_sync_device_id(cx); });
+            }
+        }).detach();
 
         let url = store.read(cx).solver_url().to_string();
         let solver = plain("Optional, e.g. http://your-server:8191", &url, cx);
@@ -493,7 +518,15 @@ impl Settings {
         cx.observe(&webdav_url, |this, input, cx| {
             if input.read(cx).is_composing() { return }
             let v = input.read(cx).text.clone();
-            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.webdav_url = v));
+            this.store.update(cx, |s, cx| {
+                if s.prefs().webdav_url != v {
+                    s.edit_prefs(cx, |p| {
+                        p.webdav_url = v;
+                        p.webdav_last_etag.clear();
+                        p.webdav_last_sync = 0;
+                    });
+                }
+            });
         }).detach();
         cx.observe(&webdav_user, |this, input, cx| {
             if input.read(cx).is_composing() { return }
@@ -593,12 +626,28 @@ impl Settings {
         cx.subscribe(&ds_proxy_input, |this, _, _: &InputEvent, cx| this.apply_network(cx)).detach();
 
         let md_rt_input = plain("Optional MangaDex refresh token", &p_init.mangadex_refresh_token, cx);
+        let last_md_rt = p_init.mangadex_refresh_token.clone();
         md_rt_input.update(cx, |i, _| i.secret = true);
         cx.observe(&md_rt_input, |this, input, cx| {
             if input.read(cx).is_composing() { return }
             let v = input.read(cx).text.clone();
-            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.mangadex_refresh_token = v));
+            let changed = this.store.read(cx).prefs().mangadex_refresh_token != v;
+            if changed {
+                this.last_md_rt = v.clone();
+                this.store.update(cx, |s, cx| {
+                    s.edit_prefs(cx, |p| {
+                        p.mangadex_refresh_token = v;
+                        p.mangadex_access_token.clear();
+                        p.mangadex_token_expires_at = 0;
+                    })
+                });
+                cx.emit(SettingsEvent::ApplyNetwork);
+            }
         }).detach();
+
+        let qr_import_input = plain("Paste pairing JSON or syncyomi:// URI…", "", cx);
+        qr_import_input.update(cx, |i, _| i.secret = true);
+        cx.subscribe(&qr_import_input, |this, _, _: &InputEvent, cx| this.import_sync_pairing(cx)).detach();
 
         let search = cx.new(|cx| {
             let mut t = TextInput::new("Search settings…", cx);
@@ -681,9 +730,13 @@ impl Settings {
             ds_proxy_input,
             net_note: String::new(),
             md_rt_input,
+            last_md_rt,
             md_note: String::new(),
             cookie_note: String::new(),
             qr_open: false,
+            qr_import_input,
+            qr_note: String::new(),
+            qr_copied: None,
             auto_backup_note: String::new(),
             update_installing: false,
             update_install_note: String::new(),
@@ -1257,6 +1310,51 @@ impl Settings {
         let (host, key) = (self.sync_host.read(cx).text.clone(), self.sync_key.read(cx).text.clone());
         self.store.update(cx, |s, cx| s.set_sync_account(&host, &key, cx));
         crate::sync::run(self.store.clone(), cx);
+    }
+
+    fn copy_qr_pairing(&mut self, text: String, kind: &'static str, note: &'static str, cx: &mut Context<Self>) {
+        cx.write_clipboard(gpui::ClipboardKind::Standard, gpui::ClipboardItem::new_string(text));
+        self.qr_copied = Some(kind);
+        self.qr_note = note.into();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.qr_copied == Some(kind) {
+                    this.qr_copied = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn import_sync_pairing(&mut self, cx: &mut Context<Self>) {
+        let raw = self.qr_import_input.read(cx).text.clone();
+        match crate::qr::parse_pairing(&raw) {
+            Ok(cfg) => {
+                self.sync_host.update(cx, |i, cx| i.set_text(cfg.host.clone(), cx));
+                self.sync_key.update(cx, |i, cx| i.set_text(cfg.key.clone(), cx));
+                self.qr_import_input.update(cx, |i, cx| i.clear(cx));
+                self.store.update(cx, |s, cx| {
+                    let _ = s.ensure_sync_device_id(cx);
+                    s.set_sync_account(&cfg.host, &cfg.key, cx);
+                });
+                self.qr_note = if cfg.device_id.is_empty() {
+                    "Imported SyncYomi pairing config.".into()
+                } else {
+                    let peer: String = cfg.device_id.chars().filter(|c| !c.is_control()).take(64).collect();
+                    format!("Imported SyncYomi pairing config (paired from {peer}).")
+                };
+                self.qr_copied = None;
+                cx.notify();
+            }
+            Err(e) => {
+                self.qr_note = e;
+                self.qr_copied = None;
+                cx.notify();
+            }
+        }
     }
 
     fn toggle_row(
@@ -3293,7 +3391,7 @@ impl Settings {
             .flex()
             .flex_col()
             .gap(u(10.))
-            .child(label("Self-hosted server", "Connect Komga, Kavita, or Suwayomi-Server (credentials encrypted with Windows DPAPI)."))
+            .child(label("Self-hosted server (connection test preview)", "Preview connectivity test for Komga, Kavita, or Suwayomi-Server (credentials encrypted with Windows DPAPI). Full browsing and progress sync are not built yet."))
             .child(
                 choice_group(
                     [crate::selfhosted::ServerKind::Komga, crate::selfhosted::ServerKind::Kavita, crate::selfhosted::ServerKind::Suwayomi]
@@ -3348,7 +3446,7 @@ impl Settings {
             .flex()
             .flex_col()
             .gap(u(8.))
-            .child(label("MangaDex auto-renew auth", "Optional personal OAuth refresh token auto-renewed at launch (encrypted with DPAPI)."))
+            .child(label("MangaDex auto-renew auth", "Optional personal OAuth refresh token auto-renewed at launch and before expiry (encrypted with DPAPI)."))
             .child(
                 div()
                     .flex()
@@ -3358,15 +3456,32 @@ impl Settings {
                     .child(div().flex_1().min_w(u(260.)).child(self.md_rt_input.clone()))
                     .child(ui::action_button_compact("md-renew-btn", "Renew now", ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                         let rt = this.store.read(cx).prefs().mangadex_refresh_token.clone();
+                        let rt_sent = rt.clone();
                         this.md_note = "Renewing…".into();
                         cx.notify();
                         cx.spawn(async move |this, cx| {
                             let res = cx.background_executor().spawn(async move { crate::track::refresh_mangadex_auth(&rt) }).await;
                             let _ = this.update(cx, |this, cx| {
                                 match res {
-                                    Ok((_, new_rt, _)) => {
-                                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.mangadex_refresh_token = new_rt));
-                                        this.md_note = "MangaDex token renewed ✓".into();
+                                    Ok((access, new_rt, expires_at)) => {
+                                        if this.store.read(cx).prefs().mangadex_refresh_token != rt_sent {
+                                            this.md_note = "Refresh token changed while renewing; ignored stale response.".into();
+                                        } else {
+                                            this.store.update(cx, |s, cx| {
+                                                s.edit_prefs(cx, |p| {
+                                                    p.mangadex_refresh_token = new_rt.clone();
+                                                    p.mangadex_access_token = access;
+                                                    p.mangadex_token_expires_at = expires_at;
+                                                })
+                                            });
+                                            if !this.md_rt_input.read(cx).is_composing() {
+                                                this.last_md_rt = new_rt.clone();
+                                                this.md_rt_input.update(cx, |i, cx| i.set_text(new_rt, cx));
+                                            }
+                                            cx.emit(SettingsEvent::ApplyNetwork);
+                                            let mins = ((expires_at - crate::store::now_ms()).max(0)) / 60_000;
+                                            this.md_note = format!("MangaDex token renewed (expires in ~{mins}m).");
+                                        }
                                     }
                                     Err(e) => this.md_note = e,
                                 }
@@ -3380,7 +3495,7 @@ impl Settings {
         vec![
             section("Tracking services", format!("Link a series from its page under Tracking. Chapters read in {} sync automatically.", ui::APP_NAME), tracking),
             section("Sync behaviour", "", many(vec![auto_link, track_mark, track_sync])),
-            section("Enhanced self-hosted tracking", "Optional Komga, Kavita, or Suwayomi-Server integration.", one(selfhosted_card)),
+            section("Enhanced self-hosted tracking (preview)", "Connection test preview only — full Komga, Kavita, and Suwayomi-Server clients are not implemented yet.", one(selfhosted_card)),
             section("Source accounts", "", one(mangadex_auth)),
         ]
     }
@@ -3472,35 +3587,90 @@ impl Settings {
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.qr_open = !this.qr_open;
+                            if this.qr_open {
+                                let host = this.sync_host.read(cx).text.trim().to_owned();
+                                let key = this.sync_key.read(cx).text.trim().to_owned();
+                                if !host.is_empty() && !key.is_empty() {
+                                    this.store.update(cx, |s, cx| {
+                                        let _ = s.ensure_sync_device_id(cx);
+                                    });
+                                }
+                            } else {
+                                this.qr_copied = None;
+                            }
                             cx.notify();
                         })),
                     ),
             )
             .when(self.qr_open, |d| {
-                let payload = serde_json::json!({
-                    "host": self.sync_host.read(cx).text.trim(),
-                    "key": self.sync_key.read(cx).text.trim(),
-                })
-                .to_string();
-                let copy_payload = payload.clone();
-                let qr_view = match crate::qr::encode(&payload) {
-                    Ok(mat) => {
-                        let cell = 4.0f32;
-                        let quiet = 4.0 * cell;
-                        let side = mat.size as f32 * cell;
-                        let rows = (0..mat.size).map(|y| {
-                            div().flex().children((0..mat.size).map(|x| {
-                                div().size(gpui::px(cell)).bg(rgb(if mat.get(x, y) { 0x000000 } else { 0xFFFFFF }))
-                            }))
-                        });
+                let pair_cfg = crate::qr::PairingConfig {
+                    host: self.sync_host.read(cx).text.trim().to_owned(),
+                    key: self.sync_key.read(cx).text.trim().to_owned(),
+                    device_id: self.store.read(cx).sync_config().device_id.clone(),
+                };
+                let encoded = crate::qr::format_pairing_uri(&pair_cfg)
+                    .and_then(|uri| Ok((uri, crate::qr::format_pairing_json(&pair_cfg)?)));
+                let qr_body = match encoded {
+                    Ok((uri, json_payload)) => {
+                        let copy_uri = uri.clone();
+                        let qr_view = match crate::qr::encode(&uri) {
+                            Ok(mat) => {
+                                let cell = 4.0f32;
+                                let quiet = 4.0 * cell;
+                                let side = mat.size as f32 * cell;
+                                let rows = (0..mat.size).map(|y| {
+                                    div().flex().children((0..mat.size).map(|x| {
+                                        div().size(gpui::px(cell)).bg(rgb(if mat.get(x, y) { 0x000000 } else { 0xFFFFFF }))
+                                    }))
+                                });
+                                div()
+                                    .p(gpui::px(quiet))
+                                    .rounded(u(8.))
+                                    .bg(rgb(0xFFFFFF))
+                                    .w(gpui::px(side + 2.0 * quiet))
+                                    .flex()
+                                    .flex_col()
+                                    .children(rows)
+                                    .into_any_element()
+                            }
+                            Err(e) => note_line(&e).into_any_element(),
+                        };
+                        let json_lbl = if self.qr_copied == Some("json") { "Copied!" } else { "Copy pairing JSON" };
+                        let uri_lbl = if self.qr_copied == Some("uri") { "Copied!" } else { "Copy URI" };
                         div()
-                            .p(gpui::px(quiet))
-                            .rounded(u(8.))
-                            .bg(rgb(0xFFFFFF))
-                            .w(gpui::px(side + 2.0 * quiet))
                             .flex()
-                            .flex_col()
-                            .children(rows)
+                            .flex_wrap()
+                            .items_center()
+                            .gap(u(14.))
+                            .child(qr_view)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(u(200.))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(u(8.))
+                                    .child(div().text_size(u(13.)).font_weight(FontWeight::MEDIUM).child("Pair another device"))
+                                    .child(div().text_size(u(12.)).text_color(rgb(theme::muted())).child("Scan this syncyomi:// QR code or copy the pairing payload into your other device."))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .gap(u(6.))
+                                            .child(
+                                                ui::action_button_compact("sync-qr-copy", json_lbl, ButtonTone::Secondary)
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.copy_qr_pairing(json_payload.clone(), "json", "Copied pairing JSON.", cx);
+                                                    })),
+                                            )
+                                            .child(
+                                                ui::action_button_compact("sync-qr-copy-uri", uri_lbl, ButtonTone::Secondary)
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.copy_qr_pairing(copy_uri.clone(), "uri", "Copied syncyomi:// pairing URI.", cx);
+                                                    })),
+                                            ),
+                                    ),
+                            )
                             .into_any_element()
                     }
                     Err(e) => note_line(&e).into_any_element(),
@@ -3513,27 +3683,22 @@ impl Settings {
                         .border_1()
                         .border_color(rgb(theme::rule()))
                         .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(u(14.))
-                        .child(qr_view)
+                        .flex_col()
+                        .gap(u(10.))
+                        .child(qr_body)
                         .child(
                             div()
-                                .flex_1()
-                                .min_w(u(200.))
                                 .flex()
-                                .flex_col()
+                                .flex_wrap()
+                                .items_center()
                                 .gap(u(8.))
-                                .child(div().text_size(u(13.)).font_weight(FontWeight::MEDIUM).child("Pair another device"))
-                                .child(div().text_size(u(12.)).text_color(rgb(theme::muted())).child("Scan this QR code or copy the pairing JSON into your other device."))
+                                .child(div().flex_1().min_w(u(220.)).child(self.qr_import_input.clone()))
                                 .child(
-                                    ui::action_button_compact("sync-qr-copy", "Copy pairing JSON", ButtonTone::Secondary)
-                                        .self_start()
-                                        .on_click(move |_, _, cx| {
-                                            cx.write_clipboard(gpui::ClipboardKind::Standard, gpui::ClipboardItem::new_string(copy_payload.clone()));
-                                        }),
+                                    ui::action_button_compact("sync-qr-import", "Import pairing", ButtonTone::Secondary)
+                                        .on_click(cx.listener(|this, _, _, cx| this.import_sync_pairing(cx))),
                                 ),
-                        ),
+                        )
+                        .when(!self.qr_note.is_empty(), |d| d.child(note_line(&self.qr_note))),
                 )
             })
             .when(insecure_http_url(&self.sync_host.read(cx).text), |d| {
@@ -3967,7 +4132,7 @@ impl Settings {
             .flex()
             .flex_col()
             .gap(u(10.))
-            .child(label("WebDAV backup", "Upload or restore your .tachibk backup to Nextcloud, OwnCloud, or any WebDAV folder."))
+            .child(label("WebDAV backup", "Upload or restore your .tachibk or .json backup to Nextcloud, OwnCloud, or any WebDAV folder."))
             .child(
                 div()
                     .flex()
@@ -3992,33 +4157,109 @@ impl Settings {
                     .items_center()
                     .gap(u(8.))
                     .child(ui::action_button_compact("wd-upload", "Upload backup", ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
+                        let Some(wd_guard) = crate::webdav::try_acquire_sync() else {
+                            this.webdav_note = "WebDAV sync already in progress.".into();
+                            cx.notify();
+                            return;
+                        };
                         let p = this.store.read(cx).prefs().clone();
-                        let snap = this.store.read(cx).backup_snapshot();
+                        let is_json = crate::webdav::is_json_target(&p.webdav_url);
+                        let (json_snap, tb_snap) = if is_json {
+                            (Some(this.store.read(cx).backup_json_snapshot()), None)
+                        } else {
+                            (None, Some(this.store.read(cx).backup_snapshot()))
+                        };
+                        let url_sent = p.webdav_url.clone();
                         this.webdav_note = "Uploading…".into();
                         cx.notify();
                         cx.spawn(async move |this, cx| {
+                            let _wd_guard = wd_guard;
                             let res = cx.background_executor().spawn(async move {
-                                let (bytes, _) = snap.build_tachibk()?;
-                                crate::webdav::upload(&p.webdav_url, &p.webdav_user, &p.webdav_pass, bytes)
+                                let bytes = if let Some(js) = json_snap {
+                                    js.build_json()?.0
+                                } else {
+                                    tb_snap.unwrap().build_tachibk()?.0
+                                };
+                                crate::webdav::upload_with_meta(
+                                    &p.webdav_url,
+                                    &p.webdav_user,
+                                    &p.webdav_pass,
+                                    bytes,
+                                    crate::webdav::UploadCondition::Unconditional,
+                                )
                             }).await;
                             let _ = this.update(cx, |this, cx| {
-                                this.webdav_note = res.unwrap_or_else(|e| e);
+                                match res {
+                                    Ok(crate::webdav::UploadOutcome::Uploaded { message, version }) => {
+                                        let now = crate::store::now_ms();
+                                        let tok = version.and_then(|v| v.token().map(str::to_owned)).unwrap_or_default();
+                                        this.store.update(cx, |s, cx| {
+                                            if s.prefs().webdav_url == url_sent {
+                                                s.edit_prefs(cx, |p| {
+                                                    p.webdav_last_sync = now;
+                                                    p.webdav_last_etag = tok;
+                                                });
+                                            }
+                                        });
+                                        this.webdav_note = message;
+                                    }
+                                    Ok(crate::webdav::UploadOutcome::PreconditionFailed) => {
+                                        this.webdav_note = "Remote backup changed during upload (HTTP 412).".into();
+                                    }
+                                    Err(e) => this.webdav_note = e,
+                                }
                                 cx.notify();
                             });
                         }).detach();
                     })))
                     .child(ui::action_button_compact("wd-restore", "Restore backup", ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                        let Some(wd_guard) = crate::webdav::try_acquire_sync() else {
+                            this.webdav_note = "WebDAV sync already in progress.".into();
+                            cx.notify();
+                            return;
+                        };
                         let p = this.store.read(cx).prefs().clone();
+                        let url_sent = p.webdav_url.clone();
                         this.webdav_note = "Downloading…".into();
                         cx.notify();
                         cx.spawn(async move |this, cx| {
+                            let _wd_guard = wd_guard;
                             let res = cx.background_executor().spawn(async move {
-                                crate::webdav::download(&p.webdav_url, &p.webdav_user, &p.webdav_pass)
+                                crate::webdav::download_with_meta(&p.webdav_url, &p.webdav_user, &p.webdav_pass)
                             }).await;
                             let _ = this.update(cx, |this, cx| {
-                                let ok = match res.and_then(|b| this.store.update(cx, |s, cx| s.restore(b, cx))) {
-                                    Ok(n) => { this.webdav_note = format!("Restored {n} series from WebDAV."); true }
-                                    Err(e) => { this.webdav_note = e; false }
+                                let ok = match res {
+                                    Ok(Some(dl)) => {
+                                        let tok = dl.version.token().unwrap_or_default().to_owned();
+                                        let fmt = if dl.is_json { "JSON" } else { "tachibk" };
+                                        match this.store.update(cx, |s, cx| s.restore(dl.bytes, cx)) {
+                                            Ok(n) => {
+                                                let now = crate::store::now_ms();
+                                                this.store.update(cx, |s, cx| {
+                                                    if s.prefs().webdav_url == url_sent {
+                                                        s.edit_prefs(cx, |p| {
+                                                            p.webdav_last_sync = now;
+                                                            p.webdav_last_etag = tok;
+                                                        });
+                                                    }
+                                                });
+                                                this.webdav_note = format!("Restored {n} series ({fmt}) from WebDAV.");
+                                                true
+                                            }
+                                            Err(e) => {
+                                                this.webdav_note = e;
+                                                false
+                                            }
+                                        }
+                                    }
+                                    Ok(None) => {
+                                        this.webdav_note = "No backup file found on WebDAV (HTTP 404).".into();
+                                        false
+                                    }
+                                    Err(e) => {
+                                        this.webdav_note = e;
+                                        false
+                                    }
                                 };
                                 if ok {
                                     crate::sync::run(this.store.clone(), cx);

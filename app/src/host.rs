@@ -156,6 +156,10 @@ impl Host {
         self.call("setDataSaver", json!({ "enabled": enabled, "quality": quality, "proxy": proxy, "allowHttp": allow_http })).await
     }
 
+    pub async fn set_mangadex_auth(&self, access_token: &str, expires_at: i64) -> Reply {
+        self.call("setMangaDexAuth", json!({ "accessToken": access_token, "expiresAt": expires_at })).await
+    }
+
     /// Sends `shutdown` so the JVM flushes cookies/prefs and exits cleanly; force-kills only after 3.5s
     /// (matching `Main.kt`'s 3.0s coroutine drain window).
     pub fn shutdown(&self) {

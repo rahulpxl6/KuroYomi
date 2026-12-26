@@ -430,6 +430,9 @@ pub struct Prefs {
     pub webdav_auto_sync: bool,
     #[serde(default)]
     pub webdav_last_sync: i64,
+    /// Last seen remote WebDAV ETag (or Last-Modified fallback) for conditional sync.
+    #[serde(default)]
+    pub webdav_last_etag: String,
     /// Self-hosted server type: "komga", "kavita", or "suwayomi".
     #[serde(default)]
     pub self_hosted_kind: String,
@@ -468,6 +471,12 @@ pub struct Prefs {
     /// Optional MangaDex OAuth refresh token for auto-renewal (DPAPI-encrypted in DB).
     #[serde(default)]
     pub mangadex_refresh_token: String,
+    /// Renewed MangaDex OAuth access token forwarded to `yomi-host` (DPAPI-encrypted in DB).
+    #[serde(default)]
+    pub mangadex_access_token: String,
+    /// Epoch milliseconds when `mangadex_access_token` expires.
+    #[serde(default)]
+    pub mangadex_token_expires_at: i64,
     /// Windows Media OCR language tag ("", "ja", "ko", "en-US").
     #[serde(default)]
     pub ocr_lang: String,
@@ -498,9 +507,12 @@ impl Prefs {
         p.self_hosted_key.clear();
         p.cbz_password.clear();
         p.mangadex_refresh_token.clear();
+        p.mangadex_access_token.clear();
+        p.mangadex_token_expires_at = 0;
         p.privacy_pin_hash.clear();
         p.webdav_url.clear();
         p.webdav_user.clear();
+        p.webdav_last_etag.clear();
         p.self_hosted_url.clear();
         p.self_hosted_user.clear();
         p.doh_url.clear();

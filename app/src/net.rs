@@ -1095,6 +1095,7 @@ fn redact_json_secrets(line: &str) -> String {
         "self_hosted_key",
         "cbz_password",
         "mangadex_refresh_token",
+        "mangadex_access_token",
         "privacy_pin_hash",
         "sync_key",
         "proxy_url",

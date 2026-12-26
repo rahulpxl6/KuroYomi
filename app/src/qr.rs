@@ -1,5 +1,162 @@
 //! Pure-Rust QR Code generator (Byte mode, Error Correction Level L, Versions 1..=10)
-//! for SyncYomi pairing without pulling in external QR crates.
+//! and SyncYomi pairing URI/JSON helpers without pulling in external QR crates.
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PairingConfig {
+    pub host: String,
+    pub key: String,
+    pub device_id: String,
+}
+
+fn validate_pairing(host: &str, key: &str, device_id: &str) -> Result<PairingConfig, String> {
+    let h = host.trim().trim_end_matches('/');
+    let k = key.trim();
+    let d = device_id.trim();
+    if h.is_empty() {
+        return Err("Enter a SyncYomi server URL first.".into());
+    }
+    let lower = h.to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+        return Err("SyncYomi server URL must start with http:// or https://".into());
+    }
+    let uri: ureq::http::Uri = h
+        .parse()
+        .map_err(|_| "SyncYomi server URL is invalid.".to_string())?;
+    let auth_host = uri
+        .authority()
+        .map(|a| a.host())
+        .unwrap_or("");
+    if auth_host.is_empty() {
+        return Err("SyncYomi server URL is missing a host.".into());
+    }
+    if k.is_empty() {
+        return Err("Enter a SyncYomi API key first.".into());
+    }
+    Ok(PairingConfig {
+        host: h.to_owned(),
+        key: k.to_owned(),
+        device_id: d.to_owned(),
+    })
+}
+
+fn pct_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn hex_digit(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn pct_decode(s: &str) -> Result<String, String> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return Err("Invalid percent-encoding in pairing URI.".into());
+            }
+            let hi = hex_digit(bytes[i + 1]).ok_or("Invalid percent-encoding in pairing URI.")?;
+            let lo = hex_digit(bytes[i + 2]).ok_or("Invalid percent-encoding in pairing URI.")?;
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|_| "Pairing URI contains invalid UTF-8.".to_string())
+}
+
+/// Formats a compact standard `syncyomi://pair?...` deep-link URI suitable for QR encoding.
+pub fn format_pairing_uri(cfg: &PairingConfig) -> Result<String, String> {
+    let c = validate_pairing(&cfg.host, &cfg.key, &cfg.device_id)?;
+    let mut uri = format!("syncyomi://pair?host={}&key={}", pct_encode(&c.host), pct_encode(&c.key));
+    if !c.device_id.is_empty() {
+        uri.push_str("&device_id=");
+        uri.push_str(&pct_encode(&c.device_id));
+    }
+    Ok(uri)
+}
+
+/// Formats a portable JSON pairing payload including the `syncyomi://pair?...` URI.
+pub fn format_pairing_json(cfg: &PairingConfig) -> Result<String, String> {
+    let c = validate_pairing(&cfg.host, &cfg.key, &cfg.device_id)?;
+    let uri = format_pairing_uri(&c)?;
+    Ok(serde_json::json!({
+        "host": c.host,
+        "key": c.key,
+        "device_id": c.device_id,
+        "uri": uri,
+    })
+    .to_string())
+}
+
+/// Parses either a `syncyomi://pair?...` deep-link URI or a JSON pairing object.
+pub fn parse_pairing(raw: &str) -> Result<PairingConfig, String> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return Err("Paste a pairing JSON or syncyomi:// URI first.".into());
+    }
+    if s.len() >= 11 && s[..11].eq_ignore_ascii_case("syncyomi://") {
+        let rest = &s[11..];
+        let (path, query) = rest.split_once('?').ok_or("Pairing URI is missing query parameters.")?;
+        let path_clean = path.trim_matches('/');
+        if !path_clean.is_empty() && !path_clean.eq_ignore_ascii_case("pair") {
+            return Err("Unsupported SyncYomi pairing URI path.".into());
+        }
+        let mut host = String::new();
+        let mut key = String::new();
+        let mut device_id = String::new();
+        let q_no_frag = query.split('#').next().unwrap_or(query);
+        for part in q_no_frag.split('&') {
+            if part.is_empty() {
+                continue;
+            }
+            let (k, v) = part.split_once('=').ok_or("Malformed parameter in pairing URI.")?;
+            let decoded = pct_decode(v)?;
+            match k.to_ascii_lowercase().as_str() {
+                "host" | "url" | "server" => host = decoded,
+                "key" | "api_key" | "apikey" => key = decoded,
+                "device_id" | "deviceid" => device_id = decoded,
+                _ => {}
+            }
+        }
+        return validate_pairing(&host, &key, &device_id);
+    }
+    let val: serde_json::Value =
+        serde_json::from_str(s).map_err(|_| "Invalid pairing payload (expected JSON or syncyomi://pair?... URI).")?;
+    if !val.is_object() {
+        return Err("Pairing JSON must be an object.".into());
+    }
+    let pick = |names: &[&str]| {
+        names
+            .iter()
+            .find_map(|n| val[*n].as_str())
+            .unwrap_or("")
+            .to_owned()
+    };
+    let host = pick(&["host", "url", "server"]);
+    let key = pick(&["key", "api_key", "apiKey"]);
+    let device_id = pick(&["device_id", "deviceId"]);
+    if host.is_empty() && key.is_empty() && let Some(uri) = val["uri"].as_str() {
+        return parse_pairing(uri);
+    }
+    validate_pairing(&host, &key, &device_id)
+}
 
 /// `(data_codewords, ec_codewords_per_block, num_blocks)` for ECC Level L, Versions 1..=10.
 const VER_L: [(usize, usize, usize); 10] = [
@@ -627,6 +784,41 @@ mod tests {
         assert!(qr.get(3, 3));
         assert!(qr.get(qr.size - 1, 0));
         assert!(qr.get(0, qr.size - 1));
+    }
+
+    #[test]
+    fn pairing_uri_and_json_validate_and_round_trip() {
+        let empty = PairingConfig { host: "".into(), key: "abc".into(), device_id: "d1".into() };
+        assert!(format_pairing_uri(&empty).is_err());
+        let empty_key = PairingConfig { host: "https://sync.example.com".into(), key: "  ".into(), device_id: "d1".into() };
+        assert!(format_pairing_json(&empty_key).is_err());
+        let bad_scheme = PairingConfig { host: "ftp://sync.example.com".into(), key: "abc".into(), device_id: "d1".into() };
+        assert!(format_pairing_uri(&bad_scheme).is_err());
+        let no_host = PairingConfig { host: "https://".into(), key: "abc".into(), device_id: "d1".into() };
+        assert!(format_pairing_uri(&no_host).is_err());
+
+        let cfg = PairingConfig {
+            host: "https://[::1]:8282/sync".into(),
+            key: "k+1&2=3/4".into(),
+            device_id: "kuro-device-9".into(),
+        };
+        let uri = format_pairing_uri(&cfg).unwrap();
+        assert!(uri.starts_with("syncyomi://pair?host="));
+        assert_eq!(parse_pairing(&uri).unwrap(), cfg);
+        assert_eq!(decode_byte_mode(&encode(&uri).unwrap()), uri);
+
+        let json_str = format_pairing_json(&cfg).unwrap();
+        assert_eq!(parse_pairing(&json_str).unwrap(), cfg);
+
+        // Accepts aliases & uri-only JSON wrapper, rejects bad encodings/objects.
+        assert_eq!(
+            parse_pairing(r#"{"url":"https://sync.example.com/","api_key":"tok","deviceId":"dev2"}"#).unwrap(),
+            PairingConfig { host: "https://sync.example.com".into(), key: "tok".into(), device_id: "dev2".into() }
+        );
+        assert!(parse_pairing(&format!(r#"{{"uri":"{uri}"}}"#)).is_ok());
+        assert!(parse_pairing("syncyomi://pair?host=https%3A%2F%2Fa.b&key=%ZZ").is_err());
+        assert!(parse_pairing("[]").is_err());
+        assert!(parse_pairing("").is_err());
     }
 
     #[test]

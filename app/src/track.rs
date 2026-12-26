@@ -1980,14 +1980,22 @@ fn fuzzy_ms(v: &Value) -> i64 {
 /// Auto-renews a MangaDex OAuth access token using a user-supplied personal refresh token.
 /// Returns `(access_token, new_refresh_token, expires_epoch_ms)`.
 pub fn refresh_mangadex_auth(refresh_token: &str) -> Result<(String, String, i64), String> {
+    let ag = agent();
+    refresh_mangadex_auth_at(
+        &ag,
+        "https://auth.mangadex.org/realms/mangadex/protocol/openid-connect/token",
+        refresh_token,
+    )
+}
+
+pub(crate) fn refresh_mangadex_auth_at(ag: &ureq::Agent, endpoint: &str, refresh_token: &str) -> Result<(String, String, i64), String> {
     let rt = refresh_token.trim();
     if rt.is_empty() {
         return Err("Enter a MangaDex refresh token first.".into());
     }
-    let ag = agent();
     let form = [("grant_type", "refresh_token"), ("refresh_token", rt), ("client_id", "personal-client")];
-    let res = crate::net::execute_with_retry(2, false, true, || {
-        ag.post("https://auth.mangadex.org/realms/mangadex/protocol/openid-connect/token")
+    let res = crate::net::execute_with_retry_for(endpoint, 2, false, false, || {
+        ag.post(endpoint)
             .config()
             .http_status_as_error(false)
             .timeout_global(Some(Duration::from_secs(15)))
@@ -1996,17 +2004,117 @@ pub fn refresh_mangadex_auth(refresh_token: &str) -> Result<(String, String, i64
             .send_form(form)
     })
     .map_err(|e| format!("MangaDex auth renewal failed: {}", crate::net::redact_log(&e.to_string())))?;
+    let status = res.status().as_u16();
     let text = crate::net::read_string_capped(res, 1024 * 1024)?;
-    let val: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-    let access = val["access_token"].as_str().ok_or("MangaDex response omitted access_token")?.to_string();
-    let new_rt = val["refresh_token"].as_str().unwrap_or(rt).to_string();
-    let expires_in = val["expires_in"].as_i64().unwrap_or(900);
+    let parsed: Result<Value, _> = serde_json::from_str(&text);
+    if !(200..300).contains(&status) {
+        let detail = parsed
+            .ok()
+            .and_then(|v| {
+                let desc = v["error_description"].as_str().map(str::trim).filter(|s| !s.is_empty());
+                let code = v["error"].as_str().map(str::trim).filter(|s| !s.is_empty());
+                match (code, desc) {
+                    (Some(c), Some(d)) => Some(format!("{c}: {d}")),
+                    (None, Some(d)) => Some(d.to_owned()),
+                    (Some(c), None) => Some(c.to_owned()),
+                    (None, None) => None,
+                }
+            });
+        return match detail {
+            Some(d) => Err(format!("MangaDex auth error (HTTP {status}): {}", crate::net::redact_log(&d))),
+            None => Err(format!("MangaDex auth returned HTTP {status}")),
+        };
+    }
+    let val = parsed.map_err(|e| format!("MangaDex auth returned invalid JSON: {e}"))?;
+    let access = val["access_token"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or("MangaDex response omitted access_token")?
+        .to_string();
+    let new_rt = val["refresh_token"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(rt)
+        .to_string();
+    let expires_in = val["expires_in"].as_i64().unwrap_or(900).clamp(60, 86_400 * 30);
     Ok((access, new_rt, now_ms() + expires_in * 1000))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mangadex_auth_renew_parses_success_and_oauth_errors() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = std::thread::spawn(move || {
+            let responses = [
+                ("200 OK", r#"{"access_token":"acc_123","refresh_token":"rt_rotated","expires_in":900}"#),
+                ("400 Bad Request", r#"{"error":"invalid_grant","error_description":"Token is not active"}"#),
+                ("500 Internal Server Error", "<html>bad gateway</html>"),
+                ("200 OK", "not-json"),
+            ];
+            for (status, body) in responses {
+                let (mut s, _) = listener.accept().unwrap();
+                s.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 2048];
+                let head_end;
+                loop {
+                    let n = s.read(&mut tmp).unwrap();
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        head_end = p + 4;
+                        break;
+                    }
+                }
+                let head = String::from_utf8_lossy(&buf[..head_end]);
+                let content_len = head
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.trim().eq_ignore_ascii_case("content-length").then(|| v.trim().parse::<usize>().ok())?
+                    })
+                    .unwrap_or(0);
+                let mut have = buf.len() - head_end;
+                while have < content_len {
+                    let n = s.read(&mut tmp).unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    have += n;
+                }
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                s.write_all(resp.as_bytes()).unwrap();
+            }
+        });
+        let ag = crate::net::agent(crate::net::Profile::Default);
+        let ep = format!("http://127.0.0.1:{}/token", addr.port());
+        let (acc, new_rt, exp) = refresh_mangadex_auth_at(&ag, &ep, "old_rt").unwrap();
+        assert_eq!(acc, "acc_123");
+        assert_eq!(new_rt, "rt_rotated");
+        assert!(exp > now_ms() + 60_000);
+
+        let err_oauth = refresh_mangadex_auth_at(&ag, &ep, "expired_rt").unwrap_err();
+        assert!(err_oauth.contains("HTTP 400") && err_oauth.contains("invalid_grant") && err_oauth.contains("not active"), "got: {err_oauth}");
+
+        let err_500 = refresh_mangadex_auth_at(&ag, &ep, "rt").unwrap_err();
+        assert!(err_500.contains("HTTP 500"), "got: {err_500}");
+
+        let err_json = refresh_mangadex_auth_at(&ag, &ep, "rt").unwrap_err();
+        assert!(err_json.contains("invalid JSON"), "got: {err_json}");
+
+        srv.join().unwrap();
+    }
 
     #[test]
     fn dates_round_trip() {

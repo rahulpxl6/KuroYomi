@@ -266,6 +266,11 @@ class Host {
                 ds.allowHttpProxy = req.boolOrNull("allowHttp") ?: false
                 JsonPrimitive(true)
             }
+            "setMangaDexAuth" -> {
+                val auth = Injekt.get<NetworkHelper>().mangaDexAuth
+                auth.set(req.s("accessToken").orEmpty(), req.longOrNull("expiresAt") ?: 0L)
+                JsonPrimitive(true)
+            }
             else -> throw IllegalArgumentException("unknown op")
         }
     }

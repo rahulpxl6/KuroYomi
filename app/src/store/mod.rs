@@ -797,6 +797,23 @@ impl Store {
         self.save_meta(cx);
     }
 
+    fn new_sync_device_id() -> String {
+        let mut nonce = [0u8; 8];
+        if getrandom::fill(&mut nonce).is_err() {
+            let pid = std::process::id() as u64;
+            nonce = (pid ^ (now_ms() as u64).rotate_left(17)).to_le_bytes();
+        }
+        format!("kuroyomi-{:x}-{:016x}", now_ms(), u64::from_le_bytes(nonce))
+    }
+
+    pub fn ensure_sync_device_id(&mut self, cx: &mut Context<Self>) -> String {
+        if self.data.sync.device_id.is_empty() {
+            self.data.sync.device_id = Self::new_sync_device_id();
+            self.save_meta(cx);
+        }
+        self.data.sync.device_id.clone()
+    }
+
     pub fn set_sync_cursor(&mut self, cursor: i64, cx: &mut Context<Self>) {
         self.data.sync.cursor = cursor;
         self.save_meta(cx);
@@ -812,7 +829,7 @@ impl Store {
             return None;
         }
         if c.device_id.is_empty() {
-            c.device_id = format!("nano-{:x}-{:x}", now_ms(), std::process::id());
+            c.device_id = Self::new_sync_device_id();
         }
         self.sync_status = SyncStatus::Syncing;
         cx.notify();

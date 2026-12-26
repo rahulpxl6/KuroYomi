@@ -824,10 +824,13 @@ pub(crate) fn apply_network_prefs(host: &Arc<Host>, prefs: &store::Prefs, cx: &m
     let quality = if prefs.data_saver_quality == 0 { 65 } else { prefs.data_saver_quality.clamp(40, 90) };
     let proxy = prefs.data_saver_proxy.clone();
     let allow_http = prefs.allow_insecure_http;
+    let md_access = prefs.mangadex_access_token.clone();
+    let md_expires = prefs.mangadex_token_expires_at;
     let host = host.clone();
     cx.spawn(async move |_| {
         let _ = host.set_doh(&doh).await;
         let _ = host.set_data_saver(enabled, quality, &proxy, allow_http).await;
+        let _ = host.set_mangadex_auth(&md_access, md_expires).await;
     })
     .detach();
 }
@@ -855,14 +858,29 @@ impl Root {
         let md_rt = store.read(cx).prefs().mangadex_refresh_token.clone();
         if !md_rt.trim().is_empty() {
             let store_md = store.clone();
+            let host_md = host_handle.clone();
+            let md_rt_sent = md_rt.clone();
             cx.spawn(async move |_, cx| {
                 let res = cx.background_executor().spawn(async move { track::refresh_mangadex_auth(&md_rt) }).await;
                 match res {
-                    Ok((_, new_rt, _)) => {
-                        diag::record(2, "mangadex", "Renewed MangaDex OAuth token");
-                        cx.update(|cx| {
-                            store_md.update(cx, |s, cx| s.edit_prefs(cx, |p| p.mangadex_refresh_token = new_rt));
+                    Ok((access, new_rt, expires_at)) => {
+                        let applied = cx.update(|cx| {
+                            if store_md.read(cx).prefs().mangadex_refresh_token != md_rt_sent {
+                                return false;
+                            }
+                            store_md.update(cx, |s, cx| {
+                                s.edit_prefs(cx, |p| {
+                                    p.mangadex_refresh_token = new_rt;
+                                    p.mangadex_access_token = access.clone();
+                                    p.mangadex_token_expires_at = expires_at;
+                                })
+                            });
+                            true
                         });
+                        if applied {
+                            diag::record(2, "mangadex", "Renewed MangaDex OAuth token");
+                            let _ = host_md.set_mangadex_auth(&access, expires_at).await;
+                        }
                     }
                     Err(e) => diag::record(1, "mangadex", &e),
                 }
@@ -939,9 +957,14 @@ impl Root {
         .detach();
         // Periodically check scheduled auto-backups and library refreshes.
         // Stored on Root so dropping Root cancels the loop immediately (and skips ticks while locked/minimized).
+        let md_renewing = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let md_last_attempt = Arc::new(std::sync::atomic::AtomicI64::new(0));
         let scheduler_task = cx.spawn({
             let store = store.clone();
             let library = library.clone();
+            let host_md_sched = host_handle.clone();
+            let md_renewing = md_renewing.clone();
+            let md_last_attempt = md_last_attempt.clone();
             async move |this, cx| {
                 loop {
                     cx.background_executor().timer(std::time::Duration::from_secs(60)).await;
@@ -950,7 +973,7 @@ impl Root {
                             return;
                         }
                         let now = store::now_ms();
-                        let (bk_h, bk_last, up_h, up_last, wd_auto, wd_url, wd_user, wd_pass, wd_last) = {
+                        let (bk_h, bk_last, up_h, up_last, wd_auto, wd_url, wd_user, wd_pass, wd_last, wd_etag, md_rt, md_exp) = {
                             let p = store.read(cx).prefs();
                             (
                                 p.auto_backup_hours,
@@ -962,8 +985,48 @@ impl Root {
                                 p.webdav_user.clone(),
                                 p.webdav_pass.clone(),
                                 p.webdav_last_sync,
+                                p.webdav_last_etag.clone(),
+                                p.mangadex_refresh_token.clone(),
+                                p.mangadex_token_expires_at,
                             )
                         };
+                        let md_last = md_last_attempt.load(std::sync::atomic::Ordering::Relaxed);
+                        let md_due = !md_rt.trim().is_empty()
+                            && (md_exp == 0 || now + 120_000 >= md_exp)
+                            && (md_last == 0 || now < md_last || now - md_last >= 5 * 60_000);
+                        if md_due && !md_renewing.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                            md_last_attempt.store(now, std::sync::atomic::Ordering::Relaxed);
+                            let store_md = store.clone();
+                            let host_md = host_md_sched.clone();
+                            let md_renewing = md_renewing.clone();
+                            let md_rt_sent = md_rt.clone();
+                            cx.spawn(async move |_, cx| {
+                                let res = cx.background_executor().spawn(async move { track::refresh_mangadex_auth(&md_rt) }).await;
+                                match res {
+                                    Ok((access, new_rt, expires_at)) => {
+                                        let applied = cx.update(|cx| {
+                                            if store_md.read(cx).prefs().mangadex_refresh_token != md_rt_sent {
+                                                return false;
+                                            }
+                                            store_md.update(cx, |s, cx| {
+                                                s.edit_prefs(cx, |p| {
+                                                    p.mangadex_refresh_token = new_rt;
+                                                    p.mangadex_access_token = access.clone();
+                                                    p.mangadex_token_expires_at = expires_at;
+                                                })
+                                            });
+                                            true
+                                        });
+                                        if applied {
+                                            diag::record(2, "mangadex", "Renewed MangaDex OAuth token");
+                                            let _ = host_md.set_mangadex_auth(&access, expires_at).await;
+                                        }
+                                    }
+                                    Err(e) => diag::record(1, "mangadex", &e),
+                                }
+                                md_renewing.store(false, std::sync::atomic::Ordering::SeqCst);
+                            }).detach();
+                        }
                         // Heal future timestamps after backward NTP/DST clock jumps so jobs never stall.
                         let bk_elapsed = elapsed_since_ms(now, bk_last);
                         if bk_elapsed.is_none() {
@@ -998,22 +1061,119 @@ impl Root {
                             store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.last_library_update = now));
                             library.update(cx, |l, cx| l.refresh_all(cx));
                         }
-                        if wd_auto && !wd_url.trim().is_empty() && wd_elapsed.is_some_and(|d| d >= 15 * 60_000)
+                        if wd_auto
+                            && !wd_url.trim().is_empty()
+                            && wd_elapsed.is_some_and(|d| d >= 15 * 60_000)
+                            && let Some(wd_guard) = webdav::try_acquire_sync()
                         {
-                            let snap = store.read(cx).backup_snapshot();
                             let store_wd = store.clone();
                             cx.spawn(async move |_, cx| {
-                                let res = cx.background_executor().spawn(async move {
-                                    let (bytes, _) = snap.build_tachibk()?;
-                                    let _ = webdav::head_etag(&wd_url, &wd_user, &wd_pass);
-                                    webdav::upload(&wd_url, &wd_user, &wd_pass, bytes)
-                                }).await;
-                                match res {
-                                    Ok(msg) => {
-                                        diag::record(2, "webdav", &msg);
-                                        cx.update(|cx| {
-                                            store_wd.update(cx, |s, cx| s.edit_prefs(cx, |p| p.webdav_last_sync = now));
+                                let _wd_guard = wd_guard;
+                                let url_probe = wd_url.clone();
+                                let user_probe = wd_user.clone();
+                                let pass_probe = wd_pass.clone();
+                                let probe = cx
+                                    .background_executor()
+                                    .spawn(async move { webdav::probe_for_sync(&url_probe, &user_probe, &pass_probe, &wd_etag) })
+                                    .await;
+                                let cond = match probe {
+                                    Err(e) => {
+                                        diag::record(1, "webdav", &e);
+                                        return;
+                                    }
+                                    Ok(webdav::SyncProbe::ReadyToUpload(cond)) => cond,
+                                    Ok(webdav::SyncProbe::PullRemote(dl)) => {
+                                        let merged = cx.update(|cx| {
+                                            if store_wd.read(cx).prefs().webdav_url != wd_url {
+                                                return Err("WebDAV URL changed mid-sync".to_string());
+                                            }
+                                            store_wd.update(cx, |s, cx| s.restore(dl.bytes, cx))
                                         });
+                                        match merged {
+                                            Ok(n) => diag::record(2, "webdav", &format!("Merged remote WebDAV backup ({n} series)")),
+                                            Err(e) => {
+                                                diag::record(1, "webdav", &e);
+                                                return;
+                                            }
+                                        }
+                                        dl.version.upload_condition()
+                                    }
+                                };
+                                let is_json = webdav::is_json_target(&wd_url);
+                                let built = cx.update(|cx| {
+                                    if store_wd.read(cx).prefs().webdav_url != wd_url {
+                                        return None;
+                                    }
+                                    let s = store_wd.read(cx);
+                                    Some(if is_json {
+                                        (Some(s.backup_json_snapshot()), None)
+                                    } else {
+                                        (None, Some(s.backup_snapshot()))
+                                    })
+                                });
+                                let Some((json_snap, tb_snap)) = built else {
+                                    return;
+                                };
+                                let url_up = wd_url.clone();
+                                let user_up = wd_user.clone();
+                                let pass_up = wd_pass.clone();
+                                let res = cx
+                                    .background_executor()
+                                    .spawn(async move {
+                                        let bytes = if let Some(js) = json_snap {
+                                            js.build_json()?.0
+                                        } else {
+                                            tb_snap.unwrap().build_tachibk()?.0
+                                        };
+                                        webdav::upload_with_meta(&url_up, &user_up, &pass_up, bytes, cond)
+                                    })
+                                    .await;
+                                match res {
+                                    Ok(webdav::UploadOutcome::Uploaded { message, version }) => {
+                                        diag::record(2, "webdav", &message);
+                                        let tok = version.and_then(|v| v.token().map(str::to_owned)).unwrap_or_default();
+                                        cx.update(|cx| {
+                                            store_wd.update(cx, |s, cx| {
+                                                if s.prefs().webdav_url == wd_url {
+                                                    s.edit_prefs(cx, |p| {
+                                                        p.webdav_last_sync = now;
+                                                        p.webdav_last_etag = tok;
+                                                    });
+                                                }
+                                            });
+                                        });
+                                    }
+                                    Ok(webdav::UploadOutcome::PreconditionFailed) => {
+                                        // Concurrent remote update: pull & merge once without overwriting.
+                                        let url_dl = wd_url.clone();
+                                        let user_dl = wd_user.clone();
+                                        let pass_dl = wd_pass.clone();
+                                        let dl_res = cx
+                                            .background_executor()
+                                            .spawn(async move { webdav::download_with_meta(&url_dl, &user_dl, &pass_dl) })
+                                            .await;
+                                        if let Ok(Some(dl)) = dl_res {
+                                            let tok = dl.version.token().unwrap_or_default().to_owned();
+                                            let merged = cx.update(|cx| {
+                                                if store_wd.read(cx).prefs().webdav_url != wd_url {
+                                                    return Err("WebDAV URL changed mid-sync".to_string());
+                                                }
+                                                let n = store_wd.update(cx, |s, cx| s.restore(dl.bytes, cx))?;
+                                                store_wd.update(cx, |s, cx| {
+                                                    s.edit_prefs(cx, |p| {
+                                                        p.webdav_last_sync = now;
+                                                        p.webdav_last_etag = tok;
+                                                    });
+                                                });
+                                                Ok(n)
+                                            });
+                                            match merged {
+                                                Ok(n) => diag::record(2, "webdav", &format!("Remote changed during upload; merged {n} series")),
+                                                Err(e) => diag::record(1, "webdav", &e),
+                                            }
+                                        } else {
+                                            diag::record(1, "webdav", "Remote changed during upload (HTTP 412); skipped overwrite");
+                                        }
                                     }
                                     Err(e) => diag::record(1, "webdav", &e),
                                 }

@@ -228,6 +228,7 @@ use std::collections::BTreeMap;
                 gdrive_token: "secret-gdrive-tok".into(),
                 webdav_auto_sync: true,
                 webdav_last_sync: 99,
+                webdav_last_etag: "\"etag-v1\"".into(),
                 self_hosted_kind: "kavita".into(),
                 self_hosted_url: "https://kavita.example.com".into(),
                 self_hosted_user: "reader".into(),
@@ -242,6 +243,8 @@ use std::collections::BTreeMap;
                 data_saver_proxy: "https://wsrv.nl/".into(),
                 log_level: "debug".into(),
                 mangadex_refresh_token: "secret-md-rt".into(),
+                mangadex_access_token: "secret-md-at".into(),
+                mangadex_token_expires_at: 1_800_000_000_000,
                 ocr_lang: "ja".into(),
                 app_icon_mode: "light".into(),
                 app_icon_shape: "glyph".into(),
@@ -511,6 +514,7 @@ use std::collections::BTreeMap;
         expected.prefs.gdrive_token.clear();
         expected.prefs.webdav_auto_sync = false;
         expected.prefs.webdav_last_sync = 0;
+        expected.prefs.webdav_last_etag.clear();
         expected.prefs.self_hosted_kind.clear();
         expected.prefs.self_hosted_url.clear();
         expected.prefs.self_hosted_user.clear();
@@ -525,6 +529,8 @@ use std::collections::BTreeMap;
         expected.prefs.data_saver_proxy.clear();
         expected.prefs.log_level.clear();
         expected.prefs.mangadex_refresh_token.clear();
+        expected.prefs.mangadex_access_token.clear();
+        expected.prefs.mangadex_token_expires_at = 0;
         expected.prefs.ocr_lang.clear();
         expected.prefs.app_icon_mode.clear();
         expected.prefs.app_icon_shape.clear();

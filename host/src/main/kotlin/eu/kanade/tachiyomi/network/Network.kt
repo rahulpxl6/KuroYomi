@@ -45,6 +45,7 @@ class NetworkHelper(context: Context) {
 
     val doh = DynamicDohDns()
     val dataSaver = DataSaverInterceptor()
+    val mangaDexAuth = MangaDexAuthInterceptor()
     private val httpCache = Cache(File(context.cacheDir, "network"), 5L * 1024 * 1024)
 
     // keiyoushi's shared code looks for these three interceptors by name and adds its own gzip and brotli handling.
@@ -59,6 +60,7 @@ class NetworkHelper(context: Context) {
         .addInterceptor(dataSaver)
         .addInterceptor(CloudflareInterceptor())
         .addNetworkInterceptor(userAgents) // last, so it wins over whatever the extension set
+        .addNetworkInterceptor(mangaDexAuth)
         .cookieJar(cookieJar)
         .build()
 
@@ -88,6 +90,34 @@ class UserAgentInterceptor : okhttp3.Interceptor {
         val req = chain.request()
         if (!req.header("User-Agent").isNullOrEmpty()) return chain.proceed(req)
         return chain.proceed(req.newBuilder().removeHeader("User-Agent").addHeader("User-Agent", NetworkHelper.USER_AGENT).build())
+    }
+}
+
+/** Attaches the renewed MangaDex OAuth Bearer token strictly on direct HTTPS calls to api.mangadex.org:443. */
+class MangaDexAuthInterceptor : okhttp3.Interceptor {
+    private data class AuthState(val token: String, val expiresAtMs: Long)
+
+    @Volatile
+    private var state: AuthState = AuthState("", 0L)
+
+    fun set(token: String, expiresAt: Long) {
+        val clean = token.trim()
+        state = if (clean.isEmpty()) AuthState("", 0L) else AuthState(clean, expiresAt)
+    }
+
+    override fun intercept(chain: okhttp3.Interceptor.Chain): okhttp3.Response {
+        val req = chain.request()
+        val snap = state
+        if (snap.token.isEmpty()
+            || (snap.expiresAtMs > 0L && System.currentTimeMillis() >= snap.expiresAtMs)
+            || !req.url.scheme.equals("https", ignoreCase = true)
+            || !req.url.host.equals("api.mangadex.org", ignoreCase = true)
+            || req.url.port != 443
+            || !req.header("Authorization").isNullOrEmpty()
+        ) {
+            return chain.proceed(req)
+        }
+        return chain.proceed(req.newBuilder().header("Authorization", "Bearer ${snap.token}").build())
     }
 }
 

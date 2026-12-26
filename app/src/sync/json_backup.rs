@@ -58,11 +58,14 @@ fn strip_url_secrets(raw: &str) -> String {
 
 fn clear_secrets(prefs: &mut Prefs) {
     prefs.webdav_pass.clear();
+    prefs.webdav_last_etag.clear();
     prefs.privacy_pin_hash.clear();
     prefs.cbz_password.clear();
     prefs.gdrive_token.clear();
     prefs.self_hosted_key.clear();
     prefs.mangadex_refresh_token.clear();
+    prefs.mangadex_access_token.clear();
+    prefs.mangadex_token_expires_at = 0;
     prefs.proxy_url.clear();
     prefs.data_saver_proxy.clear();
     prefs.webdav_url = strip_url_secrets(&prefs.webdav_url);
@@ -90,11 +93,14 @@ fn restore_local_secrets_and_runtime(dst: &mut Prefs, local: &Prefs) {
     dst.cbz_password = local.cbz_password.clone();
     dst.gdrive_token = local.gdrive_token.clone();
     dst.mangadex_refresh_token = local.mangadex_refresh_token.clone();
+    dst.mangadex_access_token = local.mangadex_access_token.clone();
+    dst.mangadex_token_expires_at = local.mangadex_token_expires_at;
     dst.proxy_url = local.proxy_url.clone();
     dst.data_saver_proxy = local.data_saver_proxy.clone();
     dst.last_auto_backup = local.last_auto_backup;
     dst.last_library_update = local.last_library_update;
     dst.webdav_last_sync = local.webdav_last_sync;
+    dst.webdav_last_etag = local.webdav_last_etag.clone();
     dst.last_update_check = local.last_update_check;
     dst.incognito = local.incognito;
 }
@@ -402,11 +408,14 @@ impl Store {
                 "cbz_password",
                 "gdrive_token",
                 "mangadex_refresh_token",
+                "mangadex_access_token",
+                "mangadex_token_expires_at",
                 "proxy_url",
                 "data_saver_proxy",
                 "last_auto_backup",
                 "last_library_update",
                 "webdav_last_sync",
+                "webdav_last_etag",
                 "last_update_check",
                 "nsfw",
             ];
