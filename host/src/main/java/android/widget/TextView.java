@@ -9,23 +9,41 @@ public class TextView extends android.view.View {
     private final java.util.List<android.text.TextWatcher> watchers = new java.util.ArrayList<>();
     private int inputType = 1, textColor = 0xff000000, maxLines = Integer.MAX_VALUE;
     private android.text.method.TransformationMethod transformation;
+    private boolean notifying;
+    private int textRev;
     public TextView() {}
     public TextView(android.content.Context context) { super(context); }
-    public void addTextChangedListener(android.text.TextWatcher watcher) { watchers.add(watcher); }
+    public void addTextChangedListener(android.text.TextWatcher watcher) { if (watcher != null) watchers.add(watcher); }
     public void removeTextChangedListener(android.text.TextWatcher watcher) { watchers.remove(watcher); }
     public CharSequence getError() { return error; }
     public void setError(CharSequence error) { this.error = error; }
     public android.text.Editable getText() { return text; }
     public void setText(CharSequence s) {
-        String before = text.toString(), after = s == null ? "" : s.toString();
-        for (var w : watchers) w.beforeTextChanged(before, 0, before.length(), after.length());
-        text.clear();
-        text.append(after);
-        for (var w : watchers) w.onTextChanged(after, 0, before.length(), after.length());
-        for (var w : watchers) w.afterTextChanged(text);
+        String after = s == null ? "" : s.toString();
+        if (notifying) {
+            textRev++;
+            text.clear();
+            text.append(after);
+            return;
+        }
+        String before = text.toString();
+        java.util.List<android.text.TextWatcher> snap = new java.util.ArrayList<>(watchers);
+        int rev = ++textRev;
+        notifying = true;
+        try {
+            for (var w : snap) w.beforeTextChanged(before, 0, before.length(), after.length());
+            if (textRev == rev) {
+                text.clear();
+                text.append(after);
+            }
+            for (var w : snap) w.onTextChanged(text.toString(), 0, before.length(), text.length());
+            for (var w : snap) w.afterTextChanged(text);
+        } finally {
+            notifying = false;
+        }
     }
     public void setText(int resId) {}
-    public void append(CharSequence s) { setText(text.toString() + s); }
+    public void append(CharSequence s) { if (s != null) setText(text.toString() + s); }
     public int length() { return text.length(); }
     public void setHint(CharSequence hint) { this.hint = hint; }
     public void setHint(int resId) {}

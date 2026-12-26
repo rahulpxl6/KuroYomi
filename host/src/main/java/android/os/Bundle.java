@@ -24,7 +24,24 @@ public class Bundle {
     public boolean getBoolean(String key) { return getBoolean(key, false); }
     public boolean getBoolean(String key, boolean def) { return map.get(key) instanceof Boolean b ? b : def; }
     public void putStringArrayList(String key, ArrayList<String> value) { map.put(key, value); }
-    @SuppressWarnings("unchecked") public ArrayList<String> getStringArrayList(String key) { return (ArrayList<String>) map.get(key); }
+    @SuppressWarnings("unchecked")
+    public ArrayList<String> getStringArrayList(String key) {
+        Object v = map.get(key);
+        if (!(v instanceof ArrayList<?> list)) return null;
+        for (Object item : list) {
+            if (item != null && !(item instanceof String)) return null;
+        }
+        return (ArrayList<String>) list;
+    }
     public void putParcelable(String key, Parcelable value) { map.put(key, value); }
-    @SuppressWarnings("unchecked") public <T extends Parcelable> T getParcelable(String key) { return (T) map.get(key); }
+    @SuppressWarnings("unchecked")
+    public <T extends Parcelable> T getParcelable(String key) {
+        Object v = map.get(key);
+        return v instanceof Parcelable p ? (T) p : null;
+    }
+    public <T extends Parcelable> T getParcelable(String key, Class<T> clazz) {
+        if (clazz == null) return null;
+        Object v = map.get(key);
+        return clazz.isInstance(v) ? clazz.cast(v) : null;
+    }
 }

@@ -16,7 +16,7 @@ public final class MotionEvent {
     public static MotionEvent obtain(long downTime, long eventTime, int action, int pointerCount,
                                      PointerProperties[] props, PointerCoords[] coords, int metaState, int buttonState,
                                      float xPrecision, float yPrecision, int deviceId, int edgeFlags, int source, int flags) {
-        PointerCoords c = coords.length > 0 ? coords[0] : new PointerCoords();
+        PointerCoords c = (coords != null && coords.length > 0 && coords[0] != null) ? coords[0] : new PointerCoords();
         return new MotionEvent(downTime, eventTime, action, c.x, c.y, source);
     }
 

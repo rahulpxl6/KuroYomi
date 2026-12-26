@@ -12,11 +12,14 @@ public class ParcelFileDescriptor implements java.io.Closeable {
     private static final AtomicInteger NEXT = new AtomicInteger(1000);
     private final File file;
     private int fd = -1;
+    private boolean closed;
 
     private ParcelFileDescriptor(File file) { this.file = file; }
 
     public static ParcelFileDescriptor open(File file, int mode) throws java.io.FileNotFoundException {
-        if ((mode & MODE_CREATE) == 0 && (mode & MODE_WRITE_ONLY) == 0 && !file.exists()) throw new java.io.FileNotFoundException(file.getPath());
+        if (file == null) throw new NullPointerException("file is null");
+        // Without MODE_CREATE, READ_ONLY / WRITE_ONLY / READ_WRITE all require the file to exist.
+        if ((mode & MODE_CREATE) == 0 && !file.exists()) throw new java.io.FileNotFoundException(file.getPath());
         return new ParcelFileDescriptor(file);
     }
 
@@ -26,11 +29,18 @@ public class ParcelFileDescriptor implements java.io.Closeable {
     public File file() { return file; }
 
     public synchronized int getFd() {
+        if (closed) throw new IllegalStateException("Already closed");
         if (fd < 0) { fd = NEXT.getAndIncrement(); OPEN.put(fd, this); }
         return fd;
     }
 
     public int detachFd() { return getFd(); }
 
-    @Override public synchronized void close() { if (fd >= 0) OPEN.remove(fd); }
+    @Override public synchronized void close() {
+        closed = true;
+        if (fd >= 0) {
+            OPEN.remove(fd);
+            fd = -1;
+        }
+    }
 }

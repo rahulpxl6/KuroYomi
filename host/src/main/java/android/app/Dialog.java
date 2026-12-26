@@ -21,20 +21,24 @@ public class Dialog implements DialogInterface {
 
     public Context getContext() { return context; }
     public Window getWindow() { return window; }
-    public void setContentView(View view) { content.removeAllViews(); content.addView(view); }
-    public void setContentView(View view, ViewGroup.LayoutParams params) { content.removeAllViews(); content.addView(view, params); }
+    public synchronized void setContentView(View view) { content.removeAllViews(); if (view != null) content.addView(view); }
+    public synchronized void setContentView(View view, ViewGroup.LayoutParams params) { content.removeAllViews(); if (view != null) content.addView(view, params); }
     public void setCancelable(boolean flag) {}
     public void setCanceledOnTouchOutside(boolean cancel) {}
-    public void setOnCancelListener(OnCancelListener l) { onCancel = l; }
-    public void setOnDismissListener(OnDismissListener l) { onDismiss = l; }
+    public synchronized void setOnCancelListener(OnCancelListener l) { onCancel = l; }
+    public synchronized void setOnDismissListener(OnDismissListener l) { onDismiss = l; }
     /** A dialog holding a WebView (a captcha to tap) is shown in the app's browser window. */
     public void show() {
-        if (showing) return;
-        showing = true;
-        // A Presentation draws an extension's offscreen page, never anything for the user.
-        if (this instanceof Presentation) return;
-        android.webkit.WebView view = findWebView(content);
-        if (view != null) yomi.host.WebViews.INSTANCE.present(view, this);
+        android.webkit.WebView toPresent = null;
+        synchronized (this) {
+            if (showing) return;
+            showing = true;
+            // A Presentation draws an extension's offscreen page, never anything for the user.
+            if (!(this instanceof Presentation)) {
+                toPresent = findWebView(content);
+            }
+        }
+        if (toPresent != null) yomi.host.WebViews.INSTANCE.present(toPresent, this);
     }
 
     private static android.webkit.WebView findWebView(View v) {
@@ -45,13 +49,28 @@ public class Dialog implements DialogInterface {
         }
         return null;
     }
-    public boolean isShowing() { return showing; }
-    public void hide() { showing = false; }
-    @Override public void cancel() { if (onCancel != null) onCancel.onCancel(this); dismiss(); }
+    public synchronized boolean isShowing() { return showing; }
+    public synchronized void hide() { showing = false; }
+    @Override public void cancel() {
+        OnCancelListener listener;
+        synchronized (this) {
+            if (!showing) return;
+            listener = onCancel;
+        }
+        try {
+            if (listener != null) listener.onCancel(this);
+        } finally {
+            dismiss();
+        }
+    }
     @Override public void dismiss() {
-        if (!showing) return;
-        showing = false;
+        OnDismissListener listener;
+        synchronized (this) {
+            if (!showing) return;
+            showing = false;
+            listener = onDismiss;
+        }
         yomi.host.WebViews.INSTANCE.dismissed(this);
-        if (onDismiss != null) onDismiss.onDismiss(this);
+        if (listener != null) listener.onDismiss(this);
     }
 }

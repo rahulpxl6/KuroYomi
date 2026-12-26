@@ -15,9 +15,13 @@ public class HandlerThread extends Thread {
 
     public Looper getLooper() {
         if (!isAlive()) return null;
+        boolean interrupted = false;
         synchronized (this) {
-            while (isAlive() && looper == null) try { wait(); } catch (InterruptedException ignored) {}
+            while (isAlive() && looper == null) {
+                try { wait(); } catch (InterruptedException ignored) { interrupted = true; }
+            }
         }
+        if (interrupted) Thread.currentThread().interrupt();
         return looper;
     }
 

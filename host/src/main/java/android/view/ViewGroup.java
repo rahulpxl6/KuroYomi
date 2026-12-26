@@ -11,9 +11,18 @@ public class ViewGroup extends View implements ViewParent {
     public ViewGroup() { super(); }
     public ViewGroup(Context context) { super(context); }
 
-    public void addView(View child) { addView(child, child.getLayoutParams()); }
+    public void addView(View child) {
+        if (child == null) throw new IllegalArgumentException("Cannot add a null child view to a ViewGroup");
+        addView(child, child.getLayoutParams());
+    }
     public void addView(View child, LayoutParams params) {
-        if (child.parent instanceof ViewGroup g && g != this) g.removeView(child);
+        if (child == null) throw new IllegalArgumentException("Cannot add a null child view to a ViewGroup");
+        if (child == this) throw new IllegalArgumentException("Cannot add a ViewGroup to itself");
+        if (child.parent == this || children.contains(child)) {
+            if (params != null) child.setLayoutParams(params);
+            return;
+        }
+        if (child.parent instanceof ViewGroup g) g.removeView(child);
         if (params != null) child.setLayoutParams(params);
         child.parent = this;
         children.add(child);
@@ -21,13 +30,13 @@ public class ViewGroup extends View implements ViewParent {
     }
     public void addView(View child, int width, int height) { addView(child, new LayoutParams(width, height)); }
     public void removeView(View child) {
-        if (!children.remove(child)) return;
+        if (child == null || !children.remove(child)) return;
         child.parent = null;
         if (listener != null) listener.onChildViewRemoved(this, child);
     }
     public void removeAllViews() { for (View v : new ArrayList<>(children)) removeView(v); }
     public int getChildCount() { return children.size(); }
-    public View getChildAt(int i) { return children.get(i); }
+    public View getChildAt(int i) { return (i < 0 || i >= children.size()) ? null : children.get(i); }
     public void setOnHierarchyChangeListener(OnHierarchyChangeListener l) { listener = l; }
 
     public interface OnHierarchyChangeListener {

@@ -16,16 +16,29 @@ public final class ImageDecoder implements AutoCloseable {
 
     /** The image once, then null. */
     public Frame decodeNext() {
-        if (image == null) return null;
+        if (image == null || image.isRecycled()) return null;
         Bitmap b = image;
         image = null;
-        ByteBuffer pixels = ByteBuffer.allocate(b.getWidth() * b.getHeight() * 4);
-        b.copyPixelsToBuffer(pixels);
-        pixels.flip();
-        return new Frame(b.getWidth(), b.getHeight(), pixels);
+        try {
+            long bytes = (long) b.getWidth() * (long) b.getHeight() * 4L;
+            if (bytes <= 0L || bytes > Integer.MAX_VALUE) {
+                throw new IllegalStateException("Decoded frame too large: " + b.getWidth() + "x" + b.getHeight());
+            }
+            ByteBuffer pixels = ByteBuffer.allocate((int) bytes);
+            b.copyPixelsToBuffer(pixels);
+            pixels.flip();
+            return new Frame(b.getWidth(), b.getHeight(), pixels);
+        } finally {
+            b.recycle();
+        }
     }
 
-    @Override public void close() { image = null; }
+    @Override public void close() {
+        if (image != null) {
+            image.recycle();
+            image = null;
+        }
+    }
 
     public static final class Frame {
         private final int width, height;
@@ -40,11 +53,13 @@ public final class ImageDecoder implements AutoCloseable {
         private Companion() {}
 
         public ImageDecoder open(InputStream stream, boolean cropBorders) {
+            if (stream == null) return null;
             Bitmap b = BitmapFactory.decodeStream(stream);
             return b == null ? null : new ImageDecoder(b);
         }
 
         public static ImageDecoder open$default(Companion c, InputStream stream, boolean cropBorders, int mask, Object unused) {
+            if (c == null) return null;
             if ((mask & 2) != 0) cropBorders = false;
             return c.open(stream, cropBorders);
         }

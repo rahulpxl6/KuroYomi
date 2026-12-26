@@ -21,11 +21,24 @@ public class StaticLayout extends Layout {
     }
 
     public StaticLayout(CharSequence source, int start, int end, TextPaint paint, int width, Alignment align, float spacingMult, float spacingAdd, boolean includePad) {
+        if (source == null) throw new NullPointerException("source is null");
+        if (paint == null) throw new NullPointerException("paint is null");
+        if (start < 0 || end < start || end > source.length()) {
+            throw new IndexOutOfBoundsException("start=" + start + " end=" + end + " length=" + source.length());
+        }
         this.paint = paint;
-        this.width = width;
+        this.width = Math.max(0, width);
         this.align = align == null ? Alignment.ALIGN_NORMAL : align;
         lineHeight = paint.getFontSpacing() * spacingMult + spacingAdd;
         for (String para : source.subSequence(start, end).toString().split("\n", -1)) wrap(para);
+        if (lines.isEmpty()) lines.add("");
+    }
+
+    private StaticLayout(CharSequence source, int start, int end, TextPaint paint, int width, Alignment align, float spacingMult, float spacingAdd, boolean includePad, int maxLines) {
+        this(source, start, end, paint, width, align, spacingMult, spacingAdd, includePad);
+        if (maxLines >= 0 && lines.size() > maxLines) {
+            lines.subList(maxLines, lines.size()).clear();
+        }
     }
 
     private void wrap(String para) {
@@ -36,15 +49,30 @@ public class StaticLayout extends Layout {
         int from = breaks.first();
         for (int to = breaks.next(); to != java.text.BreakIterator.DONE; from = to, to = breaks.next()) {
             String word = para.substring(from, to);
-            if (paint.measureText(line + word.stripTrailing()) <= width || line.length() == 0 && paint.measureText(word.stripTrailing()) <= width) {
+            String candidate = line.toString() + word.stripTrailing();
+            if (paint.measureText(candidate) <= width) {
                 line.append(word);
                 continue;
             }
-            if (line.length() > 0) { lines.add(line.toString().stripTrailing()); line.setLength(0); }
-            // A word on its own still too wide goes character by character.
-            for (int i = 0; i < word.length(); i++) {
-                if (line.length() > 0 && paint.measureText(line.toString() + word.charAt(i)) > width) { lines.add(line.toString()); line.setLength(0); }
-                line.append(word.charAt(i));
+            if (line.length() > 0) {
+                lines.add(line.toString().stripTrailing());
+                line.setLength(0);
+            }
+            if (paint.measureText(word.stripTrailing()) <= width) {
+                line.append(word);
+                continue;
+            }
+            // A word on its own still too wide goes code point by code point (never splitting UTF-16 surrogates).
+            for (int i = 0; i < word.length(); ) {
+                int cp = word.codePointAt(i);
+                int count = Character.charCount(cp);
+                String glyph = word.substring(i, i + count);
+                if (line.length() > 0 && paint.measureText(line.toString() + glyph) > width) {
+                    lines.add(line.toString());
+                    line.setLength(0);
+                }
+                line.append(glyph);
+                i += count;
             }
         }
         lines.add(line.toString().stripTrailing());
@@ -60,16 +88,20 @@ public class StaticLayout extends Layout {
 
     /** Lines start at (0, 0) in the canvas's current transform, as on Android. */
     @Override public void draw(Canvas canvas) {
+        if (canvas == null) return;
         float ascent = -paint.getFontMetrics().ascent;
         var saved = paint.getTextAlign();
         paint.setTextAlign(android.graphics.Paint.Align.LEFT);
-        for (int i = 0; i < lines.size(); i++) {
-            String s = lines.get(i);
-            float w = paint.measureText(s);
-            float x = switch (align) { case ALIGN_CENTER -> (width - w) / 2; case ALIGN_OPPOSITE -> width - w; default -> 0; };
-            canvas.drawText(s, x, i * lineHeight + ascent, paint);
+        try {
+            for (int i = 0; i < lines.size(); i++) {
+                String s = lines.get(i);
+                float w = paint.measureText(s);
+                float x = switch (align) { case ALIGN_CENTER -> (width - w) / 2; case ALIGN_OPPOSITE -> width - w; default -> 0; };
+                canvas.drawText(s, x, i * lineHeight + ascent, paint);
+            }
+        } finally {
+            paint.setTextAlign(saved);
         }
-        paint.setTextAlign(saved);
     }
 
     public static final class Builder {
@@ -79,6 +111,7 @@ public class StaticLayout extends Layout {
         private Alignment align = Alignment.ALIGN_NORMAL;
         private float mult = 1, add;
         private boolean includePad = true;
+        private int maxLines = Integer.MAX_VALUE;
 
         private Builder(CharSequence text, int start, int end, TextPaint paint, int width) {
             this.text = text; this.start = start; this.end = end; this.paint = paint; this.width = width;
@@ -90,9 +123,9 @@ public class StaticLayout extends Layout {
         public Builder setIncludePad(boolean pad) { includePad = pad; return this; }
         public Builder setBreakStrategy(int strategy) { return this; }
         public Builder setHyphenationFrequency(int frequency) { return this; }
-        public Builder setMaxLines(int max) { return this; }
+        public Builder setMaxLines(int max) { maxLines = max; return this; }
         public Builder setEllipsize(Object where) { return this; }
         public Builder setTextDirection(Object dir) { return this; }
-        public StaticLayout build() { return new StaticLayout(text, start, end, paint, width, align, mult, add, includePad); }
+        public StaticLayout build() { return new StaticLayout(text, start, end, paint, width, align, mult, add, includePad, maxLines); }
     }
 }

@@ -10,23 +10,38 @@ public class Handler {
         looper = l;
     }
 
-    public Handler(Looper looper) { this.looper = looper; }
+    public Handler(Looper looper) {
+        if (looper == null) throw new NullPointerException("looper is null");
+        this.looper = looper;
+    }
 
     public final Looper getLooper() { return looper; }
 
-    public final boolean post(Runnable r) { return postAtTime(r, SystemClock.uptimeMillis()); }
+    public final boolean post(Runnable r) { return postAtTime(r, null, SystemClock.uptimeMillis()); }
 
-    public final boolean postDelayed(Runnable r, long delayMillis) { return postAtTime(r, SystemClock.uptimeMillis() + Math.max(0, delayMillis)); }
+    public final boolean postDelayed(Runnable r, long delayMillis) { return postDelayed(r, null, delayMillis); }
 
-    public final boolean postDelayed(Runnable r, Object token, long delayMillis) { return postDelayed(r, delayMillis); }
+    public final boolean postDelayed(Runnable r, Object token, long delayMillis) {
+        long now = SystemClock.uptimeMillis();
+        long d = Math.max(0L, delayMillis);
+        long when = d > Long.MAX_VALUE - now ? Long.MAX_VALUE : now + d;
+        return postAtTime(r, token, when);
+    }
 
-    public final boolean postAtTime(Runnable r, long uptimeMillis) { return looper.enqueue(new Looper.Task(uptimeMillis, 0, r, this)); }
+    public final boolean postAtTime(Runnable r, long uptimeMillis) { return postAtTime(r, null, uptimeMillis); }
 
-    public final boolean postAtFrontOfQueue(Runnable r) { return postAtTime(r, 0); }
+    public final boolean postAtTime(Runnable r, Object token, long uptimeMillis) {
+        if (r == null) return false;
+        return looper.enqueue(new Looper.Task(uptimeMillis, 0, r, this, token));
+    }
 
-    public final void removeCallbacks(Runnable r) { looper.remove(this, r); }
+    public final boolean postAtFrontOfQueue(Runnable r) { return postAtTime(r, null, 0L); }
 
-    public final void removeCallbacksAndMessages(Object token) { looper.remove(this, null); }
+    public final void removeCallbacks(Runnable r) { looper.remove(this, r, null); }
+
+    public final void removeCallbacks(Runnable r, Object token) { looper.remove(this, r, token); }
+
+    public final void removeCallbacksAndMessages(Object token) { looper.remove(this, null, token); }
 
     public final boolean hasCallbacks(Runnable r) { return looper.has(this, r); }
 

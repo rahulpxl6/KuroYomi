@@ -12,7 +12,7 @@ public abstract class BreakIterator {
     public abstract int next();
     public abstract int current();
     public abstract void setText(CharacterIterator text);
-    public void setText(String text) { setText(new java.text.StringCharacterIterator(text)); }
+    public void setText(String text) { setText(new java.text.StringCharacterIterator(text == null ? "" : text)); }
     public int getRuleStatus() { return WORD_NONE; }
 
     private static BreakIterator of(java.text.BreakIterator java, boolean words) {
@@ -23,6 +23,12 @@ public abstract class BreakIterator {
             @Override public int next() { prev = java.current(); return java.next(); }
             @Override public int current() { return java.current(); }
             @Override public void setText(CharacterIterator it) {
+                prev = 0;
+                if (it == null) {
+                    text = "";
+                    java.setText("");
+                    return;
+                }
                 StringBuilder b = new StringBuilder();
                 for (char c = it.first(); c != CharacterIterator.DONE; c = it.next()) b.append(c);
                 text = b.toString();
@@ -30,7 +36,7 @@ public abstract class BreakIterator {
             }
             @Override public int getRuleStatus() {
                 int end = java.current();
-                if (!words || end <= prev || end > text.length()) return WORD_NONE;
+                if (!words || prev < 0 || end <= prev || end > text.length()) return WORD_NONE;
                 String s = text.substring(prev, end);
                 int c = s.codePointAt(0);
                 if (Character.isDigit(c)) return WORD_NUMBER;

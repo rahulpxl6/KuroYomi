@@ -5,7 +5,10 @@ public class ColorMatrix {
     final float[] m = { 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0 };
     public ColorMatrix() {}
     public ColorMatrix(float[] src) { set(src); }
-    public void set(float[] src) { System.arraycopy(src, 0, m, 0, 20); }
+    public void set(float[] src) {
+        if (src == null || src.length < 20) throw new IllegalArgumentException("ColorMatrix requires 20 floats");
+        System.arraycopy(src, 0, m, 0, 20);
+    }
     public float[] getArray() { return m; }
     public void setSaturation(float sat) {
         float i = 1 - sat, r = 0.213f * i, g = 0.715f * i, b = 0.072f * i;
@@ -21,5 +24,9 @@ public class ColorMatrix {
         return na << 24 | nr << 16 | ng << 8 | nb;
     }
 
-    private static int clamp(float v) { return v < 0 ? 0 : v > 255 ? 255 : (int) v; }
+    private static int clamp(float v) {
+        if (Float.isNaN(v) || v <= 0f) return 0;
+        if (v >= 255f) return 255;
+        return Math.round(v);
+    }
 }

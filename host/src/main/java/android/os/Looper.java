@@ -8,8 +8,10 @@ public final class Looper {
     private static volatile Looper main;
 
     static final class Task implements Comparable<Task> {
-        final long when; final long seq; final Runnable r; final Handler h;
-        Task(long when, long seq, Runnable r, Handler h) { this.when = when; this.seq = seq; this.r = r; this.h = h; }
+        final long when; final long seq; final Runnable r; final Handler h; final Object token;
+        Task(long when, long seq, Runnable r, Handler h, Object token) {
+            this.when = when; this.seq = seq; this.r = r; this.h = h; this.token = token;
+        }
         public int compareTo(Task o) { return when != o.when ? Long.compare(when, o.when) : Long.compare(seq, o.seq); }
     }
 
@@ -38,7 +40,14 @@ public final class Looper {
             t.setDaemon(true);
             t.start();
             synchronized (made) {
-                while (made[0] == null) try { made.wait(); } catch (InterruptedException e) { throw new RuntimeException(e); }
+                while (made[0] == null) {
+                    try {
+                        made.wait();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new RuntimeException(e);
+                    }
+                }
             }
             main = made[0];
         }
@@ -51,13 +60,13 @@ public final class Looper {
 
     synchronized boolean enqueue(Task t) {
         if (quitting) return false;
-        queue.add(new Task(t.when, seq++, t.r, t.h));
+        queue.add(new Task(t.when, seq++, t.r, t.h, t.token));
         notifyAll();
         return true;
     }
 
-    synchronized void remove(Handler h, Runnable r) {
-        queue.removeIf(t -> t.h == h && (r == null || t.r == r));
+    synchronized void remove(Handler h, Runnable r, Object token) {
+        queue.removeIf(t -> t.h == h && (r == null || t.r == r) && (token == null || t.token == token));
     }
 
     synchronized boolean has(Handler h, Runnable r) {
@@ -76,8 +85,18 @@ public final class Looper {
                     Task head = me.queue.peek();
                     long now = SystemClock.uptimeMillis();
                     if (head != null && head.when <= now) { next = me.queue.poll(); break; }
-                    try { if (head == null) me.wait(); else me.wait(Math.max(1, head.when - now)); }
-                    catch (InterruptedException e) { return; }
+                    if (me.quitting) {
+                        // quitSafely(): drop future delayed tasks after draining already-due tasks.
+                        me.queue.clear();
+                        return;
+                    }
+                    try {
+                        if (head == null) me.wait();
+                        else me.wait(Math.max(1L, head.when - now));
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
                 }
             }
             try { next.r.run(); }
@@ -87,7 +106,12 @@ public final class Looper {
 
     private boolean quitNow;
 
-    public synchronized void quit() { quitting = true; quitNow = true; notifyAll(); }
+    public synchronized void quit() { quitting = true; quitNow = true; queue.clear(); notifyAll(); }
 
-    public synchronized void quitSafely() { quitting = true; notifyAll(); }
+    public synchronized void quitSafely() {
+        quitting = true;
+        long now = SystemClock.uptimeMillis();
+        queue.removeIf(t -> t.when > now);
+        notifyAll();
+    }
 }
