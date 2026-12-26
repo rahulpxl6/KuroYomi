@@ -1,0 +1,1269 @@
+use super::history::{clear_all_progress, clear_progress_for, restore_progress_entries, restore_removed, take_progress};
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn add_matches_normalized_titles_or_a_nonzero_media_id_on_the_same_tracker() {
+        let mut s = Series::new("a".into(), "A".into(), json!({"url":"/one","title":"Moon: Rise!"}));
+        let key = Series::title_key("MOON-rise");
+        assert!(!s.matches_add("b", "/one", &key, &[]));
+        s.in_library = true;
+        assert!(s.matches_add("b", "/one", &key, &[]));
+        assert!(!s.matches_add("a", "/one", &key, &[]));
+        let track = |tracker, media_id| Track { tracker, media_id, ..Default::default() };
+        s.tracks = vec![track(1, 42), track(2, 0)];
+        assert!(s.matches_add("b", "/two", "other", &[track(1, 42)]));
+        assert!(!s.matches_add("b", "/two", "other", &[track(2, 42), track(2, 0)]));
+    }
+
+    #[test]
+    fn duplicate_marks_respect_languages_parts_fractions_and_manual_unread() {
+        let mut s = Series::new("a".into(), "A".into(), json!({"url":"/one"}));
+        let chapter = |url, group, n| json!({"url":url, "scanlator":group, "chapterNumber":n});
+        s.chapters = Arc::new(vec![
+            chapter("a", "[en] A", 2.5), chapter("b", "[en] B", 2.5), chapter("c", "[fr] C", 2.5),
+            chapter("d", "[en] A", 2.), chapter("e", "[en] B", 2.), chapter("f", "[en] B", 2.),
+            chapter("g", "[en] A", -1.), chapter("h", "[en] B", -1.),
+        ]);
+        s.mark_chapters(&["a".into()], true, false);
+        assert_eq!(s.marks.len(), 1);
+        s.mark_chapters(&["a".into(), "d".into(), "g".into()], true, true);
+        assert_eq!(s.read_flags(&s.chapters), [true, true, false, true, false, false, true, false]);
+        s.mark_chapters(&["a".into()], false, true);
+        assert!(s.marks["b"]);
+        assert!(!s.marks["a"]);
+    }
+
+    #[test]
+    fn relative_times() {
+        let now = 1_763_337_600_000;
+        assert_eq!(ago(now - 30_000, now), "just now");
+        assert_eq!(ago(now - 5 * 60_000, now), "5 min ago");
+        assert_eq!(ago(now - 3 * 3_600_000, now), "3 h ago");
+        assert_eq!(ago(now - 30 * 3_600_000, now), "Yesterday");
+        assert_eq!(ago(now - 4 * 86_400_000, now), "4 days ago");
+        assert_eq!(ago(now - 40 * 86_400_000, now), "2025-10-08");
+    }
+
+    #[test]
+    fn continue_reading_never_falls_back_to_an_older_chapter() {
+        let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
+        s.chapters = Arc::new((0..4).rev().map(|i| json!({ "url": format!("/c{i}") })).collect());
+        let all = s.chapters.to_vec();
+        let some = vec![all[0].clone(), all[3].clone()]; // c3 and c0
+        assert_eq!(s.resume_at(&all), Some((3, 0)));
+        s.progress = Some(Progress { chapter_url: "/c1".into(), chapter_name: "".into(), page: 5, pages: 9, at: 0 });
+        assert_eq!(s.resume_at(&all), Some((2, 5)));
+        assert_eq!(s.resume_at(&some), Some((0, 0)));
+        assert_eq!(s.resume_at(&all[3..]), None);
+        s.mark(&["/c3".into()], true);
+        assert_eq!(s.resume_at(&some), None);
+    }
+
+    #[test]
+    fn read_number_survives_unnumbered_and_hidden_chapters() {
+        let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
+        s.chapters = Arc::new((0..5).rev().map(|i| json!({ "url": format!("/c{i}"), "chapterNumber": -1.0 })).collect());
+        s.mark(&["/c0".into(), "/c1".into()], true);
+        s.progress = Some(Progress { chapter_url: "/c2".into(), chapter_name: "".into(), page: 0, pages: 2, at: 0 });
+        assert_eq!(s.read_number(), 2.);
+        Arc::make_mut(&mut s.chapters)[3] = json!({ "url": "/c1", "chapterNumber": -1.0, "name": "Chapter 7" });
+        assert_eq!(s.read_number(), 7.);
+        s.marks.clear();
+        s.progress = Some(Progress { chapter_url: "/gone".into(), chapter_name: "Ch. 9".into(), page: 1, pages: 2, at: 0 });
+        assert_eq!(s.read_number(), 9.);
+    }
+
+    #[test]
+    fn unread_counts_chapters_newer_than_the_latest_read() {
+        let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
+        s.in_library = true;
+        s.chapters = Arc::new((0..5).rev().map(|i| json!({ "url": format!("/c{i}") })).collect());
+        assert_eq!(s.unread(), 0);
+        s.mark(&["/c1".into()], true);
+        s.progress = Some(Progress { chapter_url: "/c1".into(), chapter_name: "".into(), page: 0, pages: 2, at: 0 });
+        assert_eq!(s.unread(), 3); // c4, c3, c2
+        assert_eq!(s.read_fraction(), Some(0.2));
+        assert!(!s.caught_up());
+        s.mark(&["/c0".into(), "/c2".into(), "/c3".into(), "/c4".into()], true);
+        s.progress = Some(Progress { chapter_url: "/c4".into(), chapter_name: "".into(), page: 1, pages: 2, at: 0 });
+        assert!(s.caught_up());
+    }
+
+    #[test]
+    fn server_categories_take_over_their_numbers() {
+        let mut store = Store::load(std::env::temp_dir().join("nano-no-such-library.json"));
+
+        let cat = |id: i64, name: &str, order: i64, uid: i64| Category {
+            id,
+            name: name.into(),
+            order,
+            flags: 0,
+            uid,
+            version: 1,
+            modified: 1,
+        };
+
+        store.data.categories = vec![
+            cat(1, "Reading", 1, 11),
+            cat(2, "Plan", 2, 22),
+        ];
+
+        let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
+        s.categories = vec![2]; // Plan's internal ID
+        store.data.series.push(s);
+
+        // The phone has Reading at 2 and a new Done at 3.
+        store.take_categories(
+            vec![cat(0, "reading", 2, 33), cat(0, "Done", 3, 44)],
+            Some(&[]),
+        );
+
+        let reading = store.data.categories.iter()
+            .find(|c| c.name.eq_ignore_ascii_case("Reading"))
+            .unwrap();
+
+        assert_eq!(reading.order, 2);
+
+        let plan = store.data.categories.iter()
+            .find(|c| c.name.eq_ignore_ascii_case("Plan"))
+            .unwrap();
+
+        assert!(plan.order != 2 && plan.order != 3, "Plan moved out of the way");
+
+        // Its ID stays the same, even though its order changed.
+        assert_eq!(store.data.series[0].categories, [plan.id]);
+
+        let done = store.data.categories.iter()
+            .find(|c| c.name.eq_ignore_ascii_case("Done"))
+            .unwrap();
+
+        assert_eq!(done.order, 3);
+        assert!(store.categories_changed(), "the move gets sent");
+    }
+
+    #[test]
+    fn deleting_a_category_clears_its_nsfw_mark() {
+        let mut store = Store::load(std::env::temp_dir().join("nano-no-such-library.json"));
+        let cat = |name: &str, order: i64| Category {
+            id: order + 1,
+            name: name.into(),
+            order,
+            flags: 0,
+            uid: order,
+            version: 1,
+            modified: 1,
+        };
+        store.data.categories = vec![cat("Reading", 1), cat("Spicy", 2)];
+        store.data.prefs.nsfw_categories = vec![2];
+        store.data.prefs.start_on = "2".into();
+        store.drop_category(2);
+        assert!(store.data.prefs.nsfw_categories.is_empty());
+        assert!(store.data.prefs.start_on.is_empty());
+        // The next category gets number 2 again and starts unmarked.
+        let order = store
+            .data
+            .categories
+            .iter()
+            .map(|c| c.order)
+            .max()
+            .map_or(1, |o| o + 1);
+        assert!(!store.data.prefs.nsfw_categories.contains(&order));
+    }
+
+    fn cat(id: i64, name: &str, order: i64, uid: i64, version: i64) -> Category {
+        Category { id, name: name.into(), order, flags: 0, uid, version, modified: 1 }
+    }
+
+    fn two_categories() -> Store {
+        let mut store = Store::load(std::env::temp_dir().join("nano-no-such-library.json"));
+        store.data.categories = vec![cat(1, "Reading", 1, 11, 1), cat(2, "Done", 2, 22, 1)];
+        store
+    }
+
+    #[test]
+    fn a_deleted_category_waits_for_the_server_by_uid_and_stays_gone() {
+        let mut store = two_categories();
+        store.drop_category(2);
+        assert_eq!(store.deleted_category_uids(), [22]);
+        // Not sent yet
+        store.take_categories(vec![cat(0, "Reading", 1, 11, 1), cat(0, "Done", 2, 22, 1)], None);
+        assert_eq!(store.data.categories.len(), 1, "not brought back");
+        let sent = store.categories();
+        store.categories_sent(&sent, &[22]);
+        assert!(store.deleted_category_uids().is_empty());
+        assert!(!store.categories_changed());
+    }
+
+    #[test]
+    fn a_deletion_sent_while_another_was_made_keeps_the_new_one() {
+        let mut store = two_categories();
+        store.drop_category(2);
+        let (sent, deleted) = (store.categories(), store.deleted_category_uids());
+        store.drop_category(1);
+        store.categories_sent(&sent, &deleted);
+        assert_eq!(store.deleted_category_uids(), [11]);
+        assert!(store.categories_changed(), "the second deletion still has to go");
+    }
+
+    #[test]
+    fn a_category_made_again_takes_nothing_from_the_one_it_replaced() {
+        let mut store = two_categories();
+        store.drop_category(2);
+        store.data.categories.push(cat(3, "Done", 2, 33, 1));
+        // The server still has the old Done
+        let mut old = cat(0, "Done", 2, 22, 9);
+        old.flags = 5;
+        store.take_categories(vec![cat(0, "Reading", 1, 11, 1), old], None);
+        let done = store.data.categories.iter().find(|c| c.name == "Done").unwrap();
+        assert_eq!((done.uid, done.flags, done.version), (33, 0, 1));
+    }
+
+    #[test]
+    fn a_category_deleted_on_the_phone_goes_from_here_and_from_its_series() {
+        let mut store = two_categories();
+        let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
+        s.categories = vec![1, 2];
+        let mut meta = crate::sync::Meta::default();
+        meta.sent.categories = vec![1, 2];
+        meta.sent.category_orders = vec![1, 2];
+        s.sync = Some(meta);
+        store.data.series.push(s);
+        store.data.prefs.nsfw_categories = vec![2];
+        store.take_categories(vec![cat(0, "Reading", 1, 11, 1)], None);
+        assert_eq!(store.data.categories.len(), 1);
+        let s = &store.data.series[0];
+        assert_eq!(s.categories, [1]);
+        let sent = &s.sync.as_ref().unwrap().sent;
+        assert_eq!((sent.categories.clone(), sent.category_orders.clone()), (vec![1], vec![1]), "so the series isn't sent again for it");
+        assert!(store.data.prefs.nsfw_categories.is_empty());
+        assert!(!store.categories_changed());
+    }
+
+    #[test]
+    fn only_what_a_merge_carried_can_be_dropped_by_its_answer() {
+        let mut store = two_categories();
+        let sent = store.categories();
+        // Made while the merge was on its way
+        store.data.categories.push(cat(3, "Plan", 3, 33, 1));
+        store.take_categories(vec![cat(0, "Reading", 1, 11, 1)], Some(&sent));
+        let names: Vec<_> = store.categories().into_iter().map(|c| c.name).collect();
+        assert_eq!(names, ["Reading", "Plan"]);
+    }
+
+    #[test]
+    fn a_snapshot_keeps_categories_that_have_not_been_sent_yet() {
+        let mut store = two_categories();
+        store.data.categories_changed = true;
+        store.take_categories(vec![cat(0, "Reading", 1, 11, 1)], None);
+        assert_eq!(store.data.categories.len(), 2);
+    }
+
+    #[test]
+    fn a_rename_on_the_phone_is_the_same_category() {
+        let mut store = two_categories();
+        store.take_categories(vec![cat(0, "Now reading", 1, 11, 2), cat(0, "Done", 2, 22, 1)], None);
+        let names: Vec<_> = store.data.categories.iter().map(|c| (c.id, c.name.as_str(), c.uid)).collect();
+        assert_eq!(names, [(1, "Now reading", 11), (2, "Done", 22)]);
+        assert!(!store.categories_changed());
+    }
+
+    #[test]
+    fn two_categories_swapped_on_the_phone_are_taken_without_sending_them_back() {
+        let mut store = two_categories();
+        let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
+        s.categories = vec![1];
+        let mut meta = crate::sync::Meta::default();
+        meta.sent.categories = vec![1];
+        meta.sent.category_orders = vec![1];
+        s.sync = Some(meta);
+        store.data.series.push(s);
+        store.take_categories(vec![cat(0, "Reading", 2, 11, 2), cat(0, "Done", 1, 22, 2)], None);
+        let orders: Vec<_> = store.categories().into_iter().map(|c| (c.name, c.order, c.version)).collect();
+        assert_eq!(orders, [("Done".to_string(), 1, 2), ("Reading".to_string(), 2, 2)]);
+        assert!(!store.categories_changed(), "nothing here changed");
+        assert_eq!(store.data.series[0].sync.as_ref().unwrap().sent.category_orders, [2], "the series is where the server has it");
+    }
+
+    #[test]
+    fn a_category_only_here_that_clashes_moves_up() {
+        let mut store = two_categories();
+        store.data.categories.push(cat(3, "Plan", 3, 33, 1));
+        // The phone put a new one at Plan's number
+        store.take_categories(vec![cat(0, "Reading", 1, 11, 1), cat(0, "Done", 2, 22, 1), cat(0, "Later", 3, 44, 1)], Some(&[]));
+        let orders: Vec<_> = store.categories().into_iter().map(|c| (c.name, c.order)).collect();
+        assert_eq!(orders, [("Reading".to_string(), 1), ("Done".to_string(), 2), ("Later".to_string(), 3), ("Plan".to_string(), 4)]);
+        assert!(store.categories_changed(), "the move gets sent");
+    }
+
+    #[test]
+    fn marks_determine_read_state_independently_of_progress() {
+        let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
+        s.chapters = Arc::new((0..5).rev().map(|i| json!({ "url": format!("/c{i}") })).collect());
+        s.mark(&["/c1".into(), "/c0".into()], true);
+        s.progress = Some(Progress { chapter_url: "/c2".into(), chapter_name: "".into(), page: 0, pages: 4, at: 0 });
+        assert_eq!(s.read_flags(&s.chapters), [false, false, false, true, true]); // c4 c3 c2 c1 c0
+        assert_eq!(s.unread(), 3);
+        s.mark(&["/c4".into(), "/c3".into()], true);
+        s.mark(&["/c0".into()], false);
+        assert_eq!(s.read_flags(&s.chapters), [true, true, false, true, false]);
+        assert_eq!(s.new_flags(&s.chapters), [false, false, false, false, true]);
+        assert_eq!(s.unread(), 1);
+        assert!(!s.caught_up());
+        s.mark(&["/c2".into(), "/c0".into()], true);
+        assert!(s.caught_up());
+        s.toggle_bookmark("/c3");
+        assert!(s.bookmarks.contains("/c3"));
+        s.toggle_bookmark("/c3");
+        assert!(s.bookmarks.is_empty());
+    }
+
+    #[test]
+    fn chapters_are_marked_independently() {
+        let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
+        s.in_library = true;
+        s.chapters = Arc::new((1..=10).rev().map(|i| json!({ "url": format!("/c{i}"), "chapterNumber": i as f64 })).collect());
+
+        // Jumping to chapter 10 and finishing it marks only chapter 10 read.
+        s.mark(&["/c10".into()], true);
+        s.progress = Some(Progress { chapter_url: "/c10".into(), chapter_name: "Ch. 10".into(), page: 9, pages: 10, at: 100 });
+        assert!(s.read_flags(&s.chapters)[0]);
+        assert!(s.read_flags(&s.chapters)[1..].iter().all(|r| !*r));
+        assert_eq!(s.unread(), 0);
+        assert!(!s.caught_up());
+
+        // Going back to chapter 5 and finishing it marks chapter 5 without clearing chapter 10.
+        s.mark(&["/c5".into()], true);
+        s.progress = Some(Progress { chapter_url: "/c5".into(), chapter_name: "Ch. 5".into(), page: 7, pages: 8, at: 200 });
+        assert_eq!(s.marks.get("/c10"), Some(&true));
+        assert_eq!(s.marks.get("/c5"), Some(&true));
+        assert_eq!(s.marks.get("/c4"), None);
+        assert_eq!(s.read_number(), 10.);
+        assert_eq!(s.read_fraction(), Some(0.2));
+    }
+
+    #[test]
+    fn legacy_progress_migrates_once_to_independent_marks() {
+        let mut s: Series = serde_json::from_value(json!({
+            "source": "1",
+            "source_name": "S",
+            "manga": { "url": "/m" },
+            "in_library": true,
+            "added_at": 0,
+            "chapters": (0..5).rev().map(|i| json!({ "url": format!("/c{i}") })).collect::<Vec<_>>(),
+            "progress": { "chapter_url": "/c2", "chapter_name": "", "page": 1, "pages": 2, "at": 100 },
+            "marks": { "/c0": false }
+        }))
+        .unwrap();
+        assert!(!s.independent_chapters);
+        s.migrate_read_marks();
+        assert!(s.independent_chapters);
+        assert_eq!(s.marks.get("/c2"), Some(&true));
+        assert_eq!(s.marks.get("/c1"), Some(&true));
+        assert_eq!(s.marks.get("/c0"), Some(&false));
+        assert_eq!(s.marks.get("/c3"), None);
+        assert_eq!(s.marks.get("/c4"), None);
+
+        // Second call does not re-migrate if user later marks c1 unread.
+        s.mark(&["/c1".into()], false);
+        s.migrate_read_marks();
+        assert_eq!(s.marks.get("/c1"), Some(&false));
+    }
+
+    #[test]
+    fn gaps_in_the_main_group_are_filled_by_others() {
+        let ch = |url: &str, g: &str, n: f64| json!({ "url": url, "scanlator": g, "chapterNumber": n });
+        let urls = |s: &Series| s.visible().iter().map(|c| c["url"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
+        assert!(s.visible().is_empty());
+        // B starts at 3 and skips 5, and A's 1 was uploaded last
+        s.chapters = Arc::new(vec![
+            ch("/a1", "A", 1.), ch("/b7", "B", 7.), ch("/b6", "B", 6.), ch("/a5", "A", 5.), ch("/c5", "C", 5.), ch("/b4", "B", 4.), ch("/a4", "A", 4.), ch("/b3", "B", 3.), ch("/a2", "A", 2.), ch("/bx", "B", -1.),
+        ]);
+        assert_eq!(urls(&s), ["/b7", "/b6", "/a5", "/b4", "/b3", "/a2", "/a1", "/bx"]);
+
+        // Reading a filled gap doesn't switch the main group
+        s.mark(&["/a1".into(), "/a2".into(), "/b3".into(), "/b4".into(), "/bx".into()], true);
+        s.progress = Some(Progress { chapter_url: "/a5".into(), chapter_name: "5".into(), page: 0, pages: 9, at: 1 });
+        assert_eq!(urls(&s), ["/b7", "/b6", "/a5", "/b4", "/b3", "/a2", "/a1", "/bx"]);
+        assert_eq!(s.stats().not_read, 3);
+        s.mark(&["/a5".into(), "/b6".into(), "/b7".into()], true);
+        assert!(s.stats().caught_up);
+
+        // The release that was read is the one shown
+        s.mark(&["/b4".into()], false);
+        s.mark(&["/a4".into()], true);
+        assert!(urls(&s).contains(&"/a4".to_string()) && !urls(&s).contains(&"/b4".to_string()));
+
+        // A picked filter is left alone
+        s.scanlators_chosen = true;
+        s.hidden_scanlators = vec!["A".into(), "C".into()];
+        assert_eq!(urls(&s), ["/b7", "/b6", "/b4", "/b3", "/bx"]);
+    }
+
+    #[test]
+    fn gaps_are_not_filled_from_another_language() {
+        let ch = |url: &str, g: &str, n: f64| json!({ "url": url, "scanlator": g, "chapterNumber": n });
+        let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
+        s.chapters = Arc::new(vec![ch("/4", "[es-la] C", 4.), ch("/3", "[en] A", 3.), ch("/2", "[en] A", 2.), ch("/1", "[en] B", 1.)]);
+        let urls: Vec<Value> = s.visible().iter().map(|c| c["url"].clone()).collect();
+        assert_eq!(urls, ["/3", "/2", "/1"]);
+    }
+
+    #[test]
+    fn a_number_only_a_hidden_group_has_stays_unread() {
+        let ch = |url: &str, g: &str, n: f64| json!({ "url": url, "scanlator": g, "chapterNumber": n });
+        let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
+        s.chapters = Arc::new(vec![ch("/b2", "B", 2.), ch("/a2", "A", 2.), ch("/a1", "A", 1.), ch("/b1", "B", 1.)]);
+        s.hidden_scanlators = vec!["B".into()];
+        s.scanlators_chosen = true;
+        s.mark(&["/a1".into(), "/a2".into()], true);
+
+        // Hidden releases of numbers already read add nothing
+        assert!(s.stats().caught_up);
+        assert_eq!(s.unread(), 0);
+
+        // Chapter 3 is only out from the hidden group, twice over
+        let mut list = vec![ch("/b3", "B", 3.), ch("/c3", "C", 3.)];
+        list.extend(s.chapters.iter().cloned());
+        s.chapters = Arc::new(list);
+        s.hidden_scanlators.push("C".into());
+        assert_eq!(s.stats(), Stats { unread: 1, not_read: 1, caught_up: false, read_fraction: None });
+        assert_eq!(s.unread(), 1);
+        assert_eq!(s.visible().len(), 2);
+
+        // Reading either release of it is enough
+        s.mark(&["/c3".into()], true);
+        assert!(s.stats().caught_up);
+        assert_eq!(s.unread(), 0);
+    }
+
+    #[test]
+    fn older_numbers_only_a_hidden_group_has_are_left_out() {
+        let ch = |url: &str, g: &str, n: f64| json!({ "url": url, "scanlator": g, "chapterNumber": n });
+        let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
+        s.chapters = Arc::new(vec![ch("/a3", "A", 3.), ch("/b2.5", "B", 2.5), ch("/b2", "B", 2.), ch("/a1", "A", 1.)]);
+        s.hidden_scanlators = vec!["B".into()];
+        s.scanlators_chosen = true;
+        s.mark(&["/a1".into(), "/a3".into()], true);
+        assert_eq!(s.stats(), Stats { unread: 0, not_read: 0, caught_up: true, read_fraction: None });
+
+        // A newer one still counts
+        let mut list = vec![ch("/b4", "B", 4.)];
+        list.extend(s.chapters.iter().cloned());
+        s.chapters = Arc::new(list);
+        assert_eq!(s.stats(), Stats { unread: 1, not_read: 1, caught_up: false, read_fraction: None });
+    }
+
+    #[test]
+    fn reading_one_groups_release_covers_the_others() {
+        let ch = |url: &str, g: &str, n: f64| json!({ "url": url, "scanlator": g, "chapterNumber": n });
+        let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
+        s.chapters = Arc::new(vec![ch("/b16", "B", 16.), ch("/a16", "A", 16.), ch("/b15", "B", 15.), ch("/a15", "A", 15.)]);
+        s.scanlators_chosen = true;
+        s.mark(&["/a15".into(), "/a16".into()], true);
+        let done = Stats { unread: 0, not_read: 0, caught_up: true, read_fraction: None };
+        // Both shown, then only the one that wasn't read, then only the one that was
+        for hidden in [vec![], vec!["A".to_string()], vec!["B".to_string()]] {
+            s.hidden_scanlators = hidden;
+            assert_eq!(s.stats(), done);
+        }
+
+        // A chapter nobody's release of was read counts once
+        let mut list = vec![ch("/b17", "B", 17.), ch("/a17", "A", 17.)];
+        list.extend(s.chapters.iter().cloned());
+        s.chapters = Arc::new(list);
+        s.hidden_scanlators.clear();
+        assert_eq!(s.stats(), Stats { unread: 1, not_read: 1, caught_up: false, read_fraction: None });
+
+        // Two parts from one group share a number, and each needs reading
+        s.hidden_scanlators.clear();
+        s.chapters = Arc::new(vec![ch("/a16-2", "A", 16.), ch("/a16", "A", 16.)]);
+        assert_eq!(s.stats().unread, 1);
+        assert!(!s.stats().caught_up);
+    }
+
+    #[test]
+    fn stats_of_matches_individual_methods() {
+        let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
+        let assert_parity = |s: &Series| {
+            let mut copy = s.clone();
+            copy.chapters = Arc::new(s.counted());
+            copy.hidden_scanlators.clear();
+            copy.scanlators_chosen = true;
+            assert_eq!(
+                copy.stats_of(&copy.chapters),
+                Stats {
+                    unread: copy.unread(),
+                    not_read: copy.read_flags(&copy.chapters).iter().filter(|r| !**r).count(),
+                    caught_up: copy.caught_up(),
+                    read_fraction: copy.read_fraction(),
+                }
+            );
+        };
+        assert_parity(&s);
+        s.chapters = Arc::new((0..5).rev().map(|i| json!({ "url": format!("/c{i}") })).collect());
+        s.scanlators_chosen = true;
+        assert_parity(&s);
+        s.progress = Some(Progress { chapter_url: "/c2".into(), chapter_name: "".into(), page: 0, pages: 4, at: 0 });
+        assert_parity(&s);
+        s.mark(&["/c4".into(), "/c3".into()], true);
+        s.mark(&["/c0".into()], false);
+        assert_parity(&s);
+        s.mark(&["/c2".into(), "/c0".into()], true);
+        assert_parity(&s);
+        s.progress = Some(Progress { chapter_url: "/c4".into(), chapter_name: "".into(), page: 1, pages: 2, at: 0 });
+        s.marks.clear();
+        assert_parity(&s);
+    }
+
+    #[test]
+    fn arc_vec_json_round_trip() {
+        let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
+        s.chapters = Arc::new(vec![json!({ "url": "/c1", "memo": { "k": "v" } })]);
+        let encoded = serde_json::to_string(&s).unwrap();
+        assert!(encoded.contains(r#""chapters":[{"#));
+        let decoded: Series = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded.chapters.as_ref(), s.chapters.as_ref());
+    }
+
+    #[test]
+    fn deleting_a_timeline_entry_preserves_other_partial_chapters() {
+        let mut s = Series::new("1".into(), "Test".into(), json!({"url":"/a"}));
+        for chapter in ["earlier", "current"] {
+            s.set_progress(Progress { chapter_url: chapter.into(), chapter_name: chapter.into(), page: 4, pages: 10, at: 100 });
+        }
+        let undo = take_progress(&mut s, 200, true).unwrap();
+        assert!(s.kept() && s.progress.is_none());
+        assert_eq!(s.resume_page("earlier"), 4);
+        assert_eq!(s.resume_page("current"), 0);
+        let mut series = vec![s];
+        restore_progress_entries(&mut series, vec![undo]);
+        assert_eq!(series[0].resume_page("current"), 4);
+    }
+
+    #[test]
+    fn clear_and_undo_history() {
+        let mut lib = Series::new("1".into(), "S".into(), json!({ "url": "/a" }));
+        lib.in_library = true;
+        lib.progress = Some(Progress {
+            chapter_url: "/c1".into(),
+            chapter_name: "Ch.1".into(),
+            page: 1,
+            pages: 5,
+            at: 100,
+        });
+
+        let mut transient = Series::new("1".into(), "S".into(), json!({ "url": "/b" }));
+        transient.progress = Some(Progress {
+            chapter_url: "/c2".into(),
+            chapter_name: "Ch.2".into(),
+            page: 2,
+            pages: 5,
+            at: 200,
+        });
+
+        let mut series = vec![lib, transient];
+        let single = clear_progress_for(&mut series, "1", "/b", 500).unwrap();
+        assert!(matches!(single, HistoryEntry::Dropped(_)));
+        series.retain(Series::kept);
+        assert_eq!(series.len(), 1);
+        assert_eq!(series[0].url(), "/a");
+
+        // Undo re-inserts a dropped non-library series.
+        restore_progress_entries(&mut series, vec![single]);
+        assert_eq!(series.len(), 2);
+        assert_eq!(series[1].url(), "/b");
+        assert_eq!(series[1].progress.as_ref().map(|p| p.at), Some(200));
+
+        // Clear all produces Progress for library series and Dropped for transient ones.
+        let snapshot = clear_all_progress(&mut series, 600);
+        assert_eq!(snapshot.len(), 2);
+        series.retain(Series::kept);
+        assert_eq!(series.len(), 1);
+        assert!(series[0].in_library);
+        assert!(series[0].progress.is_none());
+        assert_eq!(series[0].history_cleared_at, 600);
+
+        // Reading /a again before Undo must not be overwritten by Undo.
+        series[0].progress = Some(Progress {
+            chapter_url: "/c9".into(),
+            chapter_name: "Ch.9".into(),
+            page: 0,
+            pages: 4,
+            at: 700,
+        });
+        restore_progress_entries(&mut series, snapshot);
+        assert_eq!(series.len(), 2, "dropped transient series is restored");
+        assert_eq!(
+            series[0].progress.as_ref().map(|p| p.chapter_url.as_str()),
+            Some("/c9")
+        );
+        // Sequential individual removals accumulate and restore together.
+        let e1 = clear_progress_for(&mut series, "1", "/a", 800).unwrap();
+        let e2 = clear_progress_for(&mut series, "1", "/b", 810).unwrap();
+        series.retain(Series::kept);
+        assert_eq!(series.len(), 1);
+        assert!(series[0].progress.is_none());
+        restore_progress_entries(&mut series, vec![e1, e2]);
+        assert_eq!(series.len(), 2);
+        assert_eq!(
+            series[0].progress.as_ref().map(|p| p.chapter_url.as_str()),
+            Some("/c9")
+        );
+        assert_eq!(
+            series[1].progress.as_ref().map(|p| p.chapter_url.as_str()),
+            Some("/c2")
+        );
+    }
+
+    #[test]
+    fn chapter_progress_is_per_chapter() {
+        let p = ChapterProgress { page: 11, pages: 30 };
+        assert!(p.partial());
+        assert!(!ChapterProgress { page: 29, pages: 30 }.partial());
+
+        let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
+        s.set_progress(Progress { chapter_url: "/c1".into(), chapter_name: "Ch. 1".into(), page: 11, pages: 30, at: 100 });
+        assert_eq!(s.resume_page("/c1"), 11);
+        s.mark(&["/c1".into()], false);
+        assert!(s.chapter_progress.is_empty());
+        assert_eq!(s.resume_page("/c1"), 0);
+
+        s.set_progress(Progress { chapter_url: "/c2".into(), chapter_name: "Ch. 2".into(), page: 5, pages: 20, at: 200 });
+        let mut list = vec![s];
+        clear_all_progress(&mut list, 300);
+        assert!(list[0].chapter_progress.is_empty());
+    }
+
+
+#[cfg(test)]
+#[test]
+fn prefs_read_from_old_files() {
+    let d: Data =
+        serde_json::from_str(r#"{"series":[],"vertical_reader":true,"host_heap_mb":128}"#).unwrap();
+    assert!(d.prefs.vertical_reader && !d.prefs.auto_download);
+    assert_eq!(d.prefs.host_heap_mb, Some(128));
+    assert!(
+        serde_json::to_string(&d)
+            .unwrap()
+            .contains(r#""vertical_reader":true"#)
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn the_old_json_library_moves_into_sqlite_once() {
+    let dir = std::env::temp_dir().join(format!("nano-move-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let json = dir.join("library.json");
+    let mut s = Series::new("1".into(), "S".into(), serde_json::json!({ "url": "/m", "title": "T" }));
+    s.in_library = true;
+    s.chapters = Arc::new(vec![serde_json::json!({ "url": "/c1" })]);
+    let data = Data { series: vec![s], ..Default::default() };
+    std::fs::write(&json, serde_json::to_vec(&data).unwrap()).unwrap();
+
+    let store = Store::load(json.clone());
+    assert_eq!(store.all_series().len(), 1);
+    assert!(dir.join("library.db").exists());
+    assert!(!json.exists() && dir.join("library.json.pre-sqlite").exists());
+
+    let again = Store::load(json);
+    assert_eq!(again.all_series()[0].chapters.len(), 1);
+    assert!(again.all_series()[0].in_library);
+}
+
+#[cfg(test)]
+#[test]
+#[ignore]
+fn sqlite_matches_json_on_a_real_library() {
+    use std::time::Instant;
+    let src: PathBuf = std::env::var_os("NANO_BENCH_FILE").expect("set NANO_BENCH_FILE").into();
+    let dir = std::env::temp_dir().join(format!("nano-real-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let json = dir.join("library.json");
+    std::fs::copy(&src, &json).unwrap();
+    let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3;
+
+    let t = Instant::now();
+    let mut expected: Data = serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap();
+    for s in &mut expected.series {
+        s.migrate_read_marks();
+    }
+    println!("BENCH json_load_ms {:.1}", ms(t));
+    let want = serde_json::to_value(&expected.series).unwrap();
+
+    let t = Instant::now();
+    let first = Store::load(json.clone());
+    println!("BENCH migrate_ms {:.1}", ms(t));
+    assert_eq!(serde_json::to_value(first.all_series()).unwrap(), want, "migrated library differs");
+    drop(first);
+
+    let t = Instant::now();
+    let second = Store::load(json.clone());
+    println!("BENCH sqlite_load_ms {:.1}", ms(t));
+    assert_eq!(serde_json::to_value(second.all_series()).unwrap(), want, "reloaded library differs");
+    drop(second);
+
+    let json_bytes = std::fs::metadata(dir.join("library.json.pre-sqlite")).unwrap().len();
+    let db_bytes = std::fs::metadata(dir.join("library.db")).unwrap().len();
+    println!("BENCH json_bytes {json_bytes} db_bytes {db_bytes}");
+
+    // Reading on in one series, saved the old way and the new way.
+    let mut db = db::Db::new(dir.join("library.db"));
+    let mut data = db.load().unwrap().unwrap();
+    let p = data.series.iter().position(|s| s.progress.is_some()).unwrap_or(0);
+    data.series[p].progress = Some(Progress { chapter_url: "/x".into(), chapter_name: "x".into(), page: 7, pages: 9, at: 1 });
+    let t = Instant::now();
+    let rows = db.save(data.clone()).unwrap();
+    println!("BENCH sqlite_one_change_save_ms {:.2} rows {rows}", ms(t));
+    let t = Instant::now();
+    let rows = db.save(data.clone()).unwrap();
+    println!("BENCH sqlite_no_change_save_ms {:.2} rows {rows}", ms(t));
+    let t = Instant::now();
+    std::fs::write(dir.join("old.json"), serde_json::to_vec(&data).unwrap()).unwrap();
+    println!("BENCH json_save_ms {:.2}", ms(t));
+}
+
+#[cfg(test)]
+fn migrated(name: &str) -> (PathBuf, PathBuf) {
+    let dir = std::env::temp_dir().join(format!("nano-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let json = dir.join("library.json");
+    let mut s = Series::new("1".into(), "S".into(), serde_json::json!({ "url": "/m", "title": "T" }));
+    s.in_library = true;
+    s.chapters = Arc::new(vec![serde_json::json!({ "url": "/c1" })]);
+    std::fs::write(&json, serde_json::to_vec(&Data { series: vec![s], ..Default::default() }).unwrap()).unwrap();
+    drop(Store::load(json.clone()));
+    (dir, json)
+}
+
+#[cfg(test)]
+fn wreck(dir: &Path) {
+    std::fs::write(dir.join("library.db"), vec![0xAB; 4096]).unwrap();
+    let _ = std::fs::remove_file(dir.join("library.db-wal"));
+    let _ = std::fs::remove_file(dir.join("library.db-shm"));
+}
+
+#[cfg(test)]
+#[test]
+fn a_broken_database_comes_back_from_the_last_backup() {
+    let (dir, json) = migrated("from-backup");
+    assert!(dir.join("library.db.bak").exists(), "the first launch keeps a backup");
+    // Something done after the upgrade, then another backup, then the database breaks.
+    let mut db = db::Db::new(dir.join("library.db"));
+    let mut data = db.load().unwrap().unwrap();
+    data.series[0].added_at = 42;
+    db.save(data).unwrap();
+    drop(db);
+    db::backup(&dir.join("library.db"), &dir.join("library.db.bak")).unwrap();
+    wreck(&dir);
+
+    let store = Store::load(json);
+    assert_eq!(store.all_series().len(), 1);
+    assert_eq!(store.all_series()[0].added_at, 42, "newer than the copy kept at the upgrade");
+    assert!(dir.join("library.db.broken").exists());
+}
+
+#[cfg(test)]
+#[test]
+fn backup_keeps_previous_file_on_failure_and_auto_backup_is_atomic() {
+    let dir = std::env::temp_dir().join(format!("nano-bak-atomic-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dest = dir.join("library.db.bak");
+    std::fs::write(&dest, b"GOOD_PREV_BACKUP").unwrap();
+    // Missing or corrupt source must fail without creating an empty DB, deleting the existing backup, or leaving .bak.new.
+    let missing_src = dir.join("missing.db");
+    assert!(db::backup(&missing_src, &dest).is_err());
+    assert!(!missing_src.exists());
+    assert_eq!(std::fs::read(&dest).unwrap(), b"GOOD_PREV_BACKUP");
+    assert!(!dest.with_extension("bak.new").exists());
+    let corrupt_src = dir.join("corrupt.db");
+    std::fs::write(&corrupt_src, vec![0xABu8; 4096]).unwrap();
+    assert!(db::backup(&corrupt_src, &dest).is_err());
+    assert_eq!(std::fs::read(&dest).unwrap(), b"GOOD_PREV_BACKUP");
+    assert!(!dest.with_extension("bak.new").exists());
+
+    let auto_dir = dir.join("auto");
+    let written = Store::write_auto_backup(b"AUTO".to_vec(), auto_dir.clone(), 3).unwrap();
+    assert_eq!(std::fs::read(&written).unwrap(), b"AUTO");
+    assert!(!written.with_extension("tachibk.tmp").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(test)]
+#[test]
+fn restore_backup_ignores_stale_wal_file() {
+    let (dir, _json) = migrated("stale-wal");
+    let db_path = dir.join("library.db");
+    let bak = dir.join("library.db.bak");
+    assert!(bak.exists());
+    // Leave stale corrupt -wal/-shm directly beside db_path and call restore_backup directly.
+    std::fs::write(&db_path, vec![0xAB; 4096]).unwrap();
+    std::fs::write(format!("{}-wal", db_path.display()), vec![0xFF; 4096]).unwrap();
+    std::fs::write(format!("{}-shm", db_path.display()), vec![0xEE; 4096]).unwrap();
+    let mut db = db::Db::new(db_path.clone());
+    let data = Store::restore_backup(&db_path, &mut db).expect("restore_backup must succeed after removing stale WAL/SHM");
+    assert_eq!(data.series.len(), 1);
+    assert!(data.series[0].in_library);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(test)]
+#[test]
+fn kept_preserves_tracked_and_merged_non_library_series() {
+    let mut tracked = Series::new("1".into(), "S".into(), serde_json::json!({ "url": "/tracked" }));
+    assert!(!tracked.kept());
+    tracked.tracks.push(Track { tracker: 1, media_id: 42, ..Default::default() });
+    assert!(tracked.kept(), "non-library series with tracker link must stay kept");
+
+    let dir = std::env::temp_dir().join(format!("nano-kept-merged-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut store = Store::load(dir.join("library.json"));
+    store.edit_prefs_direct(|p| {
+        p.library_options.merged_sources.insert(
+            LibraryOptions::series_key("1", "/primary"),
+            vec![MergedSource { source: "2".into(), source_name: "S2".into(), url: "/secondary".into(), title: "Sec".into(), was_in_library: false }],
+        );
+    });
+    let sec = Series::new("2".into(), "S2".into(), serde_json::json!({ "url": "/secondary" }));
+    assert!(!sec.kept());
+    store.apply_series_edit(|list| list.push(sec));
+    assert!(store.get("2", "/secondary").is_some(), "merged secondary must not be dropped by apply_series_edit");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(test)]
+#[test]
+fn without_a_backup_it_falls_back_to_the_copy_kept_at_the_upgrade() {
+    let (dir, json) = migrated("from-snapshot");
+    std::fs::remove_file(dir.join("library.db.bak")).unwrap();
+    wreck(&dir);
+
+    let store = Store::load(json.clone());
+    assert_eq!(store.all_series().len(), 1);
+    assert!(store.all_series()[0].in_library);
+    assert!(dir.join("library.db.broken").exists());
+    assert!(dir.join("library.json.pre-sqlite").exists(), "the snapshot stays for next time");
+    assert!(!json.exists());
+    drop(store);
+    assert_eq!(Store::load(json).all_series().len(), 1, "the rebuilt database loads");
+}
+
+#[cfg(test)]
+#[test]
+fn with_nothing_left_it_starts_empty_instead_of_failing() {
+    let (dir, json) = migrated("nothing-left");
+    std::fs::remove_file(dir.join("library.db.bak")).unwrap();
+    std::fs::remove_file(dir.join("library.json.pre-sqlite")).unwrap();
+    wreck(&dir);
+    assert!(Store::load(json).all_series().is_empty());
+}
+
+#[cfg(test)]
+#[test]
+fn a_library_from_a_newer_nano_is_spotted_and_left_alone() {
+    let (dir, json) = migrated("too-new");
+    assert!(!Store::too_new(&json));
+    let db = dir.join("library.db");
+    rusqlite::Connection::open(&db).unwrap().pragma_update(None, "user_version", 999).unwrap();
+    let before = std::fs::read(&db).unwrap();
+    assert!(Store::too_new(&json));
+    assert_eq!(std::fs::read(&db).unwrap(), before);
+    assert!(!dir.join("library.db.broken").exists());
+    wreck(&dir);
+    assert!(!Store::too_new(&json), "a broken one still goes to recovery");
+    assert!(!Store::too_new(&dir.join("none.json")));
+}
+
+#[cfg(test)]
+#[test]
+fn undoing_a_removal_brings_the_series_back_and_resends_it() {
+    let mut old = Series::new("1".into(), "A".into(), serde_json::json!({ "url": "/a" }));
+    old.in_library = true;
+    old.added_at = 42;
+    let mut meta = crate::sync::Meta::default();
+    meta.sent.in_library = true;
+    old.sync = Some(meta);
+    let mut kept = vec![old.clone()];
+    kept[0].in_library = false;
+    restore_removed(&mut kept, vec![old.clone()]);
+    assert!(kept.len() == 1 && kept[0].in_library && kept[0].added_at == 42);
+    let mut dropped = vec![];
+    restore_removed(&mut dropped, vec![old]);
+    assert!(dropped[0].in_library && crate::sync::unsent(&dropped[0]));
+}
+
+#[cfg(test)]
+#[test]
+fn old_json_category_orders_are_migrated_to_ids() {
+    use crate::sync::{Meta, Snapshot};
+
+    let mut series = Series::new(
+        "1".into(),
+        "S".into(),
+        serde_json::json!({ "url": "/m" }),
+    );
+
+    series.categories = vec![0, 2, 99];
+
+    series.sync = Some(Meta {
+        sent: Snapshot {
+            categories: vec![0, 2, 99],
+            ..Default::default()
+        },
+    });
+
+    series.sync1 = Some(Meta {
+        sent: Snapshot {
+            categories: vec![0, 2, 99],
+            ..Default::default()
+        },
+    });
+
+    let data = Data {
+        series: vec![series],
+        categories: vec![
+            Category {
+                id: 0,
+                name: "Reading".into(),
+                order: 0,
+                flags: 0,
+                uid: 0,
+                version: 1,
+                modified: 1,
+            },
+            Category {
+                id: 0,
+                name: "Plan to Read".into(),
+                order: 2,
+                flags: 0,
+                uid: 2,
+                version: 1,
+                modified: 1,
+            },
+        ],
+        prefs: Prefs {
+            nsfw_categories: vec![2, 99],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let mut json = serde_json::to_value(&data).unwrap();
+
+    // Simulate an older library.json where Category.id did not exist.
+    for category in json["categories"].as_array_mut().unwrap() {
+        category.as_object_mut().unwrap().remove("id");
+    }
+
+    let mut migrated: Data = serde_json::from_value(json).unwrap();
+
+    Store::migrate_legacy_category_ids(&mut migrated);
+
+    assert_eq!(migrated.categories[0].id, 1);
+    assert_eq!(migrated.categories[1].id, 3);
+
+    assert_eq!(migrated.series[0].categories, vec![1, 3]);
+
+    assert_eq!(
+        migrated.series[0].sync.as_ref().unwrap().sent.categories,
+        vec![1, 3]
+    );
+
+    assert_eq!(
+        migrated.series[0].sync1.as_ref().unwrap().sent.categories,
+        vec![1, 3]
+    );
+
+    assert_eq!(migrated.prefs.nsfw_categories, vec![3]);
+    assert_eq!(
+        migrated.series[0].sync.as_ref().unwrap().sent.category_orders,
+        vec![0, 2]
+    );
+
+    assert_eq!(
+        migrated.series[0].sync1.as_ref().unwrap().sent.category_orders,
+        vec![0, 2]
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn merging_duplicates_carries_reads_bookmarks_categories_tracks_and_newer_progress() {
+    let ch = |url: &str, n: f64| serde_json::json!({ "url": url, "name": format!("Ch. {n}"), "chapterNumber": n });
+    let mut keep = Series::new("a".into(), "Src A".into(), serde_json::json!({ "url": "/a", "title": "Test" }));
+    keep.in_library = true;
+    keep.added_at = 200;
+    keep.categories = vec![1];
+    keep.chapters = Arc::new(vec![ch("/a/1", 1.), ch("/a/2", 2.), ch("/a/3", 3.)]);
+    keep.set_progress(Progress { chapter_url: "/a/1".into(), chapter_name: "Ch. 1".into(), page: 2, pages: 10, at: 10 });
+    keep.tracks.push(Track { tracker: 1, media_id: 10, ..Track::default() });
+
+    let mut donor = Series::new("b".into(), "Src B".into(), serde_json::json!({ "url": "/b", "title": "Test!" }));
+    donor.in_library = true;
+    donor.added_at = 100;
+    donor.categories = vec![1, 2];
+    donor.chapters = Arc::new(vec![ch("/b/1", 1.), ch("/b/2", 2.), ch("/b/3", 3.)]);
+    donor.mark(&["/b/1".into(), "/b/2".into()], true);
+    donor.marks.insert("/b/3".into(), false);
+    donor.chapter_progress.insert("/b/3".into(), ChapterProgress { page: 4, pages: 12 });
+    donor.reader = Some(ReaderPrefs { mode: "vertical".into(), page_gap: Some(8), ..ReaderPrefs::default() });
+    donor.toggle_bookmark("/b/3");
+    donor.set_progress(Progress { chapter_url: "/b/2".into(), chapter_name: "Ch. 2".into(), page: 5, pages: 15, at: 50 });
+    donor.tracks.push(Track { tracker: 1, media_id: 99, ..Track::default() });
+    donor.tracks.push(Track { tracker: 2, media_id: 20, ..Track::default() });
+
+    Store::merge_series_into(&mut keep, vec![donor]);
+
+    assert_eq!(keep.added_at, 100);
+    assert_eq!(keep.categories, vec![1, 2]);
+    assert_eq!(keep.marks.get("/a/1"), Some(&true));
+    assert_eq!(keep.marks.get("/a/2"), Some(&true));
+    assert_eq!(keep.marks.get("/a/3"), Some(&false));
+    assert_eq!(keep.chapter_progress.get("/a/3").map(|c| (c.page, c.pages)), Some((4, 12)));
+    assert_eq!(keep.reader.as_ref().map(|r| (r.mode.as_str(), r.page_gap)), Some(("vertical", Some(8))));
+    assert!(keep.bookmarks.contains("/a/3"));
+    assert_eq!(keep.progress.as_ref().unwrap().chapter_url, "/a/2");
+    assert_eq!(keep.progress.as_ref().unwrap().page, 5);
+    assert_eq!(keep.tracks.len(), 2);
+    assert_eq!(keep.tracks.iter().find(|t| t.tracker == 1).unwrap().media_id, 10);
+
+    let mut ov = SeriesOverride { title: "KeepTitle".into(), notes: "keep note".into(), ..SeriesOverride::default() };
+    let d_ov = SeriesOverride { title: "DonorTitle".into(), artist: "DonorArtist".into(), status: Some(2), notes: "donor note".into(), ..SeriesOverride::default() };
+    assert!(merge_series_override_into(&mut ov, &d_ov));
+    assert_eq!(ov.title, "KeepTitle");
+    assert_eq!(ov.artist, "DonorArtist");
+    assert_eq!(ov.status, Some(2));
+    assert_eq!(ov.notes, "keep note\n\ndonor note");
+}
+
+#[cfg(test)]
+#[test]
+fn resume_at_falls_back_to_first_unread_when_unstarted_or_missing() {
+    let mut s = Series::new("1".into(), "S".into(), serde_json::json!({ "url": "/m" }));
+    s.chapters = Arc::new((0..3).rev().map(|i| serde_json::json!({ "url": format!("/c{i}") })).collect());
+    let all = s.chapters.to_vec();
+    s.mark(&["/c0".into()], true);
+    assert_eq!(s.resume_at(&all), Some((1, 0)), "unstarted skips read chapter /c0 and picks /c1");
+    s.progress = Some(Progress { chapter_url: "/removed".into(), chapter_name: "".into(), page: 2, pages: 5, at: 1 });
+    assert_eq!(s.resume_at(&all), Some((1, 0)), "missing progress url falls back to first unread");
+    s.mark(&["/c1".into(), "/c2".into()], true);
+    s.progress = None;
+    assert_eq!(s.resume_at(&all), None, "all read returns None");
+}
+
+#[cfg(test)]
+#[test]
+fn category_uids_are_unique_nonzero_and_forget_cleans_prefs() {
+    let dir = std::env::temp_dir().join(format!("kuro-catuid-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut store = Store::load(dir.join("library.json"));
+    let mut seen = std::collections::HashSet::new();
+    for i in 0..32 {
+        let uid = store.new_category_uid();
+        assert!(uid > 0, "category uid must be positive and non-zero");
+        assert!(seen.insert(uid), "category uids must not collide");
+        store.data.categories.push(Category { id: i + 1, name: format!("C{i}"), order: i, flags: 0, uid, version: 1, modified: 0 });
+    }
+    store.data.prefs.auto_delete_excluded_cats = vec![1, 2];
+    store.data.prefs.library_options.categories.insert(1, CategoryView::default());
+    store.data.prefs.library_options.categories.insert(2, CategoryView::default());
+    store.forget_category(1, false);
+    assert_eq!(store.data.prefs.auto_delete_excluded_cats, vec![2]);
+    assert!(!store.data.prefs.library_options.categories.contains_key(&1));
+    assert!(store.data.prefs.library_options.categories.contains_key(&2));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(test)]
+#[test]
+fn best_duplicate_prefers_tracked_downloaded_and_more_chapters() {
+    let ch = |u: &str| serde_json::json!({ "url": u, "name": u });
+    let mut s1 = Series::new("a".into(), "A".into(), serde_json::json!({ "url": "/1", "title": "X" }));
+    s1.chapters = Arc::new(vec![ch("/1")]);
+    let mut s2 = Series::new("b".into(), "B".into(), serde_json::json!({ "url": "/2", "title": "X" }));
+    s2.chapters = Arc::new(vec![ch("/1"), ch("/2"), ch("/3")]);
+    assert_eq!(Store::best_duplicate_index(&[s1.clone(), s2.clone()], &|_| true, &[0, 0]), 1);
+    assert_eq!(Store::best_duplicate_index(&[s1.clone(), s2.clone()], &|_| true, &[2, 0]), 0);
+    s2.tracks.push(Track { tracker: 1, media_id: 42, ..Track::default() });
+    assert_eq!(Store::best_duplicate_index(&[s1, s2], &|_| true, &[5, 0]), 1);
+}
+
+#[cfg(test)]
+#[test]
+fn is_visible_combines_nsfw_and_hidden_categories_consistently() {
+    let dir = std::env::temp_dir().join(format!("kuro-vis-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut store = Store::load(dir.join("library.json"));
+    store.data.prefs.hidden_categories = vec![10];
+    store.data.prefs.nsfw_categories = vec![20];
+    store.data.prefs.nsfw_sources = vec!["nsfw-src".into()];
+    store.data.prefs.nsfw.library = true;
+    store.data.prefs.nsfw.history = true;
+    store.data.prefs.nsfw.downloaded = true;
+    store.data.prefs.nsfw.updates = false;
+
+    let mk = |src: &str, url: &str, cats: Vec<i64>, in_lib: bool| {
+        let mut s = Series::new(src.into(), src.into(), serde_json::json!({ "url": url, "title": url }));
+        s.categories = cats;
+        s.in_library = in_lib;
+        s
+    };
+
+    let uncat = mk("safe", "/uncat", vec![], true);
+    let visible = mk("safe", "/vis", vec![1], true);
+    let hidden_only = mk("safe", "/hid", vec![10], true);
+    let dual = mk("safe", "/dual", vec![1, 10], true);
+    let nsfw_cat = mk("safe", "/ncat", vec![20], true);
+    let nsfw_src = mk("nsfw-src", "/nsrc", vec![1], true);
+    let not_in_lib = mk("safe", "/out", vec![1], false);
+
+    assert!(store.is_visible(Area::Library, &uncat, false));
+    assert!(store.is_visible(Area::Library, &visible, false));
+    assert!(!store.is_visible(Area::Library, &hidden_only, false));
+    assert!(store.is_visible(Area::Library, &hidden_only, true));
+    assert!(store.is_visible(Area::Library, &dual, false));
+    assert!(!store.is_visible(Area::Library, &nsfw_cat, false));
+    assert!(!store.is_visible(Area::Library, &nsfw_cat, true));
+    assert!(!store.is_visible(Area::Library, &nsfw_src, true));
+    // Updates NSFW toggle is off, so NSFW source/category are visible there when hidden cats unlocked.
+    assert!(store.is_visible(Area::Updates, &nsfw_cat, false));
+    assert!(store.is_visible(Area::Updates, &nsfw_src, false));
+    assert!(!store.is_visible(Area::Updates, &hidden_only, false));
+
+    store.data.series = vec![uncat, visible, hidden_only, dual, nsfw_cat, nsfw_src, not_in_lib];
+    store.library_urls = Default::default();
+    assert!(store.in_visible_library(Area::Library, "safe", "/vis"));
+    assert!(store.in_visible_library(Area::Library, "safe", "/dual"));
+    assert!(!store.in_visible_library(Area::Library, "safe", "/hid"));
+    assert!(!store.in_visible_library(Area::Library, "safe", "/ncat"));
+    assert!(!store.in_visible_library(Area::Library, "nsfw-src", "/nsrc"));
+    assert!(!store.in_visible_library(Area::Library, "safe", "/out"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(test)]
+#[test]
+fn redacted_for_diag_strips_secrets_hosts_paths_recents_and_ids() {
+    let mut p = Prefs {
+        webdav_pass: "secret_pw_91".into(),
+        ..Prefs::default()
+    };
+    p.gdrive_token = "secret_gt_92".into();
+    p.self_hosted_key = "secret_sk_93".into();
+    p.cbz_password = "secret_cp_94".into();
+    p.mangadex_refresh_token = "secret_mr_95".into();
+    p.privacy_pin_hash = "secret_ph_96".into();
+    p.webdav_url = "https://private.dav".into();
+    p.webdav_user = "alice_user".into();
+    p.self_hosted_url = "https://komga.local".into();
+    p.self_hosted_user = "bob_user".into();
+    p.doh_url = "https://dns.private/query".into();
+    p.proxy_url = "http://user:proxy_pw_97@proxy.private:8080".into();
+    p.data_saver_proxy = "https://proxy.private/".into();
+    p.download_dir = r"C:\Users\Alice\Downloads".into();
+    p.auto_backup_dir = r"C:\Users\Alice\Backups".into();
+    p.local_dir = r"C:\Users\Alice\Manga".into();
+    p.discord_client_id = "123456789".into();
+    p.trusted_extensions = vec!["eu.kanade.test".into()];
+    p.library_options.recent_sources = vec!["src1_recent".into()];
+    p.library_options.recent_global_searches = vec!["secret query".into()];
+    p.library_options.merged_sources.insert("s1\u{1}/secret-url".into(), vec![]);
+    p.hidden_categories = vec![42];
+    p.nsfw_categories = vec![77];
+    p.nsfw_sources = vec!["nsfw_src_88".into()];
+    p.mixed_sources = vec!["mixed_src_99".into()];
+    let j = serde_json::to_string(&p.redacted_for_diag()).unwrap();
+    for needle in [
+        "secret_pw_91", "secret_gt_92", "secret_sk_93", "secret_cp_94", "secret_mr_95", "secret_ph_96",
+        "private.dav", "alice_user", "komga.local", "bob_user",
+        "dns.private", "proxy_pw_97", "proxy.private", "Alice", "123456789", "eu.kanade.test", "src1_recent", "secret query",
+        "secret-url", "42", "77", "nsfw_src_88", "mixed_src_99",
+    ] {
+        assert!(!j.contains(needle), "leaked `{needle}` in redacted prefs:\n{j}");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn spawn_bg_drains_and_store_flush_persists_dirty_state() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let done = Arc::new(AtomicBool::new(false));
+    let flag = done.clone();
+    spawn_bg("test-drain", move || {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        flag.store(true, Ordering::SeqCst);
+    });
+    drain_bg();
+    assert!(done.load(Ordering::SeqCst));
+
+    let dir = std::env::temp_dir().join(format!("kuro-flush-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let json_path = dir.join("library.json");
+    let mut store = Store::load(json_path.clone());
+    store.data.prefs.theme = "yomi".into();
+    store.dirty = true;
+    store.meta_dirty = true;
+    store.flush();
+    // Second call must stay idempotent after shutdown(), and closed actor must refuse late saves.
+    store.flush();
+    assert!(store.db.save_sync(actor::SaveJob::Full(store.data.clone())).is_err());
+    drop(store);
+
+    let reloaded = Store::load(json_path);
+    assert_eq!(reloaded.prefs().theme, "yomi");
+    drop(reloaded);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(test)]
+#[test]
+fn db_actor_serializes_events_sessions_and_serves_ro_reads() {
+    let dir = std::env::temp_dir().join(format!("kuro-actor-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("library.db");
+    let mut db = db::Db::new(db_path.clone());
+    let mut data = Data::default();
+    let mut s = Series::new("1".into(), "S".into(), serde_json::json!({ "url": "/a", "title": "A" }));
+    s.chapters = Arc::new(vec![serde_json::json!({ "url": "/a/c1", "name": "Ch.1" })]);
+    data.series.push(s);
+    db.save(data).unwrap();
+
+    let actor = actor::DbActor::spawn(db);
+    // Fire-and-forget FIFO writes followed immediately by snapshot+clear must observe ALL queued writes!
+    actor.record_read_event("1".into(), "/a".into(), "/a/c1".into(), "Ch.1".into(), 1, 10, 1_763_337_600_000);
+    actor.record_read_event("1".into(), "/a".into(), "/a/c2".into(), "Ch.2".into(), 2, 10, 1_763_337_601_000);
+    actor.record_session("2026-12-26".into(), "1\u{1}/a".into(), 30, 5, 1);
+    actor.record_session("2026-12-26".into(), "1\u{1}/a".into(), 45, 7, 0);
+
+    let cleared = actor.snapshot_and_clear_read_events().unwrap();
+    assert_eq!(cleared.len(), 2, "FIFO order guarantees both queued events landed before clear");
+    assert!(actor.read_events_ro(10).is_empty());
+
+    actor.restore_read_events(cleared).unwrap();
+    let ro_events = actor.read_events_ro(10);
+    assert_eq!(ro_events.len(), 2);
+
+    let ro_sessions = actor.session_stats_ro();
+    assert_eq!(ro_sessions.len(), 1);
+    assert_eq!((ro_sessions[0].seconds, ro_sessions[0].pages, ro_sessions[0].chapters), (75, 12, 1));
+
+    let ro_chapters = actor.chapters_of_ro("1\u{1}/a").unwrap();
+    assert_eq!(ro_chapters.len(), 1);
+    assert_eq!(ro_chapters[0]["url"], "/a/c1");
+
+    // Shut down twice to verify idempotency and closed-channel errors.
+    actor.shutdown();
+    actor.shutdown();
+    assert!(actor.save_sync(actor::SaveJob::Full(Data::default())).is_err());
+    assert!(actor.set_override("1\u{1}/a".into(), SeriesOverride::default()).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
