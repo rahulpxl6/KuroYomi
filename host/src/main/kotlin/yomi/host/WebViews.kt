@@ -71,12 +71,19 @@ object WebViews {
     }
 
     fun register(view: WebView): Int = nextId.getAndIncrement().also { views[it] = view }
-    fun unregister(view: WebView) { views.remove(view.id) }
+    fun unregister(view: WebView) {
+        views.remove(view.id)
+        presented.remove(view.id)
+    }
     fun callback(cb: ValueCallback<String>): Long = nextCallback.getAndIncrement().also { callbacks[it] = cb }
 
     fun cssWidth(v: WebView): Int = sizeOr(v.width, v.resources.displayMetrics.widthPixels, v)
     fun cssHeight(v: WebView): Int = sizeOr(v.height, v.resources.displayMetrics.heightPixels, v)
-    private fun sizeOr(px: Int, fallback: Int, v: WebView) = ((if (px > 0) px else fallback) / v.resources.displayMetrics.density).toInt()
+    private fun sizeOr(px: Int, fallback: Int, v: WebView): Int {
+        val raw = v.resources.displayMetrics.density
+        val density = if (raw.isFinite() && raw > 0f) raw else 1f
+        return ((if (px > 0) px else fallback) / density).toInt()
+    }
 
     fun json(map: Map<String, String>) = JsonObject(map.mapValues { JsonPrimitive(it.value) })
     fun json(list: List<String>) = JsonArray(list.map(::JsonPrimitive))
@@ -86,24 +93,33 @@ object WebViews {
     }
 
     fun onEvent(msg: JsonObject) {
-        val view = views[msg["view"]?.jsonPrimitive?.intOrNull ?: -1]
-        fun s(k: String) = msg[k]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val viewId = (msg["view"] as? JsonPrimitive)?.takeIf { it !is kotlinx.serialization.json.JsonNull }?.intOrNull ?: -1
+        val view = views[viewId]
+        fun s(k: String) = (msg[k] as? JsonPrimitive)?.takeIf { it !is kotlinx.serialization.json.JsonNull }?.contentOrNull.orEmpty()
         when (s("wvEvent")) {
             "eval" -> {
-                val cb = callbacks.remove(msg["cb"]?.jsonPrimitive?.content?.toLongOrNull() ?: return) ?: return
-                main.post { cb.onReceiveValue(s("value").ifEmpty { "null" }) }
+                val cbId = (msg["cb"] as? JsonPrimitive)?.takeIf { it !is kotlinx.serialization.json.JsonNull }?.contentOrNull?.toLongOrNull() ?: return
+                val cb = callbacks.remove(cbId) ?: return
+                val valueEl = msg["value"]
+                val value = if (valueEl == null || valueEl is kotlinx.serialization.json.JsonNull) {
+                    "null"
+                } else {
+                    (valueEl as? JsonPrimitive)?.contentOrNull ?: valueEl.toString()
+                }
+                main.post { cb.onReceiveValue(value) }
             }
             "pageStarted" -> view?.let { v -> main.post { if (!v.destroyed) v.onPageStarted(s("url")) } }
             "pageFinished" -> view?.let { v -> main.post { if (!v.destroyed) v.onPageFinished(s("url")) } }
             "console" -> view?.let { v ->
                 val level = runCatching { ConsoleMessage.MessageLevel.valueOf(s("level").uppercase(Locale.ROOT)) }.getOrDefault(ConsoleMessage.MessageLevel.LOG)
-                main.post { v.onConsole(ConsoleMessage(s("message"), s("source"), msg["line"]?.jsonPrimitive?.intOrNull ?: 0, level)) }
+                val line = (msg["line"] as? JsonPrimitive)?.takeIf { it !is kotlinx.serialization.json.JsonNull }?.intOrNull ?: 0
+                main.post { if (!v.destroyed) v.onConsole(ConsoleMessage(s("message"), s("source"), line, level)) }
             }
             // A request the page made. Extensions watch these through shouldInterceptRequest.
             "request" -> view?.let { v ->
                 val url = s("url")
                 val method = s("method").ifEmpty { "GET" }
-                val isMain = msg["main"]?.jsonPrimitive?.booleanOrNull ?: false
+                val isMain = (msg["main"] as? JsonPrimitive)?.takeIf { it !is kotlinx.serialization.json.JsonNull }?.booleanOrNull ?: false
                 javaBridge.execute {
                     if (v.destroyed) return@execute
                     val request = object : android.webkit.WebResourceRequest {
@@ -118,18 +134,26 @@ object WebViews {
                         .onFailure { System.err.println("shouldInterceptRequest: $it") }
                         .getOrNull()
                     // Only fetch() waits for an answer. Stream response body through a temp file to avoid base64 OOM on stdout.
-                    val id = msg["id"]?.jsonPrimitive?.content ?: return@execute
+                    val id = (msg["id"] as? JsonPrimitive)?.takeIf { it !is kotlinx.serialization.json.JsonNull }?.contentOrNull ?: return@execute
                     if (v.destroyed) return@execute
                     deliverIntercept(v.id, id, response)
                 }
             }
-            "call" -> view?.let { v -> javaBridge.execute { callInterface(v, s("name"), s("method"), msg["args"]?.jsonArray.orEmpty()) } }
-            "message" -> view?.let { v -> main.post { postMessage(v, s("name"), s("data"), s("origin"), msg["main"]?.jsonPrimitive?.booleanOrNull ?: true) } }
-            "presentClosed" -> presented[msg["view"]?.jsonPrimitive?.intOrNull ?: -1]?.let { d -> main.post { d.cancel() } }
-                        "gone" -> view?.let { v ->
+            "call" -> view?.let { v ->
+                val name = s("name")
+                val method = s("method")
+                val args = (msg["args"] as? JsonArray).orEmpty()
+                enqueueBridgeCall(v) { callInterface(v, name, method, args) }
+            }
+            "message" -> view?.let { v ->
+                val isMain = (msg["main"] as? JsonPrimitive)?.takeIf { it !is kotlinx.serialization.json.JsonNull }?.booleanOrNull ?: true
+                main.post { if (!v.destroyed) postMessage(v, s("name"), s("data"), s("origin"), isMain) }
+            }
+            "presentClosed" -> presented[viewId]?.let { d -> main.post { d.cancel() } }
+            "gone" -> view?.let { v ->
                 main.post {
                     if (v.destroyed) return@post
-                    val crashed = msg["crashed"]?.jsonPrimitive?.booleanOrNull ?: true
+                    val crashed = (msg["crashed"] as? JsonPrimitive)?.takeIf { it !is kotlinx.serialization.json.JsonNull }?.booleanOrNull ?: true
                     v.getWebViewClient().onRenderProcessGone(v, object : RenderProcessGoneDetail() {
                         override fun didCrash() = crashed
                         override fun rendererPriorityAtExit() = 0
@@ -191,19 +215,61 @@ object WebViews {
 
     internal fun mergeInterceptHeaders(raw: Map<String, String>?, mimeType: String?): Map<String, String> {
         val out = LinkedHashMap<String, String>()
-        if (raw != null) out.putAll(raw)
-        if (!mimeType.isNullOrBlank() && out.keys.none { it.equals("Content-Type", ignoreCase = true) }) {
+        var hasContentType = false
+        if (raw != null) {
+            for ((k, v) in raw) {
+                if (k.equals("Content-Type", ignoreCase = true)) {
+                    if (!hasContentType && v.isNotBlank()) {
+                        out[k] = v
+                        hasContentType = true
+                    }
+                } else {
+                    out[k] = v
+                }
+            }
+        }
+        if (!mimeType.isNullOrBlank() && !hasContentType) {
             out["Content-Type"] = mimeType
         }
         return out
     }
 
-    /** A page called `window.<name>.<method>(...)` on an object added with addJavascriptInterface. */
-    private fun callInterface(view: WebView, name: String, method: String, args: List<JsonElement>) {
+    /** Executes bridge calls strictly FIFO per WebView without holding a lock across extension callbacks. */
+    internal fun enqueueBridgeCall(view: WebView, task: () -> Unit) {
+        val start = synchronized(view.bridgeQueue) {
+            view.bridgeQueue.addLast(Runnable(task))
+            if (!view.bridgeRunning) {
+                view.bridgeRunning = true
+                true
+            } else {
+                false
+            }
+        }
+        if (start) {
+            javaBridge.execute {
+                while (true) {
+                    val next = synchronized(view.bridgeQueue) {
+                        if (view.bridgeQueue.isEmpty()) {
+                            view.bridgeRunning = false
+                            return@execute
+                        }
+                        view.bridgeQueue.removeFirst()
+                    }
+                    next.run()
+                }
+            }
+        }
+    }
+
+    /** A page called `window.<name>.<method>(...)` on an object added with addJavascriptInterface (serialized per view). */
+    internal fun callInterface(view: WebView, name: String, method: String, args: List<JsonElement>) {
+        if (view.destroyed) return
         val target = view.interfaces[name] ?: return
-        val m = target.javaClass.methods.firstOrNull {
+        val candidates = target.javaClass.methods.filter {
             it.name == method && it.parameterCount == args.size && it.isAnnotationPresent(JavascriptInterface::class.java)
-        } ?: return
+        }
+        if (candidates.isEmpty()) return
+        val m = candidates.maxByOrNull { scoreOverload(it.parameterTypes, args) } ?: return
         try {
             m.isAccessible = true
             m.invoke(target, *m.parameterTypes.zip(args).map { (type, arg) -> convert(type, arg) }.toTypedArray())
@@ -212,15 +278,53 @@ object WebViews {
         }
     }
 
+    private fun scoreOverload(types: Array<Class<*>>, args: List<JsonElement>): Int {
+        var score = 0
+        for (i in types.indices) {
+            val type = types[i]
+            val arg = args[i]
+            val isNull = arg is kotlinx.serialization.json.JsonNull
+            val p = (arg as? JsonPrimitive)?.takeIf { !isNull }
+            score += when {
+                isNull && !type.isPrimitive -> 3
+                p?.isString == true && type == String::class.java -> 5
+                p != null && !p.isString && p.booleanOrNull != null && (type == Boolean::class.javaPrimitiveType || type == Boolean::class.javaObjectType) -> 5
+                p != null && !p.isString && p.intOrNull != null && (type == Int::class.javaPrimitiveType || type == Int::class.javaObjectType) -> 5
+                p != null && !p.isString && p.contentOrNull?.toLongOrNull() != null && (type == Long::class.javaPrimitiveType || type == Long::class.javaObjectType) -> 4
+                p != null && !p.isString && p.contentOrNull?.toDoubleOrNull() != null && (type == Double::class.javaPrimitiveType || type == Double::class.javaObjectType) -> 3
+                p != null && !p.isString && p.contentOrNull?.toFloatOrNull() != null && (type == Float::class.javaPrimitiveType || type == Float::class.javaObjectType) -> 2
+                type == String::class.java -> 1
+                else -> 0
+            }
+        }
+        return score
+    }
+
     private fun convert(type: Class<*>, arg: JsonElement): Any? {
+        if (arg is kotlinx.serialization.json.JsonNull) {
+            return when (type) {
+                Int::class.javaPrimitiveType -> 0
+                Long::class.javaPrimitiveType -> 0L
+                Short::class.javaPrimitiveType -> 0.toShort()
+                Byte::class.javaPrimitiveType -> 0.toByte()
+                Char::class.javaPrimitiveType -> '\u0000'
+                Double::class.javaPrimitiveType -> 0.0
+                Float::class.javaPrimitiveType -> 0f
+                Boolean::class.javaPrimitiveType -> false
+                else -> null
+            }
+        }
         val p = arg as? JsonPrimitive
         return when (type) {
             String::class.java -> p?.contentOrNull ?: arg.toString()
-            Int::class.javaPrimitiveType, Int::class.javaObjectType -> p?.content?.toDoubleOrNull()?.toInt() ?: 0
-            Long::class.javaPrimitiveType, Long::class.javaObjectType -> p?.content?.toDoubleOrNull()?.toLong() ?: 0L
-            Double::class.javaPrimitiveType, Double::class.javaObjectType -> p?.content?.toDoubleOrNull() ?: 0.0
-            Float::class.javaPrimitiveType, Float::class.javaObjectType -> p?.content?.toFloatOrNull() ?: 0f
-            Boolean::class.javaPrimitiveType, Boolean::class.javaObjectType -> p?.booleanOrNull ?: false
+            Int::class.javaPrimitiveType, Int::class.javaObjectType -> p?.contentOrNull?.toIntOrNull() ?: p?.contentOrNull?.toDoubleOrNull()?.toInt() ?: 0
+            Long::class.javaPrimitiveType, Long::class.javaObjectType -> p?.contentOrNull?.toLongOrNull() ?: p?.contentOrNull?.toDoubleOrNull()?.toLong() ?: 0L
+            Short::class.javaPrimitiveType, Short::class.javaObjectType -> p?.contentOrNull?.toShortOrNull() ?: 0.toShort()
+            Byte::class.javaPrimitiveType, Byte::class.javaObjectType -> p?.contentOrNull?.toByteOrNull() ?: 0.toByte()
+            Char::class.javaPrimitiveType, Char::class.javaObjectType -> p?.contentOrNull?.firstOrNull() ?: '\u0000'
+            Double::class.javaPrimitiveType, Double::class.javaObjectType -> p?.contentOrNull?.toDoubleOrNull() ?: 0.0
+            Float::class.javaPrimitiveType, Float::class.javaObjectType -> p?.contentOrNull?.toFloatOrNull() ?: 0f
+            Boolean::class.javaPrimitiveType, Boolean::class.javaObjectType -> if (p != null && !p.isString) p.booleanOrNull ?: false else false
             else -> null
         }
     }
@@ -263,13 +367,67 @@ object WebViews {
         }
     }
 
+    private data class ParsedOrigin(val scheme: String, val host: String, val port: Int)
+
+    private fun parsePort(raw: String): Int? {
+        if (raw.isEmpty() || !raw.all { it in '0'..'9' }) return null
+        val p = raw.toIntOrNull() ?: return null
+        return p.takeIf { it in 1..65535 }
+    }
+
+    private fun parseOrigin(raw: String, allowPath: Boolean): ParsedOrigin? {
+        val trimmed = raw.trim().trimEnd('/')
+        val parts = trimmed.split("://", limit = 2)
+        if (parts.size != 2) return null
+        val scheme = parts[0].lowercase(Locale.ROOT)
+        if (scheme.isEmpty()) return null
+        val afterScheme = parts[1]
+        if (!allowPath && afterScheme.indexOfAny(charArrayOf('/', '?', '#')) >= 0) return null
+        val authority = afterScheme.substringBefore('/').substringBefore('?').substringBefore('#')
+        if (authority.isEmpty() || '@' in authority) return null
+        val defaultPort = when (scheme) {
+            "http", "ws" -> 80
+            "https", "wss" -> 443
+            else -> -1
+        }
+        val (rawHost, port) = if (authority.startsWith("[")) {
+            val end = authority.indexOf(']')
+            if (end < 0) return null
+            val h = authority.substring(0, end + 1).lowercase(Locale.ROOT)
+            val rest = authority.substring(end + 1)
+            val p = when {
+                rest.isEmpty() -> defaultPort
+                rest.startsWith(":") -> parsePort(rest.substring(1)) ?: return null
+                else -> return null
+            }
+            val inner = h.substring(1, h.length - 1)
+            if (inner.isEmpty() || !inner.all { it in '0'..'9' || it in 'a'..'f' || it == ':' || it == '.' }) return null
+            val canon = runCatching { "[${java.net.InetAddress.getByName(inner).hostAddress}]" }.getOrDefault(h)
+            canon to p
+        } else {
+            val colon = authority.lastIndexOf(':')
+            if (colon >= 0) {
+                val h = authority.substring(0, colon).lowercase(Locale.ROOT)
+                val p = parsePort(authority.substring(colon + 1)) ?: return null
+                h to p
+            } else {
+                authority.lowercase(Locale.ROOT) to defaultPort
+            }
+        }
+        if (rawHost.isEmpty()) return null
+        return ParsedOrigin(scheme, rawHost, port)
+    }
+
     // Chromium's origin rules: "*", an origin, or a wildcard host like https://*.example.com.
     fun originMatches(rule: String, origin: String): Boolean {
-        if (rule == "*") return true
-        if (!rule.contains("*.")) return rule.trimEnd('/') == origin
-        val (scheme, host) = rule.split("://", limit = 2).let { it[0] to it.getOrElse(1) { "" }.removePrefix("*.") }
-        val o = origin.split("://", limit = 2)
-        return o.size == 2 && o[0] == scheme && (o[1] == host || o[1].endsWith(".$host"))
+        val cleanRule = rule.trim()
+        if (cleanRule == "*") return true
+        val o = parseOrigin(origin, allowPath = true) ?: return false
+        val r = parseOrigin(cleanRule, allowPath = false) ?: return false
+        if (o.scheme != r.scheme || o.port != r.port) return false
+        if (!r.host.startsWith("*.")) return r.host == o.host
+        val base = r.host.removePrefix("*.")
+        return base.isNotEmpty() && '.' in base && !base.startsWith(".") && (o.host == base || o.host.endsWith(".$base"))
     }
 
     internal fun wvInterceptDir(): File = File(android.app.Application().cacheDir, "wv-intercept").apply { mkdirs() }

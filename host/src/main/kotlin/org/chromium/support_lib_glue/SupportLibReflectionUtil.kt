@@ -11,7 +11,11 @@ object SupportLibReflectionUtil {
     fun createWebViewProviderFactory(): InvocationHandler = InvocationHandler { proxy, m, args ->
         when (m.name) {
             "getSupportedFeatures" -> FEATURES.copyOf()
-            "createWebView" -> provider(args!![0] as WebView)
+            "createWebView" -> {
+                val view = args?.getOrNull(0) as? WebView
+                    ?: throw IllegalArgumentException("WebView support library: createWebView expected WebView")
+                provider(view)
+            }
             else -> common(proxy, m.name, args)
         }
     }
@@ -19,17 +23,24 @@ object SupportLibReflectionUtil {
     private fun provider(view: WebView) = InvocationHandler { proxy, m, args ->
         when (m.name) {
             "addDocumentStartJavaScript" -> {
-                @Suppress("UNCHECKED_CAST")
-                view.addDocumentStartScript(args!![0] as String, (args[1] as Array<String>).toList())
+                val script = args?.getOrNull(0) as? String ?: return@InvocationHandler null
+                val rules = (args.getOrNull(1) as? Array<*>)?.filterIsInstance<String>().orEmpty()
+                view.addDocumentStartScript(script, rules)
                 // The desktop view can't remove scripts, so they stay for the view's life.
                 InvocationHandler { p, mm, a -> if (mm.name == "remove") null else common(p, mm.name, a) }
             }
             "addWebMessageListener" -> {
-                @Suppress("UNCHECKED_CAST")
-                view.addMessageListener(args!![0] as String, (args[1] as Array<String>).toList(), args[2] as InvocationHandler)
+                val name = args?.getOrNull(0) as? String ?: return@InvocationHandler null
+                val rules = (args.getOrNull(1) as? Array<*>)?.filterIsInstance<String>().orEmpty()
+                val handler = args.getOrNull(2) as? InvocationHandler ?: return@InvocationHandler null
+                view.addMessageListener(name, rules, handler)
                 null
             }
-            "removeWebMessageListener" -> null.also { view.listeners.remove(args!![0] as String) }
+            "removeWebMessageListener" -> {
+                val name = args?.getOrNull(0) as? String ?: return@InvocationHandler null
+                view.removeMessageListener(name)
+                null
+            }
             "setAudioMuted" -> null
             else -> common(proxy, m.name, args)
         }

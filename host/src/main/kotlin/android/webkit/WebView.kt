@@ -19,6 +19,9 @@ open class WebView(context: Context?) : ViewGroup(context) {
     private var chromeClient: WebChromeClient? = null
     internal val interfaces = ConcurrentHashMap<String, Any>()
     internal val listeners = ConcurrentHashMap<String, Pair<List<String>, InvocationHandler>>()
+    internal val bridgeQueue = ArrayDeque<Runnable>()
+    internal var bridgeRunning = false
+    private val stateLock = Any()
     private val nextScript = AtomicInteger(1)
     @Volatile internal var destroyed = false
     @Volatile private var url: String? = null
@@ -71,10 +74,36 @@ open class WebView(context: Context?) : ViewGroup(context) {
     open fun loadDataWithBaseURL(baseUrl: String?, data: String, mimeType: String?, encoding: String?, historyUrl: String?) {
         if (destroyed) return
         syncSettings()
-        url = baseUrl
+        val safeBase = baseUrl?.takeIf { it.isNotBlank() } ?: "about:blank"
+        url = safeBase
+        val html = decodeLoadData(data, mimeType, encoding)
         WebViews.send("loadHtml", id) {
-            put("baseUrl", baseUrl ?: "about:blank")
-            put("html", data)
+            put("baseUrl", safeBase)
+            put("html", html)
+            if (!mimeType.isNullOrBlank()) put("mimeType", mimeType)
+        }
+    }
+
+    private fun decodeLoadData(data: String, mimeType: String?, encoding: String?): String {
+        val charset = mimeType?.split(';')?.drop(1)
+            ?.map { it.trim() }
+            ?.firstOrNull { it.startsWith("charset=", ignoreCase = true) }
+            ?.substringAfter('=')
+            ?.trim()
+            ?.trim('"', '\'')
+            ?.let { runCatching { java.nio.charset.Charset.forName(it) }.getOrNull() }
+            ?: Charsets.UTF_8
+        val raw = if (encoding.equals("base64", ignoreCase = true)) {
+            runCatching { String(java.util.Base64.getMimeDecoder().decode(data), charset) }.getOrDefault("")
+        } else {
+            data
+        }
+        val cleanMime = mimeType?.substringBefore(';')?.trim()?.lowercase(java.util.Locale.ROOT)
+        return if (cleanMime == "text/plain") {
+            val escaped = raw.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            "<!doctype html><html><body><pre>$escaped</pre></body></html>"
+        } else {
+            raw
         }
     }
 
@@ -100,16 +129,28 @@ open class WebView(context: Context?) : ViewGroup(context) {
     }
 
     open fun addJavascriptInterface(obj: Any, name: String) {
-        interfaces[name] = obj
-        WebViews.send("addInterface", id) { put("name", name) }
+        val shouldSend = synchronized(stateLock) {
+            if (destroyed) false else {
+                interfaces[name] = obj
+                true
+            }
+        }
+        if (shouldSend) WebViews.send("addInterface", id) { put("name", name) }
     }
 
-    open fun removeJavascriptInterface(name: String) { interfaces.remove(name) }
+    open fun removeJavascriptInterface(name: String) {
+        val removed = synchronized(stateLock) {
+            val had = interfaces.remove(name) != null
+            had && !destroyed
+        }
+        if (removed) WebViews.send("removeInterface", id) { put("name", name) }
+    }
 
     /** Taps go to the page at the same spot, scaled from device pixels to CSS pixels. */
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         if (destroyed) return false
-        val density = resources.displayMetrics.density
+        val rawDensity = resources.displayMetrics.density
+        val density = if (rawDensity.isFinite() && rawDensity > 0f) rawDensity else 1f
         WebViews.send("touch", id) {
             put("action", event.actionMasked)
             put("x", event.x / density)
@@ -132,14 +173,24 @@ open class WebView(context: Context?) : ViewGroup(context) {
     }
 
     open fun destroy() {
-        if (destroyed) return
-        destroyed = true
+        val shouldSend = synchronized(stateLock) {
+            if (destroyed) false else {
+                destroyed = true
+                interfaces.clear()
+                listeners.clear()
+                chromeClient = null
+                client = WebViewClient()
+                true
+            }
+        }
+        if (!shouldSend) return
         WebViews.send("destroy", id) {}
         WebViews.unregister(this)
     }
 
     /** A script for the start of every matching document, from the support-library glue. */
     internal fun addDocumentStartScript(script: String, rules: List<String>): Int {
+        if (destroyed) return -1
         val scriptId = nextScript.getAndIncrement()
         WebViews.send("addScript", id) {
             put("script", script)
@@ -149,8 +200,21 @@ open class WebView(context: Context?) : ViewGroup(context) {
     }
 
     internal fun addMessageListener(name: String, rules: List<String>, handler: InvocationHandler) {
-        listeners[name] = rules to handler
-        WebViews.send("addListener", id) { put("name", name) }
+        val shouldSend = synchronized(stateLock) {
+            if (destroyed) false else {
+                listeners[name] = rules to handler
+                true
+            }
+        }
+        if (shouldSend) WebViews.send("addListener", id) { put("name", name) }
+    }
+
+    internal fun removeMessageListener(name: String) {
+        val removed = synchronized(stateLock) {
+            val had = listeners.remove(name) != null
+            had && !destroyed
+        }
+        if (removed) WebViews.send("removeListener", id) { put("name", name) }
     }
 
     internal fun onPageStarted(url: String) { this.url = url; client.onPageStarted(this, url, null) }

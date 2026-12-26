@@ -3,6 +3,7 @@ package yomi.host
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -10,9 +11,6 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
 /** A source's filters as JSON for the app. The app sends the same shape back and [applyJson] copies the states over by position. */
@@ -56,19 +54,31 @@ fun FilterList.applyJson(states: JsonArray) {
     zip(states).forEach { (f, s) -> (s as? JsonObject)?.let { f.applyState(it) } }
 }
 
+private fun JsonElement?.asNonNullPrimitive(): JsonPrimitive? =
+    (this as? JsonPrimitive)?.takeIf { it !is JsonNull }
+
 private fun Filter<*>.applyState(s: JsonObject) {
     val st = s["state"]
+    val prim = st.asNonNullPrimitive()
     when (val f = this) {
-        is Filter.Select<*> -> st?.jsonPrimitive?.intOrNull?.let { f.state = it.coerceIn(0, maxOf(0, f.values.size - 1)) }
-        is Filter.Text -> st?.jsonPrimitive?.contentOrNull?.let { f.state = it }
-        is Filter.CheckBox -> st?.jsonPrimitive?.booleanOrNull?.let { f.state = it }
-        is Filter.TriState -> st?.jsonPrimitive?.intOrNull?.let { f.state = it.coerceIn(0, 2) }
-        is Filter.Group<*> -> s["filters"]?.jsonArray?.let { arr ->
-            f.state.zip(arr).forEach { (c, cs) -> (c as? Filter<*>)?.applyState(cs.jsonObject) }
+        is Filter.Select<*> -> {
+            if (f.values.isEmpty()) return
+            prim?.intOrNull?.let { f.state = it.coerceIn(0, f.values.size - 1) }
         }
-        is Filter.Sort -> f.state = (st as? JsonObject)?.let {
-            val index = it["index"]?.jsonPrimitive?.intOrNull ?: return
-            Filter.Sort.Selection(index.coerceIn(0, maxOf(0, f.values.size - 1)), it["ascending"]?.jsonPrimitive?.booleanOrNull ?: true)
+        is Filter.Text -> prim?.takeIf { it.isString }?.contentOrNull?.let { f.state = it }
+        is Filter.CheckBox -> prim?.booleanOrNull?.let { f.state = it }
+        is Filter.TriState -> prim?.intOrNull?.let { f.state = it.coerceIn(0, 2) }
+        is Filter.Group<*> -> (s["filters"] as? JsonArray)?.let { arr ->
+            f.state.zip(arr).forEach { (c, cs) ->
+                (cs as? JsonObject)?.let { (c as? Filter<*>)?.applyState(it) }
+            }
+        }
+        is Filter.Sort -> {
+            val obj = st as? JsonObject ?: return
+            if (f.values.isEmpty()) return
+            val index = obj["index"].asNonNullPrimitive()?.intOrNull ?: return
+            val asc = obj["ascending"].asNonNullPrimitive()?.booleanOrNull ?: (f.state?.ascending ?: true)
+            f.state = Filter.Sort.Selection(index.coerceIn(0, f.values.size - 1), asc)
         }
         else -> {}
     }

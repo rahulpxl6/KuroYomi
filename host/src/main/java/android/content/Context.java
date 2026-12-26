@@ -1,25 +1,38 @@
 package android.content;
 
 import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.HexFormat;
+import java.util.Locale;
 import java.util.concurrent.ConcurrentHashMap;
 
 /** Android's Context on desktop: a data folder, with SharedPreferences stored as files in it. */
 public class Context {
     public static final int MODE_PRIVATE = 0;
-    private static final ConcurrentHashMap<String, SharedPreferences> PREFS = new ConcurrentHashMap<>();
-    private static volatile File dataDir = new File(System.getProperty("user.home"), ".yomi-host");
+
+    private static final class PrefsStore {
+        final File dir;
+        final ConcurrentHashMap<String, SharedPreferences> prefs = new ConcurrentHashMap<>();
+        PrefsStore(File dir) { this.dir = dir; }
+    }
+
+    private static volatile PrefsStore store = new PrefsStore(new File(System.getProperty("user.home"), ".yomi-host"));
 
     public Context() {}
 
-    public static void setDataDir(File dir) { dataDir = dir; }
+    public static void setDataDir(File dir) {
+        store = new PrefsStore(dir);
+    }
 
-    public File getFilesDir() { return mk(new File(dataDir, "files")); }
-    public File getCacheDir() { return mk(new File(dataDir, "cache")); }
+    public File getFilesDir() { return mk(new File(store.dir, "files")); }
+    public File getCacheDir() { return mk(new File(store.dir, "cache")); }
     public String getPackageName() { return "app.yomi"; }
     public Context getApplicationContext() { return this; }
 
     public SharedPreferences getSharedPreferences(String name, int mode) {
-        return PREFS.computeIfAbsent(name, n -> new FilePreferences(new File(mk(new File(dataDir, "prefs")), safe(n) + ".properties")));
+        PrefsStore snap = store;
+        return snap.prefs.computeIfAbsent(name, n -> new FilePreferences(new File(mk(new File(snap.dir, "prefs")), safe(n) + ".properties")));
     }
 
     public void startActivity(Intent intent) {}
@@ -35,15 +48,15 @@ public class Context {
         return DISPLAY_SERVICE.equals(name) ? new android.hardware.display.DisplayManager() : null;
     }
 
-    public File getCodeCacheDir() { return mk(new File(dataDir, "code_cache")); }
+    public File getCodeCacheDir() { return mk(new File(store.dir, "code_cache")); }
     public File getExternalCacheDir() { return getCacheDir(); }
     public File getExternalFilesDir(String type) { return getFilesDir(); }
-    public File getDir(String name, int mode) { return mk(new File(dataDir, "app_" + safe(name))); }
-    public File getDataDir() { return dataDir; }
+    public File getDir(String name, int mode) { return mk(new File(store.dir, "app_" + safe(name))); }
+    public File getDataDir() { return store.dir; }
     public ClassLoader getClassLoader() { return Context.class.getClassLoader(); }
     public android.content.pm.ApplicationInfo getApplicationInfo() {
         var info = new android.content.pm.ApplicationInfo();
-        info.dataDir = dataDir.getPath();
+        info.dataDir = store.dir.getPath();
         info.packageName = getPackageName();
         return info;
     }
@@ -56,5 +69,28 @@ public class Context {
     }
     private static File mk(File f) { f.mkdirs(); return f; }
 
-    private static String safe(String n) { return n.replaceAll("[^A-Za-z0-9._-]", "_"); }
+    private static boolean isWindowsReserved(String s) {
+        String base = s.contains(".") ? s.substring(0, s.indexOf('.')) : s;
+        String upper = base.toUpperCase(Locale.ROOT);
+        return upper.equals("CON") || upper.equals("PRN") || upper.equals("AUX") || upper.equals("NUL")
+            || upper.matches("(COM|LPT)[1-9]");
+    }
+
+    static String safe(String n) {
+        String raw = n == null ? "" : n;
+        if (!raw.isEmpty() && raw.length() <= 100 && !raw.contains("..") && !raw.endsWith(".")
+            && !isWindowsReserved(raw) && raw.matches("[a-z0-9._-]+")) {
+            return raw;
+        }
+        String sanitized = raw.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9._-]", "_").replace("..", "_");
+        while (sanitized.endsWith(".")) sanitized = sanitized.substring(0, sanitized.length() - 1);
+        if (sanitized.isEmpty() || isWindowsReserved(sanitized)) sanitized = "pref";
+        if (sanitized.length() > 80) sanitized = sanitized.substring(0, 80);
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(raw.getBytes(StandardCharsets.UTF_8));
+            return sanitized + "_" + HexFormat.of().formatHex(digest).substring(0, 12);
+        } catch (Exception e) {
+            return sanitized + "_" + Integer.toHexString(raw.hashCode());
+        }
+    }
 }

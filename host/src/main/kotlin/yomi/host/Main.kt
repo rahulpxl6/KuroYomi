@@ -146,11 +146,12 @@ fun main(args: Array<String>) {
             if (reqId != null && reqId != 0L) inflight[reqId] = job
             job.start()
         }
-        // stdin closed or shutdown requested. Let in-flight requests finish briefly, then exit (OkHttp threads keep JVM alive).
+        // stdin closed or shutdown requested. Let in-flight requests finish briefly, then flush cookies before exit.
         val waitMs = if (requestedShutdown) 3_000L else 10_000L
         kotlinx.coroutines.withTimeoutOrNull(waitMs) {
             scope.coroutineContext[kotlinx.coroutines.Job]!!.children.forEach { it.join() }
         }
+        runCatching { Injekt.get<NetworkHelper>().cookieJar.flush() }
     }
     kotlin.system.exitProcess(0)
 }

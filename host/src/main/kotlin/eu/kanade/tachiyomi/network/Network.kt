@@ -14,7 +14,9 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.Cache
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 import java.util.concurrent.TimeUnit
 
@@ -133,35 +135,77 @@ class MangaDexAuthInterceptor : okhttp3.Interceptor {
 /** Remembers the user agent that passed a site's challenge (Byparr picks its own) and uses it for the site and its subdomains. */
 class UserAgentOverrides(private val file: File) : okhttp3.Interceptor {
     private val byHost = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val fileLock = Any()
 
     init {
         if (file.exists()) {
-            file.readLines().forEach { line ->
-                val (host, ua) = line.split('\t', limit = 2).takeIf { it.size == 2 } ?: return@forEach
-                byHost[host] = ua
+            runCatching {
+                file.readLines().forEach { line ->
+                    val (host, ua) = line.split('\t', limit = 2).takeIf { it.size == 2 } ?: return@forEach
+                    val cleanHost = normalizeHost(host)
+                    val cleanUa = sanitizeUserAgent(ua)
+                    if (cleanHost.isNotEmpty() && cleanUa.isNotEmpty()) {
+                        byHost[cleanHost] = cleanUa
+                    }
+                }
             }
         }
     }
 
     fun set(host: String, userAgent: String) {
-        byHost[host] = userAgent
-        val tmp = File(file.path + ".tmp")
-        tmp.writeText(byHost.entries.joinToString("") { "${it.key}\t${it.value}\n" })
-        java.nio.file.Files.move(tmp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+        val cleanHost = normalizeHost(host)
+        val cleanUa = sanitizeUserAgent(userAgent)
+        if (cleanHost.isEmpty()) return
+        synchronized(fileLock) {
+            val next = LinkedHashMap(byHost)
+            if (cleanUa.isEmpty()) {
+                next.remove(cleanHost)
+            } else {
+                next[cleanHost] = cleanUa
+            }
+            writeAtomically(file, next.entries.joinToString("") { "${it.key}\t${it.value}\n" })
+            if (cleanUa.isEmpty()) {
+                byHost.remove(cleanHost)
+            } else {
+                byHost[cleanHost] = cleanUa
+            }
+        }
     }
 
-    fun forHost(host: String): String? =
-        generateSequence(host) { h -> h.substringAfter('.', "").takeIf { it.contains('.') } }.firstNotNullOfOrNull { byHost[it] }
+    fun forHost(host: String): String? = lookup(host)?.first
+
+    private fun lookup(host: String): Pair<String, Boolean>? {
+        val target = normalizeHost(host)
+        if (target.isEmpty()) return null
+        return generateSequence(target) { h -> h.substringAfter('.', "").takeIf { it.contains('.') } }
+            .firstNotNullOfOrNull { candidate -> byHost[candidate]?.let { it to (candidate == target) } }
+    }
 
     fun clear() {
-        byHost.clear()
-        runCatching { file.delete() }
+        synchronized(fileLock) {
+            byHost.clear()
+            runCatching { file.delete() }
+        }
     }
 
     override fun intercept(chain: okhttp3.Interceptor.Chain): okhttp3.Response {
         val req = chain.request()
-        val ua = forHost(req.url.host) ?: return chain.proceed(req)
+        val (ua, isExact) = lookup(req.url.host) ?: return chain.proceed(req)
+        val existing = req.header("User-Agent")
+        if (existing == ua) return chain.proceed(req)
+        // Preserve explicit per-extension CDN/API UAs on subdomains; always match exact challenged hosts.
+        if (!isExact && !existing.isNullOrBlank() && existing != NetworkHelper.USER_AGENT) {
+            return chain.proceed(req)
+        }
         return chain.proceed(req.newBuilder().header("User-Agent", ua).build())
+    }
+
+    companion object {
+        internal fun normalizeHost(host: String): String =
+            host.trim().trimEnd('.').lowercase(java.util.Locale.ROOT)
+
+        internal fun sanitizeUserAgent(ua: String): String =
+            ua.filter { it in ' '..'~' }.trim()
     }
 }
 
@@ -175,112 +219,503 @@ private fun passedWithUnknownBrowser(host: String): Boolean {
     return !Regex("Chrome/|Chromium/|Firefox/|\\((iPhone|iPad|iPod|Macintosh);").containsMatchIn(ua)
 }
 
-/** Reports a Cloudflare challenge page instead of handing its HTML to the extension. */
+/** Reports a Cloudflare or DDoS-Guard challenge page instead of handing its HTML to the extension. */
 class CloudflareInterceptor : okhttp3.Interceptor {
     override fun intercept(chain: okhttp3.Interceptor.Chain): okhttp3.Response {
         val req = chain.request()
         if (BrowserFetch.handles(req.url.host) || passedWithUnknownBrowser(req.url.host)) return BrowserFetch.fetch(req)
         val res = chain.proceed(req)
-        if (res.code in setOf(403, 503) && res.header("Server").orEmpty().startsWith("cloudflare") &&
-            (res.header("cf-mitigated") == "challenge" || res.header("Content-Type").orEmpty().startsWith("text/html"))
-        ) {
+        if (isChallengeResponse(res)) {
             res.close()
             val ua = Injekt.get<NetworkHelper>().userAgents.forHost(req.url.host) ?: req.header("User-Agent") ?: NetworkHelper.USER_AGENT
             throw CloudflareChallengeException(req.url.toString(), ua)
         }
         return res
     }
+
+    companion object {
+        private val CHALLENGE_CODES = setOf(403, 429, 503, 520, 521, 522, 523, 524, 525, 526)
+        private val CF_BODY_RE = Regex(
+            """_cf_chl_opt|cf-challenge|/cdn-cgi/challenge-platform|challenge-form|challenge-running|cf-turnstile|just a moment|checking your browser|attention required!\s*\|\s*cloudflare|enable javascript and cookies to continue""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val DDOS_GUARD_BODY_RE = Regex(
+            """check\.ddos-guard\.net|__ddg|checking your browser|ddos protection by ddos-guard""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val STRICT_CHALLENGE_RE = Regex(
+            """_cf_chl_opt|/cdn-cgi/challenge-platform|cf-turnstile""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        internal fun isChallengeResponse(res: okhttp3.Response): Boolean {
+            if (res.code !in CHALLENGE_CODES) return false
+            if (res.header("cf-mitigated")?.equals("challenge", ignoreCase = true) == true) return true
+            val contentType = res.header("Content-Type").orEmpty().lowercase(java.util.Locale.ROOT)
+            if (!contentType.startsWith("text/html")) return false
+            val server = res.header("Server").orEmpty().lowercase(java.util.Locale.ROOT)
+            val body = runCatching { res.peekBody(64L * 1024L).string() }.getOrDefault("")
+            if (body.isEmpty()) return false
+            return when {
+                server.startsWith("cloudflare") -> CF_BODY_RE.containsMatchIn(body)
+                server.startsWith("ddos-guard") -> DDOS_GUARD_BODY_RE.containsMatchIn(body)
+                else -> STRICT_CHALLENGE_RE.containsMatchIn(body)
+            }
+        }
+    }
 }
 
-/** Cookies saved to [file] through a temp file, so a crash can't cut it short. */
-class HostCookieJar(private val file: File) : okhttp3.CookieJar {
+private fun writeAtomically(file: File, content: String) {
+    val parent = file.parentFile ?: File(".")
+    parent.mkdirs()
+    val tmp = java.nio.file.Files.createTempFile(parent.toPath(), file.name, ".tmp").toFile()
+    try {
+        tmp.writeText(content, Charsets.UTF_8)
+        try {
+            java.nio.file.Files.move(
+                tmp.toPath(),
+                file.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+            )
+        } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+            java.nio.file.Files.move(
+                tmp.toPath(),
+                file.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+            )
+        }
+    } catch (e: Exception) {
+        tmp.delete()
+        throw e
+    }
+}
+
+/** Cookies saved to [file] through a unique temp file with debounced flushing, so a crash can't truncate it. */
+class HostCookieJar(private val file: File, private val flushDelayMs: Long = 500L) : okhttp3.CookieJar {
     private val cookies = LinkedHashMap<String, okhttp3.Cookie>()
+    private val lock = Any()
+    private val ipcQueue = ArrayDeque<Pair<String, List<String>>>()
+    private var ipcRunning = false
+    private var dirty = false
+    private var pendingFlush: java.util.concurrent.ScheduledFuture<*>? = null
+    private val scheduler = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "cookie-jar-flush").apply { isDaemon = true }
+    }
 
     init {
         if (file.exists()) {
-            file.readLines().forEach { line ->
-                val (url, raw) = line.split('\t', limit = 2).takeIf { it.size == 2 } ?: return@forEach
-                val u = url.toHttpUrlOrNull() ?: return@forEach
-                okhttp3.Cookie.parse(u, raw)?.let { cookies[key(it)] = it }
+            runCatching {
+                file.readLines().forEach { line ->
+                    val (url, raw) = line.split('\t', limit = 2).takeIf { it.size == 2 } ?: return@forEach
+                    val u = url.toHttpUrlOrNull() ?: return@forEach
+                    okhttp3.Cookie.parse(u, raw)?.let { cookies[key(it)] = it }
+                }
             }
         }
     }
 
-    private fun key(c: okhttp3.Cookie) = "${c.name}|${c.domain}|${c.path}"
+    private fun key(c: okhttp3.Cookie) = "${c.name}|${c.domain}|${c.path}|${c.hostOnly}"
 
-    @Synchronized
-    override fun saveFromResponse(url: HttpUrl, cookies: List<okhttp3.Cookie>) {
-        cookies.forEach { this.cookies[key(it)] = it }
-        persist()
-        yomi.host.WebViews.cookiesStored(url.toString(), cookies.map { it.toString() })
-    }
-
-    @Synchronized
-    override fun loadForRequest(url: HttpUrl): List<okhttp3.Cookie> {
-        val now = System.currentTimeMillis()
-        cookies.values.removeIf { it.expiresAt < now }
-        return cookies.values.filter { it.matches(url) }
-    }
-
-    /** Takes Set-Cookie values from the app's webview. */
-    fun add(url: HttpUrl, setCookies: List<String>) =
-        saveFromResponse(url, setCookies.map { okhttp3.Cookie.parse(url, it) ?: throw IllegalArgumentException("bad cookie: $it") })
-
-    @Synchronized
-    fun clear() {
-        cookies.clear()
-        runCatching { file.delete() }
-    }
-
-    @Synchronized
-    fun flush() {
-        if (cookies.isNotEmpty()) {
-            runCatching { persist() }
+    private fun scheduleFlushLocked() {
+        dirty = true
+        if (flushDelayMs <= 0L) {
+            runCatching { persistLocked() }.onFailure { System.err.println("cookie-jar: flush failed: $it") }
+            return
+        }
+        if (pendingFlush?.isDone != false) {
+            pendingFlush = scheduler.schedule({ flush() }, flushDelayMs, TimeUnit.MILLISECONDS)
         }
     }
 
-    private fun persist() {
-        val tmp = File(file.path + ".tmp")
-        tmp.writeText(
-            cookies.values.filter { it.persistent && it.expiresAt > System.currentTimeMillis() }
-                .joinToString("") { "${if (it.secure) "https" else "http"}://${it.domain}${it.path}\t$it\n" },
-        )
-        java.nio.file.Files.move(tmp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+    override fun saveFromResponse(url: HttpUrl, cookies: List<okhttp3.Cookie>) {
+        if (cookies.isEmpty()) return
+        val shouldDrain = synchronized(lock) {
+            cookies.forEach { this.cookies[key(it)] = it }
+            scheduleFlushLocked()
+            ipcQueue.addLast(url.toString() to cookies.map { it.toString() })
+            if (!ipcRunning) {
+                ipcRunning = true
+                true
+            } else {
+                false
+            }
+        }
+        if (shouldDrain) drainIpc()
+    }
+
+    private fun drainIpc() {
+        while (true) {
+            val next = synchronized(lock) {
+                if (ipcQueue.isEmpty()) {
+                    ipcRunning = false
+                    return
+                }
+                ipcQueue.removeFirst()
+            }
+            yomi.host.WebViews.cookiesStored(next.first, next.second)
+        }
+    }
+
+    override fun loadForRequest(url: HttpUrl): List<okhttp3.Cookie> = synchronized(lock) {
+        val now = System.currentTimeMillis()
+        if (cookies.values.removeIf { it.expiresAt < now }) {
+            scheduleFlushLocked()
+        }
+        cookies.values.filter { it.matches(url) }
+    }
+
+    /** Takes Set-Cookie values from the app's webview; skips malformed entries instead of dropping the batch. */
+    fun add(url: HttpUrl, setCookies: List<String>) {
+        val parsed = setCookies.mapNotNull { raw ->
+            okhttp3.Cookie.parse(url, raw).also {
+                if (it == null) System.err.println("cookie-jar: skipped invalid cookie for ${url.host}")
+            }
+        }
+        if (parsed.isNotEmpty()) saveFromResponse(url, parsed)
+    }
+
+    fun clear() {
+        synchronized(lock) {
+            pendingFlush?.cancel(false)
+            pendingFlush = null
+            dirty = false
+            cookies.clear()
+            ipcQueue.clear()
+            runCatching { file.delete() }
+        }
+    }
+
+    fun flush() {
+        synchronized(lock) {
+            pendingFlush?.cancel(false)
+            pendingFlush = null
+            if (dirty) {
+                runCatching { persistLocked() }.onFailure { System.err.println("cookie-jar: flush failed: $it") }
+            }
+        }
+    }
+
+    private fun persistLocked() {
+        val now = System.currentTimeMillis()
+        val text = cookies.values
+            .filter { it.expiresAt > now }
+            .joinToString("") { c ->
+                val host = if (':' in c.domain && !c.domain.startsWith("[")) "[${c.domain}]" else c.domain
+                "${if (c.secure) "https" else "http"}://$host${c.path}\t$c\n"
+            }
+        writeAtomically(file, text)
+        dirty = false
     }
 }
 
-class DynamicDohDns : okhttp3.Dns {
-    @Volatile
-    var endpoint: String? = null
-    private val resolverClient: OkHttpClient by lazy {
+class DynamicDohDns internal constructor(
+    private val resolverClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(5, TimeUnit.SECONDS)
+        .build(),
+    private val systemDns: okhttp3.Dns = okhttp3.Dns.SYSTEM,
+    private val nowMs: () -> Long = System::currentTimeMillis,
+) : okhttp3.Dns {
+    constructor() : this(
         OkHttpClient.Builder()
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(5, TimeUnit.SECONDS)
-            .build()
+            .build(),
+        okhttp3.Dns.SYSTEM,
+        System::currentTimeMillis,
+    )
+
+    private data class CacheEntry(val addrs: List<java.net.InetAddress>, val expiresAtMs: Long)
+
+    @Volatile
+    private var endpointUrl: String? = null
+    private val endpointVersion = java.util.concurrent.atomic.AtomicInteger(0)
+
+    var endpoint: String?
+        get() = endpointUrl
+        set(value) {
+            val clean = value?.trim()?.ifEmpty { null }
+            if (clean != endpointUrl) {
+                endpointUrl = clean
+                endpointVersion.incrementAndGet()
+                cache.clear()
+            }
+        }
+
+    private val cache = java.util.concurrent.ConcurrentHashMap<String, CacheEntry>()
+
+    private sealed class QueryOutcome {
+        data class Found(val addrs: List<java.net.InetAddress>, val ttlSecs: Int) : QueryOutcome()
+        data object NoRecords : QueryOutcome()
+        data object Error : QueryOutcome()
     }
-    private val answerRe = Regex(""""data"\s*:\s*"([0-9a-fA-F:.]+)"""")
 
     override fun lookup(hostname: String): List<java.net.InetAddress> {
-        val url = endpoint?.takeIf { it.startsWith("https://") } ?: return okhttp3.Dns.SYSTEM.lookup(hostname)
-        val h = hostname.lowercase(java.util.Locale.ROOT)
-        if (h == "localhost" || h.startsWith("127.") || h == "::1") {
-            return okhttp3.Dns.SYSTEM.lookup(hostname)
+        val rawUrl = endpointUrl ?: return systemDns.lookup(hostname)
+        val parsed = rawUrl.toHttpUrlOrNull()?.takeIf { it.scheme == "https" } ?: return systemDns.lookup(hostname)
+        if (shouldBypassDoh(hostname)) return systemDns.lookup(hostname)
+        val version = endpointVersion.get()
+        val normalizedUrl = normalizeEndpoint(parsed.toString())
+        val lowerHost = hostname.trim().trimEnd('.').lowercase(java.util.Locale.ROOT)
+        val cacheKey = "$normalizedUrl|$lowerHost"
+        val now = nowMs()
+        cache[cacheKey]?.let { entry ->
+            if (entry.expiresAtMs > now) return entry.addrs
+            cache.remove(cacheKey, entry)
         }
-        return runCatching {
-            val sep = if ('?' in url) '&' else '?'
+        val isJsonOnly = isJsonResolveEndpoint(normalizedUrl)
+        val o4 = runCatching { queryType(normalizedUrl, lowerHost, 1, isJsonOnly) }.getOrDefault(QueryOutcome.Error)
+        val o6 = runCatching { queryType(normalizedUrl, lowerHost, 28, isJsonOnly) }.getOrDefault(QueryOutcome.Error)
+        val v4 = (o4 as? QueryOutcome.Found)?.addrs.orEmpty()
+        val v6 = (o6 as? QueryOutcome.Found)?.addrs.orEmpty()
+        val merged = (v4 + v6).distinct()
+        if (merged.isNotEmpty()) {
+            val ttl4 = (o4 as? QueryOutcome.Found)?.ttlSecs ?: DNS_TTL_MAX_S
+            val ttl6 = (o6 as? QueryOutcome.Found)?.ttlSecs ?: DNS_TTL_MAX_S
+            val ttl = minOf(ttl4, ttl6).coerceIn(DNS_TTL_MIN_S, DNS_TTL_MAX_S)
+            if (endpointVersion.get() == version) storeCached(cacheKey, merged, ttl, now)
+            return merged
+        }
+        // Negative-cache authoritative empty/NXDOMAIN answers so we never leak them to plaintext system DNS.
+        if (o4 is QueryOutcome.NoRecords || o6 is QueryOutcome.NoRecords) {
+            if (o4 !is QueryOutcome.Error && o6 !is QueryOutcome.Error && endpointVersion.get() == version) {
+                storeCached(cacheKey, emptyList(), DNS_TTL_MIN_S, now)
+                return emptyList()
+            }
+            if (o4 is QueryOutcome.NoRecords && o6 is QueryOutcome.NoRecords) {
+                return emptyList()
+            }
+        }
+        return systemDns.lookup(hostname)
+    }
+
+    private fun readBodyCapped(body: okhttp3.ResponseBody, maxBytes: Int): ByteArray? {
+        val src = body.source()
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(4096)
+        while (true) {
+            val n = src.read(buf, 0, buf.size)
+            if (n < 0) break
+            if (out.size() + n > maxBytes) return null
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
+    private fun queryType(url: String, host: String, qtype: Int, jsonOnly: Boolean): QueryOutcome {
+        if (!jsonOnly) {
+            val wire = encodeDnsQuery(host, qtype) ?: return QueryOutcome.Error
             val req = Request.Builder()
-                .url("$url${sep}name=${java.net.URLEncoder.encode(hostname, "UTF-8")}&type=A")
-                .header("Accept", "application/dns-json")
+                .url(url)
+                .header("Content-Type", "application/dns-message")
+                .header("Accept", "application/dns-message")
+                .post(wire.toRequestBody(DNS_MEDIA_TYPE))
                 .build()
             resolverClient.newCall(req).execute().use { res ->
-                if (!res.isSuccessful) return okhttp3.Dns.SYSTEM.lookup(hostname)
-                val body = res.body.string()
-                val ips = answerRe.findAll(body)
-                    .mapNotNull { runCatching { java.net.InetAddress.getByName(it.groupValues[1]) }.getOrNull() }
-                    .toList()
-                ips.ifEmpty { okhttp3.Dns.SYSTEM.lookup(hostname) }
+                if (res.isSuccessful) {
+                    val body = readBodyCapped(res.body, MAX_DNS_RESPONSE_BYTES) ?: return QueryOutcome.Error
+                    return parseDnsOutcome(body, qtype)
+                }
+                if (res.code !in setOf(400, 404, 405, 415)) return QueryOutcome.Error
             }
-        }.getOrElse { okhttp3.Dns.SYSTEM.lookup(hostname) }
+        }
+        val typeName = if (qtype == 28) "AAAA" else "A"
+        val baseUrl = url.substringBefore('#')
+        val sep = if ('?' in baseUrl) '&' else '?'
+        val req = Request.Builder()
+            .url("$baseUrl${sep}name=${java.net.URLEncoder.encode(host, "UTF-8")}&type=$typeName")
+            .header("Accept", "application/dns-json")
+            .build()
+        return resolverClient.newCall(req).execute().use { res ->
+            if (!res.isSuccessful) return@use QueryOutcome.Error
+            val raw = readBodyCapped(res.body, MAX_DNS_RESPONSE_BYTES) ?: return@use QueryOutcome.Error
+            parseJsonDnsOutcome(String(raw, Charsets.UTF_8), qtype)
+        }
+    }
+
+    private fun storeCached(key: String, addrs: List<java.net.InetAddress>, ttlSecs: Int, now: Long) {
+        synchronized(cache) {
+            if (cache.size >= DNS_CACHE_MAX) {
+                cache.entries.removeIf { it.value.expiresAtMs <= now }
+                if (cache.size >= DNS_CACHE_MAX) {
+                    cache.keys.firstOrNull()?.let { cache.remove(it) }
+                }
+            }
+            cache[key] = CacheEntry(addrs, now + ttlSecs * 1_000L)
+        }
+    }
+
+    companion object {
+        private const val DNS_CACHE_MAX = 256
+        private const val DNS_TTL_MIN_S = 30
+        private const val DNS_TTL_MAX_S = 3600
+        private const val MAX_DNS_RESPONSE_BYTES = 64 * 1024
+        private val DNS_MEDIA_TYPE = "application/dns-message".toMediaType()
+        private val IPV4_RE = Regex("""^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$""")
+        private val IPV4_SHORT_RE = Regex("""^\d+(\.\d+){1,2}$""")
+
+        internal fun isJsonResolveEndpoint(url: String): Boolean {
+            val path = url.substringBefore('#').substringBefore('?').trimEnd('/')
+            return path.endsWith("/resolve", ignoreCase = true)
+        }
+
+        internal fun normalizeEndpoint(url: String): String {
+            val clean = url.substringBefore('#')
+            val path = clean.substringBefore('?').trimEnd('/')
+            return if (path.equals("https://dns.google/resolve", ignoreCase = true)) {
+                "https://dns.google/dns-query"
+            } else {
+                clean
+            }
+        }
+
+        internal fun isIpLiteral(raw: String): Boolean {
+            val h = raw.trim().removePrefix("[").removeSuffix("]")
+            if (h.isEmpty()) return false
+            if (IPV4_RE.matches(h)) {
+                return h.split('.').all { it.toIntOrNull() in 0..255 }
+            }
+            if (IPV4_SHORT_RE.matches(h)) {
+                return h.split('.').all { it.toLongOrNull() != null }
+            }
+            if (':' in h) {
+                val base = h.substringBefore('%')
+                return base.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' || it == ':' || it == '.' }
+            }
+            return false
+        }
+
+        internal fun shouldBypassDoh(hostname: String): Boolean {
+            val h = hostname.trim().trimEnd('.').lowercase(java.util.Locale.ROOT)
+            if (h.isEmpty()) return true
+            if (isIpLiteral(h)) return true
+            if (h == "localhost" || h.endsWith(".localhost") || h.endsWith(".local") ||
+                h.endsWith(".internal") || h.endsWith(".home.arpa") || h.endsWith(".lan") || h.endsWith(".arpa")
+            ) {
+                return true
+            }
+            if ('.' !in h) return true
+            return false
+        }
+
+        internal fun encodeDnsQuery(host: String, qtype: Int): ByteArray? {
+            val trimmed = host.trim().trimEnd('.')
+            if (trimmed.isEmpty()) return null
+            val ascii = runCatching { java.net.IDN.toASCII(trimmed) }.getOrNull()?.trimEnd('.') ?: return null
+            if (ascii.isEmpty() || ascii.length > 253) return null
+            val labels = ascii.split('.')
+            if (labels.any { it.isEmpty() || it.length > 63 }) return null
+            val out = java.io.ByteArrayOutputStream(12 + ascii.length + 6)
+            out.write(byteArrayOf(0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0))
+            for (label in labels) {
+                val bytes = label.toByteArray(Charsets.US_ASCII)
+                if (bytes.isEmpty() || bytes.size > 63) return null
+                out.write(bytes.size)
+                out.write(bytes)
+            }
+            out.write(0)
+            out.write((qtype ushr 8) and 0xff)
+            out.write(qtype and 0xff)
+            out.write(0)
+            out.write(1) // IN
+            return out.toByteArray()
+        }
+
+        private fun skipDnsName(msg: ByteArray, start: Int): Int? {
+            var offset = start
+            var steps = 0
+            while (offset < msg.size && steps < 128) {
+                val len = msg[offset].toInt() and 0xff
+                if (len == 0) return offset + 1
+                if ((len and 0xc0) == 0xc0) return if (offset + 1 < msg.size) offset + 2 else null
+                if ((len and 0xc0) != 0) return null
+                offset += 1 + len
+                steps++
+            }
+            return null
+        }
+
+        private fun parseDnsOutcome(msg: ByteArray, expectedQtype: Int): QueryOutcome {
+            if (msg.size < 12) return QueryOutcome.Error
+            val flags = ((msg[2].toInt() and 0xff) shl 8) or (msg[3].toInt() and 0xff)
+            if ((flags and 0x8000) == 0 || (flags and 0x0200) != 0) return QueryOutcome.Error
+            val rcode = flags and 0x0f
+            if (rcode == 3) return QueryOutcome.NoRecords // NXDOMAIN
+            if (rcode != 0) return QueryOutcome.Error
+            val qdcount = ((msg[4].toInt() and 0xff) shl 8) or (msg[5].toInt() and 0xff)
+            val ancount = ((msg[6].toInt() and 0xff) shl 8) or (msg[7].toInt() and 0xff)
+            var offset = 12
+            repeat(qdcount) {
+                offset = skipDnsName(msg, offset) ?: return QueryOutcome.Error
+                offset += 4
+                if (offset > msg.size) return QueryOutcome.Error
+            }
+            val addrs = mutableListOf<java.net.InetAddress>()
+            var minTtl = DNS_TTL_MAX_S
+            repeat(ancount) {
+                offset = skipDnsName(msg, offset) ?: return QueryOutcome.Error
+                if (offset + 10 > msg.size) return QueryOutcome.Error
+                val rtype = ((msg[offset].toInt() and 0xff) shl 8) or (msg[offset + 1].toInt() and 0xff)
+                val rclass = ((msg[offset + 2].toInt() and 0xff) shl 8) or (msg[offset + 3].toInt() and 0xff)
+                val ttlLong = ((msg[offset + 4].toLong() and 0xff) shl 24) or
+                    ((msg[offset + 5].toLong() and 0xff) shl 16) or
+                    ((msg[offset + 6].toLong() and 0xff) shl 8) or
+                    (msg[offset + 7].toLong() and 0xff)
+                val rdlen = ((msg[offset + 8].toInt() and 0xff) shl 8) or (msg[offset + 9].toInt() and 0xff)
+                offset += 10
+                if (offset + rdlen > msg.size) return QueryOutcome.Error
+                if (rclass == 1 && rtype == expectedQtype && ((rtype == 1 && rdlen == 4) || (rtype == 28 && rdlen == 16))) {
+                    val slice = msg.copyOfRange(offset, offset + rdlen)
+                    addrs.add(java.net.InetAddress.getByAddress(slice))
+                    val ttlClamped = ttlLong.coerceIn(DNS_TTL_MIN_S.toLong(), DNS_TTL_MAX_S.toLong()).toInt()
+                    minTtl = minOf(minTtl, ttlClamped)
+                }
+                offset += rdlen
+            }
+            return if (addrs.isEmpty()) QueryOutcome.NoRecords else QueryOutcome.Found(addrs, minTtl)
+        }
+
+        private fun parseJsonDnsOutcome(raw: String, expectedQtype: Int): QueryOutcome {
+            val root = runCatching {
+                kotlinx.serialization.json.Json.parseToJsonElement(raw) as? kotlinx.serialization.json.JsonObject
+            }.getOrNull() ?: return QueryOutcome.Error
+            val status = (root["Status"] as? kotlinx.serialization.json.JsonPrimitive)?.let {
+                it.content.toIntOrNull()
+            } ?: 0
+            if (status == 3) return QueryOutcome.NoRecords
+            if (status != 0) return QueryOutcome.Error
+            val answers = root["Answer"] as? kotlinx.serialization.json.JsonArray ?: return QueryOutcome.NoRecords
+            val expectedBytes = if (expectedQtype == 28) 16 else 4
+            val addrs = mutableListOf<java.net.InetAddress>()
+            var minTtl = DNS_TTL_MAX_S
+            for (el in answers) {
+                val obj = el as? kotlinx.serialization.json.JsonObject ?: continue
+                val typeNum = (obj["type"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull()
+                if (typeNum != null && typeNum != expectedQtype) continue
+                val data = (obj["data"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim() ?: continue
+                if (!strictIpString(data, expectedQtype)) continue
+                val addr = runCatching { java.net.InetAddress.getByName(data) }.getOrNull() ?: continue
+                if (addr.address.size != expectedBytes) continue
+                addrs.add(addr)
+                val ttl = (obj["TTL"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull()
+                if (ttl != null) {
+                    minTtl = minOf(minTtl, ttl.coerceIn(DNS_TTL_MIN_S.toLong(), DNS_TTL_MAX_S.toLong()).toInt())
+                }
+            }
+            return if (addrs.isEmpty()) QueryOutcome.NoRecords else QueryOutcome.Found(addrs, minTtl)
+        }
+
+        private fun strictIpString(raw: String, qtype: Int): Boolean =
+            if (qtype == 1) IPV4_RE.matches(raw) && raw.split('.').all { it.toIntOrNull() in 0..255 }
+            else ':' in raw && raw.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' || it == ':' || it == '.' }
+
+        internal fun parseDnsResponse(msg: ByteArray): Pair<List<java.net.InetAddress>, Int>? {
+            val v4 = parseDnsOutcome(msg, 1)
+            if (v4 is QueryOutcome.Found) return v4.addrs to v4.ttlSecs
+            val v6 = parseDnsOutcome(msg, 28)
+            return if (v6 is QueryOutcome.Found) v6.addrs to v6.ttlSecs else null
+        }
     }
 }
 

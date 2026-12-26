@@ -467,7 +467,7 @@ impl WebViewHost {
                 let url = s("url");
                 let _ = if headers.is_empty() { wv.load_url(&url) } else { wv.load_url_with_headers(&url, headers) };
             }
-            "loadHtml" => native::load_html(wv, &s("html"), &s("baseUrl")),
+            "loadHtml" => native::load_html(wv, &s("html"), &s("baseUrl"), msg["mimeType"].as_str()),
             "eval" => {
                 let script = s("script");
                 let js = match msg["cb"].as_i64() {
@@ -487,6 +487,15 @@ impl WebViewHost {
                 let js = format!(
                     "window[{name}] = new Proxy({{}}, {{ get: (_, m) => typeof m !== 'string' || m === 'then' || m === 'toJSON' ? undefined : \
                      (...args) => {{ (window.webkit ? window.webkit.messageHandlers.ipc : window.ipc).postMessage(JSON.stringify({{ t: 'call', name: {name}, method: m, args }})); }} }});"
+                );
+                self.add_script(wv, &js);
+                let _ = wv.evaluate_script(&js);
+            }
+            "removeInterface" | "removeListener" => {
+                let name = Value::from(s("name"));
+                let js = format!(
+                    "(function r(w) {{ try {{ delete w[{name}]; }} catch (e) {{ w[{name}] = undefined; }} \
+                     try {{ for (let i = 0; i < w.frames.length; i++) r(w.frames[i]); }} catch (e) {{}} }})(window)"
                 );
                 self.add_script(wv, &js);
                 let _ = wv.evaluate_script(&js);
@@ -718,7 +727,7 @@ pub(crate) mod native {
         unsafe { wv.webview().setCustomUserAgent(Some(&NSString::from_str(ua))) };
     }
 
-    pub fn load_html(wv: &WebView, html: &str, base: &str) {
+    pub fn load_html(wv: &WebView, html: &str, base: &str, _mime: Option<&str>) {
         unsafe {
             let base = NSURL::URLWithString(&NSString::from_str(base));
             let _ = wv.webview().loadHTMLString_baseURL(&NSString::from_str(html), base.as_deref());
@@ -984,13 +993,14 @@ pub(crate) mod native {
     }
 
     /// Navigates to `base` and answers that one request with `html`, so the page gets the site's origin, as on Android.
-    pub fn load_html(wv: &WebView, html: &str, base: &str) {
+    pub fn load_html(wv: &WebView, html: &str, base: &str, mime: Option<&str>) {
         if !base.starts_with("http") {
             let _ = wv.load_html(html);
             return;
         }
         let (webview, env) = (wv.webview(), wv.environment());
         let body = html.as_bytes().to_vec();
+        let content_type = HSTRING::from(format!("Content-Type: {}", super::sanitize_load_mime(mime)));
         let served = Arc::new(AtomicBool::new(false));
         // ponytail: each call leaves a spent handler behind; remove them by token if views ever load many documents.
         let handler = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
@@ -1000,7 +1010,7 @@ pub(crate) mod native {
             }
             unsafe {
                 let stream = SHCreateMemStream(Some(&body));
-                let response = env.CreateWebResourceResponse(stream.as_ref(), 200, w!("OK"), w!("Content-Type: text/html; charset=utf-8"))?;
+                let response = env.CreateWebResourceResponse(stream.as_ref(), 200, w!("OK"), &content_type)?;
                 args.SetResponse(&response)?;
             }
             Ok(())
@@ -1222,7 +1232,7 @@ pub(crate) mod native {
         }
     }
 
-    pub fn load_html(wv: &WebView, html: &str, base: &str) {
+    pub fn load_html(wv: &WebView, html: &str, base: &str, _mime: Option<&str>) {
         wv.webview().load_html(html, (!base.is_empty()).then_some(base));
     }
 
@@ -1397,6 +1407,30 @@ fn finite_touch_params(action: i64, x: f64, y: f64) -> Option<String> {
 const MAX_INTERCEPT_BYTES: u64 = 64 * 1024 * 1024;
 const INTERCEPT_CHUNK_BYTES: usize = 48 * 1024;
 
+#[cfg(any(windows, test))]
+fn sanitize_load_mime(mime: Option<&str>) -> String {
+    let base = mime
+        .unwrap_or("")
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let valid_media = base.contains('/')
+        && !base.contains('\r')
+        && !base.contains('\n')
+        && base
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'+' | b'-'));
+    let media = if !valid_media || base == "text/plain" {
+        "text/html"
+    } else {
+        base.as_str()
+    };
+    // WebView.kt decodes base64 payloads into UTF-8 text before sending loadHtml.
+    format!("{media}; charset=utf-8")
+}
+
 /// Verifies `candidate` resolves inside `<host_data_dir>/cache/wv-intercept` before reading or deleting it.
 fn safe_intercept_file(data_dir: &std::path::Path, candidate: &std::path::Path) -> Option<std::path::PathBuf> {
     let dir = std::fs::canonicalize(data_dir.join("cache").join("wv-intercept")).ok()?;
@@ -1493,6 +1527,14 @@ mod tests {
         assert!(c.contains(r#"location.origin === "https://comix.to""#));
         assert!(c.contains(r#"location.hostname.endsWith('.' + "example.com")"#));
         assert_eq!(super::origin_check(&[]), "false");
+    }
+
+    #[test]
+    fn sanitize_load_mime_keeps_xml_svg_and_strips_crlf() {
+        assert_eq!(super::sanitize_load_mime(None), "text/html; charset=utf-8");
+        assert_eq!(super::sanitize_load_mime(Some("text/plain; charset=iso-8859-1")), "text/html; charset=utf-8");
+        assert_eq!(super::sanitize_load_mime(Some("application/xhtml+xml; charset=utf-8")), "application/xhtml+xml; charset=utf-8");
+        assert_eq!(super::sanitize_load_mime(Some("image/svg+xml\r\nX-Evil: 1")), "text/html; charset=utf-8");
     }
 
     #[test]

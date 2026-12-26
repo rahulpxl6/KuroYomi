@@ -8,6 +8,7 @@ import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import okhttp3.Headers
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import uy.kohesive.injekt.injectLazy
@@ -39,7 +40,11 @@ abstract class HttpSource : CatalogueSource {
     open suspend fun getImageUrl(page: Page): String =
         page.imageUrl ?: throw UnsupportedOperationException("$name does not resolve image urls")
 
-    protected open fun imageRequest(page: Page): Request = GET(page.imageUrl!!, headers)
+    protected open fun imageRequest(page: Page): Request {
+        val url = page.imageUrl?.takeIf { it.isNotBlank() }
+            ?: throw IllegalArgumentException("Page ${page.index} has no imageUrl")
+        return GET(url, headers)
+    }
 
     /** The host calls this because imageRequest is protected. */
     internal fun hostImageRequest(page: Page): Request = imageRequest(page)
@@ -56,14 +61,43 @@ abstract class HttpSource : CatalogueSource {
     override suspend fun fetchRelatedMangaList(manga: SManga): List<SManga> = emptyList()
     override fun getFilterList() = FilterList()
 
-    private fun stripDomain(orig: String): String = try {
-        val uri = URI(orig.replace(" ", "%20"))
-        buildString {
-            append(uri.path)
-            uri.query?.let { append('?').append(it) }
-            uri.fragment?.let { append('#').append(it) }
+    internal fun stripDomain(orig: String): String {
+        val trimmed = orig.trim()
+        val schemeSep = trimmed.indexOf("://")
+        val normalized = if (schemeSep >= 0) {
+            val authEnd = trimmed.indexOfAny(charArrayOf('/', '?', '#'), schemeSep + 3)
+            if (authEnd < 0) trimmed else {
+                val head = trimmed.substring(0, authEnd)
+                val tail = trimmed.substring(authEnd).replace("\\", "/")
+                head + tail
+            }
+        } else {
+            trimmed.replace("\\", "/")
         }
-    } catch (e: Exception) {
-        orig
+        val escaped = normalized
+            .replace(" ", "%20")
+            .replace("|", "%7C")
+            .replace("^", "%5E")
+            .replace("`", "%60")
+            .replace("{", "%7B")
+            .replace("}", "%7D")
+            .replace("<", "%3C")
+            .replace(">", "%3E")
+            .replace("\"", "%22")
+        return try {
+            val uri = URI(escaped)
+            buildString {
+                append(uri.rawPath ?: "")
+                uri.rawQuery?.let { append('?').append(it) }
+                uri.rawFragment?.let { append('#').append(it) }
+            }
+        } catch (_: Exception) {
+            val parsed = escaped.toHttpUrlOrNull() ?: return orig
+            buildString {
+                append(parsed.encodedPath)
+                parsed.encodedQuery?.let { append('?').append(it) }
+                parsed.encodedFragment?.let { append('#').append(it) }
+            }
+        }
     }
 }

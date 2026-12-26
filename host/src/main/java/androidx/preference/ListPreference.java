@@ -5,15 +5,23 @@ public class ListPreference extends Preference {
     private String value;
 
     public ListPreference(android.content.Context context) {}
-    public CharSequence[] getEntries() { return entries; }
-    public void setEntries(CharSequence[] entries) { this.entries = entries; }
-    public CharSequence[] getEntryValues() { return entryValues; }
-    public void setEntryValues(CharSequence[] values) { this.entryValues = values; }
+    public CharSequence[] getEntries() { return entries != null ? entries : new CharSequence[0]; }
+    public void setEntries(CharSequence[] entries) { this.entries = entries != null ? entries : new CharSequence[0]; }
+    public CharSequence[] getEntryValues() { return entryValues != null ? entryValues : new CharSequence[0]; }
+    public void setEntryValues(CharSequence[] values) { this.entryValues = values != null ? values : new CharSequence[0]; }
     public int findIndexOfValue(String v) {
-        for (int i = 0; i < entryValues.length; i++) if (entryValues[i].toString().equals(v)) return i;
+        if (v == null || entryValues == null) return -1;
+        for (int i = 0; i < entryValues.length; i++) {
+            CharSequence ev = entryValues[i];
+            if (ev != null && ev.toString().equals(v)) return i;
+        }
         return -1;
     }
-    public void setValueIndex(int i) { value = entryValues[i].toString(); }
+    public void setValueIndex(int i) {
+        if (entryValues != null && i >= 0 && i < entryValues.length && entryValues[i] != null) {
+            value = entryValues[i].toString();
+        }
+    }
     public String getValue() { return value; }
     public void setValue(String value) { this.value = value; }
 }
