@@ -162,6 +162,15 @@ pub(super) fn backup_manga_with_override(
         }
     }
     if let Some(p) = p {
+        // Emit a minimal chapter stub with C_PAGE when chapter-less so progress.page survives `.tachibk` restore.
+        if !emitted_urls.contains(p.chapter_url.as_str()) {
+            let mut ch = Msg::default();
+            ch.set_str(super::proto::C_URL, &p.chapter_url);
+            ch.set_int(C_READ, s.marks.get(&p.chapter_url).copied().unwrap_or(false) as i64);
+            ch.set_int(C_BOOKMARK, s.bookmarks.contains(&p.chapter_url) as i64);
+            ch.set_int(C_PAGE, p.page as i64);
+            m.push(M_CHAPTERS, &ch);
+        }
         let mut h = Msg::default();
         h.set_str(H_URL, &p.chapter_url);
         h.set_int(H_READ_AT, p.at);
@@ -459,7 +468,12 @@ impl Store {
         });
         for (m, (src, url)) in reply.mangas.iter().zip(keys.iter()) {
             let notes = m.str(M_NOTES);
-            let cover_path = m.str(M_CUSTOM_COVER);
+            let raw_cover = m.str(M_CUSTOM_COVER);
+            let cover_path = if raw_cover.chars().any(|c| c.is_control()) {
+                String::new()
+            } else {
+                raw_cover
+            };
             if (!notes.is_empty() || !cover_path.is_empty()) && self.get(src, url).is_some() {
                 let ov = SeriesOverride { notes, cover_path, ..Default::default() };
                 self.merge_override_entry(src, url, &ov);

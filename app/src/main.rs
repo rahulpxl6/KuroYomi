@@ -855,12 +855,18 @@ impl Root {
         let host_handle = host.clone();
         let prefs_net = store.read(cx).prefs().clone();
         apply_network_prefs(&host_handle, &prefs_net, cx);
-        let md_rt = store.read(cx).prefs().mangadex_refresh_token.clone();
-        if !md_rt.trim().is_empty() {
+        let (md_rt, md_access, md_exp) = {
+            let p = store.read(cx).prefs();
+            (p.mangadex_refresh_token.clone(), p.mangadex_access_token.clone(), p.mangadex_token_expires_at)
+        };
+        let md_now = store::now_ms();
+        let md_needs_start_renew = !md_rt.trim().is_empty() && (md_access.is_empty() || md_exp == 0 || md_now + 120_000 >= md_exp);
+        if md_needs_start_renew && let Some(_md_guard) = track::try_begin_mangadex_renew(md_now, false) {
             let store_md = store.clone();
             let host_md = host_handle.clone();
             let md_rt_sent = md_rt.clone();
             cx.spawn(async move |_, cx| {
+                let _guard = _md_guard;
                 let res = cx.background_executor().spawn(async move { track::refresh_mangadex_auth(&md_rt) }).await;
                 match res {
                     Ok((access, new_rt, expires_at)) => {
@@ -957,14 +963,10 @@ impl Root {
         .detach();
         // Periodically check scheduled auto-backups and library refreshes.
         // Stored on Root so dropping Root cancels the loop immediately (and skips ticks while locked/minimized).
-        let md_renewing = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let md_last_attempt = Arc::new(std::sync::atomic::AtomicI64::new(0));
         let scheduler_task = cx.spawn({
             let store = store.clone();
             let library = library.clone();
             let host_md_sched = host_handle.clone();
-            let md_renewing = md_renewing.clone();
-            let md_last_attempt = md_last_attempt.clone();
             async move |this, cx| {
                 loop {
                     cx.background_executor().timer(std::time::Duration::from_secs(60)).await;
@@ -990,17 +992,13 @@ impl Root {
                                 p.mangadex_token_expires_at,
                             )
                         };
-                        let md_last = md_last_attempt.load(std::sync::atomic::Ordering::Relaxed);
-                        let md_due = !md_rt.trim().is_empty()
-                            && (md_exp == 0 || now + 120_000 >= md_exp)
-                            && (md_last == 0 || now < md_last || now - md_last >= 5 * 60_000);
-                        if md_due && !md_renewing.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                            md_last_attempt.store(now, std::sync::atomic::Ordering::Relaxed);
+                        let md_due = !md_rt.trim().is_empty() && (md_exp == 0 || now + 120_000 >= md_exp);
+                        if md_due && let Some(_md_guard) = track::try_begin_mangadex_renew(now, true) {
                             let store_md = store.clone();
                             let host_md = host_md_sched.clone();
-                            let md_renewing = md_renewing.clone();
                             let md_rt_sent = md_rt.clone();
                             cx.spawn(async move |_, cx| {
+                                let _guard = _md_guard;
                                 let res = cx.background_executor().spawn(async move { track::refresh_mangadex_auth(&md_rt) }).await;
                                 match res {
                                     Ok((access, new_rt, expires_at)) => {
@@ -1024,7 +1022,6 @@ impl Root {
                                     }
                                     Err(e) => diag::record(1, "mangadex", &e),
                                 }
-                                md_renewing.store(false, std::sync::atomic::Ordering::SeqCst);
                             }).detach();
                         }
                         // Heal future timestamps after backward NTP/DST clock jumps so jobs never stall.

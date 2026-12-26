@@ -188,7 +188,7 @@ impl DbActor {
         tx.send(cmd).map_err(|_| "database is closed for shutdown".into())
     }
 
-    fn with_reader<T>(&self, f: impl FnOnce(&Connection) -> Result<T, String>) -> Result<T, String> {
+    fn with_reader<T>(&self, f: impl FnOnce(&Connection) -> db::Res<T>) -> Result<T, String> {
         if self.inner.closed.load(Ordering::Acquire) {
             return Err("database is closed for shutdown".into());
         }
@@ -205,10 +205,11 @@ impl DbActor {
         }
         match f(slot.as_ref().unwrap()) {
             Ok(v) => Ok(v),
+            Err(e) if matches!(e.downcast_ref::<rusqlite::Error>(), Some(rusqlite::Error::QueryReturnedNoRows)) => Err(e.to_string()),
             Err(e) => {
                 // Drop handle in case the DB was replaced/checkpointed, so next read reopens cleanly.
                 *slot = None;
-                Err(e)
+                Err(e.to_string())
             }
         }
     }
@@ -310,12 +311,12 @@ impl DbActor {
 
     /// Reads chapters via the dedicated read-only connection without waiting on the writer actor.
     pub fn chapters_of_ro(&self, key: &str) -> Result<Arc<Vec<Value>>, String> {
-        self.with_reader(|conn| db::load_chapters_conn(conn, key).map_err(|e| e.to_string()))
+        self.with_reader(|conn| db::load_chapters_conn(conn, key))
     }
 
     /// Reads Timeline events via the dedicated read-only connection without stalling on the writer actor.
     pub fn read_events_ro(&self, limit: usize) -> Vec<ReadEvent> {
-        self.with_reader(|conn| db::read_events_conn(conn, limit).map_err(|e| e.to_string()))
+        self.with_reader(|conn| db::read_events_conn(conn, limit))
             .unwrap_or_else(|e| {
                 tracing::warn!(target: "store", "read_events_ro: {e}");
                 vec![]
@@ -324,7 +325,7 @@ impl DbActor {
 
     /// Reads reading sessions via the dedicated read-only connection without stalling on the writer actor.
     pub fn session_stats_ro(&self) -> Vec<SessionStat> {
-        self.with_reader(|conn| db::session_stats_conn(conn).map_err(|e| e.to_string()))
+        self.with_reader(db::session_stats_conn)
             .unwrap_or_else(|e| {
                 tracing::warn!(target: "store", "session_stats_ro: {e}");
                 vec![]

@@ -531,12 +531,26 @@ impl Settings {
         cx.observe(&webdav_user, |this, input, cx| {
             if input.read(cx).is_composing() { return }
             let v = input.read(cx).text.clone();
-            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.webdav_user = v));
+            this.store.update(cx, |s, cx| {
+                if s.prefs().webdav_user != v {
+                    s.edit_prefs(cx, |p| {
+                        p.webdav_user = v;
+                        p.webdav_last_etag.clear();
+                    });
+                }
+            });
         }).detach();
         cx.observe(&webdav_pass, |this, input, cx| {
             if input.read(cx).is_composing() { return }
             let v = input.read(cx).text.clone();
-            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.webdav_pass = v));
+            this.store.update(cx, |s, cx| {
+                if s.prefs().webdav_pass != v {
+                    s.edit_prefs(cx, |p| {
+                        p.webdav_pass = v;
+                        p.webdav_last_etag.clear();
+                    });
+                }
+            });
         }).detach();
 
         let new_category = plain("New category name", "", cx);
@@ -1340,11 +1354,13 @@ impl Settings {
                     let _ = s.ensure_sync_device_id(cx);
                     s.set_sync_account(&cfg.host, &cfg.key, cx);
                 });
-                self.qr_note = if cfg.device_id.is_empty() {
-                    "Imported SyncYomi pairing config.".into()
-                } else {
+                self.qr_note = {
                     let peer: String = cfg.device_id.chars().filter(|c| !c.is_control()).take(64).collect();
-                    format!("Imported SyncYomi pairing config (paired from {peer}).")
+                    if peer.is_empty() {
+                        "Imported SyncYomi pairing config.".into()
+                    } else {
+                        format!("Imported SyncYomi pairing config (paired from {peer}).")
+                    }
                 };
                 self.qr_copied = None;
                 cx.notify();
@@ -3455,11 +3471,17 @@ impl Settings {
                     .gap(u(8.))
                     .child(div().flex_1().min_w(u(260.)).child(self.md_rt_input.clone()))
                     .child(ui::action_button_compact("md-renew-btn", "Renew now", ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                        let Some(_md_guard) = crate::track::try_begin_mangadex_renew(crate::store::now_ms(), false) else {
+                            this.md_note = "A MangaDex token renewal is already running.".into();
+                            cx.notify();
+                            return;
+                        };
                         let rt = this.store.read(cx).prefs().mangadex_refresh_token.clone();
                         let rt_sent = rt.clone();
                         this.md_note = "Renewing…".into();
                         cx.notify();
                         cx.spawn(async move |this, cx| {
+                            let _guard = _md_guard;
                             let res = cx.background_executor().spawn(async move { crate::track::refresh_mangadex_auth(&rt) }).await;
                             let _ = this.update(cx, |this, cx| {
                                 match res {

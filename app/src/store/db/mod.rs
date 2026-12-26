@@ -182,6 +182,30 @@ pub fn session_stats_conn(conn: &Connection) -> Res<Vec<SessionStat>> {
     Ok(rows)
 }
 
+pub(super) fn is_corrupt_error(err: &(dyn std::error::Error + 'static)) -> bool {
+    if let Some(sql_err) = err.downcast_ref::<rusqlite::Error>()
+        && matches!(
+            sql_err,
+            rusqlite::Error::SqliteFailure(e, _)
+                if matches!(e.code, rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
+        )
+    {
+        return true;
+    }
+    err.to_string().contains("database integrity check failed")
+}
+
+pub(super) fn file_looks_corrupt(path: &Path) -> bool {
+    let Ok(conn) = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) else {
+        return false;
+    };
+    let _ = conn.busy_timeout(Duration::from_millis(500));
+    match conn.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0)) {
+        Ok(verdict) => verdict != "ok",
+        Err(e) => is_corrupt_error(&e),
+    }
+}
+
 /// Whether a newer Nano wrote this library, so this one can't read it. Opens read-only.
 pub fn too_new(path: &Path) -> bool {
     if !path.is_file() {
@@ -215,6 +239,12 @@ impl Db {
         if let Some(conn) = self.conn.take() {
             let _ = conn.execute_batch("PRAGMA optimize; PRAGMA wal_checkpoint(TRUNCATE);");
         }
+    }
+
+    /// Marks this handle closed without touching disk (e.g. after a transient open error so healthy data is never overwritten).
+    pub(super) fn mark_closed(&mut self) {
+        self.closed = true;
+        self.conn = None;
     }
 
     fn open(&mut self) -> Res<&mut Connection> {
@@ -611,7 +641,9 @@ impl Db {
         }
         let mut next_series = HashMap::with_capacity(series.len());
         {
-            let mut upd_counts = tx.prepare_cached("UPDATE series SET chapter_count = ?2, unread_count = ?3 WHERE id = ?1")?;
+            let mut upd_counts = tx.prepare_cached(
+                "UPDATE series SET chapter_count = ?2, unread_count = ?3 WHERE id = ?1 AND (chapter_count != ?2 OR unread_count != ?3)",
+            )?;
             for (pos, ((s, key), &new_h)) in series.iter().zip(keys).zip(hashes).enumerate() {
                 let old = old_series.get(key);
                 let (series_id, row_changed) = write_series_delta(&tx, key, pos, s, &new_h, old)?;
@@ -706,7 +738,9 @@ impl Db {
             }
             let mut saved_entries = Vec::with_capacity(updates.len());
             {
-                let mut upd_counts = tx.prepare_cached("UPDATE series SET chapter_count = ?2, unread_count = ?3 WHERE id = ?1")?;
+                let mut upd_counts = tx.prepare_cached(
+                    "UPDATE series SET chapter_count = ?2, unread_count = ?3 WHERE id = ?1 AND (chapter_count != ?2 OR unread_count != ?3)",
+                )?;
                 for (pos, key, new_h, s) in &updates {
                     let old = old_series.get(key);
                     let (series_id, row_changed) = write_series_delta(&tx, key, *pos, s, new_h, old)?;

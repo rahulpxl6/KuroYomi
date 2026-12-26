@@ -107,6 +107,13 @@ pub fn format_pairing_json(cfg: &PairingConfig) -> Result<String, String> {
 
 /// Parses either a `syncyomi://pair?...` deep-link URI or a JSON pairing object.
 pub fn parse_pairing(raw: &str) -> Result<PairingConfig, String> {
+    parse_pairing_depth(raw, 0)
+}
+
+fn parse_pairing_depth(raw: &str, depth: u8) -> Result<PairingConfig, String> {
+    if depth > 2 {
+        return Err("Pairing payload nested too deeply.".into());
+    }
     let s = raw.trim();
     if s.is_empty() {
         return Err("Paste a pairing JSON or syncyomi:// URI first.".into());
@@ -153,7 +160,7 @@ pub fn parse_pairing(raw: &str) -> Result<PairingConfig, String> {
     let key = pick(&["key", "api_key", "apiKey"]);
     let device_id = pick(&["device_id", "deviceId"]);
     if host.is_empty() && key.is_empty() && let Some(uri) = val["uri"].as_str() {
-        return parse_pairing(uri);
+        return parse_pairing_depth(uri, depth + 1);
     }
     validate_pairing(&host, &key, &device_id)
 }
@@ -854,5 +861,11 @@ mod tests {
         g_plain[..5].fill(true);
         assert!(penalty(&g, 11) >= 40);
         assert!(penalty(&g, 11) > penalty(&g_plain, 11));
+    }
+
+    #[test]
+    fn parse_pairing_rejects_deeply_nested_uri_json() {
+        let nested = r#"{"uri":"{\"uri\":\"{\\\"uri\\\":\\\"{\\\\\\\"uri\\\\\\\":\\\\\\\"syncyomi://pair?host=https://a&key=b\\\\\\\"}\\\"}\"}"}"#;
+        assert!(parse_pairing(nested).is_err());
     }
 }

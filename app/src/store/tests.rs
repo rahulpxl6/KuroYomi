@@ -1314,3 +1314,34 @@ fn set_sync_account_purges_stale_pb_and_v1_cache() {
     assert!(keep_txt.exists(), "unrelated files should stay untouched");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn seed_chapter_progress_fills_missing_entry_even_when_non_empty() {
+    let mut s = Series::new("1".into(), "S".into(), serde_json::json!({ "url": "/a", "title": "A" }));
+    s.chapter_progress.insert("/c1".into(), ChapterProgress { page: 2, pages: 10 });
+    s.progress = Some(Progress { chapter_url: "/c2".into(), chapter_name: "Ch 2".into(), page: 5, pages: 20, at: 100 });
+    s.seed_chapter_progress();
+    assert_eq!(s.chapter_progress.get("/c1").map(|p| (p.page, p.pages)), Some((2, 10)));
+    assert_eq!(s.chapter_progress.get("/c2").map(|p| (p.page, p.pages)), Some((5, 20)));
+}
+
+#[test]
+fn load_leaves_healthy_db_untouched_on_non_corrupt_error() {
+    let dir = std::env::temp_dir().join(format!("kuroyomi-noncorrupt-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("library.db");
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch("CREATE TABLE t(x INT); PRAGMA user_version = 99;").unwrap();
+    }
+    let _store = Store::load(dir.join("library.json"));
+    assert!(db_path.is_file(), "healthy non-corrupt db must NOT be renamed to .broken");
+    let broken_exists = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .any(|e| e.file_name().to_string_lossy().contains("broken"));
+    assert!(!broken_exists, "must not create .broken file for non-corrupt open error");
+    drop(_store);
+    let _ = std::fs::remove_dir_all(&dir);
+}

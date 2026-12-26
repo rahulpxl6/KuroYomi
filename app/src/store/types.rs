@@ -596,13 +596,12 @@ impl Series {
     }
 
     pub fn seed_chapter_progress(&mut self) {
-        if !self.chapter_progress.is_empty() {
-            return;
-        }
         if let Some(p) = &self.progress
             && !self.marks.contains_key(&p.chapter_url)
         {
-            self.chapter_progress.insert(p.chapter_url.clone(), ChapterProgress { page: p.page, pages: p.pages });
+            self.chapter_progress
+                .entry(p.chapter_url.clone())
+                .or_insert(ChapterProgress { page: p.page, pages: p.pages });
         }
     }
 

@@ -1977,6 +1977,33 @@ fn fuzzy_ms(v: &Value) -> i64 {
     }
 }
 
+static MD_RENEWING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static MD_LAST_ATTEMPT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+/// RAII guard preventing overlapping MangaDex refresh-token rotations across startup, scheduler, and manual clicks.
+pub struct MangaDexRenewGuard;
+
+impl Drop for MangaDexRenewGuard {
+    fn drop(&mut self) {
+        MD_RENEWING.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Attempts to start a MangaDex token refresh; if `respect_backoff` is true, enforces a 5m cooldown after the last attempt.
+pub fn try_begin_mangadex_renew(now: i64, respect_backoff: bool) -> Option<MangaDexRenewGuard> {
+    if respect_backoff {
+        let last = MD_LAST_ATTEMPT.load(std::sync::atomic::Ordering::Relaxed);
+        if last != 0 && now >= last && now - last < 5 * 60_000 {
+            return None;
+        }
+    }
+    if MD_RENEWING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return None;
+    }
+    MD_LAST_ATTEMPT.store(now, std::sync::atomic::Ordering::Relaxed);
+    Some(MangaDexRenewGuard)
+}
+
 /// Auto-renews a MangaDex OAuth access token using a user-supplied personal refresh token.
 /// Returns `(access_token, new_refresh_token, expires_epoch_ms)`.
 pub fn refresh_mangadex_auth(refresh_token: &str) -> Result<(String, String, i64), String> {
@@ -2003,7 +2030,7 @@ pub(crate) fn refresh_mangadex_auth_at(ag: &ureq::Agent, endpoint: &str, refresh
             .header("User-Agent", ua())
             .send_form(form)
     })
-    .map_err(|e| format!("MangaDex auth renewal failed: {}", crate::net::redact_log(&e.to_string())))?;
+    .map_err(|e| format!("MangaDex auth renewal failed: {}", crate::net::redact_log(&e.to_string().replace(rt, "[redacted]"))))?;
     let status = res.status().as_u16();
     let text = crate::net::read_string_capped(res, 1024 * 1024)?;
     let parsed: Result<Value, _> = serde_json::from_str(&text);
@@ -2021,7 +2048,7 @@ pub(crate) fn refresh_mangadex_auth_at(ag: &ureq::Agent, endpoint: &str, refresh
                 }
             });
         return match detail {
-            Some(d) => Err(format!("MangaDex auth error (HTTP {status}): {}", crate::net::redact_log(&d))),
+            Some(d) => Err(format!("MangaDex auth error (HTTP {status}): {}", crate::net::redact_log(&d.replace(rt, "[redacted]")))),
             None => Err(format!("MangaDex auth returned HTTP {status}")),
         };
     }

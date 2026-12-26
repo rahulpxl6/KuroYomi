@@ -20,8 +20,7 @@ pub(super) struct ChapterRow {
 /// Losslessly splits one chapter JSON object into normalized columns plus `extra` for any unknown/typed-mismatch/explicit-null fields.
 pub(super) fn encode_chapter(v: &Value) -> ChapterRow {
     let Some(obj) = v.as_object() else {
-        let mut raw = serde_json::Map::new();
-        raw.insert("__raw__".into(), v.clone());
+        // Store non-object JSON verbatim in `extra` so chapter objects with a literal `"__raw__"` key stay lossless.
         return ChapterRow {
             url: String::new(),
             name: None,
@@ -29,11 +28,12 @@ pub(super) fn encode_chapter(v: &Value) -> ChapterRow {
             scanlator: None,
             date_upload: None,
             memo: None,
-            extra: Some(Value::Object(raw).to_string()),
+            extra: Some(v.to_string()),
         };
     };
     let mut extra = serde_json::Map::new();
     let mut url = String::new();
+    let mut has_url = false;
     let mut name = None;
     let mut chapter_number = None;
     let mut scanlator = None;
@@ -41,12 +41,15 @@ pub(super) fn encode_chapter(v: &Value) -> ChapterRow {
     let mut memo = None;
     for (k, val) in obj {
         match k.as_str() {
-            "url" => match val.as_str() {
-                Some(s) => url = s.to_owned(),
-                None => {
-                    extra.insert(k.clone(), val.clone());
+            "url" => {
+                has_url = true;
+                match val.as_str() {
+                    Some(s) => url = s.to_owned(),
+                    None => {
+                        extra.insert(k.clone(), val.clone());
+                    }
                 }
-            },
+            }
             "name" => match val.as_str() {
                 Some(s) => name = Some(s.to_owned()),
                 None => {
@@ -76,10 +79,16 @@ pub(super) fn encode_chapter(v: &Value) -> ChapterRow {
             "memo" if val.is_object() => {
                 memo = Some(val.to_string());
             }
+            "__kuroyomi_no_url__" => {
+                extra.insert("__kuroyomi_esc_no_url__".into(), val.clone());
+            }
             _ => {
                 extra.insert(k.clone(), val.clone());
             }
         }
+    }
+    if !has_url {
+        extra.insert("__kuroyomi_no_url__".into(), Value::Bool(true));
     }
     let extra = (!extra.is_empty()).then(|| Value::Object(extra).to_string());
     ChapterRow { url, name, chapter_number, scanlator, date_upload, memo, extra }
@@ -95,18 +104,15 @@ pub(super) fn decode_chapter(
     memo: Option<String>,
     extra: Option<String>,
 ) -> Res<Value> {
+    let mut omit_url = false;
     let mut obj = match extra {
         Some(raw) => match serde_json::from_str::<Value>(&raw)? {
             Value::Object(mut m) => {
-                if name.is_none()
-                    && chapter_number.is_none()
-                    && scanlator.is_none()
-                    && date_upload.is_none()
-                    && memo.is_none()
-                    && m.len() == 1
-                    && let Some(orig) = m.remove("__raw__")
-                {
-                    return Ok(orig);
+                if m.remove("__kuroyomi_no_url__").is_some() {
+                    omit_url = true;
+                }
+                if let Some(v) = m.remove("__kuroyomi_esc_no_url__") {
+                    m.insert("__kuroyomi_no_url__".into(), v);
                 }
                 m
             }
@@ -114,7 +120,7 @@ pub(super) fn decode_chapter(
         },
         None => serde_json::Map::new(),
     };
-    if !obj.contains_key("url") {
+    if !omit_url && !obj.contains_key("url") {
         obj.insert("url".into(), Value::String(url));
     }
     if let Some(s) = name {

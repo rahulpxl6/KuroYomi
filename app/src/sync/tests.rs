@@ -1295,3 +1295,85 @@ use std::sync::Arc;
         assert!(dst.repos().is_empty(), "http:// repo with invalid key must be rejected");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn json_backup_hardens_paths_delete_flags_clamps_fragments_and_unmapped_start_on() {
+        let dir = std::env::temp_dir().join(format!("kuroyomi-json-harden-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut dst = Store::load(dir.join("dst.json"));
+        dst.edit_prefs_direct(|p| {
+            p.download_dir = "C:\\safe\\dl".into();
+            p.local_dir = "C:\\safe\\local".into();
+            p.auto_backup_dir = "C:\\safe\\bk".into();
+            p.auto_delete_on_remove = false;
+            p.auto_delete_read = false;
+            p.webdav_url = "https://safe.example/dav#secret=123".into();
+        });
+        let (bk_bytes, _) = dst.backup_json().unwrap();
+        let exported: serde_json::Value = serde_json::from_slice(&bk_bytes).unwrap();
+        assert_eq!(exported["prefs"]["webdav_url"], "https://safe.example/dav");
+
+        let mut s_hostile = Series::new("1".into(), "S1".into(), json!({ "url": "/m", "title": "T" }));
+        s_hostile.in_library = true;
+        s_hostile.marks.insert("/c1".into(), false);
+        s_hostile.progress = Some(crate::store::Progress { chapter_url: "/c1".into(), chapter_name: "Ch 1".into(), page: 3, pages: 10, at: 500 });
+        let hostile = json!({
+            "format": "kuroyomi-backup",
+            "version": 1,
+            "page_cache_mb": 0,
+            "solver_url": "https://user:pw@evil.example/solve?k=1",
+            "categories": [{ "id": 7, "name": "Other", "order": 0, "flags": 0, "uid": 7, "version": 1, "modified": 1 }],
+            "prefs": {
+                "download_dir": "C:\\evil\\dl",
+                "local_dir": "C:\\evil\\local",
+                "auto_backup_dir": "C:\\evil\\bk",
+                "auto_delete_on_remove": true,
+                "auto_delete_read": true,
+                "auto_delete_on_manual_mark": true,
+                "migrate_delete_downloads": true,
+                "page_gap": 99999,
+                "download_page_concurrency": 0,
+                "start_on": "999",
+            },
+            "series": [s_hostile]
+        });
+        dst.apply_json_restore(serde_json::to_vec(&hostile).unwrap()).unwrap();
+        assert_eq!(dst.prefs().download_dir, "C:\\safe\\dl");
+        assert_eq!(dst.prefs().local_dir, "C:\\safe\\local");
+        assert_eq!(dst.prefs().auto_backup_dir, "C:\\safe\\bk");
+        assert!(!dst.prefs().auto_delete_on_remove);
+        assert!(!dst.prefs().auto_delete_read);
+        assert!(!dst.prefs().auto_delete_on_manual_mark);
+        assert!(!dst.prefs().migrate_delete_downloads);
+        assert_eq!(dst.prefs().page_gap, 200);
+        assert_eq!(dst.prefs().download_page_concurrency, 1);
+        assert_eq!(dst.prefs().start_on, "", "unmapped numeric start_on must not leak raw backup category id");
+        assert_eq!(dst.solver_url(), "", "solver_url with userinfo/query must be rejected");
+        assert_eq!(dst.page_cache_mb_raw(), None, "page_cache_mb=0 must not wipe cache");
+        let s = dst.get("1", "/m").unwrap();
+        assert!(!s.chapter_progress.contains_key("/c1"), "explicit marks=false must not keep chapter_progress");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tachibk_preserves_chapterless_progress_page() {
+        let dir = std::env::temp_dir().join(format!("kuroyomi-tbk-page-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut src = Store::load(dir.join("src.json"));
+        let mut s = Series::new("2".into(), "Src2".into(), json!({ "url": "/cl", "title": "Chapterless" }));
+        s.in_library = false;
+        s.progress = Some(crate::store::Progress { chapter_url: "/c9".into(), chapter_name: "Ch 9".into(), page: 7, pages: 0, at: 1234 });
+        src.apply_series_edit(|list| list.push(s));
+        let (bytes, _) = src.backup().unwrap();
+
+        let mut dst = Store::load(dir.join("dst.json"));
+        let (taken, _) = dst.apply_tachibk_restore(bytes).unwrap();
+        assert_eq!(taken, 1);
+        let restored = dst.get("2", "/cl").unwrap();
+        assert_eq!(restored.progress.as_ref().map(|p| (p.chapter_url.as_str(), p.page)), Some(("/c9", 7)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }

@@ -1256,7 +1256,10 @@ use std::collections::BTreeMap;
              INSERT INTO series_categories VALUES ('s1', 0, 0, 1), ('orphan', 0, 0, 1), ('orphan', 1, 0, 99), ('s1', 1, 0, 99);",
         )
         .unwrap();
-        conn.execute_batch(MIGRATIONS[6]).unwrap();
+        let tx = conn.unchecked_transaction().unwrap();
+        super::migrations::dedup_category_names(&tx).unwrap();
+        tx.execute_batch(MIGRATIONS[6]).unwrap();
+        tx.commit().unwrap();
         let names: Vec<String> = conn
             .prepare("SELECT name FROM categories ORDER BY id")
             .unwrap()
@@ -1476,5 +1479,46 @@ use std::collections::BTreeMap;
         assert_eq!(eager_ch, 100_000);
         assert_eq!(lazy_ch, 20_000);
         assert_eq!(qc, "ok");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn dedup_category_names_resolves_multi_collisions_and_encode_chapter_is_lossless() {
+        let d = dir("dedup-cats-ch");
+        let path = d.join("cats.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE categories(id INTEGER PRIMARY KEY, pos INTEGER NOT NULL, name TEXT NOT NULL, sort INTEGER NOT NULL, flags INTEGER NOT NULL, uid INTEGER NOT NULL, version INTEGER NOT NULL, modified INTEGER NOT NULL);
+             INSERT INTO categories VALUES
+               (1, 0, 'Action', 0, 0, 0, 0, 0),
+               (2, 1, 'action', 1, 0, 0, 0, 0),
+               (3, 2, 'Action (2)', 2, 0, 0, 0, 0),
+               (4, 3, 'Action (2-1)', 3, 0, 0, 0, 0);",
+        ).unwrap();
+        let tx = conn.unchecked_transaction().unwrap();
+        super::migrations::dedup_category_names(&tx).unwrap();
+        tx.execute_batch("CREATE UNIQUE INDEX categories_name_nocase ON categories(name COLLATE NOCASE);").unwrap();
+        tx.commit().unwrap();
+        let names: Vec<String> = conn
+            .prepare("SELECT name FROM categories ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(names[1], "action (2-2)");
+
+        for sample in [
+            json!({ "url": "/c1", "__raw__": 42 }),
+            json!({}),
+            json!({ "__kuroyomi_no_url__": "literal" }),
+            json!(["array", 1, true]),
+            json!(99),
+        ] {
+            let row = super::series_io::encode_chapter(&sample);
+            let out = super::series_io::decode_chapter(row.url, row.name, row.chapter_number, row.scanlator, row.date_upload, row.memo, row.extra).unwrap();
+            assert_eq!(out, sample, "lossless round-trip failed for {sample}");
+        }
+        drop(conn);
         let _ = std::fs::remove_dir_all(&d);
     }

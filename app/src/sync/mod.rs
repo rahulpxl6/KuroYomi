@@ -271,10 +271,14 @@ pub fn run(store: Entity<Store>, cx: &mut App) {
         }
         .await;
         if stale(cx) {
-            store.update(cx, |s, cx| {
+            let again = store.update(cx, |s, cx| {
                 s.sync_status = crate::store::SyncStatus::Idle;
                 cx.notify();
+                std::mem::take(&mut s.sync_again)
             });
+            if again {
+                cx.update(|cx| run(store, cx));
+            }
             return;
         }
         if store.update(cx, |s, cx| s.finish_sync(result, cx)) {

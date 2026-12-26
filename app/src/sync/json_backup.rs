@@ -50,7 +50,7 @@ fn strip_url_userinfo(raw: &str) -> String {
 
 fn strip_url_secrets(raw: &str) -> String {
     let no_user = strip_url_userinfo(raw);
-    match no_user.split_once('?') {
+    match no_user.split_once(['?', '#']) {
         Some((base, _)) => base.to_string(),
         None => no_user,
     }
@@ -103,6 +103,13 @@ fn restore_local_secrets_and_runtime(dst: &mut Prefs, local: &Prefs) {
     dst.webdav_last_etag = local.webdav_last_etag.clone();
     dst.last_update_check = local.last_update_check;
     dst.incognito = local.incognito;
+    dst.download_dir = local.download_dir.clone();
+    dst.local_dir = local.local_dir.clone();
+    dst.auto_backup_dir = local.auto_backup_dir.clone();
+    dst.auto_delete_on_remove = local.auto_delete_on_remove;
+    dst.auto_delete_read = local.auto_delete_read;
+    dst.auto_delete_on_manual_mark = local.auto_delete_on_manual_mark;
+    dst.migrate_delete_downloads = local.migrate_delete_downloads;
 }
 
 fn remap_cat_id(id: i64, cat_map: &HashMap<i64, String>, categories: &[Category]) -> Option<i64> {
@@ -141,7 +148,11 @@ pub(super) fn restore_json_series(
                 if let Some(p) = inc.progress.take()
                     && p.at > inc.history_cleared_at
                 {
+                    let ch_url = p.chapter_url.clone();
                     inc.set_progress(p);
+                    if inc.marks.get(&ch_url) == Some(&false) {
+                        inc.chapter_progress.remove(&ch_url);
+                    }
                 }
                 inc.seed_chapter_progress();
                 let new_ix = series.len();
@@ -169,16 +180,20 @@ pub(super) fn restore_json_series(
                         cur.chapter_progress.entry(ch_url).or_insert(cp);
                     }
                 }
-                if let Some(np) = inc.progress {
-                    let cur_at = cur.progress.as_ref().map_or(0, |op| op.at);
-                    if np.at > cur.history_cleared_at && (cur.progress.is_none() || np.at > cur_at) {
-                        cur.set_progress(np);
-                    }
-                }
-                cur.seed_chapter_progress();
                 for (u, read) in inc.marks {
                     cur.marks.entry(u).and_modify(|v| *v = *v || read).or_insert(read);
                 }
+                if let Some(np) = inc.progress {
+                    let cur_at = cur.progress.as_ref().map_or(0, |op| op.at);
+                    if np.at > cur.history_cleared_at && (cur.progress.is_none() || np.at > cur_at) {
+                        let ch_url = np.chapter_url.clone();
+                        cur.set_progress(np);
+                        if cur.marks.get(&ch_url) == Some(&false) {
+                            cur.chapter_progress.remove(&ch_url);
+                        }
+                    }
+                }
+                cur.seed_chapter_progress();
                 cur.bookmarks.extend(inc.bookmarks);
                 for c in inc.categories {
                     if !cur.categories.contains(&c) {
@@ -417,6 +432,13 @@ impl Store {
                 "webdav_last_sync",
                 "webdav_last_etag",
                 "last_update_check",
+                "download_dir",
+                "local_dir",
+                "auto_backup_dir",
+                "auto_delete_on_remove",
+                "auto_delete_read",
+                "auto_delete_on_manual_mark",
+                "migrate_delete_downloads",
                 "nsfw",
             ];
             if let Some(dst_obj) = merged_json.as_object_mut() {
@@ -447,12 +469,12 @@ impl Store {
                     if let Some(start_str) = src_obj.get("start_on").and_then(|v| v.as_str())
                         && parsed.start_on.is_empty()
                     {
-                        parsed.start_on = start_str
-                            .parse::<i64>()
-                            .ok()
-                            .and_then(|id| remap_cat_id(id, &cat_map, &categories))
-                            .map(|id| id.to_string())
-                            .unwrap_or_else(|| start_str.to_string());
+                        parsed.start_on = match start_str.parse::<i64>() {
+                            Ok(id) => remap_cat_id(id, &cat_map, &categories)
+                                .map(|mapped| mapped.to_string())
+                                .unwrap_or_default(),
+                            Err(_) => start_str.to_string(),
+                        };
                     }
                     for (key, dst_list) in [
                         ("hidden_categories", &mut parsed.hidden_categories),
@@ -532,6 +554,14 @@ impl Store {
                             }
                         }
                     }
+                    parsed.page_gap = parsed.page_gap.min(200);
+                    parsed.reader_column_w = parsed.reader_column_w.min(4000);
+                    parsed.reader_center_margin = parsed.reader_center_margin.min(600);
+                    parsed.download_ahead = parsed.download_ahead.min(20);
+                    parsed.download_page_concurrency = parsed.download_page_concurrency.clamp(1, 16);
+                    parsed.data_saver_quality = parsed.data_saver_quality.clamp(10, 100);
+                    parsed.app_lock_idle_mins = parsed.app_lock_idle_mins.min(24 * 60);
+                    parsed.host_heap_mb = parsed.host_heap_mb.map(|mb| mb.clamp(64, 4096));
                     self.edit_prefs_direct(|p| *p = parsed);
                     meta_changed = true;
                 }

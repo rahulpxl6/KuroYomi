@@ -289,7 +289,7 @@ pub fn head_version(base_url: &str, user: &str, pass: &str) -> Result<HeadStatus
     if status == 404 {
         return Ok(HeadStatus::NotFound);
     }
-    if status == 405 {
+    if status == 405 || status == 501 {
         return Ok(HeadStatus::Unsupported);
     }
     if !(200..300).contains(&status) {

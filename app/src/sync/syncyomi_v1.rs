@@ -133,27 +133,35 @@ pub(super) async fn v1_pass(store: &Entity<Store>, cfg: &mut Config, expected_ge
     });
     let c = cfg.clone();
     let tag_put = tag.clone();
-    let merged = cx
+    let prepared = cx
         .background_executor()
         .spawn(async move {
             let (mut body, sent) = v1_merge(&local_series, &remote, now_ms(), &categories);
             let repaired = fill_library_ids(&mut body);
             if sent.is_empty() && !repaired {
-                return Ok::<_, String>(None);
+                return None;
             }
-            // The file is replaced whole, so keep the last one we saw.
+            Some((body, sent))
+        })
+        .await;
+    if stale(cx) {
+        return Ok(taken);
+    }
+    let Some((body, sent)) = prepared else {
+        store.update(cx, |s, cx| s.set_v1_etag(tag, cx));
+        return Ok(taken);
+    };
+    let put = cx
+        .background_executor()
+        .spawn(async move {
+            // The file is replaced whole, so keep the last one we saw (only after stale check!).
             let _ = crate::fs_util::atomic_write(&kept, &bytes);
-            let put = v1_put(&c, &body, &tag_put)?;
-            Ok(Some((put, sent)))
+            v1_put(&c, &body, &tag_put)
         })
         .await?;
     if stale(cx) {
         return Ok(taken);
     }
-    let Some((put, sent)) = merged else {
-        store.update(cx, |s, cx| s.set_v1_etag(tag, cx));
-        return Ok(taken);
-    };
     match put {
         Some(new_tag) => {
             let batch: Vec<(String, String, Raw)> =

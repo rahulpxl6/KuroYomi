@@ -82,7 +82,10 @@ pub(super) fn merge(cfg: &Config, body: &Msg, full: bool, deleted: &[i64]) -> Re
     })
     .map_err(status_error)?;
     let header = |k: &str| res.headers().get(k).and_then(|v| v.to_str().ok()).map(str::to_string);
-    let cursor = header("X-Sync-Cursor").and_then(|v| v.parse().ok()).ok_or("The server sent no sync cursor")?;
+    let cursor = header("X-Sync-Cursor")
+        .and_then(|v| v.parse::<i64>().ok())
+        .filter(|&c| c >= 0)
+        .ok_or("The server sent no sync cursor")?;
     let full_requested = header("X-Sync-Full-Requested").is_some_and(|v| v.eq_ignore_ascii_case("true"));
     let bytes = crate::net::read_bytes_capped(res, MAX_SYNC_BYTES)?;
     decode(bytes, cursor, full_requested)

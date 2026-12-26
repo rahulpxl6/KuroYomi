@@ -779,7 +779,7 @@ pub(super) fn incoming_from_indexed(
                     || has_valid_track()
                     || m.all(M_CHAPTERS)
                         .filter_map(Msg::parse)
-                        .any(|c| c.bool(C_READ) == Some(true) || c.bool(C_BOOKMARK) == Some(true)))) => {
+                        .any(|c| c.bool(C_READ).is_some() || c.bool(C_BOOKMARK) == Some(true) || c.int(C_PAGE) > 0))) => {
             let genre: Vec<String> = m
                 .all(M_GENRE)
                 .map(|g| String::from_utf8_lossy(g).into_owned())

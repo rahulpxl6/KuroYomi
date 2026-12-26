@@ -78,18 +78,6 @@ pub(super) const MIGRATIONS: &[&str] = &[
     )
     UPDATE categories SET uid = 0 WHERE id IN (SELECT id FROM dup_uids WHERE rn > 1);
 
-    WITH dup_names AS (
-        SELECT id, ROW_NUMBER() OVER (PARTITION BY name COLLATE NOCASE ORDER BY pos, id) AS rn
-        FROM categories
-    )
-    UPDATE categories
-    SET name = CASE
-        WHEN EXISTS (SELECT 1 FROM categories c2 WHERE c2.name = categories.name || ' (' || categories.id || ')' COLLATE NOCASE)
-            THEN name || ' (' || id || '-' || pos || ')'
-        ELSE name || ' (' || id || ')'
-    END
-    WHERE id IN (SELECT id FROM dup_names WHERE rn > 1);
-
     CREATE UNIQUE INDEX IF NOT EXISTS categories_uid ON categories(uid) WHERE uid != 0;
     CREATE UNIQUE INDEX IF NOT EXISTS categories_name_nocase ON categories(name COLLATE NOCASE);
 
@@ -424,6 +412,31 @@ pub(super) fn migrate_to_v11(tx: &Transaction) -> Res<()> {
     Ok(())
 }
 
+/// Ensures case-insensitive unique category names for any number of colliding rows before `categories_name_nocase`.
+pub(super) fn dedup_category_names(tx: &rusqlite::Transaction) -> Res<()> {
+    let rows: Vec<(i64, String)> = tx
+        .prepare("SELECT id, name FROM categories ORDER BY pos, id")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    let mut used: std::collections::HashSet<String> = std::collections::HashSet::with_capacity(rows.len());
+    let mut upd = tx.prepare("UPDATE categories SET name = ?2 WHERE id = ?1")?;
+    for (id, name) in &rows {
+        let low = name.to_lowercase();
+        if used.insert(low) {
+            continue;
+        }
+        let mut candidate = format!("{name} ({id})");
+        let mut n = 1usize;
+        while used.contains(&candidate.to_lowercase()) || rows.iter().any(|(oid, oname)| *oid != *id && oname.eq_ignore_ascii_case(&candidate)) {
+            candidate = format!("{name} ({id}-{n})");
+            n += 1;
+        }
+        used.insert(candidate.to_lowercase());
+        upd.execute(params![id, candidate])?;
+    }
+    Ok(())
+}
+
 /// Brings a file up to `LATEST` (running SQL `MIGRATIONS` and v11 normalization), or creates it fresh.
 pub(super) fn prepare_current(conn: &mut Connection, db_path: Option<&Path>) -> Res<()> {
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
@@ -445,6 +458,9 @@ pub(super) fn prepare_current(conn: &mut Connection, db_path: Option<&Path>) -> 
             let to = FIRST + 1 + i as i64;
             if version < to {
                 let tx = conn.transaction()?;
+                if to == 9 {
+                    dedup_category_names(&tx)?;
+                }
                 tx.execute_batch(sql)?;
                 tx.pragma_update(None, "user_version", to)?;
                 tx.commit()?;
@@ -506,6 +522,9 @@ pub(super) fn prepare(conn: &mut Connection, db_path: Option<&Path>, steps: &[&s
             let to = FIRST + 1 + i as i64;
             if version < to {
                 let tx = conn.transaction()?;
+                if to == 9 {
+                    dedup_category_names(&tx)?;
+                }
                 tx.execute_batch(sql)?;
                 tx.pragma_update(None, "user_version", to)?;
                 tx.commit()?;

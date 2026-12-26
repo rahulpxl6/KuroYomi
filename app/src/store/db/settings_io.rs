@@ -613,11 +613,12 @@ pub(super) fn write_group(tx: &Transaction, group: &str, d: &Data, preserved: &H
                     del.execute(params![id])?;
                 }
             }
-            let min_ord: i64 = tx.query_row("SELECT COALESCE(MIN(MIN(pos, sort)), 0) FROM categories", [], |r| r.get(0))?;
-            let park_base = min_ord.min(0) - 1;
+            let min_db: i64 = tx.query_row("SELECT COALESCE(MIN(MIN(pos, sort)), 0) FROM categories", [], |r| r.get(0))?;
+            let min_in = d.categories.iter().map(|c| c.order).min().unwrap_or(0);
+            let park_base = min_db.min(min_in).min(0).saturating_sub(1);
             let mut park = tx.prepare_cached("UPDATE categories SET pos = ?2, sort = ?2, name = ?3, uid = 0 WHERE id = ?1")?;
             for (idx, id) in existing.iter().filter(|id| keep.contains(id)).enumerate() {
-                let slot = park_base - idx as i64;
+                let slot = park_base.saturating_sub(idx as i64);
                 park.execute(params![id, slot, format!("\u{1}tmp\u{1}{id}")])?;
             }
             let mut put = tx.prepare_cached(

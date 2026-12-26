@@ -113,7 +113,7 @@ pub struct Store {
     /// Bumped whenever sync host/key changes so in-flight background sync runs cannot write stale state.
     sync_gen: u64,
     /// A sync was asked for while one was running
-    sync_again: bool,
+    pub(crate) sync_again: bool,
     /// The last tracker update that failed, shown on the series page.
     pub track_error: Option<String>,
     pub update: Option<crate::update::Update>,
@@ -245,17 +245,33 @@ impl Store {
     pub fn load(path: PathBuf) -> Self {
         let db_path = path.with_extension("db");
         let mut db = db::Db::new(db_path.clone());
+        let mut opened_ok = true;
         let mut data: Data = match db.load_lazy_non_library() {
             Ok(Some(data)) => data,
             Ok(None) => Self::recover(&path, &db_path, &mut db),
             Err(e) => {
-                tracing::error!(target: "store", "{}: {e}", db_path.display());
-                db = db::Db::new(db_path.clone());
-                Self::set_aside(&db_path);
-                Self::recover(&path, &db_path, &mut db)
+                let msg = format!("{}: {e}", db_path.display());
+                tracing::error!(target: "store", "{msg}");
+                crate::diag::record(1, "store", &msg);
+                if db::is_corrupt_error(e.as_ref()) || (db_path.is_file() && db::file_looks_corrupt(&db_path)) {
+                    db = db::Db::new(db_path.clone());
+                    Self::set_aside(&db_path);
+                    Self::recover(&path, &db_path, &mut db)
+                } else {
+                    // Never rename a healthy library.db to .broken on transient locks, IO/disk-full, or migration errors.
+                    opened_ok = false;
+                    db.mark_closed();
+                    if !cfg!(test) {
+                        crate::diag::show_error_dialog(
+                            "KuroYomi could not open your library",
+                            &format!("Your existing library file was left untouched.\n\n{msg}"),
+                        );
+                    }
+                    Data::default()
+                }
             }
         };
-        if db_path.exists() {
+        if opened_ok && db_path.exists() {
             Self::keep_a_backup(&db_path);
         }
         for s in &mut data.series {
@@ -415,7 +431,9 @@ impl Store {
         if let Some(cur_ix) = self.data.series.iter().position(|s| s.source == final_src && s.url() == final_url) {
             if !Self::keep_series(&self.data.series[cur_ix], &merged_keys) {
                 self.data.series.remove(cur_ix);
-                self.series_dirty_all = true;
+                if existed.is_some() {
+                    self.series_dirty_all = true;
+                }
             } else if final_url != url {
                 // Key changed in place: force full save so save_subset cannot orphan the old SQLite row.
                 self.series_dirty_all = true;
@@ -596,10 +614,10 @@ impl Store {
 
     pub(crate) fn merge_repos(&mut self, incoming: Vec<crate::extensions::Repo>) -> bool {
         let mut changed = false;
-        for r in incoming {
+        for mut r in incoming {
             let url = r.url.trim();
             if url.is_empty()
-                || !url.starts_with("https://")
+                || !(url.len() >= 8 && url[..8].eq_ignore_ascii_case("https://"))
                 || url.contains("..")
                 || url.chars().any(|c| c.is_whitespace() || c.is_control() || c == '\\')
                 || (!r.key.is_empty() && (r.key.len() != 64 || !r.key.bytes().all(|b| b.is_ascii_hexdigit())))
@@ -607,7 +625,8 @@ impl Store {
                 tracing::warn!(target: "sync", "skipping invalid backup repo URL or signing key");
                 continue;
             }
-            if !self.data.repos.iter().any(|x| x.url == r.url) {
+            if !self.data.repos.iter().any(|x| x.url.trim() == url) {
+                r.url = url.to_string();
                 self.data.repos.push(r);
                 changed = true;
             }
@@ -686,16 +705,25 @@ impl Store {
 
     pub(crate) fn set_meta_fields(&mut self, zoom: Option<f32>, solver_url: Option<String>, page_cache_mb: Option<u32>) -> bool {
         let mut changed = false;
-        if let Some(z) = zoom && self.data.zoom.is_none() {
+        if let Some(z) = zoom && z.is_finite() && (0.5..=2.5).contains(&z) && self.data.zoom.is_none() {
             self.data.zoom = Some(z);
             changed = true;
         }
-        if let Some(u) = solver_url && !u.is_empty() && self.data.solver_url.is_empty() {
-            self.data.solver_url = u;
-            changed = true;
+        if let Some(u) = solver_url && self.data.solver_url.is_empty() {
+            let t = u.trim();
+            let valid_http = (t.len() >= 7 && t[..7].eq_ignore_ascii_case("http://"))
+                || (t.len() >= 8 && t[..8].eq_ignore_ascii_case("https://"));
+            let has_userinfo = t
+                .split_once("://")
+                .map(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or(rest).contains('@'))
+                .unwrap_or(false);
+            if valid_http && !has_userinfo && !t.contains(['?', '#']) && !t.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                self.data.solver_url = t.to_string();
+                changed = true;
+            }
         }
-        if let Some(mb) = page_cache_mb && self.data.page_cache_mb.is_none() {
-            self.data.page_cache_mb = Some(mb);
+        if let Some(mb) = page_cache_mb && mb > 0 && self.data.page_cache_mb.is_none() {
+            self.data.page_cache_mb = Some(mb.clamp(16, 65_536));
             changed = true;
         }
         changed
@@ -830,10 +858,13 @@ impl Store {
         }
         if c.device_id.is_empty() {
             c.device_id = Self::new_sync_device_id();
+            self.meta_dirty = true;
+            self.save_meta(cx);
         }
+        let cfg = self.data.sync.clone();
         self.sync_status = SyncStatus::Syncing;
         cx.notify();
-        Some(self.data.sync.clone())
+        Some(cfg)
     }
 
     /// True when another sync was asked for in the meantime
