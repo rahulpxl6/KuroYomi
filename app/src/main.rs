@@ -483,18 +483,8 @@ async fn call_raw(host: &Arc<Host>, cx: &mut AsyncApp, op: &str, params: Value) 
 }
 
 async fn call_raw_inner(host: &Arc<Host>, cx: &mut AsyncApp, op: &str, params: Value) -> Result<Value, String> {
-    let mut first = host.call(op, params.clone()).await;
-    // Opening a series while the Library checks it would ask twice at once, which extensions refuse. Wait instead.
-    for _ in 0..60 {
-        match &first {
-            Err(e) if e.to_string().contains("must not be called concurrently") => {
-                cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
-                first = host.call(op, params.clone()).await;
-            }
-            _ => break,
-        }
-    }
-    match first {
+    // Per-source serialization lives in Host.kt (withSourceLock); no 30s polling needed here.
+    match host.call(op, params.clone()).await {
         Err(HostError::Challenge { .. }) => {
             let _solving = SOLVING.lock().await;
             // Another request may have solved it while we waited.

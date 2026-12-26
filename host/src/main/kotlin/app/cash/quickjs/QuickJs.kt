@@ -13,7 +13,17 @@ import kotlinx.coroutines.runBlocking
 class QuickJs private constructor() : Closeable {
     private val pool = Executors.newSingleThreadExecutor { Thread(it, "quickjs").apply { isDaemon = true } }
     private val dispatcher = pool.asCoroutineDispatcher()
-    private val js = com.dokar.quickjs.QuickJs.create(dispatcher)
+    private val js = try {
+        com.dokar.quickjs.QuickJs.create(dispatcher).apply {
+            memoryLimit = 32L * 1024 * 1024
+            maxStackSize = 512L * 1024
+            evaluationTimeoutMillis = 5_000L
+        }
+    } catch (e: Throwable) {
+        runCatching { dispatcher.close() }
+        pool.shutdownNow()
+        throw e
+    }
 
     fun evaluate(script: String): Any? = evaluate(script, "?")
 
@@ -29,8 +39,15 @@ class QuickJs private constructor() : Closeable {
     }
 
     override fun close() {
-        js.close()
-        dispatcher.close()
+        try {
+            js.close()
+        } finally {
+            try {
+                dispatcher.close()
+            } finally {
+                pool.shutdownNow()
+            }
+        }
     }
 
     private fun <T> run(block: suspend () -> T): T =
@@ -46,8 +63,15 @@ class QuickJs private constructor() : Closeable {
 }
 
 /** Arrays as Object[] and whole numbers as Integer, the way QuickJS hands them to Java. */
-internal fun toJava(v: Any?): Any? = when (v) {
-    is List<*> -> Array(v.size) { toJava(v[it]) }
+internal fun toJava(v: Any?, seen: MutableSet<Any> = java.util.Collections.newSetFromMap(java.util.IdentityHashMap())): Any? = when (v) {
+    is List<*> -> {
+        if (!seen.add(v)) null
+        else try { Array(v.size) { toJava(v[it], seen) } } finally { seen.remove(v) }
+    }
+    is Map<*, *> -> {
+        if (!seen.add(v)) null
+        else try { v.entries.associate { (k, val0) -> k to toJava(val0, seen) } } finally { seen.remove(v) }
+    }
     is Long -> if (v in Int.MIN_VALUE..Int.MAX_VALUE) v.toInt() else v
     is Double -> if (v == Math.rint(v) && Math.abs(v) <= Int.MAX_VALUE) v.toInt() else v
     else -> v

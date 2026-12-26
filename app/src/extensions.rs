@@ -35,16 +35,33 @@ pub struct Ext {
     jar_url: String,
     /// The signing key of the repo it came from.
     pub key: String,
+    /// The originating repo index URL (used for strict store-locking on updates).
+    pub repo_url: String,
 }
 
 impl Ext {
     /// An installed extension that none of your repos lists any more.
     pub fn orphan(pkg: &str, name: &str, version: &str, langs: Vec<String>, icon_url: String) -> Ext {
-        Ext { pkg: pkg.into(), name: name.into(), version: version.into(), langs, nsfw: false, mixed: false, source_ids: vec![], sites: vec![], site: None, icon_url, jar_url: String::new(), key: String::new() }
+        Ext { pkg: pkg.into(), name: name.into(), version: version.into(), langs, nsfw: false, mixed: false, source_ids: vec![], sites: vec![], site: None, icon_url, jar_url: String::new(), key: String::new(), repo_url: String::new() }
     }
 
+    #[cfg(test)]
     pub fn is_update_over(&self, have: &str) -> bool {
-        !self.key.is_empty() && self.version != have
+        self.is_update_over_from(have, None)
+    }
+
+    /// Strict store-locking: updates are only offered from the originating repo URL (never across repos
+    /// and never over a sideloaded `"local"` extension). Legacy installs without a `.repo` sidecar fall
+    /// back to signing-key enforcement in `install()` until their first locked update writes `.repo`.
+    pub fn is_update_over_from(&self, have: &str, origin_repo: Option<&str>) -> bool {
+        if self.key.is_empty() || self.version == have {
+            return false;
+        }
+        match origin_repo.filter(|s| !s.is_empty()) {
+            Some("local") => false,
+            Some(orig) => !self.repo_url.is_empty() && self.repo_url == orig,
+            None => true,
+        }
     }
 }
 
@@ -197,7 +214,7 @@ pub fn add_repo(input: &str) -> Result<Repo, String> {
     let index: Value = serde_json::from_str(&text).map_err(|_| format!("{url} isn't a repo index"))?;
     let key = index["signingKey"].as_str().filter(|k| is_hex64(k)).ok_or("This repo doesn't list a valid signing key")?.to_lowercase();
     let name = index["name"].as_str().unwrap_or("Repo").to_string();
-    let list = parse_index(&text, &key)?;
+    let list = parse_index(&text, &key, &url)?;
     if list.is_empty() {
         return Err(format!("This repo has no desktop (.jar) builds, so {} can't use its extensions", crate::ui::APP_NAME));
     }
@@ -210,7 +227,7 @@ pub fn fetch_index(repos: &[Repo], data_dir: &Path) -> (Vec<Ext>, Vec<String>) {
     let mut errors = vec![];
     for repo in repos {
         let fetched = get(&repo.url).and_then(Body::into_string).and_then(|text| {
-            let exts = parse_index(&text, &repo.key)?;
+            let exts = parse_index(&text, &repo.key, &repo.url)?;
             save_index(&repo.url, &exts);
             Ok(exts)
         });
@@ -269,6 +286,7 @@ fn load_index(url: &str, key: &str) -> Vec<Ext> {
                 icon_url: r.get(9)?,
                 jar_url: r.get(10)?,
                 key: r.get(11)?,
+                repo_url: url.to_string(),
             })
         })?
         .collect()
@@ -283,7 +301,7 @@ fn cached(repo: &Repo, data_dir: &Path) -> Vec<Ext> {
         return saved;
     }
     let file = legacy_file(data_dir, repo);
-    let Some(exts) = std::fs::read_to_string(&file).ok().and_then(|t| parse_index(&t, &repo.key).ok()) else { return vec![] };
+    let Some(exts) = std::fs::read_to_string(&file).ok().and_then(|t| parse_index(&t, &repo.key, &repo.url).ok()) else { return vec![] };
     save_index(&repo.url, &exts);
     let _ = std::fs::remove_file(file);
     exts
@@ -301,7 +319,7 @@ pub fn cached_index(repos: &[Repo], data_dir: &Path) -> Vec<Ext> {
 }
 
 /// Extensions without a desktop build are left out, since the host only loads jars.
-fn parse_index(text: &str, key: &str) -> Result<Vec<Ext>, String> {
+fn parse_index(text: &str, key: &str, repo_url: &str) -> Result<Vec<Ext>, String> {
     let index: Value = serde_json::from_str(text).map_err(|e| format!("repo index: {e}"))?;
     check_key(index["signingKey"].as_str(), key)?;
     let list: Vec<Ext> = index["extensionList"]["extensions"]
@@ -345,6 +363,7 @@ fn parse_index(text: &str, key: &str) -> Result<Vec<Ext>, String> {
                 icon_url,
                 jar_url: jar_url.to_string(),
                 key: key.to_string(),
+                repo_url: repo_url.to_string(),
             })
         })
         .collect();
@@ -355,7 +374,7 @@ fn dir(data_dir: &Path) -> PathBuf {
     data_dir.join("extensions")
 }
 
-/// Downloads the jar unless this version is already here, and removes older versions.
+/// Downloads the jar unless this version is already here, enforces strict store/key locking, and removes older versions.
 pub fn install(ext: &Ext, data_dir: &Path) -> Result<PathBuf, String> {
     if !is_https_url(&ext.jar_url) {
         return Err("Refusing non-HTTPS extension download URL.".into());
@@ -363,12 +382,13 @@ pub fn install(ext: &Ext, data_dir: &Path) -> Result<PathBuf, String> {
     if !is_hex64(&ext.key) {
         return Err("Refusing extension with an invalid signing key.".into());
     }
+    check_origin_lock(&ext.pkg, &ext.repo_url, &ext.key, data_dir)?;
     let jar = jar_path(data_dir, &ext.pkg, &ext.version)?;
     if !jar.exists() {
         let bytes = get(&ext.jar_url)?.into_bytes()?;
         write_jar(&jar, &bytes)?;
     }
-    finish(&ext.pkg, &jar, &ext.key, data_dir)
+    finish(&ext.pkg, &jar, &ext.key, &ext.repo_url, data_dir)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -392,8 +412,9 @@ pub fn local_from(path: PathBuf, info: &Value) -> Result<Local, String> {
     Ok(Local { path, pkg, name, version, key: key.to_lowercase() })
 }
 
-/// The icon is a URL or a file.
+/// The icon is a URL or a file. Locks sideloaded extensions to `"local"` so repos can't overwrite them.
 pub fn install_local(local: &Local, icon: &str, data_dir: &Path) -> Result<PathBuf, String> {
+    check_origin_lock(&local.pkg, "local", &local.key, data_dir)?;
     let jar = jar_path(data_dir, &local.pkg, &local.version)?;
     if jar != local.path {
         write_jar(&jar, &std::fs::read(&local.path).map_err(|e| e.to_string())?)?;
@@ -403,7 +424,31 @@ pub fn install_local(local: &Local, icon: &str, data_dir: &Path) -> Result<PathB
     if !icon.trim().is_empty() {
         crate::fs_util::atomic_write(&icon_file, icon.trim()).map_err(|e| e.to_string())?;
     }
-    finish(&local.pkg, &jar, &local.key, data_dir)
+    finish(&local.pkg, &jar, &local.key, "local", data_dir)
+}
+
+fn check_origin_lock(pkg: &str, incoming_repo: &str, incoming_key: &str, data_dir: &Path) -> Result<(), String> {
+    for (p, existing) in installed(data_dir) {
+        if p != pkg {
+            continue;
+        }
+        let existing_key = key_for(&existing);
+        if !existing_key.eq_ignore_ascii_case(incoming_key) {
+            return Err("Extension is already installed with a different signing key; uninstall it first to switch sources.".into());
+        }
+        if let Some(orig) = repo_for(&existing) {
+            if orig == "local" && incoming_repo != "local" {
+                return Err("This extension was installed locally; uninstall it first before installing from a repo.".into());
+            }
+            if orig != "local" && incoming_repo == "local" {
+                return Err("This extension came from a repo; uninstall it first before installing a local JAR.".into());
+            }
+            if orig != incoming_repo {
+                return Err("Extension is locked to its originating repo; uninstall it first to switch repos.".into());
+            }
+        }
+    }
+    Ok(())
 }
 
 fn jar_path(data_dir: &Path, pkg: &str, version: &str) -> Result<PathBuf, String> {
@@ -428,9 +473,12 @@ fn write_jar(jar: &Path, bytes: &[u8]) -> Result<(), String> {
     crate::fs_util::atomic_write(jar, bytes).map_err(|e| e.to_string())
 }
 
-fn finish(pkg: &str, jar: &Path, key: &str, data_dir: &Path) -> Result<PathBuf, String> {
+fn finish(pkg: &str, jar: &Path, key: &str, repo_url: &str, data_dir: &Path) -> Result<PathBuf, String> {
     let _ = std::fs::remove_file(jar.with_extension("removed"));
     crate::fs_util::atomic_write(&jar.with_extension("key"), key).map_err(|e| e.to_string())?;
+    if !repo_url.trim().is_empty() {
+        crate::fs_util::atomic_write(&jar.with_extension("repo"), repo_url.trim()).map_err(|e| e.to_string())?;
+    }
     for (p, other) in installed(data_dir) {
         if p == pkg && other != jar {
             remove(&other);
@@ -448,6 +496,12 @@ fn remove(jar: &Path) {
     }
     let _ = std::fs::remove_file(jar.with_extension("key"));
     let _ = std::fs::remove_file(jar.with_extension("icon"));
+    let _ = std::fs::remove_file(jar.with_extension("repo"));
+}
+
+/// Originating repo index URL (or `"local"` for sideloaded JARs), if recorded.
+pub fn repo_for(jar: &Path) -> Option<String> {
+    std::fs::read_to_string(jar.with_extension("repo")).ok().map(|r| r.trim().to_string()).filter(|r| !r.is_empty())
 }
 
 pub fn icon_for(jar: &Path) -> Option<String> {
@@ -467,6 +521,15 @@ pub fn version_of(jar: &Path) -> String {
 pub fn uninstall(pkg: &str, data_dir: &Path) {
     for (p, jar) in installed(data_dir) {
         if p == pkg {
+            remove(&jar);
+        }
+    }
+}
+
+/// Retries deleting tombstoned JARs for `pkg` immediately after the host closes their classloader.
+pub fn sweep_pkg(data_dir: &Path, pkg: &str) {
+    for (p, jar) in jars(data_dir) {
+        if p == pkg && jar.with_extension("removed").exists() {
             remove(&jar);
         }
     }
@@ -502,7 +565,7 @@ fn jars(data_dir: &Path) -> Vec<(String, PathBuf)> {
     list
 }
 
-fn package_of(file: &str) -> Option<String> {
+pub(crate) fn package_of(file: &str) -> Option<String> {
     Some(file.strip_suffix(".jar")?.rsplit_once('-')?.0.to_string())
 }
 
@@ -568,6 +631,7 @@ mod tests {
             icon_url: "https://i.example/icon.png".into(),
             jar_url: "https://j.example/ext.jar".into(),
             key: repo().key,
+            repo_url: repo().url,
         }
     }
 
@@ -668,7 +732,7 @@ mod tests {
                   "sources": [{ "language": "fr" }, { "language": "de" }, { "language": "it" }, { "language": "pt" }] }
             ]}
         });
-        let mut list = parse_index(&index.to_string(), OLD_KEY).unwrap();
+        let mut list = parse_index(&index.to_string(), OLD_KEY, "https://r.example/index.json").unwrap();
         list.sort_by_key(|e| e.name.to_lowercase());
         assert_eq!(list.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["Alpha", "Zeta"]);
         assert_eq!(list[0].langs, ["all"]);
@@ -744,7 +808,7 @@ mod tests {
                 { "name": "Good", "packageName": "a.good", "versionName": "1.2-beta", "resources": { "jarUrl": "https://x/g.jar", "iconUrl": "/etc/passwd" }, "sources": [{ "language": "en", "name": "G" }] }
             ]}
         });
-        let list = parse_index(&index.to_string(), OLD_KEY).unwrap();
+        let list = parse_index(&index.to_string(), OLD_KEY, "https://r.example/index.json").unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].pkg, "a.good");
         assert_eq!(list[0].version, "1.2_beta");
@@ -757,6 +821,43 @@ mod tests {
         assert!(jar_path(Path::new("."), "a.b", "1.0/../../x").is_err());
         assert!(jar_path(Path::new("."), "a.b", "1.0-beta").is_err());
         assert!(get("http://insecure.example/index.json").is_err());
+    }
+
+    #[test]
+    fn store_locking_blocks_cross_repo_and_local_overwrites() {
+        let data = std::env::temp_dir().join(format!("nano-store-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        std::fs::create_dir_all(dir(&data)).unwrap();
+        let jar_a = jar_path(&data, "pkg.lock", "1.0").unwrap();
+        std::fs::write(&jar_a, b"jar").unwrap();
+        finish("pkg.lock", &jar_a, OLD_KEY, "https://repo-a.example/index.json", &data).unwrap();
+        assert_eq!(repo_for(&jar_a).as_deref(), Some("https://repo-a.example/index.json"));
+
+        let same_repo = Ext { pkg: "pkg.lock".into(), version: "1.1".into(), key: OLD_KEY.into(), repo_url: "https://repo-a.example/index.json".into(), ..ext(1) };
+        let other_repo = Ext { pkg: "pkg.lock".into(), version: "1.1".into(), key: OLD_KEY.into(), repo_url: "https://repo-b.example/index.json".into(), ..ext(1) };
+        let diff_key = Ext { pkg: "pkg.lock".into(), version: "1.1".into(), key: "cd".repeat(32), repo_url: "https://repo-a.example/index.json".into(), ..ext(1) };
+
+        assert!(same_repo.is_update_over_from("1.0", Some("https://repo-a.example/index.json")));
+        assert!(!other_repo.is_update_over_from("1.0", Some("https://repo-a.example/index.json")));
+        assert!(!same_repo.is_update_over_from("1.0", Some("local")));
+        assert!(check_origin_lock("pkg.lock", "https://repo-a.example/index.json", OLD_KEY, &data).is_ok());
+        assert!(check_origin_lock("pkg.lock", "https://repo-b.example/index.json", OLD_KEY, &data).is_err());
+        assert!(check_origin_lock("pkg.lock", "", OLD_KEY, &data).is_err());
+        assert!(check_origin_lock("pkg.lock", "local", OLD_KEY, &data).is_err());
+        assert!(check_origin_lock("pkg.lock", "https://repo-a.example/index.json", &diff_key.key, &data).is_err());
+
+        uninstall("pkg.lock", &data);
+        assert!(!jar_a.with_extension("repo").exists());
+
+        // Local install locks against repo updates.
+        let picked = data.join("local.jar");
+        std::fs::write(&picked, b"jar").unwrap();
+        let local = Local { path: picked, pkg: "pkg.lock".into(), name: "Lock".into(), version: "1.0".into(), key: OLD_KEY.into() };
+        let installed_local = install_local(&local, "", &data).unwrap();
+        assert_eq!(repo_for(&installed_local).as_deref(), Some("local"));
+        assert!(check_origin_lock("pkg.lock", "https://repo-a.example/index.json", OLD_KEY, &data).is_err());
+        assert!(check_origin_lock("pkg.lock", "local", OLD_KEY, &data).is_ok());
+        let _ = std::fs::remove_dir_all(&data);
     }
 
     #[test]

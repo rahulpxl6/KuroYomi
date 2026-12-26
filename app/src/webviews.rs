@@ -25,14 +25,20 @@ const BOOTSTRAP: &str = r#"(() => {
   // Android's shouldInterceptRequest. fetch() and async XMLHttpRequest wait for the extension's answer, sync XHR is only reported.
   const absolute = (url) => { try { return new URL(url, location.href).href; } catch (e) { return String(url); } };
   const pending = new Map();
+  const chunks = new Map();
   // Ids are unique across frames, so an answer can go to every frame.
   const newId = () => Math.random().toString(36).slice(2) + Date.now().toString(36);
-  Object.defineProperty(window, '__yomiIntercepted', { value: (id, answer) => { const done = pending.get(id); if (done) { pending.delete(id); done(answer); } } });
-  const decode = (a) => Uint8Array.from(atob(a.body || ''), (c) => c.charCodeAt(0));
+  const decodeB64 = (b64) => Uint8Array.from(atob(b64 || ''), (c) => c.charCodeAt(0));
+  const decode = (a) => a.bodyBytes ? a.bodyBytes : decodeB64(a.body);
+  Object.defineProperty(window, '__yomiIntercepted', { value: (id, answer) => { chunks.delete(id); const done = pending.get(id); if (done) { pending.delete(id); done(answer); } } });
+  Object.defineProperty(window, '__yomiInterceptChunk', { value: (id, b64) => { if (!pending.has(id)) return; let list = chunks.get(id); if (!list) { list = []; chunks.set(id, list); } list.push(decodeB64(b64)); } });
+  Object.defineProperty(window, '__yomiInterceptEnd', { value: (id, meta) => { if (!pending.has(id)) return; const list = chunks.get(id) || []; chunks.delete(id); let total = 0; for (const p of list) total += p.length; const out = new Uint8Array(total); let off = 0; for (const p of list) { out.set(p, off); off += p.length; } window.__yomiIntercepted(id, { ...meta, bodyBytes: out }); } });
   // The extension may answer a frame's own document too.
   if (window !== window.top && /^https?:/.test(location.href)) {
     const id = newId();
+    const timer = setTimeout(() => window.__yomiIntercepted(id, null), 60000);
     pending.set(id, (a) => {
+      clearTimeout(timer);
       if (!a || a.error) return;
       document.open();
       document.write(new TextDecoder().decode(decode(a)));
@@ -399,6 +405,43 @@ impl WebViewHost {
                     window.activate_window();
                 }
                 self.presented = Some(view);
+            }
+            return false;
+        }
+        if op == "intercept" {
+            let id = s("id");
+            let body_file = msg["bodyFile"].as_str().map(std::path::PathBuf::from);
+            let deliver_fn = |wv: &wry::WebView, body_expr: &str| {
+                let id_js = Value::from(id.as_str());
+                let js = format!(
+                    "(function deliver(w) {{ try {{ w.__yomiIntercepted && w.__yomiIntercepted({id_js}, {body_expr}); }} catch (e) {{}} \
+                     try {{ for (let i = 0; i < w.frames.length; i++) deliver(w.frames[i]); }} catch (e) {{}} }})(window)"
+                );
+                let _ = wv.evaluate_script(&js);
+            };
+            let allowed_file = body_file.as_deref().and_then(|p| safe_intercept_file(self.host.data_dir(), p));
+            let Some(wv) = self.views.get(&view) else {
+                if let Some(p) = allowed_file {
+                    let _ = std::fs::remove_file(p);
+                }
+                return false;
+            };
+            if msg["pass"].as_bool() == Some(true) {
+                deliver_fn(wv, "null");
+            } else if msg["error"].as_bool() == Some(true) {
+                deliver_fn(wv, r#"{"error":true}"#);
+            } else {
+                let meta = json!({
+                    "status": msg["status"].as_i64().unwrap_or(200),
+                    "reason": msg["reason"].as_str().unwrap_or("OK"),
+                    "headers": msg["headers"].clone(),
+                });
+                let Some(path) = allowed_file else {
+                    deliver_fn(wv, r#"{"error":true}"#);
+                    return false;
+                };
+                stream_intercept_file(wv, &id, &meta, &path);
+                let _ = std::fs::remove_file(path);
             }
             return false;
         }
@@ -1351,8 +1394,99 @@ fn finite_touch_params(action: i64, x: f64, y: f64) -> Option<String> {
     Some(serde_json::json!({ "type": kind, "x": x, "y": y, "button": "left", "buttons": buttons, "clickCount": 1 }).to_string())
 }
 
+const MAX_INTERCEPT_BYTES: u64 = 64 * 1024 * 1024;
+const INTERCEPT_CHUNK_BYTES: usize = 48 * 1024;
+
+/// Verifies `candidate` resolves inside `<host_data_dir>/cache/wv-intercept` before reading or deleting it.
+fn safe_intercept_file(data_dir: &std::path::Path, candidate: &std::path::Path) -> Option<std::path::PathBuf> {
+    let dir = std::fs::canonicalize(data_dir.join("cache").join("wv-intercept")).ok()?;
+    let file = std::fs::canonicalize(candidate).ok()?;
+    if file.is_file() && file.starts_with(&dir) { Some(file) } else { None }
+}
+
+fn stream_intercept_file(wv: &wry::WebView, id: &str, meta: &Value, path: &std::path::Path) {
+    use base64::Engine;
+    use std::io::Read;
+
+    let id_js = Value::from(id);
+    let deliver_err = || {
+        let js = format!(
+            "(function d(w) {{ try {{ w.__yomiIntercepted && w.__yomiIntercepted({id_js}, {{\"error\":true}}); }} catch (e) {{}} \
+             try {{ for (let i = 0; i < w.frames.length; i++) d(w.frames[i]); }} catch (e) {{}} }})(window)"
+        );
+        let _ = wv.evaluate_script(&js);
+    };
+    let Ok(f_meta) = std::fs::metadata(path) else {
+        deliver_err();
+        return;
+    };
+    if f_meta.len() > MAX_INTERCEPT_BYTES {
+        tracing::warn!(target: "webviews", "refusing oversized intercepted body ({} bytes)", f_meta.len());
+        deliver_err();
+        return;
+    }
+    if f_meta.len() == 0 {
+        let mut empty = meta.clone();
+        empty["body"] = "".into();
+        let js = format!(
+            "(function d(w) {{ try {{ w.__yomiIntercepted && w.__yomiIntercepted({id_js}, {empty}); }} catch (e) {{}} \
+             try {{ for (let i = 0; i < w.frames.length; i++) d(w.frames[i]); }} catch (e) {{}} }})(window)"
+        );
+        let _ = wv.evaluate_script(&js);
+        return;
+    }
+    let Ok(mut file) = std::fs::File::open(path) else {
+        deliver_err();
+        return;
+    };
+    let mut buf = vec![0u8; INTERCEPT_CHUNK_BYTES];
+    loop {
+        match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                let b64 = Value::from(base64::engine::general_purpose::STANDARD.encode(&buf[..n]));
+                let js = format!(
+                    "(function d(w) {{ try {{ w.__yomiInterceptChunk && w.__yomiInterceptChunk({id_js}, {b64}); }} catch (e) {{}} \
+                     try {{ for (let i = 0; i < w.frames.length; i++) d(w.frames[i]); }} catch (e) {{}} }})(window)"
+                );
+                let _ = wv.evaluate_script(&js);
+            }
+            Err(_) => {
+                deliver_err();
+                return;
+            }
+        }
+    }
+    let js = format!(
+        "(function d(w) {{ try {{ w.__yomiInterceptEnd && w.__yomiInterceptEnd({id_js}, {meta}); }} catch (e) {{}} \
+         try {{ for (let i = 0; i < w.frames.length; i++) d(w.frames[i]); }} catch (e) {{}} }})(window)"
+    );
+    let _ = wv.evaluate_script(&js);
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn safe_intercept_file_blocks_escape() {
+        let base = std::env::temp_dir().join(format!("yomi-wv-safe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let inside = base.join("cache").join("wv-intercept");
+        std::fs::create_dir_all(&inside).unwrap();
+        let ok = inside.join("wv-1.bin");
+        let wrong_dir = base.join("wv-intercept");
+        std::fs::create_dir_all(&wrong_dir).unwrap();
+        let wrong = wrong_dir.join("wv-1.bin");
+        let outside = base.join("secret.txt");
+        std::fs::write(&ok, b"hi").unwrap();
+        std::fs::write(&wrong, b"nope").unwrap();
+        std::fs::write(&outside, b"nope").unwrap();
+        assert!(super::safe_intercept_file(&base, &ok).is_some());
+        assert!(super::safe_intercept_file(&base, &wrong).is_none());
+        assert!(super::safe_intercept_file(&base, &outside).is_none());
+        assert!(super::safe_intercept_file(&base, &inside.join("../../secret.txt")).is_none());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn origin_rules_become_checks() {
         let c = super::origin_check(&["https://comix.to".into(), "https://*.example.com".into()]);

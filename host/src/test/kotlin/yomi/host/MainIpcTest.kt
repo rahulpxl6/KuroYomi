@@ -70,4 +70,52 @@ class MainIpcTest {
         }
         assertEquals(listOf("pkg.MySource", "other.Factory"), resolveEntryClasses(".MySource; other.Factory;", "pkg"))
     }
+
+    @Test
+    fun extLibWarningTargetsLegacyPre16() {
+        assertNull(extLibWarning(null))
+        assertNull(extLibWarning("1.6"))
+        assertNull(extLibWarning("1.6.2"))
+        assertNull(extLibWarning("2.0"))
+        assertTrue(extLibWarning("1.4")!!.contains("legacy"))
+        assertTrue(extLibWarning("1.5.3")!!.contains("legacy"))
+        assertTrue(extLibWarning("0.9")!!.contains("legacy"))
+        assertTrue(extLibWarning("abc")!!.contains("Unknown"))
+    }
+
+    @Test
+    fun downloadCapRespectsCancellationHook() {
+        assertThrows(IllegalStateException::class.java) {
+            copyDownloadCapped(
+                Buffer().writeUtf8("abcdef"),
+                Buffer(),
+                total = 6L,
+                maxBytes = 10L,
+                checkActive = { throw IllegalStateException("cancelled") },
+            )
+        }
+    }
+
+    @Test
+    fun interceptTempFileStreamsAndDeduplicatesContentType() {
+        val dir = java.nio.file.Files.createTempDirectory("yomi-wv-test").toFile()
+        try {
+            val file = WebViews.writeInterceptFile("hello world".byteInputStream(), dir, maxBytes = 64L)!!
+            assertEquals("hello world", file.readText())
+            file.delete()
+
+            val over = WebViews.writeInterceptFile("0123456789!".byteInputStream(), dir, maxBytes = 5L)
+            assertNull(over)
+            assertTrue(dir.listFiles().isNullOrEmpty(), "oversized temp file must be deleted")
+
+            val merged = WebViews.mergeInterceptHeaders(mapOf("content-type" to "image/webp"), "text/plain")
+            assertEquals(1, merged.keys.count { it.equals("content-type", ignoreCase = true) })
+            assertEquals("image/webp", merged["content-type"])
+
+            val added = WebViews.mergeInterceptHeaders(mapOf("X-Test" to "1"), "image/png")
+            assertEquals("image/png", added["Content-Type"])
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

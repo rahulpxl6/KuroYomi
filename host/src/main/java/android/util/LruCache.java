@@ -100,6 +100,6 @@ public class LruCache<K, V> {
     public synchronized final Map<K, V> snapshot() { return new LinkedHashMap<>(map); }
     @Override public synchronized final String toString() {
         int accesses = hitCount + missCount;
-        return String.format("LruCache[maxSize=%d,hits=%d,misses=%d,hitRate=%d%%]", maxSize, hitCount, missCount, accesses != 0 ? 100 * hitCount / accesses : 0);
+        return String.format(java.util.Locale.ROOT, "LruCache[maxSize=%d,hits=%d,misses=%d,hitRate=%d%%]", maxSize, hitCount, missCount, accesses != 0 ? 100 * hitCount / accesses : 0);
     }
 }

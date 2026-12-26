@@ -39,7 +39,7 @@ public class BitmapFactory {
                 if (opts != null) {
                     opts.outWidth = reader.getWidth(0);
                     opts.outHeight = reader.getHeight(0);
-                    opts.outMimeType = "image/" + reader.getFormatName().toLowerCase();
+                    opts.outMimeType = "image/" + reader.getFormatName().toLowerCase(java.util.Locale.ROOT);
                     if (opts.inJustDecodeBounds) return null;
                 }
                 var param = reader.getDefaultReadParam();

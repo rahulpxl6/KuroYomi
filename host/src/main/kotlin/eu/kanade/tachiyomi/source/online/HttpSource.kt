@@ -13,6 +13,7 @@ import okhttp3.Request
 import uy.kohesive.injekt.injectLazy
 import java.net.URI
 import java.security.MessageDigest
+import java.util.Locale
 
 abstract class HttpSource : CatalogueSource {
     protected val network: NetworkHelper by injectLazy()
@@ -23,17 +24,17 @@ abstract class HttpSource : CatalogueSource {
 
     // Same id scheme as Mihon, so ids match the repo index and other apps' backups.
     override val id: Long by lazy {
-        val key = "${name.lowercase()}/$lang/$versionId"
+        val key = "${name.lowercase(Locale.ROOT)}/$lang/$versionId"
         val bytes = MessageDigest.getInstance("MD5").digest(key.toByteArray())
         (0..7).map { bytes[it].toLong() and 0xff shl 8 * (7 - it) }.reduce(Long::or) and Long.MAX_VALUE
     }
 
     val headers: Headers by lazy { headersBuilder().build() }
-    open val client: OkHttpClient get() = network.client
+    open val client: OkHttpClient get() = network.cloudflareClient
 
-    protected open fun headersBuilder(): Headers.Builder = Headers.Builder().add("User-Agent", NetworkHelper.USER_AGENT)
+    protected open fun headersBuilder(): Headers.Builder = Headers.Builder().add("User-Agent", network.defaultUserAgentProvider())
 
-    override fun toString() = "$name (${lang.uppercase()})"
+    override fun toString() = "$name (${lang.uppercase(Locale.ROOT)})"
 
     open suspend fun getImageUrl(page: Page): String =
         page.imageUrl ?: throw UnsupportedOperationException("$name does not resolve image urls")

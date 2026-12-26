@@ -633,7 +633,8 @@ impl Catalog {
         let (mut todo, mut running) = (vec![], 0);
         for e in &self.installed {
             let have = registry.versions.get(&e.pkg).map_or(e.version.as_str(), |v| v.as_str());
-            if !e.is_update_over(have) || !seen.insert(e.pkg.as_str()) {
+            let origin = registry.origins.get(&e.pkg).map(String::as_str);
+            if !e.is_update_over_from(have, origin) || !seen.insert(e.pkg.as_str()) {
                 continue;
             }
             if registry.busy.contains(&e.pkg) { running += 1 } else { todo.push(e.clone()) }
@@ -671,7 +672,8 @@ impl Catalog {
         let multi = langs.len() > 1;
         let error = registry.errors.get(&e.pkg).map(|err| format!("Couldn't load: {}", err.lines().next().unwrap_or(err)));
         let have = registry.versions.get(&e.pkg).cloned().unwrap_or_else(|| e.version.clone());
-        let has_update = e.is_update_over(&have);
+        let origin = registry.origins.get(&e.pkg).map(String::as_str);
+        let has_update = e.is_update_over_from(&have, origin);
         let update = has_update.then(|| {
             let id = SharedString::from(format!("up-{}", row_key(&e)));
             if registry.busy.contains(&e.pkg) {
@@ -858,7 +860,14 @@ impl Catalog {
                 let (name, count, open) = match section {
                     Section::Updates => {
                         let reg = self.registry.read(cx);
-                        let n = self.installed.iter().filter(|e| reg.versions.get(&e.pkg).is_some_and(|have| e.is_update_over(have))).count();
+                        let n = self
+                            .installed
+                            .iter()
+                            .filter(|e| {
+                                let origin = reg.origins.get(&e.pkg).map(String::as_str);
+                                reg.versions.get(&e.pkg).is_some_and(|have| e.is_update_over_from(have, origin))
+                            })
+                            .count();
                         ("UPDATES", n, self.updates_open)
                     }
                     Section::Installed => ("INSTALLED", self.installed.len(), self.installed_open),
@@ -985,18 +994,42 @@ impl Render for Catalog {
                     && list_key.2.as_ref().is_none_or(|l| e.langs.iter().any(|x| x == l || x == "all"))
                     && (list_key.3 || !e.nsfw) && !flagged(e)
             };
+            let mut seen_installed_rows: HashSet<(String, Option<String>)> = HashSet::new();
+            let mut matched_installed_pkgs: HashSet<String> = HashSet::new();
+            let mut disabled_site_pkgs: HashSet<String> = HashSet::new();
             self.installed.clear();
             self.available.clear();
             for r in &self.expanded {
-                if is_on(r) {
-                    if !flagged(r) {
-                        self.installed.push(r.clone());
+                if registry.installed.contains(&r.pkg) {
+                    let origin = registry.origins.get(&r.pkg).map(String::as_str);
+                    // Strict store-locking: hide entries from non-originating repos once a pkg is installed.
+                    if origin.is_some_and(|o| o != r.repo_url) {
+                        continue;
+                    }
+                    if is_on(r) {
+                        if seen_installed_rows.insert((r.pkg.clone(), r.site.clone())) {
+                            matched_installed_pkgs.insert(r.pkg.clone());
+                            if !flagged(r) {
+                                self.installed.push(r.clone());
+                            }
+                        }
+                    } else if matches(r) && origin.is_none_or(|o| o == r.repo_url) {
+                        disabled_site_pkgs.insert(r.pkg.clone());
+                        self.available.push(r.clone());
                     }
                 } else if matches(r) {
                     self.available.push(r.clone());
                 }
             }
-            let mut orphans: Vec<&String> = registry.installed.iter().filter(|p| !self.known_pkgs.contains(*p)).collect();
+            let mut orphans: Vec<&String> = registry
+                .installed
+                .iter()
+                .filter(|p| {
+                    !matched_installed_pkgs.contains(*p)
+                        && !disabled_site_pkgs.contains(*p)
+                        && (!self.known_pkgs.contains(*p) || registry.origins.contains_key(*p))
+                })
+                .collect();
             orphans.sort();
             for pkg in orphans {
                 let name = registry.sources.iter().find(|s| &s.pkg == pkg).map_or_else(|| pkg.rsplit('.').next().unwrap_or(pkg).to_string(), |s| s.name.clone());
@@ -1030,7 +1063,10 @@ impl Render for Catalog {
             self.installed
                 .iter()
                 .enumerate()
-                .filter(|(_, e)| reg.versions.get(&e.pkg).is_some_and(|have| e.is_update_over(have)))
+                .filter(|(_, e)| {
+                    let origin = reg.origins.get(&e.pkg).map(String::as_str);
+                    reg.versions.get(&e.pkg).is_some_and(|have| e.is_update_over_from(have, origin))
+                })
                 .map(|(i, _)| i)
                 .collect()
         };

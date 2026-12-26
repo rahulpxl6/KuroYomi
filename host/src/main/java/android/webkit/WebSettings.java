@@ -6,7 +6,7 @@ public class WebSettings {
     private String userAgent = ENGINE_UA;
     private boolean js, dom, blockImages, wide, overview, multipleWindows, loadsImages = true;
     private int cacheMode = LOAD_DEFAULT;
-    static final String DEFAULT_UA = "Mozilla/5.0 (Linux; Android 16; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Mobile Safari/537.36";
+    static final String DEFAULT_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36";
 
     // Pages see the WebKit browser they really run in. Claiming Chrome from WebKit fails Cloudflare's Turnstile.
     static final String ENGINE_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15";

@@ -22,10 +22,16 @@ import eu.kanade.tachiyomi.source.model.UpdateStrategy
 import eu.kanade.tachiyomi.source.online.HttpSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -65,6 +71,7 @@ fun main(args: Array<String>) {
     Context.setDataDir(File(args.getOrNull(0) ?: System.getenv("NANO_HOST_DATA") ?: "${System.getProperty("user.home")}/.yomi-host"))
     val app = Application()
     downloadsDir().deleteRecursively() // leftovers from a run that crashed before the app read them
+    WebViews.wvInterceptDir().deleteRecursively()
     val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
     Injekt.addSingleton<Application>(app)
     Injekt.addSingleton(NetworkHelper(app))
@@ -74,6 +81,7 @@ fun main(args: Array<String>) {
 
     val host = Host()
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val inflight = ConcurrentHashMap<Long, Job>()
     runBlocking {
         // readLine() uses the system charset, which isn't UTF-8 on Windows before Java 18.
         val input = System.`in`.bufferedReader(Charsets.UTF_8)
@@ -92,33 +100,51 @@ fun main(args: Array<String>) {
                 continue
             }
             val opName = (req["op"] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content
+            val reqId = req.longOrNull("id")
+            if (opName == "cancel") {
+                val targetId = req.longOrNull("target") ?: reqId
+                if (targetId != null) {
+                    inflight.remove(targetId)?.cancel()
+                }
+                if (reqId != null && reqId != 0L) {
+                    Protocol.send(buildJsonObject { put("id", reqId); put("result", JsonPrimitive(true)) }.toString())
+                }
+                continue
+            }
             if (opName == "shutdown") {
                 runCatching { Injekt.get<NetworkHelper>().cookieJar.flush() }
                 Protocol.send(buildJsonObject { put("id", req["id"] ?: JsonNull); put("result", JsonPrimitive(true)) }.toString())
                 requestedShutdown = true
                 break
             }
-            scope.launch {
+            lateinit var job: Job
+            job = scope.launch(start = CoroutineStart.LAZY) {
                 val id = req["id"] ?: JsonNull
-                val reply = try {
-                    buildJsonObject { put("id", id); put("result", host.handle(req)) }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    buildJsonObject {
-                        put("id", id)
-                        // Wrappers like ExceptionInInitializerError hide the real reason, so report the whole chain.
-                        put("error", generateSequence(e) { it.cause }.joinToString(" <- ") { "${it::class.java.name}: ${it.message}" })
-                        e.printStackTrace()
-                        System.err.println(android.util.Log.RULE)
-                        // Extensions may wrap it, so look through the cause chain.
-                        generateSequence(e) { it.cause }.filterIsInstance<CloudflareChallengeException>().firstOrNull()?.let {
-                            put("challenge", buildJsonObject { put("url", it.url); put("userAgent", it.userAgent) })
+                try {
+                    val reply = try {
+                        buildJsonObject { put("id", id); put("result", host.handle(req)) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        buildJsonObject {
+                            put("id", id)
+                            // Wrappers like ExceptionInInitializerError hide the real reason, so report the whole chain.
+                            put("error", generateSequence(e) { it.cause }.joinToString(" <- ") { "${it::class.java.name}: ${it.message}" })
+                            e.printStackTrace()
+                            System.err.println(android.util.Log.RULE)
+                            // Extensions may wrap it, so look through the cause chain.
+                            generateSequence(e) { it.cause }.filterIsInstance<CloudflareChallengeException>().firstOrNull()?.let {
+                                put("challenge", buildJsonObject { put("url", it.url); put("userAgent", it.userAgent) })
+                            }
                         }
                     }
+                    Protocol.send(reply.toString())
+                } finally {
+                    if (reqId != null && reqId != 0L) inflight.remove(reqId, job)
                 }
-                Protocol.send(reply.toString())
             }
+            if (reqId != null && reqId != 0L) inflight[reqId] = job
+            job.start()
         }
         // stdin closed or shutdown requested. Let in-flight requests finish briefly, then exit (OkHttp threads keep JVM alive).
         val waitMs = if (requestedShutdown) 3_000L else 10_000L
@@ -129,103 +155,188 @@ fun main(args: Array<String>) {
     kotlin.system.exitProcess(0)
 }
 
-private val PKG_RE = Regex("""package="([^"]+)"""")
-private val VERSION_RE = Regex("""android:versionName="([^"]+)"""")
-private val LABEL_RE = Regex("""android:label="([^"]+)"""")
-private val ENTRY_RE = Regex("""android:name="tachiyomi\.extension\.class"\s+android:value="([^"]+)"""")
-private val EXT_LIB_MANIFEST_RE = Regex("""android:name="(?:tachiyomi|mihon)\.extension\.lib\.version"\s+android:value="([^"]+)"""")
-
 class Host {
-    private val sources = ConcurrentHashMap<String, Source>()
+    private class LoadedExtension(val loader: URLClassLoader, val sourceIds: List<String>) {
+        private val active = java.util.concurrent.atomic.AtomicInteger(0)
+        private val retired = java.util.concurrent.atomic.AtomicBoolean(false)
+        private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        fun tryAcquire(): Boolean {
+            while (true) {
+                val cur = active.get()
+                if (retired.get()) return false
+                if (active.compareAndSet(cur, cur + 1)) {
+                    if (retired.get()) {
+                        release()
+                        return false
+                    }
+                    return true
+                }
+            }
+        }
+
+        fun release() {
+            if (active.decrementAndGet() == 0 && retired.get()) {
+                closeOnce()
+            }
+        }
+
+        fun retireAndClose() {
+            retired.set(true)
+            if (active.get() == 0) {
+                closeOnce()
+            }
+        }
+
+        private fun closeOnce() {
+            if (closed.compareAndSet(false, true)) {
+                runCatching { loader.close() }
+            }
+        }
+    }
+
+    private class RegisteredSource(val source: Source, val owner: LoadedExtension)
+
+    private val sources = ConcurrentHashMap<String, RegisteredSource>()
+    private val sourceLocks = ConcurrentHashMap<String, Mutex>()
+    private val pkgLocks = ConcurrentHashMap<String, Mutex>()
+    private val loadedByPkg = ConcurrentHashMap<String, LoadedExtension>()
     private val instantiateLock = Any()
+
+    private suspend fun <T> withSourceLock(sourceId: String, block: suspend () -> T): T =
+        sourceLocks.computeIfAbsent(sourceId) { Mutex() }.withLock { block() }
+
+    private suspend fun <T> withPkgLock(pkgKey: String, block: suspend () -> T): T =
+        pkgLocks.computeIfAbsent(pkgKey) { Mutex() }.withLock { block() }
+
+    private suspend fun <T> withSourcesLocked(sourceIds: List<String>, block: suspend () -> T): T {
+        val sorted = sourceIds.distinct().sorted()
+        suspend fun enter(idx: Int): T =
+            if (idx >= sorted.size) block() else withSourceLock(sorted[idx]) { enter(idx + 1) }
+        return enter(0)
+    }
+
+    private suspend fun <T> withActiveSource(sourceId: String, block: suspend (Source) -> T): T {
+        repeat(2) {
+            val reg = sources[sourceId] ?: throw IllegalArgumentException("unknown source $sourceId")
+            if (reg.owner.tryAcquire()) {
+                return try {
+                    block(reg.source)
+                } finally {
+                    reg.owner.release()
+                }
+            }
+        }
+        throw IllegalArgumentException("source $sourceId was unloaded")
+    }
 
     suspend fun handle(req: JsonObject): JsonElement {
         fun str(k: String) = req.s(k) ?: throw IllegalArgumentException("missing '$k'")
-        fun source() = sources[str("source")] ?: throw IllegalArgumentException("unknown source ${str("source")}")
+        fun sourceId() = str("source")
         fun page() = req.intOrNull("page") ?: 1
 
         return when (str("op")) {
             "inspect" -> inspect(File(str("jar")))
             "load" -> JsonArray(load(File(str("jar")), str("signingKey")).map { it.toJson() })
-            "popular" -> source().getPopularManga(page()).toJson()
-            "latest" -> source().getLatestUpdates(page()).toJson()
-            "filters" -> source().getFilterList().toJson()
+            "unload" -> JsonPrimitive(unload(str("pkg")))
+            "popular" -> withSourceLock(sourceId()) { withActiveSource(sourceId()) { it.getPopularManga(page()) } }.toJson()
+            "latest" -> withSourceLock(sourceId()) { withActiveSource(sourceId()) { it.getLatestUpdates(page()) } }.toJson()
+            "filters" -> withSourceLock(sourceId()) { withActiveSource(sourceId()) { it.getFilterList() } }.toJson()
             // Filters come back in the shape "filters" returned and are applied to a fresh list.
-            "search" -> source().let { src ->
-                val filters = src.getFilterList()
-                (req["filters"] as? JsonArray)?.let { filters.applyJson(it) }
-                val query = req.s("query") ?: ""
-                val found = src.getSearchManga(page(), query, filters)
-                // Sites keep titles with a straight or a curly apostrophe, so try the other when nothing matches.
-                otherApostrophe(query)?.takeIf { page() == 1 && found.mangas.isEmpty() }?.let { src.getSearchManga(1, it, filters) } ?: found
+            "search" -> withSourceLock(sourceId()) {
+                withActiveSource(sourceId()) { src ->
+                    val filters = src.getFilterList()
+                    (req["filters"] as? JsonArray)?.let { filters.applyJson(it) }
+                    val query = req.s("query") ?: ""
+                    val found = src.getSearchManga(page(), query, filters)
+                    // Sites keep titles with a straight or a curly apostrophe, so try the other when nothing matches.
+                    otherApostrophe(query)?.takeIf { page() == 1 && found.mangas.isEmpty() }?.let { src.getSearchManga(1, it, filters) } ?: found
+                }
             }.toJson()
-            "update" -> {
-                val input = mangaFrom((req["manga"] as? JsonObject) ?: throw IllegalArgumentException("missing 'manga'"))
-                val u = source().getMangaUpdate(
-                    input,
-                    (req["chapters"] as? JsonArray)?.map { chapterFrom(it.jsonObject) } ?: emptyList(),
-                    req.boolOrNull("needsDetails") ?: true,
-                    req.boolOrNull("needsChapters") ?: true,
-                )
-                buildJsonObject {
-                    // Like Mihon, never take the URL from details. Some return an empty one.
-                    u.manga.url = input.url
-                    if (runCatching { u.manga.title }.isFailure) u.manga.title = input.title
-                    put("manga", u.manga.toJson())
-                    put("chapters", JsonArray(u.chapters.map { it.toJson() }))
+            "update" -> withSourceLock(sourceId()) {
+                withActiveSource(sourceId()) { src ->
+                    val input = mangaFrom((req["manga"] as? JsonObject) ?: throw IllegalArgumentException("missing 'manga'"))
+                    val u = src.getMangaUpdate(
+                        input,
+                        (req["chapters"] as? JsonArray)?.map { chapterFrom(it.jsonObject) } ?: emptyList(),
+                        req.boolOrNull("needsDetails") ?: true,
+                        req.boolOrNull("needsChapters") ?: true,
+                    )
+                    buildJsonObject {
+                        // Like Mihon, never take the URL from details. Some return an empty one.
+                        u.manga.url = input.url
+                        if (runCatching { u.manga.title }.isFailure) u.manga.title = input.title
+                        put("manga", u.manga.toJson())
+                        put("chapters", JsonArray(u.chapters.map { it.toJson() }))
+                    }
                 }
             }
             // The series' page on the site. Extensions that keep only an id in the url build the link here.
-            "mangaUrl" -> {
-                val src = source() as? HttpSource ?: throw IllegalArgumentException("not an HttpSource")
-                val manga = mangaFrom((req["manga"] as? JsonObject) ?: throw IllegalArgumentException("missing 'manga'"))
-                // Throwable, since one built against an API where this had a default throws AbstractMethodError.
-                val url = runCatching { src.getMangaUrl(manga) }
-                    .onFailure { if (it is CancellationException) throw it }
-                    .getOrNull()
-                    ?.takeIf { it.isNotBlank() }
-                    ?: resolveHttpUrl(src.baseUrl, manga.url)
-                JsonPrimitive(url)
+            "mangaUrl" -> withSourceLock(sourceId()) {
+                withActiveSource(sourceId()) { raw ->
+                    val src = raw as? HttpSource ?: throw IllegalArgumentException("not an HttpSource")
+                    val manga = mangaFrom((req["manga"] as? JsonObject) ?: throw IllegalArgumentException("missing 'manga'"))
+                    // Throwable, since one built against an API where this had a default throws AbstractMethodError.
+                    val url = runCatching { src.getMangaUrl(manga) }
+                        .onFailure { if (it is CancellationException) throw it }
+                        .getOrNull()
+                        ?.takeIf { it.isNotBlank() }
+                        ?: resolveHttpUrl(src.baseUrl, manga.url)
+                    JsonPrimitive(url)
+                }
             }
             // The chapter's page on the site, for its comments. Built the same way as "mangaUrl".
-            "chapterUrl" -> {
-                val src = source() as? HttpSource ?: throw IllegalArgumentException("not an HttpSource")
-                val chapter = chapterFrom((req["chapter"] as? JsonObject) ?: throw IllegalArgumentException("missing 'chapter'"))
-                val url = runCatching { src.getChapterUrl(chapter) }
-                    .onFailure { if (it is CancellationException) throw it }
-                    .getOrNull()
-                    ?.takeIf { it.isNotBlank() }
-                    ?: resolveHttpUrl(src.baseUrl, chapter.url)
-                JsonPrimitive(url)
+            "chapterUrl" -> withSourceLock(sourceId()) {
+                withActiveSource(sourceId()) { raw ->
+                    val src = raw as? HttpSource ?: throw IllegalArgumentException("not an HttpSource")
+                    val chapter = chapterFrom((req["chapter"] as? JsonObject) ?: throw IllegalArgumentException("missing 'chapter'"))
+                    val url = runCatching { src.getChapterUrl(chapter) }
+                        .onFailure { if (it is CancellationException) throw it }
+                        .getOrNull()
+                        ?.takeIf { it.isNotBlank() }
+                        ?: resolveHttpUrl(src.baseUrl, chapter.url)
+                    JsonPrimitive(url)
+                }
             }
-            "pages" -> JsonArray(source().getPageList(chapterFrom((req["chapter"] as? JsonObject) ?: throw IllegalArgumentException("missing 'chapter'"))).map { it.toJson() })
+            "pages" -> withSourceLock(sourceId()) {
+                withActiveSource(sourceId()) { src ->
+                    JsonArray(src.getPageList(chapterFrom((req["chapter"] as? JsonObject) ?: throw IllegalArgumentException("missing 'chapter'"))).map { it.toJson() })
+                }
+            }
             // Downloads through the source's client so its interceptors (decryption, auth) run, then replies with the file path.
+            // Holds a refcount (not the source mutex) so parallel page downloads run concurrently while deferring classloader close.
             "download" -> {
-                val src = source() as? HttpSource ?: throw IllegalArgumentException("not an HttpSource")
-                val request = (req["page"] as? JsonObject)?.let { p ->
-                    val index = p.intOrNull("index") ?: throw IllegalArgumentException("missing 'page.index'")
-                    val page = Page(index, p.s("url") ?: "", p.s("imageUrl"))
-                    if (page.imageUrl.isNullOrEmpty()) page.imageUrl = src.getImageUrl(page)
-                    if (page.imageUrl.isNullOrEmpty()) throw IllegalArgumentException("missing page imageUrl")
-                    src.hostImageRequest(page)
-                } ?: GET(str("url"), src.headers)
-                val file = File.createTempFile("img", ".bin", downloadsDir())
-                val token = req.longOrNull("progress")
-                try {
-                    src.client.newCall(request).awaitSuccess().use { res ->
-                        val total = res.body.contentLength()
-                        val body = res.body.source()
-                        file.sink().buffer().use { out ->
-                            copyDownloadCapped(body, out, total, MAX_DOWNLOAD_BYTES) { pct ->
-                                if (token != null) Protocol.send("""{"progress":$token,"pct":$pct}""")
+                val sid = sourceId()
+                withActiveSource(sid) { raw ->
+                    val src = raw as? HttpSource ?: throw IllegalArgumentException("not an HttpSource")
+                    val request = (req["page"] as? JsonObject)?.let { p ->
+                        val index = p.intOrNull("index") ?: throw IllegalArgumentException("missing 'page.index'")
+                        val page = Page(index, p.s("url") ?: "", p.s("imageUrl"))
+                        if (page.imageUrl.isNullOrEmpty()) {
+                            page.imageUrl = withSourceLock(sid) { src.getImageUrl(page) }
+                        }
+                        if (page.imageUrl.isNullOrEmpty()) throw IllegalArgumentException("missing page imageUrl")
+                        src.hostImageRequest(page)
+                    } ?: GET(str("url"), src.headers)
+                    val file = File.createTempFile("img", ".bin", downloadsDir())
+                    val token = req.longOrNull("progress")
+                    val ctx = currentCoroutineContext()
+                    try {
+                        src.client.newCall(request).awaitSuccess().use { res ->
+                            val total = res.body.contentLength()
+                            val body = res.body.source()
+                            file.sink().buffer().use { out ->
+                                copyDownloadCapped(body, out, total, MAX_DOWNLOAD_BYTES, checkActive = { ctx.ensureActive() }) { pct ->
+                                    if (token != null) Protocol.send("""{"progress":$token,"pct":$pct}""")
+                                }
                             }
                         }
+                    } catch (e: Throwable) {
+                        file.delete()
+                        throw e
                     }
-                } catch (e: Throwable) {
-                    file.delete()
-                    throw e
+                    JsonPrimitive(file.path)
                 }
-                JsonPrimitive(file.path)
             }
             "setCookies" -> {
                 val url = str("url").toHttpUrl()
@@ -246,8 +357,8 @@ class Host {
                 BrowserFetch.add(str("url").toHttpUrl().host)
                 JsonPrimitive(true)
             }
-            "settings" -> settingsOf(source())
-            "setSetting" -> setSetting(source(), str("key"), req["value"] ?: JsonNull)
+            "settings" -> withSourceLock(sourceId()) { withActiveSource(sourceId()) { settingsOf(it) } }
+            "setSetting" -> withSourceLock(sourceId()) { withActiveSource(sourceId()) { setSetting(it, str("key"), req["value"] ?: JsonNull) } }
             "cookies" -> JsonArray(Injekt.get<NetworkHelper>().cookieJar.loadForRequest(str("url").toHttpUrl()).map { JsonPrimitive("${it.name}=${it.value}") })
             "clearCookies" -> {
                 Injekt.get<NetworkHelper>().clearAll()
@@ -275,7 +386,7 @@ class Host {
         }
     }
 
-    private fun readJar(jar: File): Triple<Set<String>, String, String?> = JarFile(jar, true).use { jf ->
+    private fun readJar(jar: File): Pair<Set<String>, ManifestInfo> = JarFile(jar, true).use { jf ->
         val signers = mutableSetOf<String>()
         val seenCerts = HashSet<java.security.cert.Certificate>()
         val buf = ByteArray(8192)
@@ -287,64 +398,87 @@ class Host {
                 if (seenCerts.add(cert)) signers += sha256(cert.encoded)
             }
         }
-        val manifest = jf.getInputStream(jf.getEntry("AndroidManifest.xml") ?: throw IllegalArgumentException("no AndroidManifest.xml"))
-            .use { it.readAllBytes().toString(Charsets.UTF_8) }
+        val manifestBytes = jf.getInputStream(jf.getEntry("AndroidManifest.xml") ?: throw IllegalArgumentException("no AndroidManifest.xml"))
+            .use { it.readAllBytes() }
+        val parsed = ManifestParser.parse(manifestBytes)
         val attrs = runCatching { jf.manifest?.mainAttributes }.getOrNull()
         val extLib = attrs?.getValue("Tachiyomi-Lib-Version")?.trim()?.takeIf { it.isNotEmpty() }
             ?: attrs?.getValue("Extension-Lib-Version")?.trim()?.takeIf { it.isNotEmpty() }
-            ?: EXT_LIB_MANIFEST_RE.find(manifest)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotEmpty() }
-        Triple(signers, manifest, extLib)
-    }
-
-    private fun extLibWarning(extLib: String?): String? {
-        if (extLib.isNullOrBlank()) return null
-        val parts = extLib.split('.').mapNotNull { it.toIntOrNull() }
-        if (parts.isEmpty()) return "Unknown extension lib version '$extLib'"
-        val major = parts[0]
-        val minor = parts.getOrElse(1) { 0 }
-        return if (major > 1 || (major == 1 && minor >= 6)) {
-            "Extension targets lib $extLib (KuroYomi host targets 1.4/1.5; some APIs may not work)"
-        } else {
-            null
-        }
+            ?: parsed.extLibVersion
+        signers to parsed.copy(extLibVersion = extLib)
     }
 
     private fun inspect(jar: File): JsonObject {
-        val (signers, manifest, extLib) = readJar(jar)
+        val (signers, manifest) = readJar(jar)
         val key = signers.singleOrNull() ?: throw SecurityException("expected one signing certificate, found ${signers.size}")
+        val extLib = manifest.extLibVersion
         val warning = extLibWarning(extLib)
         return buildJsonObject {
             put("key", key)
-            put("pkg", PKG_RE.find(manifest)?.groupValues?.get(1) ?: throw IllegalArgumentException("no package in manifest"))
-            put("version", VERSION_RE.find(manifest)?.groupValues?.get(1) ?: "0")
-            put("name", LABEL_RE.find(manifest)?.groupValues?.get(1)?.removePrefix("Tachiyomi: "))
+            put("pkg", manifest.pkg ?: throw IllegalArgumentException("no package in manifest"))
+            put("version", manifest.versionName ?: "0")
+            put("name", manifest.label?.removePrefix("Tachiyomi: "))
             if (extLib != null) put("extLibVersion", extLib)
             if (warning != null) put("extLibWarning", warning)
         }
     }
 
-    /** Loads a jar after checking it's signed by [signingKey]. */
-    private fun load(jar: File, signingKey: String): List<Source> {
-        val (signers, manifest, extLib) = readJar(jar)
-        extLibWarning(extLib)?.let { System.err.println("compat warning (${jar.name}): $it") }
+    /** Loads a jar after checking it's signed by [signingKey], serialized per package and deferring old loader close until active calls drain. */
+    private suspend fun load(jar: File, signingKey: String): List<Source> {
+        val (signers, manifest) = readJar(jar)
+        extLibWarning(manifest.extLibVersion)?.let { System.err.println("compat warning (${jar.name}): $it") }
         if (signers != setOf(signingKey.lowercase(Locale.ROOT))) throw SecurityException("signer $signers does not match $signingKey")
-        val pkg = PKG_RE.find(manifest)?.groupValues?.get(1)
-        val entry = ENTRY_RE.find(manifest)?.groupValues?.get(1)
+        val pkg = manifest.pkg
+        val pkgKey = pkg?.takeIf { it.isNotBlank() } ?: jar.canonicalPath
+        val entry = manifest.entryClass
             ?: throw IllegalArgumentException("no tachiyomi.extension.class in manifest")
         val classes = resolveEntryClasses(entry, pkg)
-        // One class loader per jar, never closed. Fine while updates need a restart.
-        val loader = URLClassLoader(arrayOf(jar.toURI().toURL()), Host::class.java.classLoader)
-        val list = synchronized(instantiateLock) {
-            classes.flatMap { name ->
-                when (val obj = loader.loadClass(name).getDeclaredConstructor().newInstance()) {
-                    is SourceFactory -> obj.createSources()
-                    is Source -> listOf(obj)
-                    else -> throw IllegalArgumentException("$name is not a Source")
+        return withPkgLock(pkgKey) {
+            val loader = URLClassLoader(arrayOf(jar.toURI().toURL()), Host::class.java.classLoader)
+            val list = try {
+                synchronized(instantiateLock) {
+                    classes.flatMap { name ->
+                        when (val obj = loader.loadClass(name).getDeclaredConstructor().newInstance()) {
+                            is SourceFactory -> obj.createSources()
+                            is Source -> listOf(obj)
+                            else -> throw IllegalArgumentException("$name is not a Source")
+                        }
+                    }
                 }
+            } catch (e: Throwable) {
+                runCatching { loader.close() }
+                throw e
+            }
+            val newIds = list.map { it.id.toString() }
+            val newIdSet = newIds.toSet()
+            val next = LoadedExtension(loader, newIds)
+            val old = loadedByPkg.put(pkgKey, next)
+            list.forEach { sources[it.id.toString()] = RegisteredSource(it, next) }
+            if (old != null) {
+                val staleIds = old.sourceIds.filter { it !in newIdSet }
+                withSourcesLocked(old.sourceIds) {
+                    staleIds.forEach { id ->
+                        val cur = sources[id]
+                        if (cur != null && cur.owner === old) sources.remove(id, cur)
+                    }
+                }
+                old.retireAndClose()
+            }
+            list
+        }
+    }
+
+    /** Removes a package's sources and retires its classloader so its JAR handle releases once active calls drain. */
+    private suspend fun unload(pkg: String): Boolean = withPkgLock(pkg) {
+        val old = loadedByPkg.remove(pkg) ?: return@withPkgLock false
+        withSourcesLocked(old.sourceIds) {
+            old.sourceIds.forEach { id ->
+                val cur = sources[id]
+                if (cur != null && cur.owner === old) sources.remove(id, cur)
             }
         }
-        list.forEach { sources[it.id.toString()] = it }
-        return list
+        old.retireAndClose()
+        true
     }
 
     private fun sha256(b: ByteArray) =
@@ -395,6 +529,19 @@ private fun Page.toJson() = buildJsonObject {
     put("imageUrl", imageUrl)
 }
 
+internal fun extLibWarning(extLib: String?): String? {
+    if (extLib.isNullOrBlank()) return null
+    val parts = extLib.split('.').mapNotNull { it.toIntOrNull() }
+    if (parts.isEmpty()) return "Unknown extension lib version '$extLib'"
+    val major = parts[0]
+    val minor = parts.getOrElse(1) { 0 }
+    return if (major < 1 || (major == 1 && minor < 6)) {
+        "Extension targets legacy lib $extLib (KuroYomi host targets 1.6+; legacy 1.4/1.5 RxJava APIs are not supported)"
+    } else {
+        null
+    }
+}
+
 internal const val MAX_DOWNLOAD_BYTES: Long = 64L * 1024 * 1024
 
 internal fun isWvEvent(obj: JsonObject): Boolean = obj["wvEvent"] != null && obj["wvEvent"] !is JsonNull
@@ -410,6 +557,7 @@ internal fun copyDownloadCapped(
     out: okio.BufferedSink,
     total: Long,
     maxBytes: Long = MAX_DOWNLOAD_BYTES,
+    checkActive: () -> Unit = {},
     onProgress: (Int) -> Unit = {},
 ): Long {
     if (total > maxBytes) throw IOException("download size $total exceeds cap $maxBytes")
@@ -417,6 +565,7 @@ internal fun copyDownloadCapped(
     var done = 0L
     var shown = -1
     while (true) {
+        checkActive()
         val read = source.read(chunk, 65536)
         if (read < 0) break
         done += read
@@ -455,7 +604,7 @@ internal fun resolveEntryClasses(entry: String, pkg: String?): List<String> =
 
 internal fun JsonObject.s(k: String) = (this[k] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content
 private fun JsonObject.intOrNull(k: String) = (this[k] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.intOrNull
-private fun JsonObject.longOrNull(k: String) = (this[k] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.longOrNull
+internal fun JsonObject.longOrNull(k: String) = (this[k] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.longOrNull
 private fun JsonObject.floatOrNull(k: String) = (this[k] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.floatOrNull
 private fun JsonObject.boolOrNull(k: String) = (this[k] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.booleanOrNull
 

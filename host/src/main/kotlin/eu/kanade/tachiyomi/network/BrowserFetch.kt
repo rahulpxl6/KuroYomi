@@ -21,6 +21,7 @@ import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.IOException
 import java.util.Base64
+import java.util.Locale
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -129,7 +130,10 @@ object BrowserFetch {
 
     internal fun script(id: Int, req: Request, origin: String): String {
         val headers = buildJsonObject {
-            req.headers.forEach { (k, v) -> if (k.lowercase() !in BROWSER_HEADERS && !k.lowercase().startsWith("sec-") && !k.lowercase().startsWith("proxy-")) put(k, v) }
+            req.headers.forEach { (k, v) ->
+                val lower = k.lowercase(Locale.ROOT)
+                if (lower !in BROWSER_HEADERS && !lower.startsWith("sec-") && !lower.startsWith("proxy-")) put(k, v)
+            }
             req.body?.contentType()?.let { if (req.header("Content-Type") == null) put("Content-Type", it.toString()) }
         }
         val referrer = req.header("Referer")?.takeIf { it.startsWith("$origin/") }
@@ -154,7 +158,7 @@ object BrowserFetch {
         val headers = Headers.Builder().apply {
             o["headers"]!!.jsonArray.forEach { pair ->
                 val (k, v) = pair.jsonArray.map { it.jsonPrimitive.content }
-                if (k.lowercase() !in DECODED_HEADERS) add(k, v)
+                if (k.lowercase(Locale.ROOT) !in DECODED_HEADERS) add(k, v)
             }
         }.build()
         val bytes = Base64.getDecoder().decode(o["body"]!!.jsonPrimitive.content)

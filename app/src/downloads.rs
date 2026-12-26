@@ -768,6 +768,41 @@ impl Downloads {
     }
 }
 
+const DOWNLOAD_OP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+async fn call_with_cancel<F>(
+    this: &gpui::WeakEntity<Downloads>,
+    url: &str,
+    cx: &mut AsyncApp,
+    work: F,
+) -> Result<Value, String>
+where
+    F: std::future::Future<Output = Result<Value, String>>,
+{
+    let watch = {
+        let this = this.clone();
+        let url = url.to_string();
+        let wcx = cx.clone();
+        async move {
+            let started = std::time::Instant::now();
+            loop {
+                if started.elapsed() >= DOWNLOAD_OP_TIMEOUT {
+                    return Err("Took too long to download".into());
+                }
+                if this.read_with(&wcx, |d, _| d.cancelled.contains(&url)).unwrap_or(true) {
+                    return Err("Cancelled".into());
+                }
+                wcx.background_executor().timer(std::time::Duration::from_millis(250)).await;
+            }
+        }
+    };
+    futures::pin_mut!(work, watch);
+    match futures::future::select(work, watch).await {
+        futures::future::Either::Left((res, _)) => res,
+        futures::future::Either::Right((err, _)) => err,
+    }
+}
+
 async fn download(job: &Job, this: &gpui::WeakEntity<Downloads>, cx: &mut AsyncApp) -> Result<(), String> {
     use std::sync::{Arc, Mutex, atomic::AtomicUsize};
 
@@ -780,14 +815,15 @@ async fn download(job: &Job, this: &gpui::WeakEntity<Downloads>, cx: &mut AsyncA
     let tmp = dir.join(format!("{name}{TMP}"));
     std::fs::create_dir_all(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
     let source = job.source.for_chapter(&job.chapter);
-    let pages = source.call(cx, "pages", json!({ "chapter": job.chapter })).await?;
+    let url = job.url();
+    let mut pages_cx = cx.clone();
+    let pages = call_with_cancel(this, &url, cx, source.call(&mut pages_cx, "pages", json!({ "chapter": job.chapter }))).await?;
     let pages = pages.as_array().cloned().unwrap_or_default();
     if pages.is_empty() {
         return Err("This chapter has no pages".into());
     }
     let total = pages.len();
     let digits = total.to_string().len().max(3);
-    let url = job.url();
     let existing_stems: Arc<HashSet<String>> = Arc::new(
         std::fs::read_dir(&tmp)
             .ok()
@@ -850,7 +886,8 @@ async fn download(job: &Job, this: &gpui::WeakEntity<Downloads>, cx: &mut AsyncA
                         let bytes = match crate::page_cache::get(&page.to_string()) {
                             Some(bytes) => bytes,
                             None => {
-                                let path = wsource.call(&mut wcx, "download", json!({ "page": page })).await?;
+                                let mut call_cx = wcx.clone();
+                                let path = call_with_cancel(&wthis, &wurl, &mut wcx, wsource.call(&mut call_cx, "download", json!({ "page": page }))).await?;
                                 let path = PathBuf::from(path.as_str().ok_or("no file from host")?);
                                 wcx.background_executor()
                                     .spawn(async move {

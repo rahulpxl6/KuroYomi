@@ -5,6 +5,7 @@ package eu.kanade.tachiyomi.network
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import android.content.Context
+import kotlinx.coroutines.asCoroutineDispatcher
 import okhttp3.CacheControl
 import okhttp3.Headers
 import okhttp3.HttpUrl
@@ -48,7 +49,7 @@ class NetworkHelper(context: Context) {
     val mangaDexAuth = MangaDexAuthInterceptor()
     private val httpCache = Cache(File(context.cacheDir, "network"), 5L * 1024 * 1024)
 
-    // keiyoushi's shared code looks for these three interceptors by name and adds its own gzip and brotli handling.
+    // keiyoushi's shared code looks for these three interceptors by name; CompressionInterceptor handles br/zstd/gzip.
     val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
@@ -57,12 +58,20 @@ class NetworkHelper(context: Context) {
         .cache(httpCache)
         .addInterceptor(UncaughtExceptionInterceptor())
         .addInterceptor(UserAgentInterceptor())
+        .addInterceptor(RangeSafeCompressionInterceptor(okhttp3.brotli.Brotli, okhttp3.zstd.Zstd, okhttp3.Gzip))
         .addInterceptor(dataSaver)
         .addInterceptor(CloudflareInterceptor())
+        .addNetworkInterceptor(RateLimitInterceptor())
         .addNetworkInterceptor(userAgents) // last, so it wins over whatever the extension set
         .addNetworkInterceptor(mangaDexAuth)
         .cookieJar(cookieJar)
         .build()
+
+    /** Matches Mihon's NetworkHelper API for extensions referencing network.cloudflareClient. */
+    val cloudflareClient: OkHttpClient get() = client
+
+    /** Matches Mihon's NetworkHelper API for extensions querying the default User-Agent string. */
+    fun defaultUserAgentProvider(): String = USER_AGENT
 
     fun clearAll() {
         cookieJar.clear()
@@ -253,7 +262,8 @@ class DynamicDohDns : okhttp3.Dns {
 
     override fun lookup(hostname: String): List<java.net.InetAddress> {
         val url = endpoint?.takeIf { it.startsWith("https://") } ?: return okhttp3.Dns.SYSTEM.lookup(hostname)
-        if (hostname == "localhost" || hostname.startsWith("127.") || hostname == "::1") {
+        val h = hostname.lowercase(java.util.Locale.ROOT)
+        if (h == "localhost" || h.startsWith("127.") || h == "::1") {
             return okhttp3.Dns.SYSTEM.lookup(hostname)
         }
         return runCatching {
@@ -343,8 +353,141 @@ class DataSaverInterceptor : okhttp3.Interceptor {
     }
 }
 
-class JavaScriptEngine(context: Context) {
-    // No JS engine bundled. Rhino (about 1.3 MB) if an extension ever needs evaluate().
-    suspend fun <T> evaluate(script: String): T =
-        throw UnsupportedOperationException("JavaScriptEngine is not available in this host")
+/** CompressionInterceptor wrapper matching BridgeInterceptor's safeguard: never request compressed bytes for Range requests. */
+class RangeSafeCompressionInterceptor(
+    vararg algorithms: okhttp3.CompressionInterceptor.DecompressionAlgorithm,
+) : okhttp3.Interceptor {
+    private val delegate = okhttp3.CompressionInterceptor(*algorithms)
+
+    override fun intercept(chain: okhttp3.Interceptor.Chain): okhttp3.Response {
+        val req = chain.request()
+        if (req.header("Range") != null && req.header("Accept-Encoding") == null) {
+            return chain.proceed(req)
+        }
+        return delegate.intercept(chain)
+    }
+}
+
+/** Per-host sliding-window rate limiter protecting origins from bursts during library updates. */
+class RateLimitInterceptor(
+    private val maxRequests: Int = 6,
+    private val windowMs: Long = 1_000L,
+) : okhttp3.Interceptor {
+    private class HostWindow {
+        val timestamps = ArrayDeque<Long>()
+    }
+
+    private val windows = java.util.concurrent.ConcurrentHashMap<String, HostWindow>()
+
+    override fun intercept(chain: okhttp3.Interceptor.Chain): okhttp3.Response {
+        val host = chain.request().url.host.lowercase(java.util.Locale.ROOT)
+        if (host == "localhost" || host.startsWith("127.") || host == "::1") {
+            return chain.proceed(chain.request())
+        }
+        if (windows.size > 512) {
+            val cutoff = System.nanoTime() - windowMs * 1_000_000L * 4
+            windows.entries.removeIf { (_, w) -> synchronized(w) { w.timestamps.isEmpty() || w.timestamps.last() < cutoff } }
+        }
+        val window = windows.computeIfAbsent(host) { HostWindow() }
+        val windowNs = windowMs * 1_000_000L
+        while (true) {
+            if (chain.call().isCanceled()) throw java.io.IOException("Canceled")
+            val sleepMs = synchronized(window) {
+                val now = System.nanoTime()
+                while (window.timestamps.isNotEmpty() && now - window.timestamps.first() >= windowNs) {
+                    window.timestamps.removeFirst()
+                }
+                if (window.timestamps.size < maxRequests) {
+                    window.timestamps.addLast(now)
+                    0L
+                } else {
+                    val waitNs = windowNs - (now - window.timestamps.first())
+                    ((waitNs + 999_999L) / 1_000_000L).coerceIn(1L, windowMs)
+                }
+            }
+            if (sleepMs == 0L) break
+            var remaining = sleepMs
+            while (remaining > 0L) {
+                if (chain.call().isCanceled()) throw java.io.IOException("Canceled")
+                val step = remaining.coerceAtMost(50L)
+                try {
+                    Thread.sleep(step)
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw java.io.IOException("Interrupted while waiting for rate limit", e)
+                }
+                remaining -= step
+            }
+        }
+        return chain.proceed(chain.request())
+    }
+}
+
+class JavaScriptEngine(private val context: Context) {
+    /** Evaluates JS via bundled quickjs-kt with memory, stack, timeout, cancellation, and cycle guards. */
+    suspend fun <T> evaluate(script: String): T = evaluateWithTimeout(script, EVAL_TIMEOUT_MS)
+
+    @Suppress("UNCHECKED_CAST")
+    internal suspend fun <T> evaluateWithTimeout(script: String, timeoutMs: Long): T = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        var pool: java.util.concurrent.ExecutorService? = null
+        var dispatcher: kotlinx.coroutines.ExecutorCoroutineDispatcher? = null
+        var js: com.dokar.quickjs.QuickJs? = null
+        var timer: java.util.concurrent.ScheduledExecutorService? = null
+        var cancelHandle: kotlinx.coroutines.DisposableHandle? = null
+        var timeoutFuture: java.util.concurrent.ScheduledFuture<*>? = null
+        try {
+            val exec = java.util.concurrent.Executors.newSingleThreadExecutor {
+                Thread(it, "js-engine").apply { isDaemon = true }
+            }
+            pool = exec
+            val disp = exec.asCoroutineDispatcher()
+            dispatcher = disp
+            val engine = com.dokar.quickjs.QuickJs.create(disp)
+            js = engine
+            engine.memoryLimit = 32L * 1024 * 1024
+            engine.maxStackSize = 512L * 1024
+            engine.evaluationTimeoutMillis = timeoutMs
+            val sched = java.util.concurrent.Executors.newSingleThreadScheduledExecutor {
+                Thread(it, "js-watchdog").apply { isDaemon = true }
+            }
+            timer = sched
+            cancelHandle = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.invokeOnCompletion {
+                if (it != null) runCatching { engine.interruptEvaluation() }
+            }
+            timeoutFuture = sched.schedule({ runCatching { engine.interruptEvaluation() } }, timeoutMs, TimeUnit.MILLISECONDS)
+            val raw = engine.evaluate<Any?>(script, "eval.js", false)
+            val seen = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>())
+            stripCycles(raw, seen) as T
+        } finally {
+            timeoutFuture?.cancel(false)
+            cancelHandle?.dispose()
+            timer?.shutdownNow()
+            runCatching { js?.close() }
+            runCatching { dispatcher?.close() }
+            pool?.shutdownNow()
+        }
+    }
+
+    private fun stripCycles(value: Any?, seen: MutableSet<Any>): Any? {
+        if (value == null) return null
+        return when (value) {
+            is List<*> -> {
+                if (!seen.add(value)) return null
+                try { value.map { stripCycles(it, seen) } } finally { seen.remove(value) }
+            }
+            is Map<*, *> -> {
+                if (!seen.add(value)) return null
+                try { value.entries.associate { (k, v) -> k to stripCycles(v, seen) } } finally { seen.remove(value) }
+            }
+            is Array<*> -> {
+                if (!seen.add(value)) return null
+                try { Array(value.size) { i -> stripCycles(value[i], seen) } } finally { seen.remove(value) }
+            }
+            else -> value
+        }
+    }
+
+    companion object {
+        const val EVAL_TIMEOUT_MS = 5_000L
+    }
 }

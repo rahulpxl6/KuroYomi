@@ -19,9 +19,13 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import java.io.PrintStream
 import java.lang.reflect.InvocationHandler
 import java.lang.reflect.Method
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
@@ -92,7 +96,7 @@ object WebViews {
             "pageStarted" -> view?.let { v -> main.post { if (!v.destroyed) v.onPageStarted(s("url")) } }
             "pageFinished" -> view?.let { v -> main.post { if (!v.destroyed) v.onPageFinished(s("url")) } }
             "console" -> view?.let { v ->
-                val level = runCatching { ConsoleMessage.MessageLevel.valueOf(s("level").uppercase()) }.getOrDefault(ConsoleMessage.MessageLevel.LOG)
+                val level = runCatching { ConsoleMessage.MessageLevel.valueOf(s("level").uppercase(Locale.ROOT)) }.getOrDefault(ConsoleMessage.MessageLevel.LOG)
                 main.post { v.onConsole(ConsoleMessage(s("message"), s("source"), msg["line"]?.jsonPrimitive?.intOrNull ?: 0, level)) }
             }
             // A request the page made. Extensions watch these through shouldInterceptRequest.
@@ -113,13 +117,10 @@ object WebViews {
                     val response = runCatching { v.getWebViewClient().shouldInterceptRequest(v, request) }
                         .onFailure { System.err.println("shouldInterceptRequest: $it") }
                         .getOrNull()
-                    // Only fetch() waits for an answer. Tell it to go ahead or use this response.
+                    // Only fetch() waits for an answer. Stream response body through a temp file to avoid base64 OOM on stdout.
                     val id = msg["id"]?.jsonPrimitive?.content ?: return@execute
                     if (v.destroyed) return@execute
-                    // Offered to every frame, but only the one that asked has this id.
-                    val script = "(function deliver(w) { try { w.__yomiIntercepted && w.__yomiIntercepted(${JsonPrimitive(id)}, ${answer(response)}); } catch (e) {} " +
-                        "try { for (let i = 0; i < w.frames.length; i++) deliver(w.frames[i]); } catch (e) {} })(window)"
-                    send("eval", v.id) { put("script", script) }
+                    deliverIntercept(v.id, id, response)
                 }
             }
             "call" -> view?.let { v -> javaBridge.execute { callInterface(v, s("name"), s("method"), msg["args"]?.jsonArray.orEmpty()) } }
@@ -138,17 +139,63 @@ object WebViews {
         }
     }
 
-    /** null lets the fetch go ahead. Otherwise it's the response, with the body in base64. */
-    private fun answer(r: android.webkit.WebResourceResponse?): String {
-        if (r == null) return "null"
-        val data = r.data ?: return """{"error":true}"""
-        val body = runCatching { data.use { it.readBytes() } }.getOrDefault(ByteArray(0))
-        return buildJsonObject {
+    /** Streams intercepted responses via temp file instead of base64-over-stdout to avoid JVM heap OOM. */
+    private fun deliverIntercept(viewId: Int, id: String, r: android.webkit.WebResourceResponse?) {
+        if (r == null) {
+            send("intercept", viewId) { put("id", id); put("pass", true) }
+            return
+        }
+        val data = r.data
+        if (data == null) {
+            send("intercept", viewId) { put("id", id); put("error", true) }
+            return
+        }
+        val file = writeInterceptFile(data)
+        if (file == null) {
+            send("intercept", viewId) { put("id", id); put("error", true) }
+            return
+        }
+        val headers = mergeInterceptHeaders(r.responseHeaders, r.mimeType)
+        send("intercept", viewId) {
+            put("id", id)
             put("status", r.statusCode)
             put("reason", r.reasonPhrase ?: "OK")
-            put("headers", json((r.responseHeaders ?: emptyMap()) + listOfNotNull(r.mimeType?.let { "Content-Type" to it }).toMap()))
-            put("body", java.util.Base64.getEncoder().encodeToString(body))
-        }.toString()
+            put("headers", json(headers))
+            put("bodyFile", file.path)
+        }
+    }
+
+    internal fun writeInterceptFile(data: java.io.InputStream, dir: File = wvInterceptDir(), maxBytes: Long = MAX_DOWNLOAD_BYTES): File? {
+        val file = File.createTempFile("wv-", ".bin", dir)
+        return try {
+            data.use { input ->
+                FileOutputStream(file).use { out ->
+                    val buf = ByteArray(8192)
+                    var total = 0L
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        total += n
+                        if (total > maxBytes) throw IOException("intercepted response exceeded cap $maxBytes bytes")
+                        out.write(buf, 0, n)
+                    }
+                }
+            }
+            file
+        } catch (e: Throwable) {
+            file.delete()
+            System.err.println("writeInterceptFile failed: $e")
+            null
+        }
+    }
+
+    internal fun mergeInterceptHeaders(raw: Map<String, String>?, mimeType: String?): Map<String, String> {
+        val out = LinkedHashMap<String, String>()
+        if (raw != null) out.putAll(raw)
+        if (!mimeType.isNullOrBlank() && out.keys.none { it.equals("Content-Type", ignoreCase = true) }) {
+            out["Content-Type"] = mimeType
+        }
+        return out
     }
 
     /** A page called `window.<name>.<method>(...)` on an object added with addJavascriptInterface. */
@@ -224,6 +271,8 @@ object WebViews {
         val o = origin.split("://", limit = 2)
         return o.size == 2 && o[0] == scheme && (o[1] == host || o[1].endsWith(".$host"))
     }
+
+    internal fun wvInterceptDir(): File = File(android.app.Application().cacheDir, "wv-intercept").apply { mkdirs() }
 
     private interface WebMessageListener {
         fun onPostMessage(view: WebView, message: InvocationHandler, sourceOrigin: android.net.Uri, isMainFrame: Boolean, replyProxy: InvocationHandler)

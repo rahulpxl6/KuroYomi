@@ -6,7 +6,7 @@ public final class URLUtil {
     public static boolean isNetworkUrl(String url) { return isHttpUrl(url) || isHttpsUrl(url); }
     public static boolean isValidUrl(String url) {
         if (url == null || url.isEmpty()) return false;
-        String u = url.toLowerCase();
+        String u = url.toLowerCase(java.util.Locale.ROOT);
         return isNetworkUrl(url) || u.startsWith("file://") || u.startsWith("data:") || u.startsWith("about:") || u.startsWith("javascript:") || u.startsWith("content:");
     }
     public static String guessFileName(String url, String contentDisposition, String mimeType) {

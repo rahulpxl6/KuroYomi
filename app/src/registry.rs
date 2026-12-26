@@ -27,6 +27,8 @@ pub struct Registry {
     pub installed: HashSet<String>,
     /// Installed version per package, for extensions no added repo lists.
     pub versions: std::collections::HashMap<String, String>,
+    /// Originating repo index URL (or `"local"`) per package for strict store-locking.
+    pub origins: std::collections::HashMap<String, String>,
     pub icons: std::collections::HashMap<String, String>,
     /// Merged extension icon lookup (index + installed icons) so the sidebar doesn't rebuild it per frame.
     icon_lookup: std::collections::HashMap<String, String>,
@@ -49,6 +51,7 @@ impl Registry {
             sources: vec![],
             installed: HashSet::new(),
             versions: Default::default(),
+            origins: Default::default(),
             icons: Default::default(),
             icon_lookup: Default::default(),
             local_probe: std::cell::Cell::new(None),
@@ -61,34 +64,44 @@ impl Registry {
         };
         cx.spawn(async move |this, cx| {
             let (host, dir) = this.read_with(cx, |r, _| (r.host.clone(), r.data_dir.clone())).ok()?;
-            let prepared: Vec<(String, PathBuf, String, String, Option<String>)> = cx
+            struct PreparedExt {
+                pkg: String,
+                jar: PathBuf,
+                key: String,
+                version: String,
+                icon: Option<String>,
+                origin: Option<String>,
+            }
+            let prepared: Vec<PreparedExt> = cx
                 .background_executor()
                 .spawn(async move {
                     extensions::sweep(&dir);
                     extensions::installed(&dir)
                         .into_iter()
-                        .map(|(pkg, jar)| {
-                            let key = extensions::key_for(&jar);
-                            let version = extensions::version_of(&jar);
-                            let icon = extensions::icon_for(&jar);
-                            (pkg, jar, key, version, icon)
+                        .map(|(pkg, jar)| PreparedExt {
+                            key: extensions::key_for(&jar),
+                            version: extensions::version_of(&jar),
+                            icon: extensions::icon_for(&jar),
+                            origin: extensions::repo_for(&jar),
+                            pkg,
+                            jar,
                         })
                         .collect()
                 })
                 .await;
-            let loaded = futures::future::join_all(prepared.into_iter().map(|(pkg, jar, key, version, icon)| {
+            let loaded = futures::future::join_all(prepared.into_iter().map(|e| {
                 let host = host.clone();
                 let cx = cx.clone();
                 async move {
                     let mut cx = cx;
-                    let result = call(&host, &mut cx, "load", json!({ "jar": jar, "signingKey": key })).await;
-                    (pkg, version, icon, result)
+                    let result = call(&host, &mut cx, "load", json!({ "jar": e.jar, "signingKey": e.key })).await;
+                    (e.pkg, e.version, e.icon, e.origin, result)
                 }
             }))
             .await;
             this.update(cx, |r, cx| {
-                for (pkg, version, icon, result) in loaded {
-                    apply_loaded(r, pkg, version, icon, result);
+                for (pkg, version, icon, origin, result) in loaded {
+                    apply_loaded(r, pkg, version, icon, origin, result);
                 }
                 r.sources.sort_by_cached_key(|s| s.name.to_lowercase());
                 r.rebuild_icon_lookup();
@@ -158,14 +171,17 @@ impl Registry {
         has
     }
 
-    /// Number of installed extension packages with a newer version listed in the loaded repo index.
+    /// Number of installed extension packages with a newer version listed in their originating repo.
     pub fn update_count(&self) -> usize {
         let Some(index) = self.index.as_deref() else { return 0 };
         let mut seen = HashSet::new();
         index
             .iter()
             .filter(|e| self.installed.contains(&e.pkg) && seen.insert(e.pkg.as_str()))
-            .filter(|e| self.versions.get(&e.pkg).is_some_and(|have| e.is_update_over(have)))
+            .filter(|e| {
+                let origin = self.origins.get(&e.pkg).map(String::as_str);
+                self.versions.get(&e.pkg).is_some_and(|have| e.is_update_over_from(have, origin))
+            })
             .count()
     }
 
@@ -340,14 +356,32 @@ impl Registry {
         .detach();
     }
 
-    /// The host keeps the classes loaded until the next start.
+    /// Unloads the package's classloader in the host and removes its JAR immediately when unlocked.
     pub fn uninstall(&mut self, pkg: &str, cx: &mut Context<Self>) {
+        if !self.busy.insert(pkg.to_string()) {
+            return;
+        }
         extensions::uninstall(pkg, &self.data_dir);
         self.installed.remove(pkg);
         self.versions.remove(pkg);
+        self.origins.remove(pkg);
         self.icons.remove(pkg);
+        self.errors.remove(pkg);
         self.sources.retain(|s| s.pkg != pkg);
         self.rebuild_icon_lookup();
+        let host = self.host.clone();
+        let dir = self.data_dir.clone();
+        let pkg_owned = pkg.to_string();
+        cx.spawn(async move |this, cx| {
+            let _ = host.call("unload", json!({ "pkg": pkg_owned })).await;
+            let dir_pkg = pkg_owned.clone();
+            cx.background_executor().spawn(async move { extensions::sweep_pkg(&dir, &dir_pkg) }).await;
+            let _ = this.update(cx, |r, cx| {
+                r.busy.remove(&pkg_owned);
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 }
@@ -358,15 +392,26 @@ fn preferred(filter: Option<&str>, offered: &[String]) -> Option<Vec<String>> {
     Some(vec![lang.to_string()])
 }
 
-fn apply_loaded(r: &mut Registry, pkg: String, version: String, icon: Option<String>, result: Result<serde_json::Value, String>) {
-    r.installed.insert(pkg.clone());
-    r.versions.insert(pkg.clone(), version);
-    match icon {
-        Some(icon) => r.icons.insert(pkg.clone(), icon),
-        None => r.icons.remove(&pkg),
-    };
+fn apply_loaded(
+    r: &mut Registry,
+    pkg: String,
+    version: String,
+    icon: Option<String>,
+    origin: Option<String>,
+    result: Result<serde_json::Value, String>,
+) {
     match result {
         Ok(list) => {
+            r.installed.insert(pkg.clone());
+            r.versions.insert(pkg.clone(), version);
+            match origin {
+                Some(origin) if !origin.is_empty() => r.origins.insert(pkg.clone(), origin),
+                _ => r.origins.remove(&pkg),
+            };
+            match icon {
+                Some(icon) => r.icons.insert(pkg.clone(), icon),
+                None => r.icons.remove(&pkg),
+            };
             r.errors.remove(&pkg);
             r.sources.retain(|s| s.pkg != pkg);
             r.sources.extend(list.as_array().into_iter().flatten().filter_map(|s| {
@@ -382,6 +427,7 @@ fn apply_loaded(r: &mut Registry, pkg: String, version: String, icon: Option<Str
         }
         Err(e) => {
             tracing::warn!(target: "registry", "{pkg}: {e}");
+            r.status = format!("{pkg}: {}", e.lines().next().unwrap_or(&e)).into();
             r.errors.insert(pkg, e);
         }
     }
@@ -391,9 +437,10 @@ async fn load(this: &WeakEntity<Registry>, host: &Arc<Host>, cx: &mut AsyncApp, 
     let key = extensions::key_for(&jar);
     let version = extensions::version_of(&jar);
     let icon = extensions::icon_for(&jar);
+    let origin = extensions::repo_for(&jar);
     let result = call(host, cx, "load", json!({ "jar": jar, "signingKey": key })).await;
     let _ = this.update(cx, |r, cx| {
-        apply_loaded(r, pkg, version, icon, result);
+        apply_loaded(r, pkg, version, icon, origin, result);
         r.sources.sort_by_cached_key(|s| s.name.to_lowercase());
         r.rebuild_icon_lookup();
         cx.notify();
@@ -411,5 +458,39 @@ mod tests {
         assert_eq!(preferred(Some("fr"), &offered), None);
         assert_eq!(preferred(None, &offered), None);
         assert_eq!(preferred(Some("ja"), &offered[1..]), None);
+    }
+
+    #[test]
+    fn apply_loaded_does_not_mark_failed_package_installed() {
+        let (wv_tx, _wv_rx) = futures::channel::mpsc::unbounded();
+        let host = Host::dummy_for_test(wv_tx);
+        let mut r = Registry {
+            host,
+            data_dir: PathBuf::new(),
+            sources: vec![],
+            installed: HashSet::new(),
+            versions: Default::default(),
+            origins: Default::default(),
+            icons: Default::default(),
+            icon_lookup: Default::default(),
+            local_probe: std::cell::Cell::new(None),
+            ready: false,
+            busy: HashSet::new(),
+            errors: Default::default(),
+            index: None,
+            status: "".into(),
+            index_errors: vec![],
+        };
+        apply_loaded(&mut r, "bad.ext".into(), "1.0".into(), Some("https://i/x.png".into()), Some("https://r/index.json".into()), Err("boom".into()));
+        assert!(!r.installed.contains("bad.ext"));
+        assert!(!r.versions.contains_key("bad.ext"));
+        assert!(!r.icons.contains_key("bad.ext"));
+        assert!(!r.origins.contains_key("bad.ext"));
+        assert_eq!(r.errors.get("bad.ext").map(String::as_str), Some("boom"));
+
+        apply_loaded(&mut r, "good.ext".into(), "2.0".into(), None, Some("https://r/index.json".into()), Ok(json!([{ "id": "1", "name": "Good", "lang": "en" }])));
+        assert!(r.installed.contains("good.ext"));
+        assert_eq!(r.versions.get("good.ext").map(String::as_str), Some("2.0"));
+        assert_eq!(r.origins.get("good.ext").map(String::as_str), Some("https://r/index.json"));
     }
 }

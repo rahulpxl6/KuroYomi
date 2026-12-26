@@ -13,7 +13,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 const MAIN_CLASS: &str = "yomi.host.MainKt";
@@ -22,6 +22,10 @@ const MAX_AUTO_HEAP_MB: u32 = 256;
 const MAX_RESTARTS_IN_WINDOW: usize = 5;
 const RESTART_WINDOW: Duration = Duration::from_secs(60);
 const RESTART_BACKOFF_MS: [u64; 5] = [250, 500, 1000, 2000, 4000];
+const STDIN_QUEUE_MAX: usize = 512;
+const STDIN_EVENT_MAX: usize = 384;
+const MAX_NON_JSON_LOG_CHARS: usize = 512;
+const MAX_STDOUT_LINE_BYTES: usize = 4 * 1024 * 1024;
 
 static JAVA_VERSION_CACHE: LazyLock<Mutex<HashMap<PathBuf, (u32, String)>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -125,10 +129,118 @@ struct SpawnSpec {
     job: Option<JobObject>,
 }
 
+struct StdinQueueInner {
+    lines: VecDeque<String>,
+    shutdown: bool,
+    closed: bool,
+}
+
+/// Bounded FIFO stdin queue drained by a dedicated writer thread so `Host::notify`
+/// never blocks the UI thread on a full OS pipe and never starves RPC calls or `shutdown`.
+struct StdinQueue {
+    inner: Mutex<StdinQueueInner>,
+    cv: Condvar,
+}
+
+enum StdinPop {
+    Line(String),
+    Shutdown,
+    Closed,
+}
+
+impl StdinQueue {
+    fn new() -> Self {
+        StdinQueue {
+            inner: Mutex::new(StdinQueueInner {
+                lines: VecDeque::new(),
+                shutdown: false,
+                closed: false,
+            }),
+            cv: Condvar::new(),
+        }
+    }
+
+    fn try_push_event(&self, line: String) -> bool {
+        let mut q = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if q.closed || q.shutdown || q.lines.len() >= STDIN_EVENT_MAX {
+            return false;
+        }
+        q.lines.push_back(line);
+        self.cv.notify_one();
+        true
+    }
+
+    fn try_push_call(&self, line: String) -> Result<(), &'static str> {
+        let mut q = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if q.closed || q.shutdown {
+            return Err("host is shutting down");
+        }
+        if q.lines.len() >= STDIN_QUEUE_MAX {
+            return Err("host input queue is full");
+        }
+        q.lines.push_back(line);
+        self.cv.notify_one();
+        Ok(())
+    }
+
+    fn request_shutdown(&self) {
+        let mut q = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        q.shutdown = true;
+        self.cv.notify_one();
+    }
+
+    fn close(&self) {
+        let mut q = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        q.closed = true;
+        self.cv.notify_all();
+    }
+
+    fn pop(&self) -> StdinPop {
+        let mut q = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(line) = q.lines.pop_front() {
+                if q.shutdown {
+                    return StdinPop::Shutdown;
+                }
+                return StdinPop::Line(line);
+            }
+            if q.shutdown {
+                return StdinPop::Shutdown;
+            }
+            if q.closed {
+                return StdinPop::Closed;
+            }
+            q = self.cv.wait(q).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
+fn spawn_stdin_writer(generation: u64, mut stdin: ChildStdin, queue: Arc<StdinQueue>) {
+    let _ = std::thread::Builder::new().name(format!("yomi-host-stdin-{generation}")).spawn(move || {
+        loop {
+            match queue.pop() {
+                StdinPop::Line(line) => {
+                    if writeln!(stdin, "{line}").and_then(|_| stdin.flush()).is_err() {
+                        queue.close();
+                        break;
+                    }
+                }
+                StdinPop::Shutdown => {
+                    let _ = writeln!(stdin, "{{\"id\":0,\"op\":\"shutdown\"}}").and_then(|_| stdin.flush());
+                    queue.close();
+                    break;
+                }
+                StdinPop::Closed => break,
+            }
+        }
+        drop(stdin);
+    });
+}
+
 struct LiveProcess {
     generation: u64,
     child: Child,
-    stdin: ChildStdin,
+    stdin: Arc<StdinQueue>,
     #[cfg(test)]
     pid: u32,
 }
@@ -142,8 +254,10 @@ struct ReplayState {
     user_agents: HashMap<String, (u64, Value)>,
     /// Per-host `browserOnly` marks (`host -> payload`).
     browser_only: HashMap<String, Value>,
-    /// Keyed by raw jar path string; pruned of removed files/tombstones during replay.
-    loaded_jars: HashMap<String, Value>,
+    /// Keyed by raw jar path string; stores `(replay_seq, payload)` and skips removed files/tombstones.
+    loaded_jars: HashMap<String, (u64, Value)>,
+    /// Tracks latest `unload` sequence per package so a stale in-flight `load` never resurrects it.
+    unloaded_seq: HashMap<String, u64>,
     recent_crashes: VecDeque<Instant>,
     seq: u64,
 }
@@ -229,11 +343,35 @@ impl Host {
         };
         let replay_payload = matches!(op, "setDoh" | "setDataSaver" | "setMangaDexAuth" | "setUserAgent" | "browserOnly")
             .then(|| params.clone());
+        let saved_unload_pkg = (op == "unload").then(|| params["pkg"].as_str().map(str::to_owned)).flatten();
         let reply = call_inner(&self.inner, op, params).await;
         if reply.is_ok() {
             let mut r = self.inner.replay.lock().unwrap_or_else(|e| e.into_inner());
             if let (Some(jar), Some(payload)) = (saved_jar, saved_load) {
-                r.loaded_jars.insert(jar, payload);
+                let pkg = Path::new(&jar)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .and_then(crate::extensions::package_of);
+                let superseded = pkg
+                    .as_deref()
+                    .and_then(|p| r.unloaded_seq.get(p).copied())
+                    .is_some_and(|u| replay_seq < u);
+                if !superseded && r.loaded_jars.get(&jar).is_none_or(|(s, _)| replay_seq >= *s) {
+                    r.loaded_jars.insert(jar, (replay_seq, payload));
+                }
+            } else if let Some(pkg) = saved_unload_pkg {
+                if r.unloaded_seq.get(&pkg).is_none_or(|u| replay_seq >= *u) {
+                    r.unloaded_seq.insert(pkg.clone(), replay_seq);
+                }
+                r.loaded_jars.retain(|jar, (s, _)| {
+                    let same_pkg = Path::new(jar)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .and_then(crate::extensions::package_of)
+                        .as_deref()
+                        == Some(pkg.as_str());
+                    !(same_pkg && *s <= replay_seq)
+                });
             } else if let Some(p) = replay_payload {
                 record_replay_state(&mut r, op, p, replay_seq);
             }
@@ -257,11 +395,12 @@ impl Host {
         self.inner.webview_requests.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 
+    pub fn data_dir(&self) -> &Path {
+        &self.inner.spec.data_dir
+    }
+
     pub fn notify(&self, event: &Value) {
-        let mut guard = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(live) = guard.as_mut() {
-            let _ = writeln!(live.stdin, "{event}").and_then(|_| live.stdin.flush());
-        }
+        notify_inner(&self.inner, event);
     }
 
     pub async fn set_cookies(&self, url: &str, cookies: Vec<String>) -> Reply {
@@ -296,6 +435,27 @@ impl Host {
         self.inner.state.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|p| p.pid)
     }
 
+    #[cfg(test)]
+    pub(crate) fn dummy_for_test(wv_tx: futures::channel::mpsc::UnboundedSender<Value>) -> Arc<Host> {
+        Arc::new(Host {
+            inner: Arc::new(HostInner {
+                spec: SpawnSpec { bin: PathBuf::new(), data_dir: PathBuf::new(), heap_mb: MIN_HEAP_MB, job: None },
+                state: Mutex::new(None),
+                replay: Mutex::new(ReplayState::default()),
+                wv_tx,
+                webview_requests: Mutex::new(None),
+                pending: Arc::default(),
+                watched: Arc::default(),
+                next_id: AtomicU64::new(1),
+                shutting_down: AtomicBool::new(false),
+                respawning: AtomicBool::new(false),
+                auto_restart: AtomicBool::new(false),
+                restart_count: AtomicU64::new(0),
+                gen_seq: AtomicU64::new(1),
+            }),
+        })
+    }
+
     /// Sends `shutdown` so the JVM flushes cookies/prefs and exits cleanly; force-kills only after 3.5s
     /// (matching `Main.kt`'s 3.0s coroutine drain window).
     pub fn shutdown(&self) {
@@ -305,16 +465,17 @@ impl Host {
         let Some(mut live) = self.inner.state.lock().unwrap_or_else(|e| e.into_inner()).take() else {
             return;
         };
-        let _ = writeln!(live.stdin, "{{\"id\":0,\"op\":\"shutdown\"}}").and_then(|_| live.stdin.flush());
-        drop(live.stdin);
+        live.stdin.request_shutdown();
         for _ in 0..70 {
             if matches!(live.child.try_wait(), Ok(Some(_)) | Err(_)) {
+                live.stdin.close();
                 return;
             }
             std::thread::sleep(Duration::from_millis(50));
         }
         let _ = live.child.kill();
         let _ = live.child.wait();
+        live.stdin.close();
     }
 }
 
@@ -324,28 +485,70 @@ impl Drop for Host {
     }
 }
 
+fn notify_inner(inner: &Arc<HostInner>, event: &Value) {
+    let line = event.to_string();
+    let pushed = {
+        let guard = inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.as_ref().is_some_and(|live| live.stdin.try_push_event(line))
+    };
+    if !pushed && !inner.shutting_down.load(Ordering::Acquire) {
+        tracing::warn!(target: "host", "dropped host notification (queue full or host unavailable)");
+    }
+}
+
+/// Removes an in-flight pending entry and sends a non-blocking `cancel` notification if the
+/// caller's future is dropped before a reply arrives (e.g. reader timeout or cancelled download).
+struct CancelOnDrop {
+    inner: Arc<HostInner>,
+    id: u64,
+    armed: bool,
+}
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let removed = self.inner.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.id).is_some();
+        if removed && !self.inner.shutting_down.load(Ordering::Acquire) {
+            // Use the reserved call headroom so `cancel` is never dropped during an event burst.
+            let line = json!({ "op": "cancel", "target": self.id }).to_string();
+            let guard = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(live) = guard.as_ref()
+                && live.stdin.try_push_call(line).is_err()
+            {
+                tracing::warn!(target: "host", "failed to queue cancel for request {}", self.id);
+            }
+        }
+    }
+}
+
 async fn call_inner(inner: &Arc<HostInner>, op: &str, mut params: Value) -> Reply {
     let id = inner.next_id.fetch_add(1, Ordering::Relaxed);
     params["id"] = id.into();
     params["op"] = op.into();
+    let line = params.to_string();
     let (tx, rx) = oneshot::channel();
-    // Hold `state` while inserting into `pending` and writing to `stdin` so an EOF drain on an
+    // Hold `state` while inserting into `pending` and queueing to `stdin` so an EOF drain on an
     // older generation can never drop a request that ends up written to the replacement process.
-    let written = {
-        let mut guard = inner.state.lock().unwrap_or_else(|e| e.into_inner());
-        match guard.as_mut() {
+    let queued = {
+        let guard = inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        match guard.as_ref() {
             Some(live) => {
                 inner.pending.lock().unwrap_or_else(|e| e.into_inner()).insert(id, tx);
-                writeln!(live.stdin, "{params}").and_then(|_| live.stdin.flush())
+                live.stdin.try_push_call(line)
             }
-            None => Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "host is restarting")),
+            None => Err("host is restarting"),
         }
     };
-    if let Err(e) = written {
+    if let Err(e) = queued {
         inner.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
         return Err(HostError::Failed(format!("extension host is not running: {e}")));
     }
-    rx.await.unwrap_or_else(|_| Err(HostError::Failed("extension host dropped the request".into())))
+    let mut guard = CancelOnDrop { inner: inner.clone(), id, armed: true };
+    let res = rx.await;
+    guard.armed = false;
+    res.unwrap_or_else(|_| Err(HostError::Failed("extension host dropped the request".into())))
 }
 
 fn attach_io_threads(
@@ -447,6 +650,7 @@ fn maybe_respawn(inner: Arc<HostInner>, dead_gen: u64) {
         }
         // Reap the dead process before swapping in its replacement.
         if let Some(mut dead) = inner.state.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            dead.stdin.close();
             let _ = dead.child.kill();
             let _ = dead.child.wait();
         }
@@ -463,6 +667,7 @@ fn maybe_respawn(inner: Arc<HostInner>, dead_gen: u64) {
             // Re-check shutdown under `state` lock so a concurrent `Host::shutdown()` never leaves an orphan JVM.
             if inner.shutting_down.load(Ordering::Acquire) {
                 drop(st);
+                new_proc.stdin.close();
                 let _ = new_proc.child.kill();
                 let _ = new_proc.child.wait();
                 return;
@@ -529,7 +734,7 @@ fn replay_state(inner: Arc<HostInner>) {
             let p = Path::new(jar);
             p.is_file() && !p.with_extension("removed").exists()
         });
-        let jars: Vec<(String, Value)> = r.loaded_jars.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        let jars: Vec<(String, Value)> = r.loaded_jars.iter().map(|(k, (_, v))| (k.clone(), v.clone())).collect();
         let uas: Vec<Value> = r.user_agents.values().map(|(_, v)| v.clone()).collect();
         let bos: Vec<Value> = r.browser_only.values().cloned().collect();
         (
@@ -656,7 +861,9 @@ fn spawn_process(
     }
     let stderr = child.stderr.take().expect("piped stderr");
     let stdout = child.stdout.take().expect("piped stdout");
-    let stdin = child.stdin.take().expect("piped stdin");
+    let stdin_pipe = child.stdin.take().expect("piped stdin");
+    let stdin = Arc::new(StdinQueue::new());
+    spawn_stdin_writer(generation, stdin_pipe, stdin.clone());
     #[cfg(test)]
     let pid = child.id();
     Ok((
@@ -1022,6 +1229,37 @@ fn train_aot(plan: &AotPlan) -> std::io::Result<()> {
     Ok(())
 }
 
+fn read_stdout_line_capped<R: BufRead>(r: &mut R, buf: &mut Vec<u8>) -> Result<Option<bool>, std::io::Error> {
+    buf.clear();
+    let mut overflow = false;
+    loop {
+        let avail = r.fill_buf()?;
+        if avail.is_empty() {
+            return Ok((!buf.is_empty() || overflow).then_some(overflow));
+        }
+        if let Some(pos) = avail.iter().position(|&b| b == b'\n') {
+            if !overflow {
+                let take = (pos + 1).min(MAX_STDOUT_LINE_BYTES.saturating_sub(buf.len()));
+                buf.extend_from_slice(&avail[..take]);
+                if take < pos + 1 {
+                    overflow = true;
+                }
+            }
+            r.consume(pos + 1);
+            return Ok(Some(overflow));
+        }
+        let n = avail.len();
+        if !overflow {
+            let take = n.min(MAX_STDOUT_LINE_BYTES.saturating_sub(buf.len()));
+            buf.extend_from_slice(&avail[..take]);
+            if take < n {
+                overflow = true;
+            }
+        }
+        r.consume(n);
+    }
+}
+
 fn read_stdout_loop<R: std::io::Read>(
     stdout: R,
     wv_tx: &futures::channel::mpsc::UnboundedSender<Value>,
@@ -1030,19 +1268,32 @@ fn read_stdout_loop<R: std::io::Read>(
 ) {
     let mut r = BufReader::new(stdout);
     let mut buf = Vec::new();
-    while r.read_until(b'\n', &mut buf).is_ok_and(|n| n > 0) {
+    while let Ok(Some(overflow)) = read_stdout_line_capped(&mut r, &mut buf) {
+        if overflow {
+            tracing::warn!(target: "host", "discarded oversized stdout line (>{MAX_STDOUT_LINE_BYTES} bytes) from extension host");
+            continue;
+        }
         let line = String::from_utf8_lossy(&buf);
-        if let Ok(msg) = serde_json::from_str::<Value>(&line) {
-            if msg.get("wv").is_some_and(|v| !v.is_null()) {
-                let _ = wv_tx.unbounded_send(msg);
-            } else if let Some(token) = msg["progress"].as_u64() {
-                if let Some(slot) = reader_watched.lock().unwrap_or_else(|e| e.into_inner()).get(&token) {
-                    slot.store(msg["pct"].as_u64().unwrap_or(0).min(100) as u8, Ordering::Relaxed);
+        match serde_json::from_str::<Value>(&line) {
+            Ok(msg) => {
+                if msg.get("wv").is_some_and(|v| !v.is_null()) {
+                    let _ = wv_tx.unbounded_send(msg);
+                } else if let Some(token) = msg["progress"].as_u64() {
+                    if let Some(slot) = reader_watched.lock().unwrap_or_else(|e| e.into_inner()).get(&token) {
+                        slot.store(msg["pct"].as_u64().unwrap_or(0).min(100) as u8, Ordering::Relaxed);
+                    }
+                } else if let Some(id) = msg["id"].as_u64()
+                    && let Some(tx) = reader_pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&id)
+                {
+                    let _ = tx.send(parse_reply(msg));
                 }
-            } else if let Some(id) = msg["id"].as_u64()
-                && let Some(tx) = reader_pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&id)
-            {
-                let _ = tx.send(parse_reply(msg));
+            }
+            Err(_) => {
+                let trimmed = line.trim_end();
+                if !trimmed.is_empty() {
+                    let short = trimmed.char_indices().nth(MAX_NON_JSON_LOG_CHARS).map_or(trimmed, |(i, _)| &trimmed[..i]);
+                    tracing::warn!(target: "host", "non-JSON stdout from extension host: {}", crate::net::redact_log(short));
+                }
             }
         }
         buf.clear();
@@ -1276,5 +1527,67 @@ mod tests {
 
         host.shutdown();
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn stdin_queue_reserves_headroom_for_calls_and_prioritizes_shutdown() {
+        let q = StdinQueue::new();
+        for i in 0..STDIN_EVENT_MAX {
+            assert!(q.try_push_event(format!("ev-{i}")));
+        }
+        assert!(!q.try_push_event("ev-overflow".into()), "events must drop at cap without blocking");
+        for i in STDIN_EVENT_MAX..STDIN_QUEUE_MAX {
+            assert!(q.try_push_call(format!("call-{i}")).is_ok());
+        }
+        assert!(q.try_push_call("call-overflow".into()).is_err());
+        assert!(matches!(q.pop(), StdinPop::Line(ref s) if s == "ev-0"));
+        q.request_shutdown();
+        assert!(matches!(q.pop(), StdinPop::Shutdown));
+        assert!(q.try_push_call("after-shutdown".into()).is_err());
+        assert!(!q.try_push_event("after-shutdown".into()));
+    }
+
+    #[test]
+    fn cancel_on_drop_clears_pending_and_queues_cancel_op() {
+        let (wv_tx, _wv_rx) = futures::channel::mpsc::unbounded();
+        let queue = Arc::new(StdinQueue::new());
+        let inner = Arc::new(HostInner {
+            spec: SpawnSpec { bin: PathBuf::new(), data_dir: PathBuf::new(), heap_mb: MIN_HEAP_MB, job: None },
+            state: Mutex::new(None),
+            replay: Mutex::new(ReplayState::default()),
+            wv_tx,
+            webview_requests: Mutex::new(None),
+            pending: Arc::default(),
+            watched: Arc::default(),
+            next_id: AtomicU64::new(10),
+            shutting_down: AtomicBool::new(false),
+            respawning: AtomicBool::new(false),
+            auto_restart: AtomicBool::new(false),
+            restart_count: AtomicU64::new(0),
+            gen_seq: AtomicU64::new(1),
+        });
+        let dummy = Command::new(if cfg!(windows) { "cmd" } else { "true" })
+            .args(if cfg!(windows) { &["/C", "exit 0"][..] } else { &[][..] })
+            .spawn()
+            .unwrap();
+        let mut dummy = dummy;
+        let _ = dummy.wait();
+        *inner.state.lock().unwrap() = Some(LiveProcess {
+            generation: 1,
+            child: dummy,
+            stdin: queue.clone(),
+            #[cfg(test)]
+            pid: 0,
+        });
+        let (tx, _rx) = oneshot::channel();
+        inner.pending.lock().unwrap().insert(42, tx);
+        {
+            let _guard = CancelOnDrop { inner: inner.clone(), id: 42, armed: true };
+        }
+        assert!(inner.pending.lock().unwrap().is_empty());
+        let StdinPop::Line(line) = queue.pop() else { panic!("expected cancel line") };
+        let parsed: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(parsed["op"], "cancel");
+        assert_eq!(parsed["target"], 42);
     }
 }
