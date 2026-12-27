@@ -164,6 +164,7 @@ pub(super) fn settings_inner(d: &Data, encrypt: bool, preserved: Option<&HashMap
             ("auto_link_tracker", flag(p.auto_link_tracker)),
             ("privacy_pin_hash", text(&p.privacy_pin_hash)),
             ("custom_themes_json", text(&p.custom_themes_json)),
+            ("design_spec_json", text(&p.design_spec_json)),
             ("pure_black", flag(p.pure_black)),
             ("relative_timestamps", flag(p.relative_timestamps)),
             ("date_format", text(&p.date_format)),
@@ -444,6 +445,7 @@ pub(super) fn apply_settings(
     p.auto_link_tracker = on("auto_link_tracker", p.auto_link_tracker);
     p.privacy_pin_hash = txt("privacy_pin_hash", &p.privacy_pin_hash);
     p.custom_themes_json = txt("custom_themes_json", &p.custom_themes_json);
+    p.design_spec_json = txt("design_spec_json", &p.design_spec_json);
     p.pure_black = on("pure_black", p.pure_black);
     p.relative_timestamps = on("relative_timestamps", p.relative_timestamps);
     p.date_format = txt("date_format", &p.date_format);

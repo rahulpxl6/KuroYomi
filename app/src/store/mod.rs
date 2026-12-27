@@ -313,6 +313,9 @@ impl Store {
             &data.prefs.app_icon_glyph,
             data.prefs.app_icon_fixed_accent,
         );
+        if let Err(e) = crate::design::configure(&data.prefs.design_spec_json) {
+            tracing::warn!(target: "design", "{e}");
+        }
         Store {
             library_urls: Default::default(),
             history_undo_gen: 0,

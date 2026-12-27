@@ -1377,3 +1377,61 @@ use std::sync::Arc;
         assert_eq!(restored.progress.as_ref().map(|p| (p.chapter_url.as_str(), p.page)), Some(("/c9", 7)));
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn design_spec_round_trips_in_json_backup_and_rejects_corrupt_override() {
+        let dir = std::env::temp_dir().join(format!("kuroyomi-design-bk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let custom = crate::design::DesignSpec {
+            preset_id: "editorial_test".into(),
+            edge_style: crate::design::EdgeStyle::ElevatedDot,
+            families: crate::design::FamilyVariants {
+                sidebar: crate::design::Variant::A,
+                updates: crate::design::Variant::C,
+                ..Default::default()
+            },
+            overrides: crate::design::DesignOverrides {
+                density: crate::design::Density::Compact,
+                app_lock_stealth: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let encoded = crate::design::to_json(&custom);
+
+        let mut src = Store::load(dir.join("src.json"));
+        let mut s = Series::new("1".into(), "Src1".into(), json!({ "url": "/d", "title": "Design" }));
+        s.in_library = true;
+        src.apply_series_edit(|list| list.push(s));
+        src.edit_prefs_direct(|p| p.design_spec_json = encoded.clone());
+        let (bytes, count) = src.backup_json().unwrap();
+        assert_eq!(count, 1);
+        let parsed_doc: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(parsed_doc["prefs"]["design_spec_json"].as_str(), Some(encoded.as_str()));
+
+        let mut dst = Store::load(dir.join("dst.json"));
+        let (_, prefs_changed) = dst.apply_json_restore(bytes).unwrap();
+        assert!(prefs_changed);
+        let (round_tripped, warnings) =
+            crate::design::from_json_lenient(&dst.prefs().design_spec_json).unwrap();
+        assert!(warnings.is_empty());
+        assert_eq!(round_tripped, custom);
+
+        // Corrupt or unsupported design_spec_json in an imported backup must NOT clobber local state.
+        let mut s2 = Series::new("1".into(), "Src1".into(), json!({ "url": "/d", "title": "Design" }));
+        s2.in_library = true;
+        for bad in ["{broken json", r#"{"version":99}"#] {
+            let bad_doc = json!({
+                "format": "kuroyomi-backup",
+                "version": 1,
+                "categories": [],
+                "prefs": { "design_spec_json": bad },
+                "series": [s2.clone()],
+            });
+            dst.apply_json_restore(serde_json::to_vec(&bad_doc).unwrap()).unwrap();
+            assert_eq!(dst.prefs().design_spec_json, encoded, "local valid design_spec_json preserved for {bad}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }

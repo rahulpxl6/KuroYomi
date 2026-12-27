@@ -320,6 +320,9 @@ pub struct Prefs {
     /// JSON list of user-created themes.
     #[serde(default)]
     pub custom_themes_json: String,
+    /// Versioned JSON design system specification (`app/src/design.rs`).
+    #[serde(default)]
+    pub design_spec_json: String,
     #[serde(default)]
     pub pure_black: bool,
     #[serde(default)]
@@ -693,6 +696,9 @@ impl Store {
             &self.data.prefs.app_icon_glyph,
             self.data.prefs.app_icon_fixed_accent,
         );
+        if let Err(e) = crate::design::configure(&self.data.prefs.design_spec_json) {
+            tracing::warn!(target: "design", "{e}");
+        }
         crate::solver::set_url(&self.data.solver_url);
         if let Some(mb) = self.data.page_cache_mb {
             crate::page_cache::set_cap_mb(mb);

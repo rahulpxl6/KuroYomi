@@ -8,6 +8,7 @@ mod challenge;
 mod cache_db;
 mod chapter_num;
 mod covers;
+mod design;
 mod diag;
 mod dial;
 mod discord;

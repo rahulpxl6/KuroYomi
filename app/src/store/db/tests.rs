@@ -206,6 +206,7 @@ use std::collections::BTreeMap;
                 auto_link_tracker: true,
                 privacy_pin_hash: "abc".into(),
                 custom_themes_json: "[{\"id\":\"c\"}]".into(),
+                design_spec_json: "{\"version\":1,\"edge_style\":\"neutral_hairline\"}".into(),
                 reader_page_layout: "auto".into(),
                 reader_rotate_wide: true,
                 reader_disable_zoom_in: true,
@@ -492,6 +493,7 @@ use std::collections::BTreeMap;
         expected.prefs.auto_link_tracker = false;
         expected.prefs.privacy_pin_hash.clear();
         expected.prefs.custom_themes_json.clear();
+        expected.prefs.design_spec_json.clear();
         expected.prefs.reader_page_layout.clear();
         expected.prefs.reader_rotate_wide = false;
         expected.prefs.reader_disable_zoom_in = false;

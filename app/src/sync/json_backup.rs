@@ -460,6 +460,12 @@ impl Store {
                 Ok(mut parsed) => {
                     let local = self.prefs().clone();
                     restore_local_secrets_and_runtime(&mut parsed, &local);
+                    if !parsed.design_spec_json.trim().is_empty()
+                        && let Err(e) = crate::design::validate_import_json(&parsed.design_spec_json)
+                    {
+                        tracing::warn!(target: "sync", "keeping local design_spec_json (backup value invalid: {e})");
+                        parsed.design_spec_json = local.design_spec_json.clone();
+                    }
                     // Only remap category IDs that actually came from `src_obj`, never local IDs.
                     if let Some(inc_def) = src_obj.get("default_category").and_then(|v| v.as_i64())
                         && parsed.default_category.is_none()
