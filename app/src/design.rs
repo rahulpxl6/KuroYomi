@@ -660,7 +660,8 @@ impl DesignSpec {
         };
 
         // Rule 4: Straight 2px single-edge indicator lines only on scope tab / row rail / Settings jump.
-        let input_bottom_accent_line = if self.families.inputs == Variant::D {
+        // In the Design Lab, `inputs` variant `C` is "Minimal Surface + Bottom Accent"; all others have no bottom line.
+        let input_bottom_accent_line = if self.families.inputs != Variant::C {
             false
         } else if self.edge_style == EdgeStyle::PureWash {
             notes.push(
@@ -668,11 +669,12 @@ impl DesignSpec {
             );
             false
         } else {
-            matches!(self.families.inputs, Variant::Current | Variant::A)
+            true
         };
-        let scope_tab_bottom_bar = matches!(self.families.navcontrols, Variant::D | Variant::Current);
-        let row_status_rail = self.families.rows == Variant::D;
-        let settings_jump_bar = self.families.settings_card == Variant::D;
+        let scope_tab_bottom_bar =
+            matches!(self.families.navcontrols, Variant::Current | Variant::B | Variant::D);
+        let row_status_rail = matches!(self.families.rows, Variant::C | Variant::D);
+        let settings_jump_bar = matches!(self.families.settings_card, Variant::A | Variant::D);
 
         // Rule 5: `#12 D` preserves core 440px Series Detail Panel & Hero intact.
         let series_panel_base_width = SERIES_PANEL_BASE_WIDTH;
@@ -717,7 +719,14 @@ impl DesignSpec {
             Density::Spacious => (1.15, 42.0, 248.0),
         };
 
-        let titlebar_height_px = if self.families.chrome == Variant::D {
+        let sidebar_row_height_px = match (self.families.sidebar, self.overrides.density) {
+            (Variant::C, _) | (_, Density::Compact) => 28.0,
+            (Variant::D, Density::Comfortable) => 30.0,
+            (_, Density::Spacious) => 36.0,
+            _ => 32.0,
+        };
+
+        let titlebar_height_px = if matches!(self.families.chrome, Variant::C | Variant::D) {
             28.0
         } else {
             32.0
@@ -757,6 +766,7 @@ impl DesignSpec {
             drawer_genre_include_solid,
             density_pad_scale,
             row_height_px,
+            sidebar_row_height_px,
             sidebar_width_wide,
             sidebar_width_rail: SIDEBAR_RAIL_WIDTH,
             titlebar_height_px,
@@ -811,6 +821,7 @@ pub struct ResolvedDesign {
     pub drawer_genre_include_solid: bool,
     pub density_pad_scale: f32,
     pub row_height_px: f32,
+    pub sidebar_row_height_px: f32,
     pub sidebar_width_wide: f32,
     pub sidebar_width_rail: f32,
     pub titlebar_height_px: f32,
@@ -902,6 +913,7 @@ impl DesignState {
             Err(err) => {
                 let msg = format!("Could not load design spec JSON: {err}");
                 tracing::warn!(target: "design", "{msg}");
+                self.last_raw = None;
                 self.last_error = Some(msg.clone());
                 Err(msg)
             }
@@ -1240,7 +1252,10 @@ mod tests {
         assert_eq!(spec.customized_count(), 0);
         assert_eq!(spec.families.sidebar, Variant::B);
         assert_eq!(spec.families.toggles, Variant::A);
-        for &f in &Family::ALL {
+        let mut keys = std::collections::HashSet::new();
+        for (idx, &f) in Family::ALL.iter().enumerate() {
+            assert_eq!(f.num() as usize, idx + 1, "family {} numbering mismatch", f.key());
+            assert!(keys.insert(f.key()), "duplicate family key {}", f.key());
             if f == Family::Sidebar {
                 assert_eq!(spec.families.get(f), Variant::B);
             } else if f == Family::Toggles {
@@ -1278,6 +1293,7 @@ mod tests {
         assert!(r.drawer_genre_include_solid);
         assert_eq!(r.titlebar_height_px, 28.0);
         assert_eq!(r.scrollbar_idle_px, 4.0);
+        assert_eq!(r.sidebar_row_height_px, 32.0);
         assert_eq!(r.sidebar_width_wide, 232.0);
         assert!(r.notes.is_empty());
     }
@@ -1447,13 +1463,37 @@ mod tests {
         assert_eq!(r3.radii.btn, 6.0);
         assert!(!r3.notes.is_empty());
 
-        // Rule 4: Input bottom line suppressed under PureWash even if inputs != D.
+        // Rule 4: Only `inputs` variant C uses a bottom accent line, and PureWash suppresses it.
         let mut s4 = DesignSpec::default();
         s4.families.inputs = Variant::Current;
-        let r4_v1 = s4.resolve();
-        assert!(!r4_v1.input_bottom_accent_line);
+        assert!(!s4.resolve().input_bottom_accent_line);
         s4.edge_style = EdgeStyle::SoftGlowRim;
+        assert!(!s4.resolve().input_bottom_accent_line, "Current input has no bottom accent line");
+        s4.families.inputs = Variant::C;
         assert!(s4.resolve().input_bottom_accent_line);
+        s4.edge_style = EdgeStyle::PureWash;
+        let r4_v1 = s4.resolve();
+        assert!(!r4_v1.input_bottom_accent_line, "PureWash suppresses variant C bottom line");
+        assert!(!r4_v1.notes.is_empty());
+
+        // Lab variant parity for navcontrols B, chrome C, rows C, settings_card A, sidebar C/D.
+        let lab_check = DesignSpec {
+            families: FamilyVariants {
+                chrome: Variant::C,
+                sidebar: Variant::C,
+                navcontrols: Variant::B,
+                rows: Variant::C,
+                settings_card: Variant::A,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let r_lab = lab_check.resolve();
+        assert_eq!(r_lab.titlebar_height_px, 28.0);
+        assert_eq!(r_lab.sidebar_row_height_px, 28.0);
+        assert!(r_lab.scope_tab_bottom_bar);
+        assert!(r_lab.row_status_rail);
+        assert!(r_lab.settings_jump_bar);
 
         // Rule 5: 440px Series Detail Panel preserved across all variants.
         let mut s5 = DesignSpec::default();

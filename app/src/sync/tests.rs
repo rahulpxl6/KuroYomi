@@ -1422,16 +1422,18 @@ use std::sync::Arc;
         // Corrupt or unsupported design_spec_json in an imported backup must NOT clobber local state.
         let mut s2 = Series::new("1".into(), "Src1".into(), json!({ "url": "/d", "title": "Design" }));
         s2.in_library = true;
-        for bad in ["{broken json", r#"{"version":99}"#] {
+        for (i, bad) in [json!("{broken json"), json!(r#"{"version":99}"#), json!(null), json!(123), json!({})].into_iter().enumerate() {
+            let expected_gap = 42 + i as u32;
             let bad_doc = json!({
                 "format": "kuroyomi-backup",
                 "version": 1,
                 "categories": [],
-                "prefs": { "design_spec_json": bad },
+                "prefs": { "design_spec_json": bad, "page_gap": expected_gap },
                 "series": [s2.clone()],
             });
             dst.apply_json_restore(serde_json::to_vec(&bad_doc).unwrap()).unwrap();
             assert_eq!(dst.prefs().design_spec_json, encoded, "local valid design_spec_json preserved for {bad}");
+            assert_eq!(dst.prefs().page_gap, expected_gap, "sibling pref still restores when design_spec_json is invalid: {bad}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

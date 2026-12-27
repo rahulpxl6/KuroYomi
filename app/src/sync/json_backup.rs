@@ -404,6 +404,7 @@ impl Store {
             ];
             let skip_keys = [
                 "library_options",
+                "design_spec_json",
                 "fonts",
                 "webdav_url",
                 "webdav_user",
@@ -460,11 +461,21 @@ impl Store {
                 Ok(mut parsed) => {
                     let local = self.prefs().clone();
                     restore_local_secrets_and_runtime(&mut parsed, &local);
-                    if !parsed.design_spec_json.trim().is_empty()
-                        && let Err(e) = crate::design::validate_import_json(&parsed.design_spec_json)
-                    {
-                        tracing::warn!(target: "sync", "keeping local design_spec_json (backup value invalid: {e})");
-                        parsed.design_spec_json = local.design_spec_json.clone();
+                    if let Some(inc_design) = src_obj.get("design_spec_json") {
+                        match inc_design.as_str() {
+                            Some(s) if s.trim().is_empty() => parsed.design_spec_json.clear(),
+                            Some(s) => match crate::design::validate_import_json(s) {
+                                Ok(_) => parsed.design_spec_json = s.to_string(),
+                                Err(e) => {
+                                    tracing::warn!(target: "sync", "keeping local design_spec_json (backup value invalid: {e})");
+                                    parsed.design_spec_json = local.design_spec_json.clone();
+                                }
+                            },
+                            None => {
+                                tracing::warn!(target: "sync", "keeping local design_spec_json (backup value is not a string)");
+                                parsed.design_spec_json = local.design_spec_json.clone();
+                            }
+                        }
                     }
                     // Only remap category IDs that actually came from `src_obj`, never local IDs.
                     if let Some(inc_def) = src_obj.get("default_category").and_then(|v| v.as_i64())
