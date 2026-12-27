@@ -384,7 +384,7 @@ impl Reader {
                         crate::local::read_page_bytes(&archive, &entry).ok()
                     } else {
                         match local_file {
-                            Some(file) => std::fs::read(file).ok(),
+                            Some(file) => crate::fs_util::read_file_capped(&file, page_cache::MAX_PAGE_BYTES, "local page").ok(),
                             None => if incognito { page_cache::get_incognito(&k) } else { page_cache::get(&k) },
                         }
                     }
@@ -402,7 +402,7 @@ impl Reader {
                         cx.background_executor()
                             .spawn(async move {
                                 let kept = if incognito { page_cache::put_incognito(&k, path.clone(), session) } else { page_cache::put(&k, path.clone()) };
-                                let bytes = std::fs::read(&kept).map_err(|e| format!("{}: {e}", kept.display()));
+                                let bytes = crate::fs_util::read_file_capped(&kept, page_cache::MAX_PAGE_BYTES, "page");
                                 if kept == path {
                                     let _ = std::fs::remove_file(&path); // not cached, so don't leave it behind
                                 }
@@ -610,7 +610,7 @@ impl Reader {
                             crate::local::read_page_bytes(&archive, &entry).ok()
                         } else {
                             match local_file {
-                                Some(file) => std::fs::read(file).ok(),
+                                Some(file) => crate::fs_util::read_file_capped(&file, page_cache::MAX_PAGE_BYTES, "local page").ok(),
                                 None => if incognito { page_cache::get_incognito(&k) } else { page_cache::get(&k) },
                             }
                         }
@@ -630,7 +630,7 @@ impl Reader {
                                                 } else {
                                                     page_cache::put(&k, path.clone())
                                                 };
-                                                let b = std::fs::read(&kept).ok();
+                                                let b = crate::fs_util::read_file_capped(&kept, page_cache::MAX_PAGE_BYTES, "page").ok();
                                                 if kept == path {
                                                     let _ = std::fs::remove_file(&path);
                                                 }
@@ -735,7 +735,7 @@ pub(super) async fn load_raw_bytes(
             crate::local::read_page_bytes(&archive, &entry).ok()
         } else {
             match local_file {
-                Some(file) => std::fs::read(file).ok(),
+                Some(file) => crate::fs_util::read_file_capped(&file, page_cache::MAX_PAGE_BYTES, "local page").ok(),
                 None => if incognito { page_cache::get_incognito(&k) } else { page_cache::get(&k) },
             }
         }
@@ -756,7 +756,7 @@ pub(super) async fn load_raw_bytes(
     cx.background_executor()
         .spawn(async move {
             let kept = if incognito { page_cache::put_incognito(&cache_key, path.clone(), session) } else { page_cache::put(&cache_key, path.clone()) };
-            let bytes = std::fs::read(&kept).map_err(|e| format!("{}: {e}", kept.display()));
+            let bytes = crate::fs_util::read_file_capped(&kept, page_cache::MAX_PAGE_BYTES, "page");
             if kept == path {
                 let _ = std::fs::remove_file(&path);
             }

@@ -664,15 +664,17 @@ impl Render for Reader {
                 }
             });
             let e = entity.clone();
-            window.on_mouse_event(move |ev: &MouseDownEvent, phase, _, cx| {
+            window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture
                     && ev.button == MouseButton::Left
                     && ev.click_count == 1
                     && bounds.contains(&ev.position)
                 {
+                    let (ox, oy) = crate::titlebar::origin(window);
+                    let local = point(ev.position.x - px(ox), ev.position.y - px(oy));
                     let _ = e.update(cx, |r, cx| {
                         if r.ocr_selecting && !r.point_in_chrome(ev.position) {
-                            r.ocr_drag = Some((ev.position, ev.position));
+                            r.ocr_drag = Some((local, local));
                             cx.notify();
                             return;
                         }
@@ -692,15 +694,17 @@ impl Render for Reader {
                 }
             });
             let e = entity.clone();
-            window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+            window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture {
+                    let (ox, oy) = crate::titlebar::origin(window);
+                    let local = point(ev.position.x - px(ox), ev.position.y - px(oy));
                     let _ = e.update(cx, |r, cx| {
                         if let Some((start_pos, _)) = r.ocr_drag {
                             if ev.pressed_button != Some(MouseButton::Left) {
                                 r.ocr_drag = None;
                                 r.ocr_selecting = false;
                             } else {
-                                r.ocr_drag = Some((start_pos, ev.position));
+                                r.ocr_drag = Some((start_pos, local));
                             }
                             cx.notify();
                             return;
@@ -730,14 +734,16 @@ impl Render for Reader {
                     });
                 }
             });
-            window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
+            window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture && ev.button == MouseButton::Left {
+                    let (ox, oy) = crate::titlebar::origin(window);
+                    let local = point(ev.position.x - px(ox), ev.position.y - px(oy));
                     let _ = entity.update(cx, |r, cx| {
                         if let Some((p0, _)) = r.ocr_drag.take() {
                             let page_rect = r.ocr_page_rect(cx);
                             r.ocr_selecting = false;
                             r.suppress_click_at = Some(Instant::now());
-                            if let Some(norm) = ocr_screen_rect_to_norm(p0, ev.position, page_rect) {
+                            if let Some(norm) = ocr_screen_rect_to_norm(p0, local, page_rect) {
                                 r.ocr_crop = Some(norm);
                                 r.run_ocr(cx);
                             } else {

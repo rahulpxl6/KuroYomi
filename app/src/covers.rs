@@ -1050,6 +1050,9 @@ async fn load_cover_for_gen(source: &Source, cx: &mut gpui::AsyncApp, url: &str,
 
 /// Loads full-resolution artwork on demand, checking `covers/full/`, legacy flat cache, remote source, then thumb fallback.
 pub async fn load_full(source: Option<&Source>, cx: &mut gpui::AsyncApp, url: &str) -> Option<Picture> {
+    if url.trim().is_empty() {
+        return None;
+    }
     let cache_gen = covers_gen();
     let id = cover_id(url);
 
@@ -1217,7 +1220,7 @@ fn read_up_to(file: &mut std::fs::File, buf: &mut [u8]) -> std::io::Result<usize
 
 /// Content fingerprint over `(len, head 64 KB, tail 64 KB)` — immune to FAT32 2s mtime rounding and DST shifts.
 fn archive_fingerprint(path: &Path, len: u64) -> Option<String> {
-    let mut file = std::fs::File::open(path).ok()?;
+    let mut file = std::fs::File::open(crate::fs_util::long_path(path)).ok()?;
     let mut h = fnv_update(0xcbf29ce484222325, &len.to_le_bytes());
     let head_len = (len as usize).min(FINGERPRINT_SLICE);
     let mut buf = vec![0u8; head_len];
@@ -1258,17 +1261,17 @@ fn read_zip_entry_capped(
 fn first_page_with_id(series: &Path, chapter: &str, pw: &str) -> Option<(Vec<u8>, Option<u64>, bool)> {
     let file_name = |p: &Path| p.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
     let dir = series.join(chapter);
-    if dir.is_dir() {
+    if crate::fs_util::long_path(&dir).is_dir() {
         let page = images_in(&dir)?.into_iter().filter(|p| visible(&file_name(p))).min_by(|a, b| crate::chapter_num::natural_cmp_filename(&file_name(a), &file_name(b)))?;
         let bytes = read_file_capped(&page, MAX_LOCAL_PAGE_BYTES, "local chapter page").ok()?;
         return Some((bytes, None, false));
     }
-    let archive = std::fs::read_dir(series)
+    let archive = std::fs::read_dir(crate::fs_util::long_path(series))
         .ok()?
         .flatten()
         .map(|e| e.path())
         .find(|p| p.is_file() && is_archive(p) && p.file_stem().is_some_and(|s| s == chapter))?;
-    let meta = archive.metadata().ok()?;
+    let meta = std::fs::metadata(crate::fs_util::long_path(&archive)).ok()?;
     let fp = archive_fingerprint(&archive, meta.len())?;
     let id = cover_id(&format!("page:{}:{fp}", archive.display()));
     if let Some(cached) = CACHE_DIR.get().map(|d| thumb_path_in(d, id))
@@ -1280,7 +1283,7 @@ fn first_page_with_id(series: &Path, chapter: &str, pw: &str) -> Option<(Vec<u8>
 }
 
 fn read_archive_first_page(archive: &Path, pw: &str) -> Option<Vec<u8>> {
-    let mut zip = zip::ZipArchive::new(std::fs::File::open(archive).ok()?).ok()?;
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(crate::fs_util::long_path(archive)).ok()?).ok()?;
     let name = zip
         .file_names()
         .filter_map(Result::ok)
@@ -1335,7 +1338,7 @@ async fn load_local(series: PathBuf, chapter: Option<String>, cache_gen: u64) ->
                 let _ = std::fs::remove_file(thumb_path_in(dir, id));
                 remove_cover_row(id, KIND_THUMB);
             }
-            let archive = std::fs::read_dir(&series)
+            let archive = std::fs::read_dir(crate::fs_util::long_path(&series))
                 .ok()
                 .into_iter()
                 .flatten()

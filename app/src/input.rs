@@ -25,6 +25,18 @@ pub struct TabComplete;
 const MAX_UNDO: usize = 128;
 const MAX_UNDO_BYTES: usize = 2 * 1024 * 1024;
 
+fn map_shown_byte(text: &str, secret: bool, multiline: bool, byte_offset: usize) -> usize {
+    let clamped = clamp_char_boundary(text, byte_offset);
+    if secret {
+        text[..clamped]
+            .chars()
+            .map(|c| if multiline && c == '\n' { 1 } else { '•'.len_utf8() })
+            .sum()
+    } else {
+        clamped
+    }
+}
+
 fn clamp_char_boundary(text: &str, byte_offset: usize) -> usize {
     let mut i = byte_offset.min(text.len());
     while i > 0 && !text.is_char_boundary(i) {
@@ -790,15 +802,7 @@ impl TextInput {
     }
 
     fn text_byte_to_shown_byte(&self, byte_offset: usize) -> usize {
-        let clamped = clamp_char_boundary(&self.text, byte_offset);
-        if self.secret {
-            self.text[..clamped]
-                .chars()
-                .map(|c| if self.multiline && c == '\n' { 1 } else { '•'.len_utf8() })
-                .sum()
-        } else {
-            clamped
-        }
+        map_shown_byte(&self.text, self.secret, self.multiline, byte_offset)
     }
 
     fn shown_byte_to_text_byte(&self, shown: &str, shown_byte: usize) -> usize {
@@ -1899,6 +1903,8 @@ impl Render for TextInput {
         let focused = self.focus.is_focused(window);
         div()
             .id("input")
+            .w_full()
+            .min_w_0()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, window, cx| {
@@ -2204,17 +2210,12 @@ mod tests {
         assert_eq!(adjusted, None);
 
         // Multiline secret mapping keeps '\n' at 1 byte (matching `shown()`) instead of counting it as 3-byte '•'.
-        let map_shown = |text: &str, byte_offset: usize| -> usize {
-            let clamped = clamp_char_boundary(text, byte_offset);
-            text[..clamped]
-                .chars()
-                .map(|c| if c == '\n' { 1 } else { '•'.len_utf8() })
-                .sum()
-        };
         let multi = "ab\ncd";
         let shown: String = multi.chars().map(|c| if c == '\n' { '\n' } else { '•' }).collect();
-        assert_eq!(shown.len(), map_shown(multi, multi.len()));
-        assert_eq!(map_shown(multi, 3), "••\n".len());
+        assert_eq!(shown.len(), map_shown_byte(multi, true, true, multi.len()));
+        assert_eq!(map_shown_byte(multi, true, true, 3), "••\n".len());
+        assert_eq!(map_shown_byte(multi, true, false, 3), "•••".len());
+        assert_eq!(map_shown_byte(multi, false, true, 3), 3);
     }
 
     #[test]

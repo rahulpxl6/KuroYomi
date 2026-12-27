@@ -3138,9 +3138,9 @@ impl Render for MangaView {
                             d.child(div().text_size(u(11.5)).text_color(rgb(theme::accent_text())).child(self.ov_note.clone()))
                         })
                         .child(field_lbl("DESCRIPTION"))
-                        .child(self.ov_desc.clone())
+                        .child(div().w_full().min_w_0().flex_none().child(self.ov_desc.clone()))
                         .child(field_lbl("NOTES"))
-                        .child(self.ov_notes.clone())
+                        .child(div().w_full().min_w_0().flex_none().child(self.ov_notes.clone()))
                         .child(
                             div()
                                 .pt(u(4.))
