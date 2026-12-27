@@ -613,14 +613,22 @@ impl SourcesView {
             )
             .child(
                 div()
-                    .id("sf-list")
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.filter_scroll)
-                    .px(u(12.))
-                    .py(u(8.))
-                    .children(ordered_langs.drain(..).map(|(lang, items)| {
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .id("sf-list")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.filter_scroll)
+                            .pl(u(12.))
+                            .pr(u(16.))
+                            .py(u(8.))
+                            .children(ordered_langs.drain(..).map(|(lang, items)| {
                         let all_on = items.iter().all(|(_, _, _, on)| *on);
                         let count = items.len();
                         let pkgs_lg: Vec<(String, String)> = items.iter().map(|(pkg, _, lg, _)| (pkg.clone(), lg.clone())).collect();
@@ -710,6 +718,8 @@ impl SourcesView {
                                     }))
                             }))
                     })),
+                    )
+                    .child(crate::scrollbar("sources-filter", self.filter_scroll.clone())),
             );
         Some(
             div()
@@ -901,7 +911,7 @@ impl SourcesView {
                         this.scroll.set_offset(Default::default());
                         cx.notify();
                     })))
-                    .child(div().text_size(u(16.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).child(src_name))
+                    .child(div().min_w_0().truncate().text_size(u(16.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).child(src_name))
                     .child(div().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(theme::muted())).child(format!("{total} series")))
                     .when(sel_count > 0, |d| d.child(ui::badge_count(format!("{sel_count} selected"), true)))
                     .child(div().ml_auto().flex().flex_wrap().items_center().gap(u(8.))

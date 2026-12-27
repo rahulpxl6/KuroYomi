@@ -527,9 +527,10 @@ impl Catalog {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap_3()
-                    .child(div().flex_1().max_w(u(560.)).child(self.repo_input.clone()))
+                    .child(div().flex_1().min_w(u(200.)).max_w(u(560.)).child(self.repo_input.clone()))
                     .child(if self.adding {
                         crate::ui::action_button("add-repo", "Adding…", crate::ui::ButtonTone::Secondary).opacity(0.6)
                     } else {

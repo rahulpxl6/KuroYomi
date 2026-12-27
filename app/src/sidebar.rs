@@ -530,6 +530,7 @@ impl Root {
             .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx)));
 
         let brand = div()
+            .flex_none()
             .flex()
             .items_center()
             .justify_between()
@@ -711,8 +712,7 @@ impl Root {
                     .flex()
                     .items_center()
                     .gap(u(8.))
-                    .pt(u(8.))
-                    .pb(u(2.))
+                    .py(u(6.))
                     .px(u(10.))
                     .rounded(u(6.))
                     .when(narrow, |d| d.justify_center().px_0())
