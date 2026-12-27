@@ -230,13 +230,25 @@ fn cleanup_stale_tmp_files(dir: &Path) {
     }
 }
 
+fn has_legacy_files(dir: &Path) -> bool {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|e| {
+            e.file_type().is_ok_and(|t| t.is_file())
+                && e.file_name().to_str().is_some_and(is_hex16)
+        })
+}
+
 pub fn set_cache_dir(dir: PathBuf) {
     cleanup_trash_dirs(&dir, ".kuroyomi-covers-trash-");
     cleanup_stale_tmp_files(&dir);
     let found = scan_cover_dir(&dir);
     let existing_keys: HashSet<(u64, u8)> = found.iter().map(|&(id, kind, _, _)| (id, kind)).collect();
     let _ = crate::cache_db::with(|c| sync_adopted_rows(c, &found, &existing_keys));
-    evict_covers_global(&dir);
+    // Defer legacy eviction until `spawn_legacy_compaction()` shrinks flat covers into `covers/thumbs/`.
+    evict_covers_global_impl(&dir, !has_legacy_files(&dir));
     let _ = CACHE_DIR.set(dir);
 }
 
@@ -285,25 +297,18 @@ pub fn clear_cache() {
 /// into `covers/thumbs/` and remove the oversized originals. Skips if none exist.
 pub fn spawn_legacy_compaction() {
     let Some(dir) = CACHE_DIR.get().cloned() else { return };
-    let has_legacy = std::fs::read_dir(&dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .any(|e| {
-            e.file_type().is_ok_and(|t| t.is_file())
-                && e.file_name().to_str().is_some_and(is_hex16)
-        });
-    if !has_legacy || COMPACTING.swap(true, Ordering::SeqCst) {
+    if !has_legacy_files(&dir) || COMPACTING.swap(true, Ordering::SeqCst) {
         return;
     }
     let start_gen = covers_gen();
     let spawned = std::thread::Builder::new().name("kuroyomi-cover-compact".into()).spawn(move || {
-        let _compacting_guard = CompactingGuard;
+        let compacting_guard = CompactingGuard;
         let (converted, removed, saved_bytes) = compact_legacy_dir_in(&dir, start_gen, |op| {
             let _ = crate::cache_db::with(op);
         });
+        drop(compacting_guard);
         if covers_gen() == start_gen && !SHUTDOWN.load(Ordering::Relaxed) {
-            evict_covers_global(&dir);
+            evict_covers_global_impl(&dir, true);
         }
         if converted > 0 || removed > 0 {
             tracing::info!(
@@ -479,7 +484,9 @@ fn touch_cover_debounced(id: u64, kind: u8, _size: u64, cache_gen: u64) {
 }
 
 /// Computes eviction candidates under `conn` without performing any filesystem syscalls while locked.
-fn select_evictions(conn: &Connection, total_cap: u64, full_cap: u64) -> rusqlite::Result<Vec<(i64, u8, i64)>> {
+/// When `allow_legacy` is false (pre-compaction startup / active compaction), uncompacted `KIND_LEGACY` rows
+/// are excluded from both total-cap accounting and deletion so legacy covers are shrunk instead of wiped.
+fn select_evictions(conn: &Connection, total_cap: u64, full_cap: u64, allow_legacy: bool) -> rusqlite::Result<Vec<(i64, u8, i64)>> {
     let mut to_delete: Vec<(i64, u8, i64)> = Vec::new();
     let mut scheduled_bytes = 0u64;
     let mut full_total = conn
@@ -504,13 +511,24 @@ fn select_evictions(conn: &Connection, total_cap: u64, full_cap: u64) -> rusqlit
         }
     }
 
-    let mut total = (conn
-        .query_row("SELECT COALESCE(SUM(size), 0) FROM covers", [], |r| r.get::<_, i64>(0))?
-        .max(0) as u64)
-        .saturating_sub(scheduled_bytes);
+    let raw_total = if allow_legacy {
+        conn.query_row("SELECT COALESCE(SUM(size), 0) FROM covers", [], |r| r.get::<_, i64>(0))?
+    } else {
+        conn.query_row(
+            "SELECT COALESCE(SUM(size), 0) FROM covers WHERE kind != ?1",
+            params![KIND_LEGACY as i64],
+            |r| r.get::<_, i64>(0),
+        )?
+    };
+    let mut total = (raw_total.max(0) as u64).saturating_sub(scheduled_bytes);
     if total > total_cap {
         let evicted_full: HashSet<i64> = to_delete.iter().map(|&(id, _, _)| id).collect();
-        for kind in [KIND_LEGACY, KIND_FULL, KIND_THUMB] {
+        let order: &[u8] = if allow_legacy {
+            &[KIND_LEGACY, KIND_FULL, KIND_THUMB]
+        } else {
+            &[KIND_FULL, KIND_THUMB]
+        };
+        for &kind in order {
             if total <= total_cap {
                 break;
             }
@@ -569,6 +587,10 @@ fn delete_evicted_rows(conn: &Connection, removed: &[(i64, u8, i64)]) -> rusqlit
 }
 
 fn evict_covers_global(dir: &Path) {
+    evict_covers_global_impl(dir, !COMPACTING.load(Ordering::Relaxed));
+}
+
+fn evict_covers_global_impl(dir: &Path, allow_legacy: bool) {
     let _evict = EVICT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let expected_gen = covers_gen();
     // Hold write guard so concurrent `save_thumb_bytes`/`save_full_bytes` cannot write a fresh file
@@ -577,7 +599,7 @@ fn evict_covers_global(dir: &Path) {
     if covers_gen() != expected_gen {
         return;
     }
-    let Some(candidates) = crate::cache_db::with(|c| select_evictions(c, DISK_CAP_BYTES, FULL_CAP_BYTES)) else {
+    let Some(candidates) = crate::cache_db::with(|c| select_evictions(c, DISK_CAP_BYTES, FULL_CAP_BYTES, allow_legacy)) else {
         return;
     };
     if candidates.is_empty() {
@@ -620,7 +642,7 @@ fn evict_covers_global(dir: &Path) {
 
 #[cfg(test)]
 fn evict_covers_in(conn: &Connection, dir: &Path, total_cap: u64, full_cap: u64) -> rusqlite::Result<()> {
-    let candidates = select_evictions(conn, total_cap, full_cap)?;
+    let candidates = select_evictions(conn, total_cap, full_cap, true)?;
     let removed = unlink_candidates(dir, &candidates);
     delete_evicted_rows(conn, &removed)
 }
@@ -1513,7 +1535,7 @@ impl Covers {
         cx: &mut Context<V>,
     ) -> Option<Arc<RenderImage>> {
         let cur_gen = self.sync_gen();
-        let url = url?;
+        let url = url.filter(|u| !u.trim().is_empty())?;
         let is_icon = matches!(how, Some(Fetch::Icon));
         let now = now_ms().max(0) as u64;
         if is_icon {
@@ -1875,6 +1897,29 @@ mod tests {
         let left: i64 = conn.query_row("SELECT count(*) FROM covers", [], |r| r.get(0)).unwrap();
         assert_eq!(left, 2);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn select_evictions_defers_legacy_until_compaction_finishes() {
+        let conn = crate::cache_db::memory();
+        for (id, kind, size, used) in [
+            (1u64, KIND_THUMB, 100usize, 10i64),
+            (2u64, KIND_LEGACY, 500usize, 1i64),
+            (3u64, KIND_FULL, 80usize, 2i64),
+            (4u64, KIND_FULL, 80usize, 3i64),
+        ] {
+            conn.execute(
+                "INSERT INTO covers(id, kind, size, used) VALUES(?1, ?2, ?3, ?4)",
+                params![id as i64, kind as i64, size as i64, used],
+            )
+            .unwrap();
+        }
+        // During pre-compaction, huge legacy rows must not trigger legacy or thumb eviction, while full_cap=100 still trims id=3.
+        let deferred = select_evictions(&conn, 200, 100, false).unwrap();
+        assert_eq!(deferred, vec![(3, KIND_FULL, 2)]);
+        // Once compaction finishes, allow_legacy=true evicts full (id=3) for full_cap and legacy (id=2) for total_cap.
+        let final_pass = select_evictions(&conn, 200, 100, true).unwrap();
+        assert_eq!(final_pass, vec![(3, KIND_FULL, 2), (2, KIND_LEGACY, 1)]);
     }
 
     #[test]

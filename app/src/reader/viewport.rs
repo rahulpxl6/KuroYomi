@@ -988,7 +988,7 @@ impl Render for Reader {
                             .child(format!("{chapter} · {position} · {pct}%{panel_note} · {clock}")),
                     );
             }
-            return root;
+            return self.attach_ocr_overlays(root, cx);
         }
         let paged = self.mode == Mode::Paged;
         let slider = match self.menu {
@@ -1018,7 +1018,7 @@ impl Render for Reader {
         let divider = || div().w(px(1.)).h(crate::u(20.)).mx(crate::u(3.)).bg(rgb(theme::line()));
         let keys_fit = window.viewport_size().width - px(self.bar_right.get()) >= crate::u(28. + 38. + 12.);
         let scrolling = self.auto_scrolling;
-        root.children(self.notice.clone().map(|n| {
+        let root = root.children(self.notice.clone().map(|n| {
             div()
                 .absolute()
                 .bottom(crate::u(28.))
@@ -1186,8 +1186,15 @@ impl Render for Reader {
                         .child(divider())
                         .child(button("close", false).child("Close").on_click(cx.listener(|_, _, _, cx| cx.emit(ReaderEvent::Close)))),
                 ),
-            )
-            .when_some(self.ocr_drag, |r, (p0, p1)| {
+            );
+        self.attach_ocr_overlays(root, cx)
+    }
+}
+
+impl Reader {
+    /// Attaches the OCR region-drag rectangle and floating lookup drawer regardless of chrome auto-hide.
+    fn attach_ocr_overlays(&self, root: gpui::Stateful<gpui::Div>, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        root.when_some(self.ocr_drag, |r, (p0, p1)| {
                 let left = p0.x.min(p1.x);
                 let top = p0.y.min(p1.y);
                 let w = (p1.x - p0.x).abs().max(px(1.));
