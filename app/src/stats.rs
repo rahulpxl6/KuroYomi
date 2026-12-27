@@ -2,7 +2,7 @@
 
 use crate::store::{SessionStat, Store, now_ms};
 use crate::{fonts, scrollbar::scrollbar, theme, u, ui};
-use gpui::{AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, rgb};
+use gpui::{AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, StatefulInteractiveElement, Styled, Window, div, rgb};
 use std::collections::{BTreeMap, HashMap};
 
 pub struct StatsView {
@@ -318,6 +318,35 @@ fn kpi(label: &'static str, value: String, sub: String, delta: Option<(gpui::Sha
     ui::kpi_cell(label, value, sub, delta, accent_value)
 }
 
+fn recap_tip(value: &str) -> Option<String> {
+    (!value.is_empty() && value != "—").then(|| value.to_string())
+}
+
+fn recap_metric(id: &'static str, value: String, label: String, show_tip: bool) -> gpui::Div {
+    let tip = show_tip.then(|| recap_tip(&value)).flatten();
+    let val_el = div()
+        .id(id)
+        .min_w_0()
+        .max_w_full()
+        .truncate()
+        .font_family(fonts::display())
+        .text_size(u(24.))
+        .font_weight(FontWeight::BOLD)
+        .child(value);
+    let val_el = match tip {
+        Some(t) => val_el.tooltip(move |_, cx| cx.new(|_| crate::Tip(t.clone().into())).into()).into_any_element(),
+        None => val_el.into_any_element(),
+    };
+    div()
+        .min_w_0()
+        .max_w_full()
+        .flex()
+        .flex_col()
+        .gap(u(2.))
+        .child(val_el)
+        .child(div().min_w_0().max_w_full().truncate().text_size(u(11.5)).text_color(rgb(theme::muted())).child(label))
+}
+
 fn bar_section(title: &'static str, items: Vec<(String, usize)>, color: u32) -> gpui::Div {
     let r = crate::design::resolved();
     let max_v = items.iter().map(|(_, v)| *v).max().unwrap_or(1).max(1);
@@ -338,8 +367,9 @@ fn bar_section(title: &'static str, items: Vec<(String, usize)>, color: u32) -> 
     if items.iter().all(|(_, v)| *v == 0) {
         return box_.child(div().text_size(u(13.)).text_color(rgb(theme::muted())).child("No data yet."));
     }
-    for (name, count) in items.into_iter().filter(|(_, v)| *v > 0) {
+    for (idx, (name, count)) in items.into_iter().filter(|(_, v)| *v > 0).enumerate() {
         let pct = (count as f32 / max_v as f32).clamp(0.03, 1.0);
+        let tip = name.clone();
         box_ = box_.child(
             div()
                 .flex()
@@ -350,9 +380,19 @@ fn bar_section(title: &'static str, items: Vec<(String, usize)>, color: u32) -> 
                         .flex()
                         .items_center()
                         .justify_between()
+                        .gap(u(8.))
                         .text_size(u(13.))
-                        .child(div().min_w_0().truncate().text_color(rgb(theme::body())).child(name))
-                        .child(div().font_family(fonts::mono()).text_size(u(11.5)).text_color(rgb(theme::muted())).child(count.to_string())),
+                        .child(
+                            div()
+                                .id(gpui::SharedString::from(format!("stats-bar-{title}-{idx}")))
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(rgb(theme::body()))
+                                .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone().into())).into())
+                                .child(name),
+                        )
+                        .child(div().flex_none().font_family(fonts::mono()).text_size(u(11.5)).text_color(rgb(theme::muted())).child(count.to_string())),
                 )
                 .child(
                     div()
@@ -572,6 +612,7 @@ impl Render for StatsView {
             .child(
                 div()
                     .w_full()
+                    .min_w_0()
                     .max_w(u(1360.))
                     .px(u(ui::PAGE_PAD))
                     .py(u(ui::TOP_PAD))
@@ -630,18 +671,21 @@ impl Render for StatsView {
                                     .gap(u(10.))
                                     .child(
                                         div()
+                                            .min_w_0()
+                                            .max_w_full()
                                             .flex()
                                             .flex_col()
                                             .gap(u(2.))
                                             .child(
                                                 div()
                                                     .flex()
+                                                    .flex_wrap()
                                                     .items_center()
                                                     .gap(u(8.))
                                                     .child(ui::section_label(format!("{} YEAR IN REVIEW", summary.year_label), None))
                                                     .child(ui::status_pill(format!("{} days", summary.year_days), ui::StatusTone::Accent)),
                                             )
-                                            .child(div().text_size(u(13.)).text_color(rgb(theme::muted())).child("A shareable recap of your reading year.")),
+                                            .child(div().min_w_0().max_w_full().truncate().text_size(u(13.)).text_color(rgb(theme::muted())).child("A shareable recap of your reading year.")),
                                     )
                                     .child(
                                         ui::action_button(
@@ -668,15 +712,17 @@ impl Render for StatsView {
                             )
                             .child(
                                 div()
+                                    .min_w_0()
+                                    .max_w_full()
                                     .flex()
                                     .flex_wrap()
                                     .gap(u(18.))
-                                    .child(div().flex().flex_col().gap(u(2.)).child(div().font_family(fonts::display()).text_size(u(24.)).font_weight(FontWeight::BOLD).child(fmt_num(summary.year_chapters))).child(div().text_size(u(11.5)).text_color(rgb(theme::muted())).child(format!("chapters in {}", summary.year_label))))
-                                    .child(div().flex().flex_col().gap(u(2.)).child(div().font_family(fonts::display()).text_size(u(24.)).font_weight(FontWeight::BOLD).child(fmt_num(summary.year_pages))).child(div().text_size(u(11.5)).text_color(rgb(theme::muted())).child("pages logged")))
-                                    .child(div().flex().flex_col().gap(u(2.)).child(div().font_family(fonts::display()).text_size(u(24.)).font_weight(FontWeight::BOLD).child(format_duration(summary.year_seconds))).child(div().text_size(u(11.5)).text_color(rgb(theme::muted())).child(format!("{} active days", summary.year_days))))
-                                    .child(div().flex().flex_col().gap(u(2.)).child(div().font_family(fonts::display()).text_size(u(24.)).font_weight(FontWeight::BOLD).child(format!("{}d", summary.longest_streak))).child(div().text_size(u(11.5)).text_color(rgb(theme::muted())).child("longest streak")))
-                                    .child(div().flex().flex_col().gap(u(2.)).child(div().font_family(fonts::display()).text_size(u(24.)).font_weight(FontWeight::BOLD).child(top_genre)).child(div().text_size(u(11.5)).text_color(rgb(theme::muted())).child("top genre")))
-                                    .child(div().flex().flex_col().gap(u(2.)).child(div().font_family(fonts::display()).text_size(u(24.)).font_weight(FontWeight::BOLD).child(top_source)).child(div().text_size(u(11.5)).text_color(rgb(theme::muted())).child("top source"))),
+                                    .child(recap_metric("stats-recap-ch", fmt_num(summary.year_chapters), format!("chapters in {}", summary.year_label), false))
+                                    .child(recap_metric("stats-recap-pg", fmt_num(summary.year_pages), "pages logged".into(), false))
+                                    .child(recap_metric("stats-recap-time", format_duration(summary.year_seconds), format!("{} active days", summary.year_days), false))
+                                    .child(recap_metric("stats-recap-streak", format!("{}d", summary.longest_streak), "longest streak".into(), false))
+                                    .child(recap_metric("stats-recap-genre", top_genre, "top genre".into(), true))
+                                    .child(recap_metric("stats-recap-source", top_source, "top source".into(), true)),
                             ),
                         &r,
                     ))
@@ -732,6 +778,7 @@ impl Render for StatsView {
                                             .child(
                                                 div()
                                                     .flex()
+                                                    .flex_wrap()
                                                     .items_center()
                                                     .gap(u(12.))
                                                     .child(div().text_size(u(11.5)).text_color(rgb(theme::muted())).child(if has_sessions { "Daily pages read" } else { "Read a chapter to fill the heatmap" }))
@@ -773,8 +820,7 @@ impl Render for StatsView {
                             .child(bar_section("CATEGORIES", summary.category_counts, theme::mix(theme::accent(), 0xA78BFA, 0.55)))
                             .child(bar_section("TOP SOURCES", summary.top_sources, theme::mix(theme::accent(), theme::info(), 0.55)))
                             .child(bar_section("TOP GENRES", summary.top_genres, theme::mix(theme::accent(), theme::success(), 0.6))),
-                    )
-                    .when(cfg!(debug_assertions), |d| d.pb(px(16.))),
+                    ),
             );
 
         div().relative().size_full().child(content).child(scrollbar("stats-scroll", self.scroll.clone()))
@@ -823,6 +869,13 @@ mod tests {
         assert_eq!(weekday_mon0("1970-01-01"), Some(3));
         assert_eq!(weekday_mon0("2026-12-21"), Some(0));
         assert_eq!(weekday_mon0("2026-12-23"), Some(2));
+    }
+
+    #[test]
+    fn recap_tip_skips_empty_and_placeholder_dash() {
+        assert_eq!(recap_tip(""), None);
+        assert_eq!(recap_tip("—"), None);
+        assert_eq!(recap_tip("Slice of Life"), Some("Slice of Life".into()));
     }
 }
 

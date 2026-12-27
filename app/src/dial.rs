@@ -19,6 +19,29 @@ enum Phase {
     Leaving(Option<(SharedString, f32, f32)>),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct DrawerPlacement {
+    dx: f32,
+    dy: f32,
+    width: f32,
+    max_rows: usize,
+    flipped_left: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DialKeyAction {
+    Forward,
+    ClearQuery,
+    Close,
+    Pick,
+    Turn(isize),
+    PageUp,
+    PageDown,
+    First,
+    Last,
+    Ignore,
+}
+
 pub struct Dial {
     labels: Vec<SharedString>,
     selected: usize,
@@ -34,10 +57,15 @@ pub struct Dial {
     _typed: Subscription,
     focus: FocusHandle,
     closed_at: Option<Instant>,
+    pill_origin: Rc<Cell<(f32, f32)>>,
     pill_w: Rc<Cell<f32>>,
     label_w: Rc<Cell<f32>>,
     drawer_x: f32,
+    drawer_y: f32,
     drawer_w: f32,
+    drawer_w_clamped: f32,
+    max_rows: usize,
+    flipped_left: bool,
     _leave: Option<Task<()>>,
 }
 
@@ -47,17 +75,110 @@ const PAD: f32 = 6.;
 const SEARCH_H: f32 = 36.;
 const ARROW_H: f32 = 24.;
 const ROW: f32 = 34.;
-fn rows_shown(n: usize) -> usize {
-    n.clamp(1, 7)
+const DRAWER_GAP: f32 = 10.;
+const VIEW_MARGIN: f32 = 12.;
+const MAX_ROWS_CAP: usize = 7;
+
+fn drawer_chrome_h() -> f32 {
+    2. * PAD + SEARCH_H + 2. * ARROW_H
 }
-fn first_row(at: f32, n: usize) -> f32 {
-    let half = (rows_shown(n) - 1) as f32 / 2.;
-    (at - half).clamp(0., (n.max(1) - rows_shown(n)) as f32)
+
+fn rows_shown(n: usize, max_rows: usize) -> usize {
+    n.clamp(1, max_rows.max(1))
 }
-fn place(r: f32, at: f32, n: usize) -> (f32, f32, f32) {
+
+fn first_row(at: f32, n: usize, max_rows: usize) -> f32 {
+    let shown = rows_shown(n, max_rows);
+    let half = (shown - 1) as f32 / 2.;
+    (at - half).clamp(0., (n.max(1) - shown) as f32)
+}
+
+fn place(r: f32, at: f32, n: usize, max_rows: usize) -> (f32, f32, f32) {
     let d = (r - at).abs().min(3.5);
-    ((r - first_row(at, n)) * ROW, 15. - d * 1.2, (1. - d * 0.22).max(0.12))
+    ((r - first_row(at, n, max_rows)) * ROW, 15. - d * 1.2, (1. - d * 0.22).max(0.12))
 }
+
+fn clamp_drawer_rect(
+    pill: (f32, f32, f32),
+    drawer_w: f32,
+    n_rows: usize,
+    vp: (f32, f32),
+    margin: f32,
+) -> DrawerPlacement {
+    let (pill_x, pill_y, pill_w) = pill;
+    let vp_w = vp.0.max(1.);
+    let vp_h = vp.1.max(1.);
+    let m = margin.max(0.).min(vp_w * 0.08).min(vp_h * 0.08);
+    let avail_w = (vp_w - 2. * m).max(1.);
+    let width = drawer_w.max(1.).min(avail_w);
+    let right_x = pill_x + pill_w + DRAWER_GAP;
+    let left_x = pill_x - DRAWER_GAP - width;
+    let min_x = m;
+    let max_x = (vp_w - m - width).max(m);
+    let (abs_x, flipped_left) = if right_x + width <= vp_w - m {
+        (right_x.max(min_x), false)
+    } else if left_x >= m {
+        (left_x.min(max_x), true)
+    } else {
+        let right_clip = (right_x + width - (vp_w - m)).max(0.);
+        let left_clip = (m - left_x).max(0.);
+        if left_clip < right_clip {
+            (left_x.clamp(min_x, max_x), true)
+        } else {
+            (right_x.clamp(min_x, max_x), false)
+        }
+    };
+    let chrome = drawer_chrome_h();
+    let avail_h = (vp_h - 2. * m).max(chrome + ROW);
+    let fit_rows = ((avail_h - chrome) / ROW).floor().max(1.) as usize;
+    let max_rows = fit_rows.min(MAX_ROWS_CAP);
+    let shown = rows_shown(n_rows, max_rows);
+    let drawer_h = chrome + shown as f32 * ROW;
+    let min_y = m;
+    let max_y = (vp_h - m - drawer_h).max(m);
+    let abs_y = pill_y.clamp(min_y, max_y);
+    DrawerPlacement {
+        dx: abs_x - pill_x,
+        dy: abs_y - pill_y,
+        width,
+        max_rows,
+        flipped_left,
+    }
+}
+
+fn dial_key_action(
+    key: &str,
+    control: bool,
+    alt: bool,
+    platform: bool,
+    shift: bool,
+    query_empty: bool,
+    composing: bool,
+) -> DialKeyAction {
+    if composing {
+        return DialKeyAction::Forward;
+    }
+    if cfg!(windows) && control && alt && !platform {
+        return DialKeyAction::Ignore;
+    }
+    let cmd = platform || (control && !alt);
+    match key {
+        "escape" if !query_empty => DialKeyAction::ClearQuery,
+        "escape" => DialKeyAction::Close,
+        "enter" => DialKeyAction::Pick,
+        "up" => DialKeyAction::Turn(-1),
+        "down" => DialKeyAction::Turn(1),
+        "pageup" if !cmd && !alt => DialKeyAction::PageUp,
+        "pagedown" if !cmd && !alt => DialKeyAction::PageDown,
+        "home" if query_empty && !cmd && !alt && !shift => DialKeyAction::First,
+        "end" if query_empty && !cmd && !alt && !shift => DialKeyAction::Last,
+        "backspace" | "delete" | "left" | "right" | "home" | "end" => DialKeyAction::Forward,
+        "a" | "c" | "x" | "v" | "z" | "y" | "insert" if cmd => DialKeyAction::Forward,
+        "insert" if shift && !cmd && !alt => DialKeyAction::Forward,
+        _ => DialKeyAction::Ignore,
+    }
+}
+
 const ROW_INSET: f32 = 6.;
 const LABEL_X: f32 = 16.;
 const STEP: f32 = 30.;
@@ -76,7 +197,31 @@ impl Dial {
             }
             cx.notify();
         });
-        Dial { labels: vec![], selected: 0, phase: Phase::Closed, at: 0, from: 0., moves: 0, opens: 0, spun: 0., query: String::new(), typed, _typed, focus, closed_at: None, pill_w: Rc::default(), label_w: Rc::default(), drawer_x: 0., drawer_w: 0., _leave: None }
+        Dial {
+            labels: vec![],
+            selected: 0,
+            phase: Phase::Closed,
+            at: 0,
+            from: 0.,
+            moves: 0,
+            opens: 0,
+            spun: 0.,
+            query: String::new(),
+            typed,
+            _typed,
+            focus,
+            closed_at: None,
+            pill_origin: Rc::default(),
+            pill_w: Rc::default(),
+            label_w: Rc::default(),
+            drawer_x: 0.,
+            drawer_y: 0.,
+            drawer_w: 0.,
+            drawer_w_clamped: 150.,
+            max_rows: MAX_ROWS_CAP,
+            flipped_left: false,
+            _leave: None,
+        }
     }
 
     /// Only takes `at` when the options changed, so a pick still flying isn't undone.
@@ -96,7 +241,28 @@ impl Dial {
         matches!(self.phase, Phase::Open)
     }
 
+    fn sync_placement(&mut self, window: &Window) {
+        let zoom = crate::zoom().max(0.01);
+        let vp = window.viewport_size();
+        let (pill_x, pill_y) = self.pill_origin.get();
+        let p = clamp_drawer_rect(
+            (pill_x, pill_y, self.pill_w.get()),
+            self.drawer_w,
+            self.shown().len(),
+            (f32::from(vp.width) / zoom, f32::from(vp.height) / zoom),
+            VIEW_MARGIN,
+        );
+        self.drawer_x = p.dx;
+        self.drawer_y = p.dy;
+        self.drawer_w_clamped = p.width;
+        self.max_rows = p.max_rows;
+        self.flipped_left = p.flipped_left;
+    }
+
     fn turn(&mut self, by: isize, cx: &mut Context<Self>) {
+        if !matches!(self.phase, Phase::Open) {
+            return;
+        }
         let last = self.shown().len().saturating_sub(1) as isize;
         let to = (self.at as isize + by).clamp(0, last) as usize;
         if to != self.at {
@@ -114,23 +280,26 @@ impl Dial {
         self.spun = 0.;
         self.phase = Phase::Open;
         self.opens += 1;
-        self.drawer_x = self.pill_w.get() + 10.;
         let style = window.text_style();
         let widest = self.labels.iter().map(|l| {
             let run = gpui::TextRun { len: l.len(), font: style.font(), color: style.color, background_color: None, underline: None, strikethrough: None };
-            f32::from(window.text_system().shape_line(l.clone(), u(15.), &[run], None).width) / crate::zoom()
+            f32::from(window.text_system().shape_line(l.clone(), u(15.), &[run], None).width) / crate::zoom().max(0.01)
         });
         self.drawer_w = (widest.fold(0., f32::max) + 2. * (PAD + ROW_INSET + 13.)).clamp(150., 340.);
+        self.sync_placement(window);
         self.focus.focus(window, cx);
         cx.notify();
     }
 
     fn leave(&mut self, row: Option<usize>, cx: &mut Context<Self>) {
+        if !matches!(self.phase, Phase::Open) {
+            return;
+        }
         let shown = self.shown();
         let pick = row.and_then(|r| shown.get(r).map(|&i| (r, i)));
         let fly = pick.map(|(r, i)| {
-            let (top, _, _) = place(r as f32, self.at as f32, shown.len());
-            (self.labels[i].clone(), self.drawer_x + PAD + ROW_INSET, PAD + SEARCH_H + ARROW_H + top)
+            let (top, _, _) = place(r as f32, self.at as f32, shown.len(), self.max_rows);
+            (self.labels[i].clone(), self.drawer_x + PAD + ROW_INSET, self.drawer_y + PAD + SEARCH_H + ARROW_H + top)
         });
         if let Some((_, i)) = pick {
             self.selected = i;
@@ -152,54 +321,80 @@ impl Dial {
     }
 
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let k = &ev.keystroke;
-        let paste = k.key == "v" && (k.modifiers.platform || k.modifiers.control);
-        if paste || k.key == "backspace" || self.typed.read(cx).is_composing() {
-            return self.typed.update(cx, |t, cx| t.on_key(ev, window, cx));
+        if !matches!(self.phase, Phase::Open) {
+            return;
         }
-        match k.key.as_str() {
-            "escape" if !self.query.is_empty() => self.typed.update(cx, |t, cx| t.clear(cx)),
-            "escape" => self.leave(None, cx),
-            "enter" => self.leave(Some(self.at), cx),
-            "up" => self.turn(-1, cx),
-            "down" => self.turn(1, cx),
-            _ => return,
+        let k = &ev.keystroke;
+        let action = dial_key_action(
+            k.key.as_str(),
+            k.modifiers.control,
+            k.modifiers.alt,
+            k.modifiers.platform,
+            k.modifiers.shift,
+            self.query.is_empty(),
+            self.typed.read(cx).is_composing(),
+        );
+        match action {
+            DialKeyAction::Forward => {
+                self.typed.update(cx, |t, cx| t.on_key(ev, window, cx));
+                return;
+            }
+            DialKeyAction::ClearQuery => self.typed.update(cx, |t, cx| t.clear(cx)),
+            DialKeyAction::Close => self.leave(None, cx),
+            DialKeyAction::Pick => self.leave(Some(self.at), cx),
+            DialKeyAction::Turn(by) => self.turn(by, cx),
+            DialKeyAction::PageUp => self.turn(-(self.max_rows as isize), cx),
+            DialKeyAction::PageDown => self.turn(self.max_rows as isize, cx),
+            DialKeyAction::First => {
+                let by = -(self.at as isize);
+                self.turn(by, cx);
+            }
+            DialKeyAction::Last => {
+                let last = self.shown().len().saturating_sub(1) as isize;
+                self.turn(last - self.at as isize, cx);
+            }
+            DialKeyAction::Ignore => return,
         }
         cx.stop_propagation();
     }
 
     fn drawer(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let interactive = matches!(self.phase, Phase::Open);
         let shown = self.shown();
         let last = shown.len().saturating_sub(1);
         let (from, to) = (self.from, self.at as f32);
         let rows: Vec<(usize, SharedString)> = shown.iter().map(|&i| (i, self.labels[i].clone())).collect();
         let selected = self.selected;
+        let max_rows = self.max_rows;
         let listener = cx.listener(|this, row: &usize, _, cx| this.leave(Some(*row), cx));
         let pick = std::rc::Rc::new(listener);
         let n = rows.len();
-        let wheel = div().id("dial-wheel").relative().h(u(rows_shown(n) as f32 * ROW)).overflow_hidden()
+        let visible_rows = rows_shown(n, max_rows);
+        let wheel = div().id("dial-wheel").relative().h(u(visible_rows as f32 * ROW)).overflow_hidden()
             .when(rows.is_empty(), |d| {
                 d.child(div().absolute().left_0().right_0().top_0().h(u(ROW)).flex().items_center().justify_center().text_size(u(13.)).text_color(rgb(theme::faint())).child("Nothing matches"))
             })
-            .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
-                this.spun += match ev.delta {
-                    ScrollDelta::Lines(p) => p.y * STEP,
-                    ScrollDelta::Pixels(p) => f32::from(p.y),
-                    ScrollDelta::Pages(p) => p.y * rows_shown(n) as f32 * ROW,
-                };
-                let steps = (this.spun / STEP).trunc();
-                if steps != 0. {
-                    this.spun -= steps * STEP;
-                    this.turn(-steps as isize, cx);
-                }
-                cx.stop_propagation();
-            }))
+            .when(interactive, |d| {
+                d.on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
+                    this.spun += match ev.delta {
+                        ScrollDelta::Lines(p) => p.y * STEP,
+                        ScrollDelta::Pixels(p) => f32::from(p.y),
+                        ScrollDelta::Pages(p) => p.y * visible_rows as f32 * ROW,
+                    };
+                    let steps = (this.spun / STEP).trunc();
+                    if steps != 0. {
+                        this.spun -= steps * STEP;
+                        this.turn(-steps as isize, cx);
+                    }
+                    cx.stop_propagation();
+                }))
+            })
             .with_animation(("dial-turn", self.moves), Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()), move |d, t| {
                 let at = from + (to - from) * t;
-                let start = first_row(at, n);
+                let start = first_row(at, n, max_rows);
                 let band = div().absolute().left(u(6.)).right(u(6.)).top(u((at - start) * ROW)).h(u(ROW)).rounded(u(8.)).bg(rgb(theme::hover()));
-                d.when(n > 0, |d| d.child(band)).children(rows.iter().enumerate().filter(|(r, _)| *r as f32 > start - 1. && (*r as f32) < start + rows_shown(n) as f32).map(|(r, (i, label))| {
-                    let (top, size, alpha) = place(r as f32, at, n);
+                d.when(n > 0, |d| d.child(band)).children(rows.iter().enumerate().filter(|(r, _)| *r as f32 > start - 1. && (*r as f32) < start + visible_rows as f32).map(|(r, (i, label))| {
+                    let (top, size, alpha) = place(r as f32, at, n, max_rows);
                     let pick = pick.clone();
                     let middle = (r as f32 - at).abs() < 0.5;
                     div()
@@ -216,8 +411,11 @@ impl Dial {
                         .opacity(alpha)
                         .text_size(u(size))
                         .text_color(rgb(if middle { theme::text() } else { theme::body() }))
-                        .cursor_pointer()
-                        .hover(|d| d.text_color(rgb(theme::text())))
+                        .when(interactive, |d| {
+                            d.cursor_pointer()
+                                .hover(|d| d.text_color(rgb(theme::text())))
+                                .on_click(move |_, window, cx| pick(&r, window, cx))
+                        })
                         .child(
                             div()
                                 .relative()
@@ -227,7 +425,6 @@ impl Dial {
                                     d.child(div().absolute().left_full().top_0().bottom_0().pl(u(8.)).flex().items_center().child(div().size(u(5.)).rounded_full().bg(rgb(theme::accent()))))
                                 }),
                         )
-                        .on_click(move |_, window, cx| pick(&r, window, cx))
                 }))
             });
         let arrow = |id: &'static str, up: bool, enabled: bool| {
@@ -238,7 +435,7 @@ impl Dial {
                 .items_center()
                 .justify_center()
                 .rounded(u(6.))
-                .when(enabled, |d| d.cursor_pointer().hover(|d| d.bg(rgb(theme::hover()))))
+                .when(enabled && interactive, |d| d.cursor_pointer().hover(|d| d.bg(rgb(theme::hover()))))
                 .child(
                     gpui::svg()
                         .path("icons/chevron.svg")
@@ -248,7 +445,7 @@ impl Dial {
                 )
         };
         let typed = self.typed.read(cx).composed();
-        let hook = matches!(self.phase, Phase::Open).then(|| ime_hook(self.typed.clone()));
+        let hook = interactive.then(|| ime_hook(self.typed.clone()));
         let search = div()
             .h(u(SEARCH_H))
             .px(u(10.))
@@ -258,42 +455,59 @@ impl Dial {
             .border_b_1()
             .border_color(rgb(theme::rule()))
             .child(gpui::svg().path("icons/search.svg").flex_none().size(u(13.)).text_color(rgb(theme::faint())))
-            .child(div().relative().flex_1().min_w_0().children(hook).child(if self.query.is_empty() {
-                div().text_size(u(12.5)).text_color(rgb(theme::faint())).child("Type to search")
+            .child(div().relative().flex_1().min_w_0().overflow_hidden().children(hook).child(if self.query.is_empty() {
+                div().truncate().text_size(u(12.5)).text_color(rgb(theme::faint())).child("Type to search")
             } else {
-                div().flex().items_center().text_size(u(13.)).text_color(rgb(theme::text())).child(typed).child(div().ml(u(1.)).w(u(1.5)).h(u(15.)).bg(rgb(theme::accent())))
+                div().flex().items_center().min_w_0().overflow_hidden().text_size(u(13.)).text_color(rgb(theme::text())).child(typed).child(div().flex_none().ml(u(1.)).w(u(1.5)).h(u(15.)).bg(rgb(theme::accent())))
             }));
         div()
             .id("dial-drawer")
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::on_key))
-            .w(u(self.drawer_w))
+            .when(interactive, |d| d.occlude().on_key_down(cx.listener(Self::on_key)))
+            .w(u(self.drawer_w_clamped))
             .p(u(PAD))
             .rounded(u(14.))
             .border_1()
             .border_color(rgb(theme::line()))
             .bg(rgb(theme::surface()))
             .shadow_lg()
-            .occlude()
             .overflow_hidden()
             .child(search)
-            .child(arrow("dial-up", true, self.at > 0).on_click(cx.listener(|this, _, _, cx| this.turn(-1, cx))))
+            .child(arrow("dial-up", true, self.at > 0).when(interactive, |d| d.on_click(cx.listener(|this, _, _, cx| this.turn(-1, cx)))))
             .child(wheel)
-            .child(arrow("dial-down", false, self.at < last).on_click(cx.listener(|this, _, _, cx| this.turn(1, cx))))
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                if matches!(this.phase, Phase::Open) {
-                    this.leave(None, cx);
-                }
-            }))
+            .child(arrow("dial-down", false, self.at < last).when(interactive, |d| d.on_click(cx.listener(|this, _, _, cx| this.turn(1, cx)))))
+            .when(interactive, |d| {
+                d.on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    if matches!(this.phase, Phase::Open) {
+                        this.leave(None, cx);
+                    }
+                }))
+            })
     }
 }
 
+fn measure_bounds(origin: Rc<Cell<(f32, f32)>>, width: Rc<Cell<f32>>) -> impl IntoElement {
+    gpui::canvas(
+        move |bounds, _, _| {
+            let z = crate::zoom().max(0.01);
+            origin.set((f32::from(bounds.origin.x) / z, f32::from(bounds.origin.y) / z));
+            width.set(f32::from(bounds.size.width) / z);
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full()
+}
+
 fn measure(into: Rc<Cell<f32>>) -> impl IntoElement {
-    gpui::canvas(move |bounds, _, _| into.set(f32::from(bounds.size.width) / crate::zoom()), |_, _, _, _| {}).absolute().size_full()
+    gpui::canvas(move |bounds, _, _| into.set(f32::from(bounds.size.width) / crate::zoom().max(0.01)), |_, _, _, _| {}).absolute().size_full()
 }
 
 impl Render for Dial {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !matches!(self.phase, Phase::Closed) {
+            self.sync_placement(window);
+        }
         let flying = matches!(&self.phase, Phase::Leaving(Some(_)));
         let label = self.labels.get(self.selected).cloned().unwrap_or_default();
         let pill = div()
@@ -314,7 +528,7 @@ impl Render for Dial {
             .when(matches!(self.phase, Phase::Open), |d| d.bg(rgb(theme::surface())))
             .child(div().relative().min_w_0().truncate().text_size(u(13.)).text_color(rgb(theme::body())).when(flying, |d| d.opacity(0.)).child(label).child(measure(self.label_w.clone())))
             .child(gpui::svg().path("icons/chevron.svg").flex_none().size(u(13.)).text_color(rgb(theme::muted())).with_transformation(gpui::Transformation::rotate(gpui::radians(-std::f32::consts::FRAC_PI_2))))
-            .child(measure(self.pill_w.clone()))
+            .child(measure_bounds(self.pill_origin.clone(), self.pill_w.clone()))
             .on_click(cx.listener(|this, _, window, cx| {
                 // The click that closes the drawer also lands here, so don't reopen it.
                 let just_closed = this.closed_at.is_some_and(|t| t.elapsed() < Duration::from_millis(300));
@@ -325,25 +539,26 @@ impl Render for Dial {
                 }
             }));
         let moves = self.opens;
-        let (dx, label_w) = (self.drawer_x, self.label_w.get());
+        let (dx, dy, label_w) = (self.drawer_x, self.drawer_y, self.label_w.get());
+        let slide = if self.flipped_left { 24. } else { -24. };
         let layer = match &self.phase {
             Phase::Closed => None,
             Phase::Open => Some(
                 self.drawer(cx)
                     .absolute()
-                    .top_0()
+                    .top(u(dy))
                     .left(u(dx))
                     .with_animation(("dial-open", moves), Animation::new(Duration::from_millis(260)).with_easing(ease_out_quint()), move |d, t| {
-                        d.opacity(t).left(u(dx - 24. * (1. - t)))
+                        d.opacity(t).left(u(dx + slide * (1. - t)))
                     })
                     .into_any_element(),
             ),
             Phase::Leaving(fly) => {
-                let drawer = self.drawer(cx).absolute().top_0().left(u(dx)).with_animation(("dial-close", moves), Animation::new(LEAVE).with_easing(ease_out_quint()), move |d, t| {
-                    d.opacity(1. - t).left(u(dx - 24. * t))
+                let drawer = self.drawer(cx).absolute().top(u(dy)).left(u(dx)).with_animation(("dial-close", moves), Animation::new(LEAVE).with_easing(ease_out_quint()), move |d, t| {
+                    d.opacity(1. - t).left(u(dx + slide * t))
                 });
                 let flier = fly.clone().map(|(label, x, y)| {
-                    let w = self.drawer_w - 2. * PAD - 2. * ROW_INSET;
+                    let w = (self.drawer_w_clamped - 2. * PAD - 2. * ROW_INSET).max(1.);
                     div().absolute().h(u(ROW)).flex().items_center().justify_center().overflow_hidden().text_color(rgb(theme::text())).whitespace_nowrap().child(label).with_animation(
                         ("dial-fly", moves),
                         Animation::new(LEAVE).with_easing(ease_out_quint()),
@@ -354,5 +569,57 @@ impl Render for Dial {
             }
         };
         div().flex_none().relative().child(pill).children(layer.map(|l| deferred(l).with_priority(1)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clamp_drawer_rect_flips_left_near_right_edge() {
+        let p = clamp_drawer_rect((640., 100., 140.), 220., 5, (850., 600.), 12.);
+        assert!(p.flipped_left);
+        let abs_x = 640. + p.dx;
+        assert!(abs_x >= 12. - 0.01);
+        assert!(abs_x + p.width <= 850. - 12. + 0.01);
+    }
+
+    #[test]
+    fn clamp_drawer_rect_reduces_rows_and_clamps_y_on_short_viewport() {
+        let p = clamp_drawer_rect((100., 250., 120.), 200., 7, (800., 260.), 12.);
+        assert!(p.max_rows < MAX_ROWS_CAP);
+        assert!(p.max_rows >= 1);
+        let abs_y = 250. + p.dy;
+        let drawer_h = drawer_chrome_h() + rows_shown(7, p.max_rows) as f32 * ROW;
+        assert!(abs_y >= 12. - 0.01);
+        assert!(abs_y + drawer_h <= 260. - 12. + 0.01);
+    }
+
+    #[test]
+    fn clamp_drawer_rect_clamps_width_on_tiny_viewport() {
+        let p = clamp_drawer_rect((20., 20., 120.), 340., 3, (240., 400.), 12.);
+        assert!((p.width - (240. - 24.)).abs() < 0.01);
+        assert!(20. + p.dx >= 12. - 0.01);
+    }
+
+    #[test]
+    fn dial_key_action_routes_edit_keys_and_nav_keys() {
+        assert_eq!(dial_key_action("backspace", false, false, false, false, false, false), DialKeyAction::Forward);
+        assert_eq!(dial_key_action("delete", false, false, false, false, false, false), DialKeyAction::Forward);
+        assert_eq!(dial_key_action("left", true, false, false, false, false, false), DialKeyAction::Forward);
+        assert_eq!(dial_key_action("right", false, false, false, true, false, false), DialKeyAction::Forward);
+        assert_eq!(dial_key_action("a", true, false, false, false, false, false), DialKeyAction::Forward);
+        assert_eq!(dial_key_action("z", true, false, false, true, false, false), DialKeyAction::Forward);
+        assert_eq!(dial_key_action("home", false, false, false, false, false, false), DialKeyAction::Forward);
+        assert_eq!(dial_key_action("end", false, false, false, true, true, false), DialKeyAction::Forward);
+        assert_eq!(dial_key_action("home", false, false, false, false, true, false), DialKeyAction::First);
+        assert_eq!(dial_key_action("end", false, false, false, false, true, false), DialKeyAction::Last);
+        assert_eq!(dial_key_action("pageup", false, false, false, false, true, false), DialKeyAction::PageUp);
+        assert_eq!(dial_key_action("pagedown", false, false, false, false, false, false), DialKeyAction::PageDown);
+        assert_eq!(dial_key_action("escape", false, false, false, false, false, false), DialKeyAction::ClearQuery);
+        assert_eq!(dial_key_action("escape", false, false, false, false, true, false), DialKeyAction::Close);
+        assert_eq!(dial_key_action("escape", false, false, false, false, false, true), DialKeyAction::Forward);
+        assert_eq!(dial_key_action("enter", false, false, false, false, true, false), DialKeyAction::Pick);
     }
 }

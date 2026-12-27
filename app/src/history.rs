@@ -46,8 +46,28 @@ impl Filters {
     }
 }
 
+fn row_height_estimate(effective_list: bool, pano: bool, card_w: f32) -> f32 {
+    if effective_list {
+        76.
+    } else if pano {
+        (card_w * 0.56).clamp(118., 190.) + GAP
+    } else {
+        card_w * CARD_H / CARD_W + 78.
+    }
+}
+
+fn format_when_cell(page: usize, pages: usize, when: &str) -> String {
+    if pages > 0 {
+        format!("p.{}/{} · {when}", page + 1, pages)
+    } else {
+        when.to_string()
+    }
+}
+
 pub struct History {
     list: ListState,
+    list_layout: Option<(usize, bool, bool)>,
+    list_card_w: f32,
     zoom_seen: f32,
     store: Entity<Store>,
     registry: Entity<Registry>,
@@ -104,6 +124,8 @@ impl History {
         ];
         History {
             list: ListState::new(0, ListAlignment::Top, u(600.)),
+            list_layout: None,
+            list_card_w: 0.,
             zoom_seen: 0.,
             store,
             registry,
@@ -457,6 +479,11 @@ impl History {
             let source = self.registry.read(cx).source(&ev.source);
             let image = self.covers.get(&self.cache, source.clone().map(Fetch::Cover), thumb.as_deref(), |h: &mut History| &mut h.covers, cx);
             let pct = if ev.pages > 0 { ((ev.page + 1) as f32 / ev.pages as f32).min(1.) } else { 0. };
+            let title_tip = title.clone();
+            let chapter_tip = ev.chapter_name.clone();
+            let source_tip = source_name.clone();
+            let when_text = format_when_cell(ev.page, ev.pages, &self.format_when(ev.at, now, cx));
+            let when_tip = when_text.clone();
             let r = design::resolved();
             let rail = if ev.pages > 0 && ev.page + 1 < ev.pages { ui::RowRail::Active } else { ui::RowRail::None };
             return div()
@@ -470,6 +497,8 @@ impl History {
                                 let picked = self.selected.contains(&i);
                                 d.bg(rgb(if picked { theme::hover() } else { theme::panel_bg() })).child(
                                     div()
+                                        .flex_none()
+                                        .whitespace_nowrap()
                                         .flex()
                                         .items_center()
                                         .gap(u(4.))
@@ -517,29 +546,51 @@ impl History {
                                         .max_w_full()
                                         .font_weight(FontWeight::MEDIUM)
                                         .truncate()
+                                        .tooltip(move |_, cx| cx.new(|_| crate::Tip(title_tip.clone().into())).into())
                                         .child(title)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.open_series(i, cx);
                                             cx.stop_propagation();
                                         })),
                                 )
-                                .child(div().text_size(u(13.)).text_color(rgb(theme::muted())).truncate().child(ev.chapter_name))
+                                .child(
+                                    div()
+                                        .id(("history-ev-ch", i))
+                                        .min_w_0()
+                                        .max_w_full()
+                                        .text_size(u(13.))
+                                        .text_color(rgb(theme::muted()))
+                                        .truncate()
+                                        .tooltip(move |_, cx| cx.new(|_| crate::Tip(chapter_tip.clone().into())).into())
+                                        .child(ev.chapter_name),
+                                )
                                 .when(ev.pages > 0, |d| {
-                                    d.child(div().w(u(140.)).child(ui::progress_bar(pct, theme::accent())))
+                                    d.child(div().w(u(140.)).max_w_full().child(ui::progress_bar(pct, theme::accent())))
                                 }),
                         )
-                        .child(div().w(u(140.)).flex_none().truncate().text_size(u(12.5)).text_color(rgb(theme::muted())).child(source_name))
                         .child(
                             div()
-                                .w(u(188.))
-                                .flex_none()
-                                .flex()
-                                .justify_end()
-                                .whitespace_nowrap()
+                                .id(("history-ev-src", i))
+                                .min_w_0()
+                                .max_w(u(140.))
+                                .truncate()
+                                .text_size(u(12.5))
+                                .text_color(rgb(theme::muted()))
+                                .tooltip(move |_, cx| cx.new(|_| crate::Tip(source_tip.clone().into())).into())
+                                .child(source_name),
+                        )
+                        .child(
+                            div()
+                                .id(("history-ev-when", i))
+                                .min_w_0()
+                                .max_w(u(220.))
+                                .truncate()
+                                .text_right()
                                 .font_family(crate::fonts::mono())
                                 .text_size(u(12.))
                                 .text_color(rgb(theme::faint()))
-                                .child(if ev.pages > 0 { format!("p.{}/{} · {}", ev.page + 1, ev.pages, self.format_when(ev.at, now, cx)) } else { self.format_when(ev.at, now, cx) }),
+                                .tooltip(move |_, cx| cx.new(|_| crate::Tip(when_tip.clone().into())).into())
+                                .child(when_text),
                         )
                         .child(
                             crate::remove_history_button(("history-ev-rm", i), "history-line", false).on_click(cx.listener(move |this, _, _, cx| {
@@ -559,6 +610,9 @@ impl History {
         let s = &self.rows[i];
         let Some(p) = s.progress.clone() else { return div().into_any_element() };
         let pct = if p.pages > 0 { ((p.page + 1) as f32 / p.pages as f32).min(1.) } else { 0. };
+        let source_tip = s.source_name.clone();
+        let when_text = format_when_cell(p.page, p.pages, &self.format_when(p.at, now, cx));
+        let when_tip = when_text.clone();
         let r = design::resolved();
         let rail = if p.pages > 0 && p.page + 1 < p.pages { ui::RowRail::Active } else { ui::RowRail::None };
         div()
@@ -572,6 +626,8 @@ impl History {
                             let picked = self.selected.contains(&i);
                             d.bg(rgb(if picked { theme::hover() } else { theme::panel_bg() })).child(
                                 div()
+                                    .flex_none()
+                                    .whitespace_nowrap()
                                     .flex()
                                     .items_center()
                                     .gap(u(4.))
@@ -628,21 +684,32 @@ impl History {
                             )
                             .child(div().text_size(u(13.)).text_color(rgb(theme::muted())).truncate().child(p.chapter_name.clone()))
                             .when(p.pages > 0, |d| {
-                                d.child(div().w(u(140.)).child(ui::progress_bar(pct, theme::accent())))
+                                d.child(div().w(u(140.)).max_w_full().child(ui::progress_bar(pct, theme::accent())))
                             }),
                     )
-                    .child(div().w(u(140.)).flex_none().truncate().text_size(u(12.5)).text_color(rgb(theme::muted())).child(s.source_name.clone()))
                     .child(
                         div()
-                            .w(u(188.))
-                            .flex_none()
-                            .flex()
-                            .justify_end()
-                            .whitespace_nowrap()
+                            .id(("history-line-src", i))
+                            .min_w_0()
+                            .max_w(u(140.))
+                            .truncate()
+                            .text_size(u(12.5))
+                            .text_color(rgb(theme::muted()))
+                            .tooltip(move |_, cx| cx.new(|_| crate::Tip(source_tip.clone().into())).into())
+                            .child(s.source_name.clone()),
+                    )
+                    .child(
+                        div()
+                            .id(("history-line-when", i))
+                            .min_w_0()
+                            .max_w(u(220.))
+                            .truncate()
+                            .text_right()
                             .font_family(crate::fonts::mono())
                             .text_size(u(12.))
                             .text_color(rgb(theme::faint()))
-                            .child(if p.pages > 0 { format!("p.{}/{} · {}", p.page + 1, p.pages, self.format_when(p.at, now, cx)) } else { self.format_when(p.at, now, cx) }),
+                            .tooltip(move |_, cx| cx.new(|_| crate::Tip(when_tip.clone().into())).into())
+                            .child(when_text),
                     )
                     .child(
                         crate::remove_history_button(("history-line-rm", i), "history-line", false).on_click(cx.listener(move |this, _, _, cx| {
@@ -699,6 +766,29 @@ impl History {
                     .bg(rgb(theme::bg()))
                     .when_some(image, |d, img_data| d.child(gpui::img(img_data).size_full().object_fit(gpui::ObjectFit::Cover)))
                     .child(div().absolute().inset_0().bg(gpui::rgba(0x00000028)))
+                    .when(self.selecting, |d| {
+                        let picked = self.selected.contains(&i);
+                        d.child(
+                            div()
+                                .id(("history-pano-sel", i))
+                                .absolute()
+                                .top(u(6.))
+                                .left(u(6.))
+                                .size(u(24.))
+                                .rounded(u(12.))
+                                .bg(if picked { rgb(theme::accent()) } else { theme::with_alpha(theme::bg(), 0xC8) })
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    gpui::svg()
+                                        .path(if picked { "icons/check.svg" } else { "icons/circle.svg" })
+                                        .flex_none()
+                                        .size(u(12.))
+                                        .text_color(rgb(if picked { theme::on(theme::accent()) } else { theme::text() })),
+                                ),
+                        )
+                    })
                     .child(
                         crate::remove_history_button(("history-pano-rm", i), "history-card", true)
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -886,15 +976,15 @@ impl Render for History {
         if self.use_events && self.events.len() >= self.timeline_limit {
             items.push(Item::LoadMore);
         }
-        if items.len() != self.list.item_count() {
-            let h = u(if effective_list {
-                76.
-            } else if pano {
-                (self.card_w * 0.56).clamp(118., 190.) + 24.
-            } else {
-                self.card_w * CARD_H / CARD_W + 78.
-            });
+        let layout_key = (items.len(), effective_list, pano);
+        if self.list_layout != Some(layout_key) || items.len() != self.list.item_count() {
+            let h = u(row_height_estimate(effective_list, pano, self.card_w));
             self.list.reset_with_uniform_height(items.len(), h);
+            self.list_layout = Some(layout_key);
+            self.list_card_w = self.card_w;
+        } else if !effective_list && (self.card_w - self.list_card_w).abs() > 2. {
+            self.list.remeasure();
+            self.list_card_w = self.card_w;
         }
         self.items = items;
         let total = if self.use_events { self.events.len() } else { self.rows.len() };
@@ -932,6 +1022,7 @@ impl Render for History {
                                 this.selecting = false;
                                 this.use_events = *i == 1;
                                 this.built = None;
+                                this.list_layout = None;
                                 this.list.reset_with_uniform_height(0, u(80.));
                                 cx.notify();
                             })))
@@ -943,6 +1034,7 @@ impl Render for History {
                                         p.history_list = list_mode;
                                         p.history_panorama = pano_mode;
                                     }));
+                                    this.list_layout = None;
                                     this.list.reset_with_uniform_height(0, u(80.));
                                     cx.notify();
                                 })))
@@ -1003,6 +1095,7 @@ impl Render for History {
             }))
             .child(
                 div()
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .child(list(self.list.clone(), move |ix, _, cx| this.update(cx, |this, cx| this.item(ix, cx))).size_full())
@@ -1018,4 +1111,14 @@ fn combined_history_filters_match_only_partial_chapters() {
     assert!(!filter.matches(None, true, 4, 5));
     assert!(!filter.matches(None, false, 1, 5));
     assert!(!filter.matches(None, true, 0, 0));
+}
+
+#[test]
+fn history_row_height_and_when_format_cover_all_modes() {
+    assert_eq!(row_height_estimate(true, false, 200.), 76.);
+    assert_eq!(row_height_estimate(false, true, 320.), 320. * 0.56 + GAP);
+    assert_eq!(row_height_estimate(false, true, 100.), 118. + GAP);
+    assert_eq!(row_height_estimate(false, false, 180.), 180. * CARD_H / CARD_W + 78.);
+    assert_eq!(format_when_cell(0, 0, "today"), "today");
+    assert_eq!(format_when_cell(4, 20, "today"), "p.5/20 · today");
 }

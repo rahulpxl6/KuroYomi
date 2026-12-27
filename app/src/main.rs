@@ -2296,7 +2296,7 @@ impl Root {
             .child(div().flex_1().min_w_0().h_full().child(screen))
             .children(panel)
             .child(self.menu.clone())
-            .children(self.palette(cx))
+            .children(self.palette(window, cx))
             .children(self.shortcuts_modal(cx))
             .children(self.check.clone())
             .children(self.ext_check.as_ref().map(|c| c.1.clone()))

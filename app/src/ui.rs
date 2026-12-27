@@ -605,6 +605,9 @@ fn kpi_cell_with(
             .gap(u(6.))
             .child(
                 div()
+                    .min_w_0()
+                    .max_w_full()
+                    .truncate()
                     .font_family(fonts::mono())
                     .text_size(u(12.))
                     .font_weight(FontWeight::SEMIBOLD)
@@ -613,6 +616,9 @@ fn kpi_cell_with(
             )
             .child(
                 div()
+                    .min_w_0()
+                    .max_w_full()
+                    .truncate()
                     .font_family(fonts::mono())
                     .text_size(u(10.5))
                     .text_color(rgb(theme::muted()))
@@ -624,18 +630,24 @@ fn kpi_cell_with(
     let base = div()
         .flex_1()
         .min_w(u(140.))
+        .max_w_full()
         .flex()
         .flex_col()
         .gap(u(4.));
     let inner = base
         .child(
             div()
+                .min_w_0()
+                .max_w_full()
                 .flex()
                 .flex_wrap()
                 .items_center()
                 .gap(u(6.))
                 .child(
                     div()
+                        .min_w_0()
+                        .max_w_full()
+                        .truncate()
                         .font_family(fonts::display())
                         .text_size(u(28.))
                         .font_weight(FontWeight::SEMIBOLD)
@@ -647,6 +659,9 @@ fn kpi_cell_with(
         )
         .child(
             div()
+                .min_w_0()
+                .max_w_full()
+                .truncate()
                 .font_family(fonts::mono())
                 .text_size(u(10.5))
                 .text_color(rgb(theme::muted()))
@@ -654,6 +669,8 @@ fn kpi_cell_with(
         )
         .child(
             div()
+                .min_w_0()
+                .max_w_full()
                 .truncate()
                 .text_size(u(11.5))
                 .text_color(rgb(theme::faint()))
