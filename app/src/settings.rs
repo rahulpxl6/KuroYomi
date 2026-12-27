@@ -5444,29 +5444,35 @@ fn row(title: &'static str, note: impl Into<SharedString>, controls: gpui::Div) 
         .child(controls.flex_none())
 }
 
-/// Rounded pill track for mutually-exclusive value options (matches KuroYomi Segmented style).
+/// Unified option switcher sharing `ui::segmented_style` (`8px` violet control in `#7 D`).
 fn choice_group(items: Vec<AnyElement>) -> gpui::Div {
-    div()
-        .self_start()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(u(2.))
-        .p(u(3.))
-        .rounded(u(ui::CTRL_H / 2.))
-        .bg(rgb(theme::bg()))
-        .border_1()
-        .border_color(rgb(theme::rule()))
-        .children(items)
+    let d = crate::design::resolved();
+    let s = ui::segmented_style(&d);
+    ui::apply_surface_rim(
+        div()
+            .self_start()
+            .max_w_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(u(2.))
+            .p(u(3.))
+            .rounded(u(s.outer_radius))
+            .bg(rgb(s.track_bg)),
+        &d,
+    )
+    .children(items)
 }
 
 fn choice_item(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, on: bool) -> Stateful<gpui::Div> {
+    let s = ui::segmented_style(&crate::design::resolved());
     div()
         .id(id)
         .flex_none()
+        .max_w_full()
         .h(u(ui::SEG_INNER_H))
         .px(u(11.))
-        .rounded(u(ui::SEG_INNER_H / 2.))
+        .rounded(u(s.inner_radius))
         .flex()
         .items_center()
         .justify_center()
@@ -5474,15 +5480,15 @@ fn choice_item(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, o
         .text_size(u(12.))
         .cursor_pointer()
         .when(on, |d| {
-            d.bg(rgb(theme::accent()))
-                .text_color(rgb(theme::on(theme::accent())))
+            d.bg(rgb(s.active_bg))
+                .text_color(rgb(s.active_fg))
                 .font_weight(FontWeight::SEMIBOLD)
         })
         .when(!on, |d| {
             d.text_color(rgb(theme::muted()))
-                .hover(|s| s.bg(rgb(theme::hover())).text_color(rgb(theme::text())))
+                .hover(|st| st.bg(rgb(theme::hover())).text_color(rgb(theme::text())))
         })
-        .child(label.into())
+        .child(div().min_w_0().truncate().child(label.into()))
 }
 
 /// A bordered rounded card with hairlines between rows.

@@ -1,17 +1,22 @@
-//! Shared design tokens, brand constants, and core UI primitives matching KuroYomi's visual identity.
+//! Shared design tokens, brand constants, and core UI primitives driven by `crate::design::resolved()`.
 //!
-//! Five distinct control types keep every screen readable at a glance:
-//! - `Segmented`: view/mode switchers (`34px` outer, sliding white pill).
-//! - `scope_tab`: category/source/language navigation (`30px`, soft wash + bottom accent bar).
-//! - `filter_chip`: toggleable filters (`30px` default / `26px` compact, `sans`, accent-wash active).
-//! - `action_button`: one-shot commands (`34px` default / `28px` compact, `Secondary`/`Primary`/`AccentText`/`Danger`).
-//! - `toggle_switch`: true boolean On/Off settings (`36×20px` sliding circular thumb).
+//! Default §4D grammar (`KuroYomi Default`, `V1` Pure Tinted Wash):
+//! - Unified 5-tier radii: `R_BADGE = 4`, `R_BTN = 6`, `R_CTRL = 8`, `R_CARD = 12`, `R_PILL = 999`.
+//! - `Segmented`: unified `8px` violet sliding control (shared with `settings.rs::choice_group`).
+//! - `scope_tab`: category/source/language navigation (`30px`, `8px` surface box + `2px` bottom bar).
+//! - `filter_chip`: toggleable filters (`30px` / `26px`, borderless `V1` pill wash).
+//! - `action_button` / `confirm_button` / `icon_button`: crisp `6px` command buttons + `V1` danger.
+//! - `toggle_switch` / `checkbox` / `radio`: quiet `36×20` switch + `16px` rounded checkbox/radio.
+//! - Overlays & feedback: `modal_shell`, `drawer_shell`, `context_menu_*`, `toast`, `undo_banner`, `bulk_dock`.
 
+use crate::design::{self, EdgeStyle, ResolvedDesign, Variant};
 use crate::{fonts, theme, u};
 use gpui::{
-    AnyElement, Div, ElementId, FontWeight, InteractiveElement, ParentElement, SharedString,
-    Stateful, Styled, div, prelude::FluentBuilder, rgb,
+    Animation, AnimationExt, AnyElement, Div, ElementId, FontWeight, InteractiveElement,
+    ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, div,
+    prelude::FluentBuilder, rgb,
 };
+use std::time::Duration;
 
 /// In-app and repository display name.
 pub const APP_NAME: &str = "KuroYomi";
@@ -22,26 +27,249 @@ pub const PAGE_PAD: f32 = 40.;
 pub const PANEL_PAD: f32 = 24.;
 pub const TOP_PAD: f32 = 26.;
 
-/// Shared corner radii and control heights.
-pub const CARD_RADIUS: f32 = 12.;
+/// Base 5-tier corner radii (§4D Rule 1; scaled at runtime by `design::resolved().radii`).
+#[allow(dead_code)] // Referenced by L5.1.3b screen migrations.
+pub const R_BADGE: f32 = 4.;
+#[allow(dead_code)]
+pub const R_BTN: f32 = 6.;
+#[allow(dead_code)]
+pub const R_CTRL: f32 = 8.;
+pub const R_CARD: f32 = 12.;
+#[allow(dead_code)]
+pub const R_PILL: f32 = 999.;
+
+/// Legacy radius constants retained for screens migrating in `L5.1.3b`.
+pub const CARD_RADIUS: f32 = R_CARD;
 pub const ROW_RADIUS: f32 = 10.;
-pub const POPOVER_RADIUS: f32 = 14.;
+
+/// Shared control heights and confirm timer.
 pub const CTRL_H: f32 = 34.;
 pub const SEG_INNER_H: f32 = 26.;
 pub const CHIP_H: f32 = 30.;
 pub const COMPACT_H: f32 = 26.;
 pub const BTN_H: f32 = 28.;
+pub const ICON_BTN_SZ: f32 = 32.;
+pub const ICON_BTN_COMPACT_SZ: f32 = 28.;
+pub const CONTEXT_ITEM_H: f32 = 28.;
 pub const PILL_H: f32 = 44.;
 pub const SWITCH_W: f32 = 36.;
 pub const SWITCH_H: f32 = 20.;
+pub const CONFIRM_FOR: Duration = Duration::from_secs(4);
 
-/// Visual intent for `action_button`.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// Explicit interactive state supported by core primitives.
+#[allow(dead_code)] // Full state matrix consumed in L5.1.3b and L7.1.6 focus rings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ControlState {
+    #[default]
+    Normal,
+    Hover,
+    Active,
+    Disabled,
+    FocusVisible,
+}
+
+/// Visual intent for `action_button`, `confirm_button`, and `icon_button`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ButtonTone {
     Secondary,
     AccentText,
     Primary,
+    Ghost,
     Danger,
+    DangerSolid,
+}
+
+/// Semantic tone for `status_pill` (`#1 D`).
+#[allow(dead_code)] // Consumed in L5.1.3b composite primitives and screen migrations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusTone {
+    Neutral,
+    Accent,
+    Ok,
+    Warn,
+    Danger,
+    Info,
+}
+
+/// Semantic tone for `toast` / `undo_banner` (`#15 D`).
+#[allow(dead_code)] // All variants consumed as L5.1.3b/L5.1.5a migrate banners and toasts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToastTone {
+    Neutral,
+    Ok,
+    Warn,
+    Error,
+    Info,
+}
+
+/// Platform-aware modifier keys for `shortcut_label`.
+#[allow(dead_code)] // `Alt` consumed as L5.1.3b/L6 migrate menus and reader hints.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShortcutMod {
+    CmdOrCtrl,
+    Shift,
+    Alt,
+}
+
+/// Formats a keyboard shortcut using ASCII labels in place of missing `⇧` / `⏎` font glyphs.
+pub fn shortcut_label(mods: &[ShortcutMod], key: &str) -> String {
+    shortcut_label_for(mods, key, cfg!(target_os = "macos"))
+}
+
+pub(crate) fn shortcut_label_for(mods: &[ShortcutMod], key: &str, is_macos: bool) -> String {
+    let mut parts: Vec<&str> = Vec::with_capacity(mods.len() + 1);
+    for m in mods {
+        parts.push(match (m, is_macos) {
+            (ShortcutMod::CmdOrCtrl, true) => "⌘",
+            (ShortcutMod::CmdOrCtrl, false) => "Ctrl",
+            (ShortcutMod::Shift, _) => "Shift",
+            (ShortcutMod::Alt, true) => "Option",
+            (ShortcutMod::Alt, false) => "Alt",
+        });
+    }
+    if !key.is_empty() {
+        parts.push(key);
+    }
+    parts.join(" ")
+}
+
+/// Platform Enter key label without relying on the missing `⏎` glyph.
+pub fn shortcut_enter() -> &'static str {
+    if cfg!(target_os = "macos") { "Return" } else { "Enter" }
+}
+
+/// Resolved geometry and colors shared by `segmented.rs` and `settings.rs::choice_group`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SegmentedStyle {
+    pub outer_radius: f32,
+    pub inner_radius: f32,
+    pub active_bg: u32,
+    pub active_fg: u32,
+    pub track_bg: u32,
+}
+
+pub fn segmented_style(d: &ResolvedDesign) -> SegmentedStyle {
+    let (outer_radius, inner_radius, use_violet) = match d.families.navcontrols {
+        Variant::Current => (CTRL_H / 2., SEG_INNER_H / 2., false),
+        Variant::A => (CTRL_H / 2., SEG_INNER_H / 2., true),
+        Variant::C => (d.radii.ctrl, (d.radii.ctrl - 2.).max(0.), false),
+        Variant::B | Variant::D => (d.radii.ctrl, (d.radii.ctrl - 2.).max(0.), true),
+    };
+    let (active_bg, active_fg) = if use_violet {
+        (theme::accent(), theme::on(theme::accent()))
+    } else {
+        (theme::text(), theme::bg())
+    };
+    SegmentedStyle {
+        outer_radius,
+        inner_radius,
+        active_bg,
+        active_fg,
+        track_bg: theme::surface(),
+    }
+}
+
+/// Applies the edge-style hairline for neutral structural containers (never opaque colored curves in `V1`–`V4`).
+pub fn apply_surface_rim(d: Div, r: &ResolvedDesign) -> Div {
+    match r.edge_style {
+        EdgeStyle::PureWash | EdgeStyle::ElevatedDot => d.border_1().border_color(theme::rim()),
+        EdgeStyle::NeutralHairline => d.border_1().border_color(rgb(theme::line())),
+        EdgeStyle::SolidFill => d,
+        EdgeStyle::SoftGlowRim => d.border_1().border_color(theme::with_alpha(
+            theme::accent(),
+            (r.max_accent_border_alpha * 255.).round() as u8,
+        )),
+        EdgeStyle::TopSpecular => d.border_1().border_color(theme::rim_strong()),
+    }
+}
+
+/// Applies the edge-style hairline for stateful overlays (`modal_shell`, `drawer_shell`, `toast`, `tooltip_box`).
+pub fn apply_overlay_rim_stateful<E: Styled>(el: E, r: &ResolvedDesign) -> E {
+    match r.edge_style {
+        EdgeStyle::PureWash | EdgeStyle::ElevatedDot => el.border_1().border_color(theme::rim()),
+        EdgeStyle::NeutralHairline => el.border_1().border_color(rgb(theme::line())),
+        EdgeStyle::SolidFill => el,
+        EdgeStyle::SoftGlowRim => el.border_1().border_color(theme::with_alpha(
+            theme::accent(),
+            (r.max_accent_border_alpha * 255.).round() as u8,
+        )),
+        EdgeStyle::TopSpecular => el.border_1().border_color(theme::rim_strong()),
+    }
+}
+
+/// Applies `ControlState` modifiers (`Disabled` dims & clears pointer; `FocusVisible` uses a safe rim).
+fn apply_state<E: Styled>(el: E, state: ControlState, r: &ResolvedDesign) -> E {
+    match state {
+        ControlState::Normal => el.cursor_pointer(),
+        ControlState::Hover => el.cursor_pointer().bg(rgb(theme::hover())),
+        ControlState::Active => el.cursor_pointer().bg(theme::wash_rgba(theme::accent())),
+        ControlState::Disabled => el.opacity(0.45).cursor_default(),
+        ControlState::FocusVisible => el
+            .cursor_pointer()
+            .border_1()
+            .border_color(if r.allows_colored_outer_ring {
+                theme::with_alpha(theme::accent(), (r.max_accent_border_alpha * 255.).round() as u8)
+            } else {
+                theme::rim_strong()
+            }),
+    }
+}
+
+fn button_radius(r: &ResolvedDesign, h: f32) -> f32 {
+    match r.families.buttons {
+        Variant::Current | Variant::A => {
+            if r.radius_scale == 0.0 { 0.0 } else { h / 2. }
+        }
+        Variant::C => r.radii.ctrl,
+        Variant::B | Variant::D => r.radii.btn,
+    }
+}
+
+fn hover_solid(fill: u32, fg: u32) -> u32 {
+    if theme::luminance(fg) < 0.2 {
+        theme::lighten(fill, 0.12)
+    } else {
+        theme::darken(fill, 0.12)
+    }
+}
+
+fn button_colors(tone: ButtonTone) -> (gpui::Rgba, gpui::Rgba, u32, FontWeight) {
+    match tone {
+        ButtonTone::Primary => {
+            let fill = theme::accent();
+            let fg = theme::on(fill);
+            (rgb(fill), rgb(hover_solid(fill, fg)), fg, FontWeight::SEMIBOLD)
+        }
+        ButtonTone::AccentText => (
+            theme::wash_rgba(theme::accent()),
+            rgb(theme::wash()),
+            theme::accent_text(),
+            FontWeight::MEDIUM,
+        ),
+        ButtonTone::Secondary => (
+            rgb(theme::surface()),
+            rgb(theme::hover()),
+            theme::body(),
+            FontWeight::NORMAL,
+        ),
+        ButtonTone::Ghost => (
+            theme::with_alpha(theme::surface(), 0x00),
+            rgb(theme::hover()),
+            theme::muted(),
+            FontWeight::NORMAL,
+        ),
+        ButtonTone::Danger => (
+            theme::wash_rgba(theme::danger()),
+            rgb(theme::danger_wash()),
+            theme::danger_text(),
+            FontWeight::MEDIUM,
+        ),
+        ButtonTone::DangerSolid => {
+            let fill = theme::danger();
+            let fg = theme::on(fill);
+            (rgb(fill), rgb(hover_solid(fill, fg)), fg, FontWeight::SEMIBOLD)
+        }
+    }
 }
 
 /// Standard screen header: `BigShouldersDisplay` ALL-CAPS title with baseline-aligned mono note.
@@ -78,8 +306,11 @@ pub fn section_label(title: impl Into<SharedString>, count: Option<usize>) -> Di
         .flex()
         .items_center()
         .gap(u(8.))
+        .min_w_0()
         .child(
             div()
+                .min_w_0()
+                .truncate()
                 .font_family(fonts::mono())
                 .text_size(u(11.5))
                 .font_weight(FontWeight::MEDIUM)
@@ -89,6 +320,7 @@ pub fn section_label(title: impl Into<SharedString>, count: Option<usize>) -> Di
         .when_some(count, |d, n| {
             d.child(
                 div()
+                    .flex_none()
                     .font_family(fonts::mono())
                     .text_size(u(11.))
                     .text_color(rgb(theme::faint()))
@@ -97,8 +329,9 @@ pub fn section_label(title: impl Into<SharedString>, count: Option<usize>) -> Di
         })
 }
 
-/// Rounded counter pill used in nav badges and list summaries.
+/// Rounded numeric counter pill (`#1 D`: inline numeric counts stay `R_PILL` unless `radius_scale == 0`).
 pub fn badge_count(text: impl Into<SharedString>, accent: bool) -> Div {
+    let r = design::resolved();
     let (bg, fg) = if accent {
         (theme::accent(), theme::on(theme::accent()))
     } else {
@@ -106,25 +339,92 @@ pub fn badge_count(text: impl Into<SharedString>, accent: bool) -> Div {
     };
     div()
         .flex_none()
+        .max_w_full()
         .px(u(8.))
         .py(u(2.))
-        .rounded_full()
+        .rounded(u(r.inline_count_pill_radius))
         .bg(rgb(bg))
         .font_family(fonts::mono())
         .text_size(u(11.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(rgb(fg))
-        .child(text.into())
+        .child(div().min_w_0().truncate().child(text.into()))
 }
 
-/// One-shot command button (`34px` header/toolbar height).
+/// Semantic `4px`-rounded status pill (`#1 D`: `Saved`, `Retry`, `Error`, `Info`, `18+`, `Trusted`).
+#[allow(dead_code)] // Consumed in L5.1.3b composite cards/rows/extensions.
+pub fn status_pill(label: impl Into<SharedString>, tone: StatusTone) -> Div {
+    let r = design::resolved();
+    let (bg, fg) = match tone {
+        StatusTone::Neutral => (theme::with_alpha(theme::text(), 0x14), theme::muted()),
+        StatusTone::Accent => (theme::wash_rgba(theme::accent()), theme::accent_text()),
+        StatusTone::Ok => (theme::wash_rgba(theme::success()), theme::success()),
+        StatusTone::Warn => (theme::wash_rgba(theme::warning()), theme::warning()),
+        StatusTone::Danger => (theme::wash_rgba(theme::danger()), theme::danger_text()),
+        StatusTone::Info => (theme::wash_rgba(theme::info()), theme::info()),
+    };
+    div()
+        .flex_none()
+        .max_w_full()
+        .px(u(6.))
+        .py(u(2.))
+        .rounded(u(r.status_badge_radius))
+        .bg(bg)
+        .font_family(fonts::mono())
+        .text_size(u(10.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(fg))
+        .child(div().min_w_0().truncate().child(label.into()))
+}
+
+/// Thin `3px` progress bar (`frac` clamped safely to `0.0..=1.0`; `NaN`/`Inf` render empty).
+#[allow(dead_code)] // Consumed in L5.1.3b cards and rows.
+pub fn progress_bar(frac: f32, color: u32) -> Div {
+    let r = design::resolved();
+    let pct = if frac.is_finite() { frac.clamp(0., 1.) } else { 0. };
+    let radius = if r.radius_scale == 0.0 { 0.0 } else { 2.0 };
+    div()
+        .w_full()
+        .h(u(3.))
+        .rounded(u(radius))
+        .bg(rgb(theme::hover()))
+        .overflow_hidden()
+        .child(div().h_full().w(gpui::relative(pct)).bg(rgb(color)))
+}
+
+/// One-shot command button (`34px` header/toolbar height, crisp `6px` in default `#5 D`).
 pub fn action_button(id: impl Into<ElementId>, label: impl Into<SharedString>, tone: ButtonTone) -> Stateful<Div> {
-    button_sized(id, label, tone, CTRL_H, 14., 13.)
+    button_sized(id, label, tone, CTRL_H, 14., 13., ControlState::Normal)
 }
 
 /// Compact one-shot button (`28px`, used inside dense cards and the 440px Series panel).
 pub fn action_button_compact(id: impl Into<ElementId>, label: impl Into<SharedString>, tone: ButtonTone) -> Stateful<Div> {
-    button_sized(id, label, tone, BTN_H, 11., 12.)
+    button_sized(id, label, tone, BTN_H, 11., 12., ControlState::Normal)
+}
+
+/// Two-step destructive confirm button (`Danger` wash when idle, solid red `DangerSolid` when armed).
+pub fn confirm_button(
+    id: impl Into<ElementId>,
+    idle_label: impl Into<SharedString>,
+    confirm_label: impl Into<SharedString>,
+    armed: bool,
+) -> Stateful<Div> {
+    let label = if armed { confirm_label.into() } else { idle_label.into() };
+    let tone = if armed { ButtonTone::DangerSolid } else { ButtonTone::Danger };
+    button_sized(id, label, tone, CTRL_H, 14., 13., ControlState::Normal)
+}
+
+/// Compact two-step destructive confirm button (`28px`).
+#[allow(dead_code)] // Consumed in L5.1.3b / L5.1.5a destructive confirms.
+pub fn confirm_button_compact(
+    id: impl Into<ElementId>,
+    idle_label: impl Into<SharedString>,
+    confirm_label: impl Into<SharedString>,
+    armed: bool,
+) -> Stateful<Div> {
+    let label = if armed { confirm_label.into() } else { idle_label.into() };
+    let tone = if armed { ButtonTone::DangerSolid } else { ButtonTone::Danger };
+    button_sized(id, label, tone, BTN_H, 11., 12., ControlState::Normal)
 }
 
 fn button_sized(
@@ -134,54 +434,108 @@ fn button_sized(
     h: f32,
     px_pad: f32,
     font_sz: f32,
+    state: ControlState,
 ) -> Stateful<Div> {
+    let r = design::resolved();
+    let rad = button_radius(&r, h);
+    let (bg, hover_bg, fg, weight) = button_colors(tone);
     let base = div()
         .id(id)
         .flex_none()
+        .max_w_full()
         .h(u(h))
         .px(u(px_pad))
-        .rounded(u(h / 2.))
+        .rounded(u(rad))
+        .bg(bg)
+        .text_color(rgb(fg))
+        .font_family(fonts::sans())
+        .text_size(u(font_sz))
+        .font_weight(weight)
         .flex()
         .items_center()
         .justify_center()
         .gap(u(6.))
-        .font_family(fonts::sans())
-        .text_size(u(font_sz))
-        .cursor_pointer()
-        .child(label.into());
-    match tone {
-        ButtonTone::Primary => base
-            .bg(rgb(theme::accent()))
-            .text_color(rgb(theme::on(theme::accent())))
-            .font_weight(FontWeight::SEMIBOLD)
-            .hover(|s| s.bg(rgb(theme::accent_text()))),
-        ButtonTone::AccentText => base
-            .bg(rgb(theme::surface()))
-            .border_1()
-            .border_color(rgb(theme::accent()))
-            .text_color(rgb(theme::accent_text()))
-            .font_weight(FontWeight::MEDIUM)
-            .hover(|s| s.bg(rgb(theme::wash()))),
-        ButtonTone::Danger => base
-            .bg(rgb(theme::surface()))
-            .border_1()
-            .border_color(rgb(theme::line()))
-            .text_color(rgb(theme::muted()))
-            .hover(|s| {
-                s.bg(rgb(theme::wash()))
-                    .border_color(rgb(theme::accent()))
-                    .text_color(rgb(theme::accent_text()))
-            }),
-        ButtonTone::Secondary => base
-            .bg(rgb(theme::surface()))
-            .border_1()
-            .border_color(rgb(theme::line()))
-            .text_color(rgb(theme::body()))
-            .hover(|s| s.bg(rgb(theme::hover())).text_color(rgb(theme::text()))),
-    }
+        .when(tone == ButtonTone::Secondary && r.edge_style != EdgeStyle::SolidFill, |d| {
+            d.border_1().border_color(if r.edge_style == EdgeStyle::NeutralHairline {
+                rgb(theme::line())
+            } else {
+                theme::rim()
+            })
+        })
+        .when(state != ControlState::Disabled, |d| {
+            d.hover(move |s| {
+                let s = s.bg(hover_bg);
+                if matches!(tone, ButtonTone::Secondary | ButtonTone::Ghost) {
+                    s.text_color(rgb(theme::text()))
+                } else {
+                    s
+                }
+            })
+        })
+        .child(div().min_w_0().truncate().child(label.into()));
+    apply_state(base, state, &r)
 }
 
-/// Toggleable filter chip (`30px`, `IBM Plex Sans`, accent-wash active state).
+/// Square icon-only button (`32×32px`, `6px` radius in default `#5 D`).
+#[allow(dead_code)] // Consumed in L5.1.3b toolbars and panels.
+pub fn icon_button(
+    id: impl Into<ElementId>,
+    icon_path: &'static str,
+    tone: ButtonTone,
+    state: ControlState,
+) -> Stateful<Div> {
+    icon_button_sized(id, icon_path, tone, ICON_BTN_SZ, 15., state)
+}
+
+/// Compact square icon-only button (`28×28px`).
+pub fn icon_button_compact(
+    id: impl Into<ElementId>,
+    icon_path: &'static str,
+    tone: ButtonTone,
+    state: ControlState,
+) -> Stateful<Div> {
+    icon_button_sized(id, icon_path, tone, ICON_BTN_COMPACT_SZ, 13., state)
+}
+
+fn icon_button_sized(
+    id: impl Into<ElementId>,
+    icon_path: &'static str,
+    tone: ButtonTone,
+    size_px: f32,
+    icon_px: f32,
+    state: ControlState,
+) -> Stateful<Div> {
+    let r = design::resolved();
+    let rad = button_radius(&r, size_px);
+    let (bg, hover_bg, fg, _) = button_colors(tone);
+    let base = div()
+        .id(id)
+        .flex_none()
+        .size(u(size_px))
+        .rounded(u(rad))
+        .bg(bg)
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(tone == ButtonTone::Secondary && r.edge_style != EdgeStyle::SolidFill, |d| {
+            d.border_1().border_color(if r.edge_style == EdgeStyle::NeutralHairline {
+                rgb(theme::line())
+            } else {
+                theme::rim()
+            })
+        })
+        .when(state != ControlState::Disabled, |d| d.hover(move |s| s.bg(hover_bg)))
+        .child(
+            gpui::svg()
+                .path(icon_path)
+                .flex_none()
+                .size(u(icon_px))
+                .text_color(rgb(fg)),
+        );
+    apply_state(base, state, &r)
+}
+
+/// Toggleable filter chip (`30px`, borderless `V1` pill wash).
 pub fn filter_chip(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool) -> Stateful<Div> {
     chip_sized(id, label, on, CHIP_H, 12., 12.5)
 }
@@ -199,34 +553,47 @@ fn chip_sized(
     px_pad: f32,
     font_sz: f32,
 ) -> Stateful<Div> {
+    let r = design::resolved();
+    let rad = if r.radius_scale == 0.0 { 0.0 } else { h / 2. };
     div()
         .id(id)
         .flex_none()
+        .max_w_full()
         .h(u(h))
         .px(u(px_pad))
-        .rounded(u(h / 2.))
+        .rounded(u(rad))
         .flex()
         .items_center()
         .gap(u(5.))
-        .border_1()
         .font_family(fonts::sans())
         .text_size(u(font_sz))
         .cursor_pointer()
         .when(on, |d| {
-            d.bg(rgb(theme::wash()))
-                .border_color(rgb(theme::accent()))
+            d.bg(theme::wash_rgba(theme::accent()))
                 .text_color(rgb(theme::accent_text()))
                 .font_weight(FontWeight::MEDIUM)
+                .when(r.allows_colored_outer_ring, |d| {
+                    d.border_1().border_color(theme::with_alpha(
+                        theme::accent(),
+                        (r.max_accent_border_alpha * 255.).round() as u8,
+                    ))
+                })
         })
         .when(!on, |d| {
-            d.border_color(rgb(theme::line()))
-                .text_color(rgb(theme::muted()))
+            d.text_color(rgb(theme::muted()))
+                .when(r.edge_style != EdgeStyle::SolidFill, |d| {
+                    d.border_1().border_color(if r.edge_style == EdgeStyle::NeutralHairline {
+                        rgb(theme::line())
+                    } else {
+                        theme::rim()
+                    })
+                })
                 .hover(|s| s.bg(rgb(theme::hover())).text_color(rgb(theme::text())))
         })
-        .child(label.into())
+        .child(div().min_w_0().truncate().child(label.into()))
 }
 
-/// Scope / navigation tab (`30px`, distinct from `Segmented` white pills and `Filter Chip`s).
+/// Scope / navigation tab (`30px`, `#7 D` soft `8px` surface box + count + `2px` bottom bar).
 pub fn scope_tab(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -254,13 +621,22 @@ fn scope_tab_inner(
     count: Option<usize>,
     on: bool,
 ) -> Stateful<Div> {
+    let r = design::resolved();
+    let rad = match r.families.navcontrols {
+        Variant::A => r.radii.pill,
+        Variant::C => 0.,
+        Variant::Current | Variant::B | Variant::D => r.radii.ctrl,
+    };
+    let use_box = !matches!(r.families.navcontrols, Variant::C);
+    let bottom_bar = r.scope_tab_bottom_bar || r.families.navcontrols == Variant::C;
     div()
         .id(id)
         .relative()
         .flex_none()
+        .max_w_full()
         .h(u(CHIP_H))
         .px(u(12.))
-        .rounded(u(10.))
+        .rounded(u(rad))
         .flex()
         .items_center()
         .gap(u(6.))
@@ -268,9 +644,15 @@ fn scope_tab_inner(
         .text_size(u(12.5))
         .cursor_pointer()
         .when(on, |d| {
-            d.bg(rgb(theme::surface()))
-                .text_color(rgb(theme::text()))
+            d.text_color(rgb(theme::text()))
                 .font_weight(FontWeight::SEMIBOLD)
+                .when(use_box, |d| {
+                    d.bg(rgb(if r.families.navcontrols == Variant::A {
+                        theme::wash()
+                    } else {
+                        theme::surface()
+                    }))
+                })
         })
         .when(!on, |d| {
             d.text_color(rgb(theme::muted()))
@@ -285,17 +667,18 @@ fn scope_tab_inner(
                     .text_color(rgb(if on { theme::accent_text() } else { theme::faint() })),
             )
         })
-        .child(label)
+        .child(div().min_w_0().truncate().child(label))
         .when_some(count, |d, n| {
             d.child(
                 div()
+                    .flex_none()
                     .font_family(fonts::mono())
                     .text_size(u(11.))
                     .text_color(rgb(if on { theme::accent_text() } else { theme::faint() }))
                     .child(n.to_string()),
             )
         })
-        .when(on, |d| {
+        .when(on && bottom_bar, |d| {
             d.child(
                 div()
                     .absolute()
@@ -309,12 +692,19 @@ fn scope_tab_inner(
         })
 }
 
-/// Standard pill toggle switch (`36×20px` track + `14px` thumb) for true On/Off booleans.
+/// Toggle switch (`#6 A` default `36×20px` flat pill; adapts to `B` `42×24` check / `C` ON/OFF / `D` `38×22`).
 pub fn toggle_switch(id: impl Into<ElementId>, on: bool, label: Option<SharedString>) -> Stateful<Div> {
+    let r = design::resolved();
+    let (tw, th, knob, show_check, show_state_text) = match r.families.toggles {
+        Variant::B => (42., 24., 18., true, false),
+        Variant::C => (SWITCH_W, SWITCH_H, 14., false, true),
+        Variant::D => (38., 22., 16., true, false),
+        Variant::Current | Variant::A => (SWITCH_W, SWITCH_H, 14., false, false),
+    };
     let track = div()
         .flex_none()
-        .w(u(SWITCH_W))
-        .h(u(SWITCH_H))
+        .w(u(tw))
+        .h(u(th))
         .p(u(3.))
         .rounded_full()
         .flex()
@@ -324,20 +714,36 @@ pub fn toggle_switch(id: impl Into<ElementId>, on: bool, label: Option<SharedStr
             d.justify_start()
                 .bg(rgb(theme::surface()))
                 .border_1()
-                .border_color(rgb(theme::line()))
+                .border_color(if r.edge_style == EdgeStyle::NeutralHairline {
+                    rgb(theme::line())
+                } else {
+                    theme::rim_strong()
+                })
         })
         .child(
             div()
-                .size(u(14.))
+                .size(u(knob))
                 .rounded_full()
-                .bg(rgb(if on { theme::on(theme::accent()) } else { theme::muted() })),
+                .bg(rgb(if on { theme::on(theme::accent()) } else { theme::muted() }))
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(on && show_check, |d| {
+                    d.child(
+                        gpui::svg()
+                            .path("icons/check.svg")
+                            .size(u((knob - 5.).max(8.)))
+                            .text_color(rgb(theme::accent())),
+                    )
+                }),
         );
     div()
         .id(id)
         .flex_none()
+        .max_w_full()
         .h(u(CTRL_H))
         .px(u(8.))
-        .rounded(u(10.))
+        .rounded(u(r.radii.ctrl))
         .flex()
         .items_center()
         .gap(u(8.))
@@ -346,53 +752,486 @@ pub fn toggle_switch(id: impl Into<ElementId>, on: bool, label: Option<SharedStr
         .when_some(label, |d, text| {
             d.child(
                 div()
+                    .min_w_0()
+                    .truncate()
                     .font_family(fonts::sans())
                     .text_size(u(12.5))
                     .text_color(rgb(if on { theme::text() } else { theme::muted() }))
                     .child(text),
             )
         })
+        .when(show_state_text, |d| {
+            d.child(
+                div()
+                    .flex_none()
+                    .font_family(fonts::mono())
+                    .text_size(u(10.5))
+                    .text_color(rgb(if on { theme::accent_text() } else { theme::faint() }))
+                    .child(if on { "ON" } else { "OFF" }),
+            )
+        })
         .child(track)
 }
 
-/// Primary or outlined rounded action pill (`44px` hero height).
+/// Unified `16×16` rounded checkbox (`#6 A`).
+#[allow(dead_code)] // Consumed in L5.1.3b lists and filter drawers.
+pub fn checkbox(on: bool, state: ControlState) -> Div {
+    let r = design::resolved();
+    let base = div()
+        .flex_none()
+        .size(u(16.))
+        .rounded(u(r.radii.badge))
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(on, |d| {
+            d.bg(rgb(theme::accent())).child(
+                gpui::svg()
+                    .path("icons/check.svg")
+                    .size(u(11.))
+                    .text_color(rgb(theme::on(theme::accent()))),
+            )
+        })
+        .when(!on, |d| {
+            d.bg(rgb(theme::surface()))
+                .border_1()
+                .border_color(if r.edge_style == EdgeStyle::NeutralHairline {
+                    rgb(theme::line())
+                } else {
+                    theme::rim_strong()
+                })
+        });
+    apply_state(base, state, &r)
+}
+
+/// Unified `16×16` circular radio button (`#6 A`).
+#[allow(dead_code)] // Consumed in L5.1.3b settings and modal pickers.
+pub fn radio(on: bool, state: ControlState) -> Div {
+    let r = design::resolved();
+    let base = div()
+        .flex_none()
+        .size(u(16.))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(on, |d| {
+            d.bg(theme::wash_rgba(theme::accent()))
+                .when(r.allows_colored_outer_ring, |d| {
+                    d.border_1().border_color(theme::with_alpha(
+                        theme::accent(),
+                        (r.max_accent_border_alpha * 255.).round() as u8,
+                    ))
+                })
+                .child(div().size(u(8.)).rounded_full().bg(rgb(theme::accent())))
+        })
+        .when(!on, |d| {
+            d.bg(rgb(theme::surface()))
+                .border_1()
+                .border_color(if r.edge_style == EdgeStyle::NeutralHairline {
+                    rgb(theme::line())
+                } else {
+                    theme::rim_strong()
+                })
+        });
+    apply_state(base, state, &r)
+}
+
+/// Clickable row pairing a unified `16×16` checkbox with a truncated label and optional sublabel.
+#[allow(dead_code)] // Consumed in L5.1.3b dialogs and filter views.
+pub fn checkbox_row(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    sublabel: Option<SharedString>,
+    on: bool,
+    state: ControlState,
+) -> Stateful<Div> {
+    let r = design::resolved();
+    let base = div()
+        .id(id)
+        .w_full()
+        .min_w_0()
+        .px(u(8.))
+        .py(u(6.))
+        .rounded(u(r.radii.btn))
+        .flex()
+        .items_center()
+        .gap(u(10.))
+        .when(state != ControlState::Disabled, |d| d.hover(|s| s.bg(rgb(theme::hover()))))
+        .child(checkbox(on, state))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(u(1.))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(fonts::sans())
+                        .text_size(u(13.))
+                        .text_color(rgb(if on { theme::text() } else { theme::body() }))
+                        .child(label.into()),
+                )
+                .when_some(sublabel, |d, sub| {
+                    d.child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(u(11.5))
+                            .text_color(rgb(theme::muted()))
+                            .child(sub),
+                    )
+                }),
+        );
+    apply_state(base, state, &r)
+}
+
+/// Primary or outlined hero action button (honors §4D Rule 3 `hero_cta_shape`: `Crisp6px` default vs `FullPill`).
 pub fn pill(id: &'static str, label: impl Into<SharedString>, primary: bool) -> Stateful<Div> {
+    let r = design::resolved();
     let d = div()
         .id(id)
+        .max_w_full()
         .h(u(PILL_H))
         .px(u(20.))
-        .rounded(u(PILL_H / 2.))
+        .rounded(u(r.hero_cta_radius))
         .flex()
         .items_center()
         .gap_3()
         .cursor_pointer()
-        .child(label.into());
+        .child(div().min_w_0().truncate().child(label.into()));
     if primary {
         d.bg(rgb(theme::accent()))
             .text_color(rgb(theme::on(theme::accent())))
             .font_weight(FontWeight::SEMIBOLD)
             .hover(|s| s.bg(rgb(theme::accent_text())))
     } else {
-        d.border_1()
-            .border_color(rgb(theme::line()))
+        d.bg(rgb(theme::surface()))
+            .when(r.edge_style != EdgeStyle::SolidFill, |d| {
+                d.border_1().border_color(if r.edge_style == EdgeStyle::NeutralHairline {
+                    rgb(theme::line())
+                } else {
+                    theme::rim()
+                })
+            })
             .hover(|s| s.bg(rgb(theme::hover())))
     }
 }
 
 /// Standard monospace keyboard shortcut cap (`Ctrl K`, `Esc`, etc.).
 pub fn kbd(label: impl Into<SharedString>) -> Div {
+    let r = design::resolved();
+    let rad = if r.radius_scale == 0.0 { 0.0 } else { (5.0 * r.radius_scale).clamp(2.0, 8.0) };
     div()
         .flex_none()
+        .max_w_full()
         .font_family(fonts::mono())
         .text_size(u(11.5))
         .px(u(7.))
         .py(u(2.))
-        .rounded(u(5.))
+        .rounded(u(rad))
         .bg(rgb(theme::hover()))
-        .border_1()
-        .border_color(rgb(theme::line()))
+        .when(r.edge_style != EdgeStyle::SolidFill, |d| {
+            d.border_1().border_color(if r.edge_style == EdgeStyle::NeutralHairline {
+                rgb(theme::line())
+            } else {
+                theme::rim()
+            })
+        })
         .text_color(rgb(theme::text()))
-        .child(label.into())
+        .child(div().min_w_0().truncate().child(label.into()))
+}
+
+/// Shared tooltip surface (deduplicates `main.rs` and `sidebar.rs` `Tip`).
+pub fn tooltip_box(label: impl Into<SharedString>) -> Div {
+    let r = design::resolved();
+    apply_surface_rim(
+        div()
+            .px(u(8.))
+            .py(u(4.))
+            .rounded(u(r.radii.btn))
+            .bg(rgb(theme::surface()))
+            .shadow_md()
+            .text_size(u(12.))
+            .text_color(rgb(theme::text()))
+            .child(label.into()),
+        &r,
+    )
+}
+
+/// Dimmed full-window backdrop for modal dialogs (`#16 D`).
+pub fn modal_backdrop(id: impl Into<ElementId>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .absolute()
+        .inset_0()
+        .bg(theme::scrim(0x8C))
+        .flex()
+        .items_center()
+        .justify_center()
+        .p(u(20.))
+        .occlude()
+}
+
+/// Cohesive `12px` neutral-rimmed modal container (`#16 D`).
+pub fn modal_shell(id: impl Into<ElementId>, width_px: f32) -> Stateful<Div> {
+    let r = design::resolved();
+    apply_overlay_rim_stateful(
+        div()
+            .id(id)
+            .w(u(width_px))
+            .max_w_full()
+            .max_h_full()
+            .overflow_y_scroll()
+            .p(u(20.))
+            .rounded(u(r.radii.card))
+            .bg(rgb(theme::surface()))
+            .shadow_lg()
+            .occlude()
+            .flex()
+            .flex_col()
+            .gap(u(12.)),
+        &r,
+    )
+}
+
+/// Non-blocking right-anchored sheet drawer (`#16 D`).
+#[allow(dead_code)] // Consumed in L5.1.3b / L5.1.6b drawers.
+pub fn drawer_shell(id: impl Into<ElementId>, width_px: f32) -> Stateful<Div> {
+    let r = design::resolved();
+    div()
+        .id(id)
+        .h_full()
+        .w(u(width_px))
+        .max_w_full()
+        .bg(rgb(theme::panel_bg()))
+        .when(r.edge_style != EdgeStyle::SolidFill, |d| {
+            d.border_l_1().border_color(if r.edge_style == EdgeStyle::NeutralHairline {
+                rgb(theme::line())
+            } else {
+                theme::rim()
+            })
+        })
+        .shadow_lg()
+        .occlude()
+        .flex()
+        .flex_col()
+}
+
+/// Compact `8px` context menu container (`#16 D`).
+#[allow(dead_code)] // Consumed in L5.1.3b context menus.
+pub fn context_menu_shell(id: impl Into<ElementId>) -> Stateful<Div> {
+    let r = design::resolved();
+    apply_overlay_rim_stateful(
+        div()
+            .id(id)
+            .p(u(4.))
+            .rounded(u(r.radii.ctrl))
+            .bg(rgb(theme::surface()))
+            .shadow_lg()
+            .occlude()
+            .flex()
+            .flex_col()
+            .gap(u(1.)),
+        &r,
+    )
+}
+
+/// Compact `28px` context menu item with optional leading SVG and trailing shortcut hint (`#16 D`).
+#[allow(dead_code)] // Consumed in L5.1.3b context menus.
+pub fn context_menu_item(
+    id: impl Into<ElementId>,
+    icon_path: Option<&'static str>,
+    label: impl Into<SharedString>,
+    hint: Option<SharedString>,
+    danger: bool,
+) -> Stateful<Div> {
+    let r = design::resolved();
+    let fg = if danger { theme::danger_text() } else { theme::body() };
+    let hover_bg = if danger { theme::wash_rgba(theme::danger()) } else { rgb(theme::hover()) };
+    let hover_fg = if danger { theme::danger_text() } else { theme::text() };
+    div()
+        .id(id)
+        .w_full()
+        .min_w_0()
+        .h(u(CONTEXT_ITEM_H))
+        .px(u(8.))
+        .rounded(u(r.radii.btn))
+        .flex()
+        .items_center()
+        .gap(u(8.))
+        .cursor_pointer()
+        .font_family(fonts::sans())
+        .text_size(u(12.5))
+        .text_color(rgb(fg))
+        .hover(move |s| s.bg(hover_bg).text_color(rgb(hover_fg)))
+        .when_some(icon_path, |d, path| {
+            d.child(gpui::svg().path(path).flex_none().size(u(14.)).text_color(rgb(fg)))
+        })
+        .child(div().flex_1().min_w_0().truncate().child(label.into()))
+        .when_some(hint, |d, h| {
+            d.child(
+                div()
+                    .flex_none()
+                    .font_family(fonts::mono())
+                    .text_size(u(11.))
+                    .text_color(rgb(theme::faint()))
+                    .child(h),
+            )
+        })
+}
+
+/// Status-coded toast banner with optional animated countdown bar (`#15 D`).
+pub fn toast(
+    id: impl Into<ElementId>,
+    message: impl Into<SharedString>,
+    tone: ToastTone,
+    countdown: Option<(SharedString, Duration)>,
+    action: Option<AnyElement>,
+    dismiss: Option<AnyElement>,
+) -> Stateful<Div> {
+    let r = design::resolved();
+    let (bg, bar_color) = match tone {
+        ToastTone::Neutral => (theme::surface(), theme::accent()),
+        ToastTone::Ok => (theme::success_wash(), theme::success()),
+        ToastTone::Warn => (theme::warning_wash(), theme::warning()),
+        ToastTone::Error => (theme::danger_wash(), theme::danger()),
+        ToastTone::Info => (theme::info_wash(), theme::info()),
+    };
+    let bar_radius = if r.radius_scale == 0.0 { 0.0 } else { 2.0 };
+    apply_overlay_rim_stateful(
+        div()
+            .id(id)
+            .max_w(u(440.))
+            .rounded(u(r.radii.ctrl))
+            .bg(rgb(bg))
+            .shadow_lg()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .px(u(14.))
+                    .py(u(10.))
+                    .flex()
+                    .items_center()
+                    .gap(u(10.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(u(12.5))
+                            .text_color(rgb(theme::body()))
+                            .child(message.into()),
+                    )
+                    .children(action)
+                    .children(dismiss),
+            )
+            .when_some(countdown, |d, (anim_id, dur)| {
+                d.child(
+                    div()
+                        .w_full()
+                        .h(u(3.))
+                        .bg(theme::with_alpha(theme::text(), 0x10))
+                        .child(
+                            div()
+                                .h_full()
+                                .rounded(u(bar_radius))
+                                .bg(rgb(bar_color))
+                                .with_animation(anim_id, Animation::new(dur), |bar, t| {
+                                    bar.w(gpui::relative((1. - t).clamp(0., 1.)))
+                                }),
+                        ),
+                )
+            }),
+        &r,
+    )
+}
+
+/// Undo banner matching `#15 D` (clean `6px` `Undo` wash button, `icons/close.svg`, optional countdown bar).
+pub fn undo_banner(
+    id_prefix: &'static str,
+    message: impl Into<SharedString>,
+    countdown: Option<(SharedString, Duration)>,
+    undo_btn: AnyElement,
+    dismiss_btn: AnyElement,
+) -> Stateful<Div> {
+    let r = design::resolved();
+    let rad = r.radii.ctrl;
+    apply_overlay_rim_stateful(
+        div()
+            .id(SharedString::from(format!("{id_prefix}-undo-banner")))
+            .w_full()
+            .rounded(u(rad))
+            .bg(rgb(theme::surface()))
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .px(u(14.))
+                    .py(u(9.))
+                    .flex()
+                    .items_center()
+                    .gap(u(10.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(u(13.))
+                            .text_color(rgb(theme::body()))
+                            .child(message.into()),
+                    )
+                    .child(undo_btn)
+                    .child(dismiss_btn),
+            )
+            .when_some(countdown, |d, (anim_id, dur)| {
+                d.child(
+                    div()
+                        .w_full()
+                        .h(u(3.))
+                        .bg(theme::with_alpha(theme::text(), 0x10))
+                        .child(
+                            div()
+                                .h_full()
+                                .bg(rgb(theme::accent()))
+                                .with_animation(anim_id, Animation::new(dur), |bar, t| {
+                                    bar.w(gpui::relative((1. - t).clamp(0., 1.)))
+                                }),
+                        ),
+                )
+            }),
+        &r,
+    )
+}
+
+/// Floating `12px` neutral-shadow bulk action dock (`#15 D`).
+pub fn bulk_dock(id: impl Into<ElementId>) -> Stateful<Div> {
+    let r = design::resolved();
+    let rad = match r.families.bulk_undo {
+        Variant::A => r.radii.pill,
+        _ => r.radii.card,
+    };
+    apply_overlay_rim_stateful(
+        div()
+            .id(id)
+            .relative()
+            .occlude()
+            .max_w_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(u(8.))
+            .px(u(12.))
+            .py(u(8.))
+            .rounded(u(rad))
+            .bg(rgb(theme::surface()))
+            .shadow_lg(),
+        &r,
+    )
 }
 
 /// Standard centered empty-state card used across Browse, Search, Queue, and Downloaded views.
@@ -402,31 +1241,28 @@ pub fn empty_state(
     body: impl Into<SharedString>,
     action: Option<AnyElement>,
 ) -> Div {
+    let r = design::resolved();
     div()
         .w_full()
         .pt(u(48.))
         .flex()
         .justify_center()
-        .child(
+        .child(apply_surface_rim(
             div()
                 .w(u(460.))
                 .max_w_full()
                 .p(u(28.))
-                .rounded(u(POPOVER_RADIUS))
+                .rounded(u(r.radii.card))
                 .bg(rgb(theme::surface()))
-                .border_1()
-                .border_color(rgb(theme::border()))
                 .flex()
                 .flex_col()
                 .items_center()
                 .gap(u(12.))
-                .child(
+                .child(apply_surface_rim(
                     div()
                         .size(u(44.))
-                        .rounded(u(CARD_RADIUS))
+                        .rounded(u(r.radii.card))
                         .bg(rgb(theme::bg()))
-                        .border_1()
-                        .border_color(rgb(theme::line()))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -436,7 +1272,8 @@ pub fn empty_state(
                                 .size(u(20.))
                                 .text_color(rgb(theme::accent_text())),
                         ),
-                )
+                    &r,
+                ))
                 .child(
                     div()
                         .text_size(u(16.))
@@ -452,21 +1289,100 @@ pub fn empty_state(
                         .child(body.into()),
                 )
                 .when_some(action, |d, el| d.child(div().pt(u(4.)).child(el))),
-        )
+            &r,
+        ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::design::{BadgeShape, DesignOverrides, DesignSpec, FamilyVariants, HeroCtaShape};
 
     #[test]
     #[allow(clippy::assertions_on_constants, reason = "guards layout token invariants")]
     fn brand_and_layout_tokens_are_sane() {
         assert_eq!(APP_NAME, "KuroYomi");
         assert_eq!(APP_NAME_UPPER, "KUROYOMI");
+        assert_eq!((R_BADGE, R_BTN, R_CTRL, R_CARD, R_PILL), (4., 6., 8., 12., 999.));
         assert!(PAGE_PAD > PANEL_PAD);
         assert!(PILL_H > CTRL_H && CTRL_H > CHIP_H && CHIP_H >= BTN_H && BTN_H >= COMPACT_H);
         assert_eq!(SEG_INNER_H + 8., CTRL_H);
         assert!(SWITCH_W > SWITCH_H);
+        assert_eq!(CONFIRM_FOR, Duration::from_secs(4));
+        assert_eq!(CONTEXT_ITEM_H, 28.);
+    }
+
+    #[test]
+    fn shortcut_labels_avoid_missing_shift_and_return_glyphs() {
+        assert_eq!(
+            shortcut_label_for(&[ShortcutMod::CmdOrCtrl, ShortcutMod::Shift], "F", false),
+            "Ctrl Shift F"
+        );
+        assert_eq!(
+            shortcut_label_for(&[ShortcutMod::CmdOrCtrl, ShortcutMod::Shift], "F", true),
+            "⌘ Shift F"
+        );
+        assert_eq!(
+            shortcut_label_for(&[ShortcutMod::Alt], "Left", false),
+            "Alt Left"
+        );
+        assert_eq!(
+            shortcut_label_for(&[ShortcutMod::Alt], "Left", true),
+            "Option Left"
+        );
+        assert!(!shortcut_enter().contains('⏎'));
+    }
+
+    #[test]
+    fn segmented_and_button_styles_follow_design_spec() {
+        let def = DesignSpec::default().resolve();
+        let seg_def = segmented_style(&def);
+        assert_eq!(seg_def.outer_radius, 8.);
+        assert_eq!(seg_def.inner_radius, 6.);
+        assert_eq!(seg_def.active_bg, theme::accent());
+        assert_eq!(seg_def.active_fg, theme::on(theme::accent()));
+        assert_eq!(button_radius(&def, CTRL_H), 6.);
+        assert_eq!(def.hero_cta_radius, 6.);
+        assert_eq!(def.status_badge_radius, 4.);
+
+        let cur = DesignSpec {
+            families: FamilyVariants {
+                navcontrols: Variant::Current,
+                buttons: Variant::Current,
+                ..Default::default()
+            },
+            overrides: DesignOverrides {
+                hero_cta_shape: HeroCtaShape::FullPill,
+                badge_shape: BadgeShape::FullPill,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .resolve();
+        let seg_cur = segmented_style(&cur);
+        assert_eq!(seg_cur.outer_radius, CTRL_H / 2.);
+        assert_eq!(seg_cur.active_bg, theme::text());
+        assert_eq!(seg_cur.active_fg, theme::bg());
+        assert_eq!(button_radius(&cur, CTRL_H), CTRL_H / 2.);
+        assert_eq!(cur.hero_cta_radius, 999.);
+        assert_eq!(cur.status_badge_radius, 999.);
+
+        // V1 Danger fill vs DangerText contrast stays >= 4.5:1, and solid hover improves contrast across all 13 themes.
+        let (_, _, danger_fg, _) = button_colors(ButtonTone::Danger);
+        assert!(theme::contrast_ratio(danger_fg, theme::danger_wash()) >= 4.5);
+        let (_, _, solid_fg, _) = button_colors(ButtonTone::DangerSolid);
+        assert!(theme::contrast_ratio(solid_fg, theme::danger()) >= 4.5);
+        for t in theme::THEMES {
+            let p_fg = theme::on(t.accent);
+            let p_hover = hover_solid(t.accent, p_fg);
+            assert!(
+                theme::contrast_ratio(p_fg, p_hover) >= 4.5,
+                "Primary hover failed WCAG 4.5:1 on theme {} ({:.2})",
+                t.id,
+                theme::contrast_ratio(p_fg, p_hover)
+            );
+        }
+        let red_fg = theme::on(0xDC2626);
+        assert!(theme::contrast_ratio(red_fg, hover_solid(0xDC2626, red_fg)) >= 4.5);
     }
 }

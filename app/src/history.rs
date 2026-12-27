@@ -17,11 +17,11 @@ use gpui::{
 use std::sync::Arc;
 use std::collections::{HashMap, HashSet};
 use crate::catalog::{chip, small_button};
-use std::time::{Duration, Instant};
+use crate::ui::CONFIRM_FOR;
+use std::time::Instant;
 
 const PAD: f32 = crate::ui::PAGE_PAD;
 const GAP: f32 = 24.;
-const CONFIRM_FOR: Duration = Duration::from_secs(4);
 
 #[derive(Clone, Copy)]
 enum Item {
@@ -940,12 +940,11 @@ impl Render for History {
                                     cx.notify();
                                 })))
                             .when(!self.selecting || !self.selected.is_empty(), |d| d.child(
-                                crate::ui::action_button(
+                                crate::ui::confirm_button(
                                     "clear-history",
-                                    if confirming { "Click again" }
-                                    else if self.selecting { "Delete selected" }
-                                    else { "Clear all" },
-                                    if confirming { crate::ui::ButtonTone::Primary } else { crate::ui::ButtonTone::Danger },
+                                    if self.selecting { "Delete selected" } else { "Clear all" },
+                                    "Click again",
+                                    confirming,
                                 )
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     if this.confirm_clear.take().is_some_and(|t| t.elapsed() <= CONFIRM_FOR) {

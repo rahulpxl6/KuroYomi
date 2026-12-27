@@ -57,10 +57,11 @@ impl Segmented {
         self.began.set(Some(began));
         // Scrolling back into view restarts animations, so a finished slide has no starting point.
         let origin = self.from.filter(|_| began.elapsed() < MOVE);
+        let style = crate::ui::segmented_style(&crate::design::resolved());
         let indicator = measured.then(|| {
             let to = spots[self.selected.min(spots.len() - 1)];
             let from = origin.unwrap_or(to);
-            div().absolute().top_0().bottom_0().rounded(u(crate::ui::SEG_INNER_H / 2.)).bg(rgb(theme::text())).with_animation(
+            div().absolute().top_0().bottom_0().rounded(u(style.inner_radius)).bg(rgb(style.active_bg)).with_animation(
                 SharedString::from(format!("{id}-slide-{}", self.moves)),
                 Animation::new(MOVE).with_easing(gpui::ease_out_quint()),
                 move |d, t| d.left(px(from.0 + (to.0 - from.0) * t)).w(px(from.1 + (to.1 - from.1) * t)),
@@ -79,25 +80,26 @@ impl Segmented {
                 .id(SharedString::from(format!("{id}-option-{i}")))
                 .h(u(crate::ui::SEG_INNER_H))
                 .px(u(12.))
-                .rounded(u(crate::ui::SEG_INNER_H / 2.))
+                .rounded(u(style.inner_radius))
                 .flex()
                 .items_center()
                 .flex_none()
+                .max_w_full()
                 .font_family(crate::fonts::sans())
                 .text_size(u(12.5))
                 .cursor_pointer()
                 .when(on, |d| d.font_weight(FontWeight::SEMIBOLD))
                 // Until the first layout is measured, the chosen option paints its own highlight.
-                .when(on && !measured, |d| d.bg(rgb(theme::text())).text_color(rgb(theme::bg())))
+                .when(on && !measured, |d| d.bg(rgb(style.active_bg)).text_color(rgb(style.active_fg)))
                 .when(!on, |d| d.text_color(rgb(theme::muted())).hover(|s| s.text_color(rgb(theme::text()))))
-                .child(label.clone())
+                .child(div().min_w_0().truncate().child(label.clone()))
                 .when(!on, |d| d.on_click(move |_, window, cx| on_pick(&i, window, cx)));
             match (slide, spots.get(i).copied()) {
                 (Some(slide), Some((x, w))) => item
                     .with_animation(SharedString::from(format!("{id}-label-{i}-{}", self.moves)), Animation::new(MOVE).with_easing(gpui::ease_out_quint()), move |d, t| {
                         let (left, width) = slide(t);
                         let middle = x + w / 2.;
-                        if middle > left && middle < left + width { d.text_color(rgb(theme::bg())) } else { d.text_color(rgb(if on { theme::text() } else { theme::muted() })) }
+                        if middle > left && middle < left + width { d.text_color(rgb(style.active_fg)) } else { d.text_color(rgb(if on { theme::text() } else { theme::muted() })) }
                     })
                     .into_any_element(),
                 _ => item.into_any_element(),
@@ -105,7 +107,17 @@ impl Segmented {
         });
         let store = self.spots.clone();
         let has_indicator = indicator.is_some();
-        div().flex_none().p(u(3.)).rounded(u(crate::ui::CTRL_H / 2.)).bg(rgb(theme::surface())).border_1().border_color(rgb(theme::rule())).child(
+        let d = crate::design::resolved();
+        crate::ui::apply_surface_rim(
+            div()
+                .flex_none()
+                .max_w_full()
+                .p(u(3.))
+                .rounded(u(style.outer_radius))
+                .bg(rgb(style.track_bg)),
+            &d,
+        )
+        .child(
             div()
                 .relative()
                 .flex()

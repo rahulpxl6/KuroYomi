@@ -90,25 +90,27 @@ impl Root {
             hint: s.lang.clone(),
             go: Go::Source(s.id.clone()),
         }));
+        let cmd = |k: &str| crate::ui::shortcut_label(&[crate::ui::ShortcutMod::CmdOrCtrl], k);
+        let cmd_shift = |k: &str| crate::ui::shortcut_label(&[crate::ui::ShortcutMod::CmdOrCtrl, crate::ui::ShortcutMod::Shift], k);
         let pages = [
-            ("Library", Go::Tab(Tab::Library), ""),
-            ("Updates", Go::Tab(Tab::Updates), ""),
-            ("Feed", Go::Tab(Tab::Feed), if cfg!(target_os = "macos") { "⌘9" } else { "Ctrl 9" }),
-            ("Global search", Go::Tab(Tab::Search), if cfg!(target_os = "macos") { "⌘⇧F" } else { "Ctrl Shift F" }),
-            ("Statistics", Go::Tab(Tab::Stats), if cfg!(target_os = "macos") { "⌘8" } else { "Ctrl 8" }),
-            ("History", Go::Tab(Tab::History), ""),
-            ("Downloaded", Go::Tab(Tab::Saved), ""),
-            ("Downloads", Go::Tab(Tab::Downloads), ""),
-            ("Extensions", Go::Tab(Tab::Extensions), ""),
-            ("Settings", Go::Tab(Tab::Settings), if cfg!(target_os = "macos") { "⌘," } else { "Ctrl ," }),
-            ("Keyboard shortcuts", Go::Shortcuts, if cfg!(target_os = "macos") { "⌘/" } else { "Ctrl /" }),
-            ("Toggle Incognito", Go::ToggleIncognito, if store.prefs().incognito { "ON" } else { "OFF" }),
-            ("Refresh library", Go::RefreshLibrary, ""),
-            ("Random series", Go::RandomSeries, ""),
-            ("Open data folder", Go::OpenDataFolder, ""),
-            ("Sync now", Go::Sync, "SyncYomi"),
+            ("Library", Go::Tab(Tab::Library), String::new()),
+            ("Updates", Go::Tab(Tab::Updates), String::new()),
+            ("Feed", Go::Tab(Tab::Feed), cmd("9")),
+            ("Global search", Go::Tab(Tab::Search), cmd_shift("F")),
+            ("Statistics", Go::Tab(Tab::Stats), cmd("8")),
+            ("History", Go::Tab(Tab::History), String::new()),
+            ("Downloaded", Go::Tab(Tab::Saved), String::new()),
+            ("Downloads", Go::Tab(Tab::Downloads), String::new()),
+            ("Extensions", Go::Tab(Tab::Extensions), String::new()),
+            ("Settings", Go::Tab(Tab::Settings), cmd(",")),
+            ("Keyboard shortcuts", Go::Shortcuts, cmd("/")),
+            ("Toggle Incognito", Go::ToggleIncognito, if store.prefs().incognito { "ON" } else { "OFF" }.into()),
+            ("Refresh library", Go::RefreshLibrary, String::new()),
+            ("Random series", Go::RandomSeries, String::new()),
+            ("Open data folder", Go::OpenDataFolder, String::new()),
+            ("Sync now", Go::Sync, "SyncYomi".into()),
         ];
-        out.extend(pages.into_iter().filter(|(l, _, _)| hit(l)).map(|(l, go, hint)| Entry { group: "GO TO", label: l.into(), hint: hint.into(), go }));
+        out.extend(pages.into_iter().filter(|(l, _, _)| hit(l)).map(|(l, go, hint)| Entry { group: "GO TO", label: l.into(), hint, go }));
         if !q.is_empty() || hit("theme") {
             for t in theme::THEMES {
                 let label = format!("Switch theme: {}", t.name);
@@ -119,7 +121,7 @@ impl Root {
         }
         if !query.is_empty() {
             let name = self.browse.read(cx).source_id().and_then(|id| self.registry.read(cx).source(id)).map(|s| s.name);
-            out.push(Entry { group: "SEARCH", label: format!("Search every source for “{query}”"), hint: if cfg!(target_os = "macos") { "⏎" } else { "Enter" }.into(), go: Go::SearchAll(query.clone()) });
+            out.push(Entry { group: "SEARCH", label: format!("Search every source for “{query}”"), hint: crate::ui::shortcut_enter().into(), go: Go::SearchAll(query.clone()) });
             if let Some(name) = name {
                 out.push(Entry { group: "SEARCH", label: format!("Search {name} for “{query}”"), hint: String::new(), go: Go::Search(query) });
             }

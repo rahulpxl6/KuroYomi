@@ -231,16 +231,7 @@ pub(crate) struct Tip(pub SharedString);
 
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px(u(8.))
-            .py(u(4.))
-            .rounded(u(6.))
-            .bg(rgb(theme::surface()))
-            .border_1()
-            .border_color(rgb(theme::line()))
-            .text_size(u(12.))
-            .text_color(rgb(theme::text()))
-            .child(self.0.clone())
+        ui::tooltip_box(self.0.clone())
     }
 }
 
@@ -286,49 +277,26 @@ pub(crate) fn history_undo_banner(
         format!("Cleared {count} series from history.")
     };
     let undo_store = store.clone();
-    div()
-        .px(u(14.))
-        .py(u(10.))
-        .rounded(u(10.))
-        .border_1()
-        .border_color(rgb(theme::line()))
-        .bg(rgb(theme::surface()))
-        .flex()
-        .items_center()
-        .gap(u(12.))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_size(u(13.))
-                .text_color(rgb(theme::body()))
-                .child(message),
-        )
-        .child(
-            catalog::small_button(format!("{id_prefix}-undo"), "Undo", true).on_click(
-                move |_, _, cx| {
-                    undo_store.update(cx, |s, cx| s.undo_history(cx));
-                },
-            ),
-        )
-        .child(
-            div()
-                .id(format!("{id_prefix}-dismiss"))
-                .flex_none()
-                .size(u(24.))
-                .rounded(u(12.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .text_color(rgb(theme::muted()))
-                .hover(|s| s.bg(rgb(theme::hover())).text_color(rgb(theme::text())))
-                .child(gpui::svg().path("icons/win-close.svg").size(u(12.)).text_color(rgb(theme::muted())))
-                .on_click(move |_, _, cx| {
-                    store.update(cx, |s, cx| s.dismiss_history_undo(cx));
-                }),
-        )
-        .into_any_element()
+    let undo_btn = ui::action_button_compact(
+        format!("{id_prefix}-undo"),
+        "Undo",
+        ui::ButtonTone::AccentText,
+    )
+    .on_click(move |_, _, cx| {
+        undo_store.update(cx, |s, cx| s.undo_history(cx));
+    })
+    .into_any_element();
+    let dismiss_btn = ui::icon_button_compact(
+        format!("{id_prefix}-dismiss"),
+        "icons/close.svg",
+        ui::ButtonTone::Ghost,
+        ui::ControlState::Normal,
+    )
+    .on_click(move |_, _, cx| {
+        store.update(cx, |s, cx| s.dismiss_history_undo(cx));
+    })
+    .into_any_element();
+    ui::undo_banner(id_prefix, message, None, undo_btn, dismiss_btn).into_any_element()
 }
 
 #[derive(Clone)]
@@ -1786,17 +1754,18 @@ impl Root {
         if !self.shortcuts_open {
             return None;
         }
-        let mod_key = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl " };
+        let cmd = |k: &str| ui::shortcut_label(&[ui::ShortcutMod::CmdOrCtrl], k);
+        let cmd_shift = |k: &str| ui::shortcut_label(&[ui::ShortcutMod::CmdOrCtrl, ui::ShortcutMod::Shift], k);
         let rows: Vec<(&str, String)> = vec![
-            ("Library / Updates / History", format!("{mod_key}1 / 2 / 3")),
-            ("Downloaded / Browse / Downloads", format!("{mod_key}4 / 5 / 6")),
-            ("Extensions / Statistics / Feed", format!("{mod_key}7 / 8 / 9")),
-            ("Global Search", format!("{mod_key}Shift F")),
-            ("Command palette", format!("{mod_key}K")),
-            ("Settings", format!("{mod_key},")),
-            ("Toggle sidebar", format!("{mod_key}\\")),
-            ("Zoom in / out / reset", format!("{mod_key}+ / - / 0")),
-            ("Keyboard shortcuts", format!("{mod_key}/")),
+            ("Library / Updates / History", format!("{} / 2 / 3", cmd("1"))),
+            ("Downloaded / Browse / Downloads", format!("{} / 5 / 6", cmd("4"))),
+            ("Extensions / Statistics / Feed", format!("{} / 8 / 9", cmd("7"))),
+            ("Global Search", cmd_shift("F")),
+            ("Command palette", cmd("K")),
+            ("Settings", cmd(",")),
+            ("Toggle sidebar", cmd("\\")),
+            ("Zoom in / out / reset", format!("{} / - / 0", cmd("+"))),
+            ("Keyboard shortcuts", cmd("/")),
             ("Close overlay / panel / reader", "Esc".into()),
             ("Reader: next / previous page", "← / → · Space".into()),
             ("Reader: scroll (vertical)", "↑ / ↓ · W / S · Space".into()),
@@ -1809,33 +1778,13 @@ impl Root {
             ("Reader: fullscreen / HUD", "F / F11 · H".into()),
         ];
         Some(
-            div()
-                .id("shortcuts-modal")
-                .absolute()
-                .inset_0()
-                .bg(theme::scrim(0x8C))
-                .flex()
-                .items_center()
-                .justify_center()
-                .occlude()
+            ui::modal_backdrop("shortcuts-modal")
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.shortcuts_open = false;
                     cx.notify();
                 }))
                 .child(
-                    div()
-                        .id("shortcuts-box")
-                        .w(u(520.))
-                        .max_w_full()
-                        .p(u(22.))
-                        .rounded(u(14.))
-                        .border_1()
-                        .border_color(rgb(theme::line()))
-                        .bg(rgb(theme::surface()))
-                        .shadow_lg()
-                        .flex()
-                        .flex_col()
-                        .gap(u(12.))
+                    ui::modal_shell("shortcuts-box", 520.)
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .child(
                             div()
@@ -2269,41 +2218,30 @@ impl Root {
                         ),
                 )
             })
-            .when_some(self.toast.clone(), |d, (note, is_err, _)| {
+            .when_some(self.toast.clone(), |d, (note, is_err, seq)| {
                 let bottom_px = if self.library.read(cx).checking().is_some() { 76. } else { 20. };
+                let tone = if is_err { ui::ToastTone::Error } else { ui::ToastTone::Neutral };
+                let dismiss = ui::action_button_compact("app-toast-dismiss", "Dismiss", ui::ButtonTone::Secondary)
+                    .h(u(24.))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.toast = None;
+                        cx.notify();
+                    }))
+                    .into_any_element();
+                let toast_el = ui::toast(
+                    "app-toast",
+                    note,
+                    tone,
+                    Some((SharedString::from(format!("toast-cd-{seq}")), std::time::Duration::from_secs(5))),
+                    None,
+                    Some(dismiss),
+                );
                 d.child(
                     div()
-                        .id("app-toast")
                         .absolute()
                         .right(u(20.))
                         .bottom(u(bottom_px))
-                        .max_w(u(420.))
-                        .px(u(14.))
-                        .py(u(10.))
-                        .rounded(u(8.))
-                        .bg(if is_err { rgb(theme::danger_wash()) } else { rgb(theme::surface()) })
-                        .border_1()
-                        .border_color(if is_err { theme::with_alpha(theme::danger(), 0x55) } else { theme::rim() })
-                        .shadow_lg()
-                        .flex()
-                        .items_center()
-                        .gap(u(10.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(u(12.))
-                                .text_color(rgb(theme::body()))
-                                .child(note),
-                        )
-                        .child(
-                            ui::action_button("app-toast-dismiss", "Dismiss", ui::ButtonTone::Secondary)
-                                .h(u(24.))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.toast = None;
-                                    cx.notify();
-                                })),
-                        ),
+                        .child(toast_el),
                 )
             })
             .when_some(self.library.read(cx).checking(), |d, (done, total)| {

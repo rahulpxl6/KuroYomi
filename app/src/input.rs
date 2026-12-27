@@ -1977,21 +1977,76 @@ impl Render for TextInput {
                 cx.stop_propagation();
             }))
             .when(self.multiline, |d| {
+                let r = crate::design::resolved();
+                let rad = match r.families.inputs {
+                    crate::design::Variant::Current | crate::design::Variant::A => {
+                        if r.radius_scale == 0.0 { 0.0 } else { 10. }
+                    }
+                    _ => r.radii.ctrl,
+                };
                 d.py(u(8.))
                     .px(u(12.))
-                    .rounded(u(10.))
+                    .rounded(u(rad))
                     .items_start()
                     .overflow_hidden()
             })
             .when(!self.multiline, |d| {
-                d.h(u(if self.compact { crate::ui::BTN_H } else { crate::ui::CTRL_H }))
-                    .px(u(if self.compact { 12. } else { crate::ui::CTRL_H / 2. }))
-                    .rounded(u(if self.compact { crate::ui::BTN_H / 2. } else { crate::ui::CTRL_H / 2. }))
+                let r = crate::design::resolved();
+                let h = if self.compact { crate::ui::BTN_H } else { crate::ui::CTRL_H };
+                let rad = match r.families.inputs {
+                    crate::design::Variant::Current | crate::design::Variant::A => {
+                        if r.radius_scale == 0.0 { 0.0 } else { h / 2. }
+                    }
+                    _ => r.radii.ctrl,
+                };
+                d.h(u(h))
+                    .px(u(if self.compact { 10. } else { 12. }))
+                    .rounded(u(rad))
                     .items_center()
             })
-            .border_1()
-            .border_color(rgb(if focused { theme::mix(theme::line(), theme::text(), 0.35) } else { theme::line() }))
-            .bg(rgb(theme::mix(theme::bg(), theme::surface(), 0.45)))
+            .map(|d| {
+                let r = crate::design::resolved();
+                match r.families.inputs {
+                    crate::design::Variant::D => {
+                        // `#8 D`: borderless 8px V1 wash input — NO bottom accent line!
+                        // Uses `surface()` on focus so `faint` placeholders keep >= 4.5:1 across all themes.
+                        d.bg(rgb(if focused {
+                            theme::surface()
+                        } else {
+                            theme::mix(theme::bg(), theme::surface(), 0.65)
+                        }))
+                        .when(focused, |d| d.border_1().border_color(theme::rim_strong()))
+                    }
+                    crate::design::Variant::C => d
+                        .bg(rgb(theme::mix(theme::bg(), theme::surface(), 0.65)))
+                        .when(focused && r.input_bottom_accent_line, |d| {
+                            d.border_b_2().border_color(rgb(theme::accent()))
+                        }),
+                    crate::design::Variant::B => d
+                        .bg(rgb(theme::mix(theme::bg(), theme::surface(), 0.55)))
+                        .border_1()
+                        .border_color(if focused {
+                            if r.allows_colored_outer_ring {
+                                theme::with_alpha(
+                                    theme::accent(),
+                                    (r.max_accent_border_alpha * 255.).round() as u8,
+                                )
+                            } else {
+                                theme::rim_strong()
+                            }
+                        } else {
+                            theme::rim()
+                        }),
+                    crate::design::Variant::Current | crate::design::Variant::A => d
+                        .border_1()
+                        .border_color(rgb(if focused {
+                            theme::mix(theme::line(), theme::text(), 0.35)
+                        } else {
+                            theme::line()
+                        }))
+                        .bg(rgb(theme::mix(theme::bg(), theme::surface(), 0.45))),
+                }
+            })
             .flex()
             .gap_2()
             .cursor_text()

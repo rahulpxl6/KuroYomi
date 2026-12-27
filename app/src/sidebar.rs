@@ -7,16 +7,8 @@ use gpui::{Animation, AnimationExt, AnimationPhase, SpringAnimation, SpringConfi
 pub const WIDE: f32 = 232.;
 pub const NARROW: f32 = 64.;
 
-struct Tip(SharedString);
-
 /// The source being dragged, and whether it is in the pinned group
 struct Dragged(String, bool);
-
-impl Render for Tip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().px(u(8.)).py(u(4.)).rounded(u(6.)).bg(rgb(theme::surface())).border_1().border_color(rgb(theme::line())).text_size(u(12.)).text_color(rgb(theme::text())).child(self.0.clone())
-    }
-}
 
 /// A row with a short label that stays when collapsed and a long one that hides.
 pub(crate) fn item(id: impl Into<gpui::ElementId>, short: AnyElement, label: SharedString, on: bool, narrow: bool) -> gpui::Stateful<gpui::Div> {
@@ -443,7 +435,7 @@ impl Root {
             .child(search_icon())
             .when(!narrow, |d| {
                 d.child(div().flex_1().child("Search")).child(
-                    div().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).px(u(5.)).border_1().border_color(rgb(theme::line())).rounded(u(4.)).child(if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl K" }),
+                    ui::kbd(ui::shortcut_label(&[ui::ShortcutMod::CmdOrCtrl], "K")).py(u(1.)).px(u(5.)).text_size(u(11.)).text_color(rgb(theme::faint())),
                 )
             })
             .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx)));
@@ -486,7 +478,7 @@ impl Root {
                     .hover(|s| s.bg(rgb(theme::hover())))
                     .child(gpui::svg().path("icons/sidebar.svg").size(u(16.)).text_color(rgb(theme::faint())))
                     .tooltip(move |_, cx| {
-                        let key = if cfg!(target_os = "macos") { "⌘\\" } else { "Ctrl \\" };
+                        let key = ui::shortcut_label(&[ui::ShortcutMod::CmdOrCtrl], "\\");
                         cx.new(|_| Tip(format!("{} sidebar ({key})", if narrow { "Expand" } else { "Collapse" }).into())).into()
                     })
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),

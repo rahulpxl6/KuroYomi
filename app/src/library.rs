@@ -3072,22 +3072,8 @@ impl Library {
                 .flex()
                 .justify_center()
                 .child(
-                    div()
-                        .id("bulk-bar")
-                        .relative()
-                        .occlude()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(u(8.))
-                        .px(u(14.))
-                        .py(u(10.))
-                        .rounded(u(26.))
-                        .border_1()
-                        .border_color(rgb(theme::line()))
-                        .bg(rgb(theme::surface()))
-                        .shadow_lg()
-                        .child(div().px(u(6.)).font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(theme::text())).child(format!("{n} selected")))
+                    crate::ui::bulk_dock("bulk-bar")
+                        .child(div().px(u(6.)).font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(theme::accent_text())).child(format!("{n} selected")))
                         .child(small_button("bulk-all", "Select all", false).on_click(cx.listener(|this, _, _, cx| {
                             for i in this.shown.clone() {
                                 this.selected.insert(this.key_of(i));
