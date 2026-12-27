@@ -105,14 +105,15 @@ pub fn next_state(f: &Value, value: usize) -> Value {
 
 use gpui::prelude::FluentBuilder;
 
-fn v1_pill_chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, on: bool, solid: bool) -> gpui::Stateful<gpui::Div> {
+fn v1_pill_chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, on: bool, solid: bool, check_icon: bool) -> gpui::Stateful<gpui::Div> {
+    let r = crate::design::resolved();
     let base = div()
         .id(id)
         .flex_none()
         .max_w_full()
         .h(u(crate::ui::CHIP_H))
         .px(u(12.))
-        .rounded_full()
+        .rounded(u(r.radii.pill))
         .flex()
         .items_center()
         .gap(u(6.))
@@ -124,11 +125,12 @@ fn v1_pill_chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, 
         base.bg(rgb(fill))
             .text_color(rgb(theme::on(fill)))
             .font_weight(FontWeight::MEDIUM)
-            .child(crate::check(12., theme::on(fill)))
+            .when(check_icon, |d| d.child(crate::check(12., theme::on(fill))))
     } else if on {
         base.bg(theme::wash_rgba(theme::accent()))
             .text_color(rgb(theme::accent_text()))
             .font_weight(FontWeight::MEDIUM)
+            .when(check_icon, |d| d.child(crate::check(12., theme::accent_text())))
     } else {
         base.bg(theme::with_alpha(theme::text(), 0x0A))
             .text_color(rgb(theme::muted()))
@@ -138,13 +140,14 @@ fn v1_pill_chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, 
 }
 
 fn exclude_pill_chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>) -> gpui::Stateful<gpui::Div> {
+    let r = crate::design::resolved();
     div()
         .id(id)
         .flex_none()
         .max_w_full()
         .h(u(crate::ui::CHIP_H))
         .px(u(12.))
-        .rounded_full()
+        .rounded(u(r.radii.pill))
         .flex()
         .items_center()
         .gap(u(6.))
@@ -155,16 +158,23 @@ fn exclude_pill_chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedStri
         .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
         .child(gpui::svg().path("icons/close.svg").flex_none().size(u(11.)).text_color(rgb(theme::danger_text())))
-        .child(div().min_w_0().truncate().line_through().child(label.into()))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .when(r.drawer_genre_exclude_strikethrough, |d| d.line_through())
+                .child(label.into()),
+        )
 }
 
 fn tri_switcher(p: Path, name: &str, state: u64, cx: &mut Context<Browse>) -> gpui::Div {
+    let r = crate::design::resolved();
     let e = cx.entity().downgrade();
     let opts: [(u64, &'static str); 3] = [(0, "Any"), (1, "In"), (2, "Out")];
     let track = div()
         .flex_none()
         .p(u(3.))
-        .rounded(u(8.))
+        .rounded(u(r.radii.ctrl))
         .bg(theme::with_alpha(theme::text(), 0x0A))
         .flex()
         .items_center()
@@ -176,7 +186,7 @@ fn tri_switcher(p: Path, name: &str, state: u64, cx: &mut Context<Browse>) -> gp
                 .id(id(p, val as usize))
                 .h(u(24.))
                 .px(u(10.))
-                .rounded(u(6.))
+                .rounded(u(r.radii.btn))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -247,18 +257,20 @@ fn control(p: Path, f: &Value, inputs: &HashMap<Path, Entity<TextInput>>, in_chi
             .children(inputs.get(&p).cloned())
             .into_any_element(),
         "checkbox" => {
+            let r = crate::design::resolved();
             let on = f["state"].as_bool().unwrap_or(false);
-            v1_pill_chip(id(p, 0), name.to_string(), on, true).on_click(set(0, cx)).into_any_element()
+            v1_pill_chip(id(p, 0), name.to_string(), on, r.drawer_genre_include_solid, true).on_click(set(0, cx)).into_any_element()
         }
         "tristate" => {
+            let r = crate::design::resolved();
             let state = f["state"].as_u64().unwrap_or(0);
             if !in_chip_group {
                 return tri_switcher(p, name, state, cx).into_any_element();
             }
             let c = match state {
-                1 => v1_pill_chip(id(p, 0), name.to_string(), true, true),
+                1 => v1_pill_chip(id(p, 0), name.to_string(), true, r.drawer_genre_include_solid, true),
                 2 => exclude_pill_chip(id(p, 0), name.to_string()),
-                _ => v1_pill_chip(id(p, 0), name.to_string(), false, false),
+                _ => v1_pill_chip(id(p, 0), name.to_string(), false, false, false),
             };
             c.on_click(set(0, cx)).into_any_element()
         }
@@ -275,7 +287,7 @@ fn control(p: Path, f: &Value, inputs: &HashMap<Path, Entity<TextInput>>, in_chi
                     let label = v.as_str().unwrap_or("").to_string();
                     let on = current == Some(k);
                     let label = if kind == "sort" && on { format!("{label} {}", if ascending { "↑" } else { "↓" }) } else { label };
-                    v1_pill_chip(id(p, k), label, on, false).on_click(set(k, cx))
+                    v1_pill_chip(id(p, k), label, on, false, false).on_click(set(k, cx))
                 })
                 .collect();
             div().flex().flex_col().gap(u(8.)).child(title(name)).child(div().flex().flex_wrap().gap(u(6.)).children(chips)).into_any_element()
@@ -299,7 +311,8 @@ fn control(p: Path, f: &Value, inputs: &HashMap<Path, Entity<TextInput>>, in_chi
 
 /// Active Summary bar rendered at the top of the Filters drawer (`#19 D`).
 pub fn summary_bar(active: usize, on_reset: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static) -> Option<gpui::Div> {
-    if active == 0 {
+    let r = crate::design::resolved();
+    if active == 0 || !r.overrides.show_filter_summary {
         return None;
     }
     let noun = if active == 1 { "filter" } else { "filters" };
@@ -308,7 +321,7 @@ pub fn summary_bar(active: usize, on_reset: impl Fn(&gpui::ClickEvent, &mut gpui
             .w_full()
             .px(u(12.))
             .py(u(8.))
-            .rounded(u(8.))
+            .rounded(u(r.radii.ctrl))
             .bg(theme::wash_rgba(theme::accent()))
             .flex()
             .items_center()
@@ -326,7 +339,7 @@ pub fn summary_bar(active: usize, on_reset: impl Fn(&gpui::ClickEvent, &mut gpui
                     .id("filters-summary-reset")
                     .px(u(10.))
                     .py(u(3.))
-                    .rounded(u(6.))
+                    .rounded(u(r.radii.btn))
                     .bg(theme::with_alpha(theme::text(), 0x10))
                     .font_family(crate::fonts::sans())
                     .text_size(u(12.))

@@ -499,7 +499,6 @@ impl ThemeSnapshot {
         with_alpha(self.text, 0x14)
     }
 
-    #[allow(dead_code)]
     pub fn rim_strong(&self) -> Rgba {
         with_alpha(self.text, 0x29)
     }
@@ -627,21 +626,17 @@ pub fn accent_text() -> u32 { snapshot().accent_text }
 pub fn wash() -> u32 { snapshot().wash }
 pub fn is_light() -> bool { snapshot().is_light }
 pub fn success() -> u32 { snapshot().success }
-#[allow(dead_code)]
 pub fn success_wash() -> u32 { snapshot().success_wash }
 pub fn warning() -> u32 { snapshot().warning }
-#[allow(dead_code)]
 pub fn warning_wash() -> u32 { snapshot().warning_wash }
 pub fn danger() -> u32 { snapshot().danger }
 pub fn danger_text() -> u32 { snapshot().danger_text }
 pub fn danger_wash() -> u32 { snapshot().danger_wash }
 pub fn info() -> u32 { snapshot().info }
-#[allow(dead_code)]
 pub fn info_wash() -> u32 { snapshot().info_wash }
 /// Neutral 8% foreground hairline (`V1` Pure Tinted Wash structural separator).
 pub fn rim() -> Rgba { snapshot().rim() }
 /// Neutral 16% foreground hairline (`V1` Pure Tinted Wash emphasized rim).
-#[allow(dead_code)]
 pub fn rim_strong() -> Rgba { snapshot().rim_strong() }
 
 /// Translucent `V1` tinted wash fill (14% light / 16% dark).
