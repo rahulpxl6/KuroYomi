@@ -199,6 +199,7 @@ pub struct MangaView {
     recs_loading: bool,
     recs: Option<Result<Vec<crate::recs::Rec>, String>>,
     confirm_action: Option<&'static str>,
+    pub(crate) expanded: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -423,6 +424,7 @@ impl MangaView {
             recs_loading: false,
             recs: None,
             confirm_action: None,
+            expanded: false,
             updating: false,
             failed: false,
             _subs: subs,
@@ -2460,10 +2462,17 @@ impl MangaView {
                             .detach();
                         })))
                     .when(crate::design::resolved().series_panel_supports_expand, |d| {
+                        let expanded = self.expanded;
                         d.child(
-                            crate::ui::action_button_compact("expand-panel", "Expand", crate::ui::ButtonTone::Secondary)
-                                .tooltip(|_, cx| cx.new(|_| crate::Tip("Toggle full-width series view".into())).into())
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(MangaEvent::ToggleExpand))),
+                            crate::ui::action_button_compact(
+                                "expand-panel",
+                                if expanded { "Restore" } else { "Expand" },
+                                if expanded { crate::ui::ButtonTone::AccentText } else { crate::ui::ButtonTone::Secondary },
+                            )
+                            .tooltip(move |_, cx| {
+                                cx.new(|_| crate::Tip(if expanded { "Return to side panel" } else { "Expand to full width" }.into())).into()
+                            })
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(MangaEvent::ToggleExpand))),
                         )
                     })
                     .when(self.source.installed && !self.local, |d| {

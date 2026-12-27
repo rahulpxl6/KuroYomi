@@ -3449,22 +3449,28 @@ impl Library {
         let title = self.store.read(cx).display_title(&s.source, s.url(), s.title()).to_string();
         let source_name = s.source_name.clone();
         let source_installed = self.registry.read(cx).source(&s.source).is_some();
+        let r = crate::design::resolved();
+        let rail = if read { crate::ui::RowRail::None } else { crate::ui::RowRail::Unread };
         div()
             .w_full()
             .px(u(PAD))
             .child(
-                div()
-                    .id(("upd-row", u_ix))
-                    .h(u(48.))
-                    .px(u(10.))
-                    .flex()
-                    .items_center()
-                    .gap(u(12.))
-                    .border_b_1()
-                    .border_color(rgb(theme::rule()))
-                    .when(read, |d| d.opacity(0.55))
-                    .cursor_pointer()
-                    .hover(|d| d.bg(rgb(theme::surface())))
+                crate::ui::apply_row_rail(
+                    div()
+                        .id(("upd-row", u_ix))
+                        .h(u(48.))
+                        .px(u(10.))
+                        .flex()
+                        .items_center()
+                        .gap(u(12.))
+                        .border_b_1()
+                        .border_color(rgb(theme::rule()))
+                        .when(read, |d| d.opacity(0.55))
+                        .cursor_pointer()
+                        .hover(|d| d.bg(rgb(theme::surface()))),
+                    rail,
+                    &r,
+                )
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(si, ev.position, cx)))
                     .child(div().flex_none().size(u(6.)).rounded(u(3.)).bg(rgb(if read { theme::line() } else { theme::accent() })))
                     .child(div().flex_none().child(cover(image, "", 28., 40., 0)))
@@ -3517,23 +3523,29 @@ impl Library {
         let dl_chapters = chapters.clone();
         let mark_chapters = fresh.clone();
         let source_installed = self.registry.read(cx).source(&s.source).is_some();
+        let r = crate::design::resolved();
+        let rail = if fresh_n > 0 { crate::ui::RowRail::Unread } else { crate::ui::RowRail::None };
         div()
             .w_full()
             .px(u(PAD))
             .child(
-                div()
-                    .id(("gdrop", gi))
-                    .group("gdrop-row")
-                    .h(u(62.))
-                    .px(u(12.))
-                    .flex()
-                    .items_center()
-                    .gap(u(14.))
-                    .border_b_1()
-                    .border_color(rgb(theme::rule()))
-                    .when(fresh_n == 0, |d| d.opacity(0.6))
-                    .cursor_pointer()
-                    .hover(|d| d.bg(rgb(theme::surface())))
+                crate::ui::apply_row_rail(
+                    div()
+                        .id(("gdrop", gi))
+                        .group("gdrop-row")
+                        .h(u(62.))
+                        .px(u(12.))
+                        .flex()
+                        .items_center()
+                        .gap(u(14.))
+                        .border_b_1()
+                        .border_color(rgb(theme::rule()))
+                        .when(fresh_n == 0, |d| d.opacity(0.6))
+                        .cursor_pointer()
+                        .hover(|d| d.bg(rgb(theme::surface()))),
+                    rail,
+                    &r,
+                )
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(si, ev.position, cx)))
                     .child(div().flex_none().child(cover(image, "", 36., 50., 0)))
                     .child(

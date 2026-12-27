@@ -208,7 +208,13 @@ impl Reader {
         } else {
             String::new()
         };
-        let filmstrip = (!vertical && self.filmstrip_open && n > 1).then(|| {
+        let filmstrip_bounds = self.filmstrip_bounds.clone();
+        let show_filmstrip = !vertical && self.filmstrip_open && n > 1;
+        if !show_filmstrip {
+            filmstrip_bounds.set(None);
+        }
+        let max_strip_w = (self.viewport.width - crate::u(32.)).max(crate::u(120.));
+        let filmstrip = show_filmstrip.then(|| {
             let max_tiles = 18usize;
             let start = if n <= max_tiles {
                 0
@@ -217,55 +223,74 @@ impl Reader {
             };
             let end = (start + max_tiles).min(n);
             div()
-                .id("scrubber-filmstrip")
-                .on_hover(cx.listener(hover_cb))
-                .flex()
-                .items_center()
-                .gap(crate::u(4.))
-                .px(crate::u(10.))
-                .py(crate::u(6.))
+                .relative()
+                .max_w(max_strip_w)
                 .rounded(crate::u(r.radii.card))
                 .bg(theme::with_alpha(theme::panel_bg(), 0xE6))
                 .shadow_lg()
                 .map(|d| crate::ui::apply_overlay_rim_stateful(d, &r))
-                .children((start..end).map(|li| {
-                    let abs_page = seg.start + li;
-                    let active = li == local_page;
-                    let done = li < local_page;
+                .child(
+                    canvas(
+                        move |b, _, _| {
+                            filmstrip_bounds.set(Some(b));
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+                )
+                .child(
                     div()
-                        .id(("filmstrip-tile", li))
-                        .flex_none()
-                        .w(crate::u(20.))
-                        .h(crate::u(28.))
-                        .rounded(crate::u(r.radii.badge))
-                        .cursor_pointer()
+                        .id("scrubber-filmstrip")
+                        .on_hover(cx.listener(hover_cb))
+                        .max_w_full()
+                        .overflow_x_scroll()
                         .flex()
-                        .items_end()
-                        .justify_center()
-                        .pb(crate::u(2.))
-                        .bg(if active {
-                            theme::wash_rgba(theme::accent())
-                        } else if done {
-                            rgb(theme::hover())
-                        } else {
-                            rgb(theme::surface())
-                        })
-                        .border_1()
-                        .border_color(if active {
-                            rgb(theme::accent())
-                        } else {
-                            theme::rim()
-                        })
-                        .font_family(crate::fonts::mono())
-                        .text_size(crate::u(8.5))
-                        .text_color(rgb(if active { theme::accent_text() } else { theme::faint() }))
-                        .child(format!("{}", li + 1))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.jump_to_page(abs_page, window, cx);
-                            this.show_chrome(Duration::from_secs(3), cx);
-                        }))
-                }))
+                        .items_center()
+                        .gap(crate::u(4.))
+                        .px(crate::u(10.))
+                        .py(crate::u(6.))
+                        .children((start..end).map(|li| {
+                            let abs_page = seg.start + li;
+                            let active = li == local_page;
+                            let done = li < local_page;
+                            div()
+                                .id(("filmstrip-tile", li))
+                                .flex_none()
+                                .w(crate::u(20.))
+                                .h(crate::u(28.))
+                                .rounded(crate::u(r.radii.badge))
+                                .cursor_pointer()
+                                .flex()
+                                .items_end()
+                                .justify_center()
+                                .pb(crate::u(2.))
+                                .bg(if active {
+                                    rgb(theme::wash())
+                                } else if done {
+                                    rgb(theme::hover())
+                                } else {
+                                    rgb(theme::surface())
+                                })
+                                .border_1()
+                                .border_color(if active {
+                                    rgb(theme::accent())
+                                } else {
+                                    theme::rim()
+                                })
+                                .font_family(crate::fonts::mono())
+                                .text_size(crate::u(8.5))
+                                .text_color(rgb(if active { theme::accent_text() } else { theme::faint() }))
+                                .child(format!("{}", li + 1))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.jump_to_page(abs_page, window, cx);
+                                    this.show_chrome(Duration::from_secs(3), cx);
+                                }))
+                        })),
+                )
         });
         let bar_bg = if pill_mode {
             theme::with_alpha(theme::panel_bg(), 0xE6)

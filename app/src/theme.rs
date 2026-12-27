@@ -544,8 +544,9 @@ fn build_snapshot(t: &Theme, custom: Option<&CustomTheme>, accent_id: &str, pure
         acct_c = accent_text_for(acc_c, is_l);
         wash_c = mix(surf_c, acc_c, if is_l { 0.14 } else { 0.18 });
     }
-    acct_c = ensure_contrast(acct_c, &[bg_c, panel_c, surf_c, wash_c], 4.5, is_l);
     let wash_t = if is_l { 0.14 } else { 0.16 };
+    let wash_bgs = |fill: u32, surf_wash: u32| [bg_c, panel_c, surf_c, surf_wash, mix(bg_c, fill, wash_t), mix(panel_c, fill, wash_t)];
+    acct_c = ensure_contrast(acct_c, &wash_bgs(acc_c, wash_c), 4.5, is_l);
     let (raw_ok, raw_warn, danger, raw_danger_text, raw_info) = if is_l {
         (0x166534, 0x92400E, 0xDC2626, 0xB91C1C, 0x1D4ED8)
     } else {
@@ -555,10 +556,11 @@ fn build_snapshot(t: &Theme, custom: Option<&CustomTheme>, accent_id: &str, pure
     let warning_wash = mix(surf_c, raw_warn, wash_t);
     let danger_wash = mix(surf_c, danger, wash_t);
     let info_wash = mix(surf_c, raw_info, wash_t);
-    let success = ensure_contrast(raw_ok, &[bg_c, panel_c, surf_c, success_wash], 4.5, is_l);
-    let warning = ensure_contrast(raw_warn, &[bg_c, panel_c, surf_c, warning_wash], 4.5, is_l);
-    let danger_text = ensure_contrast(raw_danger_text, &[bg_c, panel_c, surf_c, danger_wash], 4.5, is_l);
-    let info = ensure_contrast(raw_info, &[bg_c, panel_c, surf_c, info_wash], 4.5, is_l);
+    let success = ensure_contrast(raw_ok, &wash_bgs(raw_ok, success_wash), 4.5, is_l);
+    let warning = ensure_contrast(raw_warn, &wash_bgs(raw_warn, warning_wash), 4.5, is_l);
+    let danger_text = ensure_contrast(raw_danger_text, &wash_bgs(danger, danger_wash), 4.5, is_l);
+    let raw_info_fg = ensure_contrast(raw_info, &wash_bgs(raw_info, info_wash), 4.5, is_l);
+    let info = ensure_contrast(raw_info_fg, &wash_bgs(raw_info_fg, mix(surf_c, raw_info_fg, wash_t)), 4.6, is_l);
 
     ThemeSnapshot {
         is_light: is_l,
@@ -886,16 +888,21 @@ mod tests {
                     let tx = contrast_ratio(s.text, bg_c);
                     assert!(tx >= 7.0, "{} (pure={pure}) text/{name} = {tx:.2}", t.id);
                 }
-                for (sem, fg, w) in [
-                    ("accent_text", s.accent_text, s.wash),
-                    ("success", s.success, s.success_wash),
-                    ("warning", s.warning, s.warning_wash),
-                    ("danger_text", s.danger_text, s.danger_wash),
-                    ("info", s.info, s.info_wash),
+                for (sem, fg, w, fill) in [
+                    ("accent_text", s.accent_text, s.wash, s.accent),
+                    ("success", s.success, s.success_wash, s.success),
+                    ("warning", s.warning, s.warning_wash, s.warning),
+                    ("danger_text", s.danger_text, s.danger_wash, s.danger),
+                    ("info", s.info, s.info_wash, s.info),
                 ] {
+                    let wt = if s.is_light { 0.14 } else { 0.16 };
                     assert!(contrast_ratio(fg, s.bg) >= 4.5, "{} (pure={pure}) {sem}/bg", t.id);
+                    assert!(contrast_ratio(fg, s.panel_bg) >= 4.5, "{} (pure={pure}) {sem}/panel", t.id);
                     assert!(contrast_ratio(fg, s.surface) >= 4.5, "{} (pure={pure}) {sem}/surface", t.id);
                     assert!(contrast_ratio(fg, w) >= 4.5, "{} (pure={pure}) {sem}/wash", t.id);
+                    assert!(contrast_ratio(fg, mix(s.panel_bg, fill, wt)) >= 4.5, "{} (pure={pure}) {sem}/wash_on_panel", t.id);
+                    assert!(contrast_ratio(fg, mix(s.bg, fill, wt)) >= 4.5, "{} (pure={pure}) {sem}/wash_on_bg", t.id);
+                    assert!(contrast_ratio(fg, mix(s.surface, fill, wt)) >= 4.5, "{} (pure={pure}) {sem}/wash_on_surface", t.id);
                 }
                 assert!(contrast_ratio(on(s.danger), s.danger) >= 4.5, "{} on(danger)", t.id);
                 assert!(contrast_ratio(s.line, s.bg) >= 1.5, "{} (pure={pure}) line/bg = {:.2}", t.id, contrast_ratio(s.line, s.bg));

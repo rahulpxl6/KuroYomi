@@ -487,11 +487,11 @@ pub fn status_pill(label: impl Into<SharedString>, tone: StatusTone) -> Div {
     let r = design::resolved();
     let (bg, fg) = match tone {
         StatusTone::Neutral => (theme::with_alpha(theme::text(), 0x14), theme::muted()),
-        StatusTone::Accent => (theme::wash_rgba(theme::accent()), theme::accent_text()),
-        StatusTone::Ok => (theme::wash_rgba(theme::success()), theme::success()),
-        StatusTone::Warn => (theme::wash_rgba(theme::warning()), theme::warning()),
-        StatusTone::Danger => (theme::wash_rgba(theme::danger()), theme::danger_text()),
-        StatusTone::Info => (theme::wash_rgba(theme::info()), theme::info()),
+        StatusTone::Accent => (rgb(theme::wash()), theme::accent_text()),
+        StatusTone::Ok => (rgb(theme::success_wash()), theme::success()),
+        StatusTone::Warn => (rgb(theme::warning_wash()), theme::warning()),
+        StatusTone::Danger => (rgb(theme::danger_wash()), theme::danger_text()),
+        StatusTone::Info => (rgb(theme::info_wash()), theme::info()),
     };
     div()
         .flex_none()
@@ -524,7 +524,7 @@ pub fn progress_bar(frac: f32, color: u32) -> Div {
 /// Applies the `#13 D` `2px` left status rail (and subtle red wash tint for `Failed` rows).
 pub fn apply_row_rail(el: Stateful<Div>, rail: RowRail, r: &ResolvedDesign) -> Stateful<Div> {
     if !r.row_status_rail {
-        return el.when(rail == RowRail::Failed, |d| d.bg(theme::wash_rgba(theme::danger())));
+        return el.when(rail == RowRail::Failed, |d| d.bg(rgb(theme::danger_wash())));
     }
     let color = match rail {
         RowRail::None => theme::with_alpha(theme::bg(), 0x00),
@@ -534,7 +534,7 @@ pub fn apply_row_rail(el: Stateful<Div>, rail: RowRail, r: &ResolvedDesign) -> S
     };
     el.border_l_2()
         .border_color(color)
-        .when(rail == RowRail::Failed, |d| d.bg(theme::wash_rgba(theme::danger())))
+        .when(rail == RowRail::Failed, |d| d.bg(rgb(theme::danger_wash())))
 }
 
 /// Framed `#10 D` series cover card container (or unframed container for `Current`/`A`/`C`).
@@ -578,6 +578,48 @@ pub fn kpi_cell(
     accent_value: bool,
 ) -> Div {
     let r = design::resolved();
+    kpi_cell_with(&r, label, value, sub, delta, accent_value)
+}
+
+fn kpi_cell_with(
+    r: &ResolvedDesign,
+    label: &'static str,
+    value: impl Into<SharedString>,
+    sub: impl Into<SharedString>,
+    delta: Option<(SharedString, StatusTone)>,
+    accent_value: bool,
+) -> Div {
+    if r.families.stats == Variant::C {
+        return div()
+            .flex_none()
+            .max_w_full()
+            .px(u(12.))
+            .py(u(6.))
+            .rounded(u(r.inline_count_pill_radius))
+            .bg(rgb(theme::bg()))
+            .border_1()
+            .border_color(theme::rim())
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(u(6.))
+            .child(
+                div()
+                    .font_family(fonts::mono())
+                    .text_size(u(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(if accent_value { theme::accent_text() } else { theme::text() }))
+                    .child(value.into()),
+            )
+            .child(
+                div()
+                    .font_family(fonts::mono())
+                    .text_size(u(10.5))
+                    .text_color(rgb(theme::muted()))
+                    .child(label.to_lowercase()),
+            )
+            .when_some(delta, |d, (tag, tone)| d.child(status_pill(tag, tone)));
+    }
     let editorial = matches!(r.families.stats, Variant::B | Variant::D);
     let base = div()
         .flex_1()
@@ -622,22 +664,49 @@ pub fn kpi_cell(
     } else {
         apply_surface_rim(
             inner.p(u(14.)).rounded(u(r.radii.card)).bg(rgb(theme::surface())),
-            &r,
+            r,
         )
     }
 }
 
-/// Hairline-divided container wrapping a row of `#17 D` editorial KPI cells.
+/// Hairline-divided container wrapping a row of `#17 D` editorial KPI cells (or compact pills for `C`).
 pub fn kpi_strip(cells: Vec<Div>) -> Div {
     let r = design::resolved();
+    kpi_strip_with(&r, cells)
+}
+
+fn kpi_strip_with(r: &ResolvedDesign, cells: Vec<Div>) -> Div {
+    if r.families.stats == Variant::C {
+        return apply_surface_rim(
+            div()
+                .w_full()
+                .px(u(10.))
+                .py(u(8.))
+                .rounded(u(r.radii.card))
+                .bg(rgb(theme::surface()))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(u(8.))
+                .children(cells),
+            r,
+        );
+    }
     if matches!(r.families.stats, Variant::B | Variant::D) {
-        let mut row = div().w_full().flex().flex_wrap().items_stretch().gap(u(4.));
-        for (idx, cell) in cells.into_iter().enumerate() {
-            if idx > 0 {
-                row = row.child(div().w(gpui::px(1.)).my(u(8.)).bg(rgb(theme::rule())));
-            }
-            row = row.child(cell);
-        }
+        let count = cells.len();
+        let row = div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_stretch()
+            .gap(u(4.))
+            .children(cells.into_iter().enumerate().map(|(idx, cell)| {
+                if idx + 1 < count {
+                    cell.border_r_1().border_color(rgb(theme::rule()))
+                } else {
+                    cell
+                }
+            }));
         return apply_surface_rim(
             div()
                 .w_full()
@@ -645,7 +714,7 @@ pub fn kpi_strip(cells: Vec<Div>) -> Div {
                 .rounded(u(r.radii.card))
                 .bg(rgb(theme::surface()))
                 .child(row),
-            &r,
+            r,
         );
     }
     div().w_full().flex().flex_wrap().gap(u(12.)).children(cells)
@@ -679,12 +748,12 @@ pub fn health_dot(ok: bool) -> Div {
 pub fn tracker_metric_cell(label: impl Into<SharedString>, tone: StatusTone) -> Div {
     let r = design::resolved();
     let (bg, fg) = match tone {
-        StatusTone::Neutral => (rgb(theme::surface()), theme::body()),
-        StatusTone::Accent => (theme::wash_rgba(theme::accent()), theme::accent_text()),
-        StatusTone::Ok => (theme::wash_rgba(theme::success()), theme::success()),
-        StatusTone::Warn => (theme::wash_rgba(theme::warning()), theme::warning()),
-        StatusTone::Danger => (theme::wash_rgba(theme::danger()), theme::danger_text()),
-        StatusTone::Info => (theme::wash_rgba(theme::info()), theme::info()),
+        StatusTone::Neutral => (theme::surface(), theme::body()),
+        StatusTone::Accent => (theme::wash(), theme::accent_text()),
+        StatusTone::Ok => (theme::success_wash(), theme::success()),
+        StatusTone::Warn => (theme::warning_wash(), theme::warning()),
+        StatusTone::Danger => (theme::danger_wash(), theme::danger_text()),
+        StatusTone::Info => (theme::info_wash(), theme::info()),
     };
     div()
         .flex_none()
@@ -692,7 +761,7 @@ pub fn tracker_metric_cell(label: impl Into<SharedString>, tone: StatusTone) -> 
         .px(u(8.))
         .py(u(3.))
         .rounded(u(r.radii.ctrl))
-        .bg(bg)
+        .bg(rgb(bg))
         .font_family(fonts::mono())
         .text_size(u(11.))
         .font_weight(FontWeight::MEDIUM)
@@ -1231,10 +1300,13 @@ pub fn pill(id: &'static str, label: impl Into<SharedString>, primary: bool) -> 
         .cursor_pointer()
         .child(div().min_w_0().truncate().child(label.into()));
     if primary {
-        d.bg(rgb(theme::accent()))
-            .text_color(rgb(theme::on(theme::accent())))
+        let fill = theme::accent();
+        let fg = theme::on(fill);
+        let hov = hover_solid(fill, fg);
+        d.bg(rgb(fill))
+            .text_color(rgb(fg))
             .font_weight(FontWeight::SEMIBOLD)
-            .hover(|s| s.bg(rgb(theme::accent_text())))
+            .hover(move |s| s.bg(rgb(hov)))
     } else {
         d.bg(rgb(theme::surface()))
             .when(r.edge_style != EdgeStyle::SolidFill, |d| {
@@ -1756,23 +1828,39 @@ mod tests {
         assert_eq!(cur.sidebar_row_height_px, 28.);
         assert!(!cur.lock_show_brand && !cur.lock_show_counts);
 
-        // Smoke-build every composite helper (also verifies `NaN` safety on `progress_bar`).
+        // Smoke-build every composite helper (also verifies `NaN` safety on `progress_bar` & all KPI variants).
         let _ = page_header_bar("Library", Some(("12 unread".into(), StatusTone::Accent)), Some("213 series".into()), vec![]);
         let _ = progress_bar(f32::NAN, theme::accent());
         let _ = progress_bar(f32::INFINITY, theme::accent());
         let _ = apply_row_rail(div().id("t-rail"), RowRail::Failed, &def);
         let _ = series_card_frame("t-card", &def);
         let _ = continue_card_frame("t-cont", &def);
-        let _ = kpi_strip(vec![kpi_cell("SERIES", "213", "tracked", Some(("+4".into(), StatusTone::Ok)), false)]);
+        let _ = kpi_strip(vec![
+            kpi_cell("SERIES", "213", "tracked", Some(("+4".into(), StatusTone::Ok)), false),
+            kpi_cell("TIME", "42h", "active", None, true),
+        ]);
+        let _ = pill("t-pill", "Continue", true);
         let _ = extension_row_shell(true, &def);
         let _ = health_dot(true);
         let _ = tracker_metric_cell("48 / 120", StatusTone::Accent);
         let _ = app_lock_card(&def);
+
+        // Verify `kpi_strip_with` handles `Variant::C` without mutating global design state.
+        let c_spec = DesignSpec {
+            families: FamilyVariants {
+                stats: Variant::C,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .resolve();
+        let _ = kpi_strip_with(&c_spec, vec![kpi_cell_with(&c_spec, "SERIES", "213", "tracked", None, false)]);
 
         // Semantic wash pairings stay >= 4.5:1 across light and dark snapshots.
         assert!(theme::contrast_ratio(theme::danger_text(), theme::danger_wash()) >= 4.5);
         assert!(theme::contrast_ratio(theme::success(), theme::success_wash()) >= 4.5);
         assert!(theme::contrast_ratio(theme::warning(), theme::warning_wash()) >= 4.5);
         assert!(theme::contrast_ratio(theme::info(), theme::info_wash()) >= 4.5);
+        assert!(theme::contrast_ratio(0xFFFFFF, 0xC42B1C) >= 4.5);
     }
 }

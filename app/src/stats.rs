@@ -325,6 +325,7 @@ fn bar_section(title: &'static str, items: Vec<(String, usize)>, color: u32) -> 
         div()
             .flex_1()
             .min_w(u(260.))
+            .max_w_full()
             .p(u(18.))
             .rounded(u(r.radii.card))
             .bg(rgb(theme::surface()))
@@ -688,6 +689,7 @@ impl Render for StatsView {
                             .child(ui::apply_surface_rim(
                                 div()
                                     .w(u(196.))
+                                    .max_w_full()
                                     .flex_none()
                                     .p(u(18.))
                                     .rounded(u(r.radii.card))
@@ -711,7 +713,8 @@ impl Render for StatsView {
                             .child(ui::apply_surface_rim(
                                 div()
                                     .flex_1()
-                                    .min_w(u(540.))
+                                    .min_w(u(320.))
+                                    .max_w_full()
                                     .p(u(18.))
                                     .rounded(u(r.radii.card))
                                     .bg(rgb(theme::surface()))

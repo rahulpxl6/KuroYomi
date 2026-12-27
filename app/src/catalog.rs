@@ -341,7 +341,7 @@ impl Catalog {
                         .flex()
                         .items_center()
                         .child(div().flex_1().min_w_0().truncate().text_size(u(17.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).child(if one { "Install from file".to_string() } else { format!("Install {} extensions", self.local.len()) }))
-                        .child(small_button("local-close", "Close", false).on_click(cx.listener(|this, _, _, cx| {
+                        .child(crate::ui::action_button_compact("local-close", "Close", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                             this.local.clear();
                             cx.notify();
                         }))),
@@ -364,8 +364,8 @@ impl Catalog {
                             div()
                                 .flex()
                                 .gap_3()
-                                .child(small_button("local-install", "Install at your own risk", true).on_click(cx.listener(|this, _, _, cx| this.install_local(cx))))
-                                .child(small_button("local-cancel", "Cancel", false).on_click(cx.listener(|this, _, _, cx| {
+                                .child(crate::ui::action_button_compact("local-install", "Install at your own risk", crate::ui::ButtonTone::DangerSolid).on_click(cx.listener(|this, _, _, cx| this.install_local(cx))))
+                                .child(crate::ui::action_button_compact("local-cancel", "Cancel", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                                     this.local.clear();
                                     cx.notify();
                                 }))),
@@ -529,11 +529,11 @@ impl Catalog {
                     .gap_3()
                     .child(div().flex_1().max_w(u(560.)).child(self.repo_input.clone()))
                     .child(if self.adding {
-                        small_button("add-repo", "Adding…", false).opacity(0.6)
+                        crate::ui::action_button("add-repo", "Adding…", crate::ui::ButtonTone::Secondary).opacity(0.6)
                     } else {
-                        small_button("add-repo", "Add repo", true).on_click(cx.listener(|this, _, _, cx| this.add_repo(cx)))
+                        crate::ui::action_button("add-repo", "Add repo", crate::ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| this.add_repo(cx)))
                     })
-                    .child(small_button("pick-jar", "Install from file…", false).on_click(cx.listener(|this, _, _, cx| this.pick_jar(cx)))),
+                    .child(crate::ui::action_button("pick-jar", "Install from file…", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.pick_jar(cx)))),
             )
             .child(div().pt(u(8.)).text_size(u(13.)).text_color(rgb(if self.repo_error.is_some() || crate::net::is_insecure_remote_http(&self.repo_input.read(cx).text) { theme::accent_text() } else { theme::faint() })).child(
                 self.repo_error.clone().unwrap_or_else(|| {
@@ -646,7 +646,7 @@ impl Catalog {
         let (todo, running) = self.updates(cx);
         if !todo.is_empty() {
             Some(
-                small_button("update-all", format!("Update all ({})", todo.len()), true)
+                crate::ui::action_button_compact("update-all", format!("Update all ({})", todo.len()), crate::ui::ButtonTone::Primary)
                     .on_click(cx.listener(|this, _, _, cx| {
                         let (todo, _) = this.updates(cx);
                         this.registry.update(cx, |r, cx| {
@@ -658,7 +658,7 @@ impl Catalog {
                     .into_any_element(),
             )
         } else if running > 0 {
-            Some(small_button("update-all", "Updating…", false).opacity(0.6).into_any_element())
+            Some(crate::ui::action_button_compact("update-all", "Updating…", crate::ui::ButtonTone::Secondary).opacity(0.6).into_any_element())
         } else {
             None
         }
@@ -1109,7 +1109,7 @@ impl Render for Catalog {
                             }))
                         }))
                         .child(div().w(u(10.)))
-                        .child(chip("nsfw", "Show 18+", nsfw).on_click(cx.listener(|this, _, _, cx| {
+                        .child(crate::ui::filter_chip("nsfw", "Show 18+", nsfw).on_click(cx.listener(|this, _, _, cx| {
                             this.nsfw = !this.nsfw;
                             cx.notify();
                         }))),
@@ -1138,7 +1138,7 @@ impl Render for Catalog {
                     .items_center()
                     .gap(u(12.))
                     .child(div().flex_1().min_w(u(120.)).font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(theme::faint())).child(note))
-                    .child(small_button("ext-refresh", "Refresh", false).on_click(cx.listener(|this, _, _, cx| this.refresh(cx))))
+                    .child(crate::ui::action_button("ext-refresh", "Refresh", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.refresh(cx))))
                     .when(!on_repos, |d| d.child(div().w(u(320.)).child(self.search.clone())))
                     .child(self.tabs.render("catalog-tabs", cx.listener(|this, i: &usize, _, cx| {
                         this.tabs.pick(*i);

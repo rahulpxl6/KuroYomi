@@ -281,21 +281,22 @@ impl Saved {
         let field: fn(&mut Saved) -> &mut Covers = |s| &mut s.covers;
         let image = self.covers.get_or_borrow(&self.cache, how, url.as_deref(), Some(&row.folder), field, cx);
         let w = self.card_w;
-        div()
-            .id(("saved", i))
+        let r = crate::design::resolved();
+        let framed = matches!(r.families.cards, crate::design::Variant::B | crate::design::Variant::D);
+        let cover_w = if framed { (w - 12.).max(40.) } else { w };
+        ui::series_card_frame(("saved", i), &r)
             .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                 let row = &this.rows[i];
                 crate::menu::show(row.source.clone(), row.manga.clone(), Some(row.chapters.clone()), ev.position, cx);
             }))
             .w(u(w))
-            .flex()
-            .flex_col()
-            .gap(u(4.))
             .cursor_pointer()
-            .child(div().mb(u(4.)).child(cover(image, &title, w, w * CARD_H / CARD_W, 0)))
-            .child(div().text_size(u(13.5)).font_weight(FontWeight::SEMIBOLD).truncate().child(title))
+            .when(framed, |d| d.hover(|s| s.bg(rgb(theme::hover()))))
+            .child(div().rounded(u(if framed { r.radii.ctrl } else { r.radii.card })).overflow_hidden().child(cover(image, &title, cover_w, cover_w * CARD_H / CARD_W, 0)))
+            .child(div().px(u(if framed { 2. } else { 0. })).text_size(u(13.5)).font_weight(FontWeight::SEMIBOLD).truncate().child(title))
             .child(
                 div()
+                    .px(u(if framed { 2. } else { 0. }))
                     .font_family(crate::fonts::mono())
                     .text_size(u(12.))
                     .text_color(rgb(theme::faint()))

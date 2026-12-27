@@ -1664,6 +1664,11 @@ impl Root {
             MangaEvent::Back => this.close_manga(cx),
             MangaEvent::ToggleExpand => {
                 this.panel_expanded = !this.panel_expanded;
+                let exp = this.panel_expanded;
+                view.update(cx, |m, cx| {
+                    m.expanded = exp;
+                    cx.notify();
+                });
                 this.panel_moves += 1;
                 cx.notify();
             }
@@ -1717,6 +1722,7 @@ impl Root {
         if let Some(saved) = &self.saved {
             saved.update(cx, |s, cx| s.rescan(cx));
         }
+        view.update(cx, |m, _| m.expanded = false);
         self.closing = Some(view);
         self.panel_expanded = false;
         self.panel_drag = None;
@@ -2273,7 +2279,8 @@ impl Root {
             .children(self.ext_settings.as_ref().map(|c| c.0.clone()))
             .children((!self.checking(cx)).then(|| self.banner.clone()))
             .when_some(self.legacy_data_notice.clone(), |d, note| {
-                d.child(
+                let d_spec = design::resolved();
+                d.child(ui::apply_overlay_rim_stateful(
                     div()
                         .id("legacy-data-notice")
                         .absolute()
@@ -2282,10 +2289,8 @@ impl Root {
                         .max_w(u(480.))
                         .px(u(14.))
                         .py(u(10.))
-                        .rounded(u(10.))
+                        .rounded(u(d_spec.radii.ctrl))
                         .bg(rgb(theme::surface()))
-                        .border_1()
-                        .border_color(rgb(theme::line()))
                         .shadow_lg()
                         .flex()
                         .items_center()
@@ -2306,7 +2311,8 @@ impl Root {
                                     cx.notify();
                                 })),
                         ),
-                )
+                    &d_spec,
+                ))
             })
             .when_some(self.toast.clone(), |d, (note, is_err, seq)| {
                 let bottom_px = if self.library.read(cx).checking().is_some() { 76. } else { 20. };
@@ -2336,7 +2342,8 @@ impl Root {
             })
             .when_some(self.library.read(cx).checking(), |d, (done, total)| {
                 let pct = if total > 0 { (done as f32 / total as f32).clamp(0., 1.) } else { 0. };
-                d.child(
+                let d_spec = design::resolved();
+                d.child(ui::apply_overlay_rim_stateful(
                     div()
                         .id("global-update-pill")
                         .absolute()
@@ -2345,10 +2352,8 @@ impl Root {
                         .min_w(u(216.))
                         .px(u(12.))
                         .py(u(9.))
-                        .rounded(u(12.))
+                        .rounded(u(d_spec.radii.card))
                         .bg(rgb(theme::surface()))
-                        .border_1()
-                        .border_color(rgb(theme::line()))
                         .shadow_lg()
                         .flex()
                         .flex_col()
@@ -2392,7 +2397,8 @@ impl Root {
                                 ),
                         )
                         .child(ui::progress_bar(pct, theme::accent())),
-                )
+                    &d_spec,
+                ))
             })
             .children(self.lock_overlay(window, cx))
     }
@@ -2408,7 +2414,7 @@ impl Root {
         let has_pin = !self.store.read(cx).prefs().privacy_pin_hash.is_empty();
         let pin_hidden = self.lock_pin.read(cx).secret;
         let pin_len = self.lock_pin.read(cx).text.chars().count();
-        let dot_slots = pin_len.clamp(4, 6);
+        let dot_slots = pin_len.clamp(4, 10);
         let subtitle = if stealth {
             "Enter credentials to unlock."
         } else {
@@ -2524,11 +2530,11 @@ impl Root {
                                     .px(u(12.))
                                     .py(u(8.))
                                     .rounded(u(d.radii.ctrl))
-                                    .bg(if self.lock_busy {
-                                        rgb(theme::surface())
+                                    .bg(rgb(if self.lock_busy {
+                                        theme::surface()
                                     } else {
-                                        theme::wash_rgba(theme::danger())
-                                    })
+                                        theme::danger_wash()
+                                    }))
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -2536,7 +2542,7 @@ impl Root {
                                     .text_size(u(12.5))
                                     .text_color(rgb(if self.lock_busy { theme::muted() } else { theme::danger_text() }))
                                     .child(div().flex_none().size(u(6.)).rounded_full().bg(rgb(status_dot)))
-                                    .child(div().min_w_0().truncate().child(self.lock_err.clone())),
+                                    .child(div().flex_1().min_w_0().text_center().child(self.lock_err.clone())),
                             )
                         })
                         // Actions: primary Unlock (+ divider + Windows Hello when both enabled).

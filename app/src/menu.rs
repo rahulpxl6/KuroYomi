@@ -283,25 +283,27 @@ impl SeriesMenu {
         // Stays clear of the update notice in the same corner
         let bottom = if crate::update::pending(store).is_some() { 76. } else { 24. };
         let (undo, dismiss) = (self.store.clone(), self.store.clone());
+        let r = crate::design::resolved();
         Some(
-            div()
-                .id("library-undo")
-                .occlude()
-                .absolute()
-                .bottom(u(bottom))
-                .right(u(24.))
-                .h(u(52.))
-                .max_w(u(480.))
-                .pl(u(22.))
-                .pr(u(12.))
-                .flex()
-                .items_center()
-                .gap(u(14.))
-                .rounded(u(26.))
-                .border_1()
-                .border_color(rgb(theme::line()))
-                .bg(rgb(theme::surface()))
-                .shadow_lg()
+            ui::apply_overlay_rim_stateful(
+                div()
+                    .id("library-undo")
+                    .occlude()
+                    .absolute()
+                    .bottom(u(bottom))
+                    .right(u(24.))
+                    .h(u(52.))
+                    .max_w(u(480.))
+                    .pl(u(22.))
+                    .pr(u(12.))
+                    .flex()
+                    .items_center()
+                    .gap(u(14.))
+                    .rounded(u(if matches!(r.families.bulk_undo, crate::design::Variant::D) { r.radii.card } else { r.radii.pill }))
+                    .bg(rgb(theme::surface()))
+                    .shadow_lg(),
+                &r,
+            )
                 .child(div().min_w_0().truncate().text_size(u(13.)).text_color(rgb(theme::body())).child(message))
                 .child(ui::action_button_compact("library-undo-button", "Undo", ui::ButtonTone::AccentText).on_click(move |_, _, cx| {
                     undo.update(cx, |s, cx| s.undo_library_removal(cx));
@@ -319,7 +321,7 @@ impl SeriesMenu {
                         .cursor_pointer()
                         .text_color(rgb(theme::muted()))
                         .hover(|s| s.bg(rgb(theme::hover())).text_color(rgb(theme::text())))
-                        .child(gpui::svg().path("icons/win-close.svg").size(u(12.)).text_color(rgb(theme::muted())))
+                        .child(gpui::svg().path("icons/close.svg").size(u(12.)).text_color(rgb(theme::muted())))
                         .on_click(move |_, _, cx| dismiss.update(cx, |s, cx| s.dismiss_library_undo(cx))),
                 )
                 .into_any_element(),

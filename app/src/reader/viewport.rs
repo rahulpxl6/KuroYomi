@@ -385,6 +385,7 @@ impl Render for Reader {
         if !self.chrome {
             self.bar_bounds.set(None);
             self.scrubber_bounds.set(None);
+            self.filmstrip_bounds.set(None);
         }
         let len = self.pages.len();
 

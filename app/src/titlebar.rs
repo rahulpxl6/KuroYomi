@@ -153,8 +153,15 @@ fn bar(subtitle: Option<&str>, window: &Window) -> Stateful<Div> {
 }
 
 fn button(id: &'static str, icon: &'static str, tip: &'static str, area: WindowControlArea, close: bool) -> Stateful<Div> {
+    let icon_el = gpui::svg()
+        .path(icon)
+        .flex_none()
+        .size(crate::u(12.))
+        .text_color(rgb(theme::text()))
+        .when(close, |s| s.group_hover("tb-close", |st| st.text_color(rgb(0xFFFFFF))));
     div()
         .id(id)
+        .when(close, |d| d.group("tb-close"))
         .flex_none()
         .w(crate::u(BUTTON))
         .h_full()
@@ -165,7 +172,7 @@ fn button(id: &'static str, icon: &'static str, tip: &'static str, area: WindowC
         .window_control_area(area)
         .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.into())).into())
         .hover(move |s| s.bg(rgb(if close { 0xC42B1C } else { theme::hover() })))
-        .child(gpui::svg().path(icon).flex_none().size(crate::u(12.)).text_color(rgb(theme::text())))
+        .child(icon_el)
 }
 
 fn frame(body: Div, tiling: Tiling) -> AnyElement {

@@ -20,17 +20,18 @@ pub(crate) fn item_with_badge(id: impl Into<gpui::ElementId>, short: AnyElement,
     let r = design::resolved();
     let use_tick = matches!(r.families.sidebar, design::Variant::A | design::Variant::D);
     let counter_style = r.overrides.sidebar_counter_style;
+    let bordered_active = on && matches!(r.sidebar_active_border, design::SidebarActiveBorder::NeutralLine | design::SidebarActiveBorder::SoftAccentRim);
     div()
         .id(id)
         .relative()
         .flex_none()
         .h(u(r.sidebar_row_height_px))
-        .px(u(10.))
+        .px(u(if narrow { 0. } else if bordered_active { 9. } else { 10. }))
         .rounded(u(r.radii.ctrl))
         .flex()
         .items_center()
         .gap(u(10.))
-        .when(narrow, |d| d.justify_center().px_0())
+        .when(narrow, |d| d.justify_center())
         .cursor_pointer()
         .text_color(rgb(if on { theme::text() } else { theme::body() }))
         .when(on, |d| {
@@ -74,8 +75,11 @@ pub(crate) fn item_with_badge(id: impl Into<gpui::ElementId>, short: AnyElement,
                 }
             } else {
                 let (pill_bg, pill_fg) = if counter_style == design::SidebarCounterStyle::QuietWash {
-                    let fg = if bg == theme::warning() { theme::warning() } else { theme::accent_text() };
-                    (theme::wash_rgba(bg), fg)
+                    if bg == theme::warning() {
+                        (rgb(theme::warning_wash()), theme::warning())
+                    } else {
+                        (rgb(theme::wash()), theme::accent_text())
+                    }
                 } else {
                     (rgb(bg), theme::on(bg))
                 };
@@ -178,7 +182,7 @@ pub(crate) fn ja(text: &'static str, on: bool, narrow: bool) -> AnyElement {
     div()
         .font_family(crate::fonts::cjk())
         .text_size(u(if narrow { 12. } else { 11. }))
-        .text_color(rgb(if on { theme::text() } else if narrow { theme::muted() } else { theme::faint() }))
+        .text_color(rgb(if on { theme::accent_text() } else if narrow { theme::muted() } else { theme::faint() }))
         .when(!narrow, |d| d.w(u(26.)))
         .child(text)
         .into_any_element()
@@ -248,7 +252,7 @@ fn incognito(on: bool, narrow: bool) -> gpui::Stateful<gpui::Div> {
     div()
         .id("side-incognito")
         .h(u(height))
-        .rounded(u(7.))
+        .rounded(u(design::resolved().radii.ctrl))
         .overflow_hidden()
         .cursor_pointer()
         .bg(rgb(theme::surface()))
@@ -447,7 +451,7 @@ impl Root {
             SyncStatus::Idle => None,
             SyncStatus::Syncing => Some((theme::warning(), "Syncing…".to_string())),
             SyncStatus::Done(ms) => Some((theme::success(), format!("Synced {}", store::ago(*ms, store::now_ms())))),
-            SyncStatus::Failed(_) => Some((theme::accent(), "Sync failed".to_string())),
+            SyncStatus::Failed(_) => Some((theme::danger(), "Sync failed".to_string())),
         };
 
         let search = div()

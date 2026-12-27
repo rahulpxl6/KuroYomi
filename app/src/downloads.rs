@@ -997,6 +997,7 @@ impl gpui::Render for Downloads {
             ui::apply_row_rail(
                 div()
                     .id(("dl-row", i))
+                    .relative()
                     .py(u(11.))
                     .px(u(8.))
                     .flex()
@@ -1004,7 +1005,9 @@ impl gpui::Render for Downloads {
                     .gap(u(8.))
                     .border_b_1()
                     .border_color(rgb(theme::rule()))
-                    .when(drop_target, |d| d.border_t_2().border_color(rgb(theme::accent()))),
+                    .when(drop_target, |d| {
+                        d.child(div().absolute().top_0().left_0().right_0().h(gpui::px(2.)).bg(rgb(theme::accent())))
+                    }),
                 rail,
                 &r,
             )

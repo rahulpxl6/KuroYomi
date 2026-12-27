@@ -356,8 +356,10 @@ impl History {
         let s = &self.rows[i];
         let Some(p) = s.progress.clone() else { return div().into_any_element() };
         let w = self.card_w;
-        div()
-            .id(("history", i))
+        let r = design::resolved();
+        let framed = matches!(r.families.cards, design::Variant::B | design::Variant::D);
+        let cover_w = if framed { (w - 12.).max(40.) } else { w };
+        ui::series_card_frame(("history", i), &r)
             .when(self.selecting, |d| {
                 let picked = self.selected.contains(&i);
                 d.bg(rgb(if picked { theme::hover() } else { theme::panel_bg() })).child(
@@ -384,15 +386,14 @@ impl History {
             }))
             .group("history-card")
             .w(u(w))
-            .flex()
-            .flex_col()
-            .gap(u(4.))
             .cursor_pointer()
+            .when(framed, |d| d.hover(|s| s.bg(rgb(theme::hover()))))
             .child(
                 div()
                     .relative()
-                    .mb(u(4.))
-                    .child(cover(image, s.title(), w, w * CARD_H / CARD_W, 0))
+                    .rounded(u(if framed { r.radii.ctrl } else { r.radii.card }))
+                    .overflow_hidden()
+                    .child(cover(image, s.title(), cover_w, cover_w * CARD_H / CARD_W, 0))
                     .child(
                         crate::remove_history_button(("history-rm", i), "history-card", true)
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -413,6 +414,7 @@ impl History {
                     .id(("history-title", i))
                     .self_start()
                     .max_w_full()
+                    .px(u(if framed { 2. } else { 0. }))
                     .text_size(u(13.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .truncate()
@@ -422,11 +424,12 @@ impl History {
                         cx.stop_propagation();
                     })),
             )
-            .child(div().text_size(u(13.)).text_color(rgb(theme::body())).truncate().child(p.chapter_name.clone()))
+            .child(div().px(u(if framed { 2. } else { 0. })).text_size(u(12.5)).text_color(rgb(theme::body())).truncate().child(p.chapter_name.clone()))
             .child(
                 div()
+                    .px(u(if framed { 2. } else { 0. }))
                     .font_family(crate::fonts::mono())
-                    .text_size(u(12.))
+                    .text_size(u(11.5))
                     .text_color(rgb(theme::faint()))
                     .truncate()
                     .child(if p.pages > 0 {

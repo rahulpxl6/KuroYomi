@@ -393,12 +393,16 @@ impl Tracking {
                         .child(ui::status_pill("Synced", ui::StatusTone::Ok))
                         .child(ui::action_button_compact(id("refresh", 0), "Refresh", ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| this.refresh_tracker(tracker, cx))))
                         .child(ui::action_button_compact(id("change", 0), "Change", ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| this.search(tracker, cx))))
-                        .child(ui::action_button_compact(id("remove", 0), "Unlink", ui::ButtonTone::Danger).on_click(cx.listener(move |this, _, _, cx| {
-                            // Local only, like Mihon's default. The site keeps its entry.
-                            let key = this.key.clone();
-                            this.store.update(cx, |s, cx| s.put_track(&key, Track { tracker, ..Track::default() }, cx));
-                            crate::sync::run(this.store.clone(), cx);
-                        }))),
+                        .child(
+                            ui::action_button_compact(id("remove", 0), "Unlink", ui::ButtonTone::Danger)
+                                .tooltip(|_, cx| cx.new(|_| crate::Tip("Removes link locally; entry stays on site.".into())).into())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    // Local only, like Mihon's default. The site keeps its entry.
+                                    let key = this.key.clone();
+                                    this.store.update(cx, |s, cx| s.put_track(&key, Track { tracker, ..Track::default() }, cx));
+                                    crate::sync::run(this.store.clone(), cx);
+                                })),
+                        ),
                 )
                 .child(
                     div()
@@ -527,6 +531,7 @@ impl Render for Tracking {
                     .into_any_element()
             })
             .collect();
+        let r = design::resolved();
         div()
             .id("tracking")
             .occlude()
@@ -544,8 +549,13 @@ impl Render for Tracking {
             .bottom_0()
             .left_0()
             .bg(rgb(theme::surface()))
-            .border_l_1()
-            .border_color(rgb(theme::line()))
+            .when(r.edge_style != design::EdgeStyle::SolidFill, |d| {
+                d.border_l_1().border_color(if r.edge_style == design::EdgeStyle::NeutralHairline {
+                    rgb(theme::line())
+                } else {
+                    theme::rim()
+                })
+            })
             .flex()
             .flex_col()
             .child(

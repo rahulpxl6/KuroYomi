@@ -169,6 +169,7 @@ impl Reader {
     pub(super) fn point_in_chrome(&self, pos: Point<Pixels>) -> bool {
         self.bar_bounds.get().is_some_and(|b| b.contains(&pos))
             || self.scrubber_bounds.get().is_some_and(|b| b.contains(&pos))
+            || self.filmstrip_bounds.get().is_some_and(|b| b.contains(&pos))
             || self.layout_bounds.get().is_some_and(|b| b.contains(&pos))
             || self.ocr_bounds.get().is_some_and(|b| b.contains(&pos))
     }
@@ -389,6 +390,9 @@ impl Reader {
                 }
             }
             Mode::Vertical => {
+                self.ocr_selecting = false;
+                self.ocr_drag = None;
+                self.ocr_crop = None;
                 let seg = self.segment(target);
                 let n = seg.len.max(1);
                 let local_i = target.saturating_sub(seg.start).min(n - 1);
