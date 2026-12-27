@@ -163,11 +163,11 @@ fn dial_key_action(
     }
     let cmd = platform || (control && !alt);
     match key {
-        "escape" if !query_empty => DialKeyAction::ClearQuery,
-        "escape" => DialKeyAction::Close,
-        "enter" => DialKeyAction::Pick,
-        "up" => DialKeyAction::Turn(-1),
-        "down" => DialKeyAction::Turn(1),
+        "escape" if !query_empty && !control && !alt && !platform => DialKeyAction::ClearQuery,
+        "escape" if !control && !alt && !platform => DialKeyAction::Close,
+        "enter" if !cmd && !alt => DialKeyAction::Pick,
+        "up" if !cmd && !alt => DialKeyAction::Turn(-1),
+        "down" if !cmd && !alt => DialKeyAction::Turn(1),
         "pageup" if !cmd && !alt => DialKeyAction::PageUp,
         "pagedown" if !cmd && !alt => DialKeyAction::PageDown,
         "home" if query_empty && !cmd && !alt && !shift => DialKeyAction::First,
@@ -621,5 +621,9 @@ mod tests {
         assert_eq!(dial_key_action("escape", false, false, false, false, true, false), DialKeyAction::Close);
         assert_eq!(dial_key_action("escape", false, false, false, false, false, true), DialKeyAction::Forward);
         assert_eq!(dial_key_action("enter", false, false, false, false, true, false), DialKeyAction::Pick);
+        assert_eq!(dial_key_action("up", true, false, false, false, true, false), DialKeyAction::Ignore);
+        assert_eq!(dial_key_action("down", false, true, false, false, true, false), DialKeyAction::Ignore);
+        assert_eq!(dial_key_action("enter", true, false, false, false, true, false), DialKeyAction::Ignore);
+        assert_eq!(dial_key_action("escape", true, false, false, false, true, false), DialKeyAction::Ignore);
     }
 }

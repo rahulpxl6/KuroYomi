@@ -64,6 +64,36 @@ fn format_when_cell(page: usize, pages: usize, when: &str) -> String {
     }
 }
 
+fn selection_badge(picked: bool, overlay: bool) -> gpui::Div {
+    div()
+        .flex_none()
+        .size(u(24.))
+        .rounded(u(12.))
+        .bg(if picked {
+            rgb(theme::accent())
+        } else if overlay {
+            theme::with_alpha(theme::bg(), 0xC8)
+        } else {
+            rgb(theme::hover())
+        })
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            gpui::svg()
+                .path(if picked { "icons/check.svg" } else { "icons/circle.svg" })
+                .flex_none()
+                .size(u(12.))
+                .text_color(rgb(if picked {
+                    theme::on(theme::accent())
+                } else if overlay {
+                    theme::text()
+                } else {
+                    theme::muted()
+                })),
+        )
+}
+
 pub struct History {
     list: ListState,
     list_layout: Option<(usize, bool, bool)>,
@@ -382,25 +412,7 @@ impl History {
         let framed = matches!(r.families.cards, design::Variant::B | design::Variant::D);
         let cover_w = if framed { (w - 12.).max(40.) } else { w };
         ui::series_card_frame(("history", i), &r)
-            .when(self.selecting, |d| {
-                let picked = self.selected.contains(&i);
-                d.bg(rgb(if picked { theme::hover() } else { theme::panel_bg() })).child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(u(4.))
-                        .text_size(u(12.))
-                        .text_color(rgb(theme::accent_text()))
-                        .child(
-                            gpui::svg()
-                                .path(if picked { "icons/check.svg" } else { "icons/circle.svg" })
-                                .flex_none()
-                                .size(u(12.))
-                                .text_color(rgb(theme::accent_text())),
-                        )
-                        .when(picked, |d| d.child("Selected")),
-                )
-            })
+            .when(self.selecting && self.selected.contains(&i), |d| d.bg(rgb(theme::hover())))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                 let s = &this.rows[i];
                 let source = this.registry.read(cx).source_or_saved(&s.source, &s.source_name);
@@ -416,6 +428,10 @@ impl History {
                     .rounded(u(if framed { r.radii.ctrl } else { r.radii.card }))
                     .overflow_hidden()
                     .child(cover(image, s.title(), cover_w, cover_w * CARD_H / CARD_W, 0))
+                    .when(self.selecting, |d| {
+                        let picked = self.selected.contains(&i);
+                        d.child(selection_badge(picked, true).absolute().top(u(6.)).left(u(6.)))
+                    })
                     .child(
                         crate::remove_history_button(("history-rm", i), "history-card", true)
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -495,24 +511,7 @@ impl History {
                             .id(("history-ev", i))
                             .when(self.selecting, |d| {
                                 let picked = self.selected.contains(&i);
-                                d.bg(rgb(if picked { theme::hover() } else { theme::panel_bg() })).child(
-                                    div()
-                                        .flex_none()
-                                        .whitespace_nowrap()
-                                        .flex()
-                                        .items_center()
-                                        .gap(u(4.))
-                                        .text_size(u(12.))
-                                        .text_color(rgb(theme::accent_text()))
-                                        .child(
-                                            gpui::svg()
-                                                .path(if picked { "icons/check.svg" } else { "icons/circle.svg" })
-                                                .flex_none()
-                                                .size(u(12.))
-                                                .text_color(rgb(theme::accent_text())),
-                                        )
-                                        .when(picked, |d| d.child("Selected")),
-                                )
+                                d.bg(rgb(if picked { theme::hover() } else { theme::panel_bg() })).child(selection_badge(picked, false))
                             })
                             .group("history-line")
                             .px(u(8.))
@@ -535,7 +534,7 @@ impl History {
                         .child(
                             div()
                                 .flex_1()
-                                .min_w_0()
+                                .min_w(u(120.))
                                 .flex()
                                 .flex_col()
                                 .gap(u(4.))
@@ -610,6 +609,9 @@ impl History {
         let s = &self.rows[i];
         let Some(p) = s.progress.clone() else { return div().into_any_element() };
         let pct = if p.pages > 0 { ((p.page + 1) as f32 / p.pages as f32).min(1.) } else { 0. };
+        let title_str = s.title().to_string();
+        let title_tip = title_str.clone();
+        let chapter_tip = p.chapter_name.clone();
         let source_tip = s.source_name.clone();
         let when_text = format_when_cell(p.page, p.pages, &self.format_when(p.at, now, cx));
         let when_tip = when_text.clone();
@@ -624,24 +626,7 @@ impl History {
                         .id(("history-line", i))
                         .when(self.selecting, |d| {
                             let picked = self.selected.contains(&i);
-                            d.bg(rgb(if picked { theme::hover() } else { theme::panel_bg() })).child(
-                                div()
-                                    .flex_none()
-                                    .whitespace_nowrap()
-                                    .flex()
-                                    .items_center()
-                                    .gap(u(4.))
-                                    .text_size(u(12.))
-                                    .text_color(rgb(theme::accent_text()))
-                                    .child(
-                                        gpui::svg()
-                                            .path(if picked { "icons/check.svg" } else { "icons/circle.svg" })
-                                            .flex_none()
-                                            .size(u(12.))
-                                            .text_color(rgb(theme::accent_text())),
-                                    )
-                                    .when(picked, |d| d.child("Selected")),
-                            )
+                            d.bg(rgb(if picked { theme::hover() } else { theme::panel_bg() })).child(selection_badge(picked, false))
                         })
                         .group("history-line")
                         .px(u(8.))
@@ -665,7 +650,7 @@ impl History {
                     .child(
                         div()
                             .flex_1()
-                            .min_w_0()
+                            .min_w(u(120.))
                             .flex()
                             .flex_col()
                             .gap(u(4.))
@@ -676,13 +661,24 @@ impl History {
                                     .max_w_full()
                                     .font_weight(FontWeight::MEDIUM)
                                     .truncate()
-                                    .child(s.title().to_string())
+                                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(title_tip.clone().into())).into())
+                                    .child(title_str)
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.open_series(i, cx);
                                         cx.stop_propagation();
                                     })),
                             )
-                            .child(div().text_size(u(13.)).text_color(rgb(theme::muted())).truncate().child(p.chapter_name.clone()))
+                            .child(
+                                div()
+                                    .id(("history-line-ch", i))
+                                    .min_w_0()
+                                    .max_w_full()
+                                    .text_size(u(13.))
+                                    .text_color(rgb(theme::muted()))
+                                    .truncate()
+                                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(chapter_tip.clone().into())).into())
+                                    .child(p.chapter_name.clone()),
+                            )
                             .when(p.pages > 0, |d| {
                                 d.child(div().w(u(140.)).max_w_full().child(ui::progress_bar(pct, theme::accent())))
                             }),
@@ -768,26 +764,7 @@ impl History {
                     .child(div().absolute().inset_0().bg(gpui::rgba(0x00000028)))
                     .when(self.selecting, |d| {
                         let picked = self.selected.contains(&i);
-                        d.child(
-                            div()
-                                .id(("history-pano-sel", i))
-                                .absolute()
-                                .top(u(6.))
-                                .left(u(6.))
-                                .size(u(24.))
-                                .rounded(u(12.))
-                                .bg(if picked { rgb(theme::accent()) } else { theme::with_alpha(theme::bg(), 0xC8) })
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(
-                                    gpui::svg()
-                                        .path(if picked { "icons/check.svg" } else { "icons/circle.svg" })
-                                        .flex_none()
-                                        .size(u(12.))
-                                        .text_color(rgb(if picked { theme::on(theme::accent()) } else { theme::text() })),
-                                ),
-                        )
+                        d.child(selection_badge(picked, true).id(("history-pano-sel", i)).absolute().top(u(6.)).left(u(6.)))
                     })
                     .child(
                         crate::remove_history_button(("history-pano-rm", i), "history-card", true)
@@ -890,6 +867,7 @@ impl Render for History {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.zoom_seen != crate::zoom() {
             self.zoom_seen = crate::zoom();
+            self.list_layout = None;
             self.list.remeasure();
         }
         if self.confirm_clear.is_some_and(|t| t.elapsed() > CONFIRM_FOR) {

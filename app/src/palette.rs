@@ -50,6 +50,7 @@ struct PaletteLayout {
     pad_bottom: f32,
     box_w: f32,
     box_max_h: f32,
+    chrome_h: f32,
     rise_px: f32,
     page_step: usize,
 }
@@ -57,11 +58,20 @@ struct PaletteLayout {
 const PALETTE_HEADER_H_LOGICAL: f32 = 28.;
 const PALETTE_ROW_H_LOGICAL: f32 = 34.;
 const PALETTE_LIST_PAD_LOGICAL: f32 = 6.;
-const PALETTE_CHROME_H_LOGICAL: f32 = 112.;
 
-fn palette_list_height(rows: &[PaletteRow], box_max_h: f32, zoom: f32) -> f32 {
+fn palette_chrome_h_logical(box_w_logical: f32) -> f32 {
+    if box_w_logical < 300. {
+        166.
+    } else if box_w_logical < 520. {
+        138.
+    } else {
+        112.
+    }
+}
+
+fn palette_list_height(rows: &[PaletteRow], box_max_h: f32, chrome_h: f32, zoom: f32) -> f32 {
     let z = zoom.max(0.01);
-    let max_list_h = (box_max_h - PALETTE_CHROME_H_LOGICAL * z).max(PALETTE_ROW_H_LOGICAL * z);
+    let max_list_h = (box_max_h - chrome_h).max(0.);
     if rows.is_empty() {
         return (68. * z).min(max_list_h);
     }
@@ -87,9 +97,10 @@ fn palette_layout(vp_w: f32, vp_h: f32, zoom: f32) -> PaletteLayout {
     let avail_h = (vp_h - pad_top - pad_bottom - rise_px).max(1.);
     let box_max_h = avail_h.min(520. * z);
     let box_w = (vp_w - pad_x * 2.).max(1.).min(620. * z);
-    let list_h = (box_max_h - PALETTE_CHROME_H_LOGICAL * z).max(PALETTE_ROW_H_LOGICAL * z);
+    let chrome_h = palette_chrome_h_logical(box_w / z) * z;
+    let list_h = (box_max_h - chrome_h).max(PALETTE_ROW_H_LOGICAL * z);
     let page_step = (list_h / (PALETTE_ROW_H_LOGICAL * z)).floor().max(1.) as usize;
-    PaletteLayout { pad_x, pad_top, pad_bottom, box_w, box_max_h, rise_px, page_step }
+    PaletteLayout { pad_x, pad_top, pad_bottom, box_w, box_max_h, chrome_h, rise_px, page_step }
 }
 
 fn should_include_themes(query_lower: &str) -> bool {
@@ -129,7 +140,7 @@ fn move_selection(current: usize, len: usize, page_step: usize, nav: PaletteNav)
 }
 
 fn index_from_seed(len: usize, seed: u64) -> Option<usize> {
-    (len > 0).then(|| (seed as usize) % len)
+    (len > 0).then(|| (seed % (len as u64)) as usize)
 }
 
 fn pick_random_index(len: usize, fallback_seed: u64) -> Option<usize> {
@@ -387,6 +398,8 @@ impl Root {
         match p.rows.get(ix).copied() {
             Some(PaletteRow::Header(group)) => div()
                 .w_full()
+                .min_w_0()
+                .truncate()
                 .px(u(10.))
                 .pt(u(10.))
                 .pb(u(4.))
@@ -403,6 +416,7 @@ impl Root {
                 div()
                     .id(("pick", i))
                     .w_full()
+                    .min_w_0()
                     .flex()
                     .items_center()
                     .gap(u(10.))
@@ -413,8 +427,18 @@ impl Root {
                     .when(on, |d| d.bg(rgb(theme::hover())))
                     .hover(|d| d.bg(rgb(theme::hover())))
                     .cursor_pointer()
-                    .child(div().flex_1().min_w_0().truncate().child(label))
-                    .child(div().flex_none().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child(hint))
+                    .child(div().flex_1().min_w(u(100.)).truncate().child(label))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .max_w(u(180.))
+                            .truncate()
+                            .text_right()
+                            .font_family(crate::fonts::mono())
+                            .text_size(u(11.))
+                            .text_color(rgb(theme::faint()))
+                            .child(hint),
+                    )
                     .on_click(cx.listener(move |this, _, window, cx| this.pick(Some(i), window, cx)))
                     .into_any_element()
             }
@@ -439,7 +463,7 @@ impl Root {
                 p.list.reset_with_uniform_height(p.rows.len(), u(PALETTE_ROW_H_LOGICAL));
                 p.reset_list = false;
             }
-            let list_h = palette_list_height(&p.rows, layout.box_max_h, zoom);
+            let list_h = palette_list_height(&p.rows, layout.box_max_h, layout.chrome_h, zoom);
             (p.input.clone(), p.list.clone(), p.rows.is_empty(), list_h)
         };
         let this = cx.entity();
@@ -612,12 +636,18 @@ mod tests {
     #[test]
     fn palette_list_height_is_nonzero_and_capped() {
         let l = palette_layout(1280., 860., 1.5);
-        assert!(palette_list_height(&[], l.box_max_h, 1.5) > 0.);
+        assert!(palette_list_height(&[], l.box_max_h, l.chrome_h, 1.5) > 0.);
         let few = vec![PaletteRow::Header("GO TO"), PaletteRow::Entry(0), PaletteRow::Entry(1)];
-        let few_h = palette_list_height(&few, l.box_max_h, 1.5);
+        let few_h = palette_list_height(&few, l.box_max_h, l.chrome_h, 1.5);
         assert!(few_h > 100. && few_h < l.box_max_h);
         let many: Vec<_> = (0..100).map(PaletteRow::Entry).collect();
-        let many_h = palette_list_height(&many, l.box_max_h, 1.5);
-        assert!(many_h <= l.box_max_h - PALETTE_CHROME_H_LOGICAL * 1.5 + 0.01);
+        let many_h = palette_list_height(&many, l.box_max_h, l.chrome_h, 1.5);
+        assert!(many_h <= l.box_max_h - l.chrome_h + 0.01);
+
+        let narrow = palette_layout(600., 500., 1.5);
+        assert!(narrow.chrome_h > l.chrome_h, "wrapped footer reserves extra chrome height");
+        let tiny = palette_layout(400., 180., 1.5);
+        let tiny_h = palette_list_height(&many, tiny.box_max_h, tiny.chrome_h, 1.5);
+        assert!(tiny_h + tiny.chrome_h <= tiny.box_max_h + 0.01 || tiny_h == 0.);
     }
 }

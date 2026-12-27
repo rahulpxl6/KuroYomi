@@ -747,11 +747,13 @@ impl Render for StatsView {
                                     .child(ui::section_label("CURRENT STREAK", None))
                                     .child(
                                         div()
+                                            .min_w_0()
+                                            .max_w_full()
                                             .flex()
                                             .flex_col()
                                             .gap(u(4.))
-                                            .child(div().font_family(fonts::display()).text_size(u(46.)).font_weight(FontWeight::EXTRA_BOLD).line_height(u(46.)).text_color(rgb(theme::accent_text())).child(format!("{}d", summary.current_streak)))
-                                            .child(div().text_size(u(12.5)).text_color(rgb(theme::muted())).child(format!("longest streak · {}d", summary.longest_streak))),
+                                            .child(div().min_w_0().max_w_full().truncate().font_family(fonts::display()).text_size(u(46.)).font_weight(FontWeight::EXTRA_BOLD).line_height(u(46.)).text_color(rgb(theme::accent_text())).child(format!("{}d", summary.current_streak)))
+                                            .child(div().min_w_0().max_w_full().truncate().text_size(u(12.5)).text_color(rgb(theme::muted())).child(format!("longest streak · {}d", summary.longest_streak))),
                                     )
                                     .child(div().text_size(u(11.5)).font_family(fonts::mono()).text_color(rgb(theme::faint())).child("active days in a row")),
                                 &r,
