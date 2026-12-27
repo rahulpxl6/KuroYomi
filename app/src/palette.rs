@@ -94,7 +94,7 @@ impl Root {
             ("Library", Go::Tab(Tab::Library), ""),
             ("Updates", Go::Tab(Tab::Updates), ""),
             ("Feed", Go::Tab(Tab::Feed), if cfg!(target_os = "macos") { "⌘9" } else { "Ctrl 9" }),
-            ("Global search", Go::Tab(Tab::Search), if cfg!(target_os = "macos") { "⌘⇧F" } else { "Ctrl ⇧F" }),
+            ("Global search", Go::Tab(Tab::Search), if cfg!(target_os = "macos") { "⌘⇧F" } else { "Ctrl Shift F" }),
             ("Statistics", Go::Tab(Tab::Stats), if cfg!(target_os = "macos") { "⌘8" } else { "Ctrl 8" }),
             ("History", Go::Tab(Tab::History), ""),
             ("Downloaded", Go::Tab(Tab::Saved), ""),
@@ -119,7 +119,7 @@ impl Root {
         }
         if !query.is_empty() {
             let name = self.browse.read(cx).source_id().and_then(|id| self.registry.read(cx).source(id)).map(|s| s.name);
-            out.push(Entry { group: "SEARCH", label: format!("Search every source for “{query}”"), hint: "⏎".into(), go: Go::SearchAll(query.clone()) });
+            out.push(Entry { group: "SEARCH", label: format!("Search every source for “{query}”"), hint: if cfg!(target_os = "macos") { "⏎" } else { "Enter" }.into(), go: Go::SearchAll(query.clone()) });
             if let Some(name) = name {
                 out.push(Entry { group: "SEARCH", label: format!("Search {name} for “{query}”"), hint: String::new(), go: Go::Search(query) });
             }

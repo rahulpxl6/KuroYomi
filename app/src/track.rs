@@ -244,14 +244,14 @@ pub fn score_scale(tracker: i64, format: &str) -> ScoreScale {
             "POINT_100" => ScoreScale::Range { min: 1., max: 100., step: 1., factor: 1., decimals: 0 },
             "POINT_10_DECIMAL" => ScoreScale::Range { min: 0.1, max: 10., step: 0.1, factor: 10., decimals: 1 },
             "POINT_5" => ScoreScale::Chips(vec![("–", 0.), ("1 ★", 10.), ("2 ★", 30.), ("3 ★", 50.), ("4 ★", 70.), ("5 ★", 90.)]),
-            "POINT_3" => ScoreScale::Chips(vec![("–", 0.), ("😦", 35.), ("😐", 60.), ("😊", 85.)]),
+            "POINT_3" => ScoreScale::Chips(vec![("–", 0.), ("Bad", 35.), ("Okay", 60.), ("Good", 85.)]),
             _ => ScoreScale::Chips(vec![
                 ("–", 0.), ("1", 10.), ("2", 20.), ("3", 30.), ("4", 40.), ("5", 50.),
                 ("6", 60.), ("7", 70.), ("8", 80.), ("9", 90.), ("10", 100.),
             ]),
         },
         KITSU => match format.to_ascii_lowercase().as_str() {
-            "simple" => ScoreScale::Chips(vec![("–", 0.), ("😡", 2.), ("😐", 8.), ("😊", 14.), ("😀", 20.)]),
+            "simple" => ScoreScale::Chips(vec![("–", 0.), ("Awful", 2.), ("Meh", 8.), ("Good", 14.), ("Great", 20.)]),
             "advanced" => ScoreScale::Range { min: 1., max: 10., step: 0.5, factor: 2., decimals: 1 },
             _ => ScoreScale::Chips(vec![
                 ("–", 0.), ("0.5 ★", 2.), ("1 ★", 4.), ("1.5 ★", 6.), ("2 ★", 8.), ("2.5 ★", 10.),

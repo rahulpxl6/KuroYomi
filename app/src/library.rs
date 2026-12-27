@@ -1278,7 +1278,15 @@ impl Library {
             })
             .when(!busy, |d| {
                 d.child(
-                    small_button("upd-menu-btn", "Update ▾", open)
+                    small_button("upd-menu-btn", "Update", open)
+                        .gap(u(4.))
+                        .child(
+                            gpui::svg()
+                                .path("icons/chevron.svg")
+                                .flex_none()
+                                .size(u(11.))
+                                .text_color(rgb(if open { theme::accent_text() } else { theme::muted() })),
+                        )
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.update_menu_open = !this.update_menu_open;
                             cx.notify();
@@ -2418,7 +2426,13 @@ impl Library {
                     })
                     .count();
                 let dc_id = dc.id;
-                crate::ui::scope_tab(SharedString::from(format!("smart-tab-{i}")), format!("✦ {}", dc.name), Some(n), on)
+                crate::ui::scope_tab_icon(
+                    SharedString::from(format!("smart-tab-{i}")),
+                    "icons/sparkle.svg",
+                    dc.name,
+                    Some(n),
+                    on,
+                )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.category = None;
                         this.dynamic_cat = if on { None } else { Some(dc_id) };
@@ -3376,7 +3390,13 @@ impl Library {
             .when(self.cards.resume_button && !bulk && !s.chapters.is_empty(), |d| {
                 d.child(div().absolute().right(u(6.)).bottom(u(if display == Display::Compact { 52. } else { 8. }))
                     .child(div().id(("resume-cover", i)).size(u(30.)).rounded_full().flex().items_center().justify_center()
-                        .bg(rgb(theme::accent())).text_color(rgb(theme::on(theme::accent()))).child("▶")
+                        .bg(rgb(theme::accent())).child(
+                            gpui::svg()
+                                .path("icons/play.svg")
+                                .flex_none()
+                                .size(u(12.))
+                                .text_color(rgb(theme::on(theme::accent()))),
+                        )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.resume(i, None, cx);
@@ -4409,7 +4429,21 @@ impl Render for Library {
                                                 div()
                                                     .flex_1()
                                                     .min_w_0()
-                                                    .child(div().truncate().text_size(u(13.)).font_weight(FontWeight::MEDIUM).child(format!("✦ {}", dc.name)))
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap(u(5.))
+                                                            .min_w_0()
+                                                            .child(
+                                                                gpui::svg()
+                                                                    .path("icons/sparkle.svg")
+                                                                    .flex_none()
+                                                                    .size(u(11.))
+                                                                    .text_color(rgb(theme::accent_text())),
+                                                            )
+                                                            .child(div().min_w_0().truncate().text_size(u(13.)).font_weight(FontWeight::MEDIUM).child(dc.name)),
+                                                    )
                                                     .child(div().truncate().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child(dc.query)),
                                             )
                                             .child(crate::ui::action_button_compact(SharedString::from(format!("smart-del-{del_id}")), "Delete", crate::ui::ButtonTone::Danger).on_click(cx.listener(move |this, _, _, cx| {

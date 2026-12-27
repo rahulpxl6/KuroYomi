@@ -2,8 +2,9 @@
 
 use gpui::Rgba;
 use serde::{Deserialize, Serialize};
-use std::sync::{LazyLock, RwLock};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, RwLock};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CustomTheme {
@@ -37,22 +38,108 @@ impl CustomTheme {
         let text = if is_light { 0x1F1C18 } else { 0xEDE8E0 };
         let body = if is_light { 0x3D372F } else { 0xC9C2B6 };
         let muted = if is_light { 0x625A4F } else { 0xA09A90 };
-        let faint = if is_light { 0x7D7468 } else { 0x7D776E };
+        let raw_faint = if is_light { 0x70685D } else { 0x868077 };
+        let faint = ensure_contrast(raw_faint, &[bg, panel_bg, surface], 4.5, is_light);
         let accent_text = accent_text_for(accent, is_light);
-        let wash = mix(surface, accent, if is_light { 0.16 } else { 0.22 });
+        let wash = mix(surface, accent, if is_light { 0.14 } else { 0.18 });
         CustomTheme { id, name, is_light, bg, panel_bg, surface, hover, border, rule, line, text, body, muted, faint, accent, accent_text, wash }
+    }
+
+    pub fn colors_valid(&self) -> bool {
+        [
+            self.bg, self.panel_bg, self.surface, self.hover, self.border,
+            self.rule, self.line, self.text, self.body, self.muted,
+            self.faint, self.accent, self.accent_text, self.wash,
+        ]
+        .iter()
+        .all(|&c| c <= 0xFF_FFFF)
     }
 }
 
 static CUSTOM_THEMES: LazyLock<RwLock<Vec<CustomTheme>>> = LazyLock::new(|| RwLock::new(vec![]));
+static LAST_CUSTOM_THEME_ERROR: LazyLock<RwLock<Option<String>>> = LazyLock::new(|| RwLock::new(None));
 
-pub fn set_custom_themes(json: &str) {
-    let parsed: Vec<CustomTheme> = if json.trim().is_empty() {
-        vec![]
-    } else {
-        serde_json::from_str(json).unwrap_or_default()
+/// Returns true when `id` is empty or matches a built-in theme ID (including legacy `"nano"`).
+pub fn is_reserved_theme_id(id: &str) -> bool {
+    let key = id.trim().to_ascii_lowercase();
+    key.is_empty() || key == "nano" || THEMES.iter().any(|t| t.id.eq_ignore_ascii_case(&key))
+}
+
+/// Validates and trims a custom theme ID, rejecting empty IDs, reserved built-ins, and control chars.
+pub fn validate_custom_theme_id(id: &str) -> Result<String, String> {
+    let trimmed = id.trim();
+    if trimmed.is_empty() {
+        return Err("Theme ID must not be empty.".into());
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err("Theme ID contains invalid characters.".into());
+    }
+    if is_reserved_theme_id(trimmed) {
+        return Err(format!("Theme ID \"{trimmed}\" is reserved by a built-in theme."));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Parses and installs custom themes. On invalid JSON, keeps the previously loaded list intact
+/// and stores the error for display via `custom_themes_error()`.
+pub fn set_custom_themes(json: &str) -> Result<usize, String> {
+    if json.trim().is_empty() {
+        *CUSTOM_THEMES.write().unwrap_or_else(|e| e.into_inner()) = Vec::new();
+        *LAST_CUSTOM_THEME_ERROR.write().unwrap_or_else(|e| e.into_inner()) = None;
+        return Ok(0);
+    }
+    let parsed: Vec<CustomTheme> = match serde_json::from_str(json) {
+        Ok(list) => list,
+        Err(e) => {
+            let msg = format!("Could not parse custom themes JSON: {e}");
+            tracing::warn!(target: "theme", "{msg}");
+            *LAST_CUSTOM_THEME_ERROR.write().unwrap_or_else(|e| e.into_inner()) = Some(msg.clone());
+            return Err(msg);
+        }
     };
-    *CUSTOM_THEMES.write().unwrap_or_else(|e| e.into_inner()) = parsed;
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut valid = Vec::with_capacity(parsed.len());
+    let mut warnings = Vec::new();
+    for mut t in parsed {
+        let id = match validate_custom_theme_id(&t.id) {
+            Ok(id) => id,
+            Err(e) => {
+                warnings.push(e);
+                continue;
+            }
+        };
+        if t.name.trim().is_empty() {
+            warnings.push(format!("Skipped custom theme \"{id}\" with empty name."));
+            continue;
+        }
+        if !t.colors_valid() {
+            warnings.push(format!("Skipped custom theme \"{id}\" with out-of-range RGB values."));
+            continue;
+        }
+        let key = id.to_ascii_lowercase();
+        if !seen.insert(key) {
+            warnings.push(format!("Skipped duplicate custom theme ID \"{id}\"."));
+            continue;
+        }
+        t.id = id;
+        t.name = t.name.trim().to_string();
+        valid.push(t);
+    }
+    let count = valid.len();
+    *CUSTOM_THEMES.write().unwrap_or_else(|e| e.into_inner()) = valid;
+    let err_note = if warnings.is_empty() {
+        None
+    } else {
+        let msg = warnings.join(" ");
+        tracing::warn!(target: "theme", "{msg}");
+        Some(msg)
+    };
+    *LAST_CUSTOM_THEME_ERROR.write().unwrap_or_else(|e| e.into_inner()) = err_note;
+    Ok(count)
+}
+
+pub fn custom_themes_error() -> Option<String> {
+    LAST_CUSTOM_THEME_ERROR.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 pub fn custom_themes() -> Vec<CustomTheme> {
@@ -126,7 +213,7 @@ pub const THEMES: &[Theme] = &[
         text: 0xEDE6D8,
         body: 0xC9C1B3,
         muted: 0xA39C90,
-        faint: 0x857E73,
+        faint: 0x898277,
         accent: 0x9D54F6,
         accent_text: 0xB983FF,
         wash: 0x24163A,
@@ -145,7 +232,7 @@ pub const THEMES: &[Theme] = &[
         text: 0xF1EEFA,
         body: 0xCBC5DC,
         muted: 0x9E96B5,
-        faint: 0x7A7291,
+        faint: 0x867F9B,
         accent: 0x9D54F6,
         accent_text: 0xB983FF,
         wash: 0x24163A,
@@ -164,7 +251,7 @@ pub const THEMES: &[Theme] = &[
         text: 0xF5F2EC,
         body: 0xD0CBC2,
         muted: 0xA6A097,
-        faint: 0x807A72,
+        faint: 0x847E76,
         accent: 0xFF4A2B,
         accent_text: 0xFF6E54,
         wash: 0x29110D,
@@ -183,7 +270,7 @@ pub const THEMES: &[Theme] = &[
         text: 0x1F1C18,
         body: 0x3D372F,
         muted: 0x625A4F,
-        faint: 0x7D7468,
+        faint: 0x6D655A,
         accent: 0xD93B20,
         accent_text: 0xB82E16,
         wash: 0xF7DFD9,
@@ -202,7 +289,7 @@ pub const THEMES: &[Theme] = &[
         text: 0xCDD6F4,
         body: 0xBAC2DE,
         muted: 0xA6ADC8,
-        faint: 0x7F849C,
+        faint: 0x8B8FA5,
         accent: 0xCBA6F7,
         accent_text: 0xD7BAFA,
         wash: 0x2E2440,
@@ -218,10 +305,10 @@ pub const THEMES: &[Theme] = &[
         border: 0xCCD0DA,
         rule: 0xD8DCE5,
         line: 0xBCC0CC,
-        text: 0x4C4F69,
-        body: 0x5C5F77,
-        muted: 0x6C6F85,
-        faint: 0x8C8FA1,
+        text: 0x474A63,
+        body: 0x51546B,
+        muted: 0x5B5E73,
+        faint: 0x656774,
         accent: 0x8839EF,
         accent_text: 0x7225D6,
         wash: 0xEAE0FA,
@@ -240,7 +327,7 @@ pub const THEMES: &[Theme] = &[
         text: 0xECEFF4,
         body: 0xD8DEE9,
         muted: 0xAEBACD,
-        faint: 0x8B98AD,
+        faint: 0x9CA7B9,
         accent: 0x88C0D0,
         accent_text: 0x9BD0DF,
         wash: 0x263A44,
@@ -259,7 +346,7 @@ pub const THEMES: &[Theme] = &[
         text: 0xE4E8F1,
         body: 0xC6CDDB,
         muted: 0x9DA6B8,
-        faint: 0x7A8396,
+        faint: 0x838C9D,
         accent: 0x6CA6FF,
         accent_text: 0x89B8FF,
         wash: 0x19253B,
@@ -278,7 +365,7 @@ pub const THEMES: &[Theme] = &[
         text: 0xE6F1EC,
         body: 0xC2D4CC,
         muted: 0x98AFA5,
-        faint: 0x778E84,
+        faint: 0x788F85,
         accent: 0x3CCF8E,
         accent_text: 0x5DDA9E,
         wash: 0x152B21,
@@ -297,7 +384,7 @@ pub const THEMES: &[Theme] = &[
         text: 0xF5E9ED,
         body: 0xD4C0C8,
         muted: 0xAE97A0,
-        faint: 0x8B747E,
+        faint: 0x95818A,
         accent: 0xFF6B93,
         accent_text: 0xFF8AAA,
         wash: 0x331823,
@@ -316,7 +403,7 @@ pub const THEMES: &[Theme] = &[
         text: 0xC0CAF5,
         body: 0xA9B1D6,
         muted: 0x8F9BB3,
-        faint: 0x6F7A99,
+        faint: 0x8791AA,
         accent: 0x7AA2F7,
         accent_text: 0x99B8FF,
         wash: 0x232B45,
@@ -335,7 +422,7 @@ pub const THEMES: &[Theme] = &[
         text: 0x3B2335,
         body: 0x56394E,
         muted: 0x785B70,
-        faint: 0x967A8E,
+        faint: 0x7B6474,
         accent: 0xEC4899,
         accent_text: 0xBE185D,
         wash: 0xFDE2F0,
@@ -354,7 +441,7 @@ pub const THEMES: &[Theme] = &[
         text: 0xEFEAFE,
         body: 0xD2C8F0,
         muted: 0xA99DC9,
-        faint: 0x8578A6,
+        faint: 0x8F83AD,
         accent: 0xB388FF,
         accent_text: 0xC9A8FF,
         wash: 0x2A2044,
@@ -372,21 +459,120 @@ pub const ACCENTS: &[(&str, &str, u32)] = &[
     ("cyan", "Cyan", 0x22D3EE),
 ];
 
-static BG: AtomicU32 = AtomicU32::new(THEMES[0].bg);
-static PANEL_BG: AtomicU32 = AtomicU32::new(THEMES[0].panel_bg);
-static SURFACE: AtomicU32 = AtomicU32::new(THEMES[0].surface);
-static HOVER: AtomicU32 = AtomicU32::new(THEMES[0].hover);
-static BORDER: AtomicU32 = AtomicU32::new(THEMES[0].border);
-static RULE: AtomicU32 = AtomicU32::new(THEMES[0].rule);
-static LINE: AtomicU32 = AtomicU32::new(THEMES[0].line);
-static TEXT: AtomicU32 = AtomicU32::new(THEMES[0].text);
-static BODY: AtomicU32 = AtomicU32::new(THEMES[0].body);
-static MUTED: AtomicU32 = AtomicU32::new(THEMES[0].muted);
-static FAINT: AtomicU32 = AtomicU32::new(THEMES[0].faint);
-static ACCENT: AtomicU32 = AtomicU32::new(THEMES[0].accent);
-static ACCENT_TEXT: AtomicU32 = AtomicU32::new(THEMES[0].accent_text);
-static WASH: AtomicU32 = AtomicU32::new(THEMES[0].wash);
-static IS_LIGHT: AtomicBool = AtomicBool::new(THEMES[0].is_light);
+/// Immutable snapshot of all resolved theme & semantic tokens for tear-free reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ThemeSnapshot {
+    pub is_light: bool,
+    pub bg: u32,
+    pub panel_bg: u32,
+    pub surface: u32,
+    pub hover: u32,
+    pub border: u32,
+    pub rule: u32,
+    pub line: u32,
+    pub text: u32,
+    pub body: u32,
+    pub muted: u32,
+    pub faint: u32,
+    pub accent: u32,
+    pub accent_text: u32,
+    pub wash: u32,
+    pub success: u32,
+    pub success_wash: u32,
+    pub warning: u32,
+    pub warning_wash: u32,
+    pub danger: u32,
+    pub danger_text: u32,
+    pub danger_wash: u32,
+    pub info: u32,
+    pub info_wash: u32,
+}
+
+impl ThemeSnapshot {
+    pub fn rim(&self) -> Rgba {
+        with_alpha(self.text, 0x14)
+    }
+
+    #[allow(dead_code)]
+    pub fn rim_strong(&self) -> Rgba {
+        with_alpha(self.text, 0x29)
+    }
+}
+
+fn build_snapshot(t: &Theme, custom: Option<&CustomTheme>, accent_id: &str, pure_black: bool) -> ThemeSnapshot {
+    let (is_l, mut bg_c, mut panel_c, mut surf_c, mut hov_c, mut bdr_c, mut rule_c, mut line_c, txt_c, body_c, mut_c, mut fnt_c, mut acc_c, mut acct_c, mut wash_c) =
+        if let Some(c) = custom {
+            (c.is_light, c.bg, c.panel_bg, c.surface, c.hover, c.border, c.rule, c.line, c.text, c.body, c.muted, c.faint, c.accent, c.accent_text, c.wash)
+        } else {
+            (t.is_light, t.bg, t.panel_bg, t.surface, t.hover, t.border, t.rule, t.line, t.text, t.body, t.muted, t.faint, t.accent, t.accent_text, t.wash)
+        };
+    if !is_l && pure_black {
+        // Shift dark themes onto true black without double-darkening already-black themes (AMOLED).
+        let was_black = bg_c == 0x000000;
+        bg_c = 0x000000;
+        panel_c = 0x050505;
+        surf_c = 0x0C0C0E;
+        hov_c = 0x17171A;
+        bdr_c = 0x1A1A1E;
+        rule_c = 0x141417;
+        if !was_black {
+            line_c = mix(line_c, 0x000000, 0.35);
+        }
+        line_c = ensure_contrast(line_c, &[bg_c], 1.55, false);
+        fnt_c = ensure_contrast(fnt_c, &[bg_c, panel_c, surf_c], 4.5, false);
+        wash_c = mix(surf_c, acc_c, 0.18);
+    }
+    let override_accent = ACCENTS.iter().find(|(id, _, c)| !id.is_empty() && *id == accent_id && *c != 0).map(|(_, _, c)| *c);
+    if let Some(a) = override_accent {
+        acc_c = if is_l { darken(a, 0.15) } else { a };
+        acct_c = accent_text_for(acc_c, is_l);
+        wash_c = mix(surf_c, acc_c, if is_l { 0.14 } else { 0.18 });
+    }
+    acct_c = ensure_contrast(acct_c, &[bg_c, panel_c, surf_c, wash_c], 4.5, is_l);
+    let wash_t = if is_l { 0.14 } else { 0.16 };
+    let (raw_ok, raw_warn, danger, raw_danger_text, raw_info) = if is_l {
+        (0x166534, 0x92400E, 0xDC2626, 0xB91C1C, 0x1D4ED8)
+    } else {
+        (0x4ADE80, 0xFBBF24, 0xDC2626, 0xFCA5A5, 0x89BEFF)
+    };
+    let success_wash = mix(surf_c, raw_ok, wash_t);
+    let warning_wash = mix(surf_c, raw_warn, wash_t);
+    let danger_wash = mix(surf_c, danger, wash_t);
+    let info_wash = mix(surf_c, raw_info, wash_t);
+    let success = ensure_contrast(raw_ok, &[bg_c, panel_c, surf_c, success_wash], 4.5, is_l);
+    let warning = ensure_contrast(raw_warn, &[bg_c, panel_c, surf_c, warning_wash], 4.5, is_l);
+    let danger_text = ensure_contrast(raw_danger_text, &[bg_c, panel_c, surf_c, danger_wash], 4.5, is_l);
+    let info = ensure_contrast(raw_info, &[bg_c, panel_c, surf_c, info_wash], 4.5, is_l);
+
+    ThemeSnapshot {
+        is_light: is_l,
+        bg: bg_c,
+        panel_bg: panel_c,
+        surface: surf_c,
+        hover: hov_c,
+        border: bdr_c,
+        rule: rule_c,
+        line: line_c,
+        text: txt_c,
+        body: body_c,
+        muted: mut_c,
+        faint: fnt_c,
+        accent: acc_c,
+        accent_text: acct_c,
+        wash: wash_c,
+        success,
+        success_wash,
+        warning,
+        warning_wash,
+        danger,
+        danger_text,
+        danger_wash,
+        info,
+        info_wash,
+    }
+}
+
+static SNAPSHOT: LazyLock<RwLock<Arc<ThemeSnapshot>>> = LazyLock::new(|| RwLock::new(Arc::new(build_snapshot(&THEMES[0], None, "", false))));
 static PURE_BLACK: AtomicBool = AtomicBool::new(false);
 
 pub fn find(id: &str) -> &'static Theme {
@@ -400,71 +586,58 @@ pub fn set_pure_black(on: bool) {
 
 pub fn apply(theme_id: &str, accent_id: &str) {
     let custom = CUSTOM_THEMES.read().unwrap_or_else(|e| e.into_inner()).iter().find(|c| c.id == theme_id).cloned();
-    let (is_l, mut bg_c, mut panel_c, mut surf_c, mut hov_c, mut bdr_c, mut rule_c, mut line_c, txt_c, body_c, mut_c, fnt_c, acc_c, acct_c, wash_c) = if let Some(c) = custom {
-        (c.is_light, c.bg, c.panel_bg, c.surface, c.hover, c.border, c.rule, c.line, c.text, c.body, c.muted, c.faint, c.accent, c.accent_text, c.wash)
-    } else {
-        let t = find(theme_id);
-        (t.is_light, t.bg, t.panel_bg, t.surface, t.hover, t.border, t.rule, t.line, t.text, t.body, t.muted, t.faint, t.accent, t.accent_text, t.wash)
-    };
-    if !is_l && PURE_BLACK.load(Ordering::Relaxed) {
-        // Shift every dark theme onto true black surfaces while keeping its accent and text.
-        bg_c = 0x000000;
-        panel_c = 0x050505;
-        surf_c = 0x0C0C0E;
-        hov_c = 0x17171A;
-        bdr_c = 0x1A1A1E;
-        rule_c = 0x141417;
-        line_c = mix(line_c, 0x000000, 0.35);
-    }
-    BG.store(bg_c, Ordering::Relaxed);
-    PANEL_BG.store(panel_c, Ordering::Relaxed);
-    SURFACE.store(surf_c, Ordering::Relaxed);
-    HOVER.store(hov_c, Ordering::Relaxed);
-    BORDER.store(bdr_c, Ordering::Relaxed);
-    RULE.store(rule_c, Ordering::Relaxed);
-    LINE.store(line_c, Ordering::Relaxed);
-    TEXT.store(txt_c, Ordering::Relaxed);
-    BODY.store(body_c, Ordering::Relaxed);
-    MUTED.store(mut_c, Ordering::Relaxed);
-    FAINT.store(fnt_c, Ordering::Relaxed);
-    IS_LIGHT.store(is_l, Ordering::Relaxed);
-    let override_accent = ACCENTS.iter().find(|(id, _, c)| !id.is_empty() && *id == accent_id && *c != 0).map(|(_, _, c)| *c);
-    match override_accent {
-        Some(a) => {
-            let accent = if is_l { darken(a, 0.15) } else { a };
-            let accent_text = accent_text_for(accent, is_l);
-            let wash = mix(surf_c, accent, if is_l { 0.16 } else { 0.22 });
-            ACCENT.store(accent, Ordering::Relaxed);
-            ACCENT_TEXT.store(accent_text, Ordering::Relaxed);
-            WASH.store(wash, Ordering::Relaxed);
-        }
-        None => {
-            ACCENT.store(acc_c, Ordering::Relaxed);
-            ACCENT_TEXT.store(acct_c, Ordering::Relaxed);
-            WASH.store(wash_c, Ordering::Relaxed);
-        }
-    }
+    let snap = build_snapshot(find(theme_id), custom.as_ref(), accent_id, PURE_BLACK.load(Ordering::Relaxed));
+    *SNAPSHOT.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(snap);
 }
 
-pub fn bg() -> u32 { BG.load(Ordering::Relaxed) }
-pub fn panel_bg() -> u32 { PANEL_BG.load(Ordering::Relaxed) }
-pub fn surface() -> u32 { SURFACE.load(Ordering::Relaxed) }
-pub fn hover() -> u32 { HOVER.load(Ordering::Relaxed) }
-pub fn border() -> u32 { BORDER.load(Ordering::Relaxed) }
-pub fn rule() -> u32 { RULE.load(Ordering::Relaxed) }
-pub fn line() -> u32 { LINE.load(Ordering::Relaxed) }
-pub fn text() -> u32 { TEXT.load(Ordering::Relaxed) }
-pub fn body() -> u32 { BODY.load(Ordering::Relaxed) }
-pub fn muted() -> u32 { MUTED.load(Ordering::Relaxed) }
-pub fn faint() -> u32 { FAINT.load(Ordering::Relaxed) }
-pub fn accent() -> u32 { ACCENT.load(Ordering::Relaxed) }
-pub fn accent_text() -> u32 { ACCENT_TEXT.load(Ordering::Relaxed) }
-pub fn wash() -> u32 { WASH.load(Ordering::Relaxed) }
-pub fn is_light() -> bool { IS_LIGHT.load(Ordering::Relaxed) }
+pub fn snapshot() -> Arc<ThemeSnapshot> {
+    Arc::clone(&SNAPSHOT.read().unwrap_or_else(|e| e.into_inner()))
+}
+
+pub fn bg() -> u32 { snapshot().bg }
+pub fn panel_bg() -> u32 { snapshot().panel_bg }
+pub fn surface() -> u32 { snapshot().surface }
+pub fn hover() -> u32 { snapshot().hover }
+pub fn border() -> u32 { snapshot().border }
+pub fn rule() -> u32 { snapshot().rule }
+pub fn line() -> u32 { snapshot().line }
+pub fn text() -> u32 { snapshot().text }
+pub fn body() -> u32 { snapshot().body }
+pub fn muted() -> u32 { snapshot().muted }
+pub fn faint() -> u32 { snapshot().faint }
+pub fn accent() -> u32 { snapshot().accent }
+pub fn accent_text() -> u32 { snapshot().accent_text }
+pub fn wash() -> u32 { snapshot().wash }
+pub fn is_light() -> bool { snapshot().is_light }
+pub fn success() -> u32 { snapshot().success }
+#[allow(dead_code)]
+pub fn success_wash() -> u32 { snapshot().success_wash }
+pub fn warning() -> u32 { snapshot().warning }
+#[allow(dead_code)]
+pub fn warning_wash() -> u32 { snapshot().warning_wash }
+pub fn danger() -> u32 { snapshot().danger }
+pub fn danger_text() -> u32 { snapshot().danger_text }
+#[allow(dead_code)]
+pub fn danger_wash() -> u32 { snapshot().danger_wash }
+pub fn info() -> u32 { snapshot().info }
+#[allow(dead_code)]
+pub fn info_wash() -> u32 { snapshot().info_wash }
+/// Neutral 8% foreground hairline (`V1` Pure Tinted Wash structural separator).
+pub fn rim() -> Rgba { snapshot().rim() }
+/// Neutral 16% foreground hairline (`V1` Pure Tinted Wash emphasized rim).
+#[allow(dead_code)]
+pub fn rim_strong() -> Rgba { snapshot().rim_strong() }
+
+/// Translucent `V1` tinted wash fill (14% light / 16% dark).
+pub fn wash_rgba(color: u32) -> Rgba {
+    with_alpha(color, if is_light() { 0x24 } else { 0x29 })
+}
 
 /// High-contrast foreground colour for pills and badges filled with `fill`.
 pub fn on(fill: u32) -> u32 {
-    if luminance(fill) > 0.52 { 0x11100E } else { 0xFAF7F2 }
+    const DARK: u32 = 0x11100E;
+    const LIGHT: u32 = 0xFAF7F2;
+    if contrast_ratio(DARK, fill) >= contrast_ratio(LIGHT, fill) { DARK } else { LIGHT }
 }
 
 pub fn with_alpha(color: u32, alpha: u8) -> Rgba {
@@ -475,9 +648,37 @@ pub fn scrim(alpha: u8) -> Rgba {
     if is_light() { with_alpha(0x1C1915, alpha) } else { with_alpha(0x000000, alpha) }
 }
 
+fn linearize_channel(v: u8) -> f32 {
+    let c = v as f32 / 255.;
+    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+/// WCAG 2.1 linearized sRGB relative luminance (`0.0` black .. `1.0` white).
 pub fn luminance(rgb: u32) -> f32 {
-    let ch = |shift: u32| ((rgb >> shift) & 0xFF) as f32 / 255.;
-    0.2126 * ch(16) + 0.7152 * ch(8) + 0.0722 * ch(0)
+    0.2126 * linearize_channel(((rgb >> 16) & 0xFF) as u8)
+        + 0.7152 * linearize_channel(((rgb >> 8) & 0xFF) as u8)
+        + 0.0722 * linearize_channel((rgb & 0xFF) as u8)
+}
+
+/// WCAG 2.1 contrast ratio (`1.0` .. `21.0`).
+pub fn contrast_ratio(a: u32, b: u32) -> f32 {
+    let (la, lb) = (luminance(a), luminance(b));
+    let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+fn ensure_contrast(fg: u32, bgs: &[u32], target: f32, light: bool) -> u32 {
+    if bgs.iter().all(|&b| contrast_ratio(fg, b) >= target) {
+        return fg;
+    }
+    let pole = if light { 0x000000 } else { 0xFFFFFF };
+    for step in 1..=100 {
+        let cand = mix(fg, pole, step as f32 / 100.);
+        if bgs.iter().all(|&b| contrast_ratio(cand, b) >= target) {
+            return cand;
+        }
+    }
+    pole
 }
 
 pub fn mix(a: u32, b: u32, t: f32) -> u32 {
@@ -596,6 +797,9 @@ pub fn cover_accent(image: &gpui::RenderImage, light_theme: bool) -> Option<u32>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn finds_themes_and_falls_back_to_kuro() {
@@ -616,6 +820,7 @@ mod tests {
 
     #[test]
     fn apply_updates_palette_and_accent_override() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         apply("paper", "");
         assert!(is_light());
         assert_eq!(bg(), 0xF6F2EA);
@@ -643,6 +848,94 @@ mod tests {
         assert!(is_light());
         assert_ne!(bg(), 0x000000);
         set_pure_black(false);
+    }
+
+    #[test]
+    fn wcag_contrast_holds_across_all_builtin_themes_and_pure_black() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        for pure in [false, true] {
+            set_pure_black(pure);
+            for t in THEMES {
+                apply(t.id, "");
+                let s = snapshot();
+                for (name, bg_c) in [("bg", s.bg), ("panel", s.panel_bg), ("surface", s.surface)] {
+                    let f = contrast_ratio(s.faint, bg_c);
+                    assert!(f >= 4.5, "{} (pure={pure}) faint/{name} = {f:.2}", t.id);
+                    let m = contrast_ratio(s.muted, bg_c);
+                    assert!(m >= 4.5, "{} (pure={pure}) muted/{name} = {m:.2}", t.id);
+                    let tx = contrast_ratio(s.text, bg_c);
+                    assert!(tx >= 7.0, "{} (pure={pure}) text/{name} = {tx:.2}", t.id);
+                }
+                for (sem, fg, w) in [
+                    ("accent_text", s.accent_text, s.wash),
+                    ("success", s.success, s.success_wash),
+                    ("warning", s.warning, s.warning_wash),
+                    ("danger_text", s.danger_text, s.danger_wash),
+                    ("info", s.info, s.info_wash),
+                ] {
+                    assert!(contrast_ratio(fg, s.bg) >= 4.5, "{} (pure={pure}) {sem}/bg", t.id);
+                    assert!(contrast_ratio(fg, s.surface) >= 4.5, "{} (pure={pure}) {sem}/surface", t.id);
+                    assert!(contrast_ratio(fg, w) >= 4.5, "{} (pure={pure}) {sem}/wash", t.id);
+                }
+                assert!(contrast_ratio(on(s.danger), s.danger) >= 4.5, "{} on(danger)", t.id);
+                assert!(contrast_ratio(s.line, s.bg) >= 1.5, "{} (pure={pure}) line/bg = {:.2}", t.id, contrast_ratio(s.line, s.bg));
+                if pure && t.id == "amoled" {
+                    assert_eq!(s.line, 0x303030, "pure_black must not double-darken AMOLED line");
+                }
+            }
+        }
+        // Also assert every theme × accent override keeps accent_text >= 4.5:1 on bg/panel/surface/wash.
+        set_pure_black(false);
+        for t in THEMES {
+            for &(aid, _, _) in ACCENTS {
+                apply(t.id, aid);
+                let s = snapshot();
+                for (name, bg_c) in [("bg", s.bg), ("panel", s.panel_bg), ("surface", s.surface), ("wash", s.wash)] {
+                    let r = contrast_ratio(s.accent_text, bg_c);
+                    assert!(r >= 4.5, "{} + {aid} accent_text/{name} = {r:.2}", t.id);
+                }
+            }
+        }
+        apply("kuro", "");
+    }
+
+    #[test]
+    fn linearized_on_color_fixes_kuro_amoled_and_cotton_candy() {
+        assert_eq!(on(0x9D54F6), 0x11100E);
+        assert!(contrast_ratio(on(0x9D54F6), 0x9D54F6) >= 4.5);
+        assert!(contrast_ratio(on(0xFF4A2B), 0xFF4A2B) >= 5.0);
+        assert!(contrast_ratio(on(0xEC4899), 0xEC4899) >= 5.0);
+    }
+
+    #[test]
+    fn custom_themes_keep_previous_on_parse_error_and_block_shadowing_or_collisions() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let valid = serde_json::to_string(&vec![
+            CustomTheme::from_palette("custom-test".into(), "Test".into(), false, 0x101018, 0x1A1A26, 0x6CA6FF),
+        ])
+        .unwrap();
+        assert_eq!(set_custom_themes(&valid).unwrap(), 1);
+        assert!(custom_themes_error().is_none());
+
+        assert!(set_custom_themes("{not json").is_err());
+        assert_eq!(custom_themes().len(), 1, "parse error must not wipe saved custom themes");
+        assert!(custom_themes_error().is_some());
+
+        let tricky = serde_json::to_string(&vec![
+            CustomTheme::from_palette("kuro".into(), "Fake Kuro".into(), false, 0x101018, 0x1A1A26, 0x6CA6FF),
+            CustomTheme::from_palette("yomi".into(), "Fake Yomi".into(), false, 0x101018, 0x1A1A26, 0x6CA6FF),
+            CustomTheme::from_palette("nano".into(), "Fake Nano".into(), false, 0x101018, 0x1A1A26, 0x6CA6FF),
+            CustomTheme::from_palette("custom-dup".into(), "First".into(), false, 0x101018, 0x1A1A26, 0x6CA6FF),
+            CustomTheme::from_palette("CUSTOM-DUP".into(), "Second".into(), false, 0x101018, 0x1A1A26, 0x6CA6FF),
+        ])
+        .unwrap();
+        assert_eq!(set_custom_themes(&tricky).unwrap(), 1);
+        assert_eq!(custom_themes()[0].name, "First");
+        assert!(custom_themes_error().is_some());
+
+        let _ = set_custom_themes("");
+        assert!(custom_themes().is_empty());
+        assert!(custom_themes_error().is_none());
     }
 
     #[test]

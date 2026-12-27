@@ -28,8 +28,6 @@ const PAD: f32 = ui::PAGE_PAD;
 const RAIL_W: f32 = 256.;
 const ROW_H: f32 = 44.;
 const SLIDE_MS: u64 = 220;
-const OK: u32 = 0x6FBF73;
-const BUSY: u32 = 0xC9A24B;
 
 /// Komikku-aligned 11-category Settings IA adapted for KuroYomi on Windows desktop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1234,11 +1232,21 @@ impl Settings {
         };
         let slug: String = name.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
         let id = format!("custom-{slug}");
+        if let Err(e) = theme::validate_custom_theme_id(&id) {
+            self.custom_note = e;
+            return cx.notify();
+        }
         let mut list = theme::custom_themes();
-        list.retain(|t| t.id != id);
+        if list.iter().any(|t| t.id.eq_ignore_ascii_case(&id)) {
+            self.custom_note = format!("A custom theme named \"{name}\" already exists.");
+            return cx.notify();
+        }
         list.push(theme::CustomTheme::from_palette(id.clone(), name, self.custom_light, bg, surface, accent));
         let json = serde_json::to_string(&list).unwrap_or_default();
-        theme::set_custom_themes(&json);
+        if let Err(e) = theme::set_custom_themes(&json) {
+            self.custom_note = e;
+            return cx.notify();
+        }
         self.store.update(cx, |s, cx| {
             s.edit_prefs(cx, |p| {
                 p.custom_themes_json = json;
@@ -1256,7 +1264,7 @@ impl Settings {
         let mut list = theme::custom_themes();
         list.retain(|t| t.id != id);
         let json = serde_json::to_string(&list).unwrap_or_default();
-        theme::set_custom_themes(&json);
+        let _ = theme::set_custom_themes(&json);
         let (next_theme, next_accent) = {
             let p = self.store.read(cx).prefs();
             (if p.theme == id { "kuro".into() } else { p.theme.clone() }, p.accent.clone())
@@ -1281,27 +1289,35 @@ impl Settings {
                 return cx.notify();
             }
         };
-        let id = parsed.id.trim().to_string();
-        if id.is_empty() || parsed.name.trim().is_empty() {
+        let id = match theme::validate_custom_theme_id(&parsed.id) {
+            Ok(id) => id,
+            Err(e) => {
+                self.custom_note = e;
+                return cx.notify();
+            }
+        };
+        if parsed.name.trim().is_empty() {
             self.custom_note = "Theme JSON must include non-empty \"id\" and \"name\".".into();
             return cx.notify();
         }
-        let colors = [
-            parsed.bg, parsed.panel_bg, parsed.surface, parsed.hover, parsed.border,
-            parsed.rule, parsed.line, parsed.text, parsed.body, parsed.muted,
-            parsed.faint, parsed.accent, parsed.accent_text, parsed.wash,
-        ];
-        if colors.iter().any(|&c| c > 0xFF_FFFF) {
+        if !parsed.colors_valid() {
             self.custom_note = "Theme JSON colors must be 24-bit RGB values (0x000000–0xFFFFFF).".into();
             return cx.notify();
         }
         let mut parsed = parsed;
         parsed.id = id.clone();
+        parsed.name = parsed.name.trim().to_string();
         let mut list = theme::custom_themes();
-        list.retain(|t| t.id != id);
+        if list.iter().any(|t| t.id.eq_ignore_ascii_case(&id)) {
+            self.custom_note = format!("A custom theme with id \"{id}\" already exists.");
+            return cx.notify();
+        }
         list.push(parsed);
         let json = serde_json::to_string(&list).unwrap_or_default();
-        theme::set_custom_themes(&json);
+        if let Err(e) = theme::set_custom_themes(&json) {
+            self.custom_note = e;
+            return cx.notify();
+        }
         self.store.update(cx, |s, cx| {
             s.edit_prefs(cx, |p| {
                 p.custom_themes_json = json;
@@ -1564,11 +1580,20 @@ impl Settings {
                     .child(
                         div()
                             .id(SharedString::from(format!("ctheme-del-{del_id}")))
-                            .pl(u(4.))
-                            .text_size(u(11.))
-                            .text_color(rgb(t.muted))
-                            .hover(|s| s.text_color(rgb(theme::accent())))
-                            .child("✕")
+                            .ml(u(2.))
+                            .size(u(20.))
+                            .rounded(u(4.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .hover(|s| s.bg(theme::wash_rgba(theme::danger())))
+                            .child(
+                                gpui::svg()
+                                    .path("icons/close.svg")
+                                    .flex_none()
+                                    .size(u(11.))
+                                    .text_color(rgb(t.muted)),
+                            )
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.delete_custom_theme(del_id.clone(), cx);
@@ -1594,7 +1619,8 @@ impl Settings {
                     .child(mode_bar),
             )
             .children(theme_rows)
-            .children(custom_cards);
+            .children(custom_cards)
+            .when_some(theme::custom_themes_error(), |d, msg| d.child(warn_line(&msg)));
 
         let pure_black_on = prefs.pure_black;
         let pure_black_row = row(
@@ -3323,9 +3349,9 @@ impl Settings {
                 let user = self.store.read(cx).login(tracker).map(|l| l.user.clone());
                 let waiting = self.signing_in == Some(tracker);
                 let (note, dot) = match &user {
-                    Some(name) => (format!("Signed in as {name}"), OK),
-                    None if waiting && (crate::track::uses_password(tracker) || crate::track::uses_token(tracker)) => ("Signing in…".into(), BUSY),
-                    None if waiting => ("Waiting for the browser…".into(), BUSY),
+                    Some(name) => (format!("Signed in as {name}"), theme::success()),
+                    None if waiting && (crate::track::uses_password(tracker) || crate::track::uses_token(tracker)) => ("Signing in…".into(), theme::warning()),
+                    None if waiting => ("Waiting for the browser…".into(), theme::warning()),
                     None => ("Not signed in".to_string(), theme::faint()),
                 };
                 let (plain, colour) = crate::track::icons(tracker);
@@ -3568,8 +3594,8 @@ impl Settings {
         let (sync_label, sync_dot) = match &data.sync_status {
             SyncStatus::Idle if data.sync_config().key.is_empty() => ("Not set up".to_string(), theme::faint()),
             SyncStatus::Idle => ("Not synced yet".into(), theme::faint()),
-            SyncStatus::Syncing => ("Syncing…".into(), BUSY),
-            SyncStatus::Done(at) => (format!("Synced {}", crate::store::ago(*at, crate::store::now_ms())), OK),
+            SyncStatus::Syncing => ("Syncing…".into(), theme::warning()),
+            SyncStatus::Done(at) => (format!("Synced {}", crate::store::ago(*at, crate::store::now_ms())), theme::success()),
             SyncStatus::Failed(e) => (e.clone(), theme::accent()),
         };
         let hidden = self.sync_key.read(cx).secret;
@@ -3964,8 +3990,8 @@ impl Settings {
                     .overflow_hidden()
                     .flex()
                     .when(dl > 0, |d| d.child(div().h_full().w(gpui::relative((dl as f32 / denom).max(0.02))).bg(rgb(theme::accent()))))
-                    .when(cv > 0, |d| d.child(div().h_full().w(gpui::relative((cv as f32 / denom).max(0.02))).bg(rgb(0x4C9BFF))))
-                    .when(pg > 0, |d| d.child(div().h_full().w(gpui::relative((pg as f32 / denom).max(0.02))).bg(rgb(0x34D399))))
+                    .when(cv > 0, |d| d.child(div().h_full().w(gpui::relative((cv as f32 / denom).max(0.02))).bg(rgb(theme::info()))))
+                    .when(pg > 0, |d| d.child(div().h_full().w(gpui::relative((pg as f32 / denom).max(0.02))).bg(rgb(theme::success()))))
             };
             let legend = |color: u32, name: &'static str, bytes: Option<u64>| {
                 div()
@@ -4001,8 +4027,8 @@ impl Settings {
                         .flex_wrap()
                         .gap(u(16.))
                         .child(legend(theme::accent(), "Downloads", usage.map(|u| u.0)))
-                        .child(legend(0x4C9BFF, "Cover cache", usage.map(|u| u.1)))
-                        .child(legend(0x34D399, "Page cache", usage.map(|u| u.2))),
+                        .child(legend(theme::info(), "Cover cache", usage.map(|u| u.1)))
+                        .child(legend(theme::success(), "Page cache", usage.map(|u| u.2))),
                 )
         };
         let storage = row(
@@ -4501,7 +4527,7 @@ impl Settings {
                             .collect(),
                     )),
             )
-            .child(status(hello_av.label(), if hello_av.is_available() { OK } else { theme::faint() }).self_start())
+            .child(status(hello_av.label(), if hello_av.is_available() { theme::success() } else { theme::faint() }).self_start())
             .when(!self.hello_note.is_empty(), |d| d.child(note_line(&self.hello_note)))
             .when(!self.pin_note.is_empty(), |d| d.child(note_line(&self.pin_note)));
 
@@ -4524,7 +4550,7 @@ impl Settings {
                 .flex()
                 .items_center()
                 .gap(u(8.))
-                .child(status(if cbz_set { "Protected" } else { "Off" }, if cbz_set { OK } else { theme::faint() }))
+                .child(status(if cbz_set { "Protected" } else { "Off" }, if cbz_set { theme::success() } else { theme::faint() }))
                 .child(ui::action_button_compact("go-dl-cbz", "Configure", ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.go_to(SettingsPage::Downloads, cx)))),
         );
         let redact_row = self.toggle_row(
@@ -5379,7 +5405,14 @@ fn note_line(text: &str) -> gpui::Div {
 }
 
 fn warn_line(text: &str) -> gpui::Div {
-    div().text_size(u(12.)).text_color(rgb(0xF59E0B)).child(text.to_string())
+    div()
+        .px(u(10.))
+        .py(u(6.))
+        .rounded(u(8.))
+        .bg(theme::wash_rgba(theme::warning()))
+        .text_size(u(12.))
+        .text_color(rgb(theme::warning()))
+        .child(text.to_string())
 }
 
 fn row(title: &'static str, note: impl Into<SharedString>, controls: gpui::Div) -> gpui::Div {

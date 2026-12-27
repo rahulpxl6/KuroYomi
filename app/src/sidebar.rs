@@ -282,7 +282,7 @@ impl Root {
             if active > 0 {
                 Some((SharedString::from(active.to_string()), theme::accent()))
             } else if failed > 0 {
-                Some((SharedString::from(format!("!{failed}")), 0xC9A24B))
+                Some((SharedString::from(format!("!{failed}")), theme::warning()))
             } else {
                 None
             }
@@ -419,8 +419,8 @@ impl Root {
 
         let sync = match &self.store.read(cx).sync_status {
             SyncStatus::Idle => None,
-            SyncStatus::Syncing => Some((0xC9A24Bu32, "Syncing…".to_string())),
-            SyncStatus::Done(ms) => Some((0x6FBF73, format!("Synced {}", store::ago(*ms, store::now_ms())))),
+            SyncStatus::Syncing => Some((theme::warning(), "Syncing…".to_string())),
+            SyncStatus::Done(ms) => Some((theme::success(), format!("Synced {}", store::ago(*ms, store::now_ms())))),
             SyncStatus::Failed(_) => Some((theme::accent(), "Sync failed".to_string())),
         };
 

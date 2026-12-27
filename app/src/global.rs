@@ -325,14 +325,23 @@ impl Render for GlobalSearch {
             .single_source
             .as_deref()
             .and_then(|id| all_src_list.iter().find(|(sid, _)| sid == id).map(|(_, n)| n.clone()))
-            .unwrap_or_else(|| "One source ▾".into());
+            .unwrap_or_else(|| "One source".into());
         let src_picker = div()
             .relative()
             .child(
-                crate::catalog::chip("gs-scope-one", single_label, self.single_source.is_some()).on_click(cx.listener(|this, _, _, cx| {
-                    this.source_menu_open = !this.source_menu_open;
-                    cx.notify();
-                })),
+                crate::catalog::chip("gs-scope-one", single_label, self.single_source.is_some())
+                    .gap(u(4.))
+                    .child(
+                        gpui::svg()
+                            .path("icons/chevron.svg")
+                            .flex_none()
+                            .size(u(11.))
+                            .text_color(rgb(if self.single_source.is_some() { theme::accent_text() } else { theme::muted() })),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.source_menu_open = !this.source_menu_open;
+                        cx.notify();
+                    })),
             )
             .when(self.source_menu_open, |d| {
                 let menu = div()

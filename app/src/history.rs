@@ -358,8 +358,25 @@ impl History {
         let w = self.card_w;
         div()
             .id(("history", i))
-            .when(self.selecting, |d| d.bg(rgb(if self.selected.contains(&i) { theme::hover() } else { theme::panel_bg() }))
-                .child(div().text_size(u(12.)).text_color(rgb(theme::accent_text())).child(if self.selected.contains(&i) { "✓ Selected" } else { "○" })))
+            .when(self.selecting, |d| {
+                let picked = self.selected.contains(&i);
+                d.bg(rgb(if picked { theme::hover() } else { theme::panel_bg() })).child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(u(4.))
+                        .text_size(u(12.))
+                        .text_color(rgb(theme::accent_text()))
+                        .child(
+                            gpui::svg()
+                                .path(if picked { "icons/check.svg" } else { "icons/circle.svg" })
+                                .flex_none()
+                                .size(u(12.))
+                                .text_color(rgb(theme::accent_text())),
+                        )
+                        .when(picked, |d| d.child("Selected")),
+                )
+            })
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                 let s = &this.rows[i];
                 let source = this.registry.read(cx).source_or_saved(&s.source, &s.source_name);
@@ -443,8 +460,25 @@ impl History {
                 .child(
                     div()
                         .id(("history-ev", i))
-                        .when(self.selecting, |d| d.bg(rgb(if self.selected.contains(&i) { theme::hover() } else { theme::panel_bg() }))
-                            .child(div().text_size(u(12.)).text_color(rgb(theme::accent_text())).child(if self.selected.contains(&i) { "✓ Selected" } else { "○" })))
+                        .when(self.selecting, |d| {
+                            let picked = self.selected.contains(&i);
+                            d.bg(rgb(if picked { theme::hover() } else { theme::panel_bg() })).child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(u(4.))
+                                    .text_size(u(12.))
+                                    .text_color(rgb(theme::accent_text()))
+                                    .child(
+                                        gpui::svg()
+                                            .path(if picked { "icons/check.svg" } else { "icons/circle.svg" })
+                                            .flex_none()
+                                            .size(u(12.))
+                                            .text_color(rgb(theme::accent_text())),
+                                    )
+                                    .when(picked, |d| d.child("Selected")),
+                            )
+                        })
                         .group("history-line")
                         .px(u(8.))
                         .py(u(9.))
@@ -522,8 +556,25 @@ impl History {
             .child(
                 div()
                     .id(("history-line", i))
-                    .when(self.selecting, |d| d.bg(rgb(if self.selected.contains(&i) { theme::hover() } else { theme::panel_bg() }))
-                        .child(div().text_size(u(12.)).text_color(rgb(theme::accent_text())).child(if self.selected.contains(&i) { "✓ Selected" } else { "○" })))
+                    .when(self.selecting, |d| {
+                        let picked = self.selected.contains(&i);
+                        d.bg(rgb(if picked { theme::hover() } else { theme::panel_bg() })).child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(u(4.))
+                                .text_size(u(12.))
+                                .text_color(rgb(theme::accent_text()))
+                                .child(
+                                    gpui::svg()
+                                        .path(if picked { "icons/check.svg" } else { "icons/circle.svg" })
+                                        .flex_none()
+                                        .size(u(12.))
+                                        .text_color(rgb(theme::accent_text())),
+                                )
+                                .when(picked, |d| d.child("Selected")),
+                        )
+                    })
                     .group("history-line")
                     .px(u(8.))
                     .py(u(9.))

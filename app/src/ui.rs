@@ -233,6 +233,27 @@ pub fn scope_tab(
     count: Option<usize>,
     on: bool,
 ) -> Stateful<Div> {
+    scope_tab_inner(id, None, label.into(), count, on)
+}
+
+/// Scope / navigation tab with a leading bundled SVG icon (replaces missing symbol glyphs).
+pub fn scope_tab_icon(
+    id: impl Into<ElementId>,
+    icon_path: &'static str,
+    label: impl Into<SharedString>,
+    count: Option<usize>,
+    on: bool,
+) -> Stateful<Div> {
+    scope_tab_inner(id, Some(icon_path), label.into(), count, on)
+}
+
+fn scope_tab_inner(
+    id: impl Into<ElementId>,
+    icon_path: Option<&'static str>,
+    label: SharedString,
+    count: Option<usize>,
+    on: bool,
+) -> Stateful<Div> {
     div()
         .id(id)
         .relative()
@@ -255,7 +276,16 @@ pub fn scope_tab(
             d.text_color(rgb(theme::muted()))
                 .hover(|s| s.bg(rgb(theme::hover())).text_color(rgb(theme::text())))
         })
-        .child(label.into())
+        .when_some(icon_path, |d, path| {
+            d.child(
+                gpui::svg()
+                    .path(path)
+                    .flex_none()
+                    .size(u(11.))
+                    .text_color(rgb(if on { theme::accent_text() } else { theme::faint() })),
+            )
+        })
+        .child(label)
         .when_some(count, |d, n| {
             d.child(
                 div()

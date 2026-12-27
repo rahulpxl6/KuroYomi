@@ -168,7 +168,7 @@ impl Library {
                                 added += 1;
                             }
                             Err(e) => {
-                                results.push(format!("✗ Failed URL ({}): {q} — {e}", src.name));
+                                results.push(format!("× Failed URL ({}): {q} — {e}", src.name));
                                 missing += 1;
                             }
                         }

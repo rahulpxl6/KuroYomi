@@ -296,8 +296,21 @@ impl Tracking {
                 let selected = scale.selected_chip(t.tracker, t.score);
                 let chips = opts.iter().enumerate().map(|(i, &(label, value))| {
                     let t = t.clone();
-                    chip(id("score", i as i64), label, selected == i)
-                        .on_click(cx.listener(move |this, _, _, cx| this.change(t.clone(), |t| t.score = value, cx)))
+                    let on = selected == i;
+                    let base = if let Some(num) = label.strip_suffix(" ★") {
+                        chip(id("score", i as i64), num, on)
+                            .gap(u(4.))
+                            .child(
+                                gpui::svg()
+                                    .path("icons/star.svg")
+                                    .flex_none()
+                                    .size(u(11.))
+                                    .text_color(rgb(if on { theme::accent_text() } else { theme::faint() })),
+                            )
+                    } else {
+                        chip(id("score", i as i64), label, on)
+                    };
+                    base.on_click(cx.listener(move |this, _, _, cx| this.change(t.clone(), |t| t.score = value, cx)))
                 });
                 div().flex().flex_wrap().gap(u(6.)).children(chips).into_any_element()
             }

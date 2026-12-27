@@ -5,8 +5,8 @@ use crate::browse::Browse;
 use crate::input::TextInput;
 use crate::{theme, u};
 use gpui::{
-    AnyElement, AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, rgb,
+    AnyElement, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, div, rgb,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -42,6 +42,7 @@ pub fn text_inputs(filters: &[Value], cx: &mut Context<Browse>) -> HashMap<Path,
             let state = f["state"].as_str().unwrap_or("").to_string();
             (p, cx.new(|cx| {
                 let mut t = TextInput::new(name, cx);
+                t.icon = false;
                 t.text = state;
                 t
             }))
@@ -49,10 +50,28 @@ pub fn text_inputs(filters: &[Value], cx: &mut Context<Browse>) -> HashMap<Path,
         .collect()
 }
 
-/// The count on the Filters button.
+/// The count on the Filters button and Active Summary bar.
 pub fn changed(filters: &[Value], defaults: &[Value]) -> usize {
-    let (a, b) = (paths(filters), paths(defaults));
-    a.iter().zip(b.iter()).filter(|((_, x), (_, y))| x["type"] != "group" && x["state"] != y["state"]).count()
+    let a = paths(filters);
+    let b: HashMap<Path, &Value> = paths(defaults).into_iter().collect();
+    let mut n = 0usize;
+    for (p, x) in &a {
+        if x["type"] == "group" {
+            continue;
+        }
+        match b.get(p) {
+            Some(y) if y["type"] != "group" && x["state"] != y["state"] => n += 1,
+            Some(_) => {}
+            None => n += 1,
+        }
+    }
+    let a_paths: std::collections::HashSet<Path> = a.iter().map(|(p, _)| *p).collect();
+    for (p, y) in b {
+        if y["type"] != "group" && !a_paths.contains(&p) {
+            n += 1;
+        }
+    }
+    n
 }
 
 /// `value` is the chip's option, for select and sort.
@@ -70,13 +89,117 @@ pub fn next_state(f: &Value, value: usize) -> Value {
     }
 }
 
-fn chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, on: bool, mark: bool) -> gpui::Stateful<gpui::Div> {
-    let base = crate::ui::filter_chip(id, label, on);
-    if mark {
-        base.gap(u(6.)).child(crate::check(13., theme::on(theme::text())))
+use gpui::prelude::FluentBuilder;
+
+fn v1_pill_chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, on: bool, solid: bool) -> gpui::Stateful<gpui::Div> {
+    let base = div()
+        .id(id)
+        .flex_none()
+        .h(u(crate::ui::CHIP_H))
+        .px(u(12.))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .gap(u(6.))
+        .font_family(crate::fonts::sans())
+        .text_size(u(12.5))
+        .cursor_pointer();
+    let base = if on && solid {
+        let fill = theme::accent();
+        base.bg(rgb(fill))
+            .text_color(rgb(theme::on(fill)))
+            .font_weight(FontWeight::MEDIUM)
+            .child(crate::check(12., theme::on(fill)))
+    } else if on {
+        base.bg(theme::wash_rgba(theme::accent()))
+            .text_color(rgb(theme::accent_text()))
+            .font_weight(FontWeight::MEDIUM)
     } else {
-        base
-    }
+        base.bg(theme::with_alpha(theme::text(), 0x0A))
+            .text_color(rgb(theme::muted()))
+            .hover(|s| s.bg(rgb(theme::hover())).text_color(rgb(theme::text())))
+    };
+    base.child(label.into())
+}
+
+fn exclude_pill_chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .h(u(crate::ui::CHIP_H))
+        .px(u(12.))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .gap(u(6.))
+        .bg(theme::wash_rgba(theme::danger()))
+        .text_color(rgb(theme::danger_text()))
+        .font_family(crate::fonts::sans())
+        .text_size(u(12.5))
+        .font_weight(FontWeight::MEDIUM)
+        .cursor_pointer()
+        .child(gpui::svg().path("icons/close.svg").flex_none().size(u(11.)).text_color(rgb(theme::danger_text())))
+        .child(div().line_through().child(label.into()))
+}
+
+fn tri_switcher(p: Path, name: &str, state: u64, cx: &mut Context<Browse>) -> gpui::Div {
+    let e = cx.entity().downgrade();
+    let opts: [(u64, &'static str); 3] = [(0, "Any"), (1, "In"), (2, "Out")];
+    let track = div()
+        .flex_none()
+        .p(u(3.))
+        .rounded(u(8.))
+        .bg(theme::with_alpha(theme::text(), 0x0A))
+        .flex()
+        .items_center()
+        .gap(u(2.))
+        .children(opts.into_iter().map(|(val, lbl)| {
+            let active = state == val;
+            let e = e.clone();
+            div()
+                .id(id(p, val as usize))
+                .h(u(24.))
+                .px(u(10.))
+                .rounded(u(6.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .font_family(crate::fonts::sans())
+                .text_size(u(12.))
+                .cursor_pointer()
+                .when(active && val == 0, |d| {
+                    d.bg(rgb(theme::surface()))
+                        .text_color(rgb(theme::text()))
+                        .font_weight(FontWeight::MEDIUM)
+                })
+                .when(active && val == 1, |d| {
+                    let fill = theme::accent();
+                    d.bg(rgb(fill))
+                        .text_color(rgb(theme::on(fill)))
+                        .font_weight(FontWeight::MEDIUM)
+                })
+                .when(active && val == 2, |d| {
+                    d.bg(theme::wash_rgba(theme::danger()))
+                        .text_color(rgb(theme::danger_text()))
+                        .font_weight(FontWeight::MEDIUM)
+                })
+                .when(!active, |d| {
+                    d.text_color(rgb(theme::muted()))
+                        .hover(|s| s.text_color(rgb(theme::text())))
+                })
+                .child(lbl)
+                .on_click(move |_: &gpui::ClickEvent, _: &mut gpui::Window, cx: &mut gpui::App| {
+                    let _ = e.update(cx, |this, cx| this.set_filter_state(p, json!(val), cx));
+                })
+        }));
+    div()
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(u(12.))
+        .child(div().min_w_0().truncate().text_size(u(13.)).text_color(rgb(theme::body())).child(name.to_string()))
+        .child(track)
 }
 
 fn title(name: &str) -> impl IntoElement {
@@ -87,7 +210,7 @@ fn id(p: Path, k: usize) -> SharedString {
     format!("f{}-{}-{k}", p.0, p.1.map_or(-1, |j| j as i64)).into()
 }
 
-fn control(p: Path, f: &Value, inputs: &HashMap<Path, Entity<TextInput>>, cx: &mut Context<Browse>) -> AnyElement {
+fn control(p: Path, f: &Value, inputs: &HashMap<Path, Entity<TextInput>>, in_chip_group: bool, cx: &mut Context<Browse>) -> AnyElement {
     let name = f["name"].as_str().unwrap_or("");
     let e = cx.entity().downgrade();
     let set = |k: usize, _: &mut Context<Browse>| {
@@ -98,8 +221,8 @@ fn control(p: Path, f: &Value, inputs: &HashMap<Path, Entity<TextInput>>, cx: &m
     };
     let options = |f: &Value| f["values"].as_array().cloned().unwrap_or_default();
     match f["type"].as_str().unwrap_or("") {
-        "header" => div().pt(u(6.)).font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child(name.to_uppercase()).into_any_element(),
-        "separator" => div().h(u(1.)).bg(rgb(theme::line())).into_any_element(),
+        "header" => div().pt(u(6.)).child(crate::ui::section_label(name.to_string(), None)).into_any_element(),
+        "separator" => div().h(u(1.)).bg(theme::rim()).into_any_element(),
         "text" => div()
             .flex()
             .flex_col()
@@ -109,12 +232,18 @@ fn control(p: Path, f: &Value, inputs: &HashMap<Path, Entity<TextInput>>, cx: &m
             .into_any_element(),
         "checkbox" => {
             let on = f["state"].as_bool().unwrap_or(false);
-            chip(id(p, 0), name.to_string(), on, on).on_click(set(0, cx)).into_any_element()
+            v1_pill_chip(id(p, 0), name.to_string(), on, true).on_click(set(0, cx)).into_any_element()
         }
         "tristate" => {
             let state = f["state"].as_u64().unwrap_or(0);
-            let c = chip(id(p, 0), if state == 2 { format!("✕ {name}") } else { name.to_string() }, state == 1, state == 1);
-            let c = if state == 2 { c.border_color(rgb(theme::accent_text())).text_color(rgb(theme::accent_text())).line_through() } else { c };
+            if !in_chip_group {
+                return tri_switcher(p, name, state, cx).into_any_element();
+            }
+            let c = match state {
+                1 => v1_pill_chip(id(p, 0), name.to_string(), true, true),
+                2 => exclude_pill_chip(id(p, 0), name.to_string()),
+                _ => v1_pill_chip(id(p, 0), name.to_string(), false, false),
+            };
             c.on_click(set(0, cx)).into_any_element()
         }
         kind @ ("select" | "sort") => {
@@ -130,16 +259,16 @@ fn control(p: Path, f: &Value, inputs: &HashMap<Path, Entity<TextInput>>, cx: &m
                     let label = v.as_str().unwrap_or("").to_string();
                     let on = current == Some(k);
                     let label = if kind == "sort" && on { format!("{label} {}", if ascending { "↑" } else { "↓" }) } else { label };
-                    chip(id(p, k), label, on, false).on_click(set(k, cx))
+                    v1_pill_chip(id(p, k), label, on, false).on_click(set(k, cx))
                 })
                 .collect();
             div().flex().flex_col().gap(u(8.)).child(title(name)).child(div().flex().flex_wrap().gap(u(6.)).children(chips)).into_any_element()
         }
         "group" => {
             let children: Vec<Value> = f["filters"].as_array().cloned().unwrap_or_default();
-            // Groups of checkboxes (genres, tags) read best as one cloud of chips.
+            // Groups of checkboxes/tristates (genres, tags) read best as one cloud of V1 pills.
             let chips = children.iter().all(|c| matches!(c["type"].as_str(), Some("checkbox" | "tristate")));
-            let items: Vec<_> = children.iter().enumerate().map(|(j, c)| control((p.0, Some(j)), c, inputs, cx)).collect();
+            let items: Vec<_> = children.iter().enumerate().map(|(j, c)| control((p.0, Some(j)), c, inputs, chips, cx)).collect();
             div()
                 .flex()
                 .flex_col()
@@ -152,8 +281,51 @@ fn control(p: Path, f: &Value, inputs: &HashMap<Path, Entity<TextInput>>, cx: &m
     }
 }
 
+/// Active Summary bar rendered at the top of the Filters drawer (`#19 D`).
+pub fn summary_bar(active: usize, on_reset: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static) -> Option<gpui::Div> {
+    if active == 0 {
+        return None;
+    }
+    let noun = if active == 1 { "filter" } else { "filters" };
+    Some(
+        div()
+            .w_full()
+            .px(u(12.))
+            .py(u(8.))
+            .rounded(u(8.))
+            .bg(theme::wash_rgba(theme::accent()))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(u(8.))
+            .child(
+                div()
+                    .font_family(crate::fonts::mono())
+                    .text_size(u(12.))
+                    .text_color(rgb(theme::accent_text()))
+                    .child(format!("{active} active {noun}")),
+            )
+            .child(
+                div()
+                    .id("filters-summary-reset")
+                    .px(u(10.))
+                    .py(u(3.))
+                    .rounded(u(6.))
+                    .bg(theme::with_alpha(theme::text(), 0x10))
+                    .font_family(crate::fonts::sans())
+                    .text_size(u(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(theme::text()))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(theme::hover())))
+                    .child("Reset")
+                    .on_click(on_reset),
+            ),
+    )
+}
+
 pub fn list(filters: &[Value], inputs: &HashMap<Path, Entity<TextInput>>, cx: &mut Context<Browse>) -> AnyElement {
-    div().flex().flex_col().gap(u(16.)).children(filters.iter().enumerate().map(|(i, f)| control((i, None), f, inputs, cx))).into_any_element()
+    div().flex().flex_col().gap(u(16.)).children(filters.iter().enumerate().map(|(i, f)| control((i, None), f, inputs, false, cx))).into_any_element()
 }
 
 #[cfg(test)]
@@ -172,5 +344,22 @@ mod tests {
         *get_mut(&mut fs, (1, Some(0))).unwrap().get_mut("state").unwrap() = json!(true);
         assert_eq!(paths(&fs).len(), 3);
         assert_eq!(changed(&fs, &defaults), 1);
+    }
+
+    #[test]
+    fn changed_counts_length_mismatches_and_ignores_groups() {
+        let defaults = vec![json!({"type":"checkbox","state":false})];
+        let longer = vec![
+            json!({"type":"checkbox","state":false}),
+            json!({"type":"tristate","state":1}),
+            json!({"type":"group","filters":[]}),
+        ];
+        assert_eq!(changed(&longer, &defaults), 1);
+        assert_eq!(changed(&defaults, &longer), 1);
+        let group_only_extra = vec![
+            json!({"type":"checkbox","state":false}),
+            json!({"type":"group","filters":[]}),
+        ];
+        assert_eq!(changed(&group_only_extra, &defaults), 0);
     }
 }

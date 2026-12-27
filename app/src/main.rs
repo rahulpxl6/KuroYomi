@@ -134,12 +134,20 @@ pub const SLIDE: std::time::Duration = std::time::Duration::from_millis(240);
 
 struct Assets;
 
-const ICONS: [(&str, &[u8]); 40] = [
+const ICONS: [(&str, &[u8]); 48] = [
     ("icons/icon-folder.svg", include_bytes!("../assets/icons/icon-folder.svg")),
     ("icons/archive.svg", include_bytes!("../assets/icons/archive.svg")),
     ("icons/upload.svg", include_bytes!("../assets/icons/upload.svg")),
     ("icons/eye.svg", include_bytes!("../assets/icons/eye.svg")),
     ("icons/eye-off.svg", include_bytes!("../assets/icons/eye-off.svg")),
+    ("icons/close.svg", include_bytes!("../assets/icons/close.svg")),
+    ("icons/circle.svg", include_bytes!("../assets/icons/circle.svg")),
+    ("icons/grip.svg", include_bytes!("../assets/icons/grip.svg")),
+    ("icons/more.svg", include_bytes!("../assets/icons/more.svg")),
+    ("icons/copy.svg", include_bytes!("../assets/icons/copy.svg")),
+    ("icons/play.svg", include_bytes!("../assets/icons/play.svg")),
+    ("icons/sparkle.svg", include_bytes!("../assets/icons/sparkle.svg")),
+    ("icons/star.svg", include_bytes!("../assets/icons/star.svg")),
     ("icons/tracker-anilist-color.svg", include_bytes!("../assets/icons/tracker-anilist-color.svg")),
     ("icons/tracker-bangumi-color.svg", include_bytes!("../assets/icons/tracker-bangumi-color.svg")),
     ("icons/tracker-comick-color.svg", include_bytes!("../assets/icons/tracker-comick-color.svg")),
@@ -2027,6 +2035,10 @@ impl Root {
             .bg(rgb(theme::bg()))
             .text_color(rgb(theme::text()))
             .font_family(fonts::sans())
+            .map(|mut d| {
+                d.text_style().font_fallbacks = Some(fonts::fallbacks());
+                d
+            })
             .text_size(u(14.))
             .on_action(cx.listener(|this, _: &ShowLibrary, window, cx| if !this.locked { this.show(Tab::Library, window, cx) }))
             .on_action(cx.listener(|this, _: &ShowUpdates, window, cx| if !this.locked { this.show(Tab::Updates, window, cx) }))
@@ -2378,7 +2390,7 @@ impl Root {
             (false, true) => "Enter your PIN to unlock your library.",
             (false, false) => "App is locked.",
         };
-        let status_dot = if self.lock_busy { 0xC9A24B } else { theme::accent() };
+        let status_dot = if self.lock_busy { theme::warning() } else { theme::accent() };
         Some(
             div()
                 .id("app-lock-overlay")
@@ -2718,7 +2730,9 @@ fn main() {
     downloads::set_dir(data_dir.join("downloads"));
     fonts::set_dir(data_dir.join("fonts"));
     let first = Store::load(data_dir.join("library.json"));
-    theme::set_custom_themes(&first.prefs().custom_themes_json);
+    if let Err(e) = theme::set_custom_themes(&first.prefs().custom_themes_json) {
+        tracing::warn!(target: "theme", "{e}");
+    }
     theme::set_pure_black(first.prefs().pure_black);
     theme::apply(&first.prefs().theme, &first.prefs().accent);
     fonts::choose(&first.prefs().fonts);

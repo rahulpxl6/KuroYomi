@@ -1015,7 +1015,14 @@ impl gpui::Render for Downloads {
                     }))
                 })
                 .when(!is_running && !grouped, |d| {
-                    d.child(div().flex_none().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(theme::faint())).cursor_grab().child("⋮⋮"))
+                    d.child(
+                        gpui::svg()
+                            .path("icons/grip.svg")
+                            .flex_none()
+                            .size(u(14.))
+                            .text_color(rgb(theme::faint()))
+                            .cursor_grab(),
+                    )
                 })
                 .child(
                     div()

@@ -1896,7 +1896,13 @@ impl MangaView {
                                     .when(open, |d| d.visible())
                                     .group_hover("chapter-row", |s| s.visible())
                                     .hover(|s| s.bg(rgb(theme::hover())).text_color(rgb(theme::text())))
-                                    .child("⋯")
+                                    .child(
+                                        gpui::svg()
+                                            .path("icons/more.svg")
+                                            .flex_none()
+                                            .size(u(14.))
+                                            .text_color(rgb(theme::muted())),
+                                    )
                                     .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
                                         cx.stop_propagation();
                                         this.row_menu = if this.row_menu.is_some_and(|(m, _)| m == i) { None } else { Some((i, ev.position())) };
@@ -2102,7 +2108,13 @@ impl MangaView {
             .cursor_pointer()
             .hover(|s| s.bg(rgb(theme::surface())))
             .child(div().min_w_0().truncate().text_size(u(13.)).child(label))
-            .child(div().flex_none().text_size(u(10.)).text_color(rgb(theme::faint())).child("▼"))
+            .child(
+                gpui::svg()
+                    .path("icons/chevron.svg")
+                    .flex_none()
+                    .size(u(12.))
+                    .text_color(rgb(theme::faint())),
+            )
             .on_click(cx.listener(|this, _, _, cx| {
                 let just_closed = this.menu_closed.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(300));
                 this.menu = !this.menu && !just_closed;
@@ -2442,11 +2454,32 @@ impl MangaView {
                     .gap_2()
                     .child(mono(div()).flex_1().min_w_0().truncate().text_size(u(11.)).text_color(rgb(accent_text)).child(kicker))
                     .child(
-                        crate::catalog::small_button("copy-title", if copied { "✓ Copied" } else { "⧉ Copy" }, copied)
+                        div()
+                            .id("copy-title")
+                            .flex_none()
                             .h(u(28.))
                             .px(u(10.))
                             .rounded(u(14.))
+                            .border_1()
+                            .border_color(rgb(if copied { theme::accent() } else { theme::line() }))
+                            .bg(rgb(theme::surface()))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .gap(u(5.))
+                            .font_family(crate::fonts::sans())
                             .text_size(u(11.5))
+                            .text_color(rgb(if copied { theme::accent_text() } else { theme::body() }))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(if copied { theme::wash() } else { theme::hover() })).text_color(rgb(if copied { theme::accent_text() } else { theme::text() })))
+                            .child(
+                                gpui::svg()
+                                    .path(if copied { "icons/check.svg" } else { "icons/copy.svg" })
+                                    .flex_none()
+                                    .size(u(12.))
+                                    .text_color(rgb(if copied { theme::accent_text() } else { theme::muted() })),
+                            )
+                            .child(if copied { "Copied" } else { "Copy" })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.write_clipboard(gpui::ClipboardKind::Standard, gpui::ClipboardItem::new_string(copy_title_val.clone()));
                                 this.copied_title = true;
@@ -2505,7 +2538,13 @@ impl MangaView {
                             .text_color(rgb(theme::muted()))
                             .cursor_pointer()
                             .hover(|s| s.bg(rgb(theme::surface())).text_color(rgb(theme::text())))
-                            .child("✕")
+                            .child(
+                                gpui::svg()
+                                    .path("icons/close.svg")
+                                    .flex_none()
+                                    .size(u(13.))
+                                    .text_color(rgb(theme::muted())),
+                            )
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(MangaEvent::Back))),
                     ),
             )

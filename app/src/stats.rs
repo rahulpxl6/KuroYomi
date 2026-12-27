@@ -765,8 +765,8 @@ impl Render for StatsView {
                                 theme::accent(),
                             ))
                             .child(bar_section("CATEGORIES", summary.category_counts, theme::mix(theme::accent(), 0xA78BFA, 0.55)))
-                            .child(bar_section("TOP SOURCES", summary.top_sources, theme::mix(theme::accent(), 0x4C9BFF, 0.55)))
-                            .child(bar_section("TOP GENRES", summary.top_genres, theme::mix(theme::accent(), 0x34D399, 0.6))),
+                            .child(bar_section("TOP SOURCES", summary.top_sources, theme::mix(theme::accent(), theme::info(), 0.55)))
+                            .child(bar_section("TOP GENRES", summary.top_genres, theme::mix(theme::accent(), theme::success(), 0.6))),
                     )
                     .when(cfg!(debug_assertions), |d| d.pb(px(16.))),
             );

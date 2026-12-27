@@ -247,6 +247,13 @@ impl Browse {
         }
     }
 
+    pub(crate) fn set_filter_state(&mut self, p: Path, state: Value, cx: &mut Context<Self>) {
+        if let Some(f) = filters::get_mut(&mut self.filters, p) {
+            f["state"] = state;
+            cx.notify();
+        }
+    }
+
     fn sync_filter_texts(&mut self, cx: &mut Context<Self>) {
         for (p, input) in &self.filter_inputs {
             let text = input.read(cx).text.clone();
@@ -512,6 +519,11 @@ impl Render for Browse {
         self.listing_switch.set(&labels, at);
 
         let drawer = self.filters_open.then(|| {
+            let active_filters = filters::changed(&self.filters, &self.filter_defaults);
+            let e_reset = cx.entity().downgrade();
+            let summary = filters::summary_bar(active_filters, move |_, _, cx| {
+                let _ = e_reset.update(cx, |this, cx| this.reset_filters(cx));
+            });
             let body = filters::list(&self.filters, &self.filter_inputs, cx);
             div()
                 .id("filters-panel")
@@ -523,7 +535,7 @@ impl Render for Browse {
                 .w(u(400.))
                 .bg(rgb(theme::surface()))
                 .border_l_1()
-                .border_color(rgb(theme::line()))
+                .border_color(theme::rim())
                 .flex()
                 .flex_col()
                 .child(div().px(u(24.)).pt(u(24.)).pb(u(12.)).flex().items_center().child(div().flex_1().text_size(u(17.)).font_weight(FontWeight::SEMIBOLD).child("Filters")).child(
@@ -532,6 +544,7 @@ impl Render for Browse {
                         cx.notify();
                     })),
                 ))
+                .when_some(summary, |d, bar| d.child(div().px(u(24.)).pb(u(12.)).child(bar)))
                 .child(div().id("filters-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.filters_scroll).px(u(24.)).pb(u(24.)).child(body))
                 .child(crate::scrollbar("browse-filters", self.filters_scroll.clone()))
                 .child(
@@ -539,7 +552,7 @@ impl Render for Browse {
                         .px(u(24.))
                         .py(u(16.))
                         .border_t_1()
-                        .border_color(rgb(theme::line()))
+                        .border_color(theme::rim())
                         .flex()
                         .justify_end()
                         .gap(u(10.))
@@ -771,11 +784,24 @@ impl Render for Browse {
                             .cursor_pointer()
                             .hover(|s| s.bg(rgb(theme::hover())))
                             .child(div().flex_1().min_w_0().truncate().child(p.name))
-                            .child(small_button(("ss-del", pid as usize), "✕", false).on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.store.update(cx, |s, cx| s.remove_saved_search(pid, cx));
-                                cx.notify();
-                            })))
+                            .child(
+                                div()
+                                    .id(("ss-del", pid as usize))
+                                    .flex_none()
+                                    .size(u(26.))
+                                    .rounded(u(6.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(rgb(theme::hover())))
+                                    .child(gpui::svg().path("icons/close.svg").size(u(12.)).text_color(rgb(theme::muted())))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.store.update(cx, |s, cx| s.remove_saved_search(pid, cx));
+                                        cx.notify();
+                                    })),
+                            )
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.saved_open = false;
                                 this.query = pq.clone();

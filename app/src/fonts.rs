@@ -60,6 +60,59 @@ pub fn cjk() -> &'static str {
     }
 }
 
+/// Ordered cross-platform fallback stack covering JP/KR/SC/TC, Arabic, Hebrew,
+/// Devanagari, Thai, Cyrillic, Greek, symbols, and emoji without bundling large fonts.
+pub fn fallback_list() -> &'static [&'static str] {
+    if cfg!(target_os = "macos") {
+        &[
+            "Hiragino Sans",
+            "Apple SD Gothic Neo",
+            "PingFang SC",
+            "PingFang TC",
+            "Geeza Pro",
+            "Arial Hebrew",
+            "Kohinoor Devanagari",
+            "Thonburi",
+            "Apple Symbols",
+            "Apple Color Emoji",
+        ]
+    } else if cfg!(windows) {
+        &[
+            "Yu Gothic UI",
+            "Meiryo",
+            "Malgun Gothic",
+            "Microsoft YaHei UI",
+            "Microsoft JhengHei UI",
+            "Nirmala UI",
+            "Leelawadee UI",
+            "Segoe UI",
+            "Segoe UI Symbol",
+            "Segoe UI Emoji",
+            "Arial",
+        ]
+    } else {
+        &[
+            "Noto Sans CJK JP",
+            "Noto Sans CJK KR",
+            "Noto Sans CJK SC",
+            "Noto Sans CJK TC",
+            "Noto Sans Arabic",
+            "Noto Sans Hebrew",
+            "Noto Sans Devanagari",
+            "Noto Sans Thai",
+            "Noto Sans Symbols 2",
+            "Noto Color Emoji",
+        ]
+    }
+}
+
+pub fn fallbacks() -> gpui::FontFallbacks {
+    static FALLBACKS: OnceLock<gpui::FontFallbacks> = OnceLock::new();
+    FALLBACKS
+        .get_or_init(|| gpui::FontFallbacks::from_fonts(fallback_list().iter().map(|s| (*s).to_string()).collect()))
+        .clone()
+}
+
 pub fn files() -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(dir()) else { return vec![] };
     let names = entries.flatten().filter_map(|e| e.file_name().into_string().ok()).map(|n| n.to_lowercase());
