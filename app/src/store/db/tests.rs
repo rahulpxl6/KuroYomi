@@ -1220,6 +1220,54 @@ use std::collections::BTreeMap;
     }
 
     #[test]
+    fn clear_preserved_secret_and_clear_all_wipe_only_selected_entries() {
+        let path = dir("clear-preserved").join("library.db");
+        let mut db = Db::new(path.clone());
+        db.save(Data::default()).unwrap();
+        let bad_dpapi = "dpapi:!!!corrupt!!!";
+        let bad_json = "{broken";
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES('webdav_pass', ?1)", params![bad_dpapi]).unwrap();
+            conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES('cbz_password', ?1)", params![bad_dpapi]).unwrap();
+            conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES('library_options', ?1)", params![bad_json]).unwrap();
+            conn.execute(
+                "INSERT INTO trackers(tracker, access, refresh, expires, user, user_id, score_format) VALUES(1, ?1, '', 0, 'u', '1', '')",
+                params![bad_dpapi],
+            )
+            .unwrap();
+        }
+        let loaded = db.load().unwrap().unwrap();
+        assert_eq!(
+            db.preserved_secret_keys(),
+            vec!["cbz_password", "json:library_options", "tracker:1:access", "webdav_pass"]
+        );
+
+        let after_one = db.clear_preserved_secret("webdav_pass", &loaded).unwrap();
+        assert_eq!(after_one, vec!["cbz_password", "json:library_options", "tracker:1:access"]);
+        let conn = Connection::open(&path).unwrap();
+        let cleared_pass: String = conn.query_row("SELECT value FROM settings WHERE key = 'webdav_pass'", [], |r| r.get(0)).unwrap();
+        let kept_cbz: String = conn.query_row("SELECT value FROM settings WHERE key = 'cbz_password'", [], |r| r.get(0)).unwrap();
+        assert_eq!(cleared_pass, "");
+        assert_eq!(kept_cbz, bad_dpapi);
+
+        let after_secs = db.clear_all_preserved_secrets(PreservedKind::Secrets, &loaded).unwrap();
+        assert_eq!(after_secs, vec!["json:library_options"]);
+        let cleared_cbz: String = conn.query_row("SELECT value FROM settings WHERE key = 'cbz_password'", [], |r| r.get(0)).unwrap();
+        let cleared_tok: String = conn.query_row("SELECT access FROM trackers WHERE tracker = 1", [], |r| r.get(0)).unwrap();
+        let kept_json: String = conn.query_row("SELECT value FROM settings WHERE key = 'library_options'", [], |r| r.get(0)).unwrap();
+        assert_eq!(cleared_cbz, "");
+        assert_eq!(cleared_tok, "");
+        assert_eq!(kept_json, bad_json);
+
+        let after_json = db.clear_all_preserved_secrets(PreservedKind::CorruptJson, &loaded).unwrap();
+        assert!(after_json.is_empty());
+        let reset_json: String = conn.query_row("SELECT value FROM settings WHERE key = 'library_options'", [], |r| r.get(0)).unwrap();
+        assert_ne!(reset_json, bad_json);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn negative_progress_and_opt_integers_are_clamped_safely() {
         let path = dir("neg-ints").join("library.db");
         let mut db = Db::new(path.clone());

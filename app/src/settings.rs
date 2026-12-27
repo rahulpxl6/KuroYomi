@@ -6,12 +6,14 @@ use crate::{fonts, heading, theme, u};
 use gpui::{
     Animation, AnimationExt, AnyElement, AppContext, Context, DragMoveEvent, Entity, EventEmitter,
     FontWeight, InteractiveElement, IntoElement, ParentElement, Render, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window, div, img, prelude::FluentBuilder, rgb,
+    StatefulInteractiveElement, Styled, Task, Window, div, img, prelude::FluentBuilder, rgb,
     uniform_list,
 };
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub enum SettingsEvent {
     ClearCovers,
@@ -20,6 +22,9 @@ pub enum SettingsEvent {
     OpenShortcuts,
     ApplyAppIcon,
     ResetBrowserOnly,
+    LockApp,
+    ClearHostCookies,
+    Toast { message: String, is_error: bool },
 }
 
 impl EventEmitter<SettingsEvent> for Settings {}
@@ -28,6 +33,104 @@ const PAD: f32 = ui::PAGE_PAD;
 const RAIL_W: f32 = 256.;
 const ROW_H: f32 = 44.;
 const SLIDE_MS: u64 = 220;
+const INPUT_DEBOUNCE: Duration = Duration::from_millis(450);
+const CLEARED_RESET: Duration = Duration::from_secs(3);
+const CAT_UNDO_FOR: Duration = Duration::from_secs(8);
+
+static FALLBACK_RNG_SEQ: AtomicU32 = AtomicU32::new(1);
+
+fn normalize_zoom_start(pref: &str) -> &str {
+    if pref == "fit" { "" } else { pref }
+}
+
+fn is_violet_accent(theme_id: &str, accent_id: &str) -> bool {
+    accent_id == crate::app_icon::VIOLET_ACCENT_ID
+        || (accent_id.is_empty() && matches!(theme_id, "" | "nano" | "kuro" | "yomi"))
+}
+
+fn pick_different_combo(
+    cur_style: usize,
+    cur_glyph: usize,
+    styles: usize,
+    glyphs: usize,
+    seed: u32,
+) -> (usize, usize) {
+    let total = styles.saturating_mul(glyphs);
+    if total <= 1 {
+        return (0, 0);
+    }
+    let cur = (cur_style.min(styles - 1)) * glyphs + cur_glyph.min(glyphs - 1);
+    let step = (seed as usize) % (total - 1);
+    let next = if step >= cur { step + 1 } else { step };
+    (next / glyphs, next % glyphs)
+}
+
+fn fallback_random_seed(cur_style: usize, cur_glyph: usize) -> u32 {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    let seq = FALLBACK_RNG_SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut x = nanos ^ std::process::id().rotate_left(11) ^ seq.wrapping_mul(0x9E37_79B9);
+    x ^= ((cur_style as u32) << 8) ^ (cur_glyph as u32);
+    x ^= x >> 16;
+    x = x.wrapping_mul(0x7FEB_352D);
+    x ^ (x >> 15)
+}
+
+fn doh_provider_label(key: &str) -> &'static str {
+    match key {
+        "cloudflare" => "Cloudflare",
+        "google" => "Google",
+        "quad9" => "Quad9",
+        "adguard" => "AdGuard",
+        "custom" => "Custom",
+        _ => "Off",
+    }
+}
+
+#[derive(Default)]
+struct PendingInputs {
+    sync: bool,
+    solver: bool,
+    ua: bool,
+    discord_id: bool,
+    tag_sort: bool,
+    webdav_url: bool,
+    webdav_user: bool,
+    webdav_pass: bool,
+    cbz_pw: bool,
+    gdrive_token: bool,
+    sh_url: bool,
+    sh_user: bool,
+    sh_key: bool,
+    doh_url: bool,
+    proxy: bool,
+    ds_proxy: bool,
+    md_rt: bool,
+}
+
+impl PendingInputs {
+    fn any(&self) -> bool {
+        self.sync
+            || self.solver
+            || self.ua
+            || self.discord_id
+            || self.tag_sort
+            || self.webdav_url
+            || self.webdav_user
+            || self.webdav_pass
+            || self.cbz_pw
+            || self.gdrive_token
+            || self.sh_url
+            || self.sh_user
+            || self.sh_key
+            || self.doh_url
+            || self.proxy
+            || self.ds_proxy
+            || self.md_rt
+    }
+}
 
 /// Komikku-aligned 11-category Settings IA adapted for KuroYomi on Windows desktop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -363,9 +466,17 @@ pub struct Settings {
     webdav_user: Entity<TextInput>,
     webdav_pass: Entity<TextInput>,
     webdav_note: String,
+    export_note: String,
+    diag_note: String,
     maint_note: String,
     confirm_maint: Option<&'static str>,
+    confirm_del_cat: Option<i64>,
+    confirm_del_theme: Option<String>,
+    confirm_secret: Option<String>,
+    confirm_task: Option<Task<()>>,
     revoke_armed: Option<String>,
+    cat_undo: Option<crate::store::CategoryUndo>,
+    cat_undo_task: Option<Task<()>>,
     new_category: Entity<TextInput>,
     editing_cat: Option<i64>,
     rename_cat: Entity<TextInput>,
@@ -383,7 +494,7 @@ pub struct Settings {
     font_matches: Vec<&'static str>,
     font_search: Entity<TextInput>,
     downloading: Vec<&'static str>,
-    font_failed: Option<(&'static str, String)>,
+    font_failed: Option<(usize, &'static str, String)>,
     cat_drag: Option<CatDrag>,
     cat_moves: usize,
     cat_w: Rc<Cell<f32>>,
@@ -409,7 +520,11 @@ pub struct Settings {
     doh_url_input: Entity<TextInput>,
     proxy_input: Entity<TextInput>,
     ds_proxy_input: Entity<TextInput>,
-    net_note: String,
+    doh_note: String,
+    ds_note: String,
+    proxy_note: String,
+    secret_note: String,
+    json_note: String,
     md_rt_input: Entity<TextInput>,
     last_md_rt: String,
     md_note: String,
@@ -422,6 +537,26 @@ pub struct Settings {
     auto_backup_note: String,
     update_installing: bool,
     update_install_note: String,
+    pending: PendingInputs,
+    debounce_task: Option<Task<()>>,
+    covers_cleared_task: Option<Task<()>>,
+    pages_cleared_task: Option<Task<()>>,
+    disk_task: Option<Task<()>>,
+    signin_task: Option<Task<()>>,
+    backup_task: Option<Task<()>>,
+    export_task: Option<Task<()>>,
+    picker_task: Option<Task<()>>,
+    font_tasks: HashMap<&'static str, Task<()>>,
+    qr_copy_task: Option<Task<()>>,
+    sh_test_task: Option<Task<()>>,
+    md_renew_task: Option<Task<()>>,
+    abk_task: Option<Task<()>>,
+    webdav_task: Option<Task<()>>,
+    gdrive_task: Option<Task<()>>,
+    hello_check_task: Option<Task<()>>,
+    hello_test_task: Option<Task<()>>,
+    diag_task: Option<Task<()>>,
+    update_task: Option<Task<()>>,
     scroll: gpui::ScrollHandle,
     font_scroll: gpui::UniformListScrollHandle,
 }
@@ -430,7 +565,7 @@ impl Settings {
     pub fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
         cx.observe(&store, |this, store, cx| {
             let cur_rt = store.read(cx).prefs().mangadex_refresh_token.clone();
-            if cur_rt != this.last_md_rt {
+            if cur_rt != this.last_md_rt && !this.pending.md_rt {
                 if this.md_rt_input.read(cx).text == cur_rt {
                     this.last_md_rt = cur_rt;
                 } else if !this.md_rt_input.read(cx).is_composing() {
@@ -458,15 +593,19 @@ impl Settings {
         let sync_host = sync_field("http://your-server:8282", &cfg.host, cx);
         let sync_key = sync_field("Enter API key", &cfg.key, cx);
         sync_key.update(cx, |i, _| i.secret = true);
-        cx.observe(&sync_host, |this, _, cx| {
-            if this.qr_open && !this.sync_host.read(cx).text.trim().is_empty() && !this.sync_key.read(cx).text.trim().is_empty() {
-                this.store.update(cx, |s, cx| { let _ = s.ensure_sync_device_id(cx); });
+        cx.observe(&sync_host, |this, input, cx| {
+            if input.read(cx).is_composing() {
+                return;
             }
+            this.pending.sync = true;
+            this.schedule_input_flush(cx);
         }).detach();
-        cx.observe(&sync_key, |this, _, cx| {
-            if this.qr_open && !this.sync_host.read(cx).text.trim().is_empty() && !this.sync_key.read(cx).text.trim().is_empty() {
-                this.store.update(cx, |s, cx| { let _ = s.ensure_sync_device_id(cx); });
+        cx.observe(&sync_key, |this, input, cx| {
+            if input.read(cx).is_composing() {
+                return;
             }
+            this.pending.sync = true;
+            this.schedule_input_flush(cx);
         }).detach();
 
         let url = store.read(cx).solver_url().to_string();
@@ -475,10 +614,11 @@ impl Settings {
             if input.read(cx).is_composing() {
                 return;
             }
-            let url = input.read(cx).text.clone();
-            this.store.update(cx, |s, cx| s.set_solver_url(&url, cx));
+            this.pending.solver = true;
+            this.schedule_input_flush(cx);
         })
         .detach();
+        cx.subscribe(&solver, |this, _, _: &InputEvent, cx| this.flush_pending_inputs(cx)).detach();
 
         let p_init = store.read(cx).prefs().clone();
         let ua_input = plain("Optional custom User-Agent string", &p_init.custom_user_agent, cx);
@@ -486,31 +626,33 @@ impl Settings {
             if input.read(cx).is_composing() {
                 return;
             }
-            let val = input.read(cx).text.clone();
-            crate::set_custom_user_agent(&val);
-            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.custom_user_agent = val));
+            this.pending.ua = true;
+            this.schedule_input_flush(cx);
         })
         .detach();
+        cx.subscribe(&ua_input, |this, _, _: &InputEvent, cx| this.flush_pending_inputs(cx)).detach();
 
         let discord_id_input = plain("Optional Discord Application ID (no token)", &p_init.discord_client_id, cx);
         cx.observe(&discord_id_input, |this, input, cx| {
             if input.read(cx).is_composing() {
                 return;
             }
-            let val = input.read(cx).text.clone();
-            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.discord_client_id = val));
+            this.pending.discord_id = true;
+            this.schedule_input_flush(cx);
         })
         .detach();
+        cx.subscribe(&discord_id_input, |this, _, _: &InputEvent, cx| this.flush_pending_inputs(cx)).detach();
 
         let tag_sort_input = plain("e.g. Manhwa, Action, Fantasy", &p_init.tag_sort_tags, cx);
         cx.observe(&tag_sort_input, |this, input, cx| {
             if input.read(cx).is_composing() {
                 return;
             }
-            let val = input.read(cx).text.clone();
-            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.tag_sort_tags = val));
+            this.pending.tag_sort = true;
+            this.schedule_input_flush(cx);
         })
         .detach();
+        cx.subscribe(&tag_sort_input, |this, _, _: &InputEvent, cx| this.flush_pending_inputs(cx)).detach();
 
         let webdav_url = plain("https://dav.example.com/backups/", &p_init.webdav_url, cx);
         let webdav_user = plain("Username (optional)", &p_init.webdav_user, cx);
@@ -518,41 +660,22 @@ impl Settings {
         webdav_pass.update(cx, |i, _| i.secret = true);
         cx.observe(&webdav_url, |this, input, cx| {
             if input.read(cx).is_composing() { return }
-            let v = input.read(cx).text.clone();
-            this.store.update(cx, |s, cx| {
-                if s.prefs().webdav_url != v {
-                    s.edit_prefs(cx, |p| {
-                        p.webdav_url = v;
-                        p.webdav_last_etag.clear();
-                        p.webdav_last_sync = 0;
-                    });
-                }
-            });
+            this.pending.webdav_url = true;
+            this.schedule_input_flush(cx);
         }).detach();
         cx.observe(&webdav_user, |this, input, cx| {
             if input.read(cx).is_composing() { return }
-            let v = input.read(cx).text.clone();
-            this.store.update(cx, |s, cx| {
-                if s.prefs().webdav_user != v {
-                    s.edit_prefs(cx, |p| {
-                        p.webdav_user = v;
-                        p.webdav_last_etag.clear();
-                    });
-                }
-            });
+            this.pending.webdav_user = true;
+            this.schedule_input_flush(cx);
         }).detach();
         cx.observe(&webdav_pass, |this, input, cx| {
             if input.read(cx).is_composing() { return }
-            let v = input.read(cx).text.clone();
-            this.store.update(cx, |s, cx| {
-                if s.prefs().webdav_pass != v {
-                    s.edit_prefs(cx, |p| {
-                        p.webdav_pass = v;
-                        p.webdav_last_etag.clear();
-                    });
-                }
-            });
+            this.pending.webdav_pass = true;
+            this.schedule_input_flush(cx);
         }).detach();
+        for input in [&webdav_url, &webdav_user, &webdav_pass] {
+            cx.subscribe(input, |this, _, _: &InputEvent, cx| this.flush_pending_inputs(cx)).detach();
+        }
 
         let new_category = plain("New category name", "", cx);
         cx.subscribe(&new_category, |this, _, _: &InputEvent, cx| this.add_category(cx)).detach();
@@ -575,25 +698,33 @@ impl Settings {
         let custom_surface = plain("#192030", "#192030", cx);
         let custom_accent = plain("#4C9BFF", "#4C9BFF", cx);
         let custom_import = plain("Paste theme JSON…", "", cx);
+        for input in [&custom_name, &custom_bg, &custom_surface, &custom_accent] {
+            cx.subscribe(input, |this, _, _: &InputEvent, cx| this.create_custom_theme(cx)).detach();
+            cx.observe(input, |_, _, cx| cx.notify()).detach();
+        }
+        cx.subscribe(&custom_import, |this, _, _: &InputEvent, cx| this.import_custom_theme(cx)).detach();
 
         let pin_input = plain("Enter PIN", "", cx);
         pin_input.update(cx, |i, _| i.secret = true);
+        cx.subscribe(&pin_input, |this, _, _: &InputEvent, cx| this.set_pin(cx)).detach();
 
         let cbz_pw_input = plain("Optional CBZ AES-256 password", &p_init.cbz_password, cx);
         cbz_pw_input.update(cx, |i, _| i.secret = true);
         cx.observe(&cbz_pw_input, |this, input, cx| {
             if input.read(cx).is_composing() { return }
-            let v = input.read(cx).text.clone();
-            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.cbz_password = v));
+            this.pending.cbz_pw = true;
+            this.schedule_input_flush(cx);
         }).detach();
+        cx.subscribe(&cbz_pw_input, |this, _, _: &InputEvent, cx| this.flush_pending_inputs(cx)).detach();
 
         let gdrive_token_input = plain("OAuth access token (drive.appdata scope)", &p_init.gdrive_token, cx);
         gdrive_token_input.update(cx, |i, _| i.secret = true);
         cx.observe(&gdrive_token_input, |this, input, cx| {
             if input.read(cx).is_composing() { return }
-            let v = input.read(cx).text.clone();
-            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.gdrive_token = v));
+            this.pending.gdrive_token = true;
+            this.schedule_input_flush(cx);
         }).detach();
+        cx.subscribe(&gdrive_token_input, |this, _, _: &InputEvent, cx| this.flush_pending_inputs(cx)).detach();
 
         let sh_url_input = plain("https://komga.example.com", &p_init.self_hosted_url, cx);
         let sh_user_input = plain("Username (optional)", &p_init.self_hosted_user, cx);
@@ -601,64 +732,57 @@ impl Settings {
         sh_key_input.update(cx, |i, _| i.secret = true);
         cx.observe(&sh_url_input, |this, input, cx| {
             if input.read(cx).is_composing() { return }
-            let v = input.read(cx).text.clone();
-            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.self_hosted_url = v));
+            this.pending.sh_url = true;
+            this.schedule_input_flush(cx);
         }).detach();
         cx.observe(&sh_user_input, |this, input, cx| {
             if input.read(cx).is_composing() { return }
-            let v = input.read(cx).text.clone();
-            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.self_hosted_user = v));
+            this.pending.sh_user = true;
+            this.schedule_input_flush(cx);
         }).detach();
         cx.observe(&sh_key_input, |this, input, cx| {
             if input.read(cx).is_composing() { return }
-            let v = input.read(cx).text.clone();
-            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.self_hosted_key = v));
+            this.pending.sh_key = true;
+            this.schedule_input_flush(cx);
         }).detach();
+        for input in [&sh_url_input, &sh_user_input, &sh_key_input] {
+            cx.subscribe(input, |this, _, _: &InputEvent, cx| this.test_self_hosted(cx)).detach();
+        }
 
         let doh_url_input = plain("https://dns.example.com/dns-query", &p_init.doh_url, cx);
         cx.observe(&doh_url_input, |this, input, cx| {
             if input.read(cx).is_composing() { return }
-            let v = input.read(cx).text.clone();
-            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.doh_url = v));
+            this.pending.doh_url = true;
+            this.schedule_input_flush(cx);
         }).detach();
-        cx.subscribe(&doh_url_input, |this, _, _: &InputEvent, cx| this.apply_network(cx)).detach();
+        cx.subscribe(&doh_url_input, |this, _, _: &InputEvent, cx| this.apply_doh_network(cx)).detach();
 
         let proxy_input = plain("http://127.0.0.1:8080 or socks5h://host:1080", &p_init.proxy_url, cx);
         proxy_input.update(cx, |i, _| i.secret = true);
         cx.observe(&proxy_input, |this, input, cx| {
             if input.read(cx).is_composing() { return }
-            let v = input.read(cx).text.clone();
-            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.proxy_url = v));
+            this.pending.proxy = true;
+            this.schedule_input_flush(cx);
         }).detach();
-        cx.subscribe(&proxy_input, |this, _, _: &InputEvent, cx| this.apply_network(cx)).detach();
+        cx.subscribe(&proxy_input, |this, _, _: &InputEvent, cx| this.apply_proxy_network(cx)).detach();
 
         let ds_proxy_input = plain("Optional proxy (e.g. https://wsrv.nl/)", &p_init.data_saver_proxy, cx);
         cx.observe(&ds_proxy_input, |this, input, cx| {
             if input.read(cx).is_composing() { return }
-            let v = input.read(cx).text.clone();
-            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.data_saver_proxy = v));
+            this.pending.ds_proxy = true;
+            this.schedule_input_flush(cx);
         }).detach();
-        cx.subscribe(&ds_proxy_input, |this, _, _: &InputEvent, cx| this.apply_network(cx)).detach();
+        cx.subscribe(&ds_proxy_input, |this, _, _: &InputEvent, cx| this.apply_ds_network(cx)).detach();
 
         let md_rt_input = plain("Optional MangaDex refresh token", &p_init.mangadex_refresh_token, cx);
         let last_md_rt = p_init.mangadex_refresh_token.clone();
         md_rt_input.update(cx, |i, _| i.secret = true);
         cx.observe(&md_rt_input, |this, input, cx| {
             if input.read(cx).is_composing() { return }
-            let v = input.read(cx).text.clone();
-            let changed = this.store.read(cx).prefs().mangadex_refresh_token != v;
-            if changed {
-                this.last_md_rt = v.clone();
-                this.store.update(cx, |s, cx| {
-                    s.edit_prefs(cx, |p| {
-                        p.mangadex_refresh_token = v;
-                        p.mangadex_access_token.clear();
-                        p.mangadex_token_expires_at = 0;
-                    })
-                });
-                cx.emit(SettingsEvent::ApplyNetwork);
-            }
+            this.pending.md_rt = true;
+            this.schedule_input_flush(cx);
         }).detach();
+        cx.subscribe(&md_rt_input, |this, _, _: &InputEvent, cx| this.flush_pending_inputs(cx)).detach();
 
         let qr_import_input = plain("Paste pairing JSON or syncyomi:// URI…", "", cx);
         qr_import_input.update(cx, |i, _| i.secret = true);
@@ -697,9 +821,17 @@ impl Settings {
             webdav_user,
             webdav_pass,
             webdav_note: String::new(),
+            export_note: String::new(),
+            diag_note: String::new(),
             maint_note: String::new(),
             confirm_maint: None,
+            confirm_del_cat: None,
+            confirm_del_theme: None,
+            confirm_secret: None,
+            confirm_task: None,
             revoke_armed: None,
+            cat_undo: None,
+            cat_undo_task: None,
             new_category,
             editing_cat: None,
             rename_cat,
@@ -743,7 +875,11 @@ impl Settings {
             doh_url_input,
             proxy_input,
             ds_proxy_input,
-            net_note: String::new(),
+            doh_note: String::new(),
+            ds_note: String::new(),
+            proxy_note: String::new(),
+            secret_note: String::new(),
+            json_note: String::new(),
             md_rt_input,
             last_md_rt,
             md_note: String::new(),
@@ -756,9 +892,207 @@ impl Settings {
             auto_backup_note: String::new(),
             update_installing: false,
             update_install_note: String::new(),
+            pending: PendingInputs::default(),
+            debounce_task: None,
+            covers_cleared_task: None,
+            pages_cleared_task: None,
+            disk_task: None,
+            signin_task: None,
+            backup_task: None,
+            export_task: None,
+            picker_task: None,
+            font_tasks: HashMap::new(),
+            qr_copy_task: None,
+            sh_test_task: None,
+            md_renew_task: None,
+            abk_task: None,
+            webdav_task: None,
+            gdrive_task: None,
+            hello_check_task: None,
+            hello_test_task: None,
+            diag_task: None,
+            update_task: None,
             scroll: Default::default(),
             font_scroll: Default::default(),
         }
+    }
+
+    fn schedule_input_flush(&mut self, cx: &mut Context<Self>) {
+        self.debounce_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(INPUT_DEBOUNCE).await;
+            let _ = this.update(cx, |this, cx| {
+                this.flush_pending_inputs(cx);
+            });
+        }));
+    }
+
+    fn flush_pending_inputs(&mut self, cx: &mut Context<Self>) {
+        self.debounce_task = None;
+        if !self.pending.any() {
+            return;
+        }
+        let p = std::mem::take(&mut self.pending);
+        let sync_vals = p.sync.then(|| {
+            (
+                self.sync_host.read(cx).text.clone(),
+                self.sync_key.read(cx).text.clone(),
+            )
+        });
+        let solver_val = p.solver.then(|| self.solver.read(cx).text.clone());
+        let ua_val = p.ua.then(|| self.ua_input.read(cx).text.clone());
+        let discord_val = p.discord_id.then(|| self.discord_id_input.read(cx).text.clone());
+        let tag_sort_val = p.tag_sort.then(|| self.tag_sort_input.read(cx).text.clone());
+        let wd_url = p.webdav_url.then(|| self.webdav_url.read(cx).text.clone());
+        let wd_user = p.webdav_user.then(|| self.webdav_user.read(cx).text.clone());
+        let wd_pass = p.webdav_pass.then(|| self.webdav_pass.read(cx).text.clone());
+        let cbz_pw = p.cbz_pw.then(|| self.cbz_pw_input.read(cx).text.clone());
+        let gdrive_tok = p.gdrive_token.then(|| self.gdrive_token_input.read(cx).text.clone());
+        let sh_url = p.sh_url.then(|| self.sh_url_input.read(cx).text.clone());
+        let sh_user = p.sh_user.then(|| self.sh_user_input.read(cx).text.clone());
+        let sh_key = p.sh_key.then(|| self.sh_key_input.read(cx).text.clone());
+        let doh_url = p.doh_url.then(|| self.doh_url_input.read(cx).text.clone());
+        let proxy_url = p.proxy.then(|| self.proxy_input.read(cx).text.clone());
+        let ds_proxy = p.ds_proxy.then(|| self.ds_proxy_input.read(cx).text.clone());
+        let md_rt = p.md_rt.then(|| self.md_rt_input.read(cx).text.clone());
+
+        if let Some(ref ua) = ua_val {
+            crate::set_custom_user_agent(ua);
+        }
+        let mut emit_network = false;
+        let mut md_rt_updated = None;
+        let has_pref_edits = ua_val.is_some()
+            || discord_val.is_some()
+            || tag_sort_val.is_some()
+            || wd_url.is_some()
+            || wd_user.is_some()
+            || wd_pass.is_some()
+            || cbz_pw.is_some()
+            || gdrive_tok.is_some()
+            || sh_url.is_some()
+            || sh_user.is_some()
+            || sh_key.is_some()
+            || doh_url.is_some()
+            || proxy_url.is_some()
+            || ds_proxy.is_some()
+            || md_rt.is_some();
+
+        self.store.update(cx, |s, cx| {
+            if let Some((host, key)) = sync_vals {
+                s.set_sync_account(&host, &key, cx);
+                if self.qr_open && !host.trim().is_empty() && !key.trim().is_empty() {
+                    let _ = s.ensure_sync_device_id(cx);
+                }
+            }
+            if let Some(url) = solver_val {
+                s.set_solver_url(&url, cx);
+            }
+            if has_pref_edits {
+                s.edit_prefs(cx, |pr| {
+                    if let Some(v) = ua_val
+                        && pr.custom_user_agent != v
+                    {
+                        pr.custom_user_agent = v;
+                        emit_network = true;
+                    }
+                    if let Some(v) = discord_val {
+                        pr.discord_client_id = v;
+                    }
+                    if let Some(v) = tag_sort_val {
+                        pr.tag_sort_tags = v;
+                    }
+                    if let Some(v) = wd_url
+                        && pr.webdav_url != v
+                    {
+                        pr.webdav_url = v;
+                        pr.webdav_last_etag.clear();
+                        pr.webdav_last_sync = 0;
+                    }
+                    if let Some(v) = wd_user
+                        && pr.webdav_user != v
+                    {
+                        pr.webdav_user = v;
+                        pr.webdav_last_etag.clear();
+                    }
+                    if let Some(v) = wd_pass
+                        && pr.webdav_pass != v
+                    {
+                        pr.webdav_pass = v;
+                        pr.webdav_last_etag.clear();
+                    }
+                    if let Some(v) = cbz_pw {
+                        pr.cbz_password = v;
+                    }
+                    if let Some(v) = gdrive_tok {
+                        pr.gdrive_token = v;
+                    }
+                    if let Some(v) = sh_url {
+                        pr.self_hosted_url = v;
+                    }
+                    if let Some(v) = sh_user {
+                        pr.self_hosted_user = v;
+                    }
+                    if let Some(v) = sh_key {
+                        pr.self_hosted_key = v;
+                    }
+                    if let Some(v) = doh_url
+                        && pr.doh_url != v
+                    {
+                        pr.doh_url = v;
+                        emit_network = true;
+                    }
+                    if let Some(v) = proxy_url
+                        && pr.proxy_url != v
+                    {
+                        pr.proxy_url = v;
+                        emit_network = true;
+                    }
+                    if let Some(v) = ds_proxy
+                        && pr.data_saver_proxy != v
+                    {
+                        pr.data_saver_proxy = v;
+                        emit_network = true;
+                    }
+                    if let Some(v) = md_rt
+                        && pr.mangadex_refresh_token != v
+                    {
+                        md_rt_updated = Some(v.clone());
+                        pr.mangadex_refresh_token = v;
+                        pr.mangadex_access_token.clear();
+                        pr.mangadex_token_expires_at = 0;
+                        emit_network = true;
+                    }
+                });
+            }
+        });
+        if let Some(v) = md_rt_updated {
+            self.last_md_rt = v;
+        }
+        if emit_network {
+            cx.emit(SettingsEvent::ApplyNetwork);
+        }
+    }
+
+    fn arm_confirm_timer(&mut self, cx: &mut Context<Self>) {
+        self.confirm_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(ui::CONFIRM_FOR).await;
+            let _ = this.update(cx, |this, cx| {
+                this.confirm_maint = None;
+                this.confirm_del_cat = None;
+                this.confirm_del_theme = None;
+                this.confirm_secret = None;
+                this.revoke_armed = None;
+                cx.notify();
+            });
+        }));
+    }
+
+    fn clear_confirms(&mut self) {
+        self.confirm_maint = None;
+        self.confirm_del_cat = None;
+        self.confirm_del_theme = None;
+        self.confirm_secret = None;
+        self.revoke_armed = None;
+        self.confirm_task = None;
     }
 
     pub fn set_cookie_note(&mut self, msg: String, clearing: bool, cx: &mut Context<Self>) {
@@ -773,20 +1107,75 @@ impl Settings {
     }
 
     fn go_to(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
+        self.flush_pending_inputs(cx);
         self.page = page;
-        self.confirm_maint = None;
-        self.revoke_armed = None;
+        self.clear_confirms();
         self.search_query.clear();
         self.search.update(cx, |s, cx| s.clear(cx));
         self.scroll = Default::default();
         cx.notify();
     }
 
-    fn apply_network(&mut self, cx: &mut Context<Self>) {
+    fn apply_doh_network(&mut self, cx: &mut Context<Self>) {
+        self.flush_pending_inputs(cx);
+        let p = self.store.read(cx).prefs();
+        let prov = p.doh_provider.clone();
+        let url = p.doh_url.trim().to_string();
         cx.emit(SettingsEvent::ApplyNetwork);
-        self.net_note = crate::net::proxy_error()
-            .unwrap_or_else(|| "Applied network settings.".into());
+        self.doh_note = if prov == "custom" && url.is_empty() {
+            "Enter a custom DoH endpoint URL (e.g. https://dns.example.com/dns-query).".into()
+        } else if prov.is_empty() {
+            "DoH disabled (applied live).".into()
+        } else {
+            format!("DoH set to {} (applied live).", doh_provider_label(&prov))
+        };
         cx.notify();
+    }
+
+    fn apply_ds_network(&mut self, cx: &mut Context<Self>) {
+        self.flush_pending_inputs(cx);
+        let p = self.store.read(cx).prefs();
+        let on = p.data_saver;
+        let q = if p.data_saver_quality == 0 { 65 } else { p.data_saver_quality };
+        let proxy = p.data_saver_proxy.trim().to_string();
+        cx.emit(SettingsEvent::ApplyNetwork);
+        self.ds_note = if !on {
+            "Data Saver disabled (applied live).".into()
+        } else if proxy.is_empty() {
+            format!("Data Saver enabled at {q}% quality (applied live).")
+        } else {
+            format!("Data Saver enabled at {q}% quality with proxy (applied live).")
+        };
+        cx.notify();
+    }
+
+    fn apply_proxy_network(&mut self, cx: &mut Context<Self>) {
+        self.flush_pending_inputs(cx);
+        cx.emit(SettingsEvent::ApplyNetwork);
+        self.proxy_note = crate::net::proxy_error()
+            .unwrap_or_else(|| "Applied network settings live.".into());
+        cx.notify();
+    }
+
+    fn test_self_hosted(&mut self, cx: &mut Context<Self>) {
+        self.flush_pending_inputs(cx);
+        let p = self.store.read(cx).prefs().clone();
+        let kind = crate::selfhosted::ServerKind::from_key(&p.self_hosted_kind);
+        self.sh_note = "Testing…".into();
+        cx.notify();
+        self.sh_test_task = Some(cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::selfhosted::test_connection(kind, &p.self_hosted_url, &p.self_hosted_user, &p.self_hosted_key)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.sh_test_task = None;
+                this.sh_note = res.unwrap_or_else(|e| e);
+                cx.notify();
+            });
+        }));
     }
 
     fn insecure_http_banner(
@@ -805,12 +1194,11 @@ impl Settings {
             .child(warn_line(msg))
             .child(
                 ui::toggle_switch(id, allowed, Some("Allow plain http://".into())).on_click(
-                    cx.listener(|this, _, window, cx| {
+                    cx.listener(|this, _, _, cx| {
                         this.store.update(cx, |s, cx| {
                             s.edit_prefs(cx, |p| p.allow_insecure_http = !p.allow_insecure_http)
                         });
-                        window.dispatch_action(Box::new(crate::ApplyNetwork), cx);
-                        cx.notify();
+                        this.apply_proxy_network(cx);
                     }),
                 ),
             )
@@ -841,7 +1229,7 @@ impl Settings {
         let downloads_dir = crate::downloads::dir();
         let covers_dir = crate::covers::cache_dir().map(std::path::Path::to_path_buf);
         let pages_dir = crate::page_cache::dir().map(std::path::Path::to_path_buf);
-        cx.spawn(async move |this, cx| {
+        self.disk_task = Some(cx.spawn(async move |this, cx| {
             let sizes = cx
                 .background_executor()
                 .spawn(async move {
@@ -852,12 +1240,12 @@ impl Settings {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                this.disk_task = None;
                 this.disk_loading = false;
                 this.disk_usage = Some(sizes);
                 cx.notify();
             });
-        })
-        .detach();
+        }));
     }
 
     fn apply_theme(&mut self, theme_id: &str, accent_id: &str, cx: &mut Context<Self>) {
@@ -910,7 +1298,7 @@ impl Settings {
         self.signing_in = Some(tracker);
         self.track_note = format!("Signing in to {}…", crate::track::name(tracker));
         cx.notify();
-        cx.spawn(async move |this, cx| {
+        self.signin_task = Some(cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
@@ -922,6 +1310,7 @@ impl Settings {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                this.signin_task = None;
                 this.signing_in = None;
                 this.track_note = match result {
                     Ok(login) => {
@@ -936,8 +1325,7 @@ impl Settings {
                 };
                 cx.notify();
             });
-        })
-        .detach();
+        }));
     }
 
     fn sign_in(&mut self, tracker: i64, cx: &mut Context<Self>) {
@@ -956,9 +1344,10 @@ impl Settings {
         self.signing_in = Some(tracker);
         self.track_note = format!("Finish signing in to {} in your browser…", crate::track::name(tracker));
         cx.notify();
-        cx.spawn(async move |this, cx| {
+        self.signin_task = Some(cx.spawn(async move |this, cx| {
             let result = rx.await.unwrap_or_else(|_| Err("Signing in stopped.".into()));
             let _ = this.update(cx, |this, cx| {
+                this.signin_task = None;
                 this.signing_in = None;
                 this.track_note = match result {
                     Ok(login) => {
@@ -969,8 +1358,7 @@ impl Settings {
                 };
                 cx.notify();
             });
-        })
-        .detach();
+        }));
     }
 
     fn export_backup(&mut self, cx: &mut Context<Self>) {
@@ -979,12 +1367,13 @@ impl Settings {
         cx.notify();
         let home = std::env::home_dir().unwrap_or_default();
         let rx = cx.prompt_for_new_path(&home, Some("kuroyomi.tachibk"));
-        cx.spawn(async move |this, cx| {
+        self.backup_task = Some(cx.spawn(async move |this, cx| {
             let built = cx.background_executor().spawn(async move { snap.build_tachibk() }).await;
             let (bytes, count) = match built {
                 Ok(x) => x,
                 Err(e) => {
                     let _ = this.update(cx, |this, cx| {
+                        this.backup_task = None;
                         this.backup_note = e;
                         cx.notify();
                     });
@@ -993,6 +1382,7 @@ impl Settings {
             };
             let Ok(Ok(Some(path))) = rx.await else {
                 let _ = this.update(cx, |this, cx| {
+                    this.backup_task = None;
                     this.backup_note.clear();
                     cx.notify();
                 });
@@ -1008,11 +1398,11 @@ impl Settings {
                 Err(e) => format!("Couldn't save the backup: {e}"),
             };
             let _ = this.update(cx, |this, cx| {
+                this.backup_task = None;
                 this.backup_note = note;
                 cx.notify();
             });
-        })
-        .detach();
+        }));
     }
 
     fn export_backup_json(&mut self, cx: &mut Context<Self>) {
@@ -1021,12 +1411,13 @@ impl Settings {
         cx.notify();
         let home = std::env::home_dir().unwrap_or_default();
         let rx = cx.prompt_for_new_path(&home, Some("kuroyomi-backup.json"));
-        cx.spawn(async move |this, cx| {
+        self.backup_task = Some(cx.spawn(async move |this, cx| {
             let built = cx.background_executor().spawn(async move { snap.build_json() }).await;
             let (bytes, count) = match built {
                 Ok(x) => x,
                 Err(e) => {
                     let _ = this.update(cx, |this, cx| {
+                        this.backup_task = None;
                         this.backup_note = e;
                         cx.notify();
                     });
@@ -1035,6 +1426,7 @@ impl Settings {
             };
             let Ok(Ok(Some(path))) = rx.await else {
                 let _ = this.update(cx, |this, cx| {
+                    this.backup_task = None;
                     this.backup_note.clear();
                     cx.notify();
                 });
@@ -1050,11 +1442,11 @@ impl Settings {
                 Err(e) => format!("Couldn't save the backup: {e}"),
             };
             let _ = this.update(cx, |this, cx| {
+                this.backup_task = None;
                 this.backup_note = note;
                 cx.notify();
             });
-        })
-        .detach();
+        }));
     }
 
     fn export_library_list(&mut self, markdown: bool, cx: &mut Context<Self>) {
@@ -1066,18 +1458,18 @@ impl Settings {
         let content = self.store.read(cx).format_library_export(markdown);
         let home = std::env::home_dir().unwrap_or_default();
         let rx = cx.prompt_for_new_path(&home, Some(default_name));
-        cx.spawn(async move |this, cx| {
+        self.export_task = Some(cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(path))) = rx.await else { return };
             let note = match crate::fs_util::atomic_write(&path, content) {
                 Ok(()) => format!("Exported {label} to {}", path.display()),
                 Err(e) => format!("Export failed: {e}"),
             };
             let _ = this.update(cx, |this, cx| {
-                this.maint_note = note;
+                this.export_task = None;
+                this.export_note = note;
                 cx.notify();
             });
-        })
-        .detach();
+        }));
     }
 
     fn import_backup(&mut self, cx: &mut Context<Self>) {
@@ -1087,7 +1479,7 @@ impl Settings {
             multiple: false,
             prompt: Some("Import".into()),
         });
-        cx.spawn(async move |this, cx| {
+        self.backup_task = Some(cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = rx.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
             let read_res = cx
@@ -1097,6 +1489,7 @@ impl Settings {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                this.backup_task = None;
                 let restored = read_res.and_then(|b| this.store.update(cx, |s, cx| s.restore(b, cx)));
                 this.backup_note = match restored {
                     Ok(n) => {
@@ -1107,8 +1500,7 @@ impl Settings {
                 };
                 cx.notify();
             });
-        })
-        .detach();
+        }));
     }
 
     fn pick_downloads(&mut self, cx: &mut Context<Self>) {
@@ -1118,14 +1510,14 @@ impl Settings {
             multiple: false,
             prompt: Some("Choose".into()),
         });
-        cx.spawn(async move |this, cx| {
+        self.picker_task = Some(cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = rx.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
             let _ = this.update(cx, |this, cx| {
+                this.picker_task = None;
                 set_downloads(&this.store, cx, |p| p.download_dir = crate::portable::stored(&path))
             });
-        })
-        .detach();
+        }));
     }
 
     fn pick_local_dir(&mut self, cx: &mut Context<Self>) {
@@ -1135,14 +1527,14 @@ impl Settings {
             multiple: false,
             prompt: Some("Choose local source folder".into()),
         });
-        cx.spawn(async move |this, cx| {
+        self.picker_task = Some(cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = rx.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
             let _ = this.update(cx, |this, cx| {
+                this.picker_task = None;
                 this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.local_dir = crate::portable::stored(&path)));
             });
-        })
-        .detach();
+        }));
     }
 
     fn pick_backup_dir(&mut self, cx: &mut Context<Self>) {
@@ -1152,14 +1544,14 @@ impl Settings {
             multiple: false,
             prompt: Some("Choose backup folder".into()),
         });
-        cx.spawn(async move |this, cx| {
+        self.picker_task = Some(cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = rx.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
             let _ = this.update(cx, |this, cx| {
+                this.picker_task = None;
                 this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.auto_backup_dir = crate::portable::stored(&path)));
             });
-        })
-        .detach();
+        }));
     }
 
     fn scan_fonts(&mut self, cx: &mut Context<Self>) {
@@ -1178,25 +1570,33 @@ impl Settings {
         cx.notify();
     }
 
-    fn download_font(&mut self, name: &'static str, cx: &mut Context<Self>) {
+    fn download_font(&mut self, slot: usize, name: &'static str, cx: &mut Context<Self>) {
         if self.downloading.contains(&name) {
             return;
         }
         self.downloading.push(name);
-        self.font_failed = None;
+        if self.font_failed.as_ref().is_some_and(|(s, _, _)| *s == slot) {
+            self.font_failed = None;
+        }
         cx.notify();
-        cx.spawn(async move |this, cx| {
+        let task = cx.spawn(async move |this, cx| {
             let result = cx.background_executor().spawn(async move { fonts::download(name) }).await;
             let _ = this.update(cx, |this, cx| {
+                this.font_tasks.remove(&name);
                 this.downloading.retain(|n| *n != name);
                 match result {
-                    Ok(_) => this.scan_fonts(cx),
-                    Err(e) => this.font_failed = Some((name, e)),
+                    Ok(_) => {
+                        if this.font_failed.as_ref().is_some_and(|(s, _, _)| *s == slot) {
+                            this.font_failed = None;
+                        }
+                        this.scan_fonts(cx);
+                    }
+                    Err(e) => this.font_failed = Some((slot, name, e)),
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        });
+        self.font_tasks.insert(name, task);
     }
 
     fn choose_font(&mut self, slot: usize, family: Option<&'static str>, cx: &mut Context<Self>) {
@@ -1367,6 +1767,7 @@ impl Settings {
     }
 
     fn sync_now(&mut self, cx: &mut Context<Self>) {
+        self.flush_pending_inputs(cx);
         let (host, key) = (self.sync_host.read(cx).text.clone(), self.sync_key.read(cx).text.clone());
         self.store.update(cx, |s, cx| s.set_sync_account(&host, &key, cx));
         crate::sync::run(self.store.clone(), cx);
@@ -1376,17 +1777,21 @@ impl Settings {
         cx.write_clipboard(gpui::ClipboardKind::Standard, gpui::ClipboardItem::new_string(text));
         self.qr_copied = Some(kind);
         self.qr_note = note.into();
+        cx.emit(SettingsEvent::Toast {
+            message: note.into(),
+            is_error: false,
+        });
         cx.notify();
-        cx.spawn(async move |this, cx| {
+        self.qr_copy_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
             let _ = this.update(cx, |this, cx| {
+                this.qr_copy_task = None;
                 if this.qr_copied == Some(kind) {
                     this.qr_copied = None;
                     cx.notify();
                 }
             });
-        })
-        .detach();
+        }));
     }
 
     fn import_sync_pairing(&mut self, cx: &mut Context<Self>) {
@@ -1576,7 +1981,8 @@ impl Settings {
         let custom_cards = (!custom_list.is_empty()).then(|| {
             div().flex().flex_wrap().gap(u(8.)).children(custom_list.into_iter().map(|t| {
                 let on = theme_id == t.id;
-                let (id, del_id, cur_accent) = (t.id.clone(), t.id.clone(), accent_id.clone());
+                let armed = self.confirm_del_theme.as_deref() == Some(t.id.as_str());
+                let (id, arm_id, del_id, cur_accent) = (t.id.clone(), t.id.clone(), t.id.clone(), accent_id.clone());
                 div()
                     .id(SharedString::from(format!("ctheme-{id}")))
                     .flex()
@@ -1591,26 +1997,51 @@ impl Settings {
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| this.apply_theme(&id, &cur_accent, cx)))
                     .child(div().size(u(10.)).rounded_full().bg(rgb(t.accent)))
-                    .child(div().text_size(u(12.5)).text_color(rgb(t.text)).child(t.name))
+                    .child(div().min_w_0().max_w(u(180.)).truncate().text_size(u(12.5)).text_color(rgb(t.text)).child(t.name))
                     .child(
                         div()
                             .id(SharedString::from(format!("ctheme-del-{del_id}")))
                             .ml(u(2.))
-                            .size(u(20.))
+                            .h(u(20.))
+                            .when(!armed, |d| d.w(u(20.)).text_color(rgb(t.muted)))
+                            .when(armed, |d| {
+                                d.px(u(6.))
+                                    .bg(rgb(theme::danger_wash()))
+                                    .text_size(u(10.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(theme::danger_text()))
+                            })
                             .rounded(u(4.))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .hover(|s| s.bg(theme::wash_rgba(theme::danger())))
-                            .child(
-                                gpui::svg()
-                                    .path("icons/close.svg")
-                                    .flex_none()
-                                    .size(u(11.))
-                                    .text_color(rgb(t.muted)),
-                            )
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(theme::danger_wash())).text_color(rgb(theme::danger_text())))
+                            .tooltip(move |_, cx| {
+                                let tip = if armed { "Click again to delete" } else { "Delete custom theme" };
+                                cx.new(|_| crate::Tip(tip.into())).into()
+                            })
+                            .map(|d| {
+                                if armed {
+                                    d.child("Delete?")
+                                } else {
+                                    d.child(
+                                        gpui::svg()
+                                            .path("icons/close.svg")
+                                            .flex_none()
+                                            .size(u(11.)),
+                                    )
+                                }
+                            })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
+                                if this.confirm_del_theme.as_deref() != Some(arm_id.as_str()) {
+                                    this.confirm_del_theme = Some(arm_id.clone());
+                                    this.arm_confirm_timer(cx);
+                                    return cx.notify();
+                                }
+                                this.confirm_del_theme = None;
+                                this.confirm_task = None;
                                 this.delete_custom_theme(del_id.clone(), cx);
                             })),
                     )
@@ -1704,6 +2135,10 @@ impl Settings {
                                 let json = theme::export_current_json(if name.is_empty() { "Custom" } else { &name });
                                 cx.write_clipboard(gpui::ClipboardKind::Standard, gpui::ClipboardItem::new_string(json));
                                 this.custom_note = "Copied current theme JSON to clipboard.".into();
+                                cx.emit(SettingsEvent::Toast {
+                                    message: "Copied current theme JSON to clipboard.".into(),
+                                    is_error: false,
+                                });
                                 cx.notify();
                             })))
                             .child(
@@ -1720,25 +2155,69 @@ impl Settings {
                     ),
             )
             .when(self.custom_open, |d| {
+                let bg_hex = theme::parse_hex_color(&self.custom_bg.read(cx).text);
+                let surf_hex = theme::parse_hex_color(&self.custom_surface.read(cx).text);
+                let acc_hex = theme::parse_hex_color(&self.custom_accent.read(cx).text);
+                let labeled_hex = |lbl: &'static str, swatch: Option<u32>, input: Entity<TextInput>| {
+                    div()
+                        .w(u(122.))
+                        .flex()
+                        .flex_col()
+                        .gap(u(4.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(u(5.))
+                                .font_family(fonts::mono())
+                                .text_size(u(10.5))
+                                .text_color(rgb(theme::muted()))
+                                .when_some(swatch, |d, c| {
+                                    d.child(
+                                        div()
+                                            .size(u(9.))
+                                            .rounded(u(2.5))
+                                            .bg(rgb(c))
+                                            .border_1()
+                                            .border_color(rgb(theme::line())),
+                                    )
+                                })
+                                .child(lbl),
+                        )
+                        .child(input)
+                };
                 d.child(
                     div()
                         .flex()
                         .flex_wrap()
-                        .items_center()
+                        .items_end()
                         .gap(u(8.))
-                        .child(div().w(u(160.)).child(self.custom_name.clone()))
-                        .child(div().w(u(106.)).child(self.custom_bg.clone()))
-                        .child(div().w(u(106.)).child(self.custom_surface.clone()))
-                        .child(div().w(u(106.)).child(self.custom_accent.clone()))
                         .child(
-                            choice_group(vec![
-                                choice_item("ct-dark", "Dark", !self.custom_light)
-                                    .on_click(cx.listener(|this, _, _, cx| { this.custom_light = false; cx.notify(); }))
-                                    .into_any_element(),
-                                choice_item("ct-light", "Light", self.custom_light)
-                                    .on_click(cx.listener(|this, _, _, cx| { this.custom_light = true; cx.notify(); }))
-                                    .into_any_element(),
-                            ]),
+                            div()
+                                .w(u(160.))
+                                .flex()
+                                .flex_col()
+                                .gap(u(4.))
+                                .child(div().font_family(fonts::mono()).text_size(u(10.5)).text_color(rgb(theme::muted())).child("Name"))
+                                .child(self.custom_name.clone()),
+                        )
+                        .child(labeled_hex("Background", bg_hex, self.custom_bg.clone()))
+                        .child(labeled_hex("Surface", surf_hex, self.custom_surface.clone()))
+                        .child(labeled_hex("Accent", acc_hex, self.custom_accent.clone()))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(u(4.))
+                                .child(div().font_family(fonts::mono()).text_size(u(10.5)).text_color(rgb(theme::muted())).child("Base"))
+                                .child(choice_group(vec![
+                                    choice_item("ct-dark", "Dark", !self.custom_light)
+                                        .on_click(cx.listener(|this, _, _, cx| { this.custom_light = false; cx.notify(); }))
+                                        .into_any_element(),
+                                    choice_item("ct-light", "Light", self.custom_light)
+                                        .on_click(cx.listener(|this, _, _, cx| { this.custom_light = true; cx.notify(); }))
+                                        .into_any_element(),
+                                ])),
                         )
                         .child(ui::action_button_compact("ct-create", "Create", ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| this.create_custom_theme(cx)))),
                 )
@@ -1866,8 +2345,11 @@ impl Settings {
                                                     .justify_center()
                                                     .cursor_pointer()
                                                     .hover(|s| s.bg(rgb(theme::hover())))
+                                                    .tooltip(move |_, cx| {
+                                                        cx.new(|_| crate::Tip(format!("Download {name}").into())).into()
+                                                    })
                                                     .child(gpui::svg().path("icons/download.svg").size(u(16.)).text_color(rgb(theme::muted())))
-                                                    .on_click(cx.listener(move |this, _, _, cx| this.download_font(name, cx))),
+                                                    .on_click(cx.listener(move |this, _, _, cx| this.download_font(slot, name, cx))),
                                             )
                                             .into_any_element()
                                     }
@@ -1894,7 +2376,11 @@ impl Settings {
                                 .child(crate::scrollbar("settings-fonts", self.font_scroll.clone())),
                         )
                 });
-                let note = open.then(|| self.font_failed.clone()).flatten().map(|(name, why)| {
+                let note = open
+                    .then(|| self.font_failed.clone())
+                    .flatten()
+                    .filter(|(failed_slot, _, _)| *failed_slot == slot)
+                    .map(|(_, name, why)| {
                     let page = format!("https://fonts.google.com/specimen/{}", name.replace(' ', "+"));
                     div()
                         .flex()
@@ -1933,8 +2419,16 @@ impl Settings {
                                     current.clone().unwrap_or_else(|| default.to_string()),
                                     if open { ButtonTone::AccentText } else { ButtonTone::Secondary },
                                 )
+                                .tooltip({
+                                    let tip: SharedString = format!("Choose {name} font ({})", current.as_deref().unwrap_or(default)).into();
+                                    move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into()
+                                })
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.font_open = if this.font_open == Some(slot) { None } else { Some(slot) };
+                                    let closing = this.font_open == Some(slot);
+                                    this.font_open = if closing { None } else { Some(slot) };
+                                    if closing && this.font_failed.as_ref().is_some_and(|(s, _, _)| *s == slot) {
+                                        this.font_failed = None;
+                                    }
                                     if this.font_open.is_some() {
                                         this.font_scroll = Default::default();
                                         this.font_search.update(cx, |i, cx| i.clear(cx));
@@ -1959,6 +2453,12 @@ impl Settings {
         let icon_accent = crate::app_icon::active_accent_override();
         let resolved_mode = crate::app_icon::resolved_mode();
         let ui_light = theme::is_light();
+        let active_is_violet = is_violet_accent(&theme_id, &accent_id);
+        let mode_meta = if icon_mode == crate::app_icon::IconMode::Auto {
+            format!("Auto → {}", resolved_mode.label())
+        } else {
+            icon_mode.label().to_string()
+        };
 
         let hero_img = crate::app_icon::preview_image(
             crate::app_icon::phys_px(88., window),
@@ -2011,7 +2511,7 @@ impl Settings {
                         div()
                             .size(u(96.))
                             .rounded(u(20.))
-                            .bg(rgb(if ui_light { 0xF3F0FA } else { 0x111018 }))
+                            .bg(rgb(theme::surface()))
                             .border_1()
                             .border_color(rgb(theme::rule()))
                             .flex()
@@ -2047,7 +2547,7 @@ impl Settings {
                                         "{} ({}) · {} · {}",
                                         icon_glyph.romaji,
                                         icon_glyph.meaning,
-                                        icon_mode.label(),
+                                        mode_meta,
                                         if icon_fixed { "Signature Violet" } else { "App accent" }
                                     )),
                             )
@@ -2094,8 +2594,9 @@ impl Settings {
                     .flex()
                     .flex_wrap()
                     .items_center()
+                    .justify_end()
                     .gap(u(8.))
-                    .when(accent_id != crate::app_icon::VIOLET_ACCENT_ID, |d| {
+                    .when(!active_is_violet, |d| {
                         let cur_theme = theme_id.clone();
                         d.child(
                             ui::action_button_compact("icon-use-violet", "Use Violet", ButtonTone::Secondary)
@@ -2106,14 +2607,32 @@ impl Settings {
                     })
                     .child(
                         ui::action_button_compact("icon-random", "Surprise me", ButtonTone::AccentText).on_click(cx.listener(|this, _, _, cx| {
-                            let mut rnd = [0u8; 2];
-                            let _ = getrandom::fill(&mut rnd);
-                            let st = crate::app_icon::IconStyle::ALL[(rnd[0] as usize) % crate::app_icon::IconStyle::ALL.len()];
-                            let gl = &crate::app_icon::GLYPHS[(rnd[1] as usize) % crate::app_icon::GLYPHS.len()];
+                            let cur_style = crate::app_icon::IconStyle::ALL
+                                .iter()
+                                .position(|&s| s == crate::app_icon::IconStyle::from_pref(&this.store.read(cx).prefs().app_icon_shape))
+                                .unwrap_or(0);
+                            let cur_glyph = crate::app_icon::glyph_index_from_pref(&this.store.read(cx).prefs().app_icon_glyph);
+                            let mut rnd = [0u8; 4];
+                            let seed = match getrandom::fill(&mut rnd) {
+                                Ok(()) => u32::from_le_bytes(rnd),
+                                Err(e) => {
+                                    tracing::warn!(target: "app_icon", "getrandom failed ({e}); using fallback seed");
+                                    fallback_random_seed(cur_style, cur_glyph)
+                                }
+                            };
+                            let (st_idx, gl_idx) = pick_different_combo(
+                                cur_style,
+                                cur_glyph,
+                                crate::app_icon::IconStyle::ALL.len(),
+                                crate::app_icon::GLYPHS.len(),
+                                seed,
+                            );
+                            let st = crate::app_icon::IconStyle::ALL[st_idx];
+                            let gl = &crate::app_icon::GLYPHS[gl_idx];
                             this.store.update(cx, |s, cx| {
                                 s.edit_prefs(cx, |p| {
                                     p.app_icon_shape = st.pref_key().into();
-                                    p.app_icon_glyph = gl.slug.into();
+                                    p.app_icon_glyph = if gl_idx == 0 { String::new() } else { gl.slug.into() };
                                 });
                             });
                             cx.emit(SettingsEvent::ApplyAppIcon);
@@ -2136,9 +2655,16 @@ impl Settings {
                     ),
             );
 
+        let mode_note = if icon_style == crate::app_icon::IconStyle::GlyphOnly {
+            format!("Glyph Only has a transparent background — Obsidian and True Black look identical (currently {mode_meta}).")
+        } else if icon_mode == crate::app_icon::IconMode::Auto {
+            format!("Following active UI theme ({mode_meta}). Pick Obsidian, True Black, or Crisp Pearl to override.")
+        } else {
+            "Pick Auto (follows UI theme), Obsidian dark void, pure AMOLED True Black, or Crisp Pearl light.".into()
+        };
         let mode_row = row(
             "Icon surface",
-            "Pick Auto (follows UI theme), Obsidian dark void, pure AMOLED True Black, or Crisp Pearl light.",
+            mode_note,
             choice_group(
                 [
                     crate::app_icon::IconMode::Auto,
@@ -2179,8 +2705,8 @@ impl Settings {
                         .size(u(76.))
                         .rounded(u(16.))
                         .border_1()
-                        .border_color(rgb(if ui_light { 0xDDD7EC } else { 0x2B253B }))
-                        .bg(rgb(if ui_light { 0xF3F0FA } else { 0x15121E }))
+                        .border_color(rgb(theme::line()))
+                        .bg(rgb(theme::surface()))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -2311,9 +2837,14 @@ impl Settings {
                     .child(div().w_full().flex().flex_wrap().gap(u(8.)).children(glyph_cards)),
             );
 
+        let icon_color_note = if active_is_violet {
+            "Active theme already uses Violet — both options match until you switch theme or accent."
+        } else {
+            "Keep the signature KuroYomi Electric Violet palette, or tint the logo to match your active app accent."
+        };
         let icon_color_row = row(
             "Icon accent colour",
-            "Keep the signature KuroYomi Electric Violet palette, or tint the logo to match your active app accent.",
+            icon_color_note,
             choice_group(vec![
                 choice_item("icon-col-violet", "Signature Violet", icon_fixed)
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -2372,10 +2903,8 @@ impl Settings {
 
         let data = self.store.read(cx);
         let cat_hidden = |id: i64| data.hides_category(id) || hidden_cats.contains(&id);
-        let start_on = match prefs.start_on.as_str() {
-            v if v.parse().is_ok_and(cat_hidden) => String::new(),
-            v => v.to_string(),
-        };
+        let start_on_hidden = prefs.start_on.parse().is_ok_and(cat_hidden);
+        let start_on = if start_on_hidden { String::new() } else { prefs.start_on.clone() };
         let fixed = |value: &str, label: &str| (value.to_string(), label.to_string());
         let start_chips: Vec<_> = std::iter::once(fixed("", "Library"))
             .chain(categories.iter().filter(|c| !cat_hidden(c.id)).map(|c| (c.id.to_string(), c.name.clone())))
@@ -2396,7 +2925,10 @@ impl Settings {
             .flex_col()
             .gap(u(10.))
             .child(label(format!("Open {} on", ui::APP_NAME), format!("Where {} starts the next time you open it.", ui::APP_NAME)))
-            .child(choice_group(start_chips));
+            .child(choice_group(start_chips))
+            .when(start_on_hidden, |d| {
+                d.child(note_line("Your saved startup category is currently hidden — opening on Library instead."))
+            });
 
         let empty_cats_row = self.toggle_row(
             "empty-cats-sw",
@@ -2475,6 +3007,7 @@ impl Settings {
             let (a, b) = slots.get(i).copied().unwrap_or((0., 0.));
             let (preview_name, preview_w) = (name.clone(), preview_w.clone());
 
+            let cat_name_tip = name.clone();
             let center = if editing {
                 div()
                     .flex_1()
@@ -2491,11 +3024,13 @@ impl Settings {
                     .into_any_element()
             } else {
                 div()
+                    .id(("cat-name", id as usize))
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .items_center()
                     .gap(u(8.))
+                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(cat_name_tip.clone())).into())
                     .child(div().min_w_0().truncate().child(name))
                     .child(div().flex_none().font_family(fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child(count.to_string()))
                     .into_any_element()
@@ -2506,53 +3041,101 @@ impl Settings {
                 .size_full()
                 .flex()
                 .items_center()
-                .gap(u(8.))
+                .gap(u(6.))
                 .border_b_1()
                 .border_color(rgb(theme::rule()))
                 .text_size(u(14.))
                 .when(!editing, |d| d.cursor(gpui::CursorStyle::OpenHand))
                 .when(held == Some(i), |d| d.opacity(0.3))
-                .child(grip(1.))
+                .child(
+                    div()
+                        .id(("cat-grip", id as usize))
+                        .flex_none()
+                        .tooltip(|_, cx| cx.new(|_| crate::Tip("Drag to reorder".into())).into())
+                        .child(grip(1.)),
+                )
                 .child(center)
                 .when(!editing, |d| {
                     d.child(
-                        ui::action_button_compact(("rename-category", id as usize), "Rename", ButtonTone::Secondary).on_click(cx.listener(move |this, _, window, cx| {
-                            this.editing_cat = Some(id);
-                            let val = raw_name.clone();
-                            this.rename_cat.update(cx, |i, cx| {
-                                i.set_text(val, cx);
-                                i.focus(window, cx);
-                            });
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        ui::filter_chip_compact(("default-category", id as usize), "Default", is_default).on_click(cx.listener(move |this, _, _, cx| {
-                            this.store.update(cx, |s, cx| {
-                                s.edit_prefs(cx, |p| p.default_category = if p.default_category == Some(id) { None } else { Some(id) })
-                            });
-                        })),
-                    )
-                    .child(
-                        ui::filter_chip_compact(("hide-category", id as usize), if is_hidden { "Hidden" } else { "Hide" }, is_hidden).on_click(cx.listener(move |this, _, _, cx| {
-                            this.store.update(cx, |s, cx| {
-                                s.edit_prefs(cx, |p| match p.hidden_categories.iter().position(|x| *x == id) {
-                                    Some(pos) => drop(p.hidden_categories.remove(pos)),
-                                    None => p.hidden_categories.push(id),
-                                })
-                            });
-                        })),
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(u(6.))
+                            .child(
+                                ui::action_button_compact(("rename-category", id as usize), "Rename", ButtonTone::Secondary)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.editing_cat = Some(id);
+                                        let val = raw_name.clone();
+                                        this.rename_cat.update(cx, |i, cx| {
+                                            i.set_text(val, cx);
+                                            i.focus(window, cx);
+                                        });
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                ui::filter_chip_compact(("default-category", id as usize), "Default", is_default)
+                                    .tooltip(|_, cx| cx.new(|_| crate::Tip("Assign to newly added series".into())).into())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.store.update(cx, |s, cx| {
+                                            s.edit_prefs(cx, |p| p.default_category = if p.default_category == Some(id) { None } else { Some(id) })
+                                        });
+                                    })),
+                            )
+                            .child(
+                                ui::filter_chip_compact(("hide-category", id as usize), if is_hidden { "Hidden" } else { "Hide" }, is_hidden)
+                                    .tooltip(|_, cx| cx.new(|_| crate::Tip("Hide from Library tabs without deleting".into())).into())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.store.update(cx, |s, cx| {
+                                            s.edit_prefs(cx, |p| match p.hidden_categories.iter().position(|x| *x == id) {
+                                                Some(pos) => drop(p.hidden_categories.remove(pos)),
+                                                None => p.hidden_categories.push(id),
+                                            })
+                                        });
+                                    })),
+                            ),
                     )
                 })
-                .child(
-                    ui::action_button_compact(("delete-category", id as usize), "Delete", ButtonTone::Danger).on_click(cx.listener(move |this, _, _, cx| {
+                .child({
+                    let armed = self.confirm_del_cat == Some(id);
+                    ui::action_button_compact(
+                        ("delete-category", id as usize),
+                        if armed { "Confirm?" } else { "Delete" },
+                        if armed { ButtonTone::DangerSolid } else { ButtonTone::Danger },
+                    )
+                    .flex_none()
+                    .tooltip(move |_, cx| {
+                        let tip = if armed { "Click again to delete category (can undo)" } else { "Delete category" };
+                        cx.new(|_| crate::Tip(tip.into())).into()
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.confirm_del_cat != Some(id) {
+                            this.confirm_del_cat = Some(id);
+                            this.arm_confirm_timer(cx);
+                            return cx.notify();
+                        }
+                        this.confirm_del_cat = None;
+                        this.confirm_task = None;
                         if this.editing_cat == Some(id) {
                             this.editing_cat = None;
                         }
-                        this.store.update(cx, |s, cx| s.remove_category(id, cx));
-                        crate::sync::run(this.store.clone(), cx);
-                    })),
-                )
+                        if let Some(undo) = this.store.update(cx, |s, cx| s.remove_category_undoable(id, cx)) {
+                            this.cat_undo = Some(undo);
+                            this.cat_undo_task = Some(cx.spawn(async move |this, cx| {
+                                cx.background_executor().timer(CAT_UNDO_FOR).await;
+                                let _ = this.update(cx, |this, cx| {
+                                    this.cat_undo_task = None;
+                                    if this.cat_undo.take().is_some() {
+                                        crate::sync::run(this.store.clone(), cx);
+                                        cx.notify();
+                                    }
+                                });
+                            }));
+                        }
+                        cx.notify();
+                    }))
+                })
                 .on_drag(DraggedCategory(id), move |_, _, _, cx| {
                     cx.new(|_| CategoryDragPreview(preview_name.clone(), preview_w.clone()))
                 });
@@ -2608,7 +3191,49 @@ impl Settings {
                     .gap(u(10.))
                     .child(div().flex_1().max_w(u(420.)).child(self.new_category.clone()))
                     .child(ui::action_button("add-category", "Add category", ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.add_category(cx)))),
-            );
+            )
+            .when_some(self.cat_undo.as_ref().map(|u| (u.category.uid, u.category.name.clone())), |d, (uid, name)| {
+                d.child(
+                    div().pt(u(10.)).child(
+                        ui::undo_banner(
+                            "settings-cat-undo",
+                            format!("Deleted category \"{name}\""),
+                            Some((SharedString::from(format!("cat-undo-cd-{uid}")), CAT_UNDO_FOR)),
+                            ui::action_button_compact("cat-undo-btn", "Undo", ButtonTone::AccentText)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.cat_undo_task = None;
+                                    if let Some(undo) = this.cat_undo.take() {
+                                        if !this.store.update(cx, |s, cx| s.restore_category(undo, cx)) {
+                                            cx.emit(SettingsEvent::Toast {
+                                                message: "Could not restore category because that name is now in use.".into(),
+                                                is_error: true,
+                                            });
+                                        } else {
+                                            crate::sync::run(this.store.clone(), cx);
+                                        }
+                                    }
+                                    cx.notify();
+                                }))
+                                .into_any_element(),
+                            ui::icon_button_compact(
+                                "cat-undo-dismiss",
+                                "icons/close.svg",
+                                ButtonTone::Ghost,
+                                ui::ControlState::Normal,
+                            )
+                            .tooltip(|_, cx| cx.new(|_| crate::Tip("Dismiss".into())).into())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                    this.cat_undo_task = None;
+                                    if this.cat_undo.take().is_some() {
+                                        crate::sync::run(this.store.clone(), cx);
+                                    }
+                                    cx.notify();
+                                }))
+                                .into_any_element(),
+                        ),
+                    ),
+                )
+            });
 
         let fetch_metadata = self.toggle_row(
             "fetch-meta-sw",
@@ -2691,9 +3316,9 @@ impl Settings {
         let reading = row(
             "Reading mode",
             if paged_mode {
-                "Showing paged mode options below. Press V in the reader to toggle vertical."
+                "Paged options appear across the sections below alongside shared settings. Press V in the reader to switch to Vertical."
             } else {
-                "Showing vertical/webtoon options below. Press V in the reader to toggle paged."
+                "Vertical/webtoon options appear across the sections below alongside shared settings. Press V in the reader to switch to Paged."
             },
             choice_group(
                 [("mode-ltr", "Left to right", (false, false)), ("mode-rtl", "Right to left", (false, true)), ("mode-vertical", "Vertical", (true, false))]
@@ -2976,6 +3601,7 @@ impl Settings {
         let tap_inv_row = self.toggle_row("tinv-sw", "Invert tap zones", "Swap Prev and Next click directions in both modes.", prefs.reader_tap_invert, |p, v| p.reader_tap_invert = v);
         let tap_sml_row = self.toggle_row("tsml-sw", "Smaller tap zones", "Shrink outer turn/scroll edges and enlarge the center Menu area.", prefs.reader_tap_smaller, |p, v| p.reader_tap_smaller = v);
         let tap_overlay_row = self.toggle_row("tover-sw", "Show tap zones overlay", "Show subtle guides for active click zones in the reader.", prefs.reader_show_tap_zones, |p, v| p.reader_show_tap_zones = v);
+        let zoom_start = normalize_zoom_start(&prefs.reader_zoom_start);
         let zoom_start_row = row(
             "Zoom start position",
             "Where oversized paged scans align initially.",
@@ -2984,7 +3610,7 @@ impl Settings {
                     .into_iter()
                     .map(|(val, lbl)| {
                         let store = self.store.clone();
-                        choice_item(SharedString::from(format!("zs-{lbl}")), lbl, prefs.reader_zoom_start == val)
+                        choice_item(SharedString::from(format!("zs-{lbl}")), lbl, zoom_start == val)
                             .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_zoom_start = val.to_string())))
                             .into_any_element()
                     })
@@ -3088,7 +3714,7 @@ impl Settings {
                 })),
         );
         let reader_hud = self.toggle_row("hud-sw", "Page indicator HUD", "Show a minimal page number and progress pill while reading. Press H to toggle.", prefs.reader_hud, |p, v| p.reader_hud = v);
-        let fullscreen = self.toggle_row("full-sw", "Fullscreen reader", "Enter fullscreen when opening a chapter and exit when closing. Press F to toggle.", prefs.reader_fullscreen, |p, v| p.reader_fullscreen = v);
+        let fullscreen = self.toggle_row("full-sw", "Fullscreen reader", "Enter fullscreen when opening a chapter and exit when closing. Press F or F11 to toggle.", prefs.reader_fullscreen, |p, v| p.reader_fullscreen = v);
         let ocr_lang_row = row(
             "OCR language (Windows Media OCR)",
             "Language pack used when pressing T / OCR in the reader for Japanese, Korean, or Chinese raws.",
@@ -3216,11 +3842,18 @@ impl Settings {
             div()
                 .flex()
                 .gap(u(6.))
-                .child(ui::action_button_compact("folder-open", "Open", ButtonTone::Secondary).on_click(|_, _, _| {
-                    if let Some(d) = crate::downloads::dir() {
-                        crate::open_folder(&d);
-                    }
-                }))
+                .child(
+                    ui::action_button_compact("folder-open", "Open", ButtonTone::Secondary)
+                        .tooltip({
+                            let tip: SharedString = format!("Open {folder}").into();
+                            move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into()
+                        })
+                        .on_click(|_, _, _| {
+                            if let Some(d) = crate::downloads::dir() {
+                                crate::open_folder(&d);
+                            }
+                        }),
+                )
                 .child(ui::action_button_compact("folder-change", "Change", ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.pick_downloads(cx))))
                 .children(custom.then(|| {
                     let store = self.store.clone();
@@ -3437,7 +4070,7 @@ impl Settings {
                             .gap(u(12.))
                             .child(logo)
                             .child(label(crate::track::name(tracker), ""))
-                            .child(status(note, dot))
+                            .child(status(("tracker-status", tracker as usize), note, dot))
                             .child(button),
                     )
                     .children(form)
@@ -3487,19 +4120,7 @@ impl Settings {
                     .child(div().w(u(185.)).child(self.sh_user_input.clone()))
                     .child(div().w(u(210.)).child(self.sh_key_input.clone()))
                     .child(ui::action_button("sh-test", "Test connection", ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
-                        let p = this.store.read(cx).prefs().clone();
-                        let kind = crate::selfhosted::ServerKind::from_key(&p.self_hosted_kind);
-                        this.sh_note = "Testing…".into();
-                        cx.notify();
-                        cx.spawn(async move |this, cx| {
-                            let res = cx.background_executor().spawn(async move {
-                                crate::selfhosted::test_connection(kind, &p.self_hosted_url, &p.self_hosted_user, &p.self_hosted_key)
-                            }).await;
-                            let _ = this.update(cx, |this, cx| {
-                                this.sh_note = res.unwrap_or_else(|e| e);
-                                cx.notify();
-                            });
-                        }).detach();
+                        this.test_self_hosted(cx);
                     }))),
             )
             .when(insecure_http_url(&self.sh_url_input.read(cx).text), |d| {
@@ -3527,6 +4148,7 @@ impl Settings {
                     .gap(u(8.))
                     .child(div().flex_1().min_w(u(260.)).child(self.md_rt_input.clone()))
                     .child(ui::action_button_compact("md-renew-btn", "Renew now", ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                        this.flush_pending_inputs(cx);
                         let Some(_md_guard) = crate::track::try_begin_mangadex_renew(crate::store::now_ms(), false) else {
                             this.md_note = "A MangaDex token renewal is already running.".into();
                             cx.notify();
@@ -3536,10 +4158,11 @@ impl Settings {
                         let rt_sent = rt.clone();
                         this.md_note = "Renewing…".into();
                         cx.notify();
-                        cx.spawn(async move |this, cx| {
+                        this.md_renew_task = Some(cx.spawn(async move |this, cx| {
                             let _guard = _md_guard;
                             let res = cx.background_executor().spawn(async move { crate::track::refresh_mangadex_auth(&rt) }).await;
                             let _ = this.update(cx, |this, cx| {
+                                this.md_renew_task = None;
                                 match res {
                                     Ok((access, new_rt, expires_at)) => {
                                         if this.store.read(cx).prefs().mangadex_refresh_token != rt_sent {
@@ -3565,7 +4188,7 @@ impl Settings {
                                 }
                                 cx.notify();
                             });
-                        }).detach();
+                        }));
                     }))),
             )
             .when(!self.md_note.is_empty(), |d| d.child(note_line(&self.md_note)));
@@ -3624,6 +4247,9 @@ impl Settings {
             .justify_center()
             .cursor_pointer()
             .hover(|s| s.bg(rgb(theme::hover())))
+            .tooltip(move |_, cx| {
+                cx.new(|_| crate::Tip(if hidden { "Show API key" } else { "Hide API key" }.into())).into()
+            })
             .child(gpui::svg().path(if hidden { "icons/eye.svg" } else { "icons/eye-off.svg" }).size(u(16.)).text_color(rgb(theme::muted())))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.sync_key.update(cx, |i, cx| {
@@ -3646,7 +4272,7 @@ impl Settings {
                     .gap(u(12.))
                     .child(tile("icons/refresh.svg", 18.))
                     .child(label("SyncYomi", "Syncs library, categories and reading progress across devices."))
-                    .child(status(sync_label, sync_dot)),
+                    .child(status("sync-status", sync_label, sync_dot)),
             )
             .child(
                 div()
@@ -3664,6 +4290,7 @@ impl Settings {
                             if self.qr_open { ButtonTone::AccentText } else { ButtonTone::Secondary },
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
+                            this.flush_pending_inputs(cx);
                             this.qr_open = !this.qr_open;
                             if this.qr_open {
                                 let host = this.sync_host.read(cx).text.trim().to_owned();
@@ -3681,14 +4308,23 @@ impl Settings {
                     ),
             )
             .when(self.qr_open, |d| {
+                let host_raw = self.sync_host.read(cx).text.trim().to_owned();
+                let key_raw = self.sync_key.read(cx).text.trim().to_owned();
+                let qr_body = if host_raw.is_empty() || key_raw.is_empty() {
+                    div()
+                        .text_size(u(12.5))
+                        .text_color(rgb(theme::muted()))
+                        .child("Enter both a SyncYomi server URL and API key above to generate a pairing QR code, or paste a pairing payload below to import.")
+                        .into_any_element()
+                } else {
                 let pair_cfg = crate::qr::PairingConfig {
-                    host: self.sync_host.read(cx).text.trim().to_owned(),
-                    key: self.sync_key.read(cx).text.trim().to_owned(),
+                    host: host_raw,
+                    key: key_raw,
                     device_id: self.store.read(cx).sync_config().device_id.clone(),
                 };
                 let encoded = crate::qr::format_pairing_uri(&pair_cfg)
                     .and_then(|uri| Ok((uri, crate::qr::format_pairing_json(&pair_cfg)?)));
-                let qr_body = match encoded {
+                match encoded {
                     Ok((uri, json_payload)) => {
                         let copy_uri = uri.clone();
                         let qr_view = match crate::qr::encode(&uri) {
@@ -3751,7 +4387,8 @@ impl Settings {
                             )
                             .into_any_element()
                     }
-                    Err(e) => note_line(&e).into_any_element(),
+                    Err(e) => warn_line(&e).into_any_element(),
+                }
                 };
                 d.child(
                     div()
@@ -3808,7 +4445,14 @@ impl Settings {
             div()
                 .flex()
                 .gap(u(6.))
-                .child(ui::action_button_compact("local-open", "Open", ButtonTone::Secondary).on_click(move |_, _, _| crate::open_folder(&local_path)))
+                .child(
+                    ui::action_button_compact("local-open", "Open", ButtonTone::Secondary)
+                        .tooltip({
+                            let tip: SharedString = format!("Open {}", local_path.display()).into();
+                            move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into()
+                        })
+                        .on_click(move |_, _, _| crate::open_folder(&local_path)),
+                )
                 .child(ui::action_button_compact("local-change", "Change", ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.pick_local_dir(cx))))
                 .children(local_custom.then(|| {
                     let store = self.store.clone();
@@ -3830,19 +4474,11 @@ impl Settings {
                     .into_any_element()
             })
             .collect();
-        let heap = div()
-            .w_full()
-            .py(u(14.))
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_4()
-            .child(
-                label("Extension memory", "Maximum JVM heap allocated to installed extensions.")
-                    .min_w(u(220.))
-                    .when(restart, |d| d.child(note_line(&format!("Restart {} to apply.", ui::APP_NAME)))),
-            )
-            .child(choice_group(heap_chips));
+        let heap = labelled_row(
+            label("Extension memory", "Maximum JVM heap allocated to installed extensions.")
+                .when(restart, |d| d.child(note_line(&format!("Restart {} to apply.", ui::APP_NAME)))),
+            choice_group(heap_chips),
+        );
 
         let trusted = prefs.trusted_extensions.clone();
         let trusted_row = div()
@@ -3891,9 +4527,11 @@ impl Settings {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if !armed {
                                     this.revoke_armed = Some(pkg_arm.clone());
+                                    this.arm_confirm_timer(cx);
                                     return cx.notify();
                                 }
                                 this.revoke_armed = None;
+                                this.confirm_task = None;
                                 this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.trusted_extensions.retain(|x| x != &pkg_rev)));
                                 cx.notify();
                             })),
@@ -4052,17 +4690,29 @@ impl Settings {
             div()
                 .flex()
                 .gap(u(6.))
-                .child(ui::action_button_compact("covers-open", "Open", ButtonTone::Secondary).on_click(|_, _, _| {
-                    if let Some(d) = crate::covers::cache_dir() {
-                        crate::open_folder(d);
-                    }
-                }))
+                .child(
+                    ui::action_button_compact("covers-open", "Open", ButtonTone::Secondary)
+                        .tooltip(|_, cx| cx.new(|_| crate::Tip("Open cover cache folder".into())).into())
+                        .on_click(|_, _, _| {
+                            if let Some(d) = crate::covers::cache_dir() {
+                                crate::open_folder(d);
+                            }
+                        }),
+                )
                 .child(ui::action_button_compact("covers-clear", if self.covers_cleared { "Cleared" } else { "Clear" }, ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                     crate::covers::clear_cache();
                     crate::local::release_cached_archives(None);
                     cx.emit(SettingsEvent::ClearCovers);
                     this.covers_cleared = true;
                     this.disk_usage = None;
+                    this.covers_cleared_task = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(CLEARED_RESET).await;
+                        let _ = this.update(cx, |this, cx| {
+                            this.covers_cleared_task = None;
+                            this.covers_cleared = false;
+                            cx.notify();
+                        });
+                    }));
                     cx.notify();
                 }))),
         );
@@ -4087,15 +4737,27 @@ impl Settings {
                         })
                         .collect(),
                 ))
-                .child(ui::action_button_compact("pages-open", "Open", ButtonTone::Secondary).on_click(|_, _, _| {
-                    if let Some(d) = crate::page_cache::dir() {
-                        crate::open_folder(d);
-                    }
-                }))
+                .child(
+                    ui::action_button_compact("pages-open", "Open", ButtonTone::Secondary)
+                        .tooltip(|_, cx| cx.new(|_| crate::Tip("Open page cache folder".into())).into())
+                        .on_click(|_, _, _| {
+                            if let Some(d) = crate::page_cache::dir() {
+                                crate::open_folder(d);
+                            }
+                        }),
+                )
                 .child(ui::action_button_compact("pages-clear", if self.pages_cleared { "Cleared" } else { "Clear" }, ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                     crate::page_cache::clear();
                     this.pages_cleared = true;
                     this.disk_usage = None;
+                    this.pages_cleared_task = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(CLEARED_RESET).await;
+                        let _ = this.update(cx, |this, cx| {
+                            this.pages_cleared_task = None;
+                            this.pages_cleared = false;
+                            cx.notify();
+                        });
+                    }));
                     cx.notify();
                 }))),
         );
@@ -4172,12 +4834,13 @@ impl Settings {
                         let (snap, dir, keep) = this.store.read(cx).prepare_auto_backup_snapshot();
                         this.auto_backup_note = "Saving backup…".into();
                         cx.notify();
-                        cx.spawn(async move |this, cx| {
+                        this.abk_task = Some(cx.spawn(async move |this, cx| {
                             let res = cx.background_executor().spawn(async move {
                                 let (bytes, _) = snap.build_tachibk()?;
                                 crate::store::Store::write_auto_backup(bytes, dir, keep)
                             }).await;
                             let _ = this.update(cx, |this, cx| {
+                                this.abk_task = None;
                                 match res {
                                     Ok(p) => {
                                         this.store.update(cx, |s, cx| s.edit_prefs(cx, |pr| pr.last_auto_backup = crate::store::now_ms()));
@@ -4187,7 +4850,7 @@ impl Settings {
                                 }
                                 cx.notify();
                             });
-                        }).detach();
+                        }));
                     }))),
             ))
             .child(row(
@@ -4196,7 +4859,14 @@ impl Settings {
                 div()
                     .flex()
                     .gap(u(6.))
-                    .child(ui::action_button_compact("abk-open", "Open", ButtonTone::Secondary).on_click(move |_, _, _| crate::open_folder(&bk_dir)))
+                    .child(
+                        ui::action_button_compact("abk-open", "Open", ButtonTone::Secondary)
+                            .tooltip({
+                                let tip: SharedString = format!("Open {}", bk_dir.display()).into();
+                                move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into()
+                            })
+                            .on_click(move |_, _, _| crate::open_folder(&bk_dir)),
+                    )
                     .child(ui::action_button_compact("abk-dir", "Change", ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.pick_backup_dir(cx))))
                     .children(bk_custom.then(|| {
                         let store = self.store.clone();
@@ -4236,6 +4906,7 @@ impl Settings {
                     .items_center()
                     .gap(u(8.))
                     .child(ui::action_button_compact("wd-upload", "Upload backup", ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
+                        this.flush_pending_inputs(cx);
                         let Some(wd_guard) = crate::webdav::try_acquire_sync() else {
                             this.webdav_note = "WebDAV sync already in progress.".into();
                             cx.notify();
@@ -4251,7 +4922,7 @@ impl Settings {
                         let url_sent = p.webdav_url.clone();
                         this.webdav_note = "Uploading…".into();
                         cx.notify();
-                        cx.spawn(async move |this, cx| {
+                        this.webdav_task = Some(cx.spawn(async move |this, cx| {
                             let _wd_guard = wd_guard;
                             let res = cx.background_executor().spawn(async move {
                                 let bytes = if let Some(js) = json_snap {
@@ -4268,6 +4939,7 @@ impl Settings {
                                 )
                             }).await;
                             let _ = this.update(cx, |this, cx| {
+                                this.webdav_task = None;
                                 match res {
                                     Ok(crate::webdav::UploadOutcome::Uploaded { message, version }) => {
                                         let now = crate::store::now_ms();
@@ -4289,9 +4961,10 @@ impl Settings {
                                 }
                                 cx.notify();
                             });
-                        }).detach();
+                        }));
                     })))
                     .child(ui::action_button_compact("wd-restore", "Restore backup", ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                        this.flush_pending_inputs(cx);
                         let Some(wd_guard) = crate::webdav::try_acquire_sync() else {
                             this.webdav_note = "WebDAV sync already in progress.".into();
                             cx.notify();
@@ -4301,12 +4974,13 @@ impl Settings {
                         let url_sent = p.webdav_url.clone();
                         this.webdav_note = "Downloading…".into();
                         cx.notify();
-                        cx.spawn(async move |this, cx| {
+                        this.webdav_task = Some(cx.spawn(async move |this, cx| {
                             let _wd_guard = wd_guard;
                             let res = cx.background_executor().spawn(async move {
                                 crate::webdav::download_with_meta(&p.webdav_url, &p.webdav_user, &p.webdav_pass)
                             }).await;
                             let _ = this.update(cx, |this, cx| {
+                                this.webdav_task = None;
                                 let ok = match res {
                                     Ok(Some(dl)) => {
                                         let tok = dl.version.token().unwrap_or_default().to_owned();
@@ -4345,7 +5019,7 @@ impl Settings {
                                 }
                                 cx.notify();
                             });
-                        }).detach();
+                        }));
                     })))
                     .child(ui::toggle_switch("wd-auto-sync", prefs.webdav_auto_sync, Some("Continuous sync (15m)".into())).on_click(cx.listener(|this, _, _, cx| {
                         this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.webdav_auto_sync = !p.webdav_auto_sync));
@@ -4369,28 +5043,32 @@ impl Settings {
                     .child(div().flex_1().min_w(u(260.)).child(self.gdrive_token_input.clone()))
                     .child(ui::action_button_compact("gd-oauth-help", "Get token", ButtonTone::Secondary).on_click(|_, _, cx| cx.open_url(crate::gdrive::OAUTH_HELP_URL)))
                     .child(ui::action_button_compact("gd-upload", "Upload", ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
+                        this.flush_pending_inputs(cx);
                         let tok = this.store.read(cx).prefs().gdrive_token.clone();
                         let snap = this.store.read(cx).backup_snapshot();
                         this.gdrive_note = "Uploading…".into();
                         cx.notify();
-                        cx.spawn(async move |this, cx| {
+                        this.gdrive_task = Some(cx.spawn(async move |this, cx| {
                             let res = cx.background_executor().spawn(async move {
                                 let (bytes, _) = snap.build_tachibk()?;
                                 crate::gdrive::upload(&tok, bytes)
                             }).await;
                             let _ = this.update(cx, |this, cx| {
+                                this.gdrive_task = None;
                                 this.gdrive_note = res.unwrap_or_else(|e| e);
                                 cx.notify();
                             });
-                        }).detach();
+                        }));
                     })))
                     .child(ui::action_button_compact("gd-restore", "Restore", ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                        this.flush_pending_inputs(cx);
                         let tok = this.store.read(cx).prefs().gdrive_token.clone();
                         this.gdrive_note = "Downloading…".into();
                         cx.notify();
-                        cx.spawn(async move |this, cx| {
+                        this.gdrive_task = Some(cx.spawn(async move |this, cx| {
                             let res = cx.background_executor().spawn(async move { crate::gdrive::download(&tok) }).await;
                             let _ = this.update(cx, |this, cx| {
+                                this.gdrive_task = None;
                                 let ok = match res.and_then(|b| this.store.update(cx, |s, cx| s.restore(b, cx))) {
                                     Ok(n) => { this.gdrive_note = format!("Restored {n} series from Google Drive."); true }
                                     Err(e) => { this.gdrive_note = e; false }
@@ -4400,7 +5078,7 @@ impl Settings {
                                 }
                                 cx.notify();
                             });
-                        }).detach();
+                        }));
                     }))),
             )
             .when(!self.gdrive_note.is_empty(), |d| d.child(note_line(&self.gdrive_note)));
@@ -4431,14 +5109,102 @@ impl Settings {
                             }))),
                     ),
             )
-            .when(!self.maint_note.is_empty(), |d| d.child(note_line(&self.maint_note)));
+            .when(!self.export_note.is_empty(), |d| d.child(note_line(&self.export_note)));
 
-        vec![
+        let json_keys = self.store.read(cx).corrupt_json_keys();
+        let mut sections = vec![
             section("Storage usage", "", many(vec![usage_bar, storage, pages])),
             section("Backups", "", many(vec![backup, auto_backup_card])),
             section("Cloud backups", "", many(vec![webdav_card, gdrive_card])),
             section("Exports", "", one(export_list_row)),
-        ]
+        ];
+        if !json_keys.is_empty() {
+            let confirm_all = self.confirm_secret.as_deref() == Some("json-all");
+            let json_card = div()
+                .w_full()
+                .py(u(14.))
+                .flex()
+                .flex_col()
+                .gap(u(10.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(u(10.))
+                        .child(label(
+                            "Corrupt JSON settings preserved",
+                            "These settings failed to parse on load. Their raw DB values are preserved until you replace or reset them.",
+                        ))
+                        .child(
+                            ui::action_button_compact(
+                                "json-clear-all",
+                                if confirm_all { "Confirm reset all?" } else { "Reset all" },
+                                if confirm_all { ButtonTone::DangerSolid } else { ButtonTone::Danger },
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this.confirm_secret.as_deref() != Some("json-all") {
+                                    this.confirm_secret = Some("json-all".into());
+                                    this.arm_confirm_timer(cx);
+                                    return cx.notify();
+                                }
+                                this.confirm_secret = None;
+                                this.confirm_task = None;
+                                this.json_note = match this.store.update(cx, |s, cx| {
+                                    s.clear_all_preserved(crate::store::PreservedKind::CorruptJson, cx)
+                                }) {
+                                    Ok(()) => "Reset all corrupt JSON settings to defaults.".into(),
+                                    Err(e) => format!("Failed to reset corrupt JSON settings: {e}"),
+                                };
+                                cx.notify();
+                            })),
+                        ),
+                )
+                .children(json_keys.into_iter().enumerate().map(|(i, key)| {
+                    let confirm_key = format!("json:{key}");
+                    let armed = self.confirm_secret.as_deref() == Some(confirm_key.as_str());
+                    let lbl = crate::store::preserved_label(&key);
+                    div()
+                        .w_full()
+                        .py(u(6.))
+                        .px(u(10.))
+                        .rounded(u(8.))
+                        .bg(rgb(theme::warning_wash()))
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(u(8.))
+                        .child(div().min_w_0().truncate().text_size(u(12.5)).text_color(rgb(theme::warning())).child(lbl))
+                        .child(
+                            ui::action_button_compact(
+                                ("json-clear-one", i),
+                                if armed { "Confirm?" } else { "Reset to default" },
+                                if armed { ButtonTone::DangerSolid } else { ButtonTone::Danger },
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if this.confirm_secret.as_deref() != Some(confirm_key.as_str()) {
+                                    this.confirm_secret = Some(confirm_key.clone());
+                                    this.arm_confirm_timer(cx);
+                                    return cx.notify();
+                                }
+                                this.confirm_secret = None;
+                                this.confirm_task = None;
+                                this.json_note = match this.store.update(cx, |s, cx| s.clear_preserved_secret(&key, cx)) {
+                                    Ok(()) => format!("Reset {} to default.", crate::store::preserved_label(&key)),
+                                    Err(e) => format!("Failed to reset setting: {e}"),
+                                };
+                                cx.notify();
+                            })),
+                        )
+                }))
+                .when(!self.json_note.is_empty(), |d| d.child(note_line(&self.json_note)));
+            sections.insert(0, section("Attention required", "", one(json_card)));
+        } else if !self.json_note.is_empty() {
+            sections.insert(0, section("Attention required", "", one(div().py(u(10.)).child(note_line(&self.json_note)))));
+        }
+        sections
     }
 
     // -------------------------------------------------------------------------
@@ -4449,14 +5215,14 @@ impl Settings {
         let pin_set = !prefs.privacy_pin_hash.is_empty();
         if self.hello_status.is_none() {
             self.hello_status = Some(crate::security::HelloAvailability::NotAvailable);
-            cx.spawn(async move |this, cx| {
+            self.hello_check_task = Some(cx.spawn(async move |this, cx| {
                 let av = cx.background_executor().spawn(async move { crate::security::hello_availability() }).await;
                 let _ = this.update(cx, |this, cx| {
+                    this.hello_check_task = None;
                     this.hello_status = Some(av);
                     cx.notify();
                 });
-            })
-            .detach();
+            }));
         }
         let hello_av = self.hello_status.unwrap_or(crate::security::HelloAvailability::NotAvailable);
         let idle_mins = prefs.app_lock_idle_mins;
@@ -4487,9 +5253,9 @@ impl Settings {
                         }))
                     }))
                     .when(pin_set || prefs.app_lock_hello, |d| {
-                        d.child(ui::action_button_compact("lock-now-btn", "Lock now", ButtonTone::Secondary).on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(crate::LockApp), cx);
-                        }))
+                        d.child(ui::action_button_compact("lock-now-btn", "Lock now", ButtonTone::Secondary).on_click(cx.listener(|_, _, _, cx| {
+                            cx.emit(SettingsEvent::LockApp);
+                        })))
                     }),
             )
             .child(
@@ -4508,11 +5274,12 @@ impl Settings {
                         let hwnd = crate::security::window_hwnd(window);
                         this.hello_note = "Checking Windows Hello…".into();
                         cx.notify();
-                        cx.spawn(async move |this, cx| {
+                        this.hello_test_task = Some(cx.spawn(async move |this, cx| {
                             let res = cx.background_executor().spawn(async move {
                                 crate::security::verify_windows_hello("Verify Windows Hello for KuroYomi", hwnd)
                             }).await;
                             let _ = this.update(cx, |this, cx| {
+                                this.hello_test_task = None;
                                 this.hello_note = match res {
                                     crate::security::HelloResult::Verified => "Windows Hello verified ✓".into(),
                                     crate::security::HelloResult::Cancelled => "Cancelled.".into(),
@@ -4520,7 +5287,7 @@ impl Settings {
                                 };
                                 cx.notify();
                             });
-                        }).detach();
+                        }));
                     }))),
             )
             .child(
@@ -4542,7 +5309,7 @@ impl Settings {
                             .collect(),
                     )),
             )
-            .child(status(hello_av.label(), if hello_av.is_available() { theme::success() } else { theme::faint() }).self_start())
+            .child(status("hello-status", hello_av.label(), if hello_av.is_available() { theme::success() } else { theme::faint() }).self_start())
             .when(!self.hello_note.is_empty(), |d| d.child(note_line(&self.hello_note)))
             .when(!self.pin_note.is_empty(), |d| d.child(note_line(&self.pin_note)));
 
@@ -4565,7 +5332,7 @@ impl Settings {
                 .flex()
                 .items_center()
                 .gap(u(8.))
-                .child(status(if cbz_set { "Protected" } else { "Off" }, if cbz_set { theme::success() } else { theme::faint() }))
+                .child(status("cbz-status", if cbz_set { "Protected" } else { "Off" }, if cbz_set { theme::success() } else { theme::faint() }))
                 .child(ui::action_button_compact("go-dl-cbz", "Configure", ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.go_to(SettingsPage::Downloads, cx)))),
         );
         let redact_row = self.toggle_row(
@@ -4598,27 +5365,117 @@ impl Settings {
                         },
                         if armed_cookies && !clearing_cookies { ButtonTone::Danger } else { ButtonTone::Secondary },
                     )
-                    .on_click(cx.listener(|this, _, window, cx| {
+                    .on_click(cx.listener(|this, _, _, cx| {
                         if this.clearing_cookies {
                             return;
                         }
                         if this.confirm_maint != Some("cookies") {
                             this.confirm_maint = Some("cookies");
+                            this.arm_confirm_timer(cx);
                             return cx.notify();
                         }
                         this.confirm_maint = None;
+                        this.confirm_task = None;
                         this.clearing_cookies = true;
                         this.cookie_note = "Clearing cookies & WebView data…".into();
-                        window.dispatch_action(Box::new(crate::ClearHostCookies), cx);
+                        cx.emit(SettingsEvent::ClearHostCookies);
                         cx.notify();
                     })),
                 ),
         );
 
-        vec![
+        let dpapi_keys = self.store.read(cx).preserved_dpapi_keys();
+        let mut sections = vec![
             section("App lock & Windows Hello", "", one(lock_card)),
             section("Privacy", "", many(vec![incognito, cbz_status, redact_row, clear_cookies_row])),
-        ]
+        ];
+        if !dpapi_keys.is_empty() {
+            let confirm_all = self.confirm_secret.as_deref() == Some("sec-all");
+            let sec_card = div()
+                .w_full()
+                .py(u(14.))
+                .flex()
+                .flex_col()
+                .gap(u(10.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(u(10.))
+                        .child(label(
+                            "Unreadable encrypted entries (DPAPI)",
+                            "These secrets could not be decrypted on this Windows account. Their raw ciphertext is kept safely until you re-enter or explicitly clear them.",
+                        ))
+                        .child(
+                            ui::action_button_compact(
+                                "sec-clear-all",
+                                if confirm_all { "Confirm clear all?" } else { "Clear all" },
+                                if confirm_all { ButtonTone::DangerSolid } else { ButtonTone::Danger },
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this.confirm_secret.as_deref() != Some("sec-all") {
+                                    this.confirm_secret = Some("sec-all".into());
+                                    this.arm_confirm_timer(cx);
+                                    return cx.notify();
+                                }
+                                this.confirm_secret = None;
+                                this.confirm_task = None;
+                                this.secret_note = match this.store.update(cx, |s, cx| {
+                                    s.clear_all_preserved(crate::store::PreservedKind::Secrets, cx)
+                                }) {
+                                    Ok(()) => "Cleared all unreadable encrypted entries.".into(),
+                                    Err(e) => format!("Failed to clear entries: {e}"),
+                                };
+                                cx.notify();
+                            })),
+                        ),
+                )
+                .children(dpapi_keys.into_iter().enumerate().map(|(i, key)| {
+                    let confirm_key = format!("sec:{key}");
+                    let armed = self.confirm_secret.as_deref() == Some(confirm_key.as_str());
+                    let lbl = crate::store::preserved_label(&key);
+                    div()
+                        .w_full()
+                        .py(u(6.))
+                        .px(u(10.))
+                        .rounded(u(8.))
+                        .bg(rgb(theme::warning_wash()))
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(u(8.))
+                        .child(div().min_w_0().truncate().text_size(u(12.5)).text_color(rgb(theme::warning())).child(lbl))
+                        .child(
+                            ui::action_button_compact(
+                                ("sec-clear-one", i),
+                                if armed { "Confirm?" } else { "Clear entry" },
+                                if armed { ButtonTone::DangerSolid } else { ButtonTone::Danger },
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if this.confirm_secret.as_deref() != Some(confirm_key.as_str()) {
+                                    this.confirm_secret = Some(confirm_key.clone());
+                                    this.arm_confirm_timer(cx);
+                                    return cx.notify();
+                                }
+                                this.confirm_secret = None;
+                                this.confirm_task = None;
+                                this.secret_note = match this.store.update(cx, |s, cx| s.clear_preserved_secret(&key, cx)) {
+                                    Ok(()) => format!("Cleared {}.", crate::store::preserved_label(&key)),
+                                    Err(e) => format!("Failed to clear entry: {e}"),
+                                };
+                                cx.notify();
+                            })),
+                        )
+                }))
+                .when(!self.secret_note.is_empty(), |d| d.child(note_line(&self.secret_note)));
+            sections.push(section("Stored secret recovery", "", one(sec_card)));
+        } else if !self.secret_note.is_empty() {
+            sections.push(section("Stored secret recovery", "", one(div().py(u(10.)).child(note_line(&self.secret_note)))));
+        }
+        sections
     }
 
     // -------------------------------------------------------------------------
@@ -4657,12 +5514,11 @@ impl Settings {
                     [("", "Off"), ("cloudflare", "Cloudflare"), ("google", "Google"), ("quad9", "Quad9"), ("adguard", "AdGuard"), ("custom", "Custom")]
                         .into_iter()
                         .map(|(k, lbl)| {
-                            let store = self.store.clone();
                             choice_item(SharedString::from(format!("doh-{k}")), lbl, prefs.doh_provider == k)
-                                .on_click(move |_, window, cx| {
-                                    store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.doh_provider = k.into()));
-                                    window.dispatch_action(Box::new(crate::ApplyNetwork), cx);
-                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.doh_provider = k.into()));
+                                    this.apply_doh_network(cx);
+                                }))
                                 .into_any_element()
                         })
                         .collect(),
@@ -4676,9 +5532,10 @@ impl Settings {
                         .items_center()
                         .gap(u(8.))
                         .child(div().flex_1().min_w(u(260.)).max_w(u(420.)).child(self.doh_url_input.clone()))
-                        .child(ui::action_button_compact("doh-apply-btn", "Apply", ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| this.apply_network(cx)))),
+                        .child(ui::action_button_compact("doh-apply-btn", "Apply", ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| this.apply_doh_network(cx)))),
                 )
-            });
+            })
+            .when(!self.doh_note.is_empty(), |d| d.child(note_line(&self.doh_note)));
 
         let cur_q = if prefs.data_saver_quality == 0 { 65 } else { prefs.data_saver_quality };
         let data_saver_row = div()
@@ -4695,20 +5552,19 @@ impl Settings {
                     .flex_wrap()
                     .items_center()
                     .gap(u(8.))
-                    .child(ui::toggle_switch("ds-toggle", prefs.data_saver, None).on_click(cx.listener(|this, _, window, cx| {
+                    .child(ui::toggle_switch("ds-toggle", prefs.data_saver, None).on_click(cx.listener(|this, _, _, cx| {
                         this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.data_saver = !p.data_saver));
-                        window.dispatch_action(Box::new(crate::ApplyNetwork), cx);
+                        this.apply_ds_network(cx);
                     })))
                     .child(choice_group(
                         [(50u32, "50%"), (65, "65%"), (80, "80%")]
                             .into_iter()
                             .map(|(q, lbl)| {
-                                let store = self.store.clone();
                                 choice_item(SharedString::from(format!("ds-q-{q}")), lbl, cur_q == q)
-                                    .on_click(move |_, window, cx| {
-                                        store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.data_saver_quality = q));
-                                        window.dispatch_action(Box::new(crate::ApplyNetwork), cx);
-                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.data_saver_quality = q));
+                                        this.apply_ds_network(cx);
+                                    }))
                                     .into_any_element()
                             })
                             .collect(),
@@ -4722,7 +5578,7 @@ impl Settings {
                         .items_center()
                         .gap(u(8.))
                         .child(div().flex_1().min_w(u(260.)).max_w(u(420.)).child(self.ds_proxy_input.clone()))
-                        .child(ui::action_button_compact("ds-apply-btn", "Apply", ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| this.apply_network(cx)))),
+                        .child(ui::action_button_compact("ds-apply-btn", "Apply", ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| this.apply_ds_network(cx)))),
                 )
                 .when(insecure_http_url(&self.ds_proxy_input.read(cx).text), |d| {
                     d.child(self.insecure_http_banner(
@@ -4733,7 +5589,7 @@ impl Settings {
                     ))
                 })
             })
-            .when(!self.net_note.is_empty(), |d| d.child(note_line(&self.net_note)));
+            .when(!self.ds_note.is_empty(), |d| d.child(note_line(&self.ds_note)));
 
         let proxy_row = div()
             .w_full()
@@ -4756,21 +5612,22 @@ impl Settings {
                             .items_center()
                             .gap(u(8.))
                             .child(div().w(u(300.)).max_w_full().child(self.proxy_input.clone()))
-                            .child(ui::action_button_compact("proxy-apply-btn", "Apply", ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| this.apply_network(cx)))),
+                            .child(ui::action_button_compact("proxy-apply-btn", "Apply", ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| this.apply_proxy_network(cx)))),
                     ),
             )
             .when(insecure_http_url(&self.proxy_input.read(cx).text), |d| {
                 d.child(warn_line("Warning: plain http:// remote proxy credentials are blocked unless opted in below."))
             })
-            .when_some(crate::net::proxy_error(), |d, err| d.child(warn_line(&err)));
+            .when_some(crate::net::proxy_error(), |d, err| d.child(warn_line(&err)))
+            .when(!self.proxy_note.is_empty() && crate::net::proxy_error().is_none(), |d| d.child(note_line(&self.proxy_note)));
 
         let native_certs_row = row(
             "Trust OS root certificates",
             "Use system certificate store (for antivirus TLS inspection or corporate root CAs).",
             div().child(ui::toggle_switch("native-certs-toggle", prefs.use_native_certs, None).on_click(
-                cx.listener(|this, _, window, cx| {
+                cx.listener(|this, _, _, cx| {
                     this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.use_native_certs = !p.use_native_certs));
-                    window.dispatch_action(Box::new(crate::ApplyNetwork), cx);
+                    this.apply_proxy_network(cx);
                 }),
             )),
         );
@@ -4779,60 +5636,66 @@ impl Settings {
             "Allow plain http:// for remote servers",
             "Opt in to send credentials or proxy traffic over unencrypted http:// outside localhost (not recommended).",
             div().child(ui::toggle_switch("allow-http-toggle", prefs.allow_insecure_http, None).on_click(
-                cx.listener(|this, _, window, cx| {
+                cx.listener(|this, _, _, cx| {
                     this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.allow_insecure_http = !p.allow_insecure_http));
-                    window.dispatch_action(Box::new(crate::ApplyNetwork), cx);
+                    this.apply_proxy_network(cx);
                 }),
             )),
         );
 
         let cur_lvl = if prefs.log_level.is_empty() { "info" } else { prefs.log_level.as_str() };
-        let log_diag_row = row(
-            "Log level & diagnostics",
-            "Control session log verbosity and export a redacted diagnostic .zip bundle.",
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(u(8.))
-                .child(choice_group(
-                    crate::diag::LEVELS
-                        .into_iter()
-                        .map(|(k, lbl)| {
-                            let store = self.store.clone();
-                            choice_item(SharedString::from(format!("loglvl-{k}")), lbl, cur_lvl == k)
-                                .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.log_level = k.into())))
-                                .into_any_element()
+        let log_diag_row = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(u(8.))
+            .child(row(
+                "Log level & diagnostics",
+                "Control session log verbosity and export a redacted diagnostic .zip bundle.",
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(u(8.))
+                    .child(choice_group(
+                        crate::diag::LEVELS
+                            .into_iter()
+                            .map(|(k, lbl)| {
+                                let store = self.store.clone();
+                                choice_item(SharedString::from(format!("loglvl-{k}")), lbl, cur_lvl == k)
+                                    .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.log_level = k.into())))
+                                    .into_any_element()
+                            })
+                            .collect(),
+                    ))
+                    .child(ui::action_button_compact("diag-export-btn", "Export bundle", ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
+                        let rx = cx.prompt_for_new_path(&std::env::home_dir().unwrap_or_default(), Some("kuroyomi-diagnostics.zip"));
+                        let sys = serde_json::json!({
+                            "os": std::env::consts::OS,
+                            "arch": std::env::consts::ARCH,
+                            "version": env!("CARGO_PKG_VERSION"),
+                            "library_count": this.store.read(cx).library().into_iter().filter(|s| this.store.read(cx).is_visible(crate::store::Area::Library, s, false)).count(),
+                            "theme": this.store.read(cx).prefs().theme,
+                            "host_heap_mb": this.store.read(cx).prefs().host_heap_mb,
                         })
-                        .collect(),
-                ))
-                .child(ui::action_button_compact("diag-export-btn", "Export bundle", ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
-                    let rx = cx.prompt_for_new_path(&std::env::home_dir().unwrap_or_default(), Some("kuroyomi-diagnostics.zip"));
-                    let sys = serde_json::json!({
-                        "os": std::env::consts::OS,
-                        "arch": std::env::consts::ARCH,
-                        "version": env!("CARGO_PKG_VERSION"),
-                        "library_count": this.store.read(cx).library().into_iter().filter(|s| this.store.read(cx).is_visible(crate::store::Area::Library, s, false)).count(),
-                        "theme": this.store.read(cx).prefs().theme,
-                        "host_heap_mb": this.store.read(cx).prefs().host_heap_mb,
-                    })
-                    .to_string();
-                    let p = this.store.read(cx).prefs().redacted_for_diag();
-                    let p_json = serde_json::to_string_pretty(&p).unwrap_or_default();
-                    cx.spawn(async move |this, cx| {
-                        let Ok(Ok(Some(path))) = rx.await else { return };
-                        let note = match crate::diag::export_bundle(&path, &sys, &p_json) {
-                            Ok(()) => format!("Saved diagnostics to {}", path.display()),
-                            Err(e) => format!("Couldn't export diagnostics: {e}"),
-                        };
-                        let _ = this.update(cx, |this, cx| {
-                            this.maint_note = note;
-                            cx.notify();
-                        });
-                    })
-                    .detach();
-                }))),
-        );
+                        .to_string();
+                        let p = this.store.read(cx).prefs().redacted_for_diag();
+                        let p_json = serde_json::to_string_pretty(&p).unwrap_or_default();
+                        this.diag_task = Some(cx.spawn(async move |this, cx| {
+                            let Ok(Ok(Some(path))) = rx.await else { return };
+                            let note = match crate::diag::export_bundle(&path, &sys, &p_json) {
+                                Ok(()) => format!("Saved diagnostics to {}", path.display()),
+                                Err(e) => format!("Couldn't export diagnostics: {e}"),
+                            };
+                            let _ = this.update(cx, |this, cx| {
+                                this.diag_task = None;
+                                this.diag_note = note;
+                                cx.notify();
+                            });
+                        }));
+                    }))),
+            ))
+            .when(!self.diag_note.is_empty(), |d| d.child(div().pb(u(10.)).child(note_line(&self.diag_note))));
 
         let confirm_key = self.confirm_maint;
         let maint_row = div()
@@ -4862,9 +5725,11 @@ impl Settings {
                         .on_click(cx.listener(|this, _, _, cx| {
                             if this.confirm_maint != Some("clear-db") {
                                 this.confirm_maint = Some("clear-db");
+                                this.arm_confirm_timer(cx);
                                 this.maint_note = "Click again to remove cached non-library series from the database.".into();
                             } else {
                                 this.confirm_maint = None;
+                                this.confirm_task = None;
                                 let removed = this.store.update(cx, |s, cx| s.clear_non_library(cx));
                                 this.maint_note = format!("Removed {removed} cached non-library series.");
                             }
@@ -4880,9 +5745,11 @@ impl Settings {
                         .on_click(cx.listener(|this, _, _, cx| {
                             if this.confirm_maint != Some("reset-reader") {
                                 this.confirm_maint = Some("reset-reader");
+                                this.arm_confirm_timer(cx);
                                 this.maint_note = "Click again to reset per-series reader settings across your library.".into();
                             } else {
                                 this.confirm_maint = None;
+                                this.confirm_task = None;
                                 let count = this.store.update(cx, |s, cx| s.reset_reader_overrides(cx));
                                 this.maint_note = format!("Reset per-series reader settings on {count} series.");
                             }
@@ -4897,6 +5764,7 @@ impl Settings {
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.confirm_maint = None;
+                            this.confirm_task = None;
                             this.maint_note = "Resetting browser-only hosts…".into();
                             cx.emit(SettingsEvent::ResetBrowserOnly);
                             cx.notify();
@@ -4911,9 +5779,11 @@ impl Settings {
                         .on_click(cx.listener(|this, _, _, cx| {
                             if this.confirm_maint != Some("refresh-covers") {
                                 this.confirm_maint = Some("refresh-covers");
+                                this.arm_confirm_timer(cx);
                                 this.maint_note = "Click again to clear cached covers and refetch artwork.".into();
                             } else {
                                 this.confirm_maint = None;
+                                this.confirm_task = None;
                                 crate::covers::clear_cache();
                                 cx.emit(SettingsEvent::ClearCovers);
                                 this.disk_usage = None;
@@ -4945,14 +5815,36 @@ impl Settings {
                             .flex()
                             .flex_wrap()
                             .gap(u(6.))
-                            .child(ui::action_button_compact("adv-data", "Data", ButtonTone::Secondary).on_click({ let d = data_dir.clone(); move |_, _, _| crate::open_folder(&d) }))
-                            .child(ui::action_button_compact("adv-dl", "Downloads", ButtonTone::Secondary).on_click(|_, _, _| {
-                                if let Some(d) = crate::downloads::dir() {
-                                    crate::open_folder(&d);
-                                }
-                            }))
-                            .child(ui::action_button_compact("adv-local", "Local", ButtonTone::Secondary).on_click(move |_, _, _| crate::open_folder(&local_open_dir)))
-                            .child(ui::action_button_compact("adv-fonts", "Fonts", ButtonTone::Secondary).on_click(|_, _, _| crate::open_folder(&fonts::dir()))),
+                            .child(
+                                ui::action_button_compact("adv-data", "Data", ButtonTone::Secondary)
+                                    .tooltip({
+                                        let tip: SharedString = format!("Open {}", data_dir.display()).into();
+                                        move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into()
+                                    })
+                                    .on_click({ let d = data_dir.clone(); move |_, _, _| crate::open_folder(&d) }),
+                            )
+                            .child(
+                                ui::action_button_compact("adv-dl", "Downloads", ButtonTone::Secondary)
+                                    .tooltip(|_, cx| cx.new(|_| crate::Tip("Open downloads folder".into())).into())
+                                    .on_click(|_, _, _| {
+                                        if let Some(d) = crate::downloads::dir() {
+                                            crate::open_folder(&d);
+                                        }
+                                    }),
+                            )
+                            .child(
+                                ui::action_button_compact("adv-local", "Local", ButtonTone::Secondary)
+                                    .tooltip({
+                                        let tip: SharedString = format!("Open {}", local_open_dir.display()).into();
+                                        move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into()
+                                    })
+                                    .on_click(move |_, _, _| crate::open_folder(&local_open_dir)),
+                            )
+                            .child(
+                                ui::action_button_compact("adv-fonts", "Fonts", ButtonTone::Secondary)
+                                    .tooltip(|_, cx| cx.new(|_| crate::Tip("Open fonts folder".into())).into())
+                                    .on_click(|_, _, _| crate::open_folder(&fonts::dir())),
+                            ),
                     ),
             )
             .child(div().font_family(fonts::mono()).text_size(u(11.5)).text_color(rgb(theme::faint())).child(data_dir.display().to_string()));
@@ -5073,11 +5965,12 @@ impl Settings {
                                                         this.update_install_note = "Downloading and verifying release…".into();
                                                         cx.notify();
                                                         let upd = u_install.clone();
-                                                        cx.spawn(async move |this, cx| {
+                                                        this.update_task = Some(cx.spawn(async move |this, cx| {
                                                             let res = cx.background_executor().spawn(async move {
                                                                 crate::update::install_update(&upd)
                                                             }).await;
                                                             let _ = this.update(cx, |this, cx| {
+                                                                this.update_task = None;
                                                                 this.update_installing = false;
                                                                 match res {
                                                                     Ok(crate::update::InstallOutcome::StagedRestart(msg)) => {
@@ -5098,7 +5991,7 @@ impl Settings {
                                                                     }
                                                                 }
                                                             });
-                                                        }).detach();
+                                                        }));
                                                     })),
                                                 )
                                             })
@@ -5127,7 +6020,7 @@ impl Settings {
                 .gap(u(8.))
                 .child(ui::kbd(ui::shortcut_label(&[ui::ShortcutMod::CmdOrCtrl], ",")))
                 .child(ui::kbd(ui::shortcut_label(&[ui::ShortcutMod::CmdOrCtrl], "K")))
-                .child(ui::kbd("?"))
+                .child(ui::kbd(ui::shortcut_label(&[ui::ShortcutMod::CmdOrCtrl], "/")))
                 .child(ui::action_button_compact("about-shortcuts", "View shortcuts", ButtonTone::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::OpenShortcuts))))
                 .child(ui::action_button_compact("about-data", "Open data folder", ButtonTone::Secondary).on_click(move |_, _, _| crate::open_folder(&data_dir))),
         );
@@ -5281,7 +6174,6 @@ impl Render for Settings {
                                 .id(("set-hit", hi))
                                 .w_full()
                                 .px(u(10.))
-                                .mx(u(-10.))
                                 .my(u(2.))
                                 .py(u(10.))
                                 .rounded(u(8.))
@@ -5291,6 +6183,7 @@ impl Render for Settings {
                                 .gap(u(12.))
                                 .cursor_pointer()
                                 .hover(|s| s.bg(rgb(theme::hover())))
+                                .tooltip(move |_, cx| cx.new(|_| crate::Tip(format!("{name} · {kw}").into())).into())
                                 .child(
                                     div()
                                         .flex_1()
@@ -5372,6 +6265,47 @@ impl Render for Settings {
                 .children(sections)
         };
 
+        let (dpapi_n, json_n) = {
+            let s = self.store.read(cx);
+            (s.preserved_dpapi_keys().len(), s.corrupt_json_keys().len())
+        };
+        let health_banner = (dpapi_n > 0 || json_n > 0).then(|| {
+            let mut parts = Vec::new();
+            if dpapi_n > 0 {
+                parts.push(format!("{dpapi_n} unreadable encrypted secret(s)"));
+            }
+            if json_n > 0 {
+                parts.push(format!("{json_n} corrupt JSON setting(s)"));
+            }
+            let summary = format!("Stored settings need attention: {}. Raw values are preserved until cleared or replaced.", parts.join(" and "));
+            div()
+                .w_full()
+                .max_w(u(920.))
+                .mb(u(16.))
+                .px(u(12.))
+                .py(u(10.))
+                .rounded(u(ui::R_CTRL))
+                .bg(rgb(theme::warning_wash()))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(u(10.))
+                .child(div().flex_1().min_w(u(200.)).text_size(u(12.5)).text_color(rgb(theme::warning())).child(summary))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(u(6.))
+                        .when(dpapi_n > 0 && self.page != SettingsPage::Security, |d| {
+                            d.child(ui::action_button_compact("banner-go-sec", "Review secrets", ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.go_to(SettingsPage::Security, cx))))
+                        })
+                        .when(json_n > 0 && self.page != SettingsPage::DataStorage, |d| {
+                            d.child(ui::action_button_compact("banner-go-data", "Review JSON", ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.go_to(SettingsPage::DataStorage, cx))))
+                        }),
+                )
+        });
+
         div()
             .size_full()
             .flex()
@@ -5395,6 +6329,7 @@ impl Render for Settings {
                             .pr(u(PAD))
                             .pt(u(26.))
                             .pb(u(48.))
+                            .children(health_banner)
                             .child(content),
                     )
                     .child(crate::scrollbar("settings-scroll", self.scroll.clone())),
@@ -5431,7 +6366,12 @@ fn warn_line(text: &str) -> gpui::Div {
 }
 
 fn row(title: &'static str, note: impl Into<SharedString>, controls: gpui::Div) -> gpui::Div {
-    let text = label(title, note).min_w(u(220.));
+    labelled_row(label(title, note), controls)
+}
+
+/// Controls drop below the text, then wrap, when horizontal space is short (upstream PR #110).
+fn labelled_row(text: gpui::Div, controls: gpui::Div) -> gpui::Div {
+    let controls = controls.flex_none().max_w_full().flex().flex_wrap().items_center().gap(u(6.));
     div()
         .w_full()
         .py(u(14.))
@@ -5440,8 +6380,8 @@ fn row(title: &'static str, note: impl Into<SharedString>, controls: gpui::Div) 
         .items_center()
         .justify_between()
         .gap_4()
-        .child(text)
-        .child(controls.flex_none())
+        .child(text.min_w(u(220.)))
+        .child(controls)
 }
 
 /// Unified option switcher sharing `ui::segmented_style` (`8px` violet control in `#7 D`).
@@ -5542,8 +6482,11 @@ fn tile(icon: &'static str, size: f32) -> gpui::Div {
 }
 
 /// A dot and concise label saying where things stand.
-fn status(text: impl Into<SharedString>, dot: u32) -> gpui::Div {
+fn status(id: impl Into<gpui::ElementId>, text: impl Into<SharedString>, dot: u32) -> Stateful<gpui::Div> {
+    let text: SharedString = text.into();
+    let tip = text.clone();
     div()
+        .id(id)
         .min_w_0()
         .max_w(u(320.))
         .h(u(24.))
@@ -5556,8 +6499,9 @@ fn status(text: impl Into<SharedString>, dot: u32) -> gpui::Div {
         .gap(u(6.))
         .text_size(u(12.))
         .text_color(rgb(theme::muted()))
+        .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into())
         .child(div().flex_none().size(u(6.)).rounded(u(3.)).bg(rgb(dot)))
-        .child(div().min_w_0().truncate().child(text.into()))
+        .child(div().min_w_0().truncate().child(text))
 }
 
 /// Saves a download setting and applies it to the queue straight away.
@@ -5687,5 +6631,48 @@ mod tests {
         assert_eq!(hits[0].0, "App Lock & Windows Hello");
         assert_eq!(hits[0].2, SettingsPage::Security);
         assert!(!search_matches("appearance").is_empty());
+    }
+
+    #[test]
+    fn normalize_zoom_start_accepts_empty_and_fit() {
+        assert_eq!(normalize_zoom_start(""), "");
+        assert_eq!(normalize_zoom_start("fit"), "");
+        assert_eq!(normalize_zoom_start("top"), "top");
+        assert_eq!(normalize_zoom_start("center"), "center");
+    }
+
+    #[test]
+    fn is_violet_accent_detects_kuro_yomi_and_override() {
+        assert!(is_violet_accent("", ""));
+        assert!(is_violet_accent("nano", ""));
+        assert!(is_violet_accent("kuro", ""));
+        assert!(is_violet_accent("yomi", ""));
+        assert!(is_violet_accent("amoled", "violet"));
+        assert!(!is_violet_accent("kuro", "vermilion"));
+        assert!(!is_violet_accent("amoled", ""));
+        assert!(!is_violet_accent("paper", ""));
+    }
+
+    #[test]
+    fn pick_different_combo_never_repeats_current() {
+        let styles = 12;
+        let glyphs = 24;
+        for seed in [0u32, 1, 17, 287, 288, 9999] {
+            for cur in [(0, 0), (5, 11), (11, 23)] {
+                let next = pick_different_combo(cur.0, cur.1, styles, glyphs, seed);
+                assert!(next.0 < styles && next.1 < glyphs);
+                assert_ne!(next, cur, "seed {seed} repeated {cur:?}");
+            }
+        }
+        assert_eq!(pick_different_combo(0, 0, 1, 1, 42), (0, 0));
+    }
+
+    #[test]
+    fn doh_provider_label_maps_known_and_unknown_keys() {
+        assert_eq!(doh_provider_label("cloudflare"), "Cloudflare");
+        assert_eq!(doh_provider_label("quad9"), "Quad9");
+        assert_eq!(doh_provider_label("custom"), "Custom");
+        assert_eq!(doh_provider_label(""), "Off");
+        assert_eq!(doh_provider_label("unknown"), "Off");
     }
 }

@@ -736,6 +736,50 @@ pub(super) fn group_hashes(d: &Data) -> [(&'static str, u64); 4] {
     ]
 }
 
+/// Partition of preserved unreadable DB entries exposed for explicit user cleanup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreservedKind {
+    Secrets,
+    CorruptJson,
+}
+
+pub(super) fn preserved_is_json(key: &str) -> bool {
+    key.starts_with("json:")
+}
+
+pub fn preserved_label(key: &str) -> String {
+    match key {
+        "webdav_pass" => "WebDAV password".into(),
+        "cbz_password" => "CBZ archive password".into(),
+        "gdrive_token" => "Google Drive token".into(),
+        "self_hosted_key" => "Self-hosted API key".into(),
+        "mangadex_refresh_token" => "MangaDex refresh token".into(),
+        "mangadex_access_token" => "MangaDex access token".into(),
+        "proxy_url" => "HTTP / SOCKS5 proxy URL".into(),
+        "sync.key" => "SyncYomi API key".into(),
+        "json:library_options" => "Library view options (library_options)".into(),
+        "json:auto_delete_excluded_cats" => "Auto-delete excluded categories".into(),
+        "json:reader_hidden_buttons" => "Reader hidden toolbar buttons".into(),
+        "json:trusted_extensions" => "Trusted unknown extensions".into(),
+        _ => {
+            if let Some(rest) = key.strip_prefix("tracker:")
+                && let Some((id_str, field)) = rest.split_once(':')
+            {
+                let tname = id_str
+                    .parse::<i64>()
+                    .ok()
+                    .map(crate::track::name)
+                    .unwrap_or(id_str);
+                return format!("{tname} {field} token");
+            }
+            if let Some(rest) = key.strip_prefix("json:") {
+                return format!("JSON setting '{rest}'");
+            }
+            key.to_string()
+        }
+    }
+}
+
 pub(super) fn prune_preserved_secrets<'a>(preserved: &mut HashMap<String, String>, d: &Data, groups: impl IntoIterator<Item = &'a str>) {
     for group in groups {
         match group {

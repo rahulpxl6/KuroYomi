@@ -1228,6 +1228,7 @@ impl MangaView {
         div()
             .relative()
             .flex_none()
+            .max_w_full()
             .child(button)
             .when(self.cat_menu, |d| d.child(below_button(panel, 2)))
             .into_any_element()

@@ -135,7 +135,10 @@ pub const SLIDE: std::time::Duration = std::time::Duration::from_millis(240);
 
 struct Assets;
 
-const ICONS: [(&str, &[u8]); 48] = [
+const ICONS: [(&str, &[u8]); 51] = [
+    ("icons/grid.svg", include_bytes!("../assets/icons/grid.svg")),
+    ("icons/rows.svg", include_bytes!("../assets/icons/rows.svg")),
+    ("icons/panorama.svg", include_bytes!("../assets/icons/panorama.svg")),
     ("icons/icon-folder.svg", include_bytes!("../assets/icons/icon-folder.svg")),
     ("icons/archive.svg", include_bytes!("../assets/icons/archive.svg")),
     ("icons/upload.svg", include_bytes!("../assets/icons/upload.svg")),
@@ -1597,6 +1600,11 @@ impl Root {
                     settings::SettingsEvent::OpenExtensions => this.show(Tab::Extensions, window, cx),
                     settings::SettingsEvent::OpenShortcuts => this.open_shortcuts(cx),
                     settings::SettingsEvent::ApplyAppIcon => app_icon::apply_to_window(window),
+                    settings::SettingsEvent::LockApp => this.lock_if_configured(cx),
+                    settings::SettingsEvent::ClearHostCookies => this.clear_host_cookies(cx),
+                    settings::SettingsEvent::Toast { message, is_error } => {
+                        this.show_toast(message.clone(), *is_error, cx);
+                    }
                     settings::SettingsEvent::ResetBrowserOnly => {
                         let host = this.host_handle.clone();
                         let settings_ent = this.settings.clone();
@@ -1628,6 +1636,59 @@ impl Root {
             _ => {}
         }
         cx.notify();
+    }
+
+    fn lock_if_configured(&mut self, cx: &mut Context<Self>) {
+        let p = self.store.read(cx).prefs();
+        if can_lock_app(&p.privacy_pin_hash, p.app_lock_hello) {
+            self.locked = true;
+            self.lock_err.clear();
+            cx.notify();
+        }
+    }
+
+    fn clear_host_cookies(&mut self, cx: &mut Context<Self>) {
+        if self.locked {
+            if let Some(s) = &self.settings {
+                s.update(cx, |s, cx| s.set_cookie_note("Unlock the app before clearing cookies.".into(), false, cx));
+            }
+            return;
+        }
+        if self.clearing_cookies {
+            return;
+        }
+        self.clearing_cookies = true;
+        let host = self.host_handle.clone();
+        let data_dir = self.data_dir.clone();
+        let settings_ent = self.settings.clone();
+        if let Some(s) = &settings_ent {
+            s.update(cx, |s, cx| s.set_cookie_note("Clearing cookies & WebView data…".into(), true, cx));
+        }
+        // Suppress WebView->Host cookie sync while clearing, and clear WebView2 *before*
+        // host.clear_cookies() destroys BrowserFetch views (prevents aborted clear & resurrection).
+        let clear_guard = webviews::begin_cookie_clear();
+        let wv_rx = webviews::clear_browsing_data(cx, &data_dir);
+        cx.spawn(async move |this, cx| {
+            let wv_res = wv_rx.await.unwrap_or_else(|_| Err("WebView clear task ended unexpectedly".into()));
+            let host_res = host.clear_cookies().await;
+            let (msg, is_err) = match (host_res, wv_res) {
+                (Ok(_), Ok(wv_msg)) => (format!("Cleared host cookies; {wv_msg}"), false),
+                (Ok(_), Err(we)) => (format!("Cleared host cookies; {we}"), true),
+                (Err(he), Ok(wv_msg)) => (format!("Host cookie clear failed ({he}); {wv_msg}"), true),
+                (Err(he), Err(we)) => (format!("Host cookie clear failed ({he}); {we}"), true),
+            };
+            diag::record(if is_err { 1 } else { 2 }, "privacy", &msg);
+            let _ = this.update(cx, |this, cx| {
+                webviews::clear_known_cookies(cx);
+                drop(clear_guard);
+                this.clearing_cookies = false;
+                if let Some(s) = &settings_ent {
+                    s.update(cx, |s, cx| s.set_cookie_note(msg.clone(), false, cx));
+                }
+                this.show_toast(msg, is_err, cx);
+            });
+        })
+        .detach();
     }
 
     fn show_toast(&mut self, msg: String, is_error: bool, cx: &mut Context<Self>) {
@@ -2056,14 +2117,7 @@ impl Root {
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| if !this.locked { this.zoom_by(0.1, cx) }))
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| if !this.locked { this.zoom_by(-0.1, cx) }))
             .on_action(cx.listener(|this, _: &ZoomReset, _, cx| if !this.locked { this.zoom_by(1. - zoom(), cx) }))
-            .on_action(cx.listener(|this, _: &LockApp, _, cx| {
-                let p = this.store.read(cx).prefs();
-                if can_lock_app(&p.privacy_pin_hash, p.app_lock_hello) {
-                    this.locked = true;
-                    this.lock_err.clear();
-                    cx.notify();
-                }
-            }))
+            .on_action(cx.listener(|this, _: &LockApp, _, cx| this.lock_if_configured(cx)))
             .on_action(cx.listener(|this, _: &ApplyNetwork, _, cx| {
                 if this.locked {
                     return;
@@ -2071,49 +2125,7 @@ impl Root {
                 let p = this.store.read(cx).prefs().clone();
                 apply_network_prefs(&this.host_handle, &p, cx);
             }))
-            .on_action(cx.listener(|this, _: &ClearHostCookies, _, cx| {
-                if this.locked {
-                    if let Some(s) = &this.settings {
-                        s.update(cx, |s, cx| s.set_cookie_note("Unlock the app before clearing cookies.".into(), false, cx));
-                    }
-                    return;
-                }
-                if this.clearing_cookies {
-                    return;
-                }
-                this.clearing_cookies = true;
-                let host = this.host_handle.clone();
-                let data_dir = this.data_dir.clone();
-                let settings_ent = this.settings.clone();
-                if let Some(s) = &settings_ent {
-                    s.update(cx, |s, cx| s.set_cookie_note("Clearing cookies & WebView data…".into(), true, cx));
-                }
-                // Suppress WebView->Host cookie sync while clearing, and clear WebView2 *before*
-                // host.clear_cookies() destroys BrowserFetch views (prevents aborted clear & resurrection).
-                let clear_guard = webviews::begin_cookie_clear();
-                let wv_rx = webviews::clear_browsing_data(cx, &data_dir);
-                cx.spawn(async move |this, cx| {
-                    let wv_res = wv_rx.await.unwrap_or_else(|_| Err("WebView clear task ended unexpectedly".into()));
-                    let host_res = host.clear_cookies().await;
-                    let (msg, is_err) = match (host_res, wv_res) {
-                        (Ok(_), Ok(wv_msg)) => (format!("Cleared host cookies; {wv_msg}"), false),
-                        (Ok(_), Err(we)) => (format!("Cleared host cookies; {we}"), true),
-                        (Err(he), Ok(wv_msg)) => (format!("Host cookie clear failed ({he}); {wv_msg}"), true),
-                        (Err(he), Err(we)) => (format!("Host cookie clear failed ({he}); {we}"), true),
-                    };
-                    diag::record(if is_err { 1 } else { 2 }, "privacy", &msg);
-                    let _ = this.update(cx, |this, cx| {
-                        webviews::clear_known_cookies(cx);
-                        drop(clear_guard);
-                        this.clearing_cookies = false;
-                        if let Some(s) = &settings_ent {
-                            s.update(cx, |s, cx| s.set_cookie_note(msg.clone(), false, cx));
-                        }
-                        this.show_toast(msg, is_err, cx);
-                    });
-                })
-                .detach();
-            }))
+            .on_action(cx.listener(|this, _: &ClearHostCookies, _, cx| this.clear_host_cookies(cx)))
             .on_mouse_down(gpui::MouseButton::Navigate(gpui::NavigationDirection::Back), cx.listener(|this, _, window, cx| {
                 if this.locked {
                     return;

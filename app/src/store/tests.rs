@@ -1345,3 +1345,43 @@ fn load_leaves_healthy_db_untouched_on_non_corrupt_error() {
     drop(_store);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn category_undo_restores_memberships_prefs_and_clears_tombstone() {
+    let mut store = Store::load(std::env::temp_dir().join("kuroyomi-cat-undo-no-such-library.json"));
+    let mut s = Series::new("src".into(), "Src".into(), serde_json::json!({ "url": "/s1", "title": "One" }));
+    s.in_library = true;
+    s.categories = vec![7];
+    let cat = Category { id: 7, name: "Favorites".into(), order: 0, flags: 0, uid: 999_001, version: 2, modified: 123 };
+    store.test_setup(vec![cat], vec![s], |p| {
+        p.default_category = Some(7);
+        p.hidden_categories = vec![7];
+        p.nsfw_categories = vec![7];
+        p.auto_delete_excluded_cats = vec![7];
+        p.start_on = "7".into();
+        p.library_options.categories.insert(7, CategoryView { sort: "title".into(), ..Default::default() });
+    });
+
+    let undo = store.snapshot_and_drop_category(7).expect("should snapshot category 7");
+    assert!(store.categories().is_empty());
+    assert!(store.library()[0].categories.is_empty());
+    assert_eq!(store.deleted_category_uids(), vec![999_001]);
+    assert_eq!(store.prefs().default_category, None);
+    assert!(store.prefs().hidden_categories.is_empty());
+    assert!(store.prefs().nsfw_categories.is_empty());
+    assert!(store.prefs().auto_delete_excluded_cats.is_empty());
+    assert_eq!(store.prefs().start_on, "");
+
+    assert!(store.apply_restore_category(undo));
+    assert_eq!(store.categories().len(), 1);
+    assert_eq!(store.categories()[0].id, 7);
+    assert_eq!(store.categories()[0].uid, 999_001);
+    assert_eq!(store.library()[0].categories, vec![7]);
+    assert!(store.deleted_category_uids().is_empty());
+    assert_eq!(store.prefs().default_category, Some(7));
+    assert_eq!(store.prefs().hidden_categories, vec![7]);
+    assert_eq!(store.prefs().nsfw_categories, vec![7]);
+    assert_eq!(store.prefs().auto_delete_excluded_cats, vec![7]);
+    assert_eq!(store.prefs().start_on, "7");
+    assert_eq!(store.prefs().library_options.categories.get(&7).map(|v| v.sort.as_str()), Some("title"));
+}

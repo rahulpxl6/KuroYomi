@@ -28,7 +28,8 @@ pub use backup::backup;
 use migrations::prepare_current;
 use schema::LATEST;
 use series_io::{decode_chapter, series_hashes, write_chapters, write_series_delta};
-use settings_io::{apply_settings, group_hashes, prune_preserved_secrets, write_group};
+use settings_io::{apply_settings, group_hashes, preserved_is_json, prune_preserved_secrets, write_group};
+pub use settings_io::{PreservedKind, preserved_label};
 
 pub(super) type Res<T> = Result<T, Box<dyn std::error::Error>>;
 pub(super) type Chapters = Arc<Vec<Value>>;
@@ -595,6 +596,64 @@ impl Db {
         self.series = saved;
         self.preserved_secrets = preserved;
         Ok(Some(data))
+    }
+
+    /// Sorted keys for undecryptable DPAPI secrets and corrupt JSON settings preserved in SQLite.
+    pub fn preserved_secret_keys(&self) -> Vec<String> {
+        let mut keys: Vec<String> = self.preserved_secrets.keys().cloned().collect();
+        keys.sort();
+        keys
+    }
+
+    /// Explicitly clears one preserved undecryptable/corrupt DB entry and rewrites its table immediately.
+    pub fn clear_preserved_secret(&mut self, key: &str, meta: &Data) -> Res<Vec<String>> {
+        if self.preserved_secrets.remove(key).is_none() {
+            return Ok(self.preserved_secret_keys());
+        }
+        let group = if key.starts_with("tracker:") { "trackers" } else { "settings" };
+        self.open()?;
+        let conn = self.conn.as_mut().unwrap();
+        let tx = conn.transaction()?;
+        write_group(&tx, group, meta, &self.preserved_secrets)?;
+        tx.commit()?;
+        self.groups = group_hashes(meta).into_iter().collect();
+        Ok(self.preserved_secret_keys())
+    }
+
+    /// Explicitly clears all preserved entries of `kind` and rewrites affected tables immediately.
+    pub fn clear_all_preserved_secrets(&mut self, kind: PreservedKind, meta: &Data) -> Res<Vec<String>> {
+        let mut touched_settings = false;
+        let mut touched_trackers = false;
+        self.preserved_secrets.retain(|k, _| {
+            let is_match = match kind {
+                PreservedKind::Secrets => !preserved_is_json(k),
+                PreservedKind::CorruptJson => preserved_is_json(k),
+            };
+            if is_match {
+                if k.starts_with("tracker:") {
+                    touched_trackers = true;
+                } else {
+                    touched_settings = true;
+                }
+                false
+            } else {
+                true
+            }
+        });
+        if touched_settings || touched_trackers {
+            self.open()?;
+            let conn = self.conn.as_mut().unwrap();
+            let tx = conn.transaction()?;
+            if touched_settings {
+                write_group(&tx, "settings", meta, &self.preserved_secrets)?;
+            }
+            if touched_trackers {
+                write_group(&tx, "trackers", meta, &self.preserved_secrets)?;
+            }
+            tx.commit()?;
+            self.groups = group_hashes(meta).into_iter().collect();
+        }
+        Ok(self.preserved_secret_keys())
     }
 
     /// Writes what changed since the last save and answers how many rows that took.

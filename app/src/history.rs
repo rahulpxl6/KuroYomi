@@ -86,7 +86,7 @@ impl History {
         let search = cx.new(|cx| TextInput::new("Search history…", cx));
         let prefs = store.read(cx).prefs();
         let layout_idx = if prefs.history_list { 2 } else if prefs.history_panorama { 1 } else { 0 };
-        let layout = Segmented::new(&["Grid", "Panorama", "List"], layout_idx);
+        let layout = Segmented::icons(&["Grid", "Panorama", "List"], &["icons/grid.svg", "icons/panorama.svg", "icons/rows.svg"], layout_idx);
         let view_mode = Segmented::new(&["Series", "Timeline"], 0);
         let subs = vec![
             cx.observe(&store, |this, _, cx| {

@@ -2,6 +2,18 @@
 
 use super::*;
 
+#[derive(Clone, Debug)]
+pub struct CategoryUndo {
+    pub category: Category,
+    series_keys: Vec<(String, String)>,
+    was_nsfw: bool,
+    was_hidden: bool,
+    was_auto_del_excluded: bool,
+    was_default: bool,
+    was_start_on: bool,
+    library_view: Option<CategoryView>,
+}
+
 impl Store {
     pub(super) fn migrate_legacy_category_ids(data: &mut Data) {
         if data.categories.is_empty()
@@ -142,11 +154,100 @@ impl Store {
             .collect()
     }
 
-    pub fn remove_category(&mut self, id: i64, cx: &mut Context<Self>) {
-        self.drop_category(id);
+    pub fn remove_category_undoable(&mut self, id: i64, cx: &mut Context<Self>) -> Option<CategoryUndo> {
+        let undo = self.snapshot_and_drop_category(id)?;
         self.series_dirty_all = true;
         self.save_meta(cx);
         cx.notify();
+        Some(undo)
+    }
+
+    pub(crate) fn snapshot_and_drop_category(&mut self, id: i64) -> Option<CategoryUndo> {
+        let category = self.data.categories.iter().find(|c| c.id == id)?.clone();
+        let series_keys = self
+            .data
+            .series
+            .iter()
+            .filter(|s| s.categories.contains(&id))
+            .map(|s| (s.source.clone(), s.url().to_string()))
+            .collect();
+        let undo = CategoryUndo {
+            was_nsfw: self.data.prefs.nsfw_categories.contains(&id),
+            was_hidden: self.data.prefs.hidden_categories.contains(&id),
+            was_auto_del_excluded: self.data.prefs.auto_delete_excluded_cats.contains(&id),
+            was_default: self.data.prefs.default_category == Some(id),
+            was_start_on: self.data.prefs.start_on == id.to_string(),
+            library_view: self.data.prefs.library_options.categories.get(&id).cloned(),
+            category,
+            series_keys,
+        };
+        self.drop_category(id);
+        Some(undo)
+    }
+
+    pub fn restore_category(&mut self, undo: CategoryUndo, cx: &mut Context<Self>) -> bool {
+        if !self.apply_restore_category(undo) {
+            return false;
+        }
+        self.series_dirty_all = true;
+        self.save_meta(cx);
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn apply_restore_category(&mut self, mut undo: CategoryUndo) -> bool {
+        if self
+            .data
+            .categories
+            .iter()
+            .any(|c| c.name.eq_ignore_ascii_case(&undo.category.name))
+        {
+            return false;
+        }
+        let target_id = if self.data.categories.iter().any(|c| c.id == undo.category.id) {
+            self.get_new_category_id()
+        } else {
+            undo.category.id
+        };
+        undo.category.id = target_id;
+        undo.category.modified = 0;
+        if undo.category.uid != 0 {
+            self.data.deleted_category_uids.retain(|u| *u != undo.category.uid);
+        }
+        let lower = undo.category.name.to_lowercase();
+        self.data.deleted_categories.retain(|n| *n != lower);
+        self.data.categories.push(undo.category);
+        self.data.categories.sort_by_key(|c| c.order);
+        for (i, c) in self.data.categories.iter_mut().enumerate() {
+            c.order = i as i64;
+        }
+        for (src, url) in undo.series_keys {
+            if let Some(s) = self.data.series.iter_mut().find(|s| s.source == src && s.url() == url)
+                && !s.categories.contains(&target_id)
+            {
+                s.categories.push(target_id);
+            }
+        }
+        if undo.was_nsfw && !self.data.prefs.nsfw_categories.contains(&target_id) {
+            self.data.prefs.nsfw_categories.push(target_id);
+        }
+        if undo.was_hidden && !self.data.prefs.hidden_categories.contains(&target_id) {
+            self.data.prefs.hidden_categories.push(target_id);
+        }
+        if undo.was_auto_del_excluded && !self.data.prefs.auto_delete_excluded_cats.contains(&target_id) {
+            self.data.prefs.auto_delete_excluded_cats.push(target_id);
+        }
+        if undo.was_default && self.data.prefs.default_category.is_none() {
+            self.data.prefs.default_category = Some(target_id);
+        }
+        if undo.was_start_on && self.data.prefs.start_on.is_empty() {
+            self.data.prefs.start_on = target_id.to_string();
+        }
+        if let Some(view) = undo.library_view {
+            self.data.prefs.library_options.categories.entry(target_id).or_insert(view);
+        }
+        self.data.categories_changed = true;
+        true
     }
 
     pub(super) fn drop_category(&mut self, id: i64) {

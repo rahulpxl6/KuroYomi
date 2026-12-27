@@ -75,6 +75,19 @@ enum DbCmd {
         key: String,
         reply: Sender<Result<Arc<Vec<Value>>, String>>,
     },
+    PreservedKeys {
+        reply: Sender<Vec<String>>,
+    },
+    ClearPreservedSecret {
+        key: String,
+        meta: Box<Data>,
+        reply: Sender<Result<Vec<String>, String>>,
+    },
+    ClearAllPreserved {
+        kind: db::PreservedKind,
+        meta: Box<Data>,
+        reply: Sender<Result<Vec<String>, String>>,
+    },
     Shutdown,
 }
 
@@ -151,6 +164,15 @@ fn writer_loop(mut db: db::Db, rx: Receiver<DbCmd>) {
             }
             DbCmd::LoadChapters { key, reply } => {
                 let _ = reply.send(db.load_chapters_for(&key).map_err(|e| e.to_string()));
+            }
+            DbCmd::PreservedKeys { reply } => {
+                let _ = reply.send(db.preserved_secret_keys());
+            }
+            DbCmd::ClearPreservedSecret { key, meta, reply } => {
+                let _ = reply.send(db.clear_preserved_secret(&key, &meta).map_err(|e| e.to_string()));
+            }
+            DbCmd::ClearAllPreserved { kind, meta, reply } => {
+                let _ = reply.send(db.clear_all_preserved_secrets(kind, &meta).map_err(|e| e.to_string()));
             }
             DbCmd::Shutdown => {
                 db.checkpoint_and_close();
@@ -306,6 +328,26 @@ impl DbActor {
     pub fn load_chapters_writer(&self, key: String) -> Result<Arc<Vec<Value>>, String> {
         let (reply, rx) = mpsc::channel();
         self.send(DbCmd::LoadChapters { key, reply })?;
+        rx.recv().unwrap_or_else(|_| Err("database writer stopped".into()))
+    }
+
+    pub fn preserved_keys(&self) -> Vec<String> {
+        let (reply, rx) = mpsc::channel();
+        if self.send(DbCmd::PreservedKeys { reply }).is_err() {
+            return vec![];
+        }
+        rx.recv().unwrap_or_default()
+    }
+
+    pub fn clear_preserved_secret(&self, key: String, meta: Data) -> Result<Vec<String>, String> {
+        let (reply, rx) = mpsc::channel();
+        self.send(DbCmd::ClearPreservedSecret { key, meta: Box::new(meta), reply })?;
+        rx.recv().unwrap_or_else(|_| Err("database writer stopped".into()))
+    }
+
+    pub fn clear_all_preserved(&self, kind: db::PreservedKind, meta: Data) -> Result<Vec<String>, String> {
+        let (reply, rx) = mpsc::channel();
+        self.send(DbCmd::ClearAllPreserved { kind, meta: Box::new(meta), reply })?;
         rx.recv().unwrap_or_else(|_| Err("database writer stopped".into()))
     }
 

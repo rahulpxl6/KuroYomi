@@ -20,6 +20,8 @@ mod types;
 #[cfg(test)]
 mod tests;
 
+pub use categories::CategoryUndo;
+pub use db::{PreservedKind, preserved_label};
 pub use history::HistoryEntry;
 #[cfg(test)]
 pub(crate) use history::{clear_progress_for, restore_progress_entries};
@@ -124,6 +126,7 @@ pub struct Store {
     read_event_timer_armed: bool,
     overrides: HashMap<(String, String), SeriesOverride>,
     saved_searches: Vec<SavedSearch>,
+    preserved_keys: Vec<String>,
 }
 
 fn remove_wal_files(db_path: &Path) {
@@ -316,6 +319,7 @@ impl Store {
         if let Err(e) = crate::design::configure(&data.prefs.design_spec_json) {
             tracing::warn!(target: "design", "{e}");
         }
+        let preserved_keys = db.preserved_secret_keys();
         Store {
             library_urls: Default::default(),
             history_undo_gen: 0,
@@ -342,7 +346,40 @@ impl Store {
             read_event_timer_armed: false,
             overrides,
             saved_searches,
+            preserved_keys,
         }
+    }
+
+    pub fn preserved_dpapi_keys(&self) -> Vec<String> {
+        self.preserved_keys
+            .iter()
+            .filter(|k| !k.starts_with("json:"))
+            .cloned()
+            .collect()
+    }
+
+    pub fn corrupt_json_keys(&self) -> Vec<String> {
+        self.preserved_keys
+            .iter()
+            .filter(|k| k.starts_with("json:"))
+            .cloned()
+            .collect()
+    }
+
+    pub fn clear_preserved_secret(&mut self, key: &str, cx: &mut Context<Self>) -> Result<(), String> {
+        let meta = self.clone_meta();
+        let next = self.db.clear_preserved_secret(key.to_string(), meta)?;
+        self.preserved_keys = next;
+        cx.notify();
+        Ok(())
+    }
+
+    pub fn clear_all_preserved(&mut self, kind: PreservedKind, cx: &mut Context<Self>) -> Result<(), String> {
+        let meta = self.clone_meta();
+        let next = self.db.clear_all_preserved(kind, meta)?;
+        self.preserved_keys = next;
+        cx.notify();
+        Ok(())
     }
 
 
@@ -1036,9 +1073,10 @@ impl Store {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
-                let Ok(Some((done, flags))) = this.update(cx, |s, _| {
+                let Ok(Some((done, db, flags))) = this.update(cx, |s, _| {
                     let (job, flags) = s.take_pending()?;
-                    Some((s.db.enqueue_save(job), flags))
+                    let refresh_preserved = (flags.meta_dirty || flags.all) && !s.preserved_keys.is_empty();
+                    Some((s.db.enqueue_save(job), refresh_preserved.then(|| s.db.clone()), flags))
                 }) else {
                     return;
                 };
@@ -1046,16 +1084,27 @@ impl Store {
                 let res = cx
                     .background_executor()
                     .spawn(async move {
-                        done.recv().unwrap_or_else(|_| Err("database writer stopped".into()))
+                        let writes = done.recv().unwrap_or_else(|_| Err("database writer stopped".into()))?;
+                        let next_keys = db.map(|d| d.preserved_keys());
+                        Ok::<_, String>((writes, next_keys))
                     })
                     .await;
                 let more = this
-                    .update(cx, |s, _| {
-                        if let Err(e) = res {
-                            tracing::error!(target: "store", "save failed; restoring dirty flags: {e}");
-                            s.restore_pending(flags);
-                            s.saving = false;
-                            return false;
+                    .update(cx, |s, cx| {
+                        let next_keys = match res {
+                            Ok((_, k)) => k,
+                            Err(e) => {
+                                tracing::error!(target: "store", "save failed; restoring dirty flags: {e}");
+                                s.restore_pending(flags);
+                                s.saving = false;
+                                return false;
+                            }
+                        };
+                        if let Some(keys) = next_keys
+                            && keys != s.preserved_keys
+                        {
+                            s.preserved_keys = keys;
+                            cx.notify();
                         }
                         if s.dirty {
                             true
