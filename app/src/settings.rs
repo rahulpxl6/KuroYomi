@@ -1230,7 +1230,22 @@ impl Settings {
             self.custom_note = "Accent must be a 6-digit hex colour like #4C9BFF.".into();
             return cx.notify();
         };
-        let slug: String = name.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+        let mut slug = String::new();
+        let mut prev_dash = true;
+        for c in name.to_lowercase().chars() {
+            if c.is_ascii_alphanumeric() {
+                slug.push(c);
+                prev_dash = false;
+            } else if !prev_dash {
+                slug.push('-');
+                prev_dash = true;
+            }
+        }
+        let slug = slug.trim_matches('-');
+        if slug.is_empty() {
+            self.custom_note = "Theme name must include at least one letter or digit.".into();
+            return cx.notify();
+        }
         let id = format!("custom-{slug}");
         if let Err(e) = theme::validate_custom_theme_id(&id) {
             self.custom_note = e;

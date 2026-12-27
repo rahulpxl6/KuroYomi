@@ -126,6 +126,12 @@ pub fn set_custom_themes(json: &str) -> Result<usize, String> {
         valid.push(t);
     }
     let count = valid.len();
+    if count == 0 && !warnings.is_empty() {
+        let msg = warnings.join(" ");
+        tracing::warn!(target: "theme", "{msg}");
+        *LAST_CUSTOM_THEME_ERROR.write().unwrap_or_else(|e| e.into_inner()) = Some(msg.clone());
+        return Err(msg);
+    }
     *CUSTOM_THEMES.write().unwrap_or_else(|e| e.into_inner()) = valid;
     let err_note = if warnings.is_empty() {
         None
@@ -271,7 +277,7 @@ pub const THEMES: &[Theme] = &[
         body: 0x3D372F,
         muted: 0x625A4F,
         faint: 0x6D655A,
-        accent: 0xD93B20,
+        accent: 0xC83319,
         accent_text: 0xB82E16,
         wash: 0xF7DFD9,
     },
@@ -524,7 +530,18 @@ fn build_snapshot(t: &Theme, custom: Option<&CustomTheme>, accent_id: &str, pure
     }
     let override_accent = ACCENTS.iter().find(|(id, _, c)| !id.is_empty() && *id == accent_id && *c != 0).map(|(_, _, c)| *c);
     if let Some(a) = override_accent {
-        acc_c = if is_l { darken(a, 0.15) } else { a };
+        acc_c = if is_l {
+            let mut c = darken(a, 0.15);
+            for step in 1..=25 {
+                if contrast_ratio(on(c), c) >= 4.5 {
+                    break;
+                }
+                c = darken(a, 0.15 + step as f32 * 0.02);
+            }
+            c
+        } else {
+            a
+        };
         acct_c = accent_text_for(acc_c, is_l);
         wash_c = mix(surf_c, acc_c, if is_l { 0.14 } else { 0.18 });
     }
@@ -617,7 +634,6 @@ pub fn warning() -> u32 { snapshot().warning }
 pub fn warning_wash() -> u32 { snapshot().warning_wash }
 pub fn danger() -> u32 { snapshot().danger }
 pub fn danger_text() -> u32 { snapshot().danger_text }
-#[allow(dead_code)]
 pub fn danger_wash() -> u32 { snapshot().danger_wash }
 pub fn info() -> u32 { snapshot().info }
 #[allow(dead_code)]
@@ -701,12 +717,19 @@ pub fn darken(rgb: u32, t: f32) -> u32 {
 
 pub fn accent_text_for(accent: u32, light: bool) -> u32 {
     if light {
-        if luminance(accent) > 0.45 { darken(accent, 0.3) } else { darken(accent, 0.14) }
-    } else if luminance(accent) < 0.45 {
+        if luminance(accent) > 0.18 { darken(accent, 0.3) } else { darken(accent, 0.14) }
+    } else if luminance(accent) < 0.18 {
         lighten(accent, 0.24)
     } else {
         lighten(accent, 0.12)
     }
+}
+
+/// Derives an accent foreground guaranteed >= 4.5:1 against the active theme's surfaces.
+pub fn accent_text_on_surfaces(accent: u32) -> u32 {
+    let s = snapshot();
+    let raw = accent_text_for(accent, s.is_light);
+    ensure_contrast(raw, &[s.bg, s.panel_bg, s.surface], 4.5, s.is_light)
 }
 
 /// Samples the outer border of a BGRA RenderImage for Komikku-style dynamic reader backgrounds.
@@ -824,7 +847,7 @@ mod tests {
         apply("paper", "");
         assert!(is_light());
         assert_eq!(bg(), 0xF6F2EA);
-        assert_eq!(accent(), 0xD93B20);
+        assert_eq!(accent(), 0xC83319);
 
         apply("amoled", "blue");
         assert!(!is_light());
@@ -863,6 +886,8 @@ mod tests {
                     assert!(f >= 4.5, "{} (pure={pure}) faint/{name} = {f:.2}", t.id);
                     let m = contrast_ratio(s.muted, bg_c);
                     assert!(m >= 4.5, "{} (pure={pure}) muted/{name} = {m:.2}", t.id);
+                    let bd = contrast_ratio(s.body, bg_c);
+                    assert!(bd >= 4.5, "{} (pure={pure}) body/{name} = {bd:.2}", t.id);
                     let tx = contrast_ratio(s.text, bg_c);
                     assert!(tx >= 7.0, "{} (pure={pure}) text/{name} = {tx:.2}", t.id);
                 }
@@ -894,6 +919,8 @@ mod tests {
                     let r = contrast_ratio(s.accent_text, bg_c);
                     assert!(r >= 4.5, "{} + {aid} accent_text/{name} = {r:.2}", t.id);
                 }
+                let on_r = contrast_ratio(on(s.accent), s.accent);
+                assert!(on_r >= 4.5, "{} + {aid} on(accent)/accent = {on_r:.2}", t.id);
             }
         }
         apply("kuro", "");
@@ -932,6 +959,14 @@ mod tests {
         assert_eq!(set_custom_themes(&tricky).unwrap(), 1);
         assert_eq!(custom_themes()[0].name, "First");
         assert!(custom_themes_error().is_some());
+
+        let all_bad = serde_json::to_string(&vec![
+            CustomTheme::from_palette("kuro".into(), "Fake Kuro".into(), false, 0x101018, 0x1A1A26, 0x6CA6FF),
+        ])
+        .unwrap();
+        assert!(set_custom_themes(&all_bad).is_err(), "all-rejected array must keep previous valid custom themes");
+        assert_eq!(custom_themes().len(), 1);
+        assert_eq!(custom_themes()[0].name, "First");
 
         let _ = set_custom_themes("");
         assert!(custom_themes().is_empty());

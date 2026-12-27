@@ -50,8 +50,13 @@ pub fn text_inputs(filters: &[Value], cx: &mut Context<Browse>) -> HashMap<Path,
         .collect()
 }
 
-/// The count on the Filters button and Active Summary bar.
+#[cfg(test)]
 pub fn changed(filters: &[Value], defaults: &[Value]) -> usize {
+    changed_with_inputs(filters, defaults, &HashMap::new())
+}
+
+/// Like `changed`, but peeks live `TextInput` strings without mutating `filters` during render.
+pub fn changed_with_inputs(filters: &[Value], defaults: &[Value], live_texts: &HashMap<Path, String>) -> usize {
     let a = paths(filters);
     let b: HashMap<Path, &Value> = paths(defaults).into_iter().collect();
     let mut n = 0usize;
@@ -59,8 +64,17 @@ pub fn changed(filters: &[Value], defaults: &[Value]) -> usize {
         if x["type"] == "group" {
             continue;
         }
+        let live_val;
+        let x_state = if x["type"] == "text"
+            && let Some(t) = live_texts.get(p)
+        {
+            live_val = json!(t);
+            &live_val
+        } else {
+            &x["state"]
+        };
         match b.get(p) {
-            Some(y) if y["type"] != "group" && x["state"] != y["state"] => n += 1,
+            Some(y) if y["type"] != "group" && x_state != &y["state"] => n += 1,
             Some(_) => {}
             None => n += 1,
         }
@@ -95,6 +109,7 @@ fn v1_pill_chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, 
     let base = div()
         .id(id)
         .flex_none()
+        .max_w_full()
         .h(u(crate::ui::CHIP_H))
         .px(u(12.))
         .rounded_full()
@@ -119,13 +134,14 @@ fn v1_pill_chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, 
             .text_color(rgb(theme::muted()))
             .hover(|s| s.bg(rgb(theme::hover())).text_color(rgb(theme::text())))
     };
-    base.child(label.into())
+    base.child(div().min_w_0().truncate().child(label.into()))
 }
 
 fn exclude_pill_chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .flex_none()
+        .max_w_full()
         .h(u(crate::ui::CHIP_H))
         .px(u(12.))
         .rounded_full()
@@ -139,7 +155,7 @@ fn exclude_pill_chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedStri
         .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
         .child(gpui::svg().path("icons/close.svg").flex_none().size(u(11.)).text_color(rgb(theme::danger_text())))
-        .child(div().line_through().child(label.into()))
+        .child(div().min_w_0().truncate().line_through().child(label.into()))
 }
 
 fn tri_switcher(p: Path, name: &str, state: u64, cx: &mut Context<Browse>) -> gpui::Div {
@@ -361,5 +377,15 @@ mod tests {
             json!({"type":"group","filters":[]}),
         ];
         assert_eq!(changed(&group_only_extra, &defaults), 0);
+    }
+
+    #[test]
+    fn changed_with_inputs_counts_live_text_edits() {
+        let defaults = vec![json!({"type":"text","name":"Author","state":""})];
+        let mut live = HashMap::new();
+        live.insert((0, None), "Urasawa".to_string());
+        assert_eq!(changed_with_inputs(&defaults, &defaults, &live), 1);
+        live.insert((0, None), String::new());
+        assert_eq!(changed_with_inputs(&defaults, &defaults, &live), 0);
     }
 }

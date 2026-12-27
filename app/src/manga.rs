@@ -1458,7 +1458,7 @@ impl MangaView {
         if self.store.read(cx).prefs().adaptive_accent
             && let Some((_, c)) = self.adaptive_tint
         {
-            return theme::accent_text_for(c, theme::is_light());
+            return theme::accent_text_on_surfaces(c);
         }
         theme::accent_text()
     }

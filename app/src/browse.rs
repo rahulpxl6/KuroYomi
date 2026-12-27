@@ -518,8 +518,13 @@ impl Render for Browse {
         let at = self.listings.iter().position(|l| *l == listing).unwrap_or(0);
         self.listing_switch.set(&labels, at);
 
+        let live_filter_texts: std::collections::HashMap<Path, String> = self
+            .filter_inputs
+            .iter()
+            .map(|(&p, input)| (p, input.read(cx).text.clone()))
+            .collect();
+        let active_filters = filters::changed_with_inputs(&self.filters, &self.filter_defaults, &live_filter_texts);
         let drawer = self.filters_open.then(|| {
-            let active_filters = filters::changed(&self.filters, &self.filter_defaults);
             let e_reset = cx.entity().downgrade();
             let summary = filters::summary_bar(active_filters, move |_, _, cx| {
                 let _ = e_reset.update(cx, |this, cx| this.reset_filters(cx));
@@ -656,7 +661,7 @@ impl Render for Browse {
                             this.show(listing, cx);
                         }
                     }))).when(!self.filters.is_empty(), |d| {
-                        let n = filters::changed(&self.filters, &self.filter_defaults);
+                        let n = active_filters;
                         let label = if n > 0 { format!("Filters · {n}") } else { "Filters".into() };
                         d.child(
                             div().p_1().rounded(u(20.)).border_1().border_color(rgb(theme::line())).child(segment("filters", label, self.filters_open).on_click(cx.listener(|this, _, _, cx| {
