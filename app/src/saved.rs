@@ -341,7 +341,7 @@ impl Render for Saved {
             String::new()
         };
         let has_rows = self.rows.iter().any(|r| Self::row_visible(store, &r.source.id, r.manga["url"].as_str().unwrap_or_default()));
-        if self.confirm_all.is_some_and(|t| t.elapsed() > std::time::Duration::from_secs(4)) {
+        if self.confirm_all.is_some_and(|t| t.elapsed() > crate::ui::CONFIRM_FOR) {
             self.confirm_all = None;
         }
         let confirming = self.confirm_all.is_some();
@@ -383,7 +383,7 @@ impl Render for Saved {
                             }))
                             .children(has_rows.then(|| {
                                 crate::catalog::small_button("saved-del-all", if confirming { "Click again" } else { "Delete all" }, confirming).on_click(cx.listener(|this, _, _, cx| {
-                                    if this.confirm_all.take().is_some_and(|t| t.elapsed() <= std::time::Duration::from_secs(4)) {
+                                    if this.confirm_all.take().is_some_and(|t| t.elapsed() <= crate::ui::CONFIRM_FOR) {
                                         this.delete_all(cx);
                                     } else {
                                         this.confirm_all = Some(std::time::Instant::now());

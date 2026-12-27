@@ -5125,8 +5125,8 @@ impl Settings {
                 .flex_wrap()
                 .items_center()
                 .gap(u(8.))
-                .child(ui::kbd("Ctrl ,"))
-                .child(ui::kbd("Ctrl K"))
+                .child(ui::kbd(ui::shortcut_label(&[ui::ShortcutMod::CmdOrCtrl], ",")))
+                .child(ui::kbd(ui::shortcut_label(&[ui::ShortcutMod::CmdOrCtrl], "K")))
                 .child(ui::kbd("?"))
                 .child(ui::action_button_compact("about-shortcuts", "View shortcuts", ButtonTone::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::OpenShortcuts))))
                 .child(ui::action_button_compact("about-data", "Open data folder", ButtonTone::Secondary).on_click(move |_, _, _| crate::open_folder(&data_dir))),

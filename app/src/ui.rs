@@ -149,9 +149,11 @@ pub struct SegmentedStyle {
 }
 
 pub fn segmented_style(d: &ResolvedDesign) -> SegmentedStyle {
+    let pill_outer = if d.radius_scale == 0.0 { 0. } else { CTRL_H / 2. };
+    let pill_inner = if d.radius_scale == 0.0 { 0. } else { SEG_INNER_H / 2. };
     let (outer_radius, inner_radius, use_violet) = match d.families.navcontrols {
-        Variant::Current => (CTRL_H / 2., SEG_INNER_H / 2., false),
-        Variant::A => (CTRL_H / 2., SEG_INNER_H / 2., true),
+        Variant::Current => (pill_outer, pill_inner, false),
+        Variant::A => (pill_outer, pill_inner, true),
         Variant::C => (d.radii.ctrl, (d.radii.ctrl - 2.).max(0.), false),
         Variant::B | Variant::D => (d.radii.ctrl, (d.radii.ctrl - 2.).max(0.), true),
     };
@@ -171,16 +173,7 @@ pub fn segmented_style(d: &ResolvedDesign) -> SegmentedStyle {
 
 /// Applies the edge-style hairline for neutral structural containers (never opaque colored curves in `V1`–`V4`).
 pub fn apply_surface_rim(d: Div, r: &ResolvedDesign) -> Div {
-    match r.edge_style {
-        EdgeStyle::PureWash | EdgeStyle::ElevatedDot => d.border_1().border_color(theme::rim()),
-        EdgeStyle::NeutralHairline => d.border_1().border_color(rgb(theme::line())),
-        EdgeStyle::SolidFill => d,
-        EdgeStyle::SoftGlowRim => d.border_1().border_color(theme::with_alpha(
-            theme::accent(),
-            (r.max_accent_border_alpha * 255.).round() as u8,
-        )),
-        EdgeStyle::TopSpecular => d.border_1().border_color(theme::rim_strong()),
-    }
+    apply_overlay_rim_stateful(d, r)
 }
 
 /// Applies the edge-style hairline for stateful overlays (`modal_shell`, `drawer_shell`, `toast`, `tooltip_box`).
@@ -197,22 +190,34 @@ pub fn apply_overlay_rim_stateful<E: Styled>(el: E, r: &ResolvedDesign) -> E {
     }
 }
 
-/// Applies `ControlState` modifiers (`Disabled` dims & clears pointer; `FocusVisible` uses a safe rim).
+/// Applies `ControlState` modifiers for neutral row containers (sets hover/active wash fills).
 fn apply_state<E: Styled>(el: E, state: ControlState, r: &ResolvedDesign) -> E {
     match state {
         ControlState::Normal => el.cursor_pointer(),
         ControlState::Hover => el.cursor_pointer().bg(rgb(theme::hover())),
         ControlState::Active => el.cursor_pointer().bg(theme::wash_rgba(theme::accent())),
         ControlState::Disabled => el.opacity(0.45).cursor_default(),
-        ControlState::FocusVisible => el
-            .cursor_pointer()
-            .border_1()
-            .border_color(if r.allows_colored_outer_ring {
-                theme::with_alpha(theme::accent(), (r.max_accent_border_alpha * 255.).round() as u8)
-            } else {
-                theme::rim_strong()
-            }),
+        ControlState::FocusVisible => apply_focus_rim(el, r),
     }
+}
+
+/// Applies `ControlState` without overwriting semantic fills (`Primary`, `Danger`, checked `checkbox`/`radio`).
+fn apply_state_preserving_fill<E: Styled>(el: E, state: ControlState, r: &ResolvedDesign) -> E {
+    match state {
+        ControlState::Normal | ControlState::Hover | ControlState::Active => el.cursor_pointer(),
+        ControlState::Disabled => el.opacity(0.45).cursor_default(),
+        ControlState::FocusVisible => apply_focus_rim(el, r),
+    }
+}
+
+fn apply_focus_rim<E: Styled>(el: E, r: &ResolvedDesign) -> E {
+    el.cursor_pointer()
+        .border_1()
+        .border_color(if r.allows_colored_outer_ring {
+            theme::with_alpha(theme::accent(), (r.max_accent_border_alpha * 255.).round() as u8)
+        } else {
+            theme::rim_strong()
+        })
 }
 
 fn button_radius(r: &ResolvedDesign, h: f32) -> f32 {
@@ -473,7 +478,7 @@ fn button_sized(
             })
         })
         .child(div().min_w_0().truncate().child(label.into()));
-    apply_state(base, state, &r)
+    apply_state_preserving_fill(base, state, &r)
 }
 
 /// Square icon-only button (`32×32px`, `6px` radius in default `#5 D`).
@@ -532,7 +537,7 @@ fn icon_button_sized(
                 .size(u(icon_px))
                 .text_color(rgb(fg)),
         );
-    apply_state(base, state, &r)
+    apply_state_preserving_fill(base, state, &r)
 }
 
 /// Toggleable filter chip (`30px`, borderless `V1` pill wash).
@@ -705,13 +710,14 @@ pub fn toggle_switch(id: impl Into<ElementId>, on: bool, label: Option<SharedStr
         .flex_none()
         .w(u(tw))
         .h(u(th))
-        .p(u(3.))
         .rounded_full()
         .flex()
         .items_center()
-        .when(on, |d| d.justify_end().bg(rgb(theme::accent())))
+        .when(on, |d| d.p(u(3.)).justify_end().bg(rgb(theme::accent())))
         .when(!on, |d| {
-            d.justify_start()
+            // 2px padding + 1px border matches the 3px inset of the borderless `on` track.
+            d.p(u(2.))
+                .justify_start()
                 .bg(rgb(theme::surface()))
                 .border_1()
                 .border_color(if r.edge_style == EdgeStyle::NeutralHairline {
@@ -801,7 +807,7 @@ pub fn checkbox(on: bool, state: ControlState) -> Div {
                     theme::rim_strong()
                 })
         });
-    apply_state(base, state, &r)
+    apply_state_preserving_fill(base, state, &r)
 }
 
 /// Unified `16×16` circular radio button (`#6 A`).
@@ -834,7 +840,7 @@ pub fn radio(on: bool, state: ControlState) -> Div {
                     theme::rim_strong()
                 })
         });
-    apply_state(base, state, &r)
+    apply_state_preserving_fill(base, state, &r)
 }
 
 /// Clickable row pairing a unified `16×16` checkbox with a truncated label and optional sublabel.
@@ -858,7 +864,8 @@ pub fn checkbox_row(
         .items_center()
         .gap(u(10.))
         .when(state != ControlState::Disabled, |d| d.hover(|s| s.bg(rgb(theme::hover()))))
-        .child(checkbox(on, state))
+        // Pass `Normal` so Disabled opacity (0.45) and Hover/Active fills aren't double-applied.
+        .child(checkbox(on, ControlState::Normal))
         .child(
             div()
                 .flex_1()
@@ -1366,6 +1373,21 @@ mod tests {
         assert_eq!(button_radius(&cur, CTRL_H), CTRL_H / 2.);
         assert_eq!(cur.hero_cta_radius, 999.);
         assert_eq!(cur.status_badge_radius, 999.);
+
+        let sq = DesignSpec {
+            families: FamilyVariants {
+                navcontrols: Variant::Current,
+                ..Default::default()
+            },
+            overrides: DesignOverrides {
+                radius_scale: 0.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .resolve();
+        let seg_sq = segmented_style(&sq);
+        assert_eq!((seg_sq.outer_radius, seg_sq.inner_radius), (0., 0.));
 
         // V1 Danger fill vs DangerText contrast stays >= 4.5:1, and solid hover improves contrast across all 13 themes.
         let (_, _, danger_fg, _) = button_colors(ButtonTone::Danger);
