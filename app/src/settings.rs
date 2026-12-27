@@ -476,6 +476,7 @@ pub struct Settings {
     confirm_task: Option<Task<()>>,
     revoke_armed: Option<String>,
     cat_undo: Option<crate::store::CategoryUndo>,
+    cat_undo_seq: u64,
     cat_undo_task: Option<Task<()>>,
     new_category: Entity<TextInput>,
     editing_cat: Option<i64>,
@@ -831,6 +832,7 @@ impl Settings {
             confirm_task: None,
             revoke_armed: None,
             cat_undo: None,
+            cat_undo_seq: 0,
             cat_undo_task: None,
             new_category,
             editing_cat: None,
@@ -1983,8 +1985,10 @@ impl Settings {
                 let on = theme_id == t.id;
                 let armed = self.confirm_del_theme.as_deref() == Some(t.id.as_str());
                 let (id, arm_id, del_id, cur_accent) = (t.id.clone(), t.id.clone(), t.id.clone(), accent_id.clone());
+                let name_tip: SharedString = t.name.clone().into();
                 div()
                     .id(SharedString::from(format!("ctheme-{id}")))
+                    .max_w_full()
                     .flex()
                     .items_center()
                     .gap(u(8.))
@@ -1995,6 +1999,7 @@ impl Settings {
                     .border_color(rgb(if on { theme::accent() } else { theme::line() }))
                     .bg(rgb(t.bg))
                     .cursor_pointer()
+                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(name_tip.clone())).into())
                     .on_click(cx.listener(move |this, _, _, cx| this.apply_theme(&id, &cur_accent, cx)))
                     .child(div().size(u(10.)).rounded_full().bg(rgb(t.accent)))
                     .child(div().min_w_0().max_w(u(180.)).truncate().text_size(u(12.5)).text_color(rgb(t.text)).child(t.name))
@@ -2325,7 +2330,9 @@ impl Settings {
                                             .into_any_element();
                                     }
                                     let name = this.font_matches[ix - lead];
-                                    let row = row.child(div().flex_1().min_w_0().truncate().child(name));
+                                    let row = row
+                                        .tooltip(move |_, cx| cx.new(|_| crate::Tip(name.into())).into())
+                                        .child(div().flex_1().min_w_0().truncate().child(name));
                                     if fonts::installed(&this.font_files, name) {
                                         pick(row, current.as_deref() == Some(name))
                                             .on_click(cx.listener(move |this, _, _, cx| this.choose_font(slot, Some(name), cx)))
@@ -2504,7 +2511,9 @@ impl Settings {
             .gap(u(16.))
             .child(
                 div()
+                    .min_w_0()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(u(16.))
                     .child(
@@ -2721,9 +2730,11 @@ impl Settings {
                         .child(gpui::img(preview).size(u(76.)).flex_none())
                         .into_any_element()
                 };
+                let style_tip: SharedString = format!("{} — {}", pstyle.title(), pstyle.subtitle()).into();
                 div()
                     .id(("app-icon-style", i))
                     .w(u(132.))
+                    .max_w_full()
                     .p(u(10.))
                     .rounded(u(ui::CARD_RADIUS))
                     .border_1()
@@ -2735,6 +2746,7 @@ impl Settings {
                     .gap(u(8.))
                     .cursor_pointer()
                     .hover(|s| s.border_color(rgb(if selected { theme::accent() } else { theme::muted() })))
+                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(style_tip.clone())).into())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.app_icon_shape = pstyle.pref_key().into()));
                         cx.emit(SettingsEvent::ApplyAppIcon);
@@ -2743,23 +2755,28 @@ impl Settings {
                     .child(preview_el)
                     .child(
                         div()
+                            .w_full()
                             .flex()
                             .flex_col()
                             .items_center()
                             .gap(u(1.))
                             .child(
                                 div()
+                                    .max_w_full()
                                     .flex()
                                     .items_center()
+                                    .justify_center()
                                     .gap(u(4.))
                                     .text_size(u(12.))
                                     .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
                                     .text_color(rgb(theme::text()))
-                                    .child(pstyle.title())
+                                    .child(div().min_w_0().truncate().child(pstyle.title()))
                                     .when(selected, |d| d.child(crate::check(10., theme::accent()))),
                             )
                             .child(
                                 div()
+                                    .max_w_full()
+                                    .truncate()
                                     .font_family(fonts::mono())
                                     .text_size(u(10.))
                                     .text_color(rgb(if selected { theme::accent_text() } else { theme::faint() }))
@@ -2781,9 +2798,11 @@ impl Settings {
                     i,
                     icon_accent,
                 );
+                let glyph_tip: SharedString = format!("{} {} ({})", g.kanji, g.romaji, g.meaning).into();
                 div()
                     .id(("app-icon-glyph", i))
                     .w(u(82.))
+                    .max_w_full()
                     .p(u(7.))
                     .rounded(u(10.))
                     .border_1()
@@ -2795,6 +2814,7 @@ impl Settings {
                     .gap(u(4.))
                     .cursor_pointer()
                     .hover(|s| s.border_color(rgb(if selected { theme::accent() } else { theme::muted() })))
+                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(glyph_tip.clone())).into())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.store.update(cx, |s, cx| {
                             s.edit_prefs(cx, |p| p.app_icon_glyph = if i == 0 { String::new() } else { g.slug.into() });
@@ -2805,6 +2825,8 @@ impl Settings {
                     .child(gpui::img(preview).size(u(52.)).flex_none())
                     .child(
                         div()
+                            .max_w_full()
+                            .truncate()
                             .font_family(fonts::mono())
                             .text_size(u(10.))
                             .text_color(rgb(if selected { theme::accent_text() } else { theme::muted() }))
@@ -2912,7 +2934,9 @@ impl Settings {
             .enumerate()
             .map(|(i, (value, label))| {
                 let (on, store) = (start_on == value, self.store.clone());
+                let tip: SharedString = label.clone().into();
                 choice_item(("start-on", i), label, on)
+                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into())
                     .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.start_on = value.clone())))
                     .into_any_element()
             })
@@ -3121,6 +3145,7 @@ impl Settings {
                             this.editing_cat = None;
                         }
                         if let Some(undo) = this.store.update(cx, |s, cx| s.remove_category_undoable(id, cx)) {
+                            this.cat_undo_seq = this.cat_undo_seq.wrapping_add(1);
                             this.cat_undo = Some(undo);
                             this.cat_undo_task = Some(cx.spawn(async move |this, cx| {
                                 cx.background_executor().timer(CAT_UNDO_FOR).await;
@@ -3192,13 +3217,13 @@ impl Settings {
                     .child(div().flex_1().max_w(u(420.)).child(self.new_category.clone()))
                     .child(ui::action_button("add-category", "Add category", ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.add_category(cx)))),
             )
-            .when_some(self.cat_undo.as_ref().map(|u| (u.category.uid, u.category.name.clone())), |d, (uid, name)| {
+            .when_some(self.cat_undo.as_ref().map(|u| (self.cat_undo_seq, u.category.name.clone())), |d, (seq, name)| {
                 d.child(
                     div().pt(u(10.)).child(
                         ui::undo_banner(
                             "settings-cat-undo",
                             format!("Deleted category \"{name}\""),
-                            Some((SharedString::from(format!("cat-undo-cd-{uid}")), CAT_UNDO_FOR)),
+                            Some((SharedString::from(format!("cat-undo-cd-{seq}")), CAT_UNDO_FOR)),
                             ui::action_button_compact("cat-undo-btn", "Undo", ButtonTone::AccentText)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.cat_undo_task = None;
@@ -4116,9 +4141,9 @@ impl Settings {
                     .flex_wrap()
                     .items_center()
                     .gap(u(8.))
-                    .child(div().w(u(260.)).child(self.sh_url_input.clone()))
-                    .child(div().w(u(185.)).child(self.sh_user_input.clone()))
-                    .child(div().w(u(210.)).child(self.sh_key_input.clone()))
+                    .child(div().w(u(260.)).max_w_full().child(self.sh_url_input.clone()))
+                    .child(div().w(u(185.)).max_w_full().child(self.sh_user_input.clone()))
+                    .child(div().w(u(210.)).max_w_full().child(self.sh_key_input.clone()))
                     .child(ui::action_button("sh-test", "Test connection", ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
                         this.test_self_hosted(cx);
                     }))),
@@ -4234,7 +4259,7 @@ impl Settings {
             SyncStatus::Idle => ("Not synced yet".into(), theme::faint()),
             SyncStatus::Syncing => ("Syncing…".into(), theme::warning()),
             SyncStatus::Done(at) => (format!("Synced {}", crate::store::ago(*at, crate::store::now_ms())), theme::success()),
-            SyncStatus::Failed(e) => (e.clone(), theme::accent()),
+            SyncStatus::Failed(e) => (e.clone(), theme::danger()),
         };
         let hidden = self.sync_key.read(cx).secret;
         let eye = div()
@@ -4517,7 +4542,18 @@ impl Settings {
                         .items_center()
                         .justify_between()
                         .gap(u(10.))
-                        .child(div().min_w_0().truncate().font_family(fonts::mono()).text_size(u(12.)).text_color(rgb(theme::body())).child(pkg))
+                        .child({
+                            let pkg_tip: SharedString = pkg.clone().into();
+                            div()
+                                .id(("trusted-pkg", i))
+                                .min_w_0()
+                                .truncate()
+                                .font_family(fonts::mono())
+                                .text_size(u(12.))
+                                .text_color(rgb(theme::body()))
+                                .tooltip(move |_, cx| cx.new(|_| crate::Tip(pkg_tip.clone())).into())
+                                .child(pkg)
+                        })
                         .child(
                             ui::action_button_compact(
                                 ("set-revoke-ext", i),
@@ -4704,6 +4740,8 @@ impl Settings {
                     crate::local::release_cached_archives(None);
                     cx.emit(SettingsEvent::ClearCovers);
                     this.covers_cleared = true;
+                    this.disk_task = None;
+                    this.disk_loading = false;
                     this.disk_usage = None;
                     this.covers_cleared_task = Some(cx.spawn(async move |this, cx| {
                         cx.background_executor().timer(CLEARED_RESET).await;
@@ -4749,6 +4787,8 @@ impl Settings {
                 .child(ui::action_button_compact("pages-clear", if self.pages_cleared { "Cleared" } else { "Clear" }, ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                     crate::page_cache::clear();
                     this.pages_cleared = true;
+                    this.disk_task = None;
+                    this.disk_loading = false;
                     this.disk_usage = None;
                     this.pages_cleared_task = Some(cx.spawn(async move |this, cx| {
                         cx.background_executor().timer(CLEARED_RESET).await;
@@ -4887,9 +4927,9 @@ impl Settings {
                     .flex()
                     .flex_wrap()
                     .gap(u(8.))
-                    .child(div().w(u(300.)).child(self.webdav_url.clone()))
-                    .child(div().w(u(175.)).child(self.webdav_user.clone()))
-                    .child(div().w(u(175.)).child(self.webdav_pass.clone())),
+                    .child(div().w(u(300.)).max_w_full().child(self.webdav_url.clone()))
+                    .child(div().w(u(175.)).max_w_full().child(self.webdav_user.clone()))
+                    .child(div().w(u(175.)).max_w_full().child(self.webdav_pass.clone())),
             )
             .when(insecure_http_url(&self.webdav_url.read(cx).text), |d| {
                 d.child(self.insecure_http_banner(
@@ -5176,7 +5216,17 @@ impl Settings {
                         .items_center()
                         .justify_between()
                         .gap(u(8.))
-                        .child(div().min_w_0().truncate().text_size(u(12.5)).text_color(rgb(theme::warning())).child(lbl))
+                        .child({
+                            let tip: SharedString = lbl.clone().into();
+                            div()
+                                .id(("json-lbl", i))
+                                .min_w_0()
+                                .truncate()
+                                .text_size(u(12.5))
+                                .text_color(rgb(theme::warning()))
+                                .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into())
+                                .child(lbl)
+                        })
                         .child(
                             ui::action_button_compact(
                                 ("json-clear-one", i),
@@ -5243,10 +5293,24 @@ impl Settings {
                     .flex_wrap()
                     .items_center()
                     .gap(u(8.))
-                    .child(div().w(u(200.)).child(self.pin_input.clone()))
+                    .child(div().w(u(200.)).max_w_full().child(self.pin_input.clone()))
                     .child(ui::action_button_compact("pin-save", if pin_set { "Update PIN" } else { "Set PIN" }, ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| this.set_pin(cx))))
                     .children(pin_set.then(|| {
-                        ui::action_button_compact("pin-clear", "Remove PIN", ButtonTone::Danger).on_click(cx.listener(|this, _, _, cx| {
+                        let armed = self.confirm_maint == Some("pin-clear");
+                        ui::action_button_compact(
+                            "pin-clear",
+                            if armed { "Confirm remove?" } else { "Remove PIN" },
+                            if armed { ButtonTone::DangerSolid } else { ButtonTone::Danger },
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if this.confirm_maint != Some("pin-clear") {
+                                this.confirm_maint = Some("pin-clear");
+                                this.arm_confirm_timer(cx);
+                                this.pin_note = "Click again to remove your Privacy PIN.".into();
+                                return cx.notify();
+                            }
+                            this.confirm_maint = None;
+                            this.confirm_task = None;
                             this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.privacy_pin_hash.clear()));
                             this.pin_note = "Privacy PIN removed.".into();
                             cx.notify();
@@ -5447,7 +5511,17 @@ impl Settings {
                         .items_center()
                         .justify_between()
                         .gap(u(8.))
-                        .child(div().min_w_0().truncate().text_size(u(12.5)).text_color(rgb(theme::warning())).child(lbl))
+                        .child({
+                            let tip: SharedString = lbl.clone().into();
+                            div()
+                                .id(("sec-lbl", i))
+                                .min_w_0()
+                                .truncate()
+                                .text_size(u(12.5))
+                                .text_color(rgb(theme::warning()))
+                                .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into())
+                                .child(lbl)
+                        })
                         .child(
                             ui::action_button_compact(
                                 ("sec-clear-one", i),
@@ -5534,6 +5608,9 @@ impl Settings {
                         .child(div().flex_1().min_w(u(260.)).max_w(u(420.)).child(self.doh_url_input.clone()))
                         .child(ui::action_button_compact("doh-apply-btn", "Apply", ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| this.apply_doh_network(cx)))),
                 )
+                .when(insecure_http_url(&self.doh_url_input.read(cx).text), |d| {
+                    d.child(warn_line("Warning: plain http:// DoH sends DNS queries unencrypted. Use https://."))
+                })
             })
             .when(!self.doh_note.is_empty(), |d| d.child(note_line(&self.doh_note)));
 
@@ -5786,6 +5863,8 @@ impl Settings {
                                 this.confirm_task = None;
                                 crate::covers::clear_cache();
                                 cx.emit(SettingsEvent::ClearCovers);
+                                this.disk_task = None;
+                                this.disk_loading = false;
                                 this.disk_usage = None;
                                 this.maint_note = "Cleared cached covers and in-memory images.".into();
                             }
@@ -6022,7 +6101,14 @@ impl Settings {
                 .child(ui::kbd(ui::shortcut_label(&[ui::ShortcutMod::CmdOrCtrl], "K")))
                 .child(ui::kbd(ui::shortcut_label(&[ui::ShortcutMod::CmdOrCtrl], "/")))
                 .child(ui::action_button_compact("about-shortcuts", "View shortcuts", ButtonTone::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::OpenShortcuts))))
-                .child(ui::action_button_compact("about-data", "Open data folder", ButtonTone::Secondary).on_click(move |_, _, _| crate::open_folder(&data_dir))),
+                .child(
+                    ui::action_button_compact("about-data", "Open data folder", ButtonTone::Secondary)
+                        .tooltip({
+                            let tip: SharedString = format!("Open {}", data_dir.display()).into();
+                            move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into()
+                        })
+                        .on_click(move |_, _, _| crate::open_folder(&data_dir)),
+                ),
         );
 
         vec![
@@ -6100,6 +6186,7 @@ impl Render for Settings {
                         } else {
                             pg.subtitle().into()
                         };
+                        let rail_tip: SharedString = format!("{} — {}", pg.title(), sub).into();
                         div()
                             .id(("settings-page", pg.key()))
                             .relative()
@@ -6113,6 +6200,7 @@ impl Render for Settings {
                             .cursor_pointer()
                             .when(on, |d| d.bg(rgb(theme::surface())))
                             .hover(|s| s.bg(rgb(theme::hover())))
+                            .tooltip(move |_, cx| cx.new(|_| crate::Tip(rail_tip.clone())).into())
                             .when(on, |d| {
                                 d.child(
                                     div()
@@ -6359,7 +6447,7 @@ fn warn_line(text: &str) -> gpui::Div {
         .px(u(10.))
         .py(u(6.))
         .rounded(u(8.))
-        .bg(theme::wash_rgba(theme::warning()))
+        .bg(rgb(theme::warning_wash()))
         .text_size(u(12.))
         .text_color(rgb(theme::warning()))
         .child(text.to_string())
@@ -6530,6 +6618,9 @@ fn checkbox(
         .gap(u(12.))
         .when(locked, |d| d.opacity(0.45))
         .when(!locked, |d| d.cursor_pointer())
+        .when(nested && !note.is_empty(), |d| {
+            d.tooltip(move |_, cx| cx.new(|_| crate::Tip(note.into())).into())
+        })
         .child(
             div().flex_none().h(line).flex().items_center().child(
                 div()

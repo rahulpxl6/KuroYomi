@@ -856,9 +856,21 @@ pub(crate) fn apply_network_prefs(host: &Arc<Host>, prefs: &store::Prefs, cx: &m
     let md_expires = prefs.mangadex_token_expires_at;
     let host = host.clone();
     cx.spawn(async move |_| {
-        let _ = host.set_doh(&doh).await;
-        let _ = host.set_data_saver(enabled, quality, &proxy, allow_http).await;
-        let _ = host.set_mangadex_auth(&md_access, md_expires).await;
+        if let Err(e) = host.set_doh(&doh).await {
+            let msg = format!("Host DoH apply failed: {e}");
+            tracing::warn!(target: "network", "{msg}");
+            diag::record(1, "network", &msg);
+        }
+        if let Err(e) = host.set_data_saver(enabled, quality, &proxy, allow_http).await {
+            let msg = format!("Host Data Saver apply failed: {e}");
+            tracing::warn!(target: "network", "{msg}");
+            diag::record(1, "network", &msg);
+        }
+        if let Err(e) = host.set_mangadex_auth(&md_access, md_expires).await {
+            let msg = format!("Host MangaDex auth apply failed: {e}");
+            tracing::warn!(target: "network", "{msg}");
+            diag::record(1, "network", &msg);
+        }
     })
     .detach();
 }
