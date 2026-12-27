@@ -207,11 +207,17 @@ impl SettingCondition {
     }
 
     /// The visible setting row to pulse as fallback when the user clicks the row body without switching modes.
-    pub(crate) fn controller_anchor(self) -> Option<&'static str> {
+    pub(crate) fn controller_anchor(self, prefs: &Prefs) -> Option<&'static str> {
         match self {
             Self::Always => None,
             Self::PagedOnly | Self::VerticalOnly => Some(ids::RDR_MODE),
-            Self::PagedDoubleOnly => Some(ids::RDR_PAGE_LAYOUT),
+            Self::PagedDoubleOnly => {
+                if prefs.vertical_reader {
+                    Some(ids::RDR_MODE)
+                } else {
+                    Some(ids::RDR_PAGE_LAYOUT)
+                }
+            }
             Self::WarmTintOnly => Some(ids::RDR_TINT),
             Self::CustomDohOnly => Some(ids::ADV_DOH),
             Self::DataSaverOnly => Some(ids::ADV_DATA_SAVER),
@@ -666,7 +672,7 @@ mod tests {
             if entry.condition != SettingCondition::Always {
                 assert!(entry.condition.badge_label().is_some());
                 assert!(entry.condition.jump_pill_label().is_some());
-                assert!(entry.condition.controller_anchor().is_some());
+                assert!(entry.condition.controller_anchor(&Prefs::default()).is_some());
             }
             expected_by_page
                 .entry(entry.page as usize)
@@ -706,6 +712,35 @@ mod tests {
         assert!(!SettingCondition::WarmTintOnly.is_met(&p));
         assert!(!SettingCondition::CustomDohOnly.is_met(&p));
         assert!(!SettingCondition::DataSaverOnly.is_met(&p));
+
+        // Controller anchors must themselves be visible in every failing state.
+        let vertical_p = Prefs {
+            vertical_reader: true,
+            double_page: false,
+            reader_page_layout: String::new(),
+            ..Prefs::default()
+        };
+        assert_eq!(SettingCondition::PagedDoubleOnly.controller_anchor(&p), Some(ids::RDR_PAGE_LAYOUT));
+        assert_eq!(SettingCondition::PagedDoubleOnly.controller_anchor(&vertical_p), Some(ids::RDR_MODE));
+        for cond in [
+            SettingCondition::PagedOnly,
+            SettingCondition::PagedDoubleOnly,
+            SettingCondition::VerticalOnly,
+            SettingCondition::WarmTintOnly,
+            SettingCondition::CustomDohOnly,
+            SettingCondition::DataSaverOnly,
+        ] {
+            for state in [&p, &vertical_p] {
+                if !cond.is_met(state) {
+                    let ctrl = cond.controller_anchor(state).unwrap();
+                    let entry = SETTINGS_SCHEMA.iter().find(|e| e.anchor == ctrl).unwrap();
+                    assert!(
+                        entry.condition.is_met(state),
+                        "controller {ctrl} for {cond:?} must be visible"
+                    );
+                }
+            }
+        }
 
         assert!(!SettingCondition::VerticalOnly.apply(&mut p));
         assert!(SettingCondition::VerticalOnly.is_met(&p));

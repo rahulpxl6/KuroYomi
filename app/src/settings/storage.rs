@@ -120,7 +120,30 @@ pub(super) fn host_aot_stats(data_dir: &Path) -> AotSize {
 }
 
 fn is_host_aot_file(name: &str) -> bool {
-    name.ends_with(".aot") || name.ends_with(".aot.meta") || name.contains(".aot.")
+    name.ends_with(".aot")
+        || name.ends_with(".aot.meta")
+        || (name.starts_with("host-") && name.contains(".aot.") && name.ends_with(".tmp"))
+}
+
+/// Computes non-overflowing bar segment fractions summing to at most `1.0`,
+/// giving every non-zero bucket at least a slim visible sliver normalized against the total.
+pub(super) fn segment_fractions(bytes: &[u64], min_frac: f32) -> Vec<f32> {
+    let total: u64 = bytes.iter().copied().fold(0u64, u64::saturating_add);
+    if total == 0 {
+        return vec![0.0; bytes.len()];
+    }
+    let denom = total as f32;
+    let mut raw: Vec<f32> = bytes
+        .iter()
+        .map(|&b| if b == 0 { 0.0 } else { (b as f32 / denom).max(min_frac) })
+        .collect();
+    let sum: f32 = raw.iter().sum();
+    if sum > 1.0 {
+        for f in &mut raw {
+            *f /= sum;
+        }
+    }
+    raw
 }
 
 /// Removes cached JVM AOT files inside `<data_dir>/host-cache/`.
@@ -236,6 +259,7 @@ mod tests {
         std::fs::write(host_cache.join("host-serial.aot.12.tmp"), b"xy").unwrap();
         std::fs::write(train.join("t.log"), vec![7u8; 8]).unwrap();
         std::fs::write(host_cache.join("keep.txt"), b"keep").unwrap();
+        std::fs::write(host_cache.join("notes.aot.txt"), b"stay").unwrap();
 
         let snap = scan_storage(&StoragePaths {
             data_dir: dir.clone(),
@@ -257,7 +281,14 @@ mod tests {
         let (removed, locked) = clear_host_aot(&dir);
         assert_eq!((removed, locked), (4, 0));
         assert!(host_cache.join("keep.txt").is_file(), "unrelated files must stay");
+        assert!(host_cache.join("notes.aot.txt").is_file(), "non-AOT .txt must stay");
         assert_eq!(host_aot_stats(&dir), AotSize::default());
+
+        let fracs = segment_fractions(&[990, 1, 1, 1, 1, 1, 1], 0.015);
+        assert!(fracs.iter().all(|&f| f > 0.0));
+        let sum: f32 = fracs.iter().sum();
+        assert!((sum - 1.0).abs() < 1e-4, "sum should normalize to 1.0, got {sum}");
+        assert_eq!(segment_fractions(&[0, 0], 0.015), vec![0.0, 0.0]);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

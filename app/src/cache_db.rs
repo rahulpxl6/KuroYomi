@@ -199,17 +199,27 @@ pub fn checkpoint_and_close() {
 /// Clears rebuildable metadata cache tables (`repo_exts`, `anilist_recs`) without dropping
 /// `pages`/`covers` disk-LRU tracking, then incrementally vacuums and truncates the WAL.
 pub fn clear_index_caches() -> Result<(usize, usize), String> {
-    let guard = CONN.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(conn) = guard.as_ref() else {
+    let mut guard = CONN.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(conn) = guard.as_mut() else {
         return Err("Cache database is not open.".into());
     };
-    let repo_rows = conn
+    clear_index_caches_on(conn)
+}
+
+fn clear_index_caches_on(conn: &mut Connection) -> Result<(usize, usize), String> {
+    let tx = conn
+        .transaction()
+        .map_err(|e| format!("Failed starting cache cleanup transaction: {e}"))?;
+    let repo_rows = tx
         .execute("DELETE FROM repo_exts", [])
         .map_err(|e| format!("Failed clearing repo index cache: {e}"))?;
-    let rec_rows = conn
+    let rec_rows = tx
         .execute("DELETE FROM anilist_recs", [])
         .map_err(|e| format!("Failed clearing recommendation cache: {e}"))?;
-    let _ = conn.execute_batch("PRAGMA incremental_vacuum; PRAGMA wal_checkpoint(TRUNCATE);");
+    tx.commit()
+        .map_err(|e| format!("Failed committing cache cleanup: {e}"))?;
+    conn.execute_batch("PRAGMA incremental_vacuum; PRAGMA wal_checkpoint(TRUNCATE);")
+        .map_err(|e| format!("Failed compacting cache database: {e}"))?;
     Ok((repo_rows, rec_rows))
 }
 
@@ -352,5 +362,25 @@ mod tests {
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
         }
+    }
+
+    #[test]
+    fn clear_index_caches_drops_only_metadata_and_keeps_lru_rows() {
+        let mut conn = memory();
+        conn.execute("INSERT INTO pages(id, tag, size, used) VALUES(1, X'AA', 10, 20)", []).unwrap();
+        conn.execute("INSERT INTO covers(id, kind, size, used) VALUES(2, 1, 30, 40)", []).unwrap();
+        conn.execute(
+            "INSERT INTO repo_exts(repo, pos, pkg, name, version, langs, nsfw, mixed, source_ids, sites, site, icon_url, jar_url, key) VALUES('r', 0, 'p', 'n', '1', 'en', 0, 0, '[]', '[]', NULL, '', '', 'k')",
+            [],
+        )
+        .unwrap();
+        conn.execute("INSERT INTO anilist_recs(title_key, json, fetched_at) VALUES('t', '{}', 1)", []).unwrap();
+
+        let (repos, recs) = clear_index_caches_on(&mut conn).unwrap();
+        assert_eq!((repos, recs), (1, 1));
+        assert_eq!(conn.query_row("SELECT count(*) FROM repo_exts", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        assert_eq!(conn.query_row("SELECT count(*) FROM anilist_recs", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        assert_eq!(conn.query_row("SELECT count(*) FROM pages", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        assert_eq!(conn.query_row("SELECT count(*) FROM covers", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
     }
 }

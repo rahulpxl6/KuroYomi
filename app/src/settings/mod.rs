@@ -410,6 +410,7 @@ pub struct Settings {
     pages_cleared_task: Option<Task<()>>,
     disk_task: Option<Task<()>>,
     storage_clear_task: Option<Task<()>>,
+    clearing_bucket: Option<storage::StorageBucket>,
     signin_task: Option<Task<()>>,
     backup_task: Option<Task<()>>,
     export_task: Option<Task<()>>,
@@ -773,6 +774,7 @@ impl Settings {
             pages_cleared_task: None,
             disk_task: None,
             storage_clear_task: None,
+            clearing_bucket: None,
             signin_task: None,
             backup_task: None,
             export_task: None,
@@ -1027,7 +1029,7 @@ impl Settings {
                 if apply_net {
                     cx.emit(SettingsEvent::ApplyNetwork);
                 }
-            } else if let Some(controller) = entry.condition.controller_anchor() {
+            } else if let Some(controller) = entry.condition.controller_anchor(self.store.read(cx).prefs()) {
                 target = controller;
                 if let Some(badge) = entry.condition.badge_label() {
                     cx.emit(SettingsEvent::Toast {
@@ -1183,7 +1185,7 @@ impl Settings {
     }
 
     fn refresh_disk_usage(&mut self, dir_key: String, cx: &mut Context<Self>) {
-        if self.disk_loading {
+        if self.disk_loading || self.storage_clear_task.is_some() || self.clearing_cookies {
             return;
         }
         self.disk_loading = true;
@@ -1813,7 +1815,12 @@ impl Render for Settings {
         let folder = crate::downloads::dir().map(|d| d.display().to_string()).unwrap_or_default();
         let entered_storage = self.page == SettingsPage::DataStorage && self.last_page != Some(SettingsPage::DataStorage);
         self.last_page = Some(self.page);
-        if self.page == SettingsPage::DataStorage && !self.disk_loading && (entered_storage || self.disk_usage.is_none() || self.disk_dir != folder) {
+        if self.page == SettingsPage::DataStorage
+            && !self.disk_loading
+            && self.storage_clear_task.is_none()
+            && !self.clearing_cookies
+            && (entered_storage || self.disk_usage.is_none() || self.disk_dir != folder)
+        {
             self.refresh_disk_usage(folder, cx);
         }
 
@@ -2004,6 +2011,7 @@ impl Render for Settings {
                                                     format!("{lbl} & jump"),
                                                     ButtonTone::AccentText,
                                                 )
+                                                .tooltip(|_, cx| cx.new(|_| crate::Tip("Updates the controlling preference so this row becomes visible, then scrolls to it.".into())).into())
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     cx.stop_propagation();
                                                     this.jump_to_setting(entry, true, cx);

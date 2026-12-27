@@ -17,7 +17,6 @@ impl Settings {
         };
         let total_used = usage.as_ref().map(storage::StorageSnapshot::total_bytes).unwrap_or(0);
         let usage_bar = {
-            let denom = total_used.max(1) as f32;
             let segments: [(storage::StorageBucket, u32, &'static str); 7] = [
                 (storage::StorageBucket::Downloads, theme::accent(), "downloads/"),
                 (storage::StorageBucket::Covers, theme::info(), "covers/"),
@@ -30,6 +29,11 @@ impl Settings {
             let bar = if total_used == 0 {
                 div().w_full().h(u(8.)).rounded(u(4.)).bg(rgb(theme::hover()))
             } else {
+                let raw_bytes: Vec<u64> = segments
+                    .iter()
+                    .map(|&(bucket, _, _)| usage.as_ref().map(|s| s.bucket_bytes(bucket)).unwrap_or(0))
+                    .collect();
+                let fracs = storage::segment_fractions(&raw_bytes, 0.015);
                 div()
                     .w_full()
                     .h(u(8.))
@@ -37,15 +41,13 @@ impl Settings {
                     .bg(rgb(theme::hover()))
                     .overflow_hidden()
                     .flex()
-                    .children(segments.into_iter().filter_map(|(bucket, color, _)| {
-                        let b = usage.as_ref().map(|s| s.bucket_bytes(bucket)).unwrap_or(0);
-                        (b > 0).then(|| {
-                            div()
-                                .h_full()
-                                .w(gpui::relative((b as f32 / denom).max(0.015)))
-                                .bg(rgb(color))
-                        })
-                    }))
+                    .children(
+                        segments
+                            .into_iter()
+                            .zip(fracs)
+                            .filter(|&(_, frac)| frac > 0.0)
+                            .map(|((_, color, _), frac)| div().h_full().w(gpui::relative(frac)).bg(rgb(color))),
+                    )
             };
             let armed_bucket = self.confirm_bucket;
             let bucket_row = |id_prefix: &'static str,
@@ -183,11 +185,11 @@ impl Settings {
             .into_any_element();
 
             let dl_armed = armed_bucket == Some(storage::StorageBucket::Downloads);
-            let dl_clearing = self.storage_clear_task.is_some();
+            let dl_clearing = self.clearing_bucket == Some(storage::StorageBucket::Downloads);
             let downloads_btn = ui::action_button_compact(
                 "diag-downloads-clear",
                 if dl_clearing {
-                    "Busy…"
+                    "Clearing…"
                 } else if dl_armed {
                     "Confirm clear?"
                 } else {
@@ -198,7 +200,8 @@ impl Settings {
             .tooltip(|_, cx| cx.new(|_| crate::Tip("Remove downloaded chapter folders/CBZs inside downloads folder (2-click confirm)".into())).into())
             .on_click(cx.listener(|this, _, _, cx| {
                 if this.storage_clear_task.is_some() {
-                    return;
+                    this.disk_note = "Wait for the active storage cleanup to finish.".into();
+                    return cx.notify();
                 }
                 if this.confirm_bucket != Some(storage::StorageBucket::Downloads) {
                     this.confirm_bucket = Some(storage::StorageBucket::Downloads);
@@ -208,6 +211,7 @@ impl Settings {
                 }
                 this.confirm_bucket = None;
                 this.confirm_task = None;
+                this.clearing_bucket = Some(storage::StorageBucket::Downloads);
                 this.disk_note = "Removing downloaded chapters…".into();
                 this.invalidate_storage();
                 this.storage_clear_task = Some(cx.spawn(async move |this, cx| {
@@ -217,6 +221,7 @@ impl Settings {
                         .await;
                     let _ = this.update(cx, |this, cx| {
                         this.storage_clear_task = None;
+                        this.clearing_bucket = None;
                         this.disk_note = if failed > 0 {
                             format!("Removed {removed} downloaded series; {failed} could not be removed (in use).")
                         } else {
@@ -290,12 +295,12 @@ impl Settings {
             .into_any_element();
 
             let aot_armed = armed_bucket == Some(storage::StorageBucket::HostAot);
-            let aot_clearing = self.storage_clear_task.is_some();
+            let aot_clearing = self.clearing_bucket == Some(storage::StorageBucket::HostAot);
             let aot_data_dir = data_dir.clone();
             let aot_btn = ui::action_button_compact(
                 "diag-aot-clear",
                 if aot_clearing {
-                    "Busy…"
+                    "Clearing…"
                 } else if aot_armed {
                     "Confirm?"
                 } else {
@@ -306,7 +311,8 @@ impl Settings {
             .tooltip(|_, cx| cx.new(|_| crate::Tip("Removes cached JDK 25 AOT files in host-cache/ (rebuilt automatically on next launch)".into())).into())
             .on_click(cx.listener(move |this, _, _, cx| {
                 if this.storage_clear_task.is_some() {
-                    return;
+                    this.disk_note = "Wait for the active storage cleanup to finish.".into();
+                    return cx.notify();
                 }
                 if this.confirm_bucket != Some(storage::StorageBucket::HostAot) {
                     this.confirm_bucket = Some(storage::StorageBucket::HostAot);
@@ -316,6 +322,7 @@ impl Settings {
                 }
                 this.confirm_bucket = None;
                 this.confirm_task = None;
+                this.clearing_bucket = Some(storage::StorageBucket::HostAot);
                 let dir_bg = aot_data_dir.clone();
                 this.disk_note = "Removing host-cache/*.aot files…".into();
                 this.invalidate_storage();
@@ -326,6 +333,7 @@ impl Settings {
                         .await;
                     let _ = this.update(cx, |this, cx| {
                         this.storage_clear_task = None;
+                        this.clearing_bucket = None;
                         this.disk_note = if locked > 0 {
                             format!("Removed {removed} AOT file(s); {locked} in use by the active extension host — restart to finish clearing.")
                         } else {
@@ -373,7 +381,7 @@ impl Settings {
                                 "Calculating sizes across all 7 buckets…".into()
                             },
                         ))
-                        .child(ui::action_button_compact("disk-refresh", if self.disk_loading { "Scanning…" } else { "Refresh" }, ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                        .child(ui::action_button_compact("disk-refresh", if self.storage_clear_task.is_some() || self.clearing_cookies { "Busy…" } else if self.disk_loading { "Scanning…" } else { "Refresh" }, ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                             let d = crate::downloads::dir().map(|p| p.display().to_string()).unwrap_or_default();
                             this.refresh_disk_usage(d, cx);
                         }))),
@@ -389,7 +397,11 @@ impl Settings {
                         .child(bucket_row("diag-dl", theme::accent(), "downloads/", "Offline downloaded chapters & CBZs".into(), usage.as_ref().map(|u| u.downloads_bytes), crate::downloads::dir(), downloads_btn))
                         .child(bucket_row("diag-libdb", theme::warning(), "library.db", lib_note, usage.as_ref().map(|u| u.library_db.total()), Some(data_dir.clone()), ui::status_pill("Protected", ui::StatusTone::Info).into_any_element()))
                         .child(bucket_row("diag-cachedb", theme::accent_text(), "cache.db", cache_note, usage.as_ref().map(|u| u.cache_db.total()), Some(data_dir.clone()), cache_btn))
-                        .child(bucket_row("diag-wv", theme::body(), "webview/", "WebView2 profile cache & cookies".into(), usage.as_ref().map(|u| u.webview_bytes), Some(data_dir.join("webview")).filter(|p| p.exists()), webview_btn))
+                        .child(bucket_row("diag-wv", theme::body(), "webview/", "WebView2 profile cache & cookies".into(), usage.as_ref().map(|u| u.webview_bytes), {
+                            let wv = data_dir.join("webview");
+                            let eb = data_dir.join("EBWebView");
+                            wv.exists().then_some(wv).or_else(|| eb.exists().then_some(eb))
+                        }, webview_btn))
                         .child(bucket_row("diag-aot", theme::muted(), "host-cache/*.aot", aot_note, usage.as_ref().map(|u| u.host_aot.bytes), Some(data_dir.join("host-cache")).filter(|p| p.exists()), aot_btn)),
                 )
                 .when(!self.disk_note.is_empty(), |d| d.child(note_line(&self.disk_note)))
