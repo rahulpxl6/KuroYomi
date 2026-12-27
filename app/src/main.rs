@@ -688,6 +688,24 @@ enum Tab {
     Settings,
 }
 
+impl Tab {
+    fn label(self) -> &'static str {
+        match self {
+            Tab::Library => "Library",
+            Tab::Updates => "Updates",
+            Tab::Feed => "Feed",
+            Tab::Search => "Global Search",
+            Tab::Downloads => "Downloads",
+            Tab::Saved => "Downloaded",
+            Tab::Browse => "Browse",
+            Tab::Extensions => "Extensions",
+            Tab::History => "History",
+            Tab::Stats => "Statistics",
+            Tab::Settings => "Settings",
+        }
+    }
+}
+
 pub(crate) fn open_folder(path: &std::path::Path) {
     let _ = std::fs::create_dir_all(path);
     #[cfg(target_os = "windows")]
@@ -748,6 +766,9 @@ struct Root {
     closing: Option<Entity<MangaView>>,
     /// Bumped each time the panel opens or closes, or the sidebar folds, so their slides start over.
     panel_moves: usize,
+    panel_expanded: bool,
+    panel_width: Option<f32>,
+    panel_drag: Option<(f32, f32)>,
     sidebar_moves: usize,
     /// The extension whose sidebar row was right-clicked, and where
     pin_menu: Option<(String, gpui::Point<gpui::Pixels>)>,
@@ -1232,6 +1253,9 @@ impl Root {
             banner,
             closing: None,
             panel_moves: 0,
+            panel_expanded: false,
+            panel_width: None,
+            panel_drag: None,
             sidebar_moves: 0,
             pin_menu: None,
             side_moves: Default::default(),
@@ -1638,6 +1662,11 @@ impl Root {
     fn attach_manga(&mut self, view: Entity<MangaView>, window: &mut Window, cx: &mut Context<Self>) {
         let sub = cx.subscribe_in(&view, window, |this, view, ev: &MangaEvent, window, cx| match ev {
             MangaEvent::Back => this.close_manga(cx),
+            MangaEvent::ToggleExpand => {
+                this.panel_expanded = !this.panel_expanded;
+                this.panel_moves += 1;
+                cx.notify();
+            }
             MangaEvent::Read { chapters, index, page } => {
                 let (source, manga) = { let v = view.read(cx); (v.source.clone(), v.manga.clone()) };
                 this.open_reader(source, manga, chapters.clone(), *index, *page, window, cx);
@@ -1689,6 +1718,8 @@ impl Root {
             saved.update(cx, |s, cx| s.rescan(cx));
         }
         self.closing = Some(view);
+        self.panel_expanded = false;
+        self.panel_drag = None;
         self.panel_moves += 1;
         let moves = self.panel_moves;
         cx.spawn(async move |this, cx| {
@@ -1969,7 +2000,11 @@ impl Render for Root {
         set_scale_factor(window.scale_factor());
         app_icon::drain_dropped_images(window, cx);
         drain_pending_image_drops(window, cx);
-        let title = self.reader.as_ref().map(|(r, _)| r.read(cx).window_title());
+        let title = self
+            .reader
+            .as_ref()
+            .map(|(r, _)| r.read(cx).window_title())
+            .or_else(|| Some(self.tab.label().to_string()));
         let page = self.page(window, cx);
         titlebar::wrap_with_title(page, title.as_deref(), window)
     }
@@ -2088,7 +2123,23 @@ impl Root {
             }))
             .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.touch_activity()))
             .on_mouse_down(gpui::MouseButton::Right, cx.listener(|this, _, _, _| this.touch_activity()))
-            .on_mouse_move(cx.listener(|this, _, _, _| this.touch_activity()))
+            .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, window, cx| {
+                this.touch_activity();
+                if let Some((start_x, start_w)) = this.panel_drag {
+                    if ev.pressed_button == Some(gpui::MouseButton::Left) {
+                        let z = zoom().max(0.5);
+                        let dx = (start_x - f32::from(ev.position.x)) / z;
+                        let max_w = (f32::from(titlebar::viewport(window).width) / z - 300.).max(380.);
+                        this.panel_width = Some((start_w + dx).clamp(360., max_w));
+                        cx.notify();
+                    } else {
+                        this.panel_drag = None;
+                    }
+                }
+            }))
+            .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, _, _, _| {
+                this.panel_drag = None;
+            }))
             .on_scroll(cx.listener(|this, _, _, _| this.touch_activity()));
         if let Some((reader, _)) = &self.reader {
             glide::stop(); // Reader runs its own glide & zoom handling.
@@ -2114,9 +2165,40 @@ impl Root {
         // The series slides open beside the grid, so you keep your place in it.
         let open = self.manga.is_some();
         let view = self.manga.as_ref().map(|(m, _)| m.clone()).or_else(|| self.closing.clone()).filter(|_| self.migrate.is_none());
+        let d_spec = design::resolved();
+        let vp_w = f32::from(titlebar::viewport(window).width) / zoom().max(0.5);
+        let sidebar_w = f32::from_bits(SIDEBAR.load(Ordering::Relaxed));
+        let full_panel_w = (vp_w - sidebar_w).max(320.);
+        let target_w = if self.panel_expanded && d_spec.series_panel_supports_expand {
+            full_panel_w
+        } else {
+            self.panel_width.unwrap_or(d_spec.series_panel_base_width).clamp(360., full_panel_w.max(360.))
+        };
         let panel = view.map(|view| {
-            let (from, to) = if open { (0., manga::PANEL) } else { (manga::PANEL, 0.) };
-            div()
+            let (from, to) = if open { (0., target_w) } else { (target_w, 0.) };
+            let can_resize = open && !self.panel_expanded && d_spec.series_panel_supports_resize;
+            let resize_handle = can_resize.then(|| {
+                div()
+                    .id("panel-resize-handle")
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left_0()
+                    .w(u(6.))
+                    .cursor(gpui::CursorStyle::ResizeLeftRight)
+                    .hover(|s| s.bg(theme::wash_rgba(theme::accent())))
+                    .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        if ev.click_count == 2 {
+                            this.panel_width = None;
+                            this.panel_drag = None;
+                            cx.notify();
+                        } else {
+                            this.panel_drag = Some((f32::from(ev.position.x), target_w));
+                        }
+                    }))
+            });
+            let inner = div()
                 .flex_none()
                 .relative()
                 .h_full()
@@ -2125,12 +2207,20 @@ impl Root {
                 .border_color(rgb(theme::rule()))
                 .bg(rgb(theme::panel_bg()))
                 // A fixed width pinned to the right, so it slides in whole instead of rewrapping.
-                .child(div().absolute().top_0().bottom_0().right_0().w(u(manga::PANEL)).child(view))
-                .with_animation(("panel", self.panel_moves), Animation::new(SLIDE).with_easing(gpui::ease_out_quint()), move |d, t| {
-                    let w = from + (to - from) * t;
-                    PANEL.store(w.to_bits(), Ordering::Relaxed);
-                    d.w(u(w))
-                })
+                .child(div().absolute().top_0().bottom_0().right_0().w(u(target_w)).child(view))
+                .children(resize_handle);
+            if self.panel_drag.is_some() {
+                PANEL.store(target_w.to_bits(), Ordering::Relaxed);
+                inner.w(u(target_w)).into_any_element()
+            } else {
+                inner
+                    .with_animation(("panel", self.panel_moves), Animation::new(SLIDE).with_easing(gpui::ease_out_quint()), move |d, t| {
+                        let w = from + (to - from) * t;
+                        PANEL.store(w.to_bits(), Ordering::Relaxed);
+                        d.w(u(w))
+                    })
+                    .into_any_element()
+            }
         });
         if panel.is_none() {
             PANEL.store(0f32.to_bits(), Ordering::Relaxed);
@@ -2292,25 +2382,16 @@ impl Root {
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .text_size(u(13.))
-                                        .text_color(rgb(theme::muted()))
-                                        .hover(|s| s.bg(rgb(theme::hover())).text_color(rgb(theme::text())))
-                                        .child("×")
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(rgb(theme::hover())))
+                                        .child(gpui::svg().path("icons/close.svg").size(u(11.)).text_color(rgb(theme::muted())))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             cx.stop_propagation();
                                             this.library.update(cx, |l, cx| l.stop_updating(cx));
                                         })),
                                 ),
                         )
-                        .child(
-                            div()
-                                .w_full()
-                                .h(u(3.))
-                                .rounded(u(2.))
-                                .bg(rgb(theme::hover()))
-                                .overflow_hidden()
-                                .child(div().h_full().w(gpui::relative(pct)).bg(rgb(theme::accent()))),
-                        ),
+                        .child(ui::progress_bar(pct, theme::accent())),
                 )
             })
             .children(self.lock_overlay(window, cx))
@@ -2320,16 +2401,25 @@ impl Root {
         if !self.locked {
             return None;
         }
+        let d = design::resolved();
+        let show_brand = d.lock_show_brand;
+        let stealth = !show_brand;
         let hello_on = self.store.read(cx).prefs().app_lock_hello;
         let has_pin = !self.store.read(cx).prefs().privacy_pin_hash.is_empty();
         let pin_hidden = self.lock_pin.read(cx).secret;
-        let subtitle = match (hello_on, has_pin) {
-            (true, true) => "Verify with Windows Hello or enter your PIN to unlock your library.",
-            (true, false) => "Verify with Windows Hello to unlock your library.",
-            (false, true) => "Enter your PIN to unlock your library.",
-            (false, false) => "App is locked.",
+        let pin_len = self.lock_pin.read(cx).text.chars().count();
+        let dot_slots = pin_len.clamp(4, 6);
+        let subtitle = if stealth {
+            "Enter credentials to unlock."
+        } else {
+            match (hello_on, has_pin) {
+                (true, true) => "Verify with Windows Hello or enter your PIN to unlock your library.",
+                (true, false) => "Verify with Windows Hello to unlock your library.",
+                (false, true) => "Enter your PIN to unlock your library.",
+                (false, false) => "App is locked.",
+            }
         };
-        let status_dot = if self.lock_busy { theme::warning() } else { theme::accent() };
+        let status_dot = if self.lock_busy { theme::warning() } else { theme::danger() };
         Some(
             div()
                 .id("app-lock-overlay")
@@ -2342,200 +2432,193 @@ impl Root {
                 .justify_center()
                 .p(u(24.))
                 .child(
-                    div()
-                        .relative()
-                        .w(u(420.))
-                        .max_w_full()
-                        .p(u(32.))
-                        .rounded(u(18.))
-                        .bg(rgb(theme::panel_bg()))
-                        .border_1()
-                        .border_color(rgb(theme::line()))
-                        .shadow_lg()
-                                .overflow_hidden()
+                    ui::app_lock_card(&d)
+                        // Emblem + title + status badge (hidden in stealth mode).
+                        .child(
+                            div()
                                 .flex()
                                 .flex_col()
                                 .items_center()
-                                .gap(u(18.))
-                                // Subtle centered accent indicator ties the lock card to the active theme.
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .top_0()
-                                        .left_0()
-                                        .right_0()
-                                        .flex()
-                                        .justify_center()
-                                        .child(
-                                            div()
-                                                .w(u(76.))
-                                                .h(u(3.))
-                                                .rounded_b_full()
-                                                .bg(rgb(theme::accent())),
-                                        ),
-                                )
-                                // Kanji emblem + title + badge.
+                                .gap(u(10.))
+                                .when(show_brand, |col| {
+                                    col.child(
+                                        gpui::img(app_icon::active_image(app_icon::phys_px(64., window)))
+                                            .flex_none()
+                                            .size(u(64.)),
+                                    )
+                                })
                                 .child(
                                     div()
                                         .flex()
-                                        .flex_col()
+                                        .flex_wrap()
                                         .items_center()
-                                        .gap(u(10.))
-                                        .child(
-                                            gpui::img(app_icon::active_image(app_icon::phys_px(68., window)))
-                                                .flex_none()
-                                                .size(u(68.)),
-                                        )
+                                        .justify_center()
+                                        .gap(u(8.))
                                         .child(
                                             div()
-                                                .flex()
-                                                .items_center()
-                                                .gap(u(8.))
-                                                .child(
-                                                    div()
-                                                        .font_family(fonts::display())
-                                                        .text_size(u(28.))
-                                                        .font_weight(FontWeight::EXTRA_BOLD)
-                                                        .text_color(rgb(theme::text()))
-                                                        .child(ui::APP_NAME_UPPER),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .px(u(8.))
-                                                        .py(u(2.))
-                                                        .rounded_full()
-                                                        .bg(rgb(theme::surface()))
-                                                        .border_1()
-                                                        .border_color(rgb(theme::rule()))
-                                                        .font_family(fonts::mono())
-                                                        .text_size(u(10.5))
-                                                        .text_color(rgb(theme::muted()))
-                                                        .child("LOCKED · 保護"),
-                                                ),
+                                                .font_family(fonts::display())
+                                                .text_size(u(if show_brand { 26. } else { 22. }))
+                                                .font_weight(FontWeight::EXTRA_BOLD)
+                                                .text_color(rgb(if show_brand { theme::text() } else { theme::muted() }))
+                                                .child(if show_brand { ui::APP_NAME_UPPER } else { "LOCKED" }),
                                         )
-                                        .child(
-                                            div()
-                                                .max_w(u(320.))
-                                                .text_center()
-                                                .text_size(u(13.))
-                                                .text_color(rgb(theme::muted()))
-                                                .child(subtitle),
-                                        ),
+                                        .when(show_brand, |row| row.child(ui::status_pill("LOCKED", ui::StatusTone::Neutral))),
                                 )
-                                // PIN input + show/hide toggle.
-                                .when(has_pin, |box_| {
-                                    box_.child(
-                                        div()
-                                            .w_full()
-                                            .flex()
-                                            .items_center()
-                                            .gap(u(8.))
-                                            .child(div().flex_1().min_w_0().child(self.lock_pin.clone()))
-                                            .child(
-                                                div()
-                                                    .id("lock-pin-eye")
-                                                    .flex_none()
-                                                    .size(u(ui::CTRL_H))
-                                                    .rounded_full()
-                                                    .bg(rgb(theme::surface()))
-                                                    .border_1()
-                                                    .border_color(rgb(theme::line()))
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .cursor_pointer()
-                                                    .hover(|s| s.bg(rgb(theme::hover())))
-                                                    .child(
-                                                        gpui::svg()
-                                                            .path(if pin_hidden { "icons/eye.svg" } else { "icons/eye-off.svg" })
-                                                            .size(u(16.))
-                                                            .text_color(rgb(theme::muted())),
-                                                    )
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.lock_pin.update(cx, |i, cx| {
-                                                            i.set_secret(!i.secret);
-                                                            cx.notify();
-                                                        });
-                                                    })),
-                                            ),
-                                    )
-                                })
-                                // Compact status / error feedback pill.
-                                .when(!self.lock_err.is_empty(), |box_| {
-                                    box_.child(
-                                        div()
-                                            .w_full()
-                                            .px(u(12.))
-                                            .py(u(8.))
-                                            .rounded(u(10.))
-                                            .bg(rgb(theme::surface()))
-                                            .border_1()
-                                            .border_color(rgb(if self.lock_busy { theme::line() } else { theme::accent() }))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .gap(u(8.))
-                                            .text_size(u(12.5))
-                                            .text_color(rgb(if self.lock_busy { theme::muted() } else { theme::accent_text() }))
-                                            .child(div().flex_none().size(u(6.)).rounded_full().bg(rgb(status_dot)))
-                                            .child(self.lock_err.clone()),
-                                    )
-                                })
-                                // Actions: primary Unlock (+ divider + Windows Hello when both enabled).
                                 .child(
                                     div()
+                                        .max_w(u(320.))
+                                        .text_center()
+                                        .text_size(u(12.5))
+                                        .text_color(rgb(theme::muted()))
+                                        .child(subtitle),
+                                )
+                                .when(has_pin && pin_hidden, |col| {
+                                    col.child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(u(8.))
+                                            .pt(u(2.))
+                                            .children((0..dot_slots).map(|i| {
+                                                let filled = i < pin_len;
+                                                div()
+                                                    .size(u(9.))
+                                                    .rounded_full()
+                                                    .bg(rgb(if filled { theme::accent() } else { theme::surface() }))
+                                                    .when(!filled, |dot| dot.border_1().border_color(theme::rim_strong()))
+                                            })),
+                                    )
+                                }),
+                        )
+                        // PIN input + show/hide toggle.
+                        .when(has_pin, |box_| {
+                            box_.child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .gap(u(8.))
+                                    .child(div().flex_1().min_w_0().child(self.lock_pin.clone()))
+                                    .child(
+                                        ui::icon_button(
+                                            "lock-pin-eye",
+                                            if pin_hidden { "icons/eye.svg" } else { "icons/eye-off.svg" },
+                                            ui::ButtonTone::Secondary,
+                                            ui::ControlState::Normal,
+                                        )
+                                        .size(u(ui::CTRL_H))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.lock_pin.update(cx, |i, cx| {
+                                                i.set_secret(!i.secret);
+                                                cx.notify();
+                                            });
+                                        })),
+                                    ),
+                            )
+                        })
+                        // Compact status / backoff feedback pill.
+                        .when(!self.lock_err.is_empty(), |box_| {
+                            box_.child(
+                                div()
+                                    .w_full()
+                                    .px(u(12.))
+                                    .py(u(8.))
+                                    .rounded(u(d.radii.ctrl))
+                                    .bg(if self.lock_busy {
+                                        rgb(theme::surface())
+                                    } else {
+                                        theme::wash_rgba(theme::danger())
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap(u(8.))
+                                    .text_size(u(12.5))
+                                    .text_color(rgb(if self.lock_busy { theme::muted() } else { theme::danger_text() }))
+                                    .child(div().flex_none().size(u(6.)).rounded_full().bg(rgb(status_dot)))
+                                    .child(div().min_w_0().truncate().child(self.lock_err.clone())),
+                            )
+                        })
+                        // Actions: primary Unlock (+ divider + Windows Hello when both enabled).
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .flex_col()
+                                .gap(u(10.))
+                                .when(has_pin, |col| {
+                                    col.child(
+                                        ui::action_button("lock-unlock", "Unlock", ui::ButtonTone::Primary)
+                                            .w_full()
+                                            .h(u(38.))
+                                            .on_click(cx.listener(|this, _, _, cx| this.unlock_with_pin(cx))),
+                                    )
+                                })
+                                .when(hello_on && has_pin, |col| {
+                                    col.child(
+                                        div()
+                                            .w_full()
+                                            .flex()
+                                            .items_center()
+                                            .gap(u(10.))
+                                            .child(div().flex_1().h(u(1.)).bg(rgb(theme::rule())))
+                                            .child(div().font_family(fonts::mono()).text_size(u(10.5)).text_color(rgb(theme::faint())).child("OR"))
+                                            .child(div().flex_1().h(u(1.)).bg(rgb(theme::rule()))),
+                                    )
+                                })
+                                .when(hello_on, |col| {
+                                    col.child(
+                                        ui::action_button(
+                                            "lock-hello",
+                                            if self.lock_busy { "Waiting for Windows Hello…" } else if has_pin { "Use Windows Hello" } else { "Unlock with Windows Hello" },
+                                            if has_pin { ui::ButtonTone::Secondary } else { ui::ButtonTone::Primary },
+                                        )
                                         .w_full()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(u(10.))
-                                        .when(has_pin, |col| {
-                                            col.child(
-                                                ui::action_button("lock-unlock", "Unlock", ui::ButtonTone::Primary)
-                                                    .w_full()
-                                                    .h(u(40.))
-                                                    .rounded_full()
-                                                    .on_click(cx.listener(|this, _, _, cx| this.unlock_with_pin(cx))),
-                                            )
-                                        })
-                                        .when(hello_on && has_pin, |col| {
-                                            col.child(
-                                                div()
-                                                    .w_full()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(u(10.))
-                                                    .child(div().flex_1().h(u(1.)).bg(rgb(theme::rule())))
-                                                    .child(div().font_family(fonts::mono()).text_size(u(10.5)).text_color(rgb(theme::faint())).child("OR"))
-                                                    .child(div().flex_1().h(u(1.)).bg(rgb(theme::rule()))),
-                                            )
-                                        })
-                                        .when(hello_on, |col| {
-                                            col.child(
-                                                ui::action_button(
-                                                    "lock-hello",
-                                                    if self.lock_busy { "Waiting for Windows Hello…" } else if has_pin { "Use Windows Hello" } else { "Unlock with Windows Hello" },
-                                                    if has_pin { ui::ButtonTone::Secondary } else { ui::ButtonTone::Primary },
-                                                )
-                                                .w_full()
-                                                .h(u(40.))
-                                                .rounded_full()
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    let hwnd = security::window_hwnd(window);
-                                                    this.unlock_with_hello(hwnd, cx);
-                                                })),
-                                            )
-                                        }),
-                                )
-                                // Subtle footer hint.
+                                        .h(u(38.))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            let hwnd = security::window_hwnd(window);
+                                            this.unlock_with_hello(hwnd, cx);
+                                        })),
+                                    )
+                                }),
+                        )
+                        // Footer hint + stealth mode toggle.
+                        .child(
+                            div()
+                                .w_full()
+                                .pt(u(4.))
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .justify_between()
+                                .gap(u(8.))
                                 .child(
                                     div()
-                                        .pt(u(2.))
                                         .font_family(fonts::mono())
                                         .text_size(u(11.))
                                         .text_color(rgb(theme::faint()))
-                                        .child(if has_pin { "Press Enter to unlock" } else { "Fingerprint, face, or Windows PIN" }),
+                                        .child(if has_pin { "Enter to unlock" } else { "Biometric or Windows PIN" }),
+                                )
+                                .child(
+                                    ui::filter_chip_compact("lock-stealth", if stealth { "Stealth on" } else { "Stealth" }, stealth)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let mut spec = (*design::current()).clone();
+                                            if stealth {
+                                                spec.overrides.app_lock_stealth = false;
+                                                if spec.families.applock == design::Variant::C {
+                                                    spec.families.applock = design::Variant::D;
+                                                }
+                                            } else {
+                                                spec.overrides.app_lock_stealth = true;
+                                            }
+                                            let raw = design::to_json(&spec);
+                                            design::set_spec(spec);
+                                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.design_spec_json = raw));
+                                            cx.notify();
+                                        })),
                                 ),
                         ),
+                ),
         )
     }
 }

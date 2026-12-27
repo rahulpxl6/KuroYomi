@@ -945,7 +945,7 @@ async fn download(job: &Job, this: &gpui::WeakEntity<Downloads>, cx: &mut AsyncA
 impl gpui::Render for Downloads {
     fn render(&mut self, _: &mut gpui::Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
         use crate::{theme, ui, u};
-        use gpui::{AnyElement, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, relative, rgb};
+        use gpui::{AnyElement, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, rgb};
         let failed = self.states.values().filter(|s| matches!(s, State::Failed(_))).count();
         let first_wait = self.first_waiting_index();
         let queue_len = self.queue.len();
@@ -970,27 +970,44 @@ impl gpui::Render for Downloads {
             let state = this.states.get(&url).cloned().unwrap_or(State::Queued);
             let is_running = matches!(state, State::Running(_, _));
             let is_failed = matches!(state, State::Failed(_));
-            let (text, fraction, color) = match &state {
-                State::Queued if this.paused => ("Paused".to_string(), 0., theme::faint()),
-                State::Queued => ("Waiting".to_string(), 0., theme::faint()),
-                State::Running(d, n) if this.paused => (format!("Paused · {d} of {n} pages"), *d as f32 / (*n).max(1) as f32, theme::muted()),
-                State::Running(d, n) => (format!("{d} of {n} pages"), *d as f32 / (*n).max(1) as f32, theme::muted()),
-                State::Failed(e) => (e.clone(), 0., theme::accent_text()),
+            let rail = match &state {
+                State::Running(_, _) => ui::RowRail::Active,
+                State::Failed(_) => ui::RowRail::Failed,
+                State::Queued => ui::RowRail::None,
+            };
+            let (pill_label, pill_tone, detail_text, fraction, color) = match &state {
+                State::Queued if this.paused => ("Paused".to_string(), ui::StatusTone::Neutral, "Paused".to_string(), 0., theme::faint()),
+                State::Queued => ("Waiting".to_string(), ui::StatusTone::Neutral, "Waiting".to_string(), 0., theme::faint()),
+                State::Running(d, n) if this.paused => {
+                    let frac = *d as f32 / (*n).max(1) as f32;
+                    ("Paused".to_string(), ui::StatusTone::Warn, format!("{d} of {n} pages"), frac, theme::muted())
+                }
+                State::Running(d, n) => {
+                    let frac = *d as f32 / (*n).max(1) as f32;
+                    let pct = (frac * 100.).round() as usize;
+                    (format!("{pct}%"), ui::StatusTone::Accent, format!("{d} of {n} pages"), frac, theme::muted())
+                }
+                State::Failed(e) => ("Failed".to_string(), ui::StatusTone::Danger, e.clone(), 0., theme::danger_text()),
             };
             let can_prioritize = !is_running && i > first_wait;
             let can_up = !is_running && i > first_wait;
             let can_down = !is_running && i + 1 < queue_len;
             let drop_target = drag_from.is_some() && drag_over == Some(i) && drag_from != Some(i);
-            div()
-                .id(("dl-row", i))
-                .py(u(12.))
-                .px(u(4.))
-                .flex()
-                .items_center()
-                .gap(u(8.))
-                .border_b_1()
-                .border_color(rgb(theme::rule()))
-                .when(drop_target, |d| d.border_t_2().border_color(rgb(theme::accent())))
+            let r = crate::design::resolved();
+            ui::apply_row_rail(
+                div()
+                    .id(("dl-row", i))
+                    .py(u(11.))
+                    .px(u(8.))
+                    .flex()
+                    .items_center()
+                    .gap(u(8.))
+                    .border_b_1()
+                    .border_color(rgb(theme::rule()))
+                    .when(drop_target, |d| d.border_t_2().border_color(rgb(theme::accent()))),
+                rail,
+                &r,
+            )
                 .when(!is_running, |d| {
                     d.on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, _, _, cx| {
                         this.drag_from = Some(i);
@@ -1034,14 +1051,15 @@ impl gpui::Render for Downloads {
                         .child(
                             div()
                                 .flex()
-                                .items_baseline()
-                                .gap_3()
+                                .items_center()
+                                .gap(u(8.))
                                 .child(div().flex_none().font_weight(gpui::FontWeight::SEMIBOLD).child(job.title.clone()))
                                 .child(div().min_w_0().truncate().text_color(rgb(theme::muted())).child(job.chapter["name"].as_str().unwrap_or("Chapter").to_string()))
-                                .when(!grouped, |d| d.child(div().flex_none().font_family(crate::fonts::mono()).text_size(u(10.5)).text_color(rgb(theme::faint())).child(job.source.name.clone()))),
+                                .when(!grouped, |d| d.child(div().flex_none().font_family(crate::fonts::mono()).text_size(u(10.5)).text_color(rgb(theme::faint())).child(job.source.name.clone())))
+                                .child(ui::status_pill(pill_label, pill_tone)),
                         )
-                        .child(div().h(u(3.)).rounded(u(2.)).bg(rgb(theme::line())).child(div().h_full().rounded(u(2.)).w(relative(fraction)).bg(rgb(theme::accent()))))
-                        .child(div().truncate().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(color)).child(text)),
+                        .child(ui::progress_bar(fraction, if is_failed { theme::danger() } else { theme::accent() }))
+                        .child(div().truncate().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(color)).child(detail_text)),
                 )
                 .when(is_failed, |d| {
                     d.child(ui::action_button_compact(("retry-one", i), "Retry", ui::ButtonTone::Primary).on_click(cx.listener(move |this, _, _, cx| this.retry_one(&retry_url, cx))))

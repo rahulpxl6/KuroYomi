@@ -17,42 +17,83 @@ pub(crate) fn item(id: impl Into<gpui::ElementId>, short: AnyElement, label: Sha
 
 pub(crate) fn item_with_badge(id: impl Into<gpui::ElementId>, short: AnyElement, label: SharedString, badge: Option<(SharedString, u32)>, on: bool, narrow: bool) -> gpui::Stateful<gpui::Div> {
     let tip = label.clone();
+    let r = design::resolved();
+    let use_tick = matches!(r.families.sidebar, design::Variant::A | design::Variant::D);
+    let counter_style = r.overrides.sidebar_counter_style;
     div()
         .id(id)
         .relative()
         .flex_none()
-        .h(u(32.))
+        .h(u(r.sidebar_row_height_px))
         .px(u(10.))
-        .rounded(u(7.))
+        .rounded(u(r.radii.ctrl))
         .flex()
         .items_center()
         .gap(u(10.))
         .when(narrow, |d| d.justify_center().px_0())
         .cursor_pointer()
         .text_color(rgb(if on { theme::text() } else { theme::body() }))
-        .when(on, |d| d.bg(rgb(theme::surface())).font_weight(FontWeight::MEDIUM))
+        .when(on, |d| {
+            let d = d
+                .bg(if use_tick {
+                    theme::wash_rgba(theme::accent())
+                } else {
+                    rgb(theme::surface())
+                })
+                .font_weight(if use_tick { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM });
+            match r.sidebar_active_border {
+                design::SidebarActiveBorder::NeutralLine => d.border_1().border_color(rgb(theme::line())),
+                design::SidebarActiveBorder::SoftAccentRim => d.border_1().border_color(theme::with_alpha(
+                    theme::accent(),
+                    (r.max_accent_border_alpha * 255.).round() as u8,
+                )),
+                design::SidebarActiveBorder::None => d,
+            }
+        })
+        .when(on && use_tick, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top(u(6.))
+                    .bottom(u(6.))
+                    .w(px(3.))
+                    .rounded_full()
+                    .bg(rgb(theme::accent())),
+            )
+        })
         .hover(|s| s.bg(rgb(theme::hover())))
         .child(short)
         .when(!narrow, |d| d.child(div().flex_1().min_w_0().truncate().child(label)))
         .when_some(badge, |d, (count, bg)| {
-            if narrow {
-                d.child(div().absolute().top(u(3.)).right(u(4.)).size(u(8.)).rounded_full().bg(rgb(bg)).border_1().border_color(rgb(theme::panel_bg())))
+            if narrow || counter_style == design::SidebarCounterStyle::Dot {
+                if narrow && r.sidebar_collapsed_uses_dot {
+                    d.child(div().absolute().top(u(3.)).right(u(4.)).size(u(8.)).rounded_full().bg(rgb(bg)).border_1().border_color(rgb(theme::panel_bg())))
+                } else {
+                    d.child(div().flex_none().size(u(7.)).rounded_full().bg(rgb(bg)))
+                }
             } else {
+                let (pill_bg, pill_fg) = if counter_style == design::SidebarCounterStyle::QuietWash {
+                    let fg = if bg == theme::warning() { theme::warning() } else { theme::accent_text() };
+                    (theme::wash_rgba(bg), fg)
+                } else {
+                    (rgb(bg), theme::on(bg))
+                };
                 d.child(
                     div()
                         .flex_none()
                         .h(u(18.))
                         .min_w(u(18.))
                         .px(u(5.))
-                        .rounded(u(9.))
-                        .bg(rgb(bg))
+                        .rounded(u(r.inline_count_pill_radius))
+                        .bg(pill_bg)
                         .flex()
                         .items_center()
                         .justify_center()
                         .font_family(crate::fonts::mono())
                         .text_size(u(10.))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(theme::on(bg)))
+                        .text_color(rgb(pill_fg))
                         .child(count),
                 )
             }
@@ -230,17 +271,9 @@ impl Root {
 
     fn pin_menu(&self, pkg: String, at: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) -> AnyElement {
         let text = if self.store.read(cx).prefs().pinned.contains(&pkg) { "Unpin" } else { "Pin to top" };
-        let toggle = div().id("pin-toggle").px(u(12.)).py(u(7.)).rounded(u(6.)).text_size(u(13.)).cursor_pointer().hover(|s| s.bg(rgb(theme::hover()))).child(text);
-        let menu = div()
-            .id("pin-menu")
-            .occlude()
-            .w(u(150.))
-            .p(u(5.))
-            .rounded(u(10.))
-            .border_1()
-            .border_color(rgb(theme::line()))
-            .bg(rgb(theme::surface()))
-            .shadow_lg()
+        let toggle = ui::context_menu_item("pin-toggle", Some("icons/pin.svg"), text, None, false);
+        let menu = ui::context_menu_shell("pin-menu")
+            .w(u(154.))
             .child(toggle.on_click(cx.listener(move |this, _, _, cx| {
                 this.pin_menu = None;
                 this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.toggle_pin(&pkg)));
@@ -307,7 +340,8 @@ impl Root {
         let pins = prefs.pinned.clone();
         let pinned = sources.iter().filter(|s| pins.contains(&s.pkg)).count();
         let divided = pinned > 0 && pinned < sources.len();
-        let divider_h = if narrow { 13. } else { 34. };
+        let row_step = design::resolved().sidebar_row_height_px + 2.;
+        let divider_h = if narrow { 13. } else { row_step };
         let keys: Vec<(String, String)> = sources.iter().map(|s| (s.id.clone(), s.pkg.clone())).collect();
         let mut y = 0.;
         let mut at = vec![];
@@ -317,7 +351,7 @@ impl Root {
                 y += divider_h + 2.;
             }
             at.push((id.clone(), y));
-            y += 34.;
+            y += row_step;
         }
         self.side_moves.step(&pins, at);
         let mut source_rows: Vec<AnyElement> = sources
@@ -489,7 +523,10 @@ impl Root {
             this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.incognito = !p.incognito));
             cx.notify();
         }));
-        let (from, to) = if narrow { (WIDE, NARROW) } else { (NARROW, WIDE) };
+        let r = design::resolved();
+        let wide_w = r.sidebar_width_wide;
+        let rail_w = r.sidebar_width_rail;
+        let (from, to) = if narrow { (wide_w, rail_w) } else { (rail_w, wide_w) };
         // The first frame starts settled, so launching doesn't play the slide.
         let from = if self.sidebar_moves == 0 { to } else { from };
         div()

@@ -270,7 +270,7 @@ impl Library {
         .detach();
     }
     pub(super) fn upcoming(&self, cx: &mut Context<Self>) -> AnyElement {
-        small_button("upcoming", "Upcoming", false).on_click(cx.listener(|this, _, _, cx| {
+        crate::ui::action_button("upcoming", "Upcoming", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
             this.panels.calendar = true;
             this.panels.month = month_start(now_ms() / DAY);
             this.panels.day = None;
@@ -305,13 +305,13 @@ impl Library {
         } else {
             self.migration(cx)
         };
-        let drawer = div().id("library-panel").w(u(if calendar { 820. } else { 460. })).max_w_full().h_full()
-            .bg(rgb(theme::surface())).shadow_lg().p(u(22.)).flex().flex_col().gap(u(16.))
+        let drawer = crate::ui::drawer_shell("library-panel", if calendar { 820. } else { 460. })
+            .p(u(22.)).gap(u(16.))
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(div().flex().items_center().justify_between()
                 .child(div().font_weight(FontWeight::SEMIBOLD).text_size(u(18.))
                     .child(if calendar { "Upcoming" } else if batch { "Batch add" } else { "Migrate by source" }))
-                .child(small_button("close-panel", "Close", false).on_click(cx.listener(|this, _, _, cx| {
+                .child(crate::ui::action_button_compact("close-panel", "Close", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                     this.close_errors(cx);
                 }))))
             .child(content);
@@ -340,8 +340,8 @@ impl Library {
                     .flex()
                     .items_center()
                     .gap(u(8.))
-                    .child(small_button("batch-run", if self.panels.batch_running { "Adding…" } else { "Add entries" }, true).on_click(cx.listener(|this, _, _, cx| this.run_batch_add(cx))))
-                    .child(small_button("batch-clear", "Clear", false).on_click(cx.listener(|this, _, _, cx| {
+                    .child(crate::ui::action_button_compact("batch-run", if self.panels.batch_running { "Adding…" } else { "Add entries" }, crate::ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| this.run_batch_add(cx))))
+                    .child(crate::ui::action_button_compact("batch-clear", "Clear", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                         if let Some(input) = &this.panels.batch_input {
                             input.update(cx, |i, cx| i.clear(cx));
                         }
@@ -386,7 +386,7 @@ impl Library {
                 if self.panels.day.is_none_or(|d| day == d) { entries.push((day, i)) }
             }
         }
-        let nav = |label: &'static str, day| small_button(label, label, false)
+        let nav = |label: &'static str, day| crate::ui::action_button_compact(label, label, crate::ui::ButtonTone::Secondary)
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.panels.month = month_start(day);
                 this.panels.day = None;
@@ -467,11 +467,11 @@ impl Library {
         }).collect::<Vec<_>>();
         rows.sort_by_cached_key(|(name, _, items)| (std::cmp::Reverse(if self.panels.by_count { items.len() } else { 0 }), name.to_lowercase()));
         div().flex().flex_col().gap(u(12.)).min_h_0().child(div().flex().gap(u(8.))
-            .child(chip("missing", "! Missing only", self.panels.missing).on_click(cx.listener(|this, _, _, cx| {
+            .child(crate::ui::filter_chip_compact("missing", "Missing only", self.panels.missing).on_click(cx.listener(|this, _, _, cx| {
                 this.panels.missing = !this.panels.missing;
                 cx.notify();
             })))
-            .child(chip("az", if self.panels.by_count { "Count ↓" } else { "A–Z" }, true)
+            .child(crate::ui::filter_chip_compact("az", if self.panels.by_count { "Count ↓" } else { "A–Z" }, true)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.panels.by_count = !this.panels.by_count;
                     cx.notify();

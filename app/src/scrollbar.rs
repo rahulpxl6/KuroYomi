@@ -7,7 +7,7 @@ use gpui::{
     Pixels, ScrollHandle, Styled, UniformListScrollHandle, canvas, fill, point, px, rgb, size,
 };
 
-use crate::{theme, u};
+use crate::{design, theme, u};
 
 /// Anything that scrolls up and down and can say how far
 pub(crate) trait Scrolls: Clone + 'static {
@@ -120,10 +120,14 @@ fn thumb(track: Pixels, view: Pixels, max: Pixels, at: Pixels, least: Pixels) ->
 
 /// Goes after the thing it scrolls, and shows only when there is more to see
 pub(crate) fn scrollbar(id: &'static str, scroll: impl Scrolls) -> impl IntoElement {
-    tinted(id, scroll, theme::faint())
+    tinted_inner(id, scroll, None)
 }
 
 pub(crate) fn tinted(id: &'static str, scroll: impl Scrolls, color: u32) -> impl IntoElement {
+    tinted_inner(id, scroll, Some(color))
+}
+
+fn tinted_inner(id: &'static str, scroll: impl Scrolls, explicit_color: Option<u32>) -> impl IntoElement {
     canvas(
         move |_, window, _| {
             let drag_id = (window.current_view(), id);
@@ -141,13 +145,19 @@ pub(crate) fn tinted(id: &'static str, scroll: impl Scrolls, color: u32) -> impl
         },
         move |_, shown, window, _| {
             let Some((hit, view, max, track, drag_id, scroll)) = shown else { return };
+            let r = design::resolved();
             let inset = u(4.);
             let (len, down) = thumb(track, view.size.height, max, scroll.at(), u(32.));
             let top = view.top() + inset + down;
             let hot = drag_key() == Some(drag_id) || hit.is_hovered(window);
-            let width = u(if hot { 8. } else { 5. });
-            let colour: Hsla = rgb(color).into();
-            let mut bar = fill(Bounds::new(point(view.right() - width - u(2.), top), size(width, len)), colour.opacity(if hot { 0.8 } else { 0.45 }));
+            let width = u(if hot { r.scrollbar_hover_px } else { r.scrollbar_idle_px });
+            let accent_hover = matches!(r.families.chrome, design::Variant::A | design::Variant::D);
+            let raw_color = explicit_color.unwrap_or(if hot && accent_hover { theme::accent() } else { theme::faint() });
+            let colour: Hsla = rgb(raw_color).into();
+            let mut bar = fill(
+                Bounds::new(point(view.right() - width - u(2.), top), size(width, len)),
+                colour.opacity(if hot { 0.78 } else { 0.45 }),
+            );
             bar.corner_radii = Corners::all(width / 2.);
             window.paint_quad(bar);
 

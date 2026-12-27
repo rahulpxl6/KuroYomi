@@ -314,37 +314,26 @@ pub fn summarize(store: &Store, sessions: &[SessionStat], today_ms: i64) -> Summ
     }
 }
 
-fn kpi(label: &'static str, value: String, sub: String) -> gpui::Div {
-    div()
-        .flex_1()
-        .min_w(u(150.))
-        .p(u(16.))
-        .rounded(u(ui::ROW_RADIUS))
-        .bg(rgb(theme::surface()))
-        .border_1()
-        .border_color(rgb(theme::border()))
-        .flex()
-        .flex_col()
-        .gap(u(6.))
-        .child(div().font_family(fonts::mono()).text_size(u(10.5)).text_color(rgb(theme::faint())).child(label))
-        .child(div().font_family(fonts::display()).text_size(u(28.)).font_weight(FontWeight::SEMIBOLD).line_height(u(32.)).text_color(rgb(theme::text())).child(value))
-        .child(div().truncate().text_size(u(12.)).text_color(rgb(theme::muted())).child(sub))
+fn kpi(label: &'static str, value: String, sub: String, delta: Option<(gpui::SharedString, ui::StatusTone)>, accent_value: bool) -> gpui::Div {
+    ui::kpi_cell(label, value, sub, delta, accent_value)
 }
 
 fn bar_section(title: &'static str, items: Vec<(String, usize)>, color: u32) -> gpui::Div {
+    let r = crate::design::resolved();
     let max_v = items.iter().map(|(_, v)| *v).max().unwrap_or(1).max(1);
-    let mut box_ = div()
-        .flex_1()
-        .min_w(u(260.))
-        .p(u(18.))
-        .rounded(u(ui::ROW_RADIUS))
-        .bg(rgb(theme::surface()))
-        .border_1()
-        .border_color(rgb(theme::border()))
-        .flex()
-        .flex_col()
-        .gap(u(12.))
-        .child(ui::section_label(title, None));
+    let mut box_ = ui::apply_surface_rim(
+        div()
+            .flex_1()
+            .min_w(u(260.))
+            .p(u(18.))
+            .rounded(u(r.radii.card))
+            .bg(rgb(theme::surface()))
+            .flex()
+            .flex_col()
+            .gap(u(12.))
+            .child(ui::section_label(title, None)),
+        &r,
+    );
     if items.iter().all(|(_, v)| *v == 0) {
         return box_.child(div().text_size(u(13.)).text_color(rgb(theme::muted())).child("No data yet."));
     }
@@ -567,6 +556,13 @@ impl Render for StatsView {
             0
         };
 
+        let r = crate::design::resolved();
+        let year_delta = (summary.year_chapters > 0).then(|| {
+            (
+                gpui::SharedString::from(format!("+{} in {}", fmt_num(summary.year_chapters), summary.year_label)),
+                ui::StatusTone::Ok,
+            )
+        });
         let content = div()
             .id("stats-scroll")
             .size_full()
@@ -581,47 +577,46 @@ impl Render for StatsView {
                     .flex()
                     .flex_col()
                     .gap(u(20.))
-                    .child(ui::page_header("Statistics", "local reading insights"))
+                    .child(ui::page_header_bar(
+                        "Statistics",
+                        Some((gpui::SharedString::from(format!("{} series", fmt_num(summary.series_count as u64))), ui::StatusTone::Accent)),
+                        Some("local reading insights".into()),
+                        vec![],
+                    ))
                     .child(
                         div()
                             .flex()
                             .flex_col()
                             .gap(u(12.))
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap(u(12.))
-                                    .child(kpi(
-                                        "SERIES",
-                                        fmt_num(summary.series_count as u64),
-                                        if summary.tracked_series > 0 {
-                                            format!("{} unstarted · {} tracked", fmt_num(summary.unstarted_series as u64), fmt_num(summary.tracked_series as u64))
-                                        } else {
-                                            format!("{} unstarted", fmt_num(summary.unstarted_series as u64))
-                                        },
-                                    ))
-                                    .child(kpi("TOTAL CHAPTERS", fmt_num(summary.total_chapters as u64), "across the library".into()))
-                                    .child(kpi("STARTED", fmt_num((summary.series_count - summary.unstarted_series) as u64), "series with progress".into()))
-                                    .child(kpi("MEAN SCORE", summary.mean_tenths.map_or_else(|| "—".into(), |n| format!("{:.1} / 10", n as f32 / 10.)), "rated series".into())),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap(u(12.))
-                                    .child(kpi("CHAPTERS READ", fmt_num(summary.total_chapters_read as u64), "marked complete".into()))
-                                    .child(kpi("COMPLETION", format!("{completion_pct}%"), format!("{} finished series", fmt_num(summary.completed_series as u64))))
-                                    .child(kpi("PAGES READ", fmt_num(summary.total_pages_read), if has_sessions { "tracked in sessions".into() } else { "starts tracking on read".into() }))
-                                    .child(kpi("READING TIME", format_duration(summary.total_seconds), "active reader time".into()))
-                                    .child(kpi("DOWNLOADED", dl_val, dl_sub)),
-                            ),
+                            .child(ui::kpi_strip(vec![
+                                kpi(
+                                    "SERIES",
+                                    fmt_num(summary.series_count as u64),
+                                    if summary.tracked_series > 0 {
+                                        format!("{} unstarted · {} tracked", fmt_num(summary.unstarted_series as u64), fmt_num(summary.tracked_series as u64))
+                                    } else {
+                                        format!("{} unstarted", fmt_num(summary.unstarted_series as u64))
+                                    },
+                                    None,
+                                    false,
+                                ),
+                                kpi("TOTAL CHAPTERS", fmt_num(summary.total_chapters as u64), "across the library".into(), None, false),
+                                kpi("STARTED", fmt_num((summary.series_count - summary.unstarted_series) as u64), "series with progress".into(), None, false),
+                                kpi("MEAN SCORE", summary.mean_tenths.map_or_else(|| "—".into(), |n| format!("{:.1} / 10", n as f32 / 10.)), "rated series".into(), None, true),
+                            ]))
+                            .child(ui::kpi_strip(vec![
+                                kpi("CHAPTERS READ", fmt_num(summary.total_chapters_read as u64), "marked complete".into(), year_delta, false),
+                                kpi("COMPLETION", format!("{completion_pct}%"), format!("{} finished series", fmt_num(summary.completed_series as u64)), None, false),
+                                kpi("PAGES READ", fmt_num(summary.total_pages_read), if has_sessions { "tracked in sessions".into() } else { "starts tracking on read".into() }, None, false),
+                                kpi("READING TIME", format_duration(summary.total_seconds), "active reader time".into(), None, true),
+                                kpi("DOWNLOADED", dl_val, dl_sub, None, false),
+                            ])),
                     )
-                    .child(
+                    .child(ui::apply_surface_rim(
                         div()
                             .p(u(18.))
-                            .rounded(u(ui::ROW_RADIUS))
+                            .rounded(u(r.radii.card))
                             .bg(rgb(theme::surface()))
-                            .border_1()
-                            .border_color(rgb(theme::accent()))
                             .flex()
                             .flex_col()
                             .gap(u(12.))
@@ -637,13 +632,20 @@ impl Render for StatsView {
                                             .flex()
                                             .flex_col()
                                             .gap(u(2.))
-                                            .child(ui::section_label(format!("{} YEAR IN REVIEW", summary.year_label), None))
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(u(8.))
+                                                    .child(ui::section_label(format!("{} YEAR IN REVIEW", summary.year_label), None))
+                                                    .child(ui::status_pill(format!("{} days", summary.year_days), ui::StatusTone::Accent)),
+                                            )
                                             .child(div().text_size(u(13.)).text_color(rgb(theme::muted())).child("A shareable recap of your reading year.")),
                                     )
                                     .child(
                                         ui::action_button(
                                             "stats-copy-recap",
-                                            if copied { "Copied ✓" } else { "Copy recap" },
+                                            if copied { "Copied" } else { "Copy recap" },
                                             if copied { ui::ButtonTone::Primary } else { ui::ButtonTone::Secondary },
                                         )
                                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -675,22 +677,21 @@ impl Render for StatsView {
                                     .child(div().flex().flex_col().gap(u(2.)).child(div().font_family(fonts::display()).text_size(u(24.)).font_weight(FontWeight::BOLD).child(top_genre)).child(div().text_size(u(11.5)).text_color(rgb(theme::muted())).child("top genre")))
                                     .child(div().flex().flex_col().gap(u(2.)).child(div().font_family(fonts::display()).text_size(u(24.)).font_weight(FontWeight::BOLD).child(top_source)).child(div().text_size(u(11.5)).text_color(rgb(theme::muted())).child("top source"))),
                             ),
-                    )
+                        &r,
+                    ))
                     .child(
                         div()
                             .flex()
                             .flex_wrap()
                             .items_stretch()
                             .gap(u(12.))
-                            .child(
+                            .child(ui::apply_surface_rim(
                                 div()
                                     .w(u(196.))
                                     .flex_none()
                                     .p(u(18.))
-                                    .rounded(u(ui::ROW_RADIUS))
+                                    .rounded(u(r.radii.card))
                                     .bg(rgb(theme::surface()))
-                                    .border_1()
-                                    .border_color(rgb(theme::border()))
                                     .flex()
                                     .flex_col()
                                     .justify_between()
@@ -705,24 +706,25 @@ impl Render for StatsView {
                                             .child(div().text_size(u(12.5)).text_color(rgb(theme::muted())).child(format!("longest streak · {}d", summary.longest_streak))),
                                     )
                                     .child(div().text_size(u(11.5)).font_family(fonts::mono()).text_color(rgb(theme::faint())).child("active days in a row")),
-                            )
-                            .child(
+                                &r,
+                            ))
+                            .child(ui::apply_surface_rim(
                                 div()
                                     .flex_1()
                                     .min_w(u(540.))
                                     .p(u(18.))
-                                    .rounded(u(ui::ROW_RADIUS))
+                                    .rounded(u(r.radii.card))
                                     .bg(rgb(theme::surface()))
-                                    .border_1()
-                                    .border_color(rgb(theme::border()))
                                     .flex()
                                     .flex_col()
                                     .gap(u(12.))
                                     .child(
                                         div()
                                             .flex()
+                                            .flex_wrap()
                                             .items_center()
                                             .justify_between()
+                                            .gap(u(8.))
                                             .child(ui::section_label("ACTIVITY · LAST 32 WEEKS", None))
                                             .child(
                                                 div()
@@ -752,7 +754,8 @@ impl Render for StatsView {
                                             ),
                                     )
                                     .child(heatmap),
-                            ),
+                                &r,
+                            )),
                     )
                     .child(
                         div()

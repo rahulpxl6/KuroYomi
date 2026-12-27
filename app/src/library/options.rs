@@ -174,7 +174,7 @@ impl Library {
         let count = self.cards.columns.min(10);
         let separate = self.store.read(cx).prefs().library_options.separate_views;
         let toggle = |name: &'static str, on, edit: fn(&mut CardOptions)| {
-            chip(name, name, on).on_click(cx.listener(move |this, _, _, cx| {
+            crate::ui::filter_chip_compact(name, name, on).on_click(cx.listener(move |this, _, _, cx| {
                 edit(&mut this.cards);
                 this.save_view(cx);
             }))
@@ -183,7 +183,7 @@ impl Library {
             .when(self.display != Display::List, |d| d
                 .child(div().flex().justify_between().items_center()
                     .child(div().text_size(u(12.)).child("Items per row"))
-                    .child(chip("auto-cols", "Auto", count == 0).on_click(cx.listener(|this, _, _, cx| this.columns(0, cx)))))
+                    .child(crate::ui::filter_chip_compact("auto-cols", "Auto", count == 0).on_click(cx.listener(|this, _, _, cx| this.columns(0, cx)))))
                 .child(div().flex().rounded(u(6.)).overflow_hidden().bg(rgb(theme::hover()))
                     .children((1..=10).map(|n| div().id(("columns", n)).flex_1().h(u(26.)).cursor_pointer()
                         .flex().justify_center().items_center().text_size(u(11.))
@@ -195,7 +195,7 @@ impl Library {
                         })))))
                 .child(toggle("Continue reading", self.cards.resume_button, |o| o.resume_button = !o.resume_button)))
             .child(toggle("Hide subtitle", self.cards.hide_subtitle, |o| o.hide_subtitle = !o.hide_subtitle))
-            .child(chip("separate-views", "Per-category sort & display", separate)
+            .child(crate::ui::filter_chip_compact("separate-views", "Per-category sort & display", separate)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.store.update(cx, |s, cx| s.edit_view(cx, |p| p.library_options.separate_views = !separate));
                     cx.notify();

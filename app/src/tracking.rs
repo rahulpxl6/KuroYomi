@@ -1,12 +1,11 @@
 //! The tracking drawer: find a series on a tracker, then set its status, chapters and score.
 
-use crate::catalog::{chip, small_button};
 use crate::covers::{Covers, Fetch, cover};
 use crate::images::ImageCache;
 use crate::input::{InputEvent, TextInput};
 use crate::store::{Store, Track};
 use crate::track::{self, Found};
-use crate::{theme, u};
+use crate::{design, theme, u, ui};
 use gpui::{
     AnyElement, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, rgb,
@@ -285,12 +284,30 @@ impl Tracking {
     }
 
     fn linked(&self, t: Track, cx: &mut Context<Self>) -> AnyElement {
+        let r = design::resolved();
         let id = |name: &str, i: i64| SharedString::from(format!("{name}-{}-{i}", t.tracker));
+        let status_label = track::statuses(t.tracker)
+            .into_iter()
+            .find(|(v, _)| *v == t.status)
+            .map(|(_, l)| l)
+            .unwrap_or("Reading");
         let statuses = track::statuses(t.tracker).into_iter().map(|(value, label)| {
             let t = t.clone();
-            chip(id("status", value), label, t.status == value).on_click(cx.listener(move |this, _, _, cx| this.change(t.clone(), |t| t.status = value, cx)))
+            ui::filter_chip_compact(id("status", value), label, t.status == value)
+                .on_click(cx.listener(move |this, _, _, cx| this.change(t.clone(), |t| t.status = value, cx)))
         });
         let scale = self.score_scale(t.tracker, cx);
+        let score_summary = if t.score > 0. {
+            match &scale {
+                track::ScoreScale::Chips(opts) => {
+                    let sel = scale.selected_chip(t.tracker, t.score);
+                    opts.get(sel).map(|(l, _)| l.replace(" ★", "/5")).unwrap_or_else(|| format!("{:.1}", t.score))
+                }
+                track::ScoreScale::Range { max, .. } => format!("{} / {}", scale.format_range(t.score), *max as i64),
+            }
+        } else {
+            "Unrated".into()
+        };
         let score_picker: AnyElement = match &scale {
             track::ScoreScale::Chips(opts) => {
                 let selected = scale.selected_chip(t.tracker, t.score);
@@ -298,7 +315,7 @@ impl Tracking {
                     let t = t.clone();
                     let on = selected == i;
                     let base = if let Some(num) = label.strip_suffix(" ★") {
-                        chip(id("score", i as i64), num, on)
+                        ui::filter_chip_compact(id("score", i as i64), num, on)
                             .gap(u(4.))
                             .child(
                                 gpui::svg()
@@ -308,7 +325,7 @@ impl Tracking {
                                     .text_color(rgb(if on { theme::accent_text() } else { theme::faint() })),
                             )
                     } else {
-                        chip(id("score", i as i64), label, on)
+                        ui::filter_chip_compact(id("score", i as i64), label, on)
                     };
                     base.on_click(cx.listener(move |this, _, _, cx| this.change(t.clone(), |t| t.score = value, cx)))
                 });
@@ -318,21 +335,21 @@ impl Tracking {
                 let max = *max as i64;
                 let score_step = |name: &'static str, label: &'static str, dir: i32, t: &Track| {
                     let (t, scale) = (t.clone(), scale.clone());
-                    small_button(id(name, 0), label, false)
+                    ui::action_button_compact(id(name, 0), label, ui::ButtonTone::Secondary)
                         .on_click(cx.listener(move |this, _, _, cx| this.change(t.clone(), |t| t.score = scale.step_range(t.score, dir), cx)))
                 };
                 let clear = (t.score > 0.).then(|| {
                     let t = t.clone();
-                    small_button(id("score-clear", 0), "Clear", false)
+                    ui::action_button_compact(id("score-clear", 0), "Clear", ui::ButtonTone::Ghost)
                         .on_click(cx.listener(move |this, _, _, cx| this.change(t.clone(), |t| t.score = 0., cx)))
                 });
                 div()
                     .flex()
                     .items_center()
-                    .gap_3()
+                    .gap(u(8.))
                     .child(score_step("score-less", "−", -1, &t))
-                    .children(self.scores.get(&t.tracker).map(|(i, _)| div().w(u(72.)).font_family(crate::fonts::mono()).text_size(u(14.)).child(i.clone())))
-                    .child(div().font_family(crate::fonts::mono()).text_size(u(14.)).child(format!("/ {max}")))
+                    .children(self.scores.get(&t.tracker).map(|(i, _)| div().w(u(72.)).font_family(crate::fonts::mono()).text_size(u(13.5)).child(i.clone())))
+                    .child(div().font_family(crate::fonts::mono()).text_size(u(13.)).text_color(rgb(theme::muted())).child(format!("/ {max}")))
                     .child(score_step("score-more", "+", 1, &t))
                     .children(clear)
                     .into_any_element()
@@ -341,58 +358,78 @@ impl Tracking {
         let total = if t.total > 0 { t.total.to_string() } else { "?".into() };
         let step = |name: &'static str, label: &'static str, by: i64, t: &Track| {
             let t = t.clone();
-            small_button(id(name, 0), label, false).on_click(cx.listener(move |this, _, _, cx| {
+            ui::action_button_compact(id(name, 0), label, ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
                 this.change(t.clone(), |t| t.last_read = (t.last_read as i64 + by).max(0) as f32, cx)
             }))
         };
         let (url, tracker) = (t.url.clone(), t.tracker);
-        let label = |s: &'static str| div().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child(s);
-        div()
-            .flex()
-            .flex_col()
-            .gap(u(12.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        div()
-                            .id(id("open", 0))
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .cursor_pointer()
-                            .hover(|s| s.underline())
-                            .child(t.title.clone())
-                            .on_click(move |_, _, cx| cx.open_url(&url)),
-                    )
-                    .child(small_button(id("refresh", 0), "Refresh", false).on_click(cx.listener(move |this, _, _, cx| this.refresh_tracker(tracker, cx))))
-                    .child(small_button(id("change", 0), "Change", false).on_click(cx.listener(move |this, _, _, cx| this.search(tracker, cx))))
-                    .child(small_button(id("remove", 0), "Remove", false).on_click(cx.listener(move |this, _, _, cx| {
-                        // Local only, like Mihon's default. The site keeps its entry.
-                        let key = this.key.clone();
-                        this.store.update(cx, |s, cx| s.put_track(&key, Track { tracker, ..Track::default() }, cx));
-                        crate::sync::run(this.store.clone(), cx);
-                    }))),
-            )
-            .child(label("STATUS"))
-            .child(div().flex().flex_wrap().gap(u(6.)).children(statuses))
-            .child(label("CHAPTERS"))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(step("less", "−", -1, &t))
-                    .children(self.chapters.get(&t.tracker).map(|(i, _)| div().w(u(72.)).font_family(crate::fonts::mono()).text_size(u(14.)).child(i.clone())))
-                    .child(div().font_family(crate::fonts::mono()).text_size(u(14.)).child(format!("/ {total}")))
-                    .child(step("more", "+", 1, &t)),
-            )
-            .child(label("SCORE"))
-            .child(score_picker)
-            .into_any_element()
+        let label = |s: &'static str| div().font_family(crate::fonts::mono()).text_size(u(10.5)).text_color(rgb(theme::faint())).child(s);
+        ui::apply_surface_rim(
+            div()
+                .p(u(12.))
+                .rounded(u(r.radii.card))
+                .bg(rgb(theme::panel_bg()))
+                .flex()
+                .flex_col()
+                .gap(u(10.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(u(6.))
+                        .child(
+                            div()
+                                .id(id("open", 0))
+                                .flex_1()
+                                .min_w(u(100.))
+                                .truncate()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .cursor_pointer()
+                                .hover(|s| s.underline())
+                                .child(t.title.clone())
+                                .on_click(move |_, _, cx| cx.open_url(&url)),
+                        )
+                        .child(ui::status_pill("Synced", ui::StatusTone::Ok))
+                        .child(ui::action_button_compact(id("refresh", 0), "Refresh", ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| this.refresh_tracker(tracker, cx))))
+                        .child(ui::action_button_compact(id("change", 0), "Change", ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| this.search(tracker, cx))))
+                        .child(ui::action_button_compact(id("remove", 0), "Unlink", ui::ButtonTone::Danger).on_click(cx.listener(move |this, _, _, cx| {
+                            // Local only, like Mihon's default. The site keeps its entry.
+                            let key = this.key.clone();
+                            this.store.update(cx, |s, cx| s.put_track(&key, Track { tracker, ..Track::default() }, cx));
+                            crate::sync::run(this.store.clone(), cx);
+                        }))),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(u(6.))
+                        .child(ui::tracker_metric_cell(status_label, ui::StatusTone::Neutral))
+                        .child(ui::tracker_metric_cell(format!("Ch. {} / {total}", t.last_read as i64), ui::StatusTone::Accent))
+                        .child(ui::tracker_metric_cell(
+                            score_summary,
+                            if t.score > 0. { ui::StatusTone::Warn } else { ui::StatusTone::Neutral },
+                        )),
+                )
+                .child(label("STATUS"))
+                .child(div().flex().flex_wrap().gap(u(6.)).children(statuses))
+                .child(label("CHAPTERS"))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(u(8.))
+                        .child(step("less", "−", -1, &t))
+                        .children(self.chapters.get(&t.tracker).map(|(i, _)| div().w(u(72.)).font_family(crate::fonts::mono()).text_size(u(13.5)).child(i.clone())))
+                        .child(div().font_family(crate::fonts::mono()).text_size(u(13.)).text_color(rgb(theme::muted())).child(format!("/ {total}")))
+                        .child(step("more", "+", 1, &t)),
+                )
+                .child(label("SCORE"))
+                .child(score_picker),
+            &r,
+        )
+        .into_any_element()
     }
 
     fn results(&mut self, tracker: i64, cx: &mut Context<Self>) -> AnyElement {
@@ -437,7 +474,7 @@ impl Tracking {
                     .items_center()
                     .gap_2()
                     .child(div().flex_1().min_w_0().child(self.query.clone()))
-                    .child(small_button(SharedString::from(format!("cancel-{tracker}")), "Cancel", false).on_click(cx.listener(|this, _, _, cx| {
+                    .child(ui::action_button_compact(SharedString::from(format!("cancel-{tracker}")), "Cancel", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                         this.searching = None;
                         this.results.clear();
                         this.status = "".into();
@@ -468,8 +505,7 @@ impl Render for Tracking {
                 } else if let Some(t) = self.track(tracker, cx) {
                     self.linked(t, cx)
                 } else if signed_in {
-                    small_button(SharedString::from(format!("find-{tracker}")), "", true)
-                        .child(format!("Find on {}", track::name(tracker)))
+                    ui::action_button_compact(SharedString::from(format!("find-{tracker}")), format!("Find on {}", track::name(tracker)), ui::ButtonTone::AccentText)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let title = this.title.clone();
                             this.query.update(cx, |i, cx| i.set_text(title, cx));
@@ -520,7 +556,7 @@ impl Render for Tracking {
                     .flex()
                     .items_center()
                     .child(div().flex_1().min_w_0().truncate().text_size(u(17.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).child("Tracking"))
-                    .child(small_button("tracking-close", "Close", false).on_click(cx.listener(|_, _, _, cx| cx.emit(Close)))),
+                    .child(ui::action_button_compact("tracking-close", "Close", ui::ButtonTone::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(Close)))),
             )
             .child(
                 div()

@@ -6,7 +6,6 @@ pub mod forecast;
 use options::{Filters, Group, autocomplete_library_query, matches_smart_query_ov, series_genres, tag_priority_score};
 use crate::store::LibraryOptions;
 use crate::browse::OpenManga;
-use crate::catalog::{chip, small_button};
 use crate::covers::{CARD_H, CARD_W, Covers, Fetch, cover, cover_with_downloads, download_icon, grid};
 use crate::images::ImageCache;
 use crate::input::{InputEvent, TextInput};
@@ -1272,13 +1271,13 @@ impl Library {
             .gap(u(6.))
             .when(busy, |d| {
                 d.child(
-                    small_button("upd-stop", "Stop", true)
+                    crate::ui::action_button_compact("upd-stop", "Stop", crate::ui::ButtonTone::Primary)
                         .on_click(cx.listener(|this, _, _, cx| this.cancel_updates(cx))),
                 )
             })
             .when(!busy, |d| {
                 d.child(
-                    small_button("upd-menu-btn", "Update", open)
+                    crate::ui::action_button_compact("upd-menu-btn", "Update", if open { crate::ui::ButtonTone::AccentText } else { crate::ui::ButtonTone::Secondary })
                         .gap(u(4.))
                         .child(
                             gpui::svg()
@@ -1880,26 +1879,39 @@ impl Library {
         let message = self.errors.messages.get(&key).cloned().unwrap_or_default();
         let retry_key = key.clone();
         let busy = self.checking.is_some();
-        div().h(u(142.)).py(u(10.)).border_b_1().border_color(rgb(theme::rule()))
-            .flex().flex_col().gap(u(4.))
+        let r = crate::design::resolved();
+        crate::ui::apply_row_rail(
+            div()
+                .id(("err-row", i))
+                .h(u(142.))
+                .py(u(10.))
+                .px(u(8.))
+                .border_b_1()
+                .border_color(rgb(theme::rule()))
+                .flex()
+                .flex_col()
+                .gap(u(4.)),
+            crate::ui::RowRail::Failed,
+            &r,
+        )
             .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(s.title().to_string()))
             .child(div().truncate().text_size(u(12.)).text_color(rgb(theme::muted())).child(s.source_name.clone()))
-            .child(div().id(("failure", i)).text_size(u(13.)).line_height(u(17.)).line_clamp(2)
+            .child(div().id(("failure", i)).text_size(u(13.)).line_height(u(17.)).line_clamp(2).text_color(rgb(theme::danger_text()))
                 .child(message.clone()).tooltip(move |_, cx| cx.new(|_| crate::Tip(message.clone().into())).into()))
             .child(div().mt_auto().flex().gap(u(6.))
-                .child(small_button(("retry-update", i), "Retry", true).when(busy, |d| d.opacity(0.45))
+                .child(crate::ui::action_button_compact(("retry-update", i), "Retry", crate::ui::ButtonTone::Primary).when(busy, |d| d.opacity(0.45))
                     .on_click(cx.listener(move |this, _, _, cx| this.check_targets(Some([retry_key.clone()].into()), cx))))
-                .child(small_button(("move-update", i), "Migrate", false).on_click(cx.listener(move |this, _, _, cx| {
+                .child(crate::ui::action_button_compact(("move-update", i), "Migrate", crate::ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
                     this.close_errors(cx);
                     if let Some(series) = this.store.read(cx).get(&key.0, &key.1).cloned() {
                         cx.emit(BulkMigrate(vec![series]));
                     }
                 })))
-                .child(small_button(("open-update", i), "Open", false).on_click(cx.listener(move |this, _, _, cx| {
+                .child(crate::ui::action_button_compact(("open-update", i), "Open", crate::ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
                     this.close_errors(cx);
                     this.open(i, cx);
                 })))
-                .child(small_button(("clear-update", i), "Clear", false).on_click(cx.listener(move |this, _, _, cx| {
+                .child(crate::ui::action_button_compact(("clear-update", i), "Clear", crate::ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
                     this.errors.messages.remove(&this.key_of(i));
                     this.errors_dirty = true;
                     cx.notify();
@@ -1914,21 +1926,21 @@ impl Library {
         let rows = self.error_rows.clone();
         let empty = rows.is_empty();
         let busy = self.checking.is_some();
-        let drawer = div().id("error-drawer").w(u(460.)).max_w_full().h_full().bg(rgb(theme::surface()))
-            .shadow_lg().p(u(20.)).flex().flex_col().gap(u(16.))
+        let drawer = crate::ui::drawer_shell("error-drawer", 460.)
+            .p(u(20.)).gap(u(16.))
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(div().flex().items_center().justify_between()
                 .child(div().font_weight(FontWeight::SEMIBOLD).text_size(u(18.)).child("Library update errors"))
-                .child(small_button("close-errors", "Close", false).on_click(cx.listener(|this, _, _, cx| {
+                .child(crate::ui::action_button_compact("close-errors", "Close", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                     this.close_errors(cx);
                 }))))
             .when(!empty, |d| d.child(div().flex().gap(u(8.))
-                .child(small_button("retry-errors", "Retry all", true).when(busy, |d| d.opacity(0.45))
+                .child(crate::ui::action_button_compact("retry-errors", "Retry all", crate::ui::ButtonTone::Primary).when(busy, |d| d.opacity(0.45))
                     .on_click(cx.listener(|this, _, _, cx| {
                         let keys = this.error_rows.iter().map(|&i| this.key_of(i)).collect();
                         this.check_targets(Some(keys), cx);
                     })))
-                .child(small_button("clear-errors", "Clear all", false).on_click(cx.listener(|this, _, _, cx| {
+                .child(crate::ui::action_button_compact("clear-errors", "Clear all", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                     this.errors.messages.clear();
                     this.errors_dirty = true;
                     cx.notify();
@@ -2049,7 +2061,7 @@ impl Library {
                                             (UpdatesFilter::Downloaded, "Downloaded"),
                                             (UpdatesFilter::Bookmarked, "Bookmarked"),
                                         ].into_iter().enumerate().map(|(i, (f, label))| {
-                                            chip(SharedString::from(format!("upd-f-{label}")), label, self.updates_filter == f).on_click(cx.listener(move |this, _, _, cx| {
+                                            crate::ui::filter_chip(SharedString::from(format!("upd-f-{label}")), label, self.updates_filter == f).on_click(cx.listener(move |this, _, _, cx| {
                                                 this.updates_switch.pick(i);
                                                 this.updates_filter = f;
                                                 this.relayout = true;
@@ -2095,11 +2107,11 @@ impl Library {
                             .gap(u(8.))
                             .child(div().w(u(220.)).max_w_full().child(self.search.clone()))
                             .when(!self.shown.is_empty(), |d| {
-                                d.child(small_button("lib-random", "Random", false).on_click(cx.listener(|this, _, _, cx| this.open_random(cx))))
+                                d.child(crate::ui::action_button("lib-random", "Random", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.open_random(cx))))
                             })
                             .when(self.library_len > 0, |d| {
                                 d.child(
-                                    small_button("lib-select", if self.bulk_mode { "Done" } else { "Select" }, self.bulk_mode)
+                                    crate::ui::action_button("lib-select", if self.bulk_mode { "Done" } else { "Select" }, if self.bulk_mode { crate::ui::ButtonTone::AccentText } else { crate::ui::ButtonTone::Secondary })
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             if this.bulk_mode {
                                                 this.clear_bulk(cx);
@@ -2218,25 +2230,19 @@ impl Library {
                 let s = &self.series[ix];
                 let p = s.progress.clone().unwrap_or_else(|| unreachable!());
                 let page = if p.pages == 0 { 0. } else { ((p.page + 1) as f32 / p.pages as f32).min(1.) };
-                div()
-                    .id(("shelf", ix))
+                let r = crate::design::resolved();
+                crate::ui::continue_card_frame(("shelf", ix), &r)
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(ix, ev.position, cx)))
                     .group("shelf-card")
                     .w(u(w))
-                    .flex_none()
-                    .flex()
-                    .gap(u(14.))
-                    .p(u(12.))
-                    .rounded(u(12.))
-                    .border_1()
-                    .border_color(rgb(theme::line()))
-                    .bg(rgb(theme::surface()))
                     .cursor_pointer()
                     .hover(|d| d.bg(rgb(theme::hover())))
                     .child(
                         div()
                             .id(("shelf-cover", ix))
                             .flex_none()
+                            .rounded(u(r.radii.ctrl))
+                            .overflow_hidden()
                             .child(cover(image, s.title(), 74., 106., 0))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.open(ix, cx);
@@ -2261,7 +2267,7 @@ impl Library {
                                                 .id(("shelf-title", ix))
                                                 .self_start()
                                                 .max_w_full()
-                                                .text_size(u(15.))
+                                                .text_size(u(14.5))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .truncate()
                                                 .child(s.title().to_string())
@@ -2286,7 +2292,7 @@ impl Library {
                             )
                             .child(
                                 div()
-                                    .text_size(u(13.))
+                                    .text_size(u(12.5))
                                     .text_color(rgb(theme::muted()))
                                     .truncate()
                                     .child(if p.pages > 0 {
@@ -2296,11 +2302,7 @@ impl Library {
                                     }),
                             )
                             .child(div().flex_1())
-                            .child(
-                                div().h(u(3.)).rounded(u(2.)).bg(rgb(theme::line())).child(
-                                    div().h_full().rounded(u(2.)).w(relative(page)).bg(rgb(theme::accent())),
-                                ),
-                            )
+                            .child(crate::ui::progress_bar(page, theme::accent()))
                             .child(
                                 div()
                                     .flex()
@@ -2308,9 +2310,8 @@ impl Library {
                                     .gap_2()
                                     .font_family(crate::fonts::mono())
                                     .text_size(u(11.))
-                                    .text_color(rgb(theme::faint()))
-                                    .child(div().truncate().child(s.source_name.clone()))
-                                    .child(div().flex_none().child(ago(p.at, now_ms()))),
+                                    .child(div().truncate().text_color(rgb(theme::accent_text())).child(s.source_name.clone()))
+                                    .child(div().flex_none().text_color(rgb(theme::faint())).child(ago(p.at, now_ms()))),
                             ),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| this.resume(ix, None, cx)))
@@ -2457,9 +2458,7 @@ impl Library {
             .children(tabs)
             .children(smart_tabs)
             .child(
-                chip("cat-smart-add", "+ Smart", self.smart_open)
-                    .h(u(30.))
-                    .rounded(u(15.))
+                crate::ui::filter_chip("cat-smart-add", "+ Smart", self.smart_open)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.smart_err.clear();
                         this.smart_open = true;
@@ -2468,9 +2467,7 @@ impl Library {
             )
             .when(has_hidden, |d| {
                 d.child(
-                    chip("cat-hidden-toggle", if self.show_hidden_cats { "Hide hidden" } else { "Show hidden" }, self.show_hidden_cats)
-                        .h(u(30.))
-                        .rounded(u(15.))
+                    crate::ui::filter_chip("cat-hidden-toggle", if self.show_hidden_cats { "Hide hidden" } else { "Show hidden" }, self.show_hidden_cats)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.toggle_hidden_cats(Some(window), cx);
                         })),
@@ -2492,21 +2489,19 @@ impl Library {
                 self.dial.update(cx, |d, _| d.set(labels, at));
             }
             let hidden_btn = has_hidden.then(|| {
-                chip("cat-hidden-dial", if self.show_hidden_cats { "Hidden: shown" } else { "Hidden" }, self.show_hidden_cats)
-                    .h(u(32.))
-                    .rounded(u(16.))
+                crate::ui::filter_chip("cat-hidden-dial", if self.show_hidden_cats { "Hidden: shown" } else { "Hidden" }, self.show_hidden_cats)
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_hidden_cats(Some(window), cx)))
             });
             div().flex().items_center().gap(u(8.)).child(self.dial.clone()).children(hidden_btn).into_any_element()
         };
         let quick = [Filter::All, Filter::New, Filter::Done].map(|f| {
             let on = self.filter.state(f) != 0;
-            chip(SharedString::from(format!("qf-{}", f.key())), self.filter.label(f), on)
+            crate::ui::filter_chip(SharedString::from(format!("qf-{}", f.key())), self.filter.label(f), on)
                 .on_click(cx.listener(move |this, _, _, cx| this.set_filter(f, cx)))
         });
         let dupe_count = self.dupe_count;
         let dupe_chip = (dupe_count > 0 || self.show_dupes).then(|| {
-            chip("qf-dupes", format!("Duplicates · {dupe_count}"), self.show_dupes)
+            crate::ui::filter_chip("qf-dupes", format!("Duplicates · {dupe_count}"), self.show_dupes)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.show_dupes = !this.show_dupes;
                     this.relayout = true;
@@ -2523,7 +2518,7 @@ impl Library {
             .child(div().flex().flex_wrap().items_center().gap(u(8.))
                 .child(div().flex_1().min_w(u(280.)).child(self.group_bar(cx)))
                 .when(self.category.is_some(), |d| {
-                    d.child(small_button("update-shelf", "Update shelf", false).on_click(cx.listener(|this, _, _, cx| {
+                    d.child(crate::ui::action_button("update-shelf", "Update shelf", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                         let Some(cat) = this.category else { return };
                         let keys: BTreeSet<SeriesKey> = this.series[..this.library_len]
                             .iter()
@@ -2536,10 +2531,10 @@ impl Library {
                     })))
                 })
                 .child(self.upcoming(cx))
-                .child(small_button("batch-add", "Batch add", false).on_click(cx.listener(|this, _, window, cx| {
+                .child(crate::ui::action_button("batch-add", "Batch add", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, window, cx| {
                     this.open_batch_add(window, cx);
                 })))
-                .child(small_button("by-source", "Migrate", false).on_click(cx.listener(|this, _, _, cx| {
+                .child(crate::ui::action_button("by-source", "Migrate", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                     this.panels.migration = true;
                     cx.notify();
                 }))))
@@ -2556,7 +2551,7 @@ impl Library {
                     .children(dupe_chip)
                     .child(self.filter_menu(cx))
                     .when(self.filter.active().next().is_some() || !self.query.is_empty(), |d| {
-                        d.child(small_button("lib-reset-filters", "Reset", false).h(u(crate::ui::CHIP_H)).on_click(cx.listener(|this, _, _, cx| {
+                        d.child(crate::ui::action_button_compact("lib-reset-filters", "Reset", crate::ui::ButtonTone::Ghost).h(u(crate::ui::CHIP_H)).on_click(cx.listener(|this, _, _, cx| {
                             this.filter = Filters::parse("");
                             this.query.clear();
                             this.search.update(cx, |i, cx| i.clear(cx));
@@ -2947,7 +2942,7 @@ impl Library {
                     .child(div().font_family(crate::fonts::mono()).text_size(u(10.5)).text_color(rgb(theme::faint())).child("LAYOUT"))
                     .child(
                         div().flex().flex_wrap().gap(u(4.)).children(Display::ALL.map(|d| {
-                            chip(SharedString::from(format!("disp-{}", d.key())), d.label(), d == current)
+                            crate::ui::filter_chip_compact(SharedString::from(format!("disp-{}", d.key())), d.label(), d == current)
                                 .on_click(cx.listener(move |this, _, _, cx| this.set_display(d, cx)))
                         })),
                     ),
@@ -2961,7 +2956,7 @@ impl Library {
                         .child(div().font_family(crate::fonts::mono()).text_size(u(10.5)).text_color(rgb(theme::faint())).child("CARD SIZE"))
                         .child(
                             div().flex().flex_wrap().gap(u(4.)).children(CardSize::ALL.map(|sz| {
-                                chip(SharedString::from(format!("cs-{}", sz.key())), sz.label(), sz == size_now)
+                                crate::ui::filter_chip_compact(SharedString::from(format!("cs-{}", sz.key())), sz.label(), sz == size_now)
                                     .on_click(cx.listener(move |this, _, _, cx| this.set_card_size(sz, cx)))
                             })),
                         ),
@@ -2981,23 +2976,23 @@ impl Library {
                             .flex()
                             .flex_wrap()
                             .gap(u(4.))
-                            .child(chip("opt-unread-badge", if unread_badge { "✓ Unread" } else { "Unread" }, unread_badge).on_click(cx.listener(|this, _, _, cx| {
+                            .child(crate::ui::filter_chip_compact("opt-unread-badge", "Unread", unread_badge).on_click(cx.listener(|this, _, _, cx| {
                                 this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.hide_unread_badge = !p.hide_unread_badge));
                                 cx.notify();
                             })))
-                            .child(chip("opt-dl-badge", if dl_badge { "✓ Downloads" } else { "Downloads" }, dl_badge).on_click(cx.listener(|this, _, _, cx| {
+                            .child(crate::ui::filter_chip_compact("opt-dl-badge", "Downloads", dl_badge).on_click(cx.listener(|this, _, _, cx| {
                                 this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.download_badge = !p.download_badge));
                                 cx.notify();
                             })))
-                            .child(chip("opt-src-badge", if src_badge { "✓ Source" } else { "Source" }, src_badge).on_click(cx.listener(|this, _, _, cx| {
+                            .child(crate::ui::filter_chip_compact("opt-src-badge", "Source", src_badge).on_click(cx.listener(|this, _, _, cx| {
                                 this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.show_source_badge = !p.show_source_badge));
                                 cx.notify();
                             })))
-                            .child(chip("opt-lang-badge", if lang_badge { "✓ Lang" } else { "Lang" }, lang_badge).on_click(cx.listener(|this, _, _, cx| {
+                            .child(crate::ui::filter_chip_compact("opt-lang-badge", "Lang", lang_badge).on_click(cx.listener(|this, _, _, cx| {
                                 this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.show_lang_badge = !p.show_lang_badge));
                                 cx.notify();
                             })))
-                            .child(chip("opt-status-badge", if status_badge { "✓ Status" } else { "Status" }, status_badge).on_click(cx.listener(|this, _, _, cx| {
+                            .child(crate::ui::filter_chip_compact("opt-status-badge", "Status", status_badge).on_click(cx.listener(|this, _, _, cx| {
                                 this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.show_status_badge = !p.show_status_badge));
                                 cx.notify();
                             }))),
@@ -3074,13 +3069,13 @@ impl Library {
                 .child(
                     crate::ui::bulk_dock("bulk-bar")
                         .child(div().px(u(6.)).font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(theme::accent_text())).child(format!("{n} selected")))
-                        .child(small_button("bulk-all", "Select all", false).on_click(cx.listener(|this, _, _, cx| {
+                        .child(crate::ui::action_button_compact("bulk-all", "Select all", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                             for i in this.shown.clone() {
                                 this.selected.insert(this.key_of(i));
                             }
                             cx.notify();
                         })))
-                        .child(small_button("bulk-invert", "Invert", false).on_click(cx.listener(|this, _, _, cx| {
+                        .child(crate::ui::action_button_compact("bulk-invert", "Invert", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                             for i in this.shown.clone() {
                                 let k = this.key_of(i);
                                 if !this.selected.remove(&k) {
@@ -3090,12 +3085,12 @@ impl Library {
                             cx.notify();
                         })))
                         .when(has_sel, |d| {
-                            d.child(small_button("bulk-read", "Mark read", false).on_click(cx.listener(|this, _, _, cx| this.bulk_mark(true, cx))))
-                                .child(small_button("bulk-unread", "Mark unread", false).on_click(cx.listener(|this, _, _, cx| this.bulk_mark(false, cx))))
-                                .child(small_button("bulk-dl", "Download", false).on_click(cx.listener(|this, _, _, cx| this.bulk_download(cx))))
+                            d.child(crate::ui::action_button_compact("bulk-read", "Mark read", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.bulk_mark(true, cx))))
+                                .child(crate::ui::action_button_compact("bulk-unread", "Mark unread", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.bulk_mark(false, cx))))
+                                .child(crate::ui::action_button_compact("bulk-dl", "Download", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.bulk_download(cx))))
                                 .child({
                                     let armed = self.bulk_confirm == Some("del-dl");
-                                    small_button("bulk-del-dl", if armed { "Confirm del dl?" } else { "Delete dl" }, armed).on_click(cx.listener(|this, _, _, cx| {
+                                    crate::ui::confirm_button_compact("bulk-del-dl", "Delete dl", "Confirm del dl?", armed).on_click(cx.listener(|this, _, _, cx| {
                                         if this.bulk_confirm != Some("del-dl") {
                                             this.bulk_confirm = Some("del-dl");
                                             cx.notify();
@@ -3107,7 +3102,7 @@ impl Library {
                                 })
                                 .child({
                                     let armed = self.bulk_confirm == Some("reset-info");
-                                    small_button("bulk-reset-info", if armed { "Confirm reset?" } else { "Reset info" }, armed).on_click(cx.listener(|this, _, _, cx| {
+                                    crate::ui::confirm_button_compact("bulk-reset-info", "Reset info", "Confirm reset?", armed).on_click(cx.listener(|this, _, _, cx| {
                                         if this.bulk_confirm != Some("reset-info") {
                                             this.bulk_confirm = Some("reset-info");
                                             cx.notify();
@@ -3117,11 +3112,11 @@ impl Library {
                                         this.bulk_reset_info(cx);
                                     }))
                                 })
-                                .child(small_button("bulk-upd", "Update", false).on_click(cx.listener(|this, _, _, cx| this.bulk_update(cx))))
-                                .child(small_button("bulk-mig", "Migrate", false).on_click(cx.listener(|this, _, _, cx| this.bulk_migrate(cx))))
+                                .child(crate::ui::action_button_compact("bulk-upd", "Update", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.bulk_update(cx))))
+                                .child(crate::ui::action_button_compact("bulk-mig", "Migrate", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.bulk_migrate(cx))))
                                 .when(n >= 2, |d| {
                                     let armed = self.bulk_confirm == Some("merge");
-                                    d.child(small_button("bulk-merge", if armed { "Confirm merge?" } else { "Merge" }, armed).on_click(cx.listener(|this, _, _, cx| {
+                                    d.child(crate::ui::confirm_button_compact("bulk-merge", "Merge", "Confirm merge?", armed).on_click(cx.listener(|this, _, _, cx| {
                                         if this.bulk_confirm != Some("merge") {
                                             this.bulk_confirm = Some("merge");
                                             cx.notify();
@@ -3132,14 +3127,14 @@ impl Library {
                                     })))
                                 })
                                 .when(has_cats, |d| {
-                                    d.child(small_button("bulk-cats", "Categories", self.bulk_cat_open).on_click(cx.listener(|this, _, _, cx| {
+                                    d.child(crate::ui::action_button_compact("bulk-cats", "Categories", if self.bulk_cat_open { crate::ui::ButtonTone::AccentText } else { crate::ui::ButtonTone::Secondary }).on_click(cx.listener(|this, _, _, cx| {
                                         this.bulk_cat_open = !this.bulk_cat_open;
                                         cx.notify();
                                     })))
                                 })
                                 .child({
                                     let armed = self.bulk_confirm == Some("remove");
-                                    small_button("bulk-rm", if armed { "Confirm remove?" } else { "Remove" }, true).on_click(cx.listener(|this, _, _, cx| {
+                                    crate::ui::confirm_button_compact("bulk-rm", "Remove", "Confirm remove?", armed).on_click(cx.listener(|this, _, _, cx| {
                                         if this.bulk_confirm != Some("remove") {
                                             this.bulk_confirm = Some("remove");
                                             cx.notify();
@@ -3150,7 +3145,7 @@ impl Library {
                                     }))
                                 })
                         })
-                        .child(small_button("bulk-cancel", "Done", false).on_click(cx.listener(|this, _, _, cx| this.clear_bulk(cx))))
+                        .child(crate::ui::action_button_compact("bulk-cancel", "Done", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.clear_bulk(cx))))
                         .children(cat_menu),
                 )
                 .into_any_element(),
@@ -3321,16 +3316,15 @@ impl Library {
             Some(6) => Some("HIATUS"),
             _ => None,
         };
-        let sub = match count {
-            _ if st.caught_up => format!("Caught up · {source_name}"),
-            0 => source_name.clone(),
-            n => format!("{n} {word} · {source_name}"),
-        };
-        let card_h = self.card_w * display.aspect();
-        let base_cover = cover_with_downloads(image, &title, self.card_w, card_h, cover_badge, on_disk, show_source);
+        let r = crate::design::resolved();
+        let framed = matches!(r.families.cards, crate::design::Variant::B | crate::design::Variant::D);
+        let cover_w = if framed { (self.card_w - 12.).max(40.) } else { self.card_w };
+        let card_h = cover_w * display.aspect();
+        let base_cover = cover_with_downloads(image, &title, cover_w, card_h, cover_badge, on_disk, show_source);
+        let art_rad = if framed { r.radii.ctrl } else { r.radii.card };
         let art = div()
             .relative()
-            .rounded(u(4.))
+            .rounded(u(art_rad))
             .overflow_hidden()
             .when(selected, |d| d.border_2().border_color(rgb(theme::accent())))
             .child(card_cover(base_cover, st.read_fraction, st.caught_up, display == Display::Cover, show_source && (cover_badge > 0 || on_disk > 0)))
@@ -3346,10 +3340,10 @@ impl Library {
                         .flex_wrap()
                         .gap(u(4.))
                         .when_some(show_lang.then_some(lang_code).flatten(), |d, l| {
-                            d.child(div().px(u(5.)).py(u(2.)).rounded(u(4.)).bg(theme::with_alpha(theme::surface(), 0xDD)).font_family(crate::fonts::mono()).text_size(u(9.5)).text_color(rgb(theme::accent_text())).child(l.to_uppercase()))
+                            d.child(div().px(u(5.)).py(u(2.)).rounded(u(r.status_badge_radius)).bg(theme::with_alpha(theme::surface(), 0xDD)).font_family(crate::fonts::mono()).text_size(u(9.5)).text_color(rgb(theme::accent_text())).child(l.to_uppercase()))
                         })
                         .when_some(show_status.then_some(status_lbl).flatten(), |d, st_l| {
-                            d.child(div().px(u(5.)).py(u(2.)).rounded(u(4.)).bg(theme::with_alpha(theme::surface(), 0xDD)).font_family(crate::fonts::mono()).text_size(u(9.)).text_color(rgb(theme::muted())).child(st_l))
+                            d.child(div().px(u(5.)).py(u(2.)).rounded(u(r.status_badge_radius)).bg(theme::with_alpha(theme::surface(), 0xDD)).font_family(crate::fonts::mono()).text_size(u(9.)).text_color(rgb(theme::muted())).child(st_l))
                         }),
                 )
             })
@@ -3391,17 +3385,35 @@ impl Library {
             .when(bulk, |d| {
                 d.child(div().absolute().bottom(u(8.)).right(u(8.)).child(select_box(selected)))
             });
-        div()
-            .id(("lib", i))
+        crate::ui::series_card_frame(("lib", i), &r)
             .w(u(self.card_w))
-            .flex()
-            .flex_col()
-            .gap_2()
             .cursor_pointer()
+            .when(framed, |d| d.hover(|s| s.bg(rgb(theme::hover()))))
             .child(art)
             .when(display == Display::Comfortable, |d| {
-                d.child(div().h(u(36.)).text_size(u(13.5)).line_height(u(18.)).font_weight(FontWeight::MEDIUM).line_clamp(2).text_ellipsis().child(title))
-                    .when(!self.cards.hide_subtitle, |d| d.child(div().mt(u(-4.)).text_size(u(12.)).text_color(rgb(theme::faint())).truncate().child(sub)))
+                d.child(div().px(u(if framed { 2. } else { 0. })).h(u(36.)).text_size(u(13.5)).line_height(u(18.)).font_weight(FontWeight::MEDIUM).line_clamp(2).text_ellipsis().child(title))
+                    .when(!self.cards.hide_subtitle, |d| {
+                        let meta_left = if st.caught_up {
+                            "Caught up".to_string()
+                        } else if count > 0 {
+                            format!("{count} {word}")
+                        } else {
+                            "Up to date".to_string()
+                        };
+                        d.child(
+                            div()
+                                .px(u(if framed { 2. } else { 0. }))
+                                .mt(u(-2.))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(u(6.))
+                                .font_family(crate::fonts::mono())
+                                .text_size(u(11.))
+                                .child(div().flex_none().text_color(rgb(theme::muted())).child(meta_left))
+                                .child(div().min_w_0().truncate().text_color(rgb(theme::accent_text())).child(source_name)),
+                        )
+                    })
             })
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                 if !this.bulk_mode {
@@ -3462,7 +3474,7 @@ impl Library {
                     .child(div().w(u(84.)).flex_none().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child(when))
                     .when(!read, |d| {
                         let ch_url = ch_url.clone();
-                        d.child(small_button(SharedString::from(format!("upd-mk-{u_ix}")), "Read", false).on_click(cx.listener(move |this, _, _, cx| {
+                        d.child(crate::ui::action_button_compact(SharedString::from(format!("upd-mk-{u_ix}")), "Read", crate::ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             let s = &this.series[si];
                             let (src, sname, manga) = (s.source.clone(), s.source_name.clone(), s.manga.clone());
@@ -3471,7 +3483,7 @@ impl Library {
                         })))
                     })
                     .when(source_installed, |d| {
-                        d.child(small_button(SharedString::from(format!("upd-dl-{u_ix}")), "↓", false).on_click(cx.listener(move |this, _, _, cx| {
+                        d.child(crate::ui::action_button_compact(SharedString::from(format!("upd-dl-{u_ix}")), "↓", crate::ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             let s = &this.series[si];
                             let Some(source) = this.registry.read(cx).source(&s.source) else { return };
@@ -3539,7 +3551,7 @@ impl Library {
                             .invisible()
                             .group_hover("gdrop-row", |s| s.visible())
                             .when(!mark_chapters.is_empty(), |d| {
-                                d.child(small_button(SharedString::from(format!("gd-mk-{gi}")), "Mark read", false).on_click(cx.listener(move |this, _, _, cx| {
+                                d.child(crate::ui::action_button_compact(SharedString::from(format!("gd-mk-{gi}")), "Mark read", crate::ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     let s = &this.series[si];
                                     let urls: Vec<String> = mark_chapters.iter().filter_map(|&ci| s.chapters[ci]["url"].as_str().map(str::to_string)).collect();
@@ -3548,7 +3560,7 @@ impl Library {
                                 })))
                             })
                             .when(source_installed, |d| {
-                                d.child(small_button(SharedString::from(format!("gd-dl-{gi}")), "Download all", false).on_click(cx.listener(move |this, _, _, cx| {
+                                d.child(crate::ui::action_button_compact(SharedString::from(format!("gd-dl-{gi}")), "Download all", crate::ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     let s = &this.series[si];
                                     let Some(source) = this.registry.read(cx).source(&s.source) else { return };
@@ -3858,24 +3870,25 @@ fn day_label_from_ymd(ymd: &str, local_day: i64) -> String {
 
 /// A cover with a READING or CAUGHT UP label and a thin progress line along the bottom.
 fn card_cover(cover: AnyElement, read: Option<f32>, caught_up: bool, minimal: bool, below_counts: bool) -> impl IntoElement {
+    let r = crate::design::resolved();
     div().relative().child(cover).when_some(read.or(caught_up.then_some(1.)), |d, f| {
-        let label = if caught_up { "✓ CAUGHT UP" } else { "READING" };
+        let label = if caught_up { "CAUGHT UP" } else { "READING" };
         let pill_bg = if caught_up { theme::with_alpha(theme::surface(), 0xCC) } else { rgb(theme::accent()) };
         let pill_fg = if caught_up { theme::muted() } else { theme::on(theme::accent()) };
-        d.when(caught_up, |d| d.child(div().absolute().inset_0().rounded(u(4.)).bg(theme::with_alpha(theme::bg(), 0x44))))
+        d.when(caught_up, |d| d.child(div().absolute().inset_0().rounded(u(r.radii.ctrl)).bg(theme::with_alpha(theme::bg(), 0x44))))
             .when(!minimal, |d| {
                 d.child(
                     div()
                         .absolute()
                         .top(u(if below_counts { 38. } else { 8. }))
                         .left(u(8.))
-                        .h(u(22.))
-                        .px(u(8.))
-                        .rounded(u(11.))
+                        .h(u(20.))
+                        .px(u(6.))
+                        .rounded(u(r.status_badge_radius))
                         .flex()
                         .items_center()
                         .bg(pill_bg)
-                        .when(caught_up, |b| b.border_1().border_color(theme::with_alpha(theme::line(), 0xAA)))
+                        .when(caught_up, |b| b.border_1().border_color(theme::rim()))
                         .font_family(crate::fonts::mono())
                         .text_size(u(9.5))
                         .text_color(rgb(pill_fg))
@@ -3888,10 +3901,7 @@ fn card_cover(cover: AnyElement, read: Option<f32>, caught_up: bool, minimal: bo
                     .bottom_0()
                     .left_0()
                     .right_0()
-                    .h(u(3.))
-                    .rounded_b(u(4.))
-                    .bg(theme::with_alpha(theme::bg(), 0x80))
-                    .child(div().h_full().w(relative(f)).bg(rgb(theme::accent()))),
+                    .child(crate::ui::progress_bar(f, theme::accent())),
             )
     })
 }
@@ -4451,11 +4461,11 @@ impl Render for Library {
                                 .flex()
                                 .justify_end()
                                 .gap(u(8.))
-                                .child(small_button("smart-cancel", "Close", false).on_click(cx.listener(|this, _, _, cx| {
+                                .child(crate::ui::action_button("smart-cancel", "Close", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                                     this.smart_open = false;
                                     cx.notify();
                                 })))
-                                .child(small_button("smart-save", "Add category", true).on_click(cx.listener(|this, _, _, cx| {
+                                .child(crate::ui::action_button("smart-save", "Add category", crate::ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
                                     let name = this.smart_name.read(cx).text.trim().to_string();
                                     let query = this.smart_query.read(cx).text.trim().to_string();
                                     if name.is_empty() || query.is_empty() {

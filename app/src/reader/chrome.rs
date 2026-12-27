@@ -186,16 +186,93 @@ impl Reader {
         let track = div().relative().child(rail).child(fill_track).children(dots).child(dot_at(active_frac, 13., theme::text())).children(label).child(hit);
         let track = if vertical { track.w(crate::u(20.)).h_full() } else { track.h(crate::u(20.)).w(px(length)) };
         let pad = crate::u(10.);
-        let hover = cx.listener(|this, hovered: &bool, _, cx| {
+        let hover_cb = |this: &mut Self, hovered: &bool, _: &mut Window, cx: &mut Context<Self>| {
             this.chrome_hover = *hovered;
             if *hovered {
                 this.extend_chrome(cx);
             } else {
                 this.auto_scroll_at = Instant::now();
             }
-        });
+        };
         let scrubber_bounds = self.scrubber_bounds.clone();
-        let bar = div()
+        let r = crate::design::resolved();
+        let pill_mode = !vertical;
+        let show_strip_toggle = !vertical && n > 1;
+        let pill_clock = if pill_mode {
+            if self.last_clock.is_empty() {
+                let fmt = self.store.read(cx).prefs().time_format.clone();
+                crate::manga::format_clock(now_ms(), if fmt.is_empty() { "24h" } else { &fmt })
+            } else {
+                self.last_clock.clone()
+            }
+        } else {
+            String::new()
+        };
+        let filmstrip = (!vertical && self.filmstrip_open && n > 1).then(|| {
+            let max_tiles = 18usize;
+            let start = if n <= max_tiles {
+                0
+            } else {
+                local_page.saturating_sub(max_tiles / 2).min(n - max_tiles)
+            };
+            let end = (start + max_tiles).min(n);
+            div()
+                .id("scrubber-filmstrip")
+                .on_hover(cx.listener(hover_cb))
+                .flex()
+                .items_center()
+                .gap(crate::u(4.))
+                .px(crate::u(10.))
+                .py(crate::u(6.))
+                .rounded(crate::u(r.radii.card))
+                .bg(theme::with_alpha(theme::panel_bg(), 0xE6))
+                .shadow_lg()
+                .map(|d| crate::ui::apply_overlay_rim_stateful(d, &r))
+                .children((start..end).map(|li| {
+                    let abs_page = seg.start + li;
+                    let active = li == local_page;
+                    let done = li < local_page;
+                    div()
+                        .id(("filmstrip-tile", li))
+                        .flex_none()
+                        .w(crate::u(20.))
+                        .h(crate::u(28.))
+                        .rounded(crate::u(r.radii.badge))
+                        .cursor_pointer()
+                        .flex()
+                        .items_end()
+                        .justify_center()
+                        .pb(crate::u(2.))
+                        .bg(if active {
+                            theme::wash_rgba(theme::accent())
+                        } else if done {
+                            rgb(theme::hover())
+                        } else {
+                            rgb(theme::surface())
+                        })
+                        .border_1()
+                        .border_color(if active {
+                            rgb(theme::accent())
+                        } else {
+                            theme::rim()
+                        })
+                        .font_family(crate::fonts::mono())
+                        .text_size(crate::u(8.5))
+                        .text_color(rgb(if active { theme::accent_text() } else { theme::faint() }))
+                        .child(format!("{}", li + 1))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.jump_to_page(abs_page, window, cx);
+                            this.show_chrome(Duration::from_secs(3), cx);
+                        }))
+                }))
+        });
+        let bar_bg = if pill_mode {
+            theme::with_alpha(theme::panel_bg(), 0xE6)
+        } else {
+            theme::with_alpha(theme::surface(), 0xD8)
+        };
+        let bar_inner = div()
             .id("scrubber")
             .relative()
             .child(
@@ -210,16 +287,73 @@ impl Reader {
                 .left_0()
                 .size_full(),
             )
-            .on_hover(hover)
+            .on_hover(cx.listener(hover_cb))
             .flex()
-            .p(pad)
-            .rounded(crate::u(20.))
-            .bg(theme::with_alpha(theme::surface(), 0xD8))
-            .child(track);
+            .items_center()
+            .gap(crate::u(10.))
+            .when(pill_mode, |d| d.px(crate::u(14.)).py(crate::u(8.)).rounded(crate::u(r.radii.pill)).shadow_lg())
+            .when(!pill_mode, |d| d.p(pad).rounded(crate::u(20.)))
+            .bg(bar_bg)
+            .map(|d| crate::ui::apply_overlay_rim_stateful(d, &r))
+            .when(pill_mode, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .font_family(crate::fonts::mono())
+                        .text_size(crate::u(11.5))
+                        .text_color(rgb(theme::muted()))
+                        .child(format!("{}/{n}", local_page + 1)),
+                )
+            })
+            .child(track)
+            .when(pill_mode, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .font_family(crate::fonts::mono())
+                        .text_size(crate::u(11.5))
+                        .text_color(rgb(theme::accent_text()))
+                        .child(format!("{:.0}%", self.zoom * 100.)),
+                )
+                .when(!pill_clock.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .font_family(crate::fonts::mono())
+                            .text_size(crate::u(11.))
+                            .text_color(rgb(theme::faint()))
+                            .child(pill_clock),
+                    )
+                })
+                .when(show_strip_toggle, |d| {
+                    d.child(
+                        crate::ui::filter_chip_compact("scrubber-strip-toggle", "Strip", self.filmstrip_open)
+                            .h(crate::u(22.))
+                            .px(crate::u(8.))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.filmstrip_open = !this.filmstrip_open;
+                                this.extend_chrome(cx);
+                                cx.notify();
+                            })),
+                    )
+                })
+            });
         if vertical {
-            bar.absolute().right(crate::u(16.)).top(crate::u(72.) - pad).bottom(crate::u(112.) - pad).into_any_element()
+            bar_inner.absolute().right(crate::u(16.)).top(crate::u(72.) - pad).bottom(crate::u(112.) - pad).into_any_element()
         } else {
-            div().absolute().bottom(crate::u(84.)).left_0().right_0().flex().justify_center().child(bar).into_any_element()
+            div()
+                .absolute()
+                .bottom(crate::u(84.))
+                .left_0()
+                .right_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(crate::u(8.))
+                .children(filmstrip)
+                .child(bar_inner)
+                .into_any_element()
         }
     }
 

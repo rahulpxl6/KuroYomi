@@ -372,17 +372,17 @@ impl Render for Saved {
                                         this.sort = [SortBy::Title, SortBy::Chapters, SortBy::Size][*i];
                                         cx.notify();
                                     })))
-                                    .child(crate::catalog::small_button("saved-open", "Folder", false).on_click(|_, _, _| {
+                                    .child(ui::action_button("saved-open", "Folder", ui::ButtonTone::Secondary).on_click(|_, _, _| {
                                         if let Some(d) = crate::downloads::dir() {
                                             crate::open_folder(&d);
                                         }
                                     }))
                             })
                             .children(has_rows.then(|| {
-                                crate::catalog::small_button("saved-del-read", "Delete read", false).on_click(cx.listener(|this, _, _, cx| this.delete_read(cx)))
+                                ui::action_button("saved-del-read", "Delete read", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.delete_read(cx)))
                             }))
                             .children(has_rows.then(|| {
-                                crate::catalog::small_button("saved-del-all", if confirming { "Click again" } else { "Delete all" }, confirming).on_click(cx.listener(|this, _, _, cx| {
+                                ui::confirm_button("saved-del-all", "Delete all", "Click again", confirming).on_click(cx.listener(|this, _, _, cx| {
                                     if this.confirm_all.take().is_some_and(|t| t.elapsed() <= crate::ui::CONFIRM_FOR) {
                                         this.delete_all(cx);
                                     } else {
@@ -394,7 +394,7 @@ impl Render for Saved {
                     ),
             )
             .children((count == 0 && self.scanned).then(|| {
-                let btn = crate::catalog::small_button("saved-empty-folder", "Open folder", true).on_click(|_, _, _| {
+                let btn = ui::action_button("saved-empty-folder", "Open folder", ui::ButtonTone::AccentText).on_click(|_, _, _| {
                     if let Some(d) = crate::downloads::dir() {
                         crate::open_folder(&d);
                     }

@@ -28,7 +28,7 @@ pub const PANEL_PAD: f32 = 24.;
 pub const TOP_PAD: f32 = 26.;
 
 /// Base 5-tier corner radii (§4D Rule 1; scaled at runtime by `design::resolved().radii`).
-#[allow(dead_code)] // Referenced by L5.1.3b screen migrations.
+#[allow(dead_code)] // Runtime primitives read `design::resolved().radii.*` so `radius_scale` applies live.
 pub const R_BADGE: f32 = 4.;
 #[allow(dead_code)]
 pub const R_BTN: f32 = 6.;
@@ -80,7 +80,6 @@ pub enum ButtonTone {
 }
 
 /// Semantic tone for `status_pill` (`#1 D`).
-#[allow(dead_code)] // Consumed in L5.1.3b composite primitives and screen migrations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatusTone {
     Neutral,
@@ -89,6 +88,16 @@ pub enum StatusTone {
     Warn,
     Danger,
     Info,
+}
+
+/// Left 2px status indicator rail for dense list rows (`#13 D`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowRail {
+    None,
+    Unread,
+    Active,
+    Saved,
+    Failed,
 }
 
 /// Semantic tone for `toast` / `undo_banner` (`#15 D`).
@@ -279,6 +288,42 @@ fn button_colors(tone: ButtonTone) -> (gpui::Rgba, gpui::Rgba, u32, FontWeight) 
 
 /// Standard screen header: `BigShouldersDisplay` ALL-CAPS title with baseline-aligned mono note.
 pub fn page_header(title: &str, note: impl Into<SharedString>) -> Div {
+    let r = design::resolved();
+    let note = note.into();
+    if matches!(r.families.headers, Variant::B | Variant::D) {
+        return div()
+            .flex()
+            .flex_col()
+            .gap(u(2.))
+            .min_w_0()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(u(10.))
+                    .min_w_0()
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_family(fonts::display())
+                            .font_weight(FontWeight::EXTRA_BOLD)
+                            .text_size(u(28.))
+                            .line_height(u(30.))
+                            .child(title.to_uppercase()),
+                    ),
+            )
+            .when(!note.is_empty(), |d| {
+                d.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(fonts::mono())
+                        .text_size(u(12.))
+                        .text_color(rgb(theme::muted()))
+                        .child(note),
+                )
+            });
+    }
     div()
         .flex()
         .items_end()
@@ -300,12 +345,82 @@ pub fn page_header(title: &str, note: impl Into<SharedString>) -> Div {
                 .font_family(fonts::mono())
                 .text_size(u(13.))
                 .text_color(rgb(theme::faint()))
-                .child(note.into()),
+                .child(note),
         )
 }
 
-/// Uppercase monospace section heading with an optional trailing count.
+/// Full-width `#4 D` header bar with optional accent-wash count pill, stacked subtitle, right actions, and hairline.
+pub fn page_header_bar(
+    title: &str,
+    pill_badge: Option<(SharedString, StatusTone)>,
+    subtitle: Option<SharedString>,
+    actions: Vec<AnyElement>,
+) -> Div {
+    let r = design::resolved();
+    let show_rule = matches!(r.families.headers, Variant::A | Variant::D);
+    div()
+        .w_full()
+        .min_w_0()
+        .pb(u(if show_rule { 12. } else { 4. }))
+        .when(show_rule, |d| d.border_b_1().border_color(rgb(theme::rule())))
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(u(12.))
+        .child(
+            div()
+                .flex_1()
+                .min_w(u(180.))
+                .flex()
+                .flex_col()
+                .gap(u(3.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(u(10.))
+                        .child(
+                            div()
+                                .flex_none()
+                                .font_family(fonts::display())
+                                .font_weight(FontWeight::EXTRA_BOLD)
+                                .text_size(u(if r.families.headers == Variant::C { 22. } else { 28. }))
+                                .line_height(u(if r.families.headers == Variant::C { 24. } else { 30. }))
+                                .child(title.to_uppercase()),
+                        )
+                        .when_some(pill_badge, |d, (label, tone)| d.child(status_pill(label, tone))),
+                )
+                .when_some(subtitle.filter(|s| !s.is_empty()), |d, sub| {
+                    d.child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(fonts::mono())
+                            .text_size(u(12.))
+                            .text_color(rgb(theme::muted()))
+                            .child(sub),
+                    )
+                }),
+        )
+        .when(!actions.is_empty(), |d| {
+            d.child(
+                div()
+                    .flex_none()
+                    .max_w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(u(6.))
+                    .children(actions),
+            )
+        })
+}
+
+/// Uppercase monospace section heading with an optional trailing count pill (`#4 D`).
 pub fn section_label(title: impl Into<SharedString>, count: Option<usize>) -> Div {
+    let r = design::resolved();
     let label = title.into().to_uppercase();
     div()
         .flex()
@@ -323,14 +438,25 @@ pub fn section_label(title: impl Into<SharedString>, count: Option<usize>) -> Di
                 .child(label),
         )
         .when_some(count, |d, n| {
-            d.child(
+            d.child(if matches!(r.families.headers, Variant::A | Variant::D) {
+                div()
+                    .flex_none()
+                    .px(u(6.))
+                    .py(u(1.))
+                    .rounded(u(r.inline_count_pill_radius))
+                    .bg(rgb(theme::surface()))
+                    .font_family(fonts::mono())
+                    .text_size(u(10.5))
+                    .text_color(rgb(theme::accent_text()))
+                    .child(n.to_string())
+            } else {
                 div()
                     .flex_none()
                     .font_family(fonts::mono())
                     .text_size(u(11.))
                     .text_color(rgb(theme::faint()))
-                    .child(n.to_string()),
-            )
+                    .child(n.to_string())
+            })
         })
 }
 
@@ -357,7 +483,6 @@ pub fn badge_count(text: impl Into<SharedString>, accent: bool) -> Div {
 }
 
 /// Semantic `4px`-rounded status pill (`#1 D`: `Saved`, `Retry`, `Error`, `Info`, `18+`, `Trusted`).
-#[allow(dead_code)] // Consumed in L5.1.3b composite cards/rows/extensions.
 pub fn status_pill(label: impl Into<SharedString>, tone: StatusTone) -> Div {
     let r = design::resolved();
     let (bg, fg) = match tone {
@@ -383,7 +508,6 @@ pub fn status_pill(label: impl Into<SharedString>, tone: StatusTone) -> Div {
 }
 
 /// Thin `3px` progress bar (`frac` clamped safely to `0.0..=1.0`; `NaN`/`Inf` render empty).
-#[allow(dead_code)] // Consumed in L5.1.3b cards and rows.
 pub fn progress_bar(frac: f32, color: u32) -> Div {
     let r = design::resolved();
     let pct = if frac.is_finite() { frac.clamp(0., 1.) } else { 0. };
@@ -395,6 +519,205 @@ pub fn progress_bar(frac: f32, color: u32) -> Div {
         .bg(rgb(theme::hover()))
         .overflow_hidden()
         .child(div().h_full().w(gpui::relative(pct)).bg(rgb(color)))
+}
+
+/// Applies the `#13 D` `2px` left status rail (and subtle red wash tint for `Failed` rows).
+pub fn apply_row_rail(el: Stateful<Div>, rail: RowRail, r: &ResolvedDesign) -> Stateful<Div> {
+    if !r.row_status_rail {
+        return el.when(rail == RowRail::Failed, |d| d.bg(theme::wash_rgba(theme::danger())));
+    }
+    let color = match rail {
+        RowRail::None => theme::with_alpha(theme::bg(), 0x00),
+        RowRail::Unread | RowRail::Active => rgb(theme::accent()),
+        RowRail::Saved => rgb(theme::success()),
+        RowRail::Failed => rgb(theme::danger()),
+    };
+    el.border_l_2()
+        .border_color(color)
+        .when(rail == RowRail::Failed, |d| d.bg(theme::wash_rgba(theme::danger())))
+}
+
+/// Framed `#10 D` series cover card container (or unframed container for `Current`/`A`/`C`).
+pub fn series_card_frame(id: impl Into<ElementId>, r: &ResolvedDesign) -> Stateful<Div> {
+    let framed = matches!(r.families.cards, Variant::B | Variant::D);
+    let base = div().id(id).flex().flex_col();
+    if framed {
+        apply_overlay_rim_stateful(
+            base.p(u(6.))
+                .rounded(u(r.radii.card))
+                .bg(rgb(theme::surface()))
+                .gap(u(6.)),
+            r,
+        )
+    } else {
+        base.gap(u(8.))
+    }
+}
+
+/// Horizontal Continue Reading card container matching `#10 D`.
+pub fn continue_card_frame(id: impl Into<ElementId>, r: &ResolvedDesign) -> Stateful<Div> {
+    apply_overlay_rim_stateful(
+        div()
+            .id(id)
+            .flex_none()
+            .flex()
+            .gap(u(12.))
+            .p(u(10.))
+            .rounded(u(r.radii.card))
+            .bg(rgb(theme::surface())),
+        r,
+    )
+}
+
+/// Single `#17 D` editorial KPI cell inside a hairline-divided metrics strip.
+pub fn kpi_cell(
+    label: &'static str,
+    value: impl Into<SharedString>,
+    sub: impl Into<SharedString>,
+    delta: Option<(SharedString, StatusTone)>,
+    accent_value: bool,
+) -> Div {
+    let r = design::resolved();
+    let editorial = matches!(r.families.stats, Variant::B | Variant::D);
+    let base = div()
+        .flex_1()
+        .min_w(u(140.))
+        .flex()
+        .flex_col()
+        .gap(u(4.));
+    let inner = base
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(u(6.))
+                .child(
+                    div()
+                        .font_family(fonts::display())
+                        .text_size(u(28.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .line_height(u(30.))
+                        .text_color(rgb(if accent_value { theme::accent_text() } else { theme::text() }))
+                        .child(value.into()),
+                )
+                .when_some(delta, |d, (tag, tone)| d.child(status_pill(tag, tone))),
+        )
+        .child(
+            div()
+                .font_family(fonts::mono())
+                .text_size(u(10.5))
+                .text_color(rgb(theme::muted()))
+                .child(label),
+        )
+        .child(
+            div()
+                .truncate()
+                .text_size(u(11.5))
+                .text_color(rgb(theme::faint()))
+                .child(sub.into()),
+        );
+    if editorial {
+        inner.px(u(14.)).py(u(6.))
+    } else {
+        apply_surface_rim(
+            inner.p(u(14.)).rounded(u(r.radii.card)).bg(rgb(theme::surface())),
+            &r,
+        )
+    }
+}
+
+/// Hairline-divided container wrapping a row of `#17 D` editorial KPI cells.
+pub fn kpi_strip(cells: Vec<Div>) -> Div {
+    let r = design::resolved();
+    if matches!(r.families.stats, Variant::B | Variant::D) {
+        let mut row = div().w_full().flex().flex_wrap().items_stretch().gap(u(4.));
+        for (idx, cell) in cells.into_iter().enumerate() {
+            if idx > 0 {
+                row = row.child(div().w(gpui::px(1.)).my(u(8.)).bg(rgb(theme::rule())));
+            }
+            row = row.child(cell);
+        }
+        return apply_surface_rim(
+            div()
+                .w_full()
+                .p(u(10.))
+                .rounded(u(r.radii.card))
+                .bg(rgb(theme::surface()))
+                .child(row),
+            &r,
+        );
+    }
+    div().w_full().flex().flex_wrap().gap(u(12.)).children(cells)
+}
+
+/// Compact `#20 D` extension / source card frame honoring `V1`–`V6` rim grammar.
+pub fn extension_row_shell(has_update: bool, r: &ResolvedDesign) -> Div {
+    apply_surface_rim(
+        div()
+            .p(u(12.))
+            .rounded(u(r.radii.card))
+            .bg(if has_update {
+                theme::wash_rgba(theme::accent())
+            } else {
+                rgb(theme::surface())
+            }),
+        r,
+    )
+}
+
+/// Tiny `6px` online/error health indicator dot (`#20 D`).
+pub fn health_dot(ok: bool) -> Div {
+    div()
+        .flex_none()
+        .size(u(6.))
+        .rounded_full()
+        .bg(rgb(if ok { theme::success() } else { theme::danger() }))
+}
+
+/// Structured `#21 D` tracker metric pill (`Status`, `48 / 120`, `8.5 / 10`).
+pub fn tracker_metric_cell(label: impl Into<SharedString>, tone: StatusTone) -> Div {
+    let r = design::resolved();
+    let (bg, fg) = match tone {
+        StatusTone::Neutral => (rgb(theme::surface()), theme::body()),
+        StatusTone::Accent => (theme::wash_rgba(theme::accent()), theme::accent_text()),
+        StatusTone::Ok => (theme::wash_rgba(theme::success()), theme::success()),
+        StatusTone::Warn => (theme::wash_rgba(theme::warning()), theme::warning()),
+        StatusTone::Danger => (theme::wash_rgba(theme::danger()), theme::danger_text()),
+        StatusTone::Info => (theme::wash_rgba(theme::info()), theme::info()),
+    };
+    div()
+        .flex_none()
+        .max_w_full()
+        .px(u(8.))
+        .py(u(3.))
+        .rounded(u(r.radii.ctrl))
+        .bg(bg)
+        .font_family(fonts::mono())
+        .text_size(u(11.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(fg))
+        .child(div().min_w_0().truncate().child(label.into()))
+}
+
+/// Calm `#22 D` App Lock card container (`12px`, `panel_bg()`, neutral `V1` rim).
+pub fn app_lock_card(r: &ResolvedDesign) -> Div {
+    apply_surface_rim(
+        div()
+            .relative()
+            .w(u(420.))
+            .max_w_full()
+            .p(u(28.))
+            .rounded(u(r.radii.card))
+            .bg(rgb(theme::panel_bg()))
+            .shadow_lg()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(u(16.)),
+        r,
+    )
 }
 
 /// One-shot command button (`34px` header/toolbar height, crisp `6px` in default `#5 D`).
@@ -420,7 +743,6 @@ pub fn confirm_button(
 }
 
 /// Compact two-step destructive confirm button (`28px`).
-#[allow(dead_code)] // Consumed in L5.1.3b / L5.1.5a destructive confirms.
 pub fn confirm_button_compact(
     id: impl Into<ElementId>,
     idle_label: impl Into<SharedString>,
@@ -482,7 +804,6 @@ fn button_sized(
 }
 
 /// Square icon-only button (`32×32px`, `6px` radius in default `#5 D`).
-#[allow(dead_code)] // Consumed in L5.1.3b toolbars and panels.
 pub fn icon_button(
     id: impl Into<ElementId>,
     icon_path: &'static str,
@@ -780,7 +1101,6 @@ pub fn toggle_switch(id: impl Into<ElementId>, on: bool, label: Option<SharedStr
 }
 
 /// Unified `16×16` rounded checkbox (`#6 A`).
-#[allow(dead_code)] // Consumed in L5.1.3b lists and filter drawers.
 pub fn checkbox(on: bool, state: ControlState) -> Div {
     let r = design::resolved();
     let base = div()
@@ -1006,7 +1326,6 @@ pub fn modal_shell(id: impl Into<ElementId>, width_px: f32) -> Stateful<Div> {
 }
 
 /// Non-blocking right-anchored sheet drawer (`#16 D`).
-#[allow(dead_code)] // Consumed in L5.1.3b / L5.1.6b drawers.
 pub fn drawer_shell(id: impl Into<ElementId>, width_px: f32) -> Stateful<Div> {
     let r = design::resolved();
     div()
@@ -1029,7 +1348,6 @@ pub fn drawer_shell(id: impl Into<ElementId>, width_px: f32) -> Stateful<Div> {
 }
 
 /// Compact `8px` context menu container (`#16 D`).
-#[allow(dead_code)] // Consumed in L5.1.3b context menus.
 pub fn context_menu_shell(id: impl Into<ElementId>) -> Stateful<Div> {
     let r = design::resolved();
     apply_overlay_rim_stateful(
@@ -1048,7 +1366,6 @@ pub fn context_menu_shell(id: impl Into<ElementId>) -> Stateful<Div> {
 }
 
 /// Compact `28px` context menu item with optional leading SVG and trailing shortcut hint (`#16 D`).
-#[allow(dead_code)] // Consumed in L5.1.3b context menus.
 pub fn context_menu_item(
     id: impl Into<ElementId>,
     icon_path: Option<&'static str>,
@@ -1406,5 +1723,56 @@ mod tests {
         }
         let red_fg = theme::on(0xDC2626);
         assert!(theme::contrast_ratio(red_fg, hover_solid(0xDC2626, red_fg)) >= 4.5);
+    }
+
+    #[test]
+    fn composite_primitives_respect_design_variants_and_contrast() {
+        let def = DesignSpec::default().resolve();
+        assert!(def.row_status_rail);
+        assert!(def.series_panel_supports_resize && def.series_panel_supports_expand);
+        assert_eq!(def.titlebar_height_px, 28.);
+        assert_eq!(def.scrollbar_idle_px, 4.);
+        assert_eq!(def.scrollbar_hover_px, 8.);
+        assert_eq!(def.sidebar_row_height_px, 32.);
+        assert_eq!(def.sidebar_active_border, crate::design::SidebarActiveBorder::NeutralLine);
+        assert!(def.lock_show_brand && def.lock_show_counts);
+
+        let cur = DesignSpec {
+            families: FamilyVariants {
+                rows: Variant::A,
+                chrome: Variant::Current,
+                sidebar: Variant::C,
+                applock: Variant::C,
+                series_panel: Variant::Current,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .resolve();
+        assert!(!cur.row_status_rail);
+        assert!(!cur.series_panel_supports_resize && !cur.series_panel_supports_expand);
+        assert_eq!(cur.titlebar_height_px, 32.);
+        assert_eq!(cur.scrollbar_idle_px, 5.);
+        assert_eq!(cur.sidebar_row_height_px, 28.);
+        assert!(!cur.lock_show_brand && !cur.lock_show_counts);
+
+        // Smoke-build every composite helper (also verifies `NaN` safety on `progress_bar`).
+        let _ = page_header_bar("Library", Some(("12 unread".into(), StatusTone::Accent)), Some("213 series".into()), vec![]);
+        let _ = progress_bar(f32::NAN, theme::accent());
+        let _ = progress_bar(f32::INFINITY, theme::accent());
+        let _ = apply_row_rail(div().id("t-rail"), RowRail::Failed, &def);
+        let _ = series_card_frame("t-card", &def);
+        let _ = continue_card_frame("t-cont", &def);
+        let _ = kpi_strip(vec![kpi_cell("SERIES", "213", "tracked", Some(("+4".into(), StatusTone::Ok)), false)]);
+        let _ = extension_row_shell(true, &def);
+        let _ = health_dot(true);
+        let _ = tracker_metric_cell("48 / 120", StatusTone::Accent);
+        let _ = app_lock_card(&def);
+
+        // Semantic wash pairings stay >= 4.5:1 across light and dark snapshots.
+        assert!(theme::contrast_ratio(theme::danger_text(), theme::danger_wash()) >= 4.5);
+        assert!(theme::contrast_ratio(theme::success(), theme::success_wash()) >= 4.5);
+        assert!(theme::contrast_ratio(theme::warning(), theme::warning_wash()) >= 4.5);
+        assert!(theme::contrast_ratio(theme::info(), theme::info_wash()) >= 4.5);
     }
 }

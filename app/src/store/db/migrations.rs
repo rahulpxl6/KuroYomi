@@ -445,7 +445,7 @@ pub(super) fn prepare_current(conn: &mut Connection, db_path: Option<&Path>) -> 
         conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
     } else {
         if !(FIRST..=LATEST).contains(&version) {
-            return Err(format!("this library is laid out for another version of Nano (layout {version}, this one reads {FIRST} to {LATEST})").into());
+            return Err(format!("this library is laid out for another version of {} (layout {version}, this one reads {FIRST} to {LATEST})", crate::ui::APP_NAME).into());
         }
         if version < LATEST
             && let Some(path) = db_path
@@ -519,7 +519,7 @@ pub(super) fn prepare(conn: &mut Connection, db_path: Option<&Path>, steps: &[&s
         conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
     } else {
         if !(FIRST..=latest).contains(&version) {
-            return Err(format!("this library is laid out for another version of Nano (layout {version}, this one reads {FIRST} to {latest})").into());
+            return Err(format!("this library is laid out for another version of {} (layout {version}, this one reads {FIRST} to {latest})", crate::ui::APP_NAME).into());
         }
         if version < latest
             && let Some(path) = db_path

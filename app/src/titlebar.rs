@@ -1,14 +1,13 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use crate::theme;
+use crate::{design, fonts, theme};
 use gpui::{
-    AnyElement, AppContext, Bounds, BoxShadow, CursorStyle, Decorations, Div, HitboxBehavior, Hsla, InteractiveElement, IntoElement, MouseButton,
+    AnyElement, AppContext, Bounds, BoxShadow, CursorStyle, Decorations, Div, FontWeight, HitboxBehavior, Hsla, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Pixels, Point, ResizeEdge, Size, Stateful, StatefulInteractiveElement, Styled, Tiling, TitlebarOptions, Window,
     WindowControlArea, WindowDecorations, WindowId, canvas, div, point, prelude::FluentBuilder, px, rgb, size, transparent_black,
 };
 
-const BAR: f32 = 32.;
 const BUTTON: f32 = 46.;
 const SHADOW: f32 = 10.;
 
@@ -17,8 +16,13 @@ thread_local! {
     static LAST_EDGE: RefCell<HashMap<WindowId, Option<ResizeEdge>>> = RefCell::default();
 }
 
+fn bar_height_px() -> f32 {
+    let r = design::resolved();
+    if r.families.chrome == design::Variant::B { 36. } else { r.titlebar_height_px }
+}
+
 fn bar_h() -> f32 {
-    f32::from(crate::u(BAR))
+    f32::from(crate::u(bar_height_px()))
 }
 
 pub fn options() -> (TitlebarOptions, Option<WindowDecorations>) {
@@ -81,22 +85,37 @@ pub fn wrap_with_title(page: Div, subtitle: Option<&str>, window: &mut Window) -
 fn bar(subtitle: Option<&str>, window: &Window) -> Stateful<Div> {
     let linux = !cfg!(windows);
     let maximized = window.is_maximized();
+    let r = design::resolved();
+    let show_mark = matches!(r.families.chrome, design::Variant::A | design::Variant::C | design::Variant::D);
+    let flush = r.families.chrome == design::Variant::B;
+    let height = bar_height_px();
     let mut drag = div()
         .id("titlebar-drag")
         .flex_1()
         .min_w_0()
         .h_full()
-        .px(crate::u(12.))
+        .px(crate::u(10.))
         .flex()
         .items_center()
-        .gap(crate::u(8.))
+        .gap(crate::u(7.))
         .window_control_area(WindowControlArea::Drag)
-        .font_family(crate::fonts::sans())
-        .text_size(crate::u(12.))
+        .font_family(fonts::sans())
+        .text_size(crate::u(11.5))
         .text_color(rgb(theme::muted()))
+        .when(show_mark, |d| {
+            d.child(
+                div()
+                    .flex_none()
+                    .font_family(fonts::cjk())
+                    .font_weight(FontWeight::BOLD)
+                    .text_size(crate::u(12.))
+                    .text_color(rgb(theme::accent_text()))
+                    .child("玄"),
+            )
+        })
         .child(div().flex_none().child(crate::ui::APP_NAME))
         .when_some(subtitle.filter(|s| !s.is_empty()), |d, sub| {
-            d.child(div().flex_none().text_color(rgb(theme::faint())).child("·"))
+            d.child(div().flex_none().text_color(rgb(theme::faint())).child("/"))
                 .child(div().min_w_0().truncate().text_color(rgb(theme::body())).child(sub.to_string()))
         });
     if linux {
@@ -114,11 +133,10 @@ fn bar(subtitle: Option<&str>, window: &Window) -> Stateful<Div> {
         .id("titlebar")
         .flex_none()
         .w_full()
-        .h(crate::u(BAR))
+        .h(crate::u(height))
         .flex()
-        .bg(rgb(theme::bg()))
-        .border_b_1()
-        .border_color(rgb(theme::rule()))
+        .bg(rgb(if flush { theme::panel_bg() } else { theme::bg() }))
+        .when(!flush, |d| d.border_b_1().border_color(rgb(theme::rule())))
         .child(drag)
         .child(button("min", "icons/win-min.svg", "Minimize", WindowControlArea::Min, false).when(linux, |b| b.on_click(|_, window, _| window.minimize_window())))
         .child(

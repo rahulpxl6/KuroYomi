@@ -16,7 +16,7 @@ use gpui::{
 };
 use std::sync::Arc;
 use std::collections::{HashMap, HashSet};
-use crate::catalog::{chip, small_button};
+use crate::{design, ui};
 use crate::ui::CONFIRM_FOR;
 use std::time::Instant;
 
@@ -179,7 +179,7 @@ impl History {
         ];
         div().px(u(PAD)).pb(u(12.)).flex().flex_wrap().gap(u(6.)).items_center()
             .children(filters.into_iter().enumerate().map(|(i, (label, on))| {
-                chip(label, label, on).on_click(cx.listener(move |this, _, _, cx| {
+                ui::filter_chip(label, label, on).on_click(cx.listener(move |this, _, _, cx| {
                     match i {
                         0 => this.filters.manga = !on,
                         1 => this.filters.chapter = !on,
@@ -454,41 +454,47 @@ impl History {
             let source = self.registry.read(cx).source(&ev.source);
             let image = self.covers.get(&self.cache, source.clone().map(Fetch::Cover), thumb.as_deref(), |h: &mut History| &mut h.covers, cx);
             let pct = if ev.pages > 0 { ((ev.page + 1) as f32 / ev.pages as f32).min(1.) } else { 0. };
+            let r = design::resolved();
+            let rail = if ev.pages > 0 && ev.page + 1 < ev.pages { ui::RowRail::Active } else { ui::RowRail::None };
             return div()
                 .w_full()
                 .px(u(PAD))
                 .child(
-                    div()
-                        .id(("history-ev", i))
-                        .when(self.selecting, |d| {
-                            let picked = self.selected.contains(&i);
-                            d.bg(rgb(if picked { theme::hover() } else { theme::panel_bg() })).child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(u(4.))
-                                    .text_size(u(12.))
-                                    .text_color(rgb(theme::accent_text()))
-                                    .child(
-                                        gpui::svg()
-                                            .path(if picked { "icons/check.svg" } else { "icons/circle.svg" })
-                                            .flex_none()
-                                            .size(u(12.))
-                                            .text_color(rgb(theme::accent_text())),
-                                    )
-                                    .when(picked, |d| d.child("Selected")),
-                            )
-                        })
-                        .group("history-line")
-                        .px(u(8.))
-                        .py(u(9.))
-                        .flex()
-                        .items_center()
-                        .gap(u(16.))
-                        .border_b_1()
-                        .border_color(rgb(theme::rule()))
-                        .cursor_pointer()
-                        .hover(|d| d.bg(rgb(theme::surface())))
+                    ui::apply_row_rail(
+                        div()
+                            .id(("history-ev", i))
+                            .when(self.selecting, |d| {
+                                let picked = self.selected.contains(&i);
+                                d.bg(rgb(if picked { theme::hover() } else { theme::panel_bg() })).child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(u(4.))
+                                        .text_size(u(12.))
+                                        .text_color(rgb(theme::accent_text()))
+                                        .child(
+                                            gpui::svg()
+                                                .path(if picked { "icons/check.svg" } else { "icons/circle.svg" })
+                                                .flex_none()
+                                                .size(u(12.))
+                                                .text_color(rgb(theme::accent_text())),
+                                        )
+                                        .when(picked, |d| d.child("Selected")),
+                                )
+                            })
+                            .group("history-line")
+                            .px(u(8.))
+                            .py(u(9.))
+                            .flex()
+                            .items_center()
+                            .gap(u(16.))
+                            .border_b_1()
+                            .border_color(rgb(theme::rule()))
+                            .cursor_pointer()
+                            .hover(|d| d.bg(rgb(theme::surface()))),
+                        rail,
+                        &r,
+                    )
                         .when_some(manga_opt, |d, m| {
                             let s = self.registry.read(cx).source_or_saved(&ev.source, &source_name);
                             d.on_mouse_down(MouseButton::Right, move |me, _, cx| crate::menu::show(s.clone(), m.clone(), None, me.position, cx))
@@ -516,7 +522,7 @@ impl History {
                                 )
                                 .child(div().text_size(u(13.)).text_color(rgb(theme::muted())).truncate().child(ev.chapter_name))
                                 .when(ev.pages > 0, |d| {
-                                    d.child(div().w(u(140.)).h(u(3.)).rounded(u(2.)).bg(rgb(theme::line())).child(div().h_full().rounded(u(2.)).w(relative(pct)).bg(rgb(theme::accent()))))
+                                    d.child(div().w(u(140.)).child(ui::progress_bar(pct, theme::accent())))
                                 }),
                         )
                         .child(div().w(u(140.)).flex_none().truncate().text_size(u(12.5)).text_color(rgb(theme::muted())).child(source_name))
@@ -550,41 +556,47 @@ impl History {
         let s = &self.rows[i];
         let Some(p) = s.progress.clone() else { return div().into_any_element() };
         let pct = if p.pages > 0 { ((p.page + 1) as f32 / p.pages as f32).min(1.) } else { 0. };
+        let r = design::resolved();
+        let rail = if p.pages > 0 && p.page + 1 < p.pages { ui::RowRail::Active } else { ui::RowRail::None };
         div()
             .w_full()
             .px(u(PAD))
             .child(
-                div()
-                    .id(("history-line", i))
-                    .when(self.selecting, |d| {
-                        let picked = self.selected.contains(&i);
-                        d.bg(rgb(if picked { theme::hover() } else { theme::panel_bg() })).child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(u(4.))
-                                .text_size(u(12.))
-                                .text_color(rgb(theme::accent_text()))
-                                .child(
-                                    gpui::svg()
-                                        .path(if picked { "icons/check.svg" } else { "icons/circle.svg" })
-                                        .flex_none()
-                                        .size(u(12.))
-                                        .text_color(rgb(theme::accent_text())),
-                                )
-                                .when(picked, |d| d.child("Selected")),
-                        )
-                    })
-                    .group("history-line")
-                    .px(u(8.))
-                    .py(u(9.))
-                    .flex()
-                    .items_center()
-                    .gap(u(16.))
-                    .border_b_1()
-                    .border_color(rgb(theme::rule()))
-                    .cursor_pointer()
-                    .hover(|d| d.bg(rgb(theme::surface())))
+                ui::apply_row_rail(
+                    div()
+                        .id(("history-line", i))
+                        .when(self.selecting, |d| {
+                            let picked = self.selected.contains(&i);
+                            d.bg(rgb(if picked { theme::hover() } else { theme::panel_bg() })).child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(u(4.))
+                                    .text_size(u(12.))
+                                    .text_color(rgb(theme::accent_text()))
+                                    .child(
+                                        gpui::svg()
+                                            .path(if picked { "icons/check.svg" } else { "icons/circle.svg" })
+                                            .flex_none()
+                                            .size(u(12.))
+                                            .text_color(rgb(theme::accent_text())),
+                                    )
+                                    .when(picked, |d| d.child("Selected")),
+                            )
+                        })
+                        .group("history-line")
+                        .px(u(8.))
+                        .py(u(9.))
+                        .flex()
+                        .items_center()
+                        .gap(u(16.))
+                        .border_b_1()
+                        .border_color(rgb(theme::rule()))
+                        .cursor_pointer()
+                        .hover(|d| d.bg(rgb(theme::surface()))),
+                    rail,
+                    &r,
+                )
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                         let s = &this.rows[i];
                         let source = this.registry.read(cx).source_or_saved(&s.source, &s.source_name);
@@ -613,7 +625,7 @@ impl History {
                             )
                             .child(div().text_size(u(13.)).text_color(rgb(theme::muted())).truncate().child(p.chapter_name.clone()))
                             .when(p.pages > 0, |d| {
-                                d.child(div().w(u(140.)).h(u(3.)).rounded(u(2.)).bg(rgb(theme::line())).child(div().h_full().rounded(u(2.)).w(relative(pct)).bg(rgb(theme::accent()))))
+                                d.child(div().w(u(140.)).child(ui::progress_bar(pct, theme::accent())))
                             }),
                     )
                     .child(div().w(u(140.)).flex_none().truncate().text_size(u(12.5)).text_color(rgb(theme::muted())).child(s.source_name.clone()))
@@ -770,7 +782,7 @@ impl History {
                 .py(u(16.))
                 .flex()
                 .justify_center()
-                .child(small_button("hist-load-more", "Load more entries", false).on_click(cx.listener(|this, _, _, cx| {
+                .child(ui::action_button("hist-load-more", "Load more entries", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                     this.timeline_limit += 300;
                     this.loaded = None;
                     cx.notify();
@@ -932,7 +944,7 @@ impl Render for History {
                                     cx.notify();
                                 })))
                             })
-                            .child(small_button("hist-select", if self.selecting { "Done" } else { "Select" }, self.selecting)
+                            .child(ui::action_button("hist-select", if self.selecting { "Done" } else { "Select" }, if self.selecting { ui::ButtonTone::AccentText } else { ui::ButtonTone::Secondary })
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.selected.clear();
                                     this.confirm_clear = None;

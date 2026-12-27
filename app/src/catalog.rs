@@ -670,22 +670,25 @@ impl Catalog {
         let registry = self.registry.read(cx);
         let langs = registry.languages(&e.pkg);
         let multi = langs.len() > 1;
+        let r = crate::design::resolved();
         let error = registry.errors.get(&e.pkg).map(|err| format!("Couldn't load: {}", err.lines().next().unwrap_or(err)));
+        let healthy = error.is_none();
         let have = registry.versions.get(&e.pkg).cloned().unwrap_or_else(|| e.version.clone());
         let origin = registry.origins.get(&e.pkg).map(String::as_str);
         let has_update = e.is_update_over_from(&have, origin);
+        let trusted = !e.key.is_empty() && self.store.read(cx).repos().iter().any(|repo| !repo.key.is_empty() && repo.key == e.key);
         let update = has_update.then(|| {
             let id = SharedString::from(format!("up-{}", row_key(&e)));
             if registry.busy.contains(&e.pkg) {
-                small_button(id, "Updating…", false).h(u(26.)).px(u(10.)).text_size(u(12.)).opacity(0.6)
+                crate::ui::action_button_compact(id, "Updating…", crate::ui::ButtonTone::Secondary).opacity(0.6)
             } else {
                 let ext = e.clone();
-                small_button(id, "Update", true).h(u(26.)).px(u(10.)).text_size(u(12.)).on_click(cx.listener(move |this, _, _, cx| this.registry.update(cx, |r, cx| r.install(ext.clone(), cx))))
+                crate::ui::action_button_compact(id, "Update", crate::ui::ButtonTone::Primary).on_click(cx.listener(move |this, _, _, cx| this.registry.update(cx, |r, cx| r.install(ext.clone(), cx))))
             }
         });
         let (pkg_settings, site_settings) = (e.pkg.clone(), e.site.clone());
         let settings = (!registry.sources.iter().all(|s| s.pkg != e.pkg)).then(|| {
-            small_button(SharedString::from(format!("set-{}", row_key(&e))), "Settings", false).h(u(26.)).px(u(10.)).text_size(u(12.)).on_click(cx.listener(move |this, _, _, cx| this.open_settings(&pkg_settings, site_settings.as_deref(), cx)))
+            crate::ui::action_button_compact(SharedString::from(format!("set-{}", row_key(&e))), "Settings", crate::ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| this.open_settings(&pkg_settings, site_settings.as_deref(), cx)))
         });
         let pinned = self.store.read(cx).prefs().pinned.contains(&e.pkg);
         let pkg_pin = e.pkg.clone();
@@ -713,7 +716,7 @@ impl Catalog {
         };
         let rk = row_key(&e);
         let armed = self.confirm_rm.as_deref() == Some(&format!("ext:{rk}"));
-        let remove = small_button(SharedString::from(format!("rm-{rk}")), if armed { "Confirm?" } else { "Remove" }, armed).h(u(26.)).px(u(10.)).text_size(u(12.)).on_click(cx.listener(move |this, _, _, cx| {
+        let remove = crate::ui::confirm_button_compact(SharedString::from(format!("rm-{rk}")), "Remove", "Confirm?", armed).on_click(cx.listener(move |this, _, _, cx| {
             let key = format!("ext:{rk}");
             if this.confirm_rm.as_deref() != Some(key.as_str()) {
                 this.confirm_rm = Some(key);
@@ -723,13 +726,8 @@ impl Catalog {
             this.confirm_rm = None;
             this.remove(&row, cx);
         }));
-        div()
+        crate::ui::extension_row_shell(has_update, &r)
             .w(u(self.card_w))
-            .p(u(12.))
-            .rounded(u(10.))
-            .border_1()
-            .border_color(rgb(if has_update { theme::accent() } else { theme::rule() }))
-            .bg(rgb(theme::surface()))
             .flex()
             .flex_col()
             .gap(u(10.))
@@ -749,23 +747,13 @@ impl Catalog {
                             .child(
                                 div()
                                     .flex()
+                                    .flex_wrap()
                                     .items_center()
                                     .gap(u(6.))
                                     .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(e.name.clone()))
-                                    .when(e.nsfw, |d| {
-                                        d.child(
-                                            div()
-                                                .flex_none()
-                                                .px(u(5.))
-                                                .rounded(u(4.))
-                                                .border_1()
-                                                .border_color(rgb(theme::line()))
-                                                .font_family(crate::fonts::mono())
-                                                .text_size(u(10.))
-                                                .text_color(rgb(theme::muted()))
-                                                .child("18+"),
-                                        )
-                                    }),
+                                    .child(crate::ui::health_dot(healthy))
+                                    .when(trusted, |d| d.child(crate::ui::status_pill("Trusted", crate::ui::StatusTone::Ok)))
+                                    .when(e.nsfw, |d| d.child(crate::ui::status_pill("18+", crate::ui::StatusTone::Danger))),
                             )
                             .child(
                                 div()
@@ -778,7 +766,7 @@ impl Catalog {
                     )
                     .child(pin),
             )
-            .children(error.map(|err| div().truncate().text_size(u(11.5)).text_color(rgb(theme::accent_text())).child(err)))
+            .children(error.map(|err| div().truncate().text_size(u(11.5)).text_color(rgb(theme::danger_text())).child(err)))
             .child(
                 div()
                     .flex()
@@ -793,25 +781,23 @@ impl Catalog {
     }
 
     fn card(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
+        let r = crate::design::resolved();
         let e = self.available[i].clone();
         let icon = self.icon(&e, 40., cx);
         let busy = self.registry.read(cx).busy.contains(&e.pkg);
+        let trusted = !e.key.is_empty() && self.store.read(cx).repos().iter().any(|repo| !repo.key.is_empty() && repo.key == e.key);
         let id = SharedString::from(format!("add-{}", row_key(&e)));
         let button = if busy {
-            small_button(id, "Installing…", false).opacity(0.6)
+            crate::ui::action_button_compact(id, "Installing…", crate::ui::ButtonTone::Secondary).opacity(0.6)
         } else {
             let ext = e.clone();
-            small_button(id, "Install", true).on_click(cx.listener(move |this, _, _, cx| this.add(&ext, cx)))
+            crate::ui::action_button_compact(id, "Install", crate::ui::ButtonTone::AccentText).on_click(cx.listener(move |this, _, _, cx| this.add(&ext, cx)))
         };
-        div()
+        crate::ui::extension_row_shell(false, &r)
             .w(u(self.card_w))
-            .p(u(12.))
             .flex()
             .items_center()
             .gap_3()
-            .rounded(u(10.))
-            .border_1()
-            .border_color(rgb(theme::rule()))
             .child(icon)
             .child(
                 div()
@@ -823,23 +809,12 @@ impl Catalog {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
-                            .gap_2()
+                            .gap(u(6.))
                             .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(e.name.clone()))
-                            .when(e.nsfw, |d| {
-                                d.child(
-                                    div()
-                                        .flex_none()
-                                        .px(u(5.))
-                                        .rounded(u(4.))
-                                        .border_1()
-                                        .border_color(rgb(theme::line()))
-                                        .font_family(crate::fonts::mono())
-                                        .text_size(u(10.))
-                                        .text_color(rgb(theme::muted()))
-                                        .child("18+"),
-                                )
-                            }),
+                            .when(trusted, |d| d.child(crate::ui::status_pill("Trusted", crate::ui::StatusTone::Ok)))
+                            .when(e.nsfw, |d| d.child(crate::ui::status_pill("18+", crate::ui::StatusTone::Danger))),
                     )
                     .child({
                         let base = format!("{} · v{}", e.langs.join(" "), e.version);

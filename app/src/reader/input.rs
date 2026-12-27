@@ -366,6 +366,47 @@ impl Reader {
         }
     }
 
+    pub(super) fn jump_to_page(&mut self, abs_page: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pages.is_empty() {
+            return;
+        }
+        let target = abs_page.min(self.pages.len() - 1);
+        match self.mode {
+            Mode::Paged => {
+                if target == self.page {
+                    return;
+                }
+                self.ocr_selecting = false;
+                self.ocr_drag = None;
+                self.ocr_crop = None;
+                self.reading_up = target < self.page;
+                self.page = target;
+                self.split_step = false;
+                self.status = "Loading page…".into();
+                self.sync(Some(window), cx);
+                if self.panel_mode {
+                    self.ensure_panels_for(self.page, cx);
+                }
+            }
+            Mode::Vertical => {
+                let seg = self.segment(target);
+                let n = seg.len.max(1);
+                let local_i = target.saturating_sub(seg.start).min(n - 1);
+                self.glide = 0.;
+                self.auto_scrolling = false;
+                self.scrub_at = local_i as f32 / n as f32;
+                let col = (self.column_width() * self.zoom).max(1.);
+                let slack = f32::from(self.viewport.height) / 4. / col;
+                let into = self.landing(target, 0.);
+                self.track.land(target, into / col, slack, 0., self.ratio(target));
+                self.reading_up = target < self.page;
+                self.page = target;
+                self.strip.scroll_to(ListOffset { item_ix: self.strip_pos(target), offset_in_item: px(into) });
+            }
+        }
+        cx.notify();
+    }
+
     pub(super) fn scrub_to(&mut self, pos: Point<Pixels>, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let seg = self.segment(self.page);
         let n = seg.len;

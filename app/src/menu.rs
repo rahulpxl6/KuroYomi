@@ -4,7 +4,7 @@ use crate::browse::OpenManga;
 use crate::library::Resume;
 use crate::saved::OpenSaved;
 use crate::store::{Series, Store, now_ms};
-use crate::{theme, Source, u};
+use crate::{theme, Source, u, ui};
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, Entity, EventEmitter, Global, InteractiveElement, IntoElement,
     MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollHandle, StatefulInteractiveElement, Styled,
@@ -303,7 +303,7 @@ impl SeriesMenu {
                 .bg(rgb(theme::surface()))
                 .shadow_lg()
                 .child(div().min_w_0().truncate().text_size(u(13.)).text_color(rgb(theme::body())).child(message))
-                .child(crate::catalog::small_button("library-undo-button", "Undo", true).on_click(move |_, _, cx| {
+                .child(ui::action_button_compact("library-undo-button", "Undo", ui::ButtonTone::AccentText).on_click(move |_, _, cx| {
                     undo.update(cx, |s, cx| s.undo_library_removal(cx));
                     crate::sync::run(undo.clone(), cx);
                 }))
@@ -335,7 +335,6 @@ impl Render for SeriesMenu {
 
 impl SeriesMenu {
     fn duplicate_modal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        use crate::catalog::small_button;
         let pending = self.pending.as_ref()?;
         let rows = pending.matches.iter().enumerate().map(|(i, entry)| {
             let (source, url) = (entry.source.clone(), entry.url.clone());
@@ -343,29 +342,28 @@ impl SeriesMenu {
                 .child(div().flex_1().min_w_0()
                     .child(div().truncate().child(entry.title.clone()))
                     .child(div().truncate().text_size(u(12.)).text_color(rgb(theme::muted())).child(entry.description.clone())))
-                .child(small_button(("duplicate-migrate", i), "Migrate", false).on_click(cx.listener(move |this, _, _, cx| {
+                .child(ui::action_button_compact(("duplicate-migrate", i), "Migrate", ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
                     this.close(cx);
                     if let Some(s) = this.store.read(cx).get(&source, &url).filter(|s| this.store.read(cx).is_visible(crate::store::Area::Library, s, false) && s.in_library).cloned() {
                         cx.emit(crate::library::BulkMigrate(vec![s]));
                     }
                 })))
         });
-        let panel = div().id("duplicate-panel").w_full().max_w(u(460.)).p(u(20.)).rounded(u(14.))
-            .bg(rgb(theme::surface())).border_1().border_color(rgb(theme::line())).shadow_lg()
-            .flex().flex_col().gap(u(12.)).on_click(|_, _, cx| cx.stop_propagation())
+        let panel = ui::modal_shell("duplicate-panel", 460.)
+            .on_click(|_, _, cx| cx.stop_propagation())
             .child(div().text_size(u(19.)).font_weight(gpui::FontWeight::SEMIBOLD).child("Possible duplicates"))
             .child(div().text_color(rgb(theme::muted())).line_clamp(2).child(format!("Adding {} from {}",
                 pending.target.manga["title"].as_str().unwrap_or("Untitled"), pending.target.source.name)))
             .child(div().id("duplicate-list").max_h(u(240.)).overflow_y_scroll().children(rows))
             .child(div().flex().justify_end().gap(u(8.))
-                .child(small_button("duplicate-cancel", "Cancel", false).on_click(cx.listener(|this, _, _, cx| this.close(cx))))
-                .child(small_button("duplicate-add", "+ Add anyway", true).on_click(cx.listener(|this, _, _, cx| {
+                .child(ui::action_button("duplicate-cancel", "Cancel", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.close(cx))))
+                .child(ui::action_button("duplicate-add", "+ Add anyway", ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
                     if let Some(pending) = this.pending.take() {
                         this.add_confirmed(pending.target, pending.detail, cx);
                     }
                 }))));
-        Some(div().id("duplicate-modal").absolute().inset_0().occlude().bg(theme::scrim(0x88))
-            .flex().items_center().justify_center().p(u(20.)).on_click(cx.listener(|this, _, _, cx| this.close(cx)))
+        Some(ui::modal_backdrop("duplicate-modal")
+            .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
             .child(panel).into_any_element())
     }
 
@@ -387,10 +385,10 @@ impl SeriesMenu {
         let on_disk = t.local.clone().unwrap_or_default();
         let read_on_disk: Vec<Value> = on_disk.iter().zip(&flags).filter(|(_, read)| **read).map(|(c, _)| c.clone()).collect();
         let confirm = self.confirm_delete;
-        let item = |id: &'static str, label: &'static str| {
-            div().id(id).px(u(12.)).py(u(7.)).rounded(u(6.)).text_size(u(13.)).cursor_pointer().hover(|s| s.bg(rgb(theme::hover()))).child(label)
+        let item = |id: &'static str, label: &'static str, danger: bool| {
+            ui::context_menu_item(id, None, label, None, danger)
         };
-        let rule = || div().my(u(4.)).h(px(1.)).bg(rgb(theme::line()));
+        let rule = || div().my(u(4.)).h(px(1.)).bg(rgb(theme::rule()));
         let categories: Vec<AnyElement> = self
             .store
             .read(cx)
@@ -401,27 +399,16 @@ impl SeriesMenu {
                 let (id, on) = (c.id, mine.contains(&c.id));
                 div()
                     .id(("menu-category", id as usize))
-                    .px(u(12.))
-                    .py(u(7.))
+                    .px(u(8.))
+                    .h(u(ui::CONTEXT_ITEM_H))
                     .flex()
                     .items_center()
-                    .gap(u(10.))
-                    .rounded(u(6.))
-                    .text_size(u(13.))
+                    .gap(u(8.))
+                    .rounded(u(crate::design::resolved().radii.btn))
+                    .text_size(u(12.5))
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(theme::hover())))
-                    .child(
-                        div()
-                            .flex_none()
-                            .size(u(16.))
-                            .rounded(u(4.))
-                            .border_1()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .when(on, |d| d.bg(rgb(theme::accent())).border_color(rgb(theme::accent())).child(crate::check(12., theme::on(theme::accent()))))
-                            .when(!on, |d| d.border_color(rgb(theme::line()))),
-                    )
+                    .child(ui::checkbox(on, ui::ControlState::Normal))
                     .child(div().flex_1().min_w_0().truncate().child(c.name))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.edit(cx, |s| match s.categories.iter().position(|o| *o == id) {
@@ -432,11 +419,10 @@ impl SeriesMenu {
                     .into_any_element()
             })
             .collect();
-        let panel = || div().occlude().p(u(5.)).rounded(u(10.)).border_1().border_color(rgb(theme::line())).bg(rgb(theme::surface())).shadow_lg();
+        let panel = |id: &'static str| ui::context_menu_shell(id);
         let any_categories = !categories.is_empty();
-        let categories_row = item("menu-categories", "Categories")
+        let categories_row = item("menu-categories", "Categories", false)
             .relative()
-            .flex()
             .justify_between()
             .when(self.menu_categories, |d| d.bg(rgb(theme::hover())))
             .child(gpui::svg().path("icons/chevron.svg").flex_none().size(u(12.)).text_color(rgb(theme::muted())).with_transformation(gpui::Transformation::rotate(gpui::radians(-std::f32::consts::FRAC_PI_2))))
@@ -457,7 +443,7 @@ impl SeriesMenu {
             let (width, edge) = (px(210. * z), px(5. * z));
             let right = row.origin.x + row.size.width + edge;
             let x = if right + width + px(8.) > window_width { row.origin.x - edge - width } else { right };
-            let list = panel()
+            let list = panel("category-menu-shell")
                 .relative()
                 .w(width)
                 .child(measure(self.categories_list.clone()))
@@ -465,25 +451,24 @@ impl SeriesMenu {
                 .child(crate::scrollbar("menu-categories", self.categories_scroll.clone()));
             gpui::deferred(gpui::anchored().position(gpui::point(x, row.origin.y - edge)).snap_to_window_with_margin(u(8.)).child(list)).with_priority(3)
         });
-        let menu = panel()
-            .id("series-actions")
+        let menu = panel("series-actions")
             .w(u(230.))
             .when(has_chapters, |d| {
-                d.child(item("resume", if started { "Continue reading" } else { "Start reading" }).on_click(cx.listener(|this, _, _, cx| this.resume(cx))))
+                d.child(item("resume", if started { "Continue reading" } else { "Start reading" }, false).on_click(cx.listener(|this, _, _, cx| this.resume(cx))))
             })
-            .child(item("open", "Open series").on_click(cx.listener(|this, _, _, cx| this.open_series(cx))))
+            .child(item("open", "Open series", false).on_click(cx.listener(|this, _, _, cx| this.open_series(cx))))
             .when(has_chapters, |d| {
                 d.child(rule())
-                    .when(unread, |d| d.child(item("mark-read", "Mark all as read").on_click(cx.listener(move |this, _, _, cx| this.mark_all(&all_read, true, cx)))))
-                    .when(any_read, |d| d.child(item("mark-unread", "Mark all as unread").on_click(cx.listener(move |this, _, _, cx| this.mark_all(&all_unread, false, cx)))))
+                    .when(unread, |d| d.child(item("mark-read", "Mark all as read", false).on_click(cx.listener(move |this, _, _, cx| this.mark_all(&all_read, true, cx)))))
+                    .when(any_read, |d| d.child(item("mark-unread", "Mark all as unread", false).on_click(cx.listener(move |this, _, _, cx| this.mark_all(&all_unread, false, cx)))))
             })
             .when(any_categories, |d| d.child(rule()).child(categories_row))
             .when(!on_disk.is_empty(), |d| {
                 d.child(rule())
                     .when(!read_on_disk.is_empty(), |d| {
-                        d.child(item("delete-read", "Delete read chapters").text_color(rgb(theme::accent_text())).on_click(cx.listener(move |this, _, _, cx| this.delete(&read_on_disk, cx))))
+                        d.child(item("delete-read", "Delete read chapters", true).on_click(cx.listener(move |this, _, _, cx| this.delete(&read_on_disk, cx))))
                     })
-                    .child(item("delete-all", if confirm { "Click again to delete all" } else { "Delete all chapters" }).text_color(rgb(theme::accent_text())).when(confirm, |d| d.bg(rgb(theme::hover()))).on_click(cx.listener(move |this, _, _, cx| {
+                    .child(item("delete-all", if confirm { "Click again to delete all" } else { "Delete all chapters" }, true).when(confirm, |d| d.bg(theme::wash_rgba(theme::danger()))).on_click(cx.listener(move |this, _, _, cx| {
                         if this.confirm_delete {
                             this.delete(&on_disk, cx);
                         } else {
@@ -494,7 +479,7 @@ impl SeriesMenu {
             })
             .child(rule())
             .when(started, |d| {
-                d.child(item("forget", "Remove from history").on_click(cx.listener(|this, _, _, cx| {
+                d.child(item("forget", "Remove from history", false).on_click(cx.listener(|this, _, _, cx| {
                     let Some((t, _)) = this.open.take() else { return };
                     this.store.update(cx, |store, cx| store.remove_from_history(&t.source.id, t.url(), cx));
                     cx.notify();
@@ -502,14 +487,14 @@ impl SeriesMenu {
             })
             .map(|d| {
                 if in_library {
-                    d.child(item("remove", "Remove from library").text_color(rgb(theme::accent_text())).on_click(cx.listener(|this, _, _, cx| {
+                    d.child(item("remove", "Remove from library", true).on_click(cx.listener(|this, _, _, cx| {
                         let Some((t, _)) = this.open.take() else { return };
                         this.store.update(cx, |store, cx| store.remove_from_library(&t.source.id, t.url(), cx));
                         crate::sync::run(this.store.clone(), cx);
                         cx.notify();
                     })))
                 } else {
-                    d.child(item("add", "Add to library").on_click(cx.listener(|this, _, _, cx| this.add(cx))))
+                    d.child(item("add", "Add to library", false).on_click(cx.listener(|this, _, _, cx| this.add(cx))))
                 }
             })
             .on_mouse_down_out(cx.listener(|this, ev: &MouseDownEvent, _, cx| {

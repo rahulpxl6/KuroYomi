@@ -1,13 +1,12 @@
 //! Komikku-style universal Feed: latest releases across all enabled sources in one view.
 
 use crate::browse::OpenManga;
-use crate::catalog::small_button;
 use crate::covers::{CARD_H, CARD_W, Covers, Fetch, cover, mark_in_library};
 use crate::global::SeeAll;
 use crate::images::ImageCache;
 use crate::registry::Registry;
 use crate::store::Store;
-use crate::{Source, heading, theme, u, ui};
+use crate::{Source, theme, u, ui};
 use gpui::{
     AnyElement, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement,
     ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
@@ -423,20 +422,22 @@ impl Render for Feed {
             .px(u(PAD))
             .pt(u(28.))
             .pb(u(40.))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(u(12.))
-                    .child(div().flex_1().min_w(u(200.)).child(heading("Feed", note)))
-                    .child(ui::toggle_switch("feed-hide", self.store.read(cx).prefs().hide_library_feed, Some("Hide in library".into()))
+            .child(ui::page_header_bar(
+                "Feed",
+                (!self.rows.is_empty()).then(|| (SharedString::from(format!("{} sources", self.rows.len())), ui::StatusTone::Accent)),
+                Some(note.into()),
+                vec![
+                    ui::toggle_switch("feed-hide", self.store.read(cx).prefs().hide_library_feed, Some("Hide in library".into()))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.shelves = this.rows.iter().map(|_| ScrollHandle::new()).collect();
                             this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.hide_library_feed = !p.hide_library_feed));
-                        })))
-                    .child(small_button("feed-refresh", "Refresh", false).on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))),
-            )
+                        }))
+                        .into_any_element(),
+                    ui::action_button("feed-refresh", "Refresh", ui::ButtonTone::Secondary)
+                        .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
+                        .into_any_element(),
+                ],
+            ))
             .when(source_chips.len() > 1 || !source_cats.is_empty(), |d| {
                 d.child(
                     div()

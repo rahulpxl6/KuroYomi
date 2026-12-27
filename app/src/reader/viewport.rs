@@ -978,20 +978,21 @@ impl Render for Reader {
                             .child(div().h_full().w(gpui::relative(frac)).bg(rgb(theme::accent()))),
                     )
                     .child(
-                        div()
-                            .absolute()
-                            .bottom(crate::u(14.))
-                            .left(crate::u(18.))
-                            .px(crate::u(10.))
-                            .py(crate::u(4.))
-                            .rounded(crate::u(12.))
-                            .bg(theme::with_alpha(theme::surface(), 0xB8))
-                            .border_1()
-                            .border_color(theme::with_alpha(theme::line(), 0xA0))
-                            .font_family(crate::fonts::mono())
-                            .text_size(crate::u(11.))
-                            .text_color(rgb(theme::text()))
-                            .child(format!("{chapter} · {position} · {pct}%{panel_note} · {clock}")),
+                        crate::ui::apply_overlay_rim_stateful(
+                            div()
+                                .absolute()
+                                .bottom(crate::u(14.))
+                                .left(crate::u(18.))
+                                .px(crate::u(10.))
+                                .py(crate::u(4.))
+                                .rounded(crate::u(crate::design::resolved().radii.pill))
+                                .bg(theme::with_alpha(theme::panel_bg(), 0xCC))
+                                .font_family(crate::fonts::mono())
+                                .text_size(crate::u(11.))
+                                .text_color(rgb(theme::text()))
+                                .child(format!("{chapter} · {position} · {pct}%{panel_note} · {clock}")),
+                            &crate::design::resolved(),
+                        ),
                     );
             }
             return self.attach_ocr_overlays(root, cx);
