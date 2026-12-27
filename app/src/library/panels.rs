@@ -168,7 +168,7 @@ impl Library {
                                 added += 1;
                             }
                             Err(e) => {
-                                results.push(format!("× Failed URL ({}): {q} — {e}", src.name));
+                                results.push(format!("Failed URL ({}): {q} — {e}", src.name));
                                 missing += 1;
                             }
                         }
@@ -405,10 +405,26 @@ impl Library {
             .children((first..end).step_by(7).map(|week| div().flex().gap(u(3.)).children((week..week+7).map(|day| {
                 let n = counts.get(&day).copied().unwrap_or_default();
                 let selected = self.panels.day == Some(day);
+                let r_d = crate::design::resolved();
                 div().id(("forecast", day as usize)).flex_1().h(u(47.)).rounded(u(7.)).flex().flex_col().items_center()
                     .justify_center().text_size(u(13.)).when((start..end).contains(&day), |d| d
-                        .bg(rgb(if selected { theme::hover() } else { theme::panel_bg() }))
-                        .when(day == today || selected, |d| d.border_1().border_color(rgb(theme::accent())))
+                        .bg(if selected {
+                            theme::wash_rgba(theme::accent())
+                        } else if day == today {
+                            theme::with_alpha(theme::accent(), 0x1A)
+                        } else {
+                            rgb(theme::panel_bg())
+                        })
+                        .when(day == today || selected, |d| {
+                            if r_d.allows_colored_outer_ring {
+                                d.border_1().border_color(theme::with_alpha(
+                                    theme::accent(),
+                                    (r_d.max_accent_border_alpha * 255.).round() as u8,
+                                ))
+                            } else {
+                                d.border_1().border_color(theme::rim_strong())
+                            }
+                        })
                         .child((day - start + 1).to_string())
                         .when(n > 0, |d| d.cursor_pointer()
                             .child(div().text_color(rgb(theme::accent_text())).text_size(u(11.)).child(format!("[{n}]")))

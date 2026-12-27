@@ -1666,11 +1666,12 @@ pub fn download_icon(color: u32) -> gpui::Svg {
 }
 
 fn pill() -> gpui::Div {
+    let rad = crate::design::resolved().corner_unread_radius;
     div()
         .min_w(u(24.))
         .h(u(24.))
         .px(u(7.))
-        .rounded(u(12.))
+        .rounded(u(rad))
         .bg(rgb(theme::bg()))
         .flex()
         .items_center()
@@ -1683,13 +1684,14 @@ fn pill() -> gpui::Div {
 
 /// Overlay badge for Browse and Global Search cards already in the user's library.
 pub fn in_library_badge() -> AnyElement {
+    let rad = crate::design::resolved().status_badge_radius;
     div()
         .absolute()
         .top(u(8.))
         .left(u(8.))
         .h(u(22.))
         .px(u(8.))
-        .rounded(u(11.))
+        .rounded(u(rad))
         .bg(rgb(theme::accent()))
         .flex()
         .items_center()

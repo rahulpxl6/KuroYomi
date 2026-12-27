@@ -166,7 +166,10 @@ impl SourcesView {
                     cx.notify();
                 }
             }),
-            cx.subscribe(&source_cat_input, |this, input, _: &InputEvent, cx| {
+            cx.subscribe(&source_cat_input, |this, input, ev: &InputEvent, cx| {
+                if !matches!(ev, InputEvent::Submit) {
+                    return;
+                }
                 let name = input.read(cx).text.trim().to_string();
                 if !name.is_empty() {
                     this.store.update(cx, |s, cx| {
@@ -303,7 +306,7 @@ impl SourcesView {
         let subtitle = if lib_count > 0 { format!("{lang} · {lib_count} in library") } else { lang };
         let supports_latest = s.supports_latest;
         div()
-            .id(key)
+            .id(key.clone())
             .h(u(56.))
             .px(u(12.))
             .rounded(u(ui::CARD_RADIUS))
@@ -323,7 +326,17 @@ impl SourcesView {
                     .flex()
                     .flex_col()
                     .gap(u(2.))
-                    .child(div().text_size(u(14.)).font_weight(FontWeight::MEDIUM).text_color(rgb(theme::text())).truncate().child(s.name.clone()))
+                    .child({
+                        let src_name_tip: SharedString = s.name.clone().into();
+                        div()
+                            .id(SharedString::from(format!("{key}-name")))
+                            .text_size(u(14.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(theme::text()))
+                            .truncate()
+                            .tooltip(move |_, cx| cx.new(|_| crate::Tip(src_name_tip.clone())).into())
+                            .child(s.name.clone())
+                    })
                     .child(
                         div()
                             .flex()
@@ -332,25 +345,13 @@ impl SourcesView {
                             .text_size(u(12.))
                             .text_color(rgb(theme::faint()))
                             .child(subtitle)
-                            .when(is_nsfw, |d| {
-                                d.child(
-                                    div()
-                                        .px(u(6.))
-                                        .py(u(1.))
-                                        .rounded(u(8.))
-                                        .bg(theme::with_alpha(theme::accent(), 0x22))
-                                        .text_size(u(10.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(theme::accent_text()))
-                                        .child("18+"),
-                                )
-                            }),
+                            .when(is_nsfw, |d| d.child(ui::status_pill("18+", ui::StatusTone::Danger))),
                     ),
             )
             .when(supports_latest, |d| {
                 d.child(
                     div()
-                        .id(SharedString::from(format!("src-latest-{}", s.id)))
+                        .id(SharedString::from(format!("{key}-latest")))
                         .px(u(12.))
                         .h(u(ui::CHIP_H))
                         .rounded_full()
@@ -371,7 +372,7 @@ impl SourcesView {
             .when(!is_local, |d| {
                 d.child(
                     div()
-                        .id(SharedString::from(format!("src-pin-{}", s.id)))
+                        .id(SharedString::from(format!("{key}-pin")))
                         .size(u(ui::BTN_H))
                         .rounded_full()
                         .flex()
@@ -460,156 +461,15 @@ impl SourcesView {
                     .border_b_1()
                     .border_color(rgb(theme::rule()))
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
-                    .child(div().text_size(u(16.)).font_weight(FontWeight::SEMIBOLD).child("Enabled sources"))
+                    .gap(u(6.))
+                    .child(div().min_w_0().truncate().text_size(u(16.)).font_weight(FontWeight::SEMIBOLD).child("Enabled sources"))
                     .child(ui::action_button_compact("sf-close", "Close", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                         this.filter_open = false;
                         cx.notify();
                     }))),
-            )
-            .child(
-                div()
-                    .px(u(20.))
-                    .py(u(10.))
-                    .border_b_1()
-                    .border_color(rgb(theme::rule()))
-                    .flex()
-                    .flex_col()
-                    .gap(u(10.))
-                    .child(self.filter_search.clone())
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(div().text_size(u(13.)).text_color(rgb(theme::body())).child("Hide 18+ sources"))
-                            .child(ui::toggle_switch("sf-nsfw", nsfw_hidden, None).on_click(cx.listener(|this, _, _, cx| {
-                                this.store.update(cx, |s, cx| {
-                                    s.edit_prefs(cx, |p| {
-                                        let next = !p.nsfw.get(Area::Sources);
-                                        p.nsfw.sources = next;
-                                        if !next {
-                                            p.nsfw.all = false;
-                                        }
-                                    });
-                                });
-                                cx.notify();
-                            }))),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(div().text_size(u(13.)).text_color(rgb(theme::body())).child("Hide in-library entries in Browse"))
-                            .child(ui::toggle_switch("sf-hide-lib", self.store.read(cx).prefs().hide_library_browse, None).on_click(cx.listener(|this, _, _, cx| {
-                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.hide_library_browse = !p.hide_library_browse));
-                                cx.notify();
-                            }))),
-                    )
-                    .child({
-                        let cat_names: Vec<String> = self.store.read(cx).prefs().library_options.source_categories.keys().cloned().collect();
-                        let managing = self.manage_cat.clone().filter(|m| cat_names.contains(m));
-                        let all_srcs: Vec<(String, String)> = {
-                            let reg = self.registry.read(cx);
-                            reg.browsable(self.store.read(cx)).into_iter().map(|s| (s.id, s.name)).collect()
-                        };
-                        let assigned: Vec<String> = managing
-                            .as_ref()
-                            .and_then(|m| self.store.read(cx).prefs().library_options.source_categories.get(m).cloned())
-                            .unwrap_or_default();
-                        div()
-                            .pt(u(6.))
-                            .border_t_1()
-                            .border_color(rgb(theme::rule()))
-                            .flex()
-                            .flex_col()
-                            .gap(u(8.))
-                            .child(ui::section_label("SOURCE CATEGORIES", Some(cat_names.len())))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(u(6.))
-                                    .child(div().flex_1().min_w_0().child(self.source_cat_input.clone()))
-                                    .child(ui::action_button_compact("sf-cat-add", "Add", ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
-                                        let name = this.source_cat_input.read(cx).text.trim().to_string();
-                                        if !name.is_empty() {
-                                            this.store.update(cx, |s, cx| {
-                                                s.edit_prefs(cx, |p| {
-                                                    p.library_options.source_categories.entry(name.clone()).or_default();
-                                                });
-                                            });
-                                            this.manage_cat = Some(name);
-                                            this.source_cat_input.update(cx, |i, cx| i.clear(cx));
-                                            cx.notify();
-                                        }
-                                    }))),
-                            )
-                            .when(!cat_names.is_empty(), |d| {
-                                d.child(
-                                    div().flex().flex_wrap().gap(u(4.)).children(cat_names.iter().enumerate().map(|(ci, cname)| {
-                                        let on = managing.as_deref() == Some(cname.as_str());
-                                        let cname_c = cname.clone();
-                                        ui::filter_chip_compact(("sf-cat-pick", ci), cname.clone(), on).on_click(cx.listener(move |this, _, _, cx| {
-                                            this.manage_cat = if on { None } else { Some(cname_c.clone()) };
-                                            cx.notify();
-                                        }))
-                                    })),
-                                )
-                            })
-                            .when_some(managing, |d, mname| {
-                                let m_rm = mname.clone();
-                                d.child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(u(6.))
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .justify_between()
-                                                .child(div().text_size(u(11.5)).text_color(rgb(theme::muted())).child(format!("Assign sources to \"{mname}\"")))
-                                                .child(ui::action_button_compact("sf-cat-del", "Delete", ui::ButtonTone::Danger).h(u(22.)).on_click(cx.listener(move |this, _, _, cx| {
-                                                    let m_rm = m_rm.clone();
-                                                    this.store.update(cx, |s, cx| {
-                                                        s.edit_prefs(cx, |p| {
-                                                            p.library_options.source_categories.remove(&m_rm);
-                                                        });
-                                                    });
-                                                    if this.active_source_cat.as_deref() == Some(m_rm.as_str()) {
-                                                        this.active_source_cat = None;
-                                                    }
-                                                    this.manage_cat = None;
-                                                    cx.notify();
-                                                }))),
-                                        )
-                                        .child(
-                                            div().flex().flex_wrap().gap(u(4.)).children(all_srcs.into_iter().enumerate().map(|(si, (sid, sname))| {
-                                                let has = assigned.contains(&sid);
-                                                let m_tg = mname.clone();
-                                                ui::filter_chip_compact(("sf-cat-src", si), sname, has).on_click(cx.listener(move |this, _, _, cx| {
-                                                    let (m_tg, sid) = (m_tg.clone(), sid.clone());
-                                                    this.store.update(cx, |s, cx| {
-                                                        s.edit_prefs(cx, |p| {
-                                                            let entry = p.library_options.source_categories.entry(m_tg).or_default();
-                                                            if let Some(pos) = entry.iter().position(|x| x == &sid) {
-                                                                entry.remove(pos);
-                                                            } else {
-                                                                entry.push(sid);
-                                                                entry.sort();
-                                                            }
-                                                        });
-                                                    });
-                                                    cx.notify();
-                                                }))
-                                            })),
-                                        ),
-                                )
-                            })
-                    }),
             )
             .child(
                 div()
@@ -625,10 +485,172 @@ impl SourcesView {
                             .min_h_0()
                             .overflow_y_scroll()
                             .track_scroll(&self.filter_scroll)
-                            .pl(u(12.))
-                            .pr(u(16.))
-                            .py(u(8.))
-                            .children(ordered_langs.drain(..).map(|(lang, items)| {
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .px(u(20.))
+                                    .py(u(10.))
+                                    .border_b_1()
+                                    .border_color(rgb(theme::rule()))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(u(10.))
+                                    .child(self.filter_search.clone())
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(u(8.))
+                                            .child(div().min_w_0().text_size(u(13.)).text_color(rgb(theme::body())).child("Hide 18+ sources"))
+                                            .child(ui::toggle_switch("sf-nsfw", nsfw_hidden, None).on_click(cx.listener(|this, _, _, cx| {
+                                                this.store.update(cx, |s, cx| {
+                                                    s.edit_prefs(cx, |p| {
+                                                        let next = !p.nsfw.get(Area::Sources);
+                                                        p.nsfw.sources = next;
+                                                        if !next {
+                                                            p.nsfw.all = false;
+                                                        }
+                                                    });
+                                                });
+                                                cx.notify();
+                                            }))),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(u(8.))
+                                            .child(div().min_w_0().text_size(u(13.)).text_color(rgb(theme::body())).child("Hide in-library entries in Browse"))
+                                            .child(ui::toggle_switch("sf-hide-lib", self.store.read(cx).prefs().hide_library_browse, None).on_click(cx.listener(|this, _, _, cx| {
+                                                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.hide_library_browse = !p.hide_library_browse));
+                                                cx.notify();
+                                            }))),
+                                    )
+                                    .child({
+                                        let cat_names: Vec<String> = self.store.read(cx).prefs().library_options.source_categories.keys().cloned().collect();
+                                        let managing = self.manage_cat.clone().filter(|m| cat_names.contains(m));
+                                        let all_srcs: Vec<(String, String)> = {
+                                            let reg = self.registry.read(cx);
+                                            reg.browsable(self.store.read(cx)).into_iter().map(|s| (s.id, s.name)).collect()
+                                        };
+                                        let assigned: Vec<String> = managing
+                                            .as_ref()
+                                            .and_then(|m| self.store.read(cx).prefs().library_options.source_categories.get(m).cloned())
+                                            .unwrap_or_default();
+                                        div()
+                                            .pt(u(6.))
+                                            .border_t_1()
+                                            .border_color(rgb(theme::rule()))
+                                            .flex()
+                                            .flex_col()
+                                            .gap(u(8.))
+                                            .child(ui::section_label("SOURCE CATEGORIES", Some(cat_names.len())))
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(u(6.))
+                                                    .child(div().flex_1().min_w_0().child(self.source_cat_input.clone()))
+                                                    .child(ui::action_button_compact("sf-cat-add", "Add", ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
+                                                        let name = this.source_cat_input.read(cx).text.trim().to_string();
+                                                        if !name.is_empty() {
+                                                            this.store.update(cx, |s, cx| {
+                                                                s.edit_prefs(cx, |p| {
+                                                                    p.library_options.source_categories.entry(name.clone()).or_default();
+                                                                });
+                                                            });
+                                                            this.manage_cat = Some(name);
+                                                            this.source_cat_input.update(cx, |i, cx| i.clear(cx));
+                                                            cx.notify();
+                                                        }
+                                                    }))),
+                                            )
+                                            .when(!cat_names.is_empty(), |d| {
+                                                d.child(
+                                                    div().flex().flex_wrap().gap(u(4.)).children(cat_names.iter().enumerate().map(|(ci, cname)| {
+                                                        let on = managing.as_deref() == Some(cname.as_str());
+                                                        let cname_c = cname.clone();
+                                                        ui::filter_chip_compact(("sf-cat-pick", ci), cname.clone(), on).on_click(cx.listener(move |this, _, _, cx| {
+                                                            this.manage_cat = if on { None } else { Some(cname_c.clone()) };
+                                                            cx.notify();
+                                                        }))
+                                                    })),
+                                                )
+                                            })
+                                            .when_some(managing, |d, mname| {
+                                                let m_rm = mname.clone();
+                                                let assign_label = format!("Assign sources to \"{mname}\"");
+                                                let assign_tip: SharedString = assign_label.clone().into();
+                                                d.child(
+                                                    div()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap(u(6.))
+                                                        .child(
+                                                            div()
+                                                                .flex()
+                                                                .flex_wrap()
+                                                                .items_center()
+                                                                .justify_between()
+                                                                .gap(u(6.))
+                                                                .child(
+                                                                    div()
+                                                                        .id("sf-assign-lbl")
+                                                                        .min_w_0()
+                                                                        .truncate()
+                                                                        .text_size(u(11.5))
+                                                                        .text_color(rgb(theme::muted()))
+                                                                        .tooltip(move |_, cx| cx.new(|_| crate::Tip(assign_tip.clone())).into())
+                                                                        .child(assign_label),
+                                                                )
+                                                                .child(ui::action_button_compact("sf-cat-del", "Delete", ui::ButtonTone::Danger).h(u(22.)).on_click(cx.listener(move |this, _, _, cx| {
+                                                                    let m_rm = m_rm.clone();
+                                                                    this.store.update(cx, |s, cx| {
+                                                                        s.edit_prefs(cx, |p| {
+                                                                            p.library_options.source_categories.remove(&m_rm);
+                                                                        });
+                                                                    });
+                                                                    if this.active_source_cat.as_deref() == Some(m_rm.as_str()) {
+                                                                        this.active_source_cat = None;
+                                                                    }
+                                                                    this.manage_cat = None;
+                                                                    cx.notify();
+                                                                }))),
+                                                        )
+                                                        .child(
+                                                            div().flex().flex_wrap().gap(u(4.)).children(all_srcs.into_iter().enumerate().map(|(si, (sid, sname))| {
+                                                                let has = assigned.contains(&sid);
+                                                                let m_tg = mname.clone();
+                                                                ui::filter_chip_compact(("sf-cat-src", si), sname, has).on_click(cx.listener(move |this, _, _, cx| {
+                                                                    let (m_tg, sid) = (m_tg.clone(), sid.clone());
+                                                                    this.store.update(cx, |s, cx| {
+                                                                        s.edit_prefs(cx, |p| {
+                                                                            let entry = p.library_options.source_categories.entry(m_tg).or_default();
+                                                                            if let Some(pos) = entry.iter().position(|x| x == &sid) {
+                                                                                entry.remove(pos);
+                                                                            } else {
+                                                                                entry.push(sid);
+                                                                                entry.sort();
+                                                                            }
+                                                                        });
+                                                                    });
+                                                                    cx.notify();
+                                                                }))
+                                                            })),
+                                                        ),
+                                                )
+                                            })
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .pl(u(12.))
+                                    .pr(u(16.))
+                                    .py(u(8.))
+                                    .children(ordered_langs.drain(..).map(|(lang, items)| {
                         let all_on = items.iter().all(|(_, _, _, on)| *on);
                         let count = items.len();
                         let pkgs_lg: Vec<(String, String)> = items.iter().map(|(pkg, _, lg, _)| (pkg.clone(), lg.clone())).collect();
@@ -687,18 +709,7 @@ impl SourcesView {
                                     .gap(u(10.))
                                     .cursor_pointer()
                                     .hover(|st| st.bg(rgb(theme::hover())))
-                                    .child(
-                                        div()
-                                            .size(u(16.))
-                                            .rounded(u(4.))
-                                            .border_1()
-                                            .border_color(rgb(if enabled { theme::accent() } else { theme::line() }))
-                                            .bg(rgb(if enabled { theme::accent() } else { theme::bg() }))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .when(enabled, |d| d.child(crate::check(11., theme::on(theme::accent())))),
-                                    )
+                                    .child(ui::checkbox(enabled, ui::ControlState::Normal))
                                     .child(div().flex_1().min_w_0().truncate().text_size(u(13.)).text_color(rgb(theme::text())).child(name))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let avail = this.registry.read(cx).languages(&pkg);
@@ -718,6 +729,7 @@ impl SourcesView {
                                     }))
                             }))
                     })),
+                    ),
                     )
                     .child(crate::scrollbar("sources-filter", self.filter_scroll.clone())),
             );
@@ -808,35 +820,29 @@ impl SourcesView {
                     cx,
                 );
                 let initial = title.chars().next().unwrap_or('?').to_uppercase().to_string();
+                let r_d = crate::design::resolved();
+                let title_tip: SharedString = title.clone().into();
+                let meta_tip: SharedString = meta.clone().into();
                 div()
                     .id(SharedString::from(format!("mig-entry-{idx}")))
                     .h(u(64.))
                     .px(u(12.))
                     .rounded(u(ui::CARD_RADIUS))
-                    .bg(rgb(if checked { theme::hover() } else { theme::surface() }))
+                    .bg(if checked { theme::wash_rgba(theme::accent()) } else { rgb(theme::surface()) })
                     .border_1()
-                    .border_color(rgb(if checked { theme::accent() } else { theme::rule() }))
+                    .border_color(if checked && r_d.allows_colored_outer_ring {
+                        theme::with_alpha(theme::accent(), (r_d.max_accent_border_alpha * 255.).round() as u8)
+                    } else if checked {
+                        theme::rim_strong()
+                    } else {
+                        rgb(theme::rule())
+                    })
                     .flex()
                     .items_center()
                     .gap(u(12.))
                     .cursor_pointer()
-                    .hover(|st| st.bg(rgb(theme::hover())).border_color(rgb(if checked { theme::accent() } else { theme::line() })))
-                    .child(
-                        div()
-                            .flex_none()
-                            .size(u(18.))
-                            .rounded(u(5.))
-                            .border_1()
-                            .border_color(rgb(if checked { theme::accent() } else { theme::line() }))
-                            .bg(rgb(if checked { theme::accent() } else { theme::bg() }))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(u(11.))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(theme::on(theme::accent())))
-                            .when(checked, |d| d.child("✓")),
-                    )
+                    .hover(|st| st.bg(rgb(theme::hover())).border_color(theme::rim_strong()))
+                    .child(ui::checkbox(checked, ui::ControlState::Normal))
                     .child(
                         div()
                             .flex_none()
@@ -862,8 +868,26 @@ impl SourcesView {
                             .flex()
                             .flex_col()
                             .gap(u(2.))
-                            .child(div().text_size(u(13.5)).font_weight(FontWeight::MEDIUM).text_color(rgb(theme::text())).truncate().child(title))
-                            .child(div().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::muted())).truncate().child(meta)),
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("mig-entry-title-{idx}")))
+                                    .text_size(u(13.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(theme::text()))
+                                    .truncate()
+                                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(title_tip.clone())).into())
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("mig-entry-meta-{idx}")))
+                                    .font_family(crate::fonts::mono())
+                                    .text_size(u(11.))
+                                    .text_color(rgb(theme::muted()))
+                                    .truncate()
+                                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(meta_tip.clone())).into())
+                                    .child(meta),
+                            ),
                     )
                     .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
                         let shift = ev.modifiers().shift;
@@ -911,7 +935,18 @@ impl SourcesView {
                         this.scroll.set_offset(Default::default());
                         cx.notify();
                     })))
-                    .child(div().min_w_0().truncate().text_size(u(16.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).child(src_name))
+                    .child({
+                        let tip: SharedString = src_name.clone().into();
+                        div()
+                            .id("mig-src-title")
+                            .min_w_0()
+                            .truncate()
+                            .text_size(u(16.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme::text()))
+                            .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into())
+                            .child(src_name)
+                    })
                     .child(div().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(theme::muted())).child(format!("{total} series")))
                     .when(sel_count > 0, |d| d.child(ui::badge_count(format!("{sel_count} selected"), true)))
                     .child(div().ml_auto().flex().flex_wrap().items_center().gap(u(8.))
@@ -1055,7 +1090,13 @@ impl SourcesView {
                             .overflow_hidden()
                             .bg(rgb(theme::bg()))
                             .border_1()
-                            .border_color(rgb(if g.missing { theme::accent() } else { theme::line() }))
+                            .border_color(if g.missing && crate::design::resolved().allows_colored_outer_ring {
+                                theme::with_alpha(theme::accent(), (crate::design::resolved().max_accent_border_alpha * 255.).round() as u8)
+                            } else if g.missing {
+                                theme::rim_strong()
+                            } else {
+                                rgb(theme::line())
+                            })
                             .flex()
                             .items_center()
                             .justify_center()
@@ -1071,7 +1112,16 @@ impl SourcesView {
                             .flex()
                             .flex_col()
                             .gap(u(2.))
-                            .child(div().text_size(u(14.)).font_weight(FontWeight::MEDIUM).truncate().child(g.name))
+                            .child({
+                                let tip: SharedString = g.name.clone().into();
+                                div()
+                                    .id(("mig-src-name", idx))
+                                    .text_size(u(14.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .truncate()
+                                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into())
+                                    .child(g.name)
+                            })
                             .child(div().text_size(u(12.)).text_color(rgb(if g.missing { theme::accent_text() } else { theme::faint() })).child(g.lang)),
                     )
                     .child(ui::badge_count(count.to_string(), g.missing))
@@ -1102,7 +1152,7 @@ impl SourcesView {
                     .flex_wrap()
                     .items_center()
                     .gap(u(10.))
-                    .child(div().flex_1().min_w(u(160.)).max_w(u(360.)).child(self.search.clone()))
+                    .child(div().flex_1().min_w(u(160.)).max_w_full().child(self.search.clone()))
                     .child(ui::filter_chip("mig-missing", "Missing only", self.missing_only).on_click(cx.listener(|this, _, _, cx| {
                         this.missing_only = !this.missing_only;
                         cx.notify();
@@ -1238,7 +1288,7 @@ impl Render for SourcesView {
                     .flex_wrap()
                     .items_center()
                     .gap(u(10.))
-                    .child(div().flex_1().min_w(u(160.)).max_w(u(360.)).child(self.search.clone()))
+                    .child(div().flex_1().min_w(u(160.)).max_w_full().child(self.search.clone()))
                     .child(small_button("src-filter-btn", "Sources filter", self.filter_open).on_click(cx.listener(|this, _, _, cx| {
                         this.filter_open = true;
                         cx.notify();

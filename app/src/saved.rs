@@ -50,6 +50,7 @@ pub struct Saved {
     cols: usize,
     card_w: f32,
     confirm_all: Option<std::time::Instant>,
+    confirm_task: Option<gpui::Task<()>>,
     _subs: Vec<Subscription>,
 }
 
@@ -94,6 +95,7 @@ impl Saved {
             cols: 1,
             card_w: CARD_W,
             confirm_all: None,
+            confirm_task: None,
             _subs: subs,
         };
         this.rescan(cx);
@@ -385,9 +387,21 @@ impl Render for Saved {
                             .children(has_rows.then(|| {
                                 ui::confirm_button("saved-del-all", "Delete all", "Click again", confirming).on_click(cx.listener(|this, _, _, cx| {
                                     if this.confirm_all.take().is_some_and(|t| t.elapsed() <= crate::ui::CONFIRM_FOR) {
+                                        this.confirm_task = None;
                                         this.delete_all(cx);
                                     } else {
-                                        this.confirm_all = Some(std::time::Instant::now());
+                                        let armed = std::time::Instant::now();
+                                        this.confirm_all = Some(armed);
+                                        this.confirm_task = Some(cx.spawn(async move |this, cx| {
+                                            cx.background_executor().timer(crate::ui::CONFIRM_FOR).await;
+                                            let _ = this.update(cx, |this, cx| {
+                                                if this.confirm_all == Some(armed) {
+                                                    this.confirm_all = None;
+                                                    this.confirm_task = None;
+                                                    cx.notify();
+                                                }
+                                            });
+                                        }));
                                         cx.notify();
                                     }
                                 }))

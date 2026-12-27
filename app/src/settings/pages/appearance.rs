@@ -1,3 +1,4 @@
+use crate::design;
 use super::super::primitives::*;
 use super::super::schema;
 use super::super::*;
@@ -32,29 +33,41 @@ impl Settings {
             })
             .collect();
 
+        let r_design = design::resolved();
         let theme_rows = filtered_themes.chunks(3).map(|chunk| {
             let pad = 3usize.saturating_sub(chunk.len());
             div()
                 .w_full()
                 .flex()
+                .flex_wrap()
                 .gap(u(12.))
                 .children(chunk.iter().map(|t| {
                     let on = theme_id == t.id || ((theme_id.is_empty() || theme_id == "nano") && t.id == "kuro");
                     let (id, cur_accent) = (t.id, accent_id.clone());
+                    let theme_tip: SharedString = t.name.into();
                     div()
                         .id(SharedString::from(format!("theme-card-{id}")))
                         .flex_1()
-                        .min_w_0()
+                        .min_w(u(168.))
+                        .max_w_full()
+                        .overflow_hidden()
                         .p(u(12.))
                         .rounded(u(ui::CARD_RADIUS))
                         .border_1()
-                        .border_color(rgb(if on { theme::accent() } else { theme::line() }))
+                        .border_color(if on && r_design.allows_colored_outer_ring {
+                            theme::with_alpha(theme::accent(), (r_design.max_accent_border_alpha * 255.).round() as u8)
+                        } else if on {
+                            theme::rim_strong()
+                        } else {
+                            rgb(theme::line())
+                        })
                         .bg(rgb(t.bg))
                         .flex()
                         .flex_col()
                         .gap(u(10.))
                         .cursor_pointer()
-                        .hover(|s| s.border_color(rgb(if on { theme::accent() } else { theme::muted() })))
+                        .hover(|s| s.border_color(theme::rim_strong()))
+                        .tooltip(move |_, cx| cx.new(|_| crate::Tip(theme_tip.clone())).into())
                         .on_click(cx.listener(move |this, _, _, cx| this.apply_theme(id, &cur_accent, cx)))
                         .child(
                             div()
@@ -155,7 +168,13 @@ impl Settings {
                     .py(u(6.))
                     .rounded(u(8.))
                     .border_1()
-                    .border_color(rgb(if on { theme::accent() } else { theme::line() }))
+                    .border_color(if on && r_design.allows_colored_outer_ring {
+                        theme::with_alpha(theme::accent(), (r_design.max_accent_border_alpha * 255.).round() as u8)
+                    } else if on {
+                        theme::rim_strong()
+                    } else {
+                        rgb(theme::line())
+                    })
                     .bg(rgb(t.bg))
                     .cursor_pointer()
                     .tooltip(move |_, cx| cx.new(|_| crate::Tip(name_tip.clone())).into())
@@ -169,18 +188,23 @@ impl Settings {
                             .h(u(20.))
                             .when(!armed, |d| d.w(u(20.)).text_color(rgb(t.muted)))
                             .when(armed, |d| {
+                                let fill = theme::danger();
+                                let fg = theme::on(fill);
                                 d.px(u(6.))
-                                    .bg(rgb(theme::danger_wash()))
+                                    .bg(rgb(fill))
                                     .text_size(u(10.5))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(theme::danger_text()))
+                                    .text_color(rgb(fg))
+                                    .hover(move |s| s.bg(rgb(ui::hover_solid(fill, fg))).text_color(rgb(fg)))
                             })
                             .rounded(u(4.))
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .hover(|s| s.bg(rgb(theme::danger_wash())).text_color(rgb(theme::danger_text())))
+                            .when(!armed, |d| {
+                                d.hover(|s| s.bg(rgb(theme::danger_wash())).text_color(rgb(theme::danger_text())))
+                            })
                             .tooltip(move |_, cx| {
                                 let tip = if armed { "Click again to delete" } else { "Delete custom theme" };
                                 cx.new(|_| crate::Tip(tip.into())).into()
@@ -193,6 +217,7 @@ impl Settings {
                                         gpui::svg()
                                             .path("icons/close.svg")
                                             .flex_none()
+                                            .text_color(rgb(t.muted))
                                             .size(u(11.)),
                                     )
                                 }
@@ -200,6 +225,7 @@ impl Settings {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 if this.confirm_del_theme.as_deref() != Some(arm_id.as_str()) {
+                                    this.clear_confirms();
                                     this.confirm_del_theme = Some(arm_id.clone());
                                     this.arm_confirm_timer(cx);
                                     return cx.notify();
@@ -897,14 +923,20 @@ impl Settings {
                     .p(u(10.))
                     .rounded(u(ui::CARD_RADIUS))
                     .border_1()
-                    .border_color(rgb(if selected { theme::accent() } else { theme::line() }))
-                    .bg(rgb(if selected { theme::wash() } else { theme::bg() }))
+                    .border_color(if selected && r_design.allows_colored_outer_ring {
+                        theme::with_alpha(theme::accent(), (r_design.max_accent_border_alpha * 255.).round() as u8)
+                    } else if selected {
+                        theme::rim_strong()
+                    } else {
+                        rgb(theme::line())
+                    })
+                    .bg(if selected { theme::wash_rgba(theme::accent()) } else { rgb(theme::bg()) })
                     .flex()
                     .flex_col()
                     .items_center()
                     .gap(u(8.))
                     .cursor_pointer()
-                    .hover(|s| s.border_color(rgb(if selected { theme::accent() } else { theme::muted() })))
+                    .hover(|s| s.border_color(theme::rim_strong()))
                     .tooltip(move |_, cx| cx.new(|_| crate::Tip(style_tip.clone())).into())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.app_icon_shape = pstyle.pref_key().into()));
@@ -965,14 +997,20 @@ impl Settings {
                     .p(u(7.))
                     .rounded(u(10.))
                     .border_1()
-                    .border_color(rgb(if selected { theme::accent() } else { theme::line() }))
-                    .bg(rgb(if selected { theme::wash() } else { theme::bg() }))
+                    .border_color(if selected && r_design.allows_colored_outer_ring {
+                        theme::with_alpha(theme::accent(), (r_design.max_accent_border_alpha * 255.).round() as u8)
+                    } else if selected {
+                        theme::rim_strong()
+                    } else {
+                        rgb(theme::line())
+                    })
+                    .bg(if selected { theme::wash_rgba(theme::accent()) } else { rgb(theme::bg()) })
                     .flex()
                     .flex_col()
                     .items_center()
                     .gap(u(4.))
                     .cursor_pointer()
-                    .hover(|s| s.border_color(rgb(if selected { theme::accent() } else { theme::muted() })))
+                    .hover(|s| s.border_color(theme::rim_strong()))
                     .tooltip(move |_, cx| cx.new(|_| crate::Tip(glyph_tip.clone())).into())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.store.update(cx, |s, cx| {

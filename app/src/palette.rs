@@ -56,13 +56,15 @@ struct PaletteLayout {
 }
 
 const PALETTE_HEADER_H_LOGICAL: f32 = 28.;
-const PALETTE_ROW_H_LOGICAL: f32 = 34.;
+const PALETTE_ROW_H_LOGICAL: f32 = 36.;
 const PALETTE_LIST_PAD_LOGICAL: f32 = 6.;
 
 fn palette_chrome_h_logical(box_w_logical: f32) -> f32 {
-    if box_w_logical < 300. {
+    if box_w_logical < 230. {
+        204.
+    } else if box_w_logical < 310. {
         166.
-    } else if box_w_logical < 520. {
+    } else if box_w_logical < 580. {
         138.
     } else {
         112.
@@ -187,7 +189,11 @@ impl Root {
             i
         });
         input.update(cx, |i, cx| i.focus(window, cx));
-        let sub = cx.subscribe_in(&input, window, |this, _, _: &InputEvent, window, cx| this.pick(None, window, cx));
+        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| {
+            if matches!(ev, InputEvent::Submit) {
+                this.pick(None, window, cx);
+            }
+        });
         let obs = cx.observe(&input, |this, input, cx| {
             let Some(p) = this.palette.as_mut() else { return };
             let query = input.read(cx).text.clone();
@@ -195,18 +201,20 @@ impl Root {
                 p.last_query = query;
                 p.selected = 0;
                 p.dirty = true;
-                p.list.scroll_to_reveal_item(0);
+                p.reset_list = true;
                 cx.notify();
             }
         });
-        let store_obs = cx.observe(&self.store, |this, _, _| {
+        let store_obs = cx.observe(&self.store, |this, _, cx| {
             if let Some(p) = this.palette.as_mut() {
                 p.dirty = true;
+                cx.notify();
             }
         });
-        let reg_obs = cx.observe(&self.registry, |this, _, _| {
+        let reg_obs = cx.observe(&self.registry, |this, _, cx| {
             if let Some(p) = this.palette.as_mut() {
                 p.dirty = true;
+                cx.notify();
             }
         });
         self.palette = Some(Palette {
@@ -227,7 +235,7 @@ impl Root {
         cx.notify();
     }
 
-    fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette = None;
         self.focus.focus(window, cx);
         cx.notify();
@@ -307,16 +315,13 @@ impl Root {
         let entries = self.build_entries(&query, cx);
         let (rows, entry_to_row) = palette_rows(entries.iter().map(|e| e.group));
         let Some(p) = self.palette.as_mut() else { return };
-        let count_changed = p.rows.len() != rows.len();
         p.selected = p.selected.min(entries.len().saturating_sub(1));
         p.entries = entries;
         p.rows = rows;
         p.entry_to_row = entry_to_row;
         p.entries_query = Some(query);
         p.dirty = false;
-        if count_changed || p.reset_list {
-            p.reset_list = true;
-        }
+        p.reset_list = true;
     }
 
     fn pick(&mut self, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
@@ -397,7 +402,9 @@ impl Root {
         let Some(p) = self.palette.as_ref() else { return div().into_any_element() };
         match p.rows.get(ix).copied() {
             Some(PaletteRow::Header(group)) => div()
+                .id(("pick-hdr", ix))
                 .w_full()
+                .h(u(PALETTE_HEADER_H_LOGICAL))
                 .min_w_0()
                 .truncate()
                 .px(u(10.))
@@ -406,39 +413,54 @@ impl Root {
                 .font_family(crate::fonts::mono())
                 .text_size(u(10.5))
                 .text_color(rgb(theme::faint()))
+                .tooltip(move |_, cx| cx.new(|_| crate::Tip(group.into())).into())
                 .child(group)
                 .into_any_element(),
             Some(PaletteRow::Entry(i)) => {
                 let Some(e) = p.entries.get(i) else { return div().into_any_element() };
                 let on = i == p.selected;
                 let label = e.label.clone();
+                let label_tip = label.clone();
                 let hint = e.hint.clone();
+                let hint_tip = hint.clone();
                 div()
                     .id(("pick", i))
                     .w_full()
+                    .h(u(PALETTE_ROW_H_LOGICAL))
                     .min_w_0()
                     .flex()
                     .items_center()
                     .gap(u(10.))
                     .px(u(10.))
-                    .py(u(8.))
                     .rounded(u(8.))
                     .text_color(rgb(if on { theme::text() } else { theme::body() }))
                     .when(on, |d| d.bg(rgb(theme::hover())))
                     .hover(|d| d.bg(rgb(theme::hover())))
                     .cursor_pointer()
-                    .child(div().flex_1().min_w(u(100.)).truncate().child(label))
                     .child(
                         div()
+                            .id(("pick-lbl", i))
+                            .flex_1()
                             .min_w_0()
-                            .max_w(u(180.))
                             .truncate()
-                            .text_right()
-                            .font_family(crate::fonts::mono())
-                            .text_size(u(11.))
-                            .text_color(rgb(theme::faint()))
-                            .child(hint),
+                            .tooltip(move |_, cx| cx.new(|_| crate::Tip(label_tip.clone().into())).into())
+                            .child(label),
                     )
+                    .when(!hint.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .id(("pick-hint", i))
+                                .min_w_0()
+                                .max_w(u(180.))
+                                .truncate()
+                                .text_right()
+                                .font_family(crate::fonts::mono())
+                                .text_size(u(11.))
+                                .text_color(rgb(theme::faint()))
+                                .tooltip(move |_, cx| cx.new(|_| crate::Tip(hint_tip.clone().into())).into())
+                                .child(hint),
+                        )
+                    })
                     .on_click(cx.listener(move |this, _, window, cx| this.pick(Some(i), window, cx)))
                     .into_any_element()
             }
@@ -448,11 +470,11 @@ impl Root {
 
     pub(crate) fn palette(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         self.palette.as_ref()?;
-        let vp = window.viewport_size();
+        let vp = crate::titlebar::viewport(window);
         let zoom = crate::zoom();
         let layout = palette_layout(f32::from(vp.width), f32::from(vp.height), zoom);
         self.sync_palette_entries(cx);
-        let (input, scroll_list, empty, list_h) = {
+        let (input, scroll_list, empty, list_h, list_pad) = {
             let p = self.palette.as_mut()?;
             p.page_step = layout.page_step;
             if p.zoom_seen != zoom {
@@ -461,10 +483,16 @@ impl Root {
             }
             if p.reset_list || p.rows.len() != p.list.item_count() {
                 p.list.reset_with_uniform_height(p.rows.len(), u(PALETTE_ROW_H_LOGICAL));
+                if !p.rows.is_empty() {
+                    let target = scroll_target_for_entry(p.selected, &p.entry_to_row);
+                    p.list.scroll_to_reveal_item(target);
+                }
                 p.reset_list = false;
             }
+            let max_list_h = (layout.box_max_h - layout.chrome_h).max(0.);
+            let list_pad = if max_list_h < PALETTE_LIST_PAD_LOGICAL * 2. * zoom { 0. } else { PALETTE_LIST_PAD_LOGICAL };
             let list_h = palette_list_height(&p.rows, layout.box_max_h, layout.chrome_h, zoom);
-            (p.input.clone(), p.list.clone(), p.rows.is_empty(), list_h)
+            (p.input.clone(), p.list.clone(), p.rows.is_empty(), list_h, list_pad)
         };
         let this = cx.entity();
         let pad_top = layout.pad_top;
@@ -488,15 +516,19 @@ impl Root {
                         return;
                     }
                     let mods = &ev.keystroke.modifiers;
+                    let is_alt_gr = cfg!(windows) && mods.control && mods.alt && !mods.platform;
+                    if is_alt_gr {
+                        return;
+                    }
                     let plain = !mods.control && !mods.alt && !mods.platform && !mods.shift;
                     let nav = match ev.keystroke.key.as_str() {
-                        "escape" => {
+                        "escape" if plain => {
                             this.close_palette(window, cx);
                             cx.stop_propagation();
                             return;
                         }
-                        "down" => PaletteNav::Down,
-                        "up" => PaletteNav::Up,
+                        "down" if plain => PaletteNav::Down,
+                        "up" if plain => PaletteNav::Up,
                         "home" if plain => PaletteNav::Home,
                         "end" if plain => PaletteNav::End,
                         "pageup" if plain => PaletteNav::PageUp,
@@ -507,26 +539,29 @@ impl Root {
                     if let Some(p) = this.palette.as_mut() {
                         let next = move_selection(p.selected, p.entries.len(), p.page_step, nav);
                         p.selected = next;
-                        let target = scroll_target_for_entry(next, &p.entry_to_row);
-                        p.list.scroll_to_reveal_item(target);
+                        if !p.rows.is_empty() {
+                            let target = scroll_target_for_entry(next, &p.entry_to_row);
+                            p.list.scroll_to_reveal_item(target);
+                        }
                     }
                     cx.stop_propagation();
                     cx.notify();
                 }))
                 .child(
-                    div()
-                        .id("palette-box")
-                        .w(px(layout.box_w))
-                        .max_w_full()
-                        .max_h(px(layout.box_max_h))
-                        .flex()
-                        .flex_col()
-                        .rounded(u(14.))
-                        .border_1()
-                        .border_color(rgb(theme::line()))
-                        .bg(rgb(theme::surface()))
-                        .shadow_lg()
-                        .overflow_hidden()
+                    crate::ui::apply_overlay_rim_stateful(
+                        div()
+                            .id("palette-box")
+                            .w(px(layout.box_w))
+                            .max_w_full()
+                            .max_h(px(layout.box_max_h))
+                            .flex()
+                            .flex_col()
+                            .rounded(u(crate::design::resolved().radii.card))
+                            .bg(rgb(theme::surface()))
+                            .shadow_lg()
+                            .overflow_hidden(),
+                        &crate::design::resolved(),
+                    )
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .child(div().flex_none().p(u(10.)).border_b_1().border_color(rgb(theme::line())).child(input))
                         .child(
@@ -535,7 +570,7 @@ impl Root {
                                 .flex_shrink_0()
                                 .h(px(list_h))
                                 .w_full()
-                                .p(u(PALETTE_LIST_PAD_LOGICAL))
+                                .p(u(list_pad))
                                 .when(empty, |d| d.child(div().size_full().flex().items_center().justify_center().text_color(rgb(theme::muted())).child("Nothing matches.")))
                                 .when(!empty, |d| {
                                     d.child(list(scroll_list.clone(), move |ix, _, cx| this.update(cx, |this, cx| this.palette_row(ix, cx))).size_full())

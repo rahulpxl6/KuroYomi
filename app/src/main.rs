@@ -777,6 +777,7 @@ struct Root {
     pin_menu: Option<(String, gpui::Point<gpui::Pixels>)>,
     side_moves: sidebar::Reflow,
     side_scroll: gpui::ScrollHandle,
+    side_short: bool,
     /// Extension icons shown in the sidebar.
     icons: covers::Covers,
     /// App Lock state (launch + optional idle auto-lock with PIN / Windows Hello).
@@ -1229,7 +1230,11 @@ impl Root {
             i.icon = false;
             i
         });
-        cx.subscribe(&lock_pin, |this: &mut Root, _, _: &input::InputEvent, cx| this.unlock_with_pin(cx)).detach();
+        cx.subscribe(&lock_pin, |this: &mut Root, _, ev: &input::InputEvent, cx| {
+            if matches!(ev, input::InputEvent::Submit) {
+                this.unlock_with_pin(cx);
+            }
+        }).detach();
         let start_locked = {
             let p = store.read(cx).prefs();
             p.app_lock_enabled && can_lock_app(&p.privacy_pin_hash, p.app_lock_hello)
@@ -1275,6 +1280,7 @@ impl Root {
             pin_menu: None,
             side_moves: Default::default(),
             side_scroll: Default::default(),
+            side_short: false,
             icons: Default::default(),
             locked: start_locked,
             last_activity: std::time::Instant::now(),
@@ -1356,6 +1362,9 @@ impl Root {
         self.check.take();
         self.check_sub.take();
         self.ext_check.take();
+        if let Some(settings) = self.settings.as_ref() {
+            settings.update(cx, |s, cx| s.flush_pending_inputs(cx));
+        }
         if let Some((reader, _)) = self.reader.as_ref() {
             reader.update(cx, |r, cx| r.flush_session(cx));
         }
@@ -1549,6 +1558,11 @@ impl Root {
             }
             other => other,
         };
+        if self.tab == Tab::Settings && effective != Tab::Settings
+            && let Some(settings) = self.settings.as_ref()
+        {
+            settings.update(cx, |s, cx| s.flush_pending_inputs(cx));
+        }
         self.tab = effective;
         self.menu.update(cx, |m, cx| m.close(cx));
         self.library.update(cx, |l, cx| {
@@ -1785,6 +1799,7 @@ impl Root {
         if self.manga.is_none() {
             self.panel_moves += 1;
         }
+        view.update(cx, |m, _| m.expanded = self.panel_expanded);
         self.closing = None;
         self.manga = Some((view, sub));
         cx.notify();
@@ -2133,6 +2148,10 @@ impl Root {
                 if this.locked {
                     return;
                 }
+                if this.palette.is_some() {
+                    this.close_palette(window, cx);
+                    return;
+                }
                 if this.reader.is_some() {
                     this.close_reader(window, cx);
                 }
@@ -2169,10 +2188,14 @@ impl Root {
             .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, window, cx| {
                 this.touch_activity();
                 if let Some((start_x, start_w)) = this.panel_drag {
-                    if ev.pressed_button == Some(gpui::MouseButton::Left) {
+                    if ev.pressed_button == Some(gpui::MouseButton::Left)
+                        && design::resolved().series_panel_supports_resize
+                    {
                         let z = zoom().max(0.5);
                         let dx = (start_x - f32::from(ev.position.x)) / z;
-                        let max_w = (f32::from(titlebar::viewport(window).width) / z - 300.).max(380.);
+                        let vp_w = f32::from(titlebar::viewport(window).width) / z;
+                        let sidebar_w = f32::from_bits(SIDEBAR.load(Ordering::Relaxed));
+                        let max_w = (vp_w - sidebar_w).max(360.);
                         this.panel_width = Some((start_w + dx).clamp(360., max_w));
                         cx.notify();
                     } else {

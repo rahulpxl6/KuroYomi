@@ -104,10 +104,11 @@ impl Settings {
                             ui::action_button_compact(
                                 ("set-revoke-ext", i),
                                 if armed { "Confirm revoke?" } else { "Revoke" },
-                                if armed { ButtonTone::Danger } else { ButtonTone::Secondary },
+                                if armed { ButtonTone::DangerSolid } else { ButtonTone::Secondary },
                             )
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if !armed {
+                                    this.clear_confirms();
                                     this.revoke_armed = Some(pkg_arm.clone());
                                     this.arm_confirm_timer(cx);
                                     return cx.notify();

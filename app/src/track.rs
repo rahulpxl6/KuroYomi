@@ -243,7 +243,7 @@ pub fn score_scale(tracker: i64, format: &str) -> ScoreScale {
         ANILIST => match format {
             "POINT_100" => ScoreScale::Range { min: 1., max: 100., step: 1., factor: 1., decimals: 0 },
             "POINT_10_DECIMAL" => ScoreScale::Range { min: 0.1, max: 10., step: 0.1, factor: 10., decimals: 1 },
-            "POINT_5" => ScoreScale::Chips(vec![("–", 0.), ("1 ★", 10.), ("2 ★", 30.), ("3 ★", 50.), ("4 ★", 70.), ("5 ★", 90.)]),
+            "POINT_5" => ScoreScale::Chips(vec![("–", 0.), ("1", 10.), ("2", 30.), ("3", 50.), ("4", 70.), ("5", 90.)]),
             "POINT_3" => ScoreScale::Chips(vec![("–", 0.), ("Bad", 35.), ("Okay", 60.), ("Good", 85.)]),
             _ => ScoreScale::Chips(vec![
                 ("–", 0.), ("1", 10.), ("2", 20.), ("3", 30.), ("4", 40.), ("5", 50.),
@@ -254,8 +254,8 @@ pub fn score_scale(tracker: i64, format: &str) -> ScoreScale {
             "simple" => ScoreScale::Chips(vec![("–", 0.), ("Awful", 2.), ("Meh", 8.), ("Good", 14.), ("Great", 20.)]),
             "advanced" => ScoreScale::Range { min: 1., max: 10., step: 0.5, factor: 2., decimals: 1 },
             _ => ScoreScale::Chips(vec![
-                ("–", 0.), ("0.5 ★", 2.), ("1 ★", 4.), ("1.5 ★", 6.), ("2 ★", 8.), ("2.5 ★", 10.),
-                ("3 ★", 12.), ("3.5 ★", 14.), ("4 ★", 16.), ("4.5 ★", 18.), ("5 ★", 20.),
+                ("–", 0.), ("0.5", 2.), ("1", 4.), ("1.5", 6.), ("2", 8.), ("2.5", 10.),
+                ("3", 12.), ("3.5", 14.), ("4", 16.), ("4.5", 18.), ("5", 20.),
             ]),
         },
         MANGAUPDATES => ScoreScale::Range { min: 1., max: 10., step: 0.1, factor: 1., decimals: 1 },
@@ -274,6 +274,12 @@ pub fn score_scale(tracker: i64, format: &str) -> ScoreScale {
             ("6", 6.), ("7", 7.), ("8", 8.), ("9", 9.), ("10", 10.),
         ]),
     }
+}
+
+/// Returns true when `ScoreScale::Chips` represents a 5-star rating scale (rendered with `icons/star.svg`).
+pub fn score_uses_stars(tracker: i64, format: &str) -> bool {
+    (tracker == ANILIST && format == "POINT_5")
+        || (tracker == KITSU && !matches!(format.to_ascii_lowercase().as_str(), "simple" | "advanced"))
 }
 
 impl ScoreScale {

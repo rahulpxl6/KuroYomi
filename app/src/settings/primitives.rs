@@ -68,6 +68,8 @@ pub(super) fn tracked_row(
         .absolute()
         .size_full()
     });
+    let r_design = crate::design::resolved();
+    let show_rail = r_design.settings_jump_bar;
     div()
         .relative()
         .w_full()
@@ -80,29 +82,36 @@ pub(super) fn tracked_row(
                     .top(u(2.))
                     .bottom(u(2.))
                     .rounded(u(outline_r))
-                    .border_1()
-                    .border_color(rgb(theme::accent()))
+                    .bg(theme::wash_rgba(theme::accent()))
+                    .when(r_design.allows_colored_outer_ring, |d| {
+                        d.border_1().border_color(theme::with_alpha(
+                            theme::accent(),
+                            (r_design.max_accent_border_alpha * 255.).round() as u8,
+                        ))
+                    })
                     .with_animation(
                         SharedString::from(format!("set-pulse-outline-{seq}")),
                         Animation::new(Duration::from_millis(1900)).with_easing(gpui::ease_out_quint()),
                         |el, t| el.opacity(0.85 * (1.0 - t)),
                     ),
             )
-            .child(
-                div()
-                    .absolute()
-                    .left(u(-12.))
-                    .top(u(8.))
-                    .bottom(u(8.))
-                    .w(u(3.))
-                    .when(outline_r > 0.0, |d| d.rounded_full())
-                    .bg(rgb(theme::accent()))
-                    .with_animation(
-                        SharedString::from(format!("set-pulse-rail-{seq}")),
-                        Animation::new(Duration::from_millis(1900)).with_easing(gpui::ease_out_quint()),
-                        |el, t| el.opacity(1.0 - t),
-                    ),
-            )
+            .when(show_rail, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .left(u(-12.))
+                        .top(u(8.))
+                        .bottom(u(8.))
+                        .w(u(3.))
+                        .when(outline_r > 0.0, |d| d.rounded_full())
+                        .bg(rgb(theme::accent()))
+                        .with_animation(
+                            SharedString::from(format!("set-pulse-rail-{seq}")),
+                            Animation::new(Duration::from_millis(1900)).with_easing(gpui::ease_out_quint()),
+                            |el, t| el.opacity(1.0 - t),
+                        ),
+                )
+            })
         })
         .children(scroll_probe)
         .child(inner)
@@ -305,16 +314,7 @@ pub(super) fn checkbox(
         })
         .child(
             div().flex_none().h(line).flex().items_center().child(
-                div()
-                    .size(u(18.))
-                    .rounded(u(5.))
-                    .border_1()
-                    .border_color(rgb(if on { theme::accent() } else { theme::muted() }))
-                    .when(on, |d| d.bg(rgb(theme::accent())))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .when(on, |d| d.child(crate::check(13., theme::on(theme::accent())))),
+                crate::ui::checkbox(on, crate::ui::ControlState::Normal),
             ),
         )
         .child(

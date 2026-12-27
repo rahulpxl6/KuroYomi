@@ -1435,5 +1435,38 @@ use std::sync::Arc;
             assert_eq!(dst.prefs().design_spec_json, encoded, "local valid design_spec_json preserved for {bad}");
             assert_eq!(dst.prefs().page_gap, expected_gap, "sibling pref still restores when design_spec_json is invalid: {bad}");
         }
+
+        // Custom themes JSON backup validation must preserve local themes on invalid/non-string values.
+        let valid_theme_json = serde_json::to_string(&vec![crate::theme::CustomTheme::from_palette(
+            "custom-backup".into(),
+            "Backup Theme".into(),
+            false,
+            0x101218,
+            0x191D26,
+            0x6CA6FF,
+        )])
+        .unwrap();
+        dst.edit_prefs_direct(|p| p.custom_themes_json = valid_theme_json.clone());
+        for (i, bad_theme) in [
+            json!("{broken"),
+            json!(r#"[{"id":"kuro","name":"Fake","bg":0,"panel_bg":0,"surface":0,"hover":0,"border":0,"rule":0,"line":0,"text":0,"body":0,"muted":0,"faint":0,"accent":0,"accent_text":0,"wash":0}]"#),
+            json!(123),
+            json!({}),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let expected_gap = 70 + i as u32;
+            let bad_doc = json!({
+                "format": "kuroyomi-backup",
+                "version": 1,
+                "categories": [],
+                "prefs": { "custom_themes_json": bad_theme, "page_gap": expected_gap },
+                "series": [s2.clone()],
+            });
+            dst.apply_json_restore(serde_json::to_vec(&bad_doc).unwrap()).unwrap();
+            assert_eq!(dst.prefs().custom_themes_json, valid_theme_json, "local valid custom_themes_json preserved for {bad_theme}");
+            assert_eq!(dst.prefs().page_gap, expected_gap, "sibling pref still restores when custom_themes_json is invalid: {bad_theme}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }

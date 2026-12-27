@@ -43,7 +43,7 @@ pub fn text_inputs(filters: &[Value], cx: &mut Context<Browse>) -> HashMap<Path,
             (p, cx.new(|cx| {
                 let mut t = TextInput::new(name, cx);
                 t.icon = false;
-                t.text = state;
+                t.set_text(state, cx);
                 t
             }))
         })
@@ -57,11 +57,12 @@ pub fn changed(filters: &[Value], defaults: &[Value]) -> usize {
 
 /// Like `changed`, but peeks live `TextInput` strings without mutating `filters` during render.
 pub fn changed_with_inputs(filters: &[Value], defaults: &[Value], live_texts: &HashMap<Path, String>) -> usize {
+    let is_structural = |v: &Value| matches!(v["type"].as_str(), Some("group" | "header" | "separator"));
     let a = paths(filters);
     let b: HashMap<Path, &Value> = paths(defaults).into_iter().collect();
     let mut n = 0usize;
     for (p, x) in &a {
-        if x["type"] == "group" {
+        if is_structural(x) {
             continue;
         }
         let live_val;
@@ -74,14 +75,14 @@ pub fn changed_with_inputs(filters: &[Value], defaults: &[Value], live_texts: &H
             &x["state"]
         };
         match b.get(p) {
-            Some(y) if y["type"] != "group" && x_state != &y["state"] => n += 1,
+            Some(y) if !is_structural(y) && x_state != &y["state"] => n += 1,
             Some(_) => {}
             None => n += 1,
         }
     }
     let a_paths: std::collections::HashSet<Path> = a.iter().map(|(p, _)| *p).collect();
     for (p, y) in b {
-        if y["type"] != "group" && !a_paths.contains(&p) {
+        if !is_structural(y) && !a_paths.contains(&p) {
             n += 1;
         }
     }
@@ -107,6 +108,8 @@ use gpui::prelude::FluentBuilder;
 
 fn v1_pill_chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, on: bool, solid: bool, check_icon: bool) -> gpui::Stateful<gpui::Div> {
     let r = crate::design::resolved();
+    let text = label.into();
+    let tip = text.clone();
     let base = div()
         .id(id)
         .flex_none()
@@ -119,7 +122,8 @@ fn v1_pill_chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, 
         .gap(u(6.))
         .font_family(crate::fonts::sans())
         .text_size(u(12.5))
-        .cursor_pointer();
+        .cursor_pointer()
+        .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into());
     let base = if on && solid {
         let fill = theme::accent();
         base.bg(rgb(fill))
@@ -136,11 +140,13 @@ fn v1_pill_chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, 
             .text_color(rgb(theme::muted()))
             .hover(|s| s.bg(rgb(theme::hover())).text_color(rgb(theme::text())))
     };
-    base.child(div().min_w_0().truncate().child(label.into()))
+    base.child(div().min_w_0().truncate().child(text))
 }
 
 fn exclude_pill_chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>) -> gpui::Stateful<gpui::Div> {
     let r = crate::design::resolved();
+    let text = label.into();
+    let tip = text.clone();
     div()
         .id(id)
         .flex_none()
@@ -157,19 +163,21 @@ fn exclude_pill_chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedStri
         .text_size(u(12.5))
         .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
+        .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into())
         .child(gpui::svg().path("icons/close.svg").flex_none().size(u(11.)).text_color(rgb(theme::danger_text())))
         .child(
             div()
                 .min_w_0()
                 .truncate()
                 .when(r.drawer_genre_exclude_strikethrough, |d| d.line_through())
-                .child(label.into()),
+                .child(text),
         )
 }
 
 fn tri_switcher(p: Path, name: &str, state: u64, cx: &mut Context<Browse>) -> gpui::Div {
     let r = crate::design::resolved();
     let e = cx.entity().downgrade();
+    let clamped = if state <= 2 { state } else { 0 };
     let opts: [(u64, &'static str); 3] = [(0, "Any"), (1, "In"), (2, "Out")];
     let track = div()
         .flex_none()
@@ -180,7 +188,7 @@ fn tri_switcher(p: Path, name: &str, state: u64, cx: &mut Context<Browse>) -> gp
         .items_center()
         .gap(u(2.))
         .children(opts.into_iter().map(|(val, lbl)| {
-            let active = state == val;
+            let active = clamped == val;
             let e = e.clone();
             div()
                 .id(id(p, val as usize))
@@ -218,13 +226,23 @@ fn tri_switcher(p: Path, name: &str, state: u64, cx: &mut Context<Browse>) -> gp
                     let _ = e.update(cx, |this, cx| this.set_filter_state(p, json!(val), cx));
                 })
         }));
+    let tip: SharedString = name.to_string().into();
     div()
         .w_full()
         .flex()
         .items_center()
         .justify_between()
         .gap(u(12.))
-        .child(div().min_w_0().truncate().text_size(u(13.)).text_color(rgb(theme::body())).child(name.to_string()))
+        .child(
+            div()
+                .id(id(p, 99))
+                .min_w_0()
+                .truncate()
+                .text_size(u(13.))
+                .text_color(rgb(theme::body()))
+                .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into())
+                .child(name.to_string()),
+        )
         .child(track)
 }
 
@@ -335,19 +353,7 @@ pub fn summary_bar(active: usize, on_reset: impl Fn(&gpui::ClickEvent, &mut gpui
                     .child(format!("{active} active {noun}")),
             )
             .child(
-                div()
-                    .id("filters-summary-reset")
-                    .px(u(10.))
-                    .py(u(3.))
-                    .rounded(u(r.radii.btn))
-                    .bg(theme::with_alpha(theme::text(), 0x10))
-                    .font_family(crate::fonts::sans())
-                    .text_size(u(12.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(theme::text()))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(theme::hover())))
-                    .child("Reset")
+                crate::ui::action_button_compact("filters-summary-reset", "Reset", crate::ui::ButtonTone::Secondary)
                     .on_click(on_reset),
             ),
     )
@@ -388,8 +394,11 @@ mod tests {
         let group_only_extra = vec![
             json!({"type":"checkbox","state":false}),
             json!({"type":"group","filters":[]}),
+            json!({"type":"header","name":"Section"}),
+            json!({"type":"separator"}),
         ];
         assert_eq!(changed(&group_only_extra, &defaults), 0);
+        assert_eq!(changed(&defaults, &group_only_extra), 0);
     }
 
     #[test]

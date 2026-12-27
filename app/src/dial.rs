@@ -172,7 +172,7 @@ fn dial_key_action(
         "pagedown" if !cmd && !alt => DialKeyAction::PageDown,
         "home" if query_empty && !cmd && !alt && !shift => DialKeyAction::First,
         "end" if query_empty && !cmd && !alt && !shift => DialKeyAction::Last,
-        "backspace" | "delete" | "left" | "right" | "home" | "end" => DialKeyAction::Forward,
+        "backspace" | "delete" | "left" | "right" | "home" | "end" if !alt => DialKeyAction::Forward,
         "a" | "c" | "x" | "v" | "z" | "y" | "insert" if cmd => DialKeyAction::Forward,
         "insert" if shift && !cmd && !alt => DialKeyAction::Forward,
         _ => DialKeyAction::Ignore,
@@ -193,6 +193,7 @@ impl Dial {
             if query != this.query {
                 this.query = query;
                 (this.at, this.from) = (0, 0.);
+                this.spun = 0.;
                 this.moves += 1;
             }
             cx.notify();
@@ -229,6 +230,9 @@ impl Dial {
         if self.labels.len() != labels.len() || self.labels.iter().zip(&labels).any(|(a, b)| a != b) {
             self.labels = labels.into_iter().map(SharedString::from).collect();
             self.selected = at.min(self.labels.len().saturating_sub(1));
+            let last = self.shown().len().saturating_sub(1);
+            self.at = self.at.min(last);
+            self.from = self.from.min(last as f32);
         }
     }
 
@@ -243,7 +247,7 @@ impl Dial {
 
     fn sync_placement(&mut self, window: &Window) {
         let zoom = crate::zoom().max(0.01);
-        let vp = window.viewport_size();
+        let vp = crate::titlebar::viewport(window);
         let (pill_x, pill_y) = self.pill_origin.get();
         let p = clamp_drawer_rect(
             (pill_x, pill_y, self.pill_w.get()),
@@ -404,6 +408,7 @@ impl Dial {
                         .right(u(ROW_INSET))
                         .top(u(top))
                         .h(u(ROW))
+                        .px(u(14.))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -412,17 +417,21 @@ impl Dial {
                         .text_size(u(size))
                         .text_color(rgb(if middle { theme::text() } else { theme::body() }))
                         .when(interactive, |d| {
+                            let tip = label.clone();
                             d.cursor_pointer()
                                 .hover(|d| d.text_color(rgb(theme::text())))
+                                .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into())
                                 .on_click(move |_, window, cx| pick(&r, window, cx))
                         })
                         .child(
                             div()
-                                .relative()
                                 .min_w_0()
-                                .child(div().truncate().child(label.clone()))
+                                .flex()
+                                .items_center()
+                                .gap(u(8.))
+                                .child(div().min_w_0().truncate().child(label.clone()))
                                 .when(*i == selected, |d| {
-                                    d.child(div().absolute().left_full().top_0().bottom_0().pl(u(8.)).flex().items_center().child(div().size(u(5.)).rounded_full().bg(rgb(theme::accent()))))
+                                    d.child(div().flex_none().size(u(5.)).rounded_full().bg(rgb(theme::accent())))
                                 }),
                         )
                 }))
@@ -460,18 +469,19 @@ impl Dial {
             } else {
                 div().flex().items_center().min_w_0().overflow_hidden().text_size(u(13.)).text_color(rgb(theme::text())).child(typed).child(div().flex_none().ml(u(1.)).w(u(1.5)).h(u(15.)).bg(rgb(theme::accent())))
             }));
-        div()
-            .id("dial-drawer")
-            .track_focus(&self.focus)
-            .when(interactive, |d| d.occlude().on_key_down(cx.listener(Self::on_key)))
-            .w(u(self.drawer_w_clamped))
-            .p(u(PAD))
-            .rounded(u(14.))
-            .border_1()
-            .border_color(rgb(theme::line()))
-            .bg(rgb(theme::surface()))
-            .shadow_lg()
-            .overflow_hidden()
+        crate::ui::apply_overlay_rim_stateful(
+            div()
+                .id("dial-drawer")
+                .track_focus(&self.focus)
+                .when(interactive, |d| d.occlude().on_key_down(cx.listener(Self::on_key)))
+                .w(u(self.drawer_w_clamped))
+                .p(u(PAD))
+                .rounded(u(crate::design::resolved().radii.card))
+                .bg(rgb(theme::surface()))
+                .shadow_lg()
+                .overflow_hidden(),
+            &crate::design::resolved(),
+        )
             .child(search)
             .child(arrow("dial-up", true, self.at > 0).when(interactive, |d| d.on_click(cx.listener(|this, _, _, cx| this.turn(-1, cx)))))
             .child(wheel)
@@ -488,9 +498,13 @@ impl Dial {
 
 fn measure_bounds(origin: Rc<Cell<(f32, f32)>>, width: Rc<Cell<f32>>) -> impl IntoElement {
     gpui::canvas(
-        move |bounds, _, _| {
+        move |bounds, window, _| {
             let z = crate::zoom().max(0.01);
-            origin.set((f32::from(bounds.origin.x) / z, f32::from(bounds.origin.y) / z));
+            let tb = crate::titlebar::origin(window);
+            origin.set((
+                (f32::from(bounds.origin.x) - tb.0) / z,
+                (f32::from(bounds.origin.y) - tb.1) / z,
+            ));
             width.set(f32::from(bounds.size.width) / z);
         },
         |_, _, _, _| {},
@@ -505,11 +519,12 @@ fn measure(into: Rc<Cell<f32>>) -> impl IntoElement {
 
 impl Render for Dial {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !matches!(self.phase, Phase::Closed) {
+        if matches!(self.phase, Phase::Open) {
             self.sync_placement(window);
         }
         let flying = matches!(&self.phase, Phase::Leaving(Some(_)));
         let label = self.labels.get(self.selected).cloned().unwrap_or_default();
+        let pill_tip = label.clone();
         let pill = div()
             .id("dial")
             .relative()
@@ -526,6 +541,7 @@ impl Render for Dial {
             .cursor_pointer()
             .hover(|s| s.bg(rgb(theme::surface())))
             .when(matches!(self.phase, Phase::Open), |d| d.bg(rgb(theme::surface())))
+            .tooltip(move |_, cx| cx.new(|_| crate::Tip(pill_tip.clone())).into())
             .child(div().relative().min_w_0().truncate().text_size(u(13.)).text_color(rgb(theme::body())).when(flying, |d| d.opacity(0.)).child(label).child(measure(self.label_w.clone())))
             .child(gpui::svg().path("icons/chevron.svg").flex_none().size(u(13.)).text_color(rgb(theme::muted())).with_transformation(gpui::Transformation::rotate(gpui::radians(-std::f32::consts::FRAC_PI_2))))
             .child(measure_bounds(self.pill_origin.clone(), self.pill_w.clone()))
@@ -539,7 +555,7 @@ impl Render for Dial {
                 }
             }));
         let moves = self.opens;
-        let (dx, dy, label_w) = (self.drawer_x, self.drawer_y, self.label_w.get());
+        let (dx, dy) = (self.drawer_x, self.drawer_y);
         let slide = if self.flipped_left { 24. } else { -24. };
         let layer = match &self.phase {
             Phase::Closed => None,
@@ -558,11 +574,10 @@ impl Render for Dial {
                     d.opacity(1. - t).left(u(dx + slide * t))
                 });
                 let flier = fly.clone().map(|(label, x, y)| {
-                    let w = (self.drawer_w_clamped - 2. * PAD - 2. * ROW_INSET).max(1.);
-                    div().absolute().h(u(ROW)).flex().items_center().justify_center().overflow_hidden().text_color(rgb(theme::text())).whitespace_nowrap().child(label).with_animation(
+                    div().absolute().h(u(ROW)).flex().items_center().justify_center().text_color(rgb(theme::text())).whitespace_nowrap().child(label).with_animation(
                         ("dial-fly", moves),
                         Animation::new(LEAVE).with_easing(ease_out_quint()),
-                        move |d, t| d.left(u(x + (LABEL_X - x) * t)).w(u(w + (label_w - w) * t)).top(u(y + (3. - y) * t)).text_size(u(15. + (13. - 15.) * t)),
+                        move |d, t| d.left(u(x + (LABEL_X - x) * t)).top(u(y + (3. - y) * t)).text_size(u(15. + (13. - 15.) * t)),
                     )
                 });
                 Some(div().absolute().top_0().left_0().child(drawer).children(flier).into_any_element())

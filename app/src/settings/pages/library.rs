@@ -240,6 +240,7 @@ impl Settings {
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if this.confirm_del_cat != Some(id) {
+                            this.clear_confirms();
                             this.confirm_del_cat = Some(id);
                             this.arm_confirm_timer(cx);
                             return cx.notify();

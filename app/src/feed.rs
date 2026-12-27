@@ -301,7 +301,7 @@ impl Feed {
                             .justify_center()
                             .gap(u(4.))
                             .cursor_pointer()
-                            .hover(|s| s.border_color(rgb(theme::accent())).bg(rgb(theme::hover())))
+                            .hover(|s| s.border_color(theme::rim_strong()).bg(rgb(theme::hover())))
                             .child(div().text_size(u(18.)).text_color(rgb(theme::accent_text())).child(if loading_more { "…" } else { "+" }))
                             .child(div().text_size(u(12.)).font_weight(FontWeight::MEDIUM).text_color(rgb(theme::muted())).child(if loading_more { "Loading…" } else { "Load more" }))
                             .on_click(cx.listener(move |this, _, _, cx| this.load_more(i, cx)))

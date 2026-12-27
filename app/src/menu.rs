@@ -59,6 +59,7 @@ pub struct SeriesMenu {
     /// Where the Categories row and its list were last drawn
     categories_row: Rc<Cell<Bounds<Pixels>>>,
     categories_list: Rc<Cell<Bounds<Pixels>>>,
+    categories_on_right: Rc<Cell<bool>>,
     submenu_anchor: Option<Point<Pixels>>,
     _sub: Subscription,
 }
@@ -84,6 +85,7 @@ pub fn init(store: Entity<Store>, cx: &mut App) -> Entity<SeriesMenu> {
         duplicate_scroll: ScrollHandle::new(),
         categories_row: Default::default(),
         categories_list: Default::default(),
+        categories_on_right: Rc::new(Cell::new(true)),
         submenu_anchor: None,
     });
     cx.set_global(Shared(menu.clone()));
@@ -95,6 +97,9 @@ pub fn show(source: Source, manga: Value, local: Option<Vec<Value>>, at: Point<P
         m.open = Some((Target { source, manga, local }, at));
         m.menu_categories = false;
         m.submenu_anchor = None;
+        m.categories_row.set(Bounds::default());
+        m.categories_list.set(Bounds::default());
+        m.categories_on_right.set(true);
         m.confirm_delete = None;
         m.confirm_task = None;
         m.categories_scroll = ScrollHandle::new();
@@ -118,6 +123,9 @@ impl SeriesMenu {
         self.open = None;
         self.menu_categories = false;
         self.submenu_anchor = None;
+        self.categories_row.set(Bounds::default());
+        self.categories_list.set(Bounds::default());
+        self.categories_on_right.set(true);
         self.confirm_delete = None;
         self.confirm_task = None;
         cx.notify();
@@ -142,7 +150,14 @@ impl SeriesMenu {
             f32::from(list.size.height),
         );
         let anchor = self.submenu_anchor.map(|p| (f32::from(p.x), f32::from(p.y)));
-        if !in_submenu_grace_zone((f32::from(pos.x), f32::from(pos.y)), row_rect, list_rect, anchor, 7. * crate::zoom()) {
+        if !in_submenu_grace_zone_side(
+            (f32::from(pos.x), f32::from(pos.y)),
+            row_rect,
+            list_rect,
+            anchor,
+            7. * crate::zoom(),
+            self.categories_on_right.get(),
+        ) {
             self.menu_categories = false;
             self.submenu_anchor = None;
             cx.notify();
@@ -287,6 +302,10 @@ impl SeriesMenu {
 
 fn point_in_triangle(p: (f32, f32), a: (f32, f32), b: (f32, f32), c: (f32, f32)) -> bool {
     let cross = |o: (f32, f32), u: (f32, f32), v: (f32, f32)| (u.0 - o.0) * (v.1 - o.1) - (u.1 - o.1) * (v.0 - o.0);
+    // Reject degenerate zero-area triangles so collinear vertical travel never sticks open.
+    if cross(a, b, c).abs() < 1e-3 {
+        return false;
+    }
     let d1 = cross(p, a, b);
     let d2 = cross(p, b, c);
     let d3 = cross(p, c, a);
@@ -301,12 +320,13 @@ fn rect_contains(rect: (f32, f32, f32, f32), p: (f32, f32)) -> bool {
 }
 
 /// Keeps the Categories submenu open across the gap and diagonal travel triangle toward the list.
-fn in_submenu_grace_zone(
+fn in_submenu_grace_zone_side(
     pos: (f32, f32),
     row: (f32, f32, f32, f32),
     list: (f32, f32, f32, f32),
     anchor: Option<(f32, f32)>,
     bridge: f32,
+    list_on_right: bool,
 ) -> bool {
     let bridged_row = (row.0 - bridge, row.1, row.2 + bridge * 2., row.3);
     if rect_contains(bridged_row, pos) || rect_contains(list, pos) {
@@ -316,12 +336,22 @@ fn in_submenu_grace_zone(
     if list.2 <= 0. || list.3 <= 0. {
         return false;
     }
-    let list_on_right = list.0 >= row.0;
     let edge_x = if list_on_right { list.0 } else { list.0 + list.2 };
     let pad_y = bridge.max(0.);
     let top_corner = (edge_x, list.1 - pad_y);
     let bot_corner = (edge_x, list.1 + list.3 + pad_y);
     point_in_triangle(pos, apex, top_corner, bot_corner)
+}
+
+#[cfg(test)]
+fn in_submenu_grace_zone(
+    pos: (f32, f32),
+    row: (f32, f32, f32, f32),
+    list: (f32, f32, f32, f32),
+    anchor: Option<(f32, f32)>,
+    bridge: f32,
+) -> bool {
+    in_submenu_grace_zone_side(pos, row, list, anchor, bridge, list.0 >= row.0)
 }
 
 fn measure(into: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
@@ -356,7 +386,7 @@ impl SeriesMenu {
                     .flex()
                     .items_center()
                     .gap(u(14.))
-                    .rounded(u(if matches!(r.families.bulk_undo, crate::design::Variant::D) { r.radii.card } else { r.radii.pill }))
+                    .rounded(u(ui::bulk_dock_radius(&r)))
                     .bg(rgb(theme::surface()))
                     .shadow_lg(),
                 &r,
@@ -416,7 +446,7 @@ impl SeriesMenu {
             .child(
                 div()
                     .relative()
-                    .child(div().id("duplicate-list").track_scroll(&self.duplicate_scroll).max_h(u(240.)).overflow_y_scroll().pr(u(10.)).children(rows))
+                    .child(div().id("duplicate-list").track_scroll(&self.duplicate_scroll).max_h(u(240.)).overflow_y_scroll().pr(u(14.)).children(rows))
                     .child(crate::scrollbar("menu-duplicates", self.duplicate_scroll.clone())),
             )
             .child(div().flex().justify_end().gap(u(8.))
@@ -512,15 +542,17 @@ impl SeriesMenu {
         let list = (self.menu_categories && any_categories).then(|| {
             let (row, z) = (self.categories_row.get(), crate::zoom());
             let (width, edge) = (px(210. * z), px(5. * z));
-            let vp_h = f32::from(window.viewport_size().height);
+            let vp_h = f32::from(crate::titlebar::viewport(window).height);
             let max_list_h = (vp_h - 24. * z).max(80.).min(280. * z);
             let right = row.origin.x + row.size.width + edge;
-            let x = if right + width + px(8.) > window_width { row.origin.x - edge - width } else { right };
+            let on_right = right + width + u(8.) <= window_width;
+            self.categories_on_right.set(on_right);
+            let x = if on_right { right } else { row.origin.x - edge - width };
             let list = panel("category-menu-shell")
                 .relative()
                 .w(width)
                 .child(measure(self.categories_list.clone()))
-                .child(div().id("category-list").track_scroll(&self.categories_scroll).max_h(px(max_list_h)).overflow_y_scroll().pr(u(10.)).children(categories))
+                .child(div().id("category-list").track_scroll(&self.categories_scroll).max_h(px(max_list_h)).overflow_y_scroll().pr(u(14.)).children(categories))
                 .child(crate::scrollbar("menu-categories", self.categories_scroll.clone()));
             gpui::deferred(gpui::anchored().position(gpui::point(x, row.origin.y - edge)).snap_to_window_with_margin(u(8.)).child(list)).with_priority(3)
         });
@@ -544,7 +576,15 @@ impl SeriesMenu {
                     .when(!read_on_disk.is_empty(), |d| {
                         d.child(item("delete-read", "Delete read chapters", true).on_click(cx.listener(move |this, _, _, cx| this.delete(&read_on_disk, cx))))
                     })
-                    .child(item("delete-all", if confirm { "Click again to delete all" } else { "Delete all chapters" }, true).when(confirm, |d| d.bg(theme::wash_rgba(theme::danger()))).on_click(cx.listener(move |this, _, _, cx| {
+                    .child(item("delete-all", if confirm { "Click again to delete all" } else { "Delete all chapters" }, true)
+                        .when(confirm, |d| {
+                            let fill = theme::danger();
+                            let fg = theme::on(fill);
+                            d.bg(rgb(fill))
+                                .text_color(rgb(fg))
+                                .hover(move |s| s.bg(rgb(ui::hover_solid(fill, fg))).text_color(rgb(fg)))
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
                         if this.confirm_delete.take().is_some_and(|t| t.elapsed() <= crate::ui::CONFIRM_FOR) {
                             this.confirm_task = None;
                             this.delete(&on_disk, cx);
@@ -604,7 +644,7 @@ impl SeriesMenu {
             )
             .with_priority(1)
         });
-        Some(div().absolute().child(menu).children(list).children(watch).into_any_element())
+        Some(div().absolute().inset_0().child(menu).children(list).children(watch).into_any_element())
     }
 }
 
@@ -616,6 +656,7 @@ mod tests {
     fn point_in_triangle_checks_interior_and_outside() {
         assert!(point_in_triangle((5., 5.), (0., 0.), (10., 0.), (10., 10.)));
         assert!(!point_in_triangle((2., 8.), (0., 0.), (10., 0.), (10., 10.)));
+        assert!(!point_in_triangle((5., 50.), (5., 0.), (5., 10.), (5., 20.)));
     }
 
     #[test]

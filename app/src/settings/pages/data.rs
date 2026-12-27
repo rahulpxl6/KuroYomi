@@ -88,11 +88,16 @@ impl Settings {
                                     .gap(u(1.))
                                     .child(
                                         div()
+                                            .id(SharedString::from(format!("{id_prefix}-name")))
                                             .font_family(fonts::mono())
                                             .text_size(u(12.5))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(rgb(theme::text()))
                                             .truncate()
+                                            .tooltip({
+                                                let name_tip: SharedString = name.into();
+                                                move |_, cx| cx.new(|_| crate::Tip(name_tip.clone())).into()
+                                            })
                                             .child(name),
                                     )
                                     .child({
@@ -143,23 +148,7 @@ impl Settings {
                 if self.covers_cleared { "Cleared" } else { "Clear" },
                 ButtonTone::Secondary,
             )
-            .on_click(cx.listener(|this, _, _, cx| {
-                crate::covers::clear_cache();
-                crate::local::release_cached_archives(None);
-                cx.emit(SettingsEvent::ClearCovers);
-                this.covers_cleared = true;
-                this.disk_note = "Cleared cached covers.".into();
-                this.invalidate_storage();
-                this.covers_cleared_task = Some(cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(CLEARED_RESET).await;
-                    let _ = this.update(cx, |this, cx| {
-                        this.covers_cleared_task = None;
-                        this.covers_cleared = false;
-                        cx.notify();
-                    });
-                }));
-                cx.notify();
-            }))
+            .on_click(cx.listener(|this, _, _, cx| this.clear_covers(Some("Cleared cached covers."), cx)))
             .into_any_element();
 
             let pages_btn = ui::action_button_compact(
@@ -167,21 +156,7 @@ impl Settings {
                 if self.pages_cleared { "Cleared" } else { "Clear" },
                 ButtonTone::Secondary,
             )
-            .on_click(cx.listener(|this, _, _, cx| {
-                crate::page_cache::clear();
-                this.pages_cleared = true;
-                this.disk_note = "Cleared cached reader pages.".into();
-                this.invalidate_storage();
-                this.pages_cleared_task = Some(cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(CLEARED_RESET).await;
-                    let _ = this.update(cx, |this, cx| {
-                        this.pages_cleared_task = None;
-                        this.pages_cleared = false;
-                        cx.notify();
-                    });
-                }));
-                cx.notify();
-            }))
+            .on_click(cx.listener(|this, _, _, cx| this.clear_pages(Some("Cleared cached reader pages."), cx)))
             .into_any_element();
 
             let dl_armed = armed_bucket == Some(storage::StorageBucket::Downloads);
@@ -199,11 +174,12 @@ impl Settings {
             )
             .tooltip(|_, cx| cx.new(|_| crate::Tip("Remove downloaded chapter folders/CBZs inside downloads folder (2-click confirm)".into())).into())
             .on_click(cx.listener(|this, _, _, cx| {
-                if this.storage_clear_task.is_some() {
+                if this.storage_clear_task.is_some() || this.clearing_cookies {
                     this.disk_note = "Wait for the active storage cleanup to finish.".into();
                     return cx.notify();
                 }
                 if this.confirm_bucket != Some(storage::StorageBucket::Downloads) {
+                    this.clear_confirms();
                     this.confirm_bucket = Some(storage::StorageBucket::Downloads);
                     this.arm_confirm_timer(cx);
                     this.disk_note = "Click again to delete all downloaded series folders inside your downloads directory.".into();
@@ -236,14 +212,26 @@ impl Settings {
             .into_any_element();
 
             let cache_armed = armed_bucket == Some(storage::StorageBucket::CacheDb);
+            let cache_clearing = self.clearing_bucket == Some(storage::StorageBucket::CacheDb);
             let cache_btn = ui::action_button_compact(
                 "diag-cachedb-clear",
-                if cache_armed { "Confirm?" } else { "Clear index" },
-                if cache_armed { ButtonTone::DangerSolid } else { ButtonTone::Secondary },
+                if cache_clearing {
+                    "Clearing…"
+                } else if cache_armed {
+                    "Confirm?"
+                } else {
+                    "Clear index"
+                },
+                if cache_armed && !cache_clearing { ButtonTone::DangerSolid } else { ButtonTone::Secondary },
             )
             .tooltip(|_, cx| cx.new(|_| crate::Tip("Clears cached extension repo indexes & recommendations and compacts cache.db; cover/page disk tracking stays intact.".into())).into())
             .on_click(cx.listener(|this, _, _, cx| {
+                if this.storage_clear_task.is_some() || this.clearing_cookies {
+                    this.disk_note = "Wait for the active storage cleanup to finish.".into();
+                    return cx.notify();
+                }
                 if this.confirm_bucket != Some(storage::StorageBucket::CacheDb) {
+                    this.clear_confirms();
                     this.confirm_bucket = Some(storage::StorageBucket::CacheDb);
                     this.arm_confirm_timer(cx);
                     this.disk_note = "Click again to clear cached repo indexes and AniList recommendations from cache.db.".into();
@@ -251,11 +239,25 @@ impl Settings {
                 }
                 this.confirm_bucket = None;
                 this.confirm_task = None;
-                this.disk_note = match crate::cache_db::clear_index_caches() {
-                    Ok((repos, recs)) => format!("Cleared {repos} repo index row(s) and {recs} recommendation row(s); compacted cache.db."),
-                    Err(e) => e,
-                };
+                this.clearing_bucket = Some(storage::StorageBucket::CacheDb);
+                this.disk_note = "Clearing cache.db indexes…".into();
                 this.invalidate_storage();
+                this.storage_clear_task = Some(cx.spawn(async move |this, cx| {
+                    let res = cx
+                        .background_executor()
+                        .spawn(async move { crate::cache_db::clear_index_caches() })
+                        .await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.storage_clear_task = None;
+                        this.clearing_bucket = None;
+                        this.disk_note = match res {
+                            Ok((repos, recs)) => format!("Cleared {repos} repo index row(s) and {recs} recommendation row(s); compacted cache.db."),
+                            Err(e) => e,
+                        };
+                        this.invalidate_storage();
+                        cx.notify();
+                    });
+                }));
                 cx.notify();
             }))
             .into_any_element();
@@ -275,10 +277,12 @@ impl Settings {
             )
             .tooltip(|_, cx| cx.new(|_| crate::Tip("Clears WebView2 profile data and host cookies (2-click confirm)".into())).into())
             .on_click(cx.listener(|this, _, _, cx| {
-                if this.clearing_cookies {
-                    return;
+                if this.storage_clear_task.is_some() || this.clearing_cookies {
+                    this.disk_note = "Wait for the active storage cleanup to finish.".into();
+                    return cx.notify();
                 }
                 if this.confirm_bucket != Some(storage::StorageBucket::WebView) {
+                    this.clear_confirms();
                     this.confirm_bucket = Some(storage::StorageBucket::WebView);
                     this.arm_confirm_timer(cx);
                     this.disk_note = "Click again to clear WebView2 browsing data and host cookies.".into();
@@ -310,11 +314,12 @@ impl Settings {
             )
             .tooltip(|_, cx| cx.new(|_| crate::Tip("Removes cached JDK 25 AOT files in host-cache/ (rebuilt automatically on next launch)".into())).into())
             .on_click(cx.listener(move |this, _, _, cx| {
-                if this.storage_clear_task.is_some() {
+                if this.storage_clear_task.is_some() || this.clearing_cookies {
                     this.disk_note = "Wait for the active storage cleanup to finish.".into();
                     return cx.notify();
                 }
                 if this.confirm_bucket != Some(storage::StorageBucket::HostAot) {
+                    this.clear_confirms();
                     this.confirm_bucket = Some(storage::StorageBucket::HostAot);
                     this.arm_confirm_timer(cx);
                     this.disk_note = "Click again to remove host-cache/*.aot files (retrained automatically next launch).".into();
@@ -395,13 +400,20 @@ impl Settings {
                         .child(bucket_row("diag-covers", theme::info(), "covers/", "Thumbnail & full cover artwork cache".into(), usage.as_ref().map(|u| u.covers_bytes), crate::covers::cache_dir().map(std::path::Path::to_path_buf), covers_btn))
                         .child(bucket_row("diag-pages", theme::success(), "pages/", "Cached reader pages (capped below)".into(), usage.as_ref().map(|u| u.pages_bytes), crate::page_cache::dir().map(std::path::Path::to_path_buf), pages_btn))
                         .child(bucket_row("diag-dl", theme::accent(), "downloads/", "Offline downloaded chapters & CBZs".into(), usage.as_ref().map(|u| u.downloads_bytes), crate::downloads::dir(), downloads_btn))
-                        .child(bucket_row("diag-libdb", theme::warning(), "library.db", lib_note, usage.as_ref().map(|u| u.library_db.total()), Some(data_dir.clone()), ui::status_pill("Protected", ui::StatusTone::Info).into_any_element()))
+                        .child(bucket_row("diag-libdb", theme::warning(), "library.db", lib_note, usage.as_ref().map(|u| u.library_db.total()), Some(data_dir.clone()), div().id("diag-libdb-prot").tooltip(|_, cx| cx.new(|_| crate::Tip("Read-only in Storage Diagnostics to protect your library database.".into())).into()).child(ui::status_pill("Protected", ui::StatusTone::Info)).into_any_element()))
                         .child(bucket_row("diag-cachedb", theme::accent_text(), "cache.db", cache_note, usage.as_ref().map(|u| u.cache_db.total()), Some(data_dir.clone()), cache_btn))
-                        .child(bucket_row("diag-wv", theme::body(), "webview/", "WebView2 profile cache & cookies".into(), usage.as_ref().map(|u| u.webview_bytes), {
+                        .child({
                             let wv = data_dir.join("webview");
                             let eb = data_dir.join("EBWebView");
-                            wv.exists().then_some(wv).or_else(|| eb.exists().then_some(eb))
-                        }, webview_btn))
+                            let (wv_label, wv_dir) = if wv.exists() {
+                                ("webview/", Some(wv))
+                            } else if eb.exists() {
+                                ("EBWebView/", Some(eb))
+                            } else {
+                                ("webview/", None)
+                            };
+                            bucket_row("diag-wv", theme::body(), wv_label, "WebView2 profile cache & cookies".into(), usage.as_ref().map(|u| u.webview_bytes), wv_dir, webview_btn)
+                        })
                         .child(bucket_row("diag-aot", theme::muted(), "host-cache/*.aot", aot_note, usage.as_ref().map(|u| u.host_aot.bytes), Some(data_dir.join("host-cache")).filter(|p| p.exists()), aot_btn)),
                 )
                 .when(!self.disk_note.is_empty(), |d| d.child(note_line(&self.disk_note)))
@@ -421,22 +433,7 @@ impl Settings {
                             }
                         }),
                 )
-                .child(ui::action_button_compact("covers-clear", if self.covers_cleared { "Cleared" } else { "Clear" }, ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
-                    crate::covers::clear_cache();
-                    crate::local::release_cached_archives(None);
-                    cx.emit(SettingsEvent::ClearCovers);
-                    this.covers_cleared = true;
-                    this.invalidate_storage();
-                    this.covers_cleared_task = Some(cx.spawn(async move |this, cx| {
-                        cx.background_executor().timer(CLEARED_RESET).await;
-                        let _ = this.update(cx, |this, cx| {
-                            this.covers_cleared_task = None;
-                            this.covers_cleared = false;
-                            cx.notify();
-                        });
-                    }));
-                    cx.notify();
-                }))),
+                .child(ui::action_button_compact("covers-clear", if self.covers_cleared { "Cleared" } else { "Clear" }, ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.clear_covers(Some("Cleared cached covers."), cx)))),
         );
         let cap = self.store.read(cx).page_cache_mb();
         let pages = row(
@@ -468,20 +465,7 @@ impl Settings {
                             }
                         }),
                 )
-                .child(ui::action_button_compact("pages-clear", if self.pages_cleared { "Cleared" } else { "Clear" }, ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
-                    crate::page_cache::clear();
-                    this.pages_cleared = true;
-                    this.invalidate_storage();
-                    this.pages_cleared_task = Some(cx.spawn(async move |this, cx| {
-                        cx.background_executor().timer(CLEARED_RESET).await;
-                        let _ = this.update(cx, |this, cx| {
-                            this.pages_cleared_task = None;
-                            this.pages_cleared = false;
-                            cx.notify();
-                        });
-                    }));
-                    cx.notify();
-                }))),
+                .child(ui::action_button_compact("pages-clear", if self.pages_cleared { "Cleared" } else { "Clear" }, ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.clear_pages(Some("Cleared cached reader pages."), cx)))),
         );
 
         let backup = div()
@@ -877,6 +861,7 @@ impl Settings {
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if this.confirm_secret.as_deref() != Some("json-all") {
+                                    this.clear_confirms();
                                     this.confirm_secret = Some("json-all".into());
                                     this.arm_confirm_timer(cx);
                                     return cx.notify();
@@ -927,6 +912,7 @@ impl Settings {
                             )
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if this.confirm_secret.as_deref() != Some(confirm_key.as_str()) {
+                                    this.clear_confirms();
                                     this.confirm_secret = Some(confirm_key.clone());
                                     this.arm_confirm_timer(cx);
                                     return cx.notify();

@@ -139,7 +139,11 @@ impl Catalog {
                     cx.notify();
                 }
             }),
-            cx.subscribe(&repo_input, |this, _, _: &InputEvent, cx| this.add_repo(cx)),
+            cx.subscribe(&repo_input, |this, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Submit) {
+                    this.add_repo(cx);
+                }
+            }),
         ];
         Catalog {
             local_scroll: Default::default(),
@@ -411,9 +415,14 @@ impl Catalog {
                     Some(im) => d.child(img(im).size_full().object_fit(ObjectFit::Cover)),
                     None => d.child(repo.name.chars().next().unwrap_or('?').to_uppercase().to_string()),
                 });
+            let repo_url_text = repo.url.strip_suffix("/index.json").unwrap_or(&repo.url).to_string();
+            let repo_url_tip: SharedString = repo_url_text.clone().into();
+            let repo_name_tip: SharedString = repo.name.clone().into();
+            let err_tip: Option<SharedString> = error.as_ref().map(|e| e.clone().into());
             div()
                 .py(u(10.))
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap_3()
                 .border_b_1()
@@ -422,15 +431,50 @@ impl Catalog {
                 .child(
                     div()
                         .flex_1()
-                        .min_w_0()
+                        .min_w(u(160.))
+                        .max_w_full()
                         .flex()
                         .flex_col()
                         .gap(u(2.))
-                        .child(div().flex().items_baseline().gap_3().child(div().font_weight(FontWeight::SEMIBOLD).child(repo.name.clone())).child(
-                            div().min_w_0().truncate().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(theme::faint())).child(repo.url.strip_suffix("/index.json").unwrap_or(&repo.url).to_string()),
-                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_baseline()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("repo-name-{url}")))
+                                        .min_w_0()
+                                        .max_w_full()
+                                        .truncate()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .tooltip(move |_, cx| cx.new(|_| crate::Tip(repo_name_tip.clone())).into())
+                                        .child(repo.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("repo-url-{url}")))
+                                        .min_w_0()
+                                        .max_w_full()
+                                        .truncate()
+                                        .font_family(crate::fonts::mono())
+                                        .text_size(u(12.))
+                                        .text_color(rgb(theme::faint()))
+                                        .tooltip(move |_, cx| cx.new(|_| crate::Tip(repo_url_tip.clone())).into())
+                                        .child(repo_url_text),
+                                ),
+                        )
                         .child(div().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child(format!("signed by {}…", repo.key.chars().take(16).collect::<String>())))
-                        .children(error.map(|e| div().text_size(u(13.)).text_color(rgb(theme::accent_text())).child(e))),
+                        .children(error.map(|e| {
+                            let tip = err_tip.unwrap_or_default();
+                            div()
+                                .id(SharedString::from(format!("repo-err-{url}")))
+                                .text_size(u(13.))
+                                .text_color(rgb(theme::accent_text()))
+                                .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into())
+                                .child(e)
+                        })),
                 )
                 .child(crate::ui::action_button_compact(SharedString::from(format!("cp-repo-{url}")), "Copy URL", crate::ui::ButtonTone::Secondary).on_click(move |_, _, cx| {
                     cx.write_clipboard(gpui::ClipboardKind::Standard, gpui::ClipboardItem::new_string(copy_url.clone()));
@@ -463,9 +507,11 @@ impl Catalog {
             let rev_armed = self.confirm_rm.as_deref() == Some(rev_key.as_str());
             let un_key = format!("trust-un:{pkg}");
             let un_armed = self.confirm_rm.as_deref() == Some(un_key.as_str());
+            let pkg_tip: SharedString = pkg.clone().into();
             div()
                 .py(u(8.))
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap(u(10.))
                 .border_b_1()
@@ -473,11 +519,21 @@ impl Catalog {
                 .child(
                     div()
                         .flex_1()
-                        .min_w_0()
+                        .min_w(u(160.))
+                        .max_w_full()
                         .flex()
                         .flex_col()
                         .gap(u(2.))
-                        .child(div().truncate().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(theme::text())).child(pkg.clone()))
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("trust-pkg-{pkg}")))
+                                .truncate()
+                                .font_family(crate::fonts::mono())
+                                .text_size(u(12.))
+                                .text_color(rgb(theme::text()))
+                                .tooltip(move |_, cx| cx.new(|_| crate::Tip(pkg_tip.clone())).into())
+                                .child(pkg.clone()),
+                        )
                         .child(div().text_size(u(11.)).text_color(rgb(theme::faint())).child(if is_inst { "Installed from file" } else { "Not currently installed" })),
                 )
                 .child(crate::ui::action_button_compact(
@@ -530,7 +586,7 @@ impl Catalog {
                     .flex_wrap()
                     .items_center()
                     .gap_3()
-                    .child(div().flex_1().min_w(u(200.)).max_w(u(560.)).child(self.repo_input.clone()))
+                    .child(div().flex_1().min_w(u(200.)).max_w_full().child(self.repo_input.clone()))
                     .child(if self.adding {
                         crate::ui::action_button("add-repo", "Adding…", crate::ui::ButtonTone::Secondary).opacity(0.6)
                     } else {
@@ -754,23 +810,44 @@ impl Catalog {
                                     .flex_wrap()
                                     .items_center()
                                     .gap(u(6.))
-                                    .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(e.name.clone()))
+                                    .child({
+                                        let name_tip: SharedString = e.name.clone().into();
+                                        div()
+                                            .id(SharedString::from(format!("inst-name-{}", e.pkg)))
+                                            .min_w_0()
+                                            .truncate()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .tooltip(move |_, cx| cx.new(|_| crate::Tip(name_tip.clone())).into())
+                                            .child(e.name.clone())
+                                    })
                                     .child(crate::ui::health_dot(healthy))
                                     .when(trusted, |d| d.child(crate::ui::status_pill("Trusted", crate::ui::StatusTone::Ok)))
                                     .when(e.nsfw, |d| d.child(crate::ui::status_pill("18+", crate::ui::StatusTone::Danger))),
                             )
-                            .child(
+                            .child({
+                                let meta_tip: SharedString = meta.clone().into();
                                 div()
+                                    .id(SharedString::from(format!("inst-meta-{}", e.pkg)))
                                     .truncate()
                                     .font_family(crate::fonts::mono())
                                     .text_size(u(11.5))
                                     .text_color(rgb(theme::faint()))
-                                    .child(meta),
-                            ),
+                                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(meta_tip.clone())).into())
+                                    .child(meta)
+                            }),
                     )
                     .child(pin),
             )
-            .children(error.map(|err| div().truncate().text_size(u(11.5)).text_color(rgb(theme::danger_text())).child(err)))
+            .children(error.map(|err| {
+                let err_tip: SharedString = err.clone().into();
+                div()
+                    .id(SharedString::from(format!("inst-err-{}", e.pkg)))
+                    .truncate()
+                    .text_size(u(11.5))
+                    .text_color(rgb(theme::danger_text()))
+                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(err_tip.clone())).into())
+                    .child(err)
+            }))
             .child(
                 div()
                     .flex()
@@ -818,7 +895,16 @@ impl Catalog {
                             .flex_wrap()
                             .items_center()
                             .gap(u(6.))
-                            .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(e.name.clone()))
+                            .child({
+                                let name_tip: SharedString = e.name.clone().into();
+                                div()
+                                    .id(SharedString::from(format!("avail-name-{}", row_key(&e))))
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(name_tip.clone())).into())
+                                    .child(e.name.clone())
+                            })
                             .when(trusted, |d| d.child(crate::ui::status_pill("Trusted", crate::ui::StatusTone::Ok)))
                             .when(e.nsfw, |d| d.child(crate::ui::status_pill("18+", crate::ui::StatusTone::Danger))),
                     )
@@ -828,7 +914,15 @@ impl Catalog {
                             Some(t) => format!("{base} {t}"),
                             None => base,
                         };
-                        div().truncate().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child(label)
+                        let label_tip: SharedString = label.clone().into();
+                        div()
+                            .id(SharedString::from(format!("avail-meta-{}", row_key(&e))))
+                            .truncate()
+                            .font_family(crate::fonts::mono())
+                            .text_size(u(11.))
+                            .text_color(rgb(theme::faint()))
+                            .tooltip(move |_, cx| cx.new(|_| crate::Tip(label_tip.clone())).into())
+                            .child(label)
                     }),
             )
             .child(button)
@@ -861,7 +955,9 @@ impl Catalog {
                     .pt(u(24.))
                     .pb(u(10.))
                     .flex()
+                    .flex_wrap()
                     .items_center()
+                    .gap(u(8.))
                     .child(
                         div()
                             .id(name)

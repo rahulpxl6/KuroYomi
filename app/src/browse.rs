@@ -66,6 +66,7 @@ pub struct Browse {
     filters_open: bool,
     filters_scroll: gpui::ScrollHandle,
     saved_open: bool,
+    saved_scroll: gpui::ScrollHandle,
     save_name: Entity<TextInput>,
     _subs: Vec<Subscription>,
 }
@@ -77,7 +78,10 @@ impl Browse {
         let search = cx.new(|cx| TextInput::new("Search this source…", cx));
         let listing_switch = Segmented::new(&["Popular", "Latest"], 0);
         let subs = vec![
-            cx.subscribe(&search, |this, input, _: &InputEvent, cx| {
+            cx.subscribe(&search, |this, input, ev: &InputEvent, cx| {
+                if !matches!(ev, InputEvent::Submit) {
+                    return;
+                }
                 this.query = input.read(cx).text.trim().to_string();
                 let listing = if this.query.is_empty() { Listing::Popular } else { Listing::Search };
                 this.show(listing, cx);
@@ -97,6 +101,7 @@ impl Browse {
         Browse {
             filters_scroll: Default::default(),
             saved_open: false,
+            saved_scroll: Default::default(),
             save_name,
             grid: UniformListScrollHandle::new(),
             registry,
@@ -440,8 +445,7 @@ impl Browse {
                                 .size(u(26.))
                                 .rounded_full()
                                 .bg(theme::with_alpha(if in_lib { theme::accent() } else { theme::surface() }, 0xE8))
-                                .border_1()
-                                .border_color(rgb(if in_lib { theme::accent() } else { theme::line() }))
+                                .when(!in_lib, |d| d.border_1().border_color(rgb(theme::line())))
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -616,8 +620,8 @@ impl Render for Browse {
             .pb(u(80.))
             .child(div().text_size(u(48.)).text_color(rgb(theme::muted())).child("( x_x )"))
             .child(div().text_size(u(18.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).child("The shelf won't open"))
-            .child(div().max_w(u(560.)).text_color(rgb(theme::accent_text())).child(self.status.clone()))
-            .child(div().pt(u(12.)).flex().gap_2().child(segment("retry", "Try again", false).border_1().border_color(rgb(theme::line())).on_click(cx.listener(|this, _, _, cx| {
+            .child(div().max_w(u(560.)).max_w_full().text_color(rgb(theme::accent_text())).child(self.status.clone()))
+            .child(div().pt(u(12.)).flex().flex_wrap().justify_center().gap_2().child(segment("retry", "Try again", false).border_1().border_color(rgb(theme::line())).on_click(cx.listener(|this, _, _, cx| {
                 this.failed = false;
                 this.load_next_page(cx);
             })))
@@ -687,6 +691,7 @@ impl Render for Browse {
                         .px(u(PAD))
                         .pt(u(16.))
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .gap_3()
                         .child(div().min_w_0().text_size(u(14.)).text_color(rgb(theme::accent_text())).child(self.status.clone()))
@@ -729,32 +734,26 @@ impl Render for Browse {
                 let src_id = self.source.as_ref().map(|s| s.id.clone()).unwrap_or_default();
                 let presets = self.store.read(cx).saved_searches(&src_id);
                 div()
+                    .id("saved-search-drawer")
+                    .occlude()
                     .absolute()
-                    .top(u(92.))
-                    .left_0()
+                    .top_0()
+                    .bottom_0()
                     .right_0()
-                    .px(u(PAD))
+                    .w(u(340.))
+                    .max_w_full()
+                    .bg(rgb(theme::surface()))
+                    .border_l_1()
+                    .border_color(rgb(theme::line()))
+                    .shadow_lg()
                     .flex()
-                    .justify_end()
+                    .flex_col()
                     .child(
                         div()
-                            .id("saved-search-drawer")
-                            .occlude()
-                            .w(u(340.))
-                            .max_w_full()
-                            .max_h(u(440.))
-                            .overflow_y_scroll()
-                            .p(u(14.))
-                            .rounded(u(12.))
-                            .bg(rgb(theme::surface()))
-                            .border_1()
-                            .border_color(rgb(theme::line()))
-                            .shadow_lg()
-                            .flex()
-                            .flex_col()
-                            .gap(u(10.))
-                    .child(
-                        div()
+                            .px(u(14.))
+                            .py(u(12.))
+                            .border_b_1()
+                            .border_color(rgb(theme::rule()))
                             .flex()
                             .items_center()
                             .justify_between()
@@ -767,6 +766,10 @@ impl Render for Browse {
                     )
                     .child(
                         div()
+                            .px(u(14.))
+                            .py(u(10.))
+                            .border_b_1()
+                            .border_color(rgb(theme::rule()))
                             .flex()
                             .items_center()
                             .gap(u(6.))
@@ -787,49 +790,80 @@ impl Render for Browse {
                                 cx.notify();
                             }))),
                     )
-                    .when(presets.is_empty(), |d| d.child(div().text_size(u(12.5)).text_color(rgb(theme::faint())).child("No saved searches for this source yet.")))
-                    .children(presets.into_iter().map(|p| {
-                        let (pid, pq, pf) = (p.id, p.query.clone(), p.filters_json.clone());
+                    .child(
                         div()
-                            .id(("ss-row", pid as usize))
-                            .px(u(10.))
-                            .py(u(6.))
-                            .rounded(u(6.))
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
                             .flex()
-                            .items_center()
-                            .gap(u(8.))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(rgb(theme::hover())))
-                            .child(div().flex_1().min_w_0().truncate().child(p.name))
+                            .flex_col()
                             .child(
                                 div()
-                                    .id(("ss-del", pid as usize))
-                                    .flex_none()
-                                    .size(u(26.))
-                                    .rounded(u(6.))
+                                    .id("ss-list")
+                                    .flex_1()
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.saved_scroll)
+                                    .pl(u(14.))
+                                    .pr(u(16.))
+                                    .py(u(10.))
                                     .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(rgb(theme::hover())))
-                                    .child(gpui::svg().path("icons/close.svg").size(u(12.)).text_color(rgb(theme::muted())))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.store.update(cx, |s, cx| s.remove_saved_search(pid, cx));
-                                        cx.notify();
+                                    .flex_col()
+                                    .gap(u(4.))
+                                    .when(presets.is_empty(), |d| d.child(div().text_size(u(12.5)).text_color(rgb(theme::faint())).child("No saved searches for this source yet.")))
+                                    .children(presets.into_iter().map(|p| {
+                                        let (pid, pq, pf) = (p.id, p.query.clone(), p.filters_json.clone());
+                                        let name_tip: SharedString = p.name.clone().into();
+                                        div()
+                                            .id(("ss-row", pid as usize))
+                                            .px(u(10.))
+                                            .py(u(6.))
+                                            .rounded(u(6.))
+                                            .flex()
+                                            .items_center()
+                                            .gap(u(8.))
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(rgb(theme::hover())))
+                                            .child(
+                                                div()
+                                                    .id(("ss-name", pid as usize))
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(name_tip.clone())).into())
+                                                    .child(p.name),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id(("ss-del", pid as usize))
+                                                    .flex_none()
+                                                    .size(u(26.))
+                                                    .rounded(u(6.))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .cursor_pointer()
+                                                    .hover(|s| s.bg(rgb(theme::hover())))
+                                                    .child(gpui::svg().path("icons/close.svg").size(u(12.)).text_color(rgb(theme::muted())))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        cx.stop_propagation();
+                                                        this.store.update(cx, |s, cx| s.remove_saved_search(pid, cx));
+                                                        cx.notify();
+                                                    })),
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.saved_open = false;
+                                                this.query = pq.clone();
+                                                this.search.update(cx, |i, cx| i.set_text(pq.clone(), cx));
+                                                if let Ok(fs) = serde_json::from_str::<Vec<Value>>(&pf) && !fs.is_empty() {
+                                                    this.filters = fs;
+                                                    this.filter_inputs = filters::text_inputs(&this.filters, cx);
+                                                }
+                                                this.show(Listing::Search, cx);
+                                            }))
                                     })),
                             )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.saved_open = false;
-                                this.query = pq.clone();
-                                this.search.update(cx, |i, cx| i.set_text(pq.clone(), cx));
-                                if let Ok(fs) = serde_json::from_str::<Vec<Value>>(&pf) && !fs.is_empty() {
-                                    this.filters = fs;
-                                    this.filter_inputs = filters::text_inputs(&this.filters, cx);
-                                }
-                                this.show(Listing::Search, cx);
-                            }))
-                    }))
+                            .child(crate::scrollbar("browse-saved-searches", self.saved_scroll.clone())),
                     )
             }))
     }

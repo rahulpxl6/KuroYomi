@@ -63,7 +63,8 @@ impl Segmented {
         self.began.set(Some(began));
         // Scrolling back into view restarts animations, so a finished slide has no starting point.
         let origin = self.from.filter(|_| began.elapsed() < MOVE);
-        let style = crate::ui::segmented_style(&crate::design::resolved());
+        let d = crate::design::resolved();
+        let style = crate::ui::segmented_style(&d);
         let indicator = measured.then(|| {
             let to = spots[self.selected.min(spots.len() - 1)];
             let from = origin.unwrap_or(to);
@@ -130,12 +131,11 @@ impl Segmented {
         });
         let store = self.spots.clone();
         let has_indicator = indicator.is_some();
-        let d = crate::design::resolved();
         crate::ui::apply_surface_rim(
             div()
                 .flex_none()
                 .max_w_full()
-                .p(u(3.))
+                .p(u(2.))
                 .rounded(u(style.outer_radius))
                 .bg(rgb(style.track_bg)),
             &d,

@@ -678,7 +678,7 @@ impl DesignSpec {
 
         // Rule 5: `#12 D` preserves core 440px Series Detail Panel & Hero intact.
         let series_panel_base_width = SERIES_PANEL_BASE_WIDTH;
-        let series_panel_supports_resize = self.families.series_panel == Variant::D;
+        let series_panel_supports_resize = matches!(self.families.series_panel, Variant::A | Variant::D);
         let series_panel_supports_expand = self.families.series_panel == Variant::D;
 
         // Rule 7: Status & corner unread badges follow `badge_shape` (default 4px);
@@ -711,7 +711,7 @@ impl DesignSpec {
         // Rule 9: Quick toolbar chips never strike through; drawer genre chips honor override.
         let quick_filter_exclude_strikethrough = false;
         let drawer_genre_exclude_strikethrough = self.overrides.genre_exclude_strikethrough;
-        let drawer_genre_include_solid = self.families.filters == Variant::D;
+        let drawer_genre_include_solid = matches!(self.families.filters, Variant::A | Variant::B | Variant::D);
 
         let (density_pad_scale, row_height_px, sidebar_width_wide) = match self.overrides.density {
             Density::Compact => (0.85, 30.0, 208.0),
@@ -726,12 +726,12 @@ impl DesignSpec {
             _ => 32.0,
         };
 
-        let titlebar_height_px = if matches!(self.families.chrome, Variant::C | Variant::D) {
-            28.0
-        } else {
-            32.0
+        let titlebar_height_px = match self.families.chrome {
+            Variant::B => 36.0,
+            Variant::C | Variant::D => 28.0,
+            _ => 32.0,
         };
-        let scrollbar_idle_px = if self.families.chrome == Variant::D {
+        let scrollbar_idle_px = if matches!(self.families.chrome, Variant::A | Variant::D) {
             4.0
         } else {
             5.0
@@ -840,6 +840,7 @@ struct DesignState {
     resolved: Arc<ResolvedDesign>,
     last_raw: Option<String>,
     last_error: Option<String>,
+    last_fatal: bool,
 }
 
 impl Default for DesignState {
@@ -851,6 +852,7 @@ impl Default for DesignState {
             resolved: Arc::new(resolved),
             last_raw: None,
             last_error: None,
+            last_fatal: false,
         }
     }
 }
@@ -876,12 +878,13 @@ impl DesignState {
         self.resolved = Arc::new(resolved);
         self.last_raw = None;
         self.last_error = None;
+        self.last_fatal = false;
     }
 
     fn configure(&mut self, json: &str) -> Result<Vec<String>, String> {
         let trimmed = json.trim();
         if trimmed.is_empty() {
-            if self.last_raw.as_deref() == Some("") && self.last_error.is_none() {
+            if self.last_raw.as_deref() == Some("") && !self.last_fatal {
                 return Ok(Vec::new());
             }
             let spec = DesignSpec::default();
@@ -890,9 +893,10 @@ impl DesignState {
             self.resolved = Arc::new(resolved);
             self.last_raw = Some(String::new());
             self.last_error = None;
+            self.last_fatal = false;
             return Ok(Vec::new());
         }
-        if self.last_raw.as_deref() == Some(trimmed) && self.last_error.is_none() {
+        if self.last_raw.as_deref() == Some(trimmed) && !self.last_fatal {
             return Ok(Vec::new());
         }
         match from_json_lenient(trimmed) {
@@ -901,6 +905,7 @@ impl DesignState {
                 self.spec = Arc::new(spec);
                 self.resolved = Arc::new(resolved);
                 self.last_raw = Some(trimmed.to_string());
+                self.last_fatal = false;
                 self.last_error = if warnings.is_empty() {
                     None
                 } else {
@@ -914,6 +919,7 @@ impl DesignState {
                 let msg = format!("Could not load design spec JSON: {err}");
                 tracing::warn!(target: "design", "{msg}");
                 self.last_raw = None;
+                self.last_fatal = true;
                 self.last_error = Some(msg.clone());
                 Err(msg)
             }
@@ -1522,10 +1528,18 @@ mod tests {
         // Rule 9: Quick toolbar chips never strike through; drawer genre chips follow override.
         let mut s9 = DesignSpec::default();
         s9.overrides.genre_exclude_strikethrough = true;
-        s9.families.filters = Variant::B;
+        s9.families.filters = Variant::C;
         let r9 = s9.resolve();
         assert!(!r9.quick_filter_exclude_strikethrough);
         assert!(r9.drawer_genre_exclude_strikethrough);
         assert!(!r9.drawer_genre_include_solid);
+        s9.families.filters = Variant::B;
+        assert!(s9.resolve().drawer_genre_include_solid);
+        s9.families.chrome = Variant::B;
+        assert_eq!(s9.resolve().titlebar_height_px, 36.0);
+        s9.families.chrome = Variant::A;
+        assert_eq!(s9.resolve().scrollbar_idle_px, 4.0);
+        s9.families.series_panel = Variant::A;
+        assert!(s9.resolve().series_panel_supports_resize);
     }
 }

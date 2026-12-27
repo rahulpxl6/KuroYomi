@@ -10,7 +10,7 @@ impl Settings {
         let prefs = self.store.read(cx).prefs().clone();
         let pin_set = !prefs.privacy_pin_hash.is_empty();
         if self.hello_status.is_none() {
-            self.hello_status = Some(crate::security::HelloAvailability::NotAvailable);
+            self.hello_status = Some(crate::security::HelloAvailability::Checking);
             self.hello_check_task = Some(cx.spawn(async move |this, cx| {
                 let av = cx.background_executor().spawn(async move { crate::security::hello_availability() }).await;
                 let _ = this.update(cx, |this, cx| {
@@ -20,7 +20,7 @@ impl Settings {
                 });
             }));
         }
-        let hello_av = self.hello_status.unwrap_or(crate::security::HelloAvailability::NotAvailable);
+        let hello_av = self.hello_status.unwrap_or(crate::security::HelloAvailability::Checking);
         let idle_mins = prefs.app_lock_idle_mins;
 
         let lock_card = div()
@@ -50,6 +50,7 @@ impl Settings {
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             if this.confirm_maint != Some("pin-clear") {
+                                this.clear_confirms();
                                 this.confirm_maint = Some("pin-clear");
                                 this.arm_confirm_timer(cx);
                                 this.pin_note = "Click again to remove your Privacy PIN.".into();
@@ -173,13 +174,15 @@ impl Settings {
                         } else {
                             "Clear cookies"
                         },
-                        if armed_cookies && !clearing_cookies { ButtonTone::Danger } else { ButtonTone::Secondary },
+                        if armed_cookies && !clearing_cookies { ButtonTone::DangerSolid } else { ButtonTone::Secondary },
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
-                        if this.clearing_cookies {
-                            return;
+                        if this.clearing_cookies || this.storage_clear_task.is_some() {
+                            this.cookie_note = "Wait for the active storage cleanup to finish.".into();
+                            return cx.notify();
                         }
                         if this.confirm_maint != Some("cookies") {
+                            this.clear_confirms();
                             this.confirm_maint = Some("cookies");
                             this.arm_confirm_timer(cx);
                             return cx.notify();
@@ -231,6 +234,7 @@ impl Settings {
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if this.confirm_secret.as_deref() != Some("sec-all") {
+                                    this.clear_confirms();
                                     this.confirm_secret = Some("sec-all".into());
                                     this.arm_confirm_timer(cx);
                                     return cx.notify();
@@ -281,6 +285,7 @@ impl Settings {
                             )
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if this.confirm_secret.as_deref() != Some(confirm_key.as_str()) {
+                                    this.clear_confirms();
                                     this.confirm_secret = Some(confirm_key.clone());
                                     this.arm_confirm_timer(cx);
                                     return cx.notify();

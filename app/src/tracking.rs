@@ -43,8 +43,10 @@ impl Tracking {
         });
         let subs = vec![
             cx.observe(&store, |_, _, cx| cx.notify()),
-            cx.subscribe(&query, |this, _, _: &InputEvent, cx| {
-                if let Some(t) = this.searching {
+            cx.subscribe(&query, |this, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Submit)
+                    && let Some(t) = this.searching
+                {
                     this.search(t, cx)
                 }
             }),
@@ -207,7 +209,11 @@ impl Tracking {
                 (i.icon, i.numeric, i.compact, i.text) = (false, true, true, text.clone());
                 i
             });
-            self._subs.push(cx.subscribe(&input, move |this, _, _: &InputEvent, cx| this.commit_chapters(tracker, cx)));
+            self._subs.push(cx.subscribe(&input, move |this, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Submit) {
+                    this.commit_chapters(tracker, cx);
+                }
+            }));
             self.chapters.insert(tracker, (input, text.clone()));
         }
         let Some((input, synced)) = self.chapters.get_mut(&tracker) else { return };
@@ -246,7 +252,11 @@ impl Tracking {
                 (i.icon, i.numeric, i.decimal, i.compact, i.text) = (false, !decimal, decimal, true, text.clone());
                 i
             });
-            self._subs.push(cx.subscribe(&input, move |this, _, _: &InputEvent, cx| this.commit_score(tracker, cx)));
+            self._subs.push(cx.subscribe(&input, move |this, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Submit) {
+                    this.commit_score(tracker, cx);
+                }
+            }));
             self.scores.insert(tracker, (input, text.clone()));
         }
         let Some((input, synced)) = self.scores.get_mut(&tracker) else { return };
@@ -297,11 +307,15 @@ impl Tracking {
                 .on_click(cx.listener(move |this, _, _, cx| this.change(t.clone(), |t| t.status = value, cx)))
         });
         let scale = self.score_scale(t.tracker, cx);
+        let fmt = self.store.read(cx).login(t.tracker).map(|l| l.score_format.as_str()).unwrap_or("");
+        let uses_stars = track::score_uses_stars(t.tracker, fmt);
         let score_summary = if t.score > 0. {
             match &scale {
                 track::ScoreScale::Chips(opts) => {
                     let sel = scale.selected_chip(t.tracker, t.score);
-                    opts.get(sel).map(|(l, _)| l.replace(" ★", "/5")).unwrap_or_else(|| format!("{:.1}", t.score))
+                    opts.get(sel)
+                        .map(|(l, _)| if uses_stars && sel > 0 { format!("{l}/5") } else { (*l).to_string() })
+                        .unwrap_or_else(|| format!("{:.1}", t.score))
                 }
                 track::ScoreScale::Range { max, .. } => format!("{} / {}", scale.format_range(t.score), *max as i64),
             }
@@ -314,8 +328,8 @@ impl Tracking {
                 let chips = opts.iter().enumerate().map(|(i, &(label, value))| {
                     let t = t.clone();
                     let on = selected == i;
-                    let base = if let Some(num) = label.strip_suffix(" ★") {
-                        ui::filter_chip_compact(id("score", i as i64), num, on)
+                    let base = if uses_stars && i > 0 {
+                        ui::filter_chip_compact(id("score", i as i64), label, on)
                             .gap(u(4.))
                             .child(
                                 gpui::svg()

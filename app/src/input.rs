@@ -17,6 +17,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 pub enum InputEvent {
     Submit,
+    Blur,
 }
 
 /// Emitted on `Tab` when `TextInput::accept_tab` is enabled.
@@ -671,6 +672,7 @@ impl TextInput {
             if this.buf().unmark_text() {
                 window.notify_text_input_changed(&this.focus);
             }
+            cx.emit(InputEvent::Blur);
             cx.notify();
         });
         self._focus_subs.push(on_in);
@@ -2010,12 +2012,19 @@ impl Render for TextInput {
                     crate::design::Variant::D => {
                         // `#8 D`: borderless 8px V1 wash input — NO bottom accent line!
                         // Uses `surface()` on focus so `faint` placeholders keep >= 4.5:1 across all themes.
+                        // Keep a transparent 1px border when unfocused so focus never shifts text by 1px.
                         d.bg(rgb(if focused {
                             theme::surface()
                         } else {
                             theme::mix(theme::bg(), theme::surface(), 0.65)
                         }))
-                        .when(focused, |d| d.border_1().border_color(theme::rim_strong()))
+                        .when(r.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                            d.border_1().border_color(if focused {
+                                theme::rim_strong()
+                            } else {
+                                gpui::transparent_black().into()
+                            })
+                        })
                     }
                     crate::design::Variant::C => d
                         .bg(rgb(theme::mix(theme::bg(), theme::surface(), 0.65)))
@@ -2024,18 +2033,19 @@ impl Render for TextInput {
                         }),
                     crate::design::Variant::B => d
                         .bg(rgb(theme::mix(theme::bg(), theme::surface(), 0.55)))
-                        .border_1()
-                        .border_color(if focused {
-                            if r.allows_colored_outer_ring {
-                                theme::with_alpha(
-                                    theme::accent(),
-                                    (r.max_accent_border_alpha * 255.).round() as u8,
-                                )
+                        .when(r.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                            d.border_1().border_color(if focused {
+                                if r.allows_colored_outer_ring {
+                                    theme::with_alpha(
+                                        theme::accent(),
+                                        (r.max_accent_border_alpha * 255.).round() as u8,
+                                    )
+                                } else {
+                                    theme::rim_strong()
+                                }
                             } else {
-                                theme::rim_strong()
-                            }
-                        } else {
-                            theme::rim()
+                                theme::rim()
+                            })
                         }),
                     crate::design::Variant::Current | crate::design::Variant::A => d
                         .border_1()

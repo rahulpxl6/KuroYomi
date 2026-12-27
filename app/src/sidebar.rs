@@ -408,7 +408,16 @@ impl Root {
                         .rounded(u(12.))
                         .overflow_hidden()
                         .border_1()
-                        .border_color(rgb(if on { theme::accent() } else { theme::line() }))
+                        .border_color(if on && design::resolved().allows_colored_outer_ring {
+                            theme::with_alpha(
+                                theme::accent(),
+                                (design::resolved().max_accent_border_alpha * 255.).round() as u8,
+                            )
+                        } else if on {
+                            theme::rim_strong()
+                        } else {
+                            rgb(theme::line())
+                        })
                         .flex()
                         .items_center()
                         .justify_center()
@@ -426,7 +435,16 @@ impl Root {
                         .rounded(u(4.))
                         .overflow_hidden()
                         .border_1()
-                        .border_color(rgb(if on { theme::accent() } else { theme::line() }))
+                        .border_color(if on && design::resolved().allows_colored_outer_ring {
+                            theme::with_alpha(
+                                theme::accent(),
+                                (design::resolved().max_accent_border_alpha * 255.).round() as u8,
+                            )
+                        } else if on {
+                            theme::rim_strong()
+                        } else {
+                            rgb(theme::line())
+                        })
                         .child(gpui::img(image).size_full().object_fit(gpui::ObjectFit::Cover))
                         .into_any_element(),
                     (false, None) => div().flex_none().size(u(6.)).rounded(u(3.)).bg(rgb(if on { theme::accent() } else { theme::line() })).into_any_element(),
@@ -495,7 +513,7 @@ impl Root {
                 Some((theme::success(), text.clone(), Some(text), false))
             }
             SyncStatus::Failed(err) => {
-                let detail = err.trim();
+                let detail = crate::net::redact_sensitive(err.trim());
                 let tip = if detail.is_empty() {
                     "Sync failed — click to open Connections settings".to_string()
                 } else {
@@ -586,6 +604,10 @@ impl Root {
         // The first frame starts settled, so launching doesn't play the slide.
         let from = if self.sidebar_moves == 0 { to } else { from };
         let short = is_short_sidebar(f32::from(titlebar::viewport(window).height), zoom());
+        if self.side_short != short {
+            self.side_short = short;
+            self.side_scroll.set_offset(Default::default());
+        }
         let reading = div()
             .flex_none()
             .flex()
@@ -714,7 +736,6 @@ impl Root {
                     .gap(u(8.))
                     .py(u(6.))
                     .px(u(10.))
-                    .rounded(u(6.))
                     .when(narrow, |d| d.justify_center().px_0())
                     .border_t_1()
                     .border_color(rgb(theme::rule()))

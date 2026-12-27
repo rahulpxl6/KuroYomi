@@ -83,7 +83,10 @@ impl Migrate {
         let downloaded = crate::downloads::downloaded(&old, from.title()).len();
         let last_query = query.read(cx).text.trim().to_string();
         let subs = vec![
-            cx.subscribe(&query, |this, _, _: &InputEvent, cx| {
+            cx.subscribe(&query, |this, _, ev: &InputEvent, cx| {
+                if !matches!(ev, InputEvent::Submit) {
+                    return;
+                }
                 this.debounce_task = None;
                 this.last_query = this.query.read(cx).text.trim().to_string();
                 this.search(cx);
@@ -402,7 +405,7 @@ impl Render for Migrate {
                                 .justify_center()
                                 .gap(u(4.))
                                 .cursor_pointer()
-                                .hover(|s| s.border_color(rgb(theme::accent())).bg(rgb(theme::hover())))
+                                .hover(|s| s.border_color(theme::rim_strong()).bg(rgb(theme::hover())))
                                 .child(div().text_size(u(16.)).text_color(rgb(theme::accent_text())).child(if loading_more { "…" } else { "+" }))
                                 .child(div().text_size(u(11.5)).text_color(rgb(theme::muted())).child(if loading_more { "Loading…" } else { "Load more" }))
                                 .on_click(cx.listener(move |this, _, _, cx| this.load_more(t, cx)))

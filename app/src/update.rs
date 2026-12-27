@@ -4,7 +4,7 @@ use crate::store::{Store, now_ms};
 use crate::{fonts, pill, theme, titlebar, u};
 use gpui::{
     AnyElement, App, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, px, rgb,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px, rgb,
 };
 use semver::Version;
 use serde::Deserialize;
@@ -486,11 +486,10 @@ impl Render for Banner {
                     .items_center()
                     .justify_center()
                     .rounded_full()
-                    .text_size(u(18.))
                     .text_color(rgb(theme::faint()))
                     .cursor_pointer()
                     .hover(|s| s.text_color(rgb(theme::text())))
-                    .child("×")
+                    .child(gpui::svg().path("icons/close.svg").size(u(14.)))
                     .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.dismissed_update = version.clone()))),
             )
             .into_any_element()
@@ -513,6 +512,10 @@ impl Render for TooOld {
             .bg(rgb(theme::bg()))
             .text_color(rgb(theme::text()))
             .font_family(fonts::sans())
+            .map(|mut d| {
+                d.text_style().font_fallbacks = Some(fonts::fallbacks());
+                d
+            })
             .text_size(u(14.))
             .child(div().font_family(fonts::display()).font_weight(FontWeight::EXTRA_BOLD).text_size(u(28.)).child(format!("UPDATE {} TO OPEN YOUR LIBRARY", crate::ui::APP_NAME_UPPER)))
             .child(div().text_color(rgb(theme::muted())).child(format!("A newer version of {} has used this library, and this one can't read it. Nothing in it was changed.", crate::ui::APP_NAME)))

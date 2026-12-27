@@ -258,6 +258,7 @@ fn dpapi_unprotect(data: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HelloAvailability {
+    Checking,
     Available,
     NotConfigured,
     DeviceNotPresent,
@@ -271,6 +272,7 @@ impl HelloAvailability {
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Checking => "Checking Windows Hello availability…",
             Self::Available => "Windows Hello is ready (fingerprint, face, or PIN)",
             Self::NotConfigured => "Windows Hello is not set up in Windows Settings",
             Self::DeviceNotPresent => "No Windows Hello sensor or PIN device detected",

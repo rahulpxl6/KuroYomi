@@ -63,7 +63,10 @@ fn should_record_global_search(incognito: bool, query: &str) -> bool {
 impl GlobalSearch {
     pub fn new(registry: Entity<Registry>, store: Entity<Store>, cache: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| TextInput::new("Search every source…", cx));
-        let subs = vec![cx.subscribe(&input, |this, input, _: &InputEvent, cx| {
+        let subs = vec![cx.subscribe(&input, |this, input, ev: &InputEvent, cx| {
+            if !matches!(ev, InputEvent::Submit) {
+                return;
+            }
             let q = input.read(cx).text.trim().to_string();
             this.search(q, cx);
         }), cx.observe(&store, |_, _, cx| cx.notify())];

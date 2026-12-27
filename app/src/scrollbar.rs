@@ -199,7 +199,7 @@ fn tinted_inner(id: &'static str, scroll: impl Scrolls, explicit_color: Option<u
                 }
             });
             window.on_mouse_event(move |e: &MouseUpEvent, phase, window, _| {
-                if phase == DispatchPhase::Capture && e.button == MouseButton::Left && drag_key().is_some() {
+                if phase == DispatchPhase::Capture && e.button == MouseButton::Left && drag_key() == Some(drag_id) {
                     clear_drag();
                     window.refresh();
                 }

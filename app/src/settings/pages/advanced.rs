@@ -210,11 +210,20 @@ impl Settings {
                         let p = this.store.read(cx).prefs().redacted_for_diag();
                         let p_json = serde_json::to_string_pretty(&p).unwrap_or_default();
                         this.diag_task = Some(cx.spawn(async move |this, cx| {
-                            let Ok(Ok(Some(path))) = rx.await else { return };
-                            let note = match crate::diag::export_bundle(&path, &sys, &p_json) {
-                                Ok(()) => format!("Saved diagnostics to {}", path.display()),
-                                Err(e) => format!("Couldn't export diagnostics: {e}"),
+                            let Ok(Ok(Some(path))) = rx.await else {
+                                let _ = this.update(cx, |this, _| this.diag_task = None);
+                                return;
                             };
+                            let path_bg = path.clone();
+                            let note = cx
+                                .background_executor()
+                                .spawn(async move {
+                                    match crate::diag::export_bundle(&path_bg, &sys, &p_json) {
+                                        Ok(()) => format!("Saved diagnostics to {}", path_bg.display()),
+                                        Err(e) => format!("Couldn't export diagnostics: {e}"),
+                                    }
+                                })
+                                .await;
                             let _ = this.update(cx, |this, cx| {
                                 this.diag_task = None;
                                 this.diag_note = note;
@@ -248,10 +257,11 @@ impl Settings {
                         ui::action_button_compact(
                             "maint-clear-db",
                             if confirm_key == Some("clear-db") { "Confirm clear DB?" } else { "Clear non-library DB" },
-                            if confirm_key == Some("clear-db") { ButtonTone::Danger } else { ButtonTone::Secondary },
+                            if confirm_key == Some("clear-db") { ButtonTone::DangerSolid } else { ButtonTone::Secondary },
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             if this.confirm_maint != Some("clear-db") {
+                                this.clear_confirms();
                                 this.confirm_maint = Some("clear-db");
                                 this.arm_confirm_timer(cx);
                                 this.maint_note = "Click again to remove cached non-library series from the database.".into();
@@ -268,10 +278,11 @@ impl Settings {
                         ui::action_button_compact(
                             "maint-reset-reader",
                             if confirm_key == Some("reset-reader") { "Confirm reset overrides?" } else { "Reset reader overrides" },
-                            if confirm_key == Some("reset-reader") { ButtonTone::Danger } else { ButtonTone::Secondary },
+                            if confirm_key == Some("reset-reader") { ButtonTone::DangerSolid } else { ButtonTone::Secondary },
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             if this.confirm_maint != Some("reset-reader") {
+                                this.clear_confirms();
                                 this.confirm_maint = Some("reset-reader");
                                 this.arm_confirm_timer(cx);
                                 this.maint_note = "Click again to reset per-series reader settings across your library.".into();
@@ -302,21 +313,18 @@ impl Settings {
                         ui::action_button_compact(
                             "maint-refresh-covers",
                             if confirm_key == Some("refresh-covers") { "Confirm clear covers?" } else { "Refresh covers" },
-                            if confirm_key == Some("refresh-covers") { ButtonTone::Danger } else { ButtonTone::Secondary },
+                            if confirm_key == Some("refresh-covers") { ButtonTone::DangerSolid } else { ButtonTone::Secondary },
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             if this.confirm_maint != Some("refresh-covers") {
+                                this.clear_confirms();
                                 this.confirm_maint = Some("refresh-covers");
                                 this.arm_confirm_timer(cx);
                                 this.maint_note = "Click again to clear cached covers and refetch artwork.".into();
                             } else {
                                 this.confirm_maint = None;
                                 this.confirm_task = None;
-                                crate::covers::clear_cache();
-                                cx.emit(SettingsEvent::ClearCovers);
-                                this.disk_task = None;
-                                this.disk_loading = false;
-                                this.disk_usage = None;
+                                this.clear_covers(None, cx);
                                 this.maint_note = "Cleared cached covers and in-memory images.".into();
                             }
                             cx.notify();

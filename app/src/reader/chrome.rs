@@ -275,8 +275,13 @@ impl Reader {
                                     rgb(theme::surface())
                                 })
                                 .border_1()
-                                .border_color(if active {
-                                    rgb(theme::accent())
+                                .border_color(if active && r.allows_colored_outer_ring {
+                                    theme::with_alpha(
+                                        theme::accent(),
+                                        (r.max_accent_border_alpha * 255.).round() as u8,
+                                    )
+                                } else if active {
+                                    theme::rim_strong()
                                 } else {
                                     theme::rim()
                                 })
@@ -624,9 +629,9 @@ impl Reader {
                 .border_color(rgb(theme::line()))
                 .children(active_rects.into_iter().map(|z| {
                     let (lbl, col) = match z.action {
-                        TapAction::Prev => ("PREV", 0x3366FFu32),
-                        TapAction::Menu => ("MENU", 0xFF8800u32),
-                        TapAction::Next => ("NEXT", 0x00AA66u32),
+                        TapAction::Prev => ("PREV", theme::info()),
+                        TapAction::Menu => ("MENU", theme::warning()),
+                        TapAction::Next => ("NEXT", theme::success()),
                     };
                     div()
                         .absolute()

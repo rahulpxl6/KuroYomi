@@ -40,6 +40,7 @@ pub struct Registry {
     pub errors: std::collections::HashMap<String, String>,
     pub index: Option<Arc<Vec<Ext>>>,
     update_count: usize,
+    index_gen: u64,
     pub status: SharedString,
     pub index_errors: Vec<String>,
 }
@@ -61,6 +62,7 @@ impl Registry {
             errors: Default::default(),
             index: None,
             update_count: 0,
+            index_gen: 0,
             status: "Loading extensions…".into(),
             index_errors: vec![],
         };
@@ -187,10 +189,12 @@ impl Registry {
         let mut seen = HashSet::new();
         self.update_count = index
             .iter()
-            .filter(|e| self.installed.contains(&e.pkg) && seen.insert(e.pkg.as_str()))
             .filter(|e| {
+                if !self.installed.contains(&e.pkg) {
+                    return false;
+                }
                 let origin = self.origins.get(&e.pkg).map(String::as_str);
-                self.versions.get(&e.pkg).is_some_and(|have| e.is_update_over_from(have, origin))
+                self.versions.get(&e.pkg).is_some_and(|have| e.is_update_over_from(have, origin)) && seen.insert(e.pkg.as_str())
             })
             .count();
     }
@@ -266,11 +270,12 @@ impl Registry {
 
     /// Reads the lists saved on disk, without the network, unless a list is already loaded. Lets NSFW sources be told apart before the Extensions screen is ever opened.
     pub fn load_cached_index(&mut self, repos: Vec<Repo>, cx: &mut Context<Self>) {
+        let generation = self.index_gen;
         let dir = self.data_dir.clone();
         cx.spawn(async move |this, cx| {
             let cached = cx.background_executor().spawn(async move { extensions::cached_index(&repos, &dir) }).await;
             let _ = this.update(cx, |r, cx| {
-                if r.index.is_none() {
+                if r.index_gen == generation && r.index.is_none() {
                     r.index = Some(Arc::new(cached));
                     r.rebuild_icon_lookup();
                     r.rebuild_update_count();
@@ -283,10 +288,15 @@ impl Registry {
 
     /// Shows the cached lists right away, then fetches fresh ones. Call again after the repos change.
     pub fn refresh_index(&mut self, repos: Vec<Repo>, cx: &mut Context<Self>) {
+        self.index_gen = self.index_gen.wrapping_add(1);
+        let generation = self.index_gen;
         let dir = self.data_dir.clone();
         cx.spawn(async move |this, cx| {
             let cached = { let (dir, repos) = (dir.clone(), repos.clone()); cx.background_executor().spawn(async move { extensions::cached_index(&repos, &dir) }).await };
             let _ = this.update(cx, |r, cx| {
+                if r.index_gen != generation {
+                    return;
+                }
                 r.index = Some(Arc::new(cached));
                 r.rebuild_icon_lookup();
                 r.rebuild_update_count();
@@ -294,6 +304,9 @@ impl Registry {
             });
             let (fresh, errors) = cx.background_executor().spawn(async move { extensions::fetch_index(&repos, &dir) }).await;
             let _ = this.update(cx, |r, cx| {
+                if r.index_gen != generation {
+                    return;
+                }
                 r.index = Some(Arc::new(fresh));
                 r.rebuild_icon_lookup();
                 r.rebuild_update_count();
@@ -494,6 +507,7 @@ mod tests {
             errors: Default::default(),
             index: None,
             update_count: 0,
+            index_gen: 0,
             status: "".into(),
             index_errors: vec![],
         };
@@ -509,12 +523,15 @@ mod tests {
         assert_eq!(r.versions.get("good.ext").map(String::as_str), Some("2.0"));
         assert_eq!(r.origins.get("good.ext").map(String::as_str), Some("https://r/index.json"));
 
+        let mut bad_origin = Ext::orphan("good.ext", "Good", "2.9", vec!["en".into()], String::new());
+        bad_origin.key = "signing-key".into();
+        bad_origin.repo_url = "https://other/index.json".into();
         let mut ext = Ext::orphan("good.ext", "Good", "2.1", vec!["en".into()], String::new());
         ext.key = "signing-key".into();
         ext.repo_url = "https://r/index.json".into();
-        r.index = Some(Arc::new(vec![ext]));
+        r.index = Some(Arc::new(vec![bad_origin, ext]));
         r.rebuild_update_count();
-        assert_eq!(r.update_count(), 1);
+        assert_eq!(r.update_count(), 1, "non-originating duplicate entry must not hide an originating update");
         r.installed.remove("good.ext");
         r.rebuild_update_count();
         assert_eq!(r.update_count(), 0);

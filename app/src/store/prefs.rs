@@ -696,6 +696,11 @@ impl Store {
             &self.data.prefs.app_icon_glyph,
             self.data.prefs.app_icon_fixed_accent,
         );
+        if let Err(e) = crate::theme::set_custom_themes(&self.data.prefs.custom_themes_json) {
+            tracing::warn!(target: "theme", "{e}");
+        }
+        crate::theme::set_pure_black(self.data.prefs.pure_black);
+        crate::theme::apply(&self.data.prefs.theme, &self.data.prefs.accent);
         if let Err(e) = crate::design::configure(&self.data.prefs.design_spec_json) {
             tracing::warn!(target: "design", "{e}");
         }

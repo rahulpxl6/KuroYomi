@@ -24,6 +24,7 @@ pub struct ExtSettings {
     prefs: Vec<Value>,
     status: SharedString,
     scroll: gpui::ScrollHandle,
+    load_gen: u64,
     texts: HashMap<String, Entity<TextInput>>,
     _subs: Vec<Subscription>,
 }
@@ -32,7 +33,7 @@ impl EventEmitter<Close> for ExtSettings {}
 
 impl ExtSettings {
     pub fn new(sources: Vec<Source>, shown: Vec<String>, pkg: String, store: Entity<Store>, cx: &mut Context<Self>) -> Self {
-        let mut this = ExtSettings { scroll: Default::default(), sources, picked: 0, store, pkg, shown, prefs: vec![], status: "Loading…".into(), texts: HashMap::new(), _subs: vec![] };
+        let mut this = ExtSettings { scroll: Default::default(), load_gen: 0, sources, picked: 0, store, pkg, shown, prefs: vec![], status: "Loading…".into(), texts: HashMap::new(), _subs: vec![] };
         this.load(cx);
         this
     }
@@ -46,9 +47,14 @@ impl ExtSettings {
             self.status = "This extension has no sources.".into();
             return;
         };
+        self.load_gen = self.load_gen.wrapping_add(1);
+        let generation = self.load_gen;
         cx.spawn(async move |this, cx| {
             let result = source.call(cx, "settings", json!({})).await;
             let _ = this.update(cx, |this, cx| {
+                if this.load_gen != generation {
+                    return;
+                }
                 match result {
                     Ok(Value::Array(list)) => {
                         this.status = if list.is_empty() { "This extension has no settings.".into() } else { "".into() };
@@ -77,7 +83,10 @@ impl ExtSettings {
                 i
             });
             let k = key.clone();
-            self._subs.push(cx.subscribe(&input, move |this, input, _: &InputEvent, cx| {
+            self._subs.push(cx.subscribe(&input, move |this, input, ev: &InputEvent, cx| {
+                if !matches!(ev, InputEvent::Submit) {
+                    return;
+                }
                 let text = input.read(cx).text.clone();
                 this.set(&k, json!(text), cx);
             }));
@@ -220,6 +229,7 @@ impl Render for ExtSettings {
             let on = self.shown.contains(&lang);
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap_3()
                 .pb(u(8.))

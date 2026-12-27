@@ -467,6 +467,7 @@ pub struct Library {
     last_selected: Option<(String, String)>,
     bulk_cat_open: bool,
     bulk_confirm: Option<&'static str>,
+    bulk_confirm_task: Option<Task<()>>,
     kept: usize,
     shown: Vec<usize>,
     shelf: Vec<usize>,
@@ -670,7 +671,11 @@ impl Library {
             i.icon = false;
             i
         });
-        cx.subscribe(&pin_input, |this, _, _: &InputEvent, cx| this.submit_pin(cx)).detach();
+        cx.subscribe(&pin_input, |this, _, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Submit) {
+                this.submit_pin(cx);
+            }
+        }).detach();
         let smart_name = cx.new(|cx| {
             let mut i = TextInput::new("e.g. Ongoing Manhwa", cx);
             i.icon = false;
@@ -754,6 +759,7 @@ impl Library {
             last_selected: None,
             bulk_cat_open: false,
             bulk_confirm: None,
+            bulk_confirm_task: None,
             kept: 0,
             shown: vec![],
             shelf: vec![],
@@ -822,6 +828,22 @@ impl Library {
         self.last_selected = None;
         self.bulk_cat_open = false;
         self.bulk_confirm = None;
+        self.bulk_confirm_task = None;
+        cx.notify();
+    }
+
+    fn arm_bulk_confirm(&mut self, action: &'static str, cx: &mut Context<Self>) {
+        self.bulk_confirm = Some(action);
+        self.bulk_confirm_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(crate::ui::CONFIRM_FOR).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.bulk_confirm == Some(action) {
+                    this.bulk_confirm = None;
+                    this.bulk_confirm_task = None;
+                    cx.notify();
+                }
+            });
+        }));
         cx.notify();
     }
 
@@ -1670,36 +1692,34 @@ impl Library {
                 let stats_line = format!(
                     "{ch_n} ch · {read_n} read · {dl} dl · {track_n} tracked · {cats_txt}"
                 );
+                let r_d = crate::design::resolved();
                 rows.push(
                     div()
                         .id(SharedString::from(format!("dupe-row-{gi}-{ei}")))
                         .p(u(8.))
                         .rounded(u(8.))
-                        .bg(rgb(if is_kept { theme::hover() } else { theme::bg() }))
+                        .bg(if is_kept { theme::wash_rgba(theme::accent()) } else { rgb(theme::bg()) })
                         .border_1()
-                        .border_color(rgb(if is_kept { theme::accent() } else { theme::rule() }))
+                        .border_color(if is_kept && r_d.allows_colored_outer_ring {
+                            theme::with_alpha(
+                                theme::accent(),
+                                (r_d.max_accent_border_alpha * 255.).round() as u8,
+                            )
+                        } else if is_kept {
+                            theme::rim_strong()
+                        } else {
+                            rgb(theme::rule())
+                        })
                         .flex()
                         .items_center()
                         .gap(u(10.))
                         .cursor_pointer()
-                        .hover(|st| st.border_color(rgb(if is_kept { theme::accent() } else { theme::line() })))
+                        .hover(|st| st.border_color(theme::rim_strong()))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.dupes_keep.insert(norm_pick.clone(), pick_key.clone());
                             cx.notify();
                         }))
-                        .child(
-                            div()
-                                .flex_none()
-                                .size(u(16.))
-                                .rounded(u(8.))
-                                .border_1()
-                                .border_color(rgb(if is_kept { theme::accent() } else { theme::line() }))
-                                .bg(rgb(if is_kept { theme::accent() } else { theme::surface() }))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .when(is_kept, |d| d.child(div().size(u(6.)).rounded(u(3.)).bg(rgb(theme::on(theme::accent()))))),
-                        )
+                        .child(crate::ui::radio(is_kept, crate::ui::ControlState::Normal))
                         .child(crate::covers::cover(thumb, s.title(), 32., 44., 0))
                         .child(
                             div()
@@ -1840,9 +1860,9 @@ impl Library {
                                     .px(u(10.))
                                     .py(u(7.))
                                     .rounded(u(8.))
-                                    .bg(rgb(theme::surface()))
+                                    .bg(theme::wash_rgba(theme::accent()))
                                     .border_1()
-                                    .border_color(rgb(theme::accent()))
+                                    .border_color(theme::rim())
                                     .text_size(u(12.))
                                     .text_color(rgb(theme::accent_text()))
                                     .child(self.dupes_note.clone()),
@@ -2619,18 +2639,29 @@ impl Library {
             (false, true) => "Filters (OR)".into(),
             (false, false) => "More filters".into(),
         };
+        let r_d = crate::design::resolved();
         let button = div()
             .id("lib-filter-btn")
             .h(u(crate::ui::CHIP_H))
             .px(u(12.))
-            .rounded(u(crate::ui::CHIP_H / 2.))
-            .border_1()
-            .border_color(rgb(if extra_on { theme::accent() } else { theme::line() }))
+            .rounded(u(r_d.radii.pill))
+            .when(extra_on, |d| {
+                d.bg(theme::wash_rgba(theme::accent()))
+                    .when(r_d.allows_colored_outer_ring, |d| {
+                        d.border_1().border_color(theme::with_alpha(
+                            theme::accent(),
+                            (r_d.max_accent_border_alpha * 255.).round() as u8,
+                        ))
+                    })
+            })
+            .when(!extra_on, |d| {
+                d.border_1().border_color(rgb(theme::line()))
+            })
             .flex()
             .items_center()
             .gap(u(6.))
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(theme::surface())))
+            .hover(|s| s.bg(rgb(theme::hover())))
             .text_size(u(12.5))
             .text_color(rgb(if extra_on { theme::accent_text() } else { theme::body() }))
             .child(label)
@@ -3092,11 +3123,11 @@ impl Library {
                                     let armed = self.bulk_confirm == Some("del-dl");
                                     crate::ui::confirm_button_compact("bulk-del-dl", "Delete dl", "Confirm del dl?", armed).on_click(cx.listener(|this, _, _, cx| {
                                         if this.bulk_confirm != Some("del-dl") {
-                                            this.bulk_confirm = Some("del-dl");
-                                            cx.notify();
+                                            this.arm_bulk_confirm("del-dl", cx);
                                             return;
                                         }
                                         this.bulk_confirm = None;
+                                        this.bulk_confirm_task = None;
                                         this.bulk_delete_downloads(cx);
                                     }))
                                 })
@@ -3104,11 +3135,11 @@ impl Library {
                                     let armed = self.bulk_confirm == Some("reset-info");
                                     crate::ui::confirm_button_compact("bulk-reset-info", "Reset info", "Confirm reset?", armed).on_click(cx.listener(|this, _, _, cx| {
                                         if this.bulk_confirm != Some("reset-info") {
-                                            this.bulk_confirm = Some("reset-info");
-                                            cx.notify();
+                                            this.arm_bulk_confirm("reset-info", cx);
                                             return;
                                         }
                                         this.bulk_confirm = None;
+                                        this.bulk_confirm_task = None;
                                         this.bulk_reset_info(cx);
                                     }))
                                 })
@@ -3118,11 +3149,11 @@ impl Library {
                                     let armed = self.bulk_confirm == Some("merge");
                                     d.child(crate::ui::confirm_button_compact("bulk-merge", "Merge", "Confirm merge?", armed).on_click(cx.listener(|this, _, _, cx| {
                                         if this.bulk_confirm != Some("merge") {
-                                            this.bulk_confirm = Some("merge");
-                                            cx.notify();
+                                            this.arm_bulk_confirm("merge", cx);
                                             return;
                                         }
                                         this.bulk_confirm = None;
+                                        this.bulk_confirm_task = None;
                                         this.bulk_merge(cx);
                                     })))
                                 })
@@ -3136,11 +3167,11 @@ impl Library {
                                     let armed = self.bulk_confirm == Some("remove");
                                     crate::ui::confirm_button_compact("bulk-rm", "Remove", "Confirm remove?", armed).on_click(cx.listener(|this, _, _, cx| {
                                         if this.bulk_confirm != Some("remove") {
-                                            this.bulk_confirm = Some("remove");
-                                            cx.notify();
+                                            this.arm_bulk_confirm("remove", cx);
                                             return;
                                         }
                                         this.bulk_confirm = None;
+                                        this.bulk_confirm_task = None;
                                         this.bulk_remove(cx);
                                     }))
                                 })
@@ -3326,8 +3357,19 @@ impl Library {
             .relative()
             .rounded(u(art_rad))
             .overflow_hidden()
-            .when(selected, |d| d.border_2().border_color(rgb(theme::accent())))
+            .when(selected && r.allows_colored_outer_ring, |d| {
+                d.border_2().border_color(theme::with_alpha(
+                    theme::accent(),
+                    (r.max_accent_border_alpha * 255.).round() as u8,
+                ))
+            })
+            .when(selected && !r.allows_colored_outer_ring, |d| {
+                d.border_1().border_color(theme::rim_strong())
+            })
             .child(card_cover(base_cover, st.read_fraction, st.caught_up, display == Display::Cover, show_source && (cover_badge > 0 || on_disk > 0)))
+            .when(selected, |d| {
+                d.child(div().absolute().inset_0().bg(theme::with_alpha(theme::accent(), 0x22)))
+            })
             .children(icon)
             .when(((show_lang && lang_code.is_some()) || (show_status && status_lbl.is_some())) && display != Display::Cover, |d| {
                 d.child(
@@ -3852,17 +3894,7 @@ impl Library {
 }
 
 fn select_box(on: bool) -> impl IntoElement {
-    div()
-        .flex_none()
-        .size(u(20.))
-        .rounded(u(5.))
-        .border_1()
-        .border_color(rgb(if on { theme::accent() } else { theme::line() }))
-        .bg(rgb(if on { theme::accent() } else { theme::surface() }))
-        .flex()
-        .items_center()
-        .justify_center()
-        .when(on, |d| d.child(crate::check(12., theme::on(theme::accent()))))
+    crate::ui::checkbox(on, crate::ui::ControlState::Normal)
 }
 
 /// "SUN 16 NOV" for a date in milliseconds (local timezone).

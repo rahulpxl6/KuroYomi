@@ -12,7 +12,7 @@
 use crate::design::{self, EdgeStyle, ResolvedDesign, Variant};
 use crate::{fonts, theme, u};
 use gpui::{
-    Animation, AnimationExt, AnyElement, Div, ElementId, FontWeight, InteractiveElement,
+    Animation, AnimationExt, AnyElement, AppContext, Div, ElementId, FontWeight, InteractiveElement,
     ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, div,
     prelude::FluentBuilder, rgb,
 };
@@ -239,7 +239,7 @@ fn button_radius(r: &ResolvedDesign, h: f32) -> f32 {
     }
 }
 
-fn hover_solid(fill: u32, fg: u32) -> u32 {
+pub fn hover_solid(fill: u32, fg: u32) -> u32 {
     if theme::luminance(fg) < 0.2 {
         theme::lighten(fill, 0.12)
     } else {
@@ -589,22 +589,23 @@ fn kpi_cell_with(
     delta: Option<(SharedString, StatusTone)>,
     accent_value: bool,
 ) -> Div {
+    let val_text: SharedString = value.into();
+    let sub_text: SharedString = sub.into();
     if r.families.stats == Variant::C {
-        return div()
+        let cell = div()
             .flex_none()
             .max_w_full()
             .px(u(12.))
             .py(u(6.))
             .rounded(u(r.inline_count_pill_radius))
             .bg(rgb(theme::bg()))
-            .border_1()
-            .border_color(theme::rim())
             .flex()
             .flex_wrap()
             .items_center()
             .gap(u(6.))
             .child(
                 div()
+                    .id(SharedString::from(format!("kpi-val-{label}")))
                     .min_w_0()
                     .max_w_full()
                     .truncate()
@@ -612,19 +613,26 @@ fn kpi_cell_with(
                     .text_size(u(12.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(if accent_value { theme::accent_text() } else { theme::text() }))
-                    .child(value.into()),
+                    .tooltip({
+                        let t = val_text.clone();
+                        move |_, cx| cx.new(|_| crate::Tip(t.clone())).into()
+                    })
+                    .child(val_text),
             )
             .child(
                 div()
+                    .id(SharedString::from(format!("kpi-lbl-{label}")))
                     .min_w_0()
                     .max_w_full()
                     .truncate()
                     .font_family(fonts::mono())
                     .text_size(u(10.5))
                     .text_color(rgb(theme::muted()))
+                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(label.to_lowercase().into())).into())
                     .child(label.to_lowercase()),
             )
             .when_some(delta, |d, (tag, tone)| d.child(status_pill(tag, tone)));
+        return apply_surface_rim(cell, r);
     }
     let editorial = matches!(r.families.stats, Variant::B | Variant::D);
     let base = div()
@@ -645,6 +653,7 @@ fn kpi_cell_with(
                 .gap(u(6.))
                 .child(
                     div()
+                        .id(SharedString::from(format!("kpi-val-{label}")))
                         .min_w_0()
                         .max_w_full()
                         .truncate()
@@ -653,28 +662,39 @@ fn kpi_cell_with(
                         .font_weight(FontWeight::SEMIBOLD)
                         .line_height(u(30.))
                         .text_color(rgb(if accent_value { theme::accent_text() } else { theme::text() }))
-                        .child(value.into()),
+                        .tooltip({
+                            let t = val_text.clone();
+                            move |_, cx| cx.new(|_| crate::Tip(t.clone())).into()
+                        })
+                        .child(val_text),
                 )
                 .when_some(delta, |d, (tag, tone)| d.child(status_pill(tag, tone))),
         )
         .child(
             div()
+                .id(SharedString::from(format!("kpi-lbl-{label}")))
                 .min_w_0()
                 .max_w_full()
                 .truncate()
                 .font_family(fonts::mono())
                 .text_size(u(10.5))
                 .text_color(rgb(theme::muted()))
+                .tooltip(move |_, cx| cx.new(|_| crate::Tip(label.into())).into())
                 .child(label),
         )
         .child(
             div()
+                .id(SharedString::from(format!("kpi-sub-{label}")))
                 .min_w_0()
                 .max_w_full()
                 .truncate()
                 .text_size(u(11.5))
                 .text_color(rgb(theme::faint()))
-                .child(sub.into()),
+                .tooltip({
+                    let t = sub_text.clone();
+                    move |_, cx| cx.new(|_| crate::Tip(t.clone())).into()
+                })
+                .child(sub_text),
         );
     if editorial {
         inner.px(u(14.)).py(u(6.))
@@ -710,19 +730,16 @@ fn kpi_strip_with(r: &ResolvedDesign, cells: Vec<Div>) -> Div {
         );
     }
     if matches!(r.families.stats, Variant::B | Variant::D) {
-        let count = cells.len();
+        // Clip the rightmost `1px` cell border on every wrapped row so wraps never show a dangling hairline.
         let row = div()
             .w_full()
+            .mr(gpui::px(-1.))
             .flex()
             .flex_wrap()
             .items_stretch()
             .gap(u(4.))
-            .children(cells.into_iter().enumerate().map(|(idx, cell)| {
-                if idx + 1 < count {
-                    cell.border_r_1().border_color(rgb(theme::rule()))
-                } else {
-                    cell
-                }
+            .children(cells.into_iter().map(|cell| {
+                cell.border_r_1().border_color(rgb(theme::rule()))
             }));
         return apply_surface_rim(
             div()
@@ -730,7 +747,7 @@ fn kpi_strip_with(r: &ResolvedDesign, cells: Vec<Div>) -> Div {
                 .p(u(10.))
                 .rounded(u(r.radii.card))
                 .bg(rgb(theme::surface()))
-                .child(row),
+                .child(div().w_full().overflow_hidden().child(row)),
             r,
         );
     }
@@ -1123,14 +1140,16 @@ pub fn toggle_switch(id: impl Into<ElementId>, on: bool, label: Option<SharedStr
         .when(on, |d| d.p(u(3.)).justify_end().bg(rgb(theme::accent())))
         .when(!on, |d| {
             // 2px padding + 1px border matches the 3px inset of the borderless `on` track.
-            d.p(u(2.))
+            let solid = r.edge_style == EdgeStyle::SolidFill;
+            d.p(u(if solid { 3. } else { 2. }))
                 .justify_start()
                 .bg(rgb(theme::surface()))
-                .border_1()
-                .border_color(if r.edge_style == EdgeStyle::NeutralHairline {
-                    rgb(theme::line())
-                } else {
-                    theme::rim_strong()
+                .when(!solid, |d| {
+                    d.border_1().border_color(if r.edge_style == EdgeStyle::NeutralHairline {
+                        rgb(theme::line())
+                    } else {
+                        theme::rim_strong()
+                    })
                 })
         })
         .child(
@@ -1206,11 +1225,12 @@ pub fn checkbox(on: bool, state: ControlState) -> Div {
         })
         .when(!on, |d| {
             d.bg(rgb(theme::surface()))
-                .border_1()
-                .border_color(if r.edge_style == EdgeStyle::NeutralHairline {
-                    rgb(theme::line())
-                } else {
-                    theme::rim_strong()
+                .when(r.edge_style != EdgeStyle::SolidFill, |d| {
+                    d.border_1().border_color(if r.edge_style == EdgeStyle::NeutralHairline {
+                        rgb(theme::line())
+                    } else {
+                        theme::rim_strong()
+                    })
                 })
         });
     apply_state_preserving_fill(base, state, &r)
@@ -1239,11 +1259,12 @@ pub fn radio(on: bool, state: ControlState) -> Div {
         })
         .when(!on, |d| {
             d.bg(rgb(theme::surface()))
-                .border_1()
-                .border_color(if r.edge_style == EdgeStyle::NeutralHairline {
-                    rgb(theme::line())
-                } else {
-                    theme::rim_strong()
+                .when(r.edge_style != EdgeStyle::SolidFill, |d| {
+                    d.border_1().border_color(if r.edge_style == EdgeStyle::NeutralHairline {
+                        rgb(theme::line())
+                    } else {
+                        theme::rim_strong()
+                    })
                 })
         });
     apply_state_preserving_fill(base, state, &r)
@@ -1621,13 +1642,18 @@ pub fn undo_banner(
     )
 }
 
+/// Corner radius shared by the floating bulk action dock and undo pill (`#15 D`).
+pub fn bulk_dock_radius(r: &ResolvedDesign) -> f32 {
+    match r.families.bulk_undo {
+        Variant::A => r.radii.pill,
+        _ => r.radii.card,
+    }
+}
+
 /// Floating `12px` neutral-shadow bulk action dock (`#15 D`).
 pub fn bulk_dock(id: impl Into<ElementId>) -> Stateful<Div> {
     let r = design::resolved();
-    let rad = match r.families.bulk_undo {
-        Variant::A => r.radii.pill,
-        _ => r.radii.card,
-    };
+    let rad = bulk_dock_radius(&r);
     apply_overlay_rim_stateful(
         div()
             .id(id)

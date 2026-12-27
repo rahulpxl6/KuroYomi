@@ -1,4 +1,4 @@
-//! Runtime colour themes and accents, stored in atomics so helpers can read them without passing App.
+//! Runtime colour themes and accents, stored in an immutable `Arc<ThemeSnapshot>` behind an `RwLock`.
 
 use gpui::Rgba;
 use serde::{Deserialize, Serialize};
@@ -65,14 +65,33 @@ pub fn is_reserved_theme_id(id: &str) -> bool {
     key.is_empty() || key == "nano" || THEMES.iter().any(|t| t.id.eq_ignore_ascii_case(&key))
 }
 
-/// Validates and trims a custom theme ID, rejecting empty IDs, reserved built-ins, and control chars.
+/// Collapses a theme name into a lowercase ASCII slug matching `[a-z0-9-]`.
+pub fn slugify_theme_id(name: &str) -> String {
+    let mut slug = String::new();
+    let mut prev_dash = true;
+    for c in name.to_lowercase().chars() {
+        if c.is_ascii_alphanumeric() {
+            slug.push(c);
+            prev_dash = false;
+        } else if !prev_dash {
+            slug.push('-');
+            prev_dash = true;
+        }
+    }
+    slug.trim_matches('-').chars().take(57).collect::<String>().trim_matches('-').to_string()
+}
+
+/// Validates and trims a custom theme ID, enforcing a bounded ASCII slug and blocking reserved built-ins.
 pub fn validate_custom_theme_id(id: &str) -> Result<String, String> {
     let trimmed = id.trim();
     if trimmed.is_empty() {
         return Err("Theme ID must not be empty.".into());
     }
-    if trimmed.chars().any(char::is_control) {
-        return Err("Theme ID contains invalid characters.".into());
+    if trimmed.len() > 64 {
+        return Err("Theme ID must be 64 characters or fewer.".into());
+    }
+    if trimmed.starts_with('-') || trimmed.ends_with('-') || !trimmed.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        return Err("Theme ID may only contain ASCII letters, digits, '-' or '_' (no leading/trailing '-').".into());
     }
     if is_reserved_theme_id(trimmed) {
         return Err(format!("Theme ID \"{trimmed}\" is reserved by a built-in theme."));
@@ -160,9 +179,48 @@ pub fn parse_hex_color(s: &str) -> Option<u32> {
     u32::from_str_radix(s, 16).ok()
 }
 
+/// Validates custom themes JSON without mutating global state. Returns Ok(true) if empty or valid with >= 1 theme.
+pub fn validate_custom_themes_json(json: &str) -> Result<(), String> {
+    if json.trim().is_empty() {
+        return Ok(());
+    }
+    let parsed: Vec<CustomTheme> = serde_json::from_str(json).map_err(|e| format!("Could not parse custom themes JSON: {e}"))?;
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut valid_count = 0usize;
+    let mut warnings = Vec::new();
+    for t in parsed {
+        let id = match validate_custom_theme_id(&t.id) {
+            Ok(id) => id,
+            Err(e) => {
+                warnings.push(e);
+                continue;
+            }
+        };
+        if t.name.trim().is_empty() {
+            warnings.push(format!("Skipped custom theme \"{id}\" with empty name."));
+            continue;
+        }
+        if !t.colors_valid() {
+            warnings.push(format!("Skipped custom theme \"{id}\" with out-of-range RGB values."));
+            continue;
+        }
+        if !seen.insert(id.to_ascii_lowercase()) {
+            warnings.push(format!("Skipped duplicate custom theme ID \"{id}\"."));
+            continue;
+        }
+        valid_count += 1;
+    }
+    if valid_count == 0 && !warnings.is_empty() {
+        return Err(warnings.join(" "));
+    }
+    Ok(())
+}
+
 pub fn export_current_json(name: &str) -> String {
+    let slug = slugify_theme_id(name);
+    let slug = if slug.is_empty() { "theme" } else { &slug };
     let t = CustomTheme {
-        id: format!("custom-{}", name.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect::<String>()),
+        id: format!("custom-{slug}"),
         name: name.to_string(),
         is_light: is_light(),
         bg: bg(),
@@ -603,7 +661,7 @@ pub fn set_pure_black(on: bool) {
 }
 
 pub fn apply(theme_id: &str, accent_id: &str) {
-    let custom = CUSTOM_THEMES.read().unwrap_or_else(|e| e.into_inner()).iter().find(|c| c.id == theme_id).cloned();
+    let custom = CUSTOM_THEMES.read().unwrap_or_else(|e| e.into_inner()).iter().find(|c| c.id.eq_ignore_ascii_case(theme_id)).cloned();
     let snap = build_snapshot(find(theme_id), custom.as_ref(), accent_id, PURE_BLACK.load(Ordering::Relaxed));
     *SNAPSHOT.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(snap);
 }
@@ -973,6 +1031,18 @@ pub(crate) mod tests {
         let _ = set_custom_themes("");
         assert!(custom_themes().is_empty());
         assert!(custom_themes_error().is_none());
+
+        assert!(validate_custom_theme_id("custom-bad/path").is_err());
+        assert!(validate_custom_theme_id("custom bad").is_err());
+        assert!(validate_custom_theme_id("-leading").is_err());
+        assert!(validate_custom_theme_id("trailing-").is_err());
+        assert!(validate_custom_theme_id(&"a".repeat(65)).is_err());
+        assert_eq!(slugify_theme_id("A / B!"), "a-b");
+        assert_eq!(slugify_theme_id("!!!"), "");
+        assert!(validate_custom_themes_json("{bad").is_err());
+        assert!(validate_custom_themes_json(&all_bad).is_err());
+        assert!(validate_custom_themes_json(&valid).is_ok());
+        assert!(validate_custom_themes_json("").is_ok());
     }
 
     #[test]

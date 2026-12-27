@@ -12,7 +12,9 @@ pub struct StatsView {
     loading: Option<gpui::Task<()>>,
     downloaded_info: Option<(usize, u64)>,
     dl_loading: bool,
+    dl_gen: u64,
     recap_copied: Option<std::time::Instant>,
+    recap_task: Option<gpui::Task<()>>,
 }
 
 impl StatsView {
@@ -21,6 +23,8 @@ impl StatsView {
             this.snapshot = None;
             this.loading = None;
             this.downloaded_info = None;
+            this.dl_loading = false;
+            this.dl_gen = this.dl_gen.wrapping_add(1);
             cx.notify();
         }).detach();
         StatsView {
@@ -29,7 +33,9 @@ impl StatsView {
             loading: None,
             downloaded_info: None,
             dl_loading: false,
+            dl_gen: 0,
             recap_copied: None,
+            recap_task: None,
             scroll: ScrollHandle::default(),
         }
     }
@@ -324,6 +330,7 @@ fn recap_tip(value: &str) -> Option<String> {
 
 fn recap_metric(id: &'static str, value: String, label: String, show_tip: bool) -> gpui::Div {
     let tip = show_tip.then(|| recap_tip(&value)).flatten();
+    let label_tip = label.clone();
     let val_el = div()
         .id(id)
         .min_w_0()
@@ -344,7 +351,17 @@ fn recap_metric(id: &'static str, value: String, label: String, show_tip: bool) 
         .flex_col()
         .gap(u(2.))
         .child(val_el)
-        .child(div().min_w_0().max_w_full().truncate().text_size(u(11.5)).text_color(rgb(theme::muted())).child(label))
+        .child(
+            div()
+                .id(gpui::SharedString::from(format!("{id}-lbl")))
+                .min_w_0()
+                .max_w_full()
+                .truncate()
+                .text_size(u(11.5))
+                .text_color(rgb(theme::muted()))
+                .tooltip(move |_, cx| cx.new(|_| crate::Tip(label_tip.clone().into())).into())
+                .child(label),
+        )
 }
 
 fn bar_section(title: &'static str, items: Vec<(String, usize)>, color: u32) -> gpui::Div {
@@ -430,6 +447,7 @@ impl Render for StatsView {
         let (summary, has_sessions, _) = self.snapshot.clone().unwrap();
         if self.downloaded_info.is_none() && !self.dl_loading {
             self.dl_loading = true;
+            let generation = self.dl_gen;
             let (hidden_pairs, hidden_src_prefixes): (std::collections::HashSet<(String, String)>, Vec<String>) = {
                 let store = self.store.read(cx);
                 let mut pairs = std::collections::HashSet::new();
@@ -472,6 +490,9 @@ impl Render for StatsView {
                     })
                     .await;
                 let _ = this.update(cx, |this, cx| {
+                    if this.dl_gen != generation {
+                        return;
+                    }
                     this.dl_loading = false;
                     this.downloaded_info = Some(info);
                     cx.notify();
@@ -685,7 +706,17 @@ impl Render for StatsView {
                                                     .child(ui::section_label(format!("{} YEAR IN REVIEW", summary.year_label), None))
                                                     .child(ui::status_pill(format!("{} days", summary.year_days), ui::StatusTone::Accent)),
                                             )
-                                            .child(div().min_w_0().max_w_full().truncate().text_size(u(13.)).text_color(rgb(theme::muted())).child("A shareable recap of your reading year.")),
+                                            .child(
+                                                div()
+                                                    .id("stats-recap-subtitle")
+                                                    .min_w_0()
+                                                    .max_w_full()
+                                                    .truncate()
+                                                    .text_size(u(13.))
+                                                    .text_color(rgb(theme::muted()))
+                                                    .tooltip(|_, cx| cx.new(|_| crate::Tip("A shareable recap of your reading year.".into())).into())
+                                                    .child("A shareable recap of your reading year."),
+                                            ),
                                     )
                                     .child(
                                         ui::action_button(
@@ -695,17 +726,18 @@ impl Render for StatsView {
                                         )
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             cx.write_clipboard(gpui::ClipboardKind::Standard, gpui::ClipboardItem::new_string(recap_text.clone()));
-                                            this.recap_copied = Some(std::time::Instant::now());
-                                            cx.spawn(async move |this, cx| {
+                                            let copied_at = std::time::Instant::now();
+                                            this.recap_copied = Some(copied_at);
+                                            this.recap_task = Some(cx.spawn(async move |this, cx| {
                                                 cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
                                                 let _ = this.update(cx, |this, cx| {
-                                                    if this.recap_copied.is_some_and(|t| t.elapsed() >= std::time::Duration::from_secs(2)) {
+                                                    if this.recap_copied == Some(copied_at) {
                                                         this.recap_copied = None;
+                                                        this.recap_task = None;
                                                         cx.notify();
                                                     }
                                                 });
-                                            })
-                                            .detach();
+                                            }));
                                             cx.notify();
                                         })),
                                     ),
@@ -752,8 +784,35 @@ impl Render for StatsView {
                                             .flex()
                                             .flex_col()
                                             .gap(u(4.))
-                                            .child(div().min_w_0().max_w_full().truncate().font_family(fonts::display()).text_size(u(46.)).font_weight(FontWeight::EXTRA_BOLD).line_height(u(46.)).text_color(rgb(theme::accent_text())).child(format!("{}d", summary.current_streak)))
-                                            .child(div().min_w_0().max_w_full().truncate().text_size(u(12.5)).text_color(rgb(theme::muted())).child(format!("longest streak · {}d", summary.longest_streak))),
+                                            .child({
+                                                let cur_s = format!("{}d", summary.current_streak);
+                                                let tip = cur_s.clone();
+                                                div()
+                                                    .id("stats-cur-streak")
+                                                    .min_w_0()
+                                                    .max_w_full()
+                                                    .truncate()
+                                                    .font_family(fonts::display())
+                                                    .text_size(u(46.))
+                                                    .font_weight(FontWeight::EXTRA_BOLD)
+                                                    .line_height(u(46.))
+                                                    .text_color(rgb(theme::accent_text()))
+                                                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone().into())).into())
+                                                    .child(cur_s)
+                                            })
+                                            .child({
+                                                let longest_s = format!("longest streak · {}d", summary.longest_streak);
+                                                let tip = longest_s.clone();
+                                                div()
+                                                    .id("stats-longest-streak")
+                                                    .min_w_0()
+                                                    .max_w_full()
+                                                    .truncate()
+                                                    .text_size(u(12.5))
+                                                    .text_color(rgb(theme::muted()))
+                                                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone().into())).into())
+                                                    .child(longest_s)
+                                            }),
                                     )
                                     .child(div().text_size(u(11.5)).font_family(fonts::mono()).text_color(rgb(theme::faint())).child("active days in a row")),
                                 &r,
@@ -819,7 +878,7 @@ impl Render for StatsView {
                                 summary.status_counts.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
                                 theme::accent(),
                             ))
-                            .child(bar_section("CATEGORIES", summary.category_counts, theme::mix(theme::accent(), 0xA78BFA, 0.55)))
+                            .child(bar_section("CATEGORIES", summary.category_counts, theme::mix(theme::accent(), theme::accent_text(), 0.55)))
                             .child(bar_section("TOP SOURCES", summary.top_sources, theme::mix(theme::accent(), theme::info(), 0.55)))
                             .child(bar_section("TOP GENRES", summary.top_genres, theme::mix(theme::accent(), theme::success(), 0.6))),
                     ),

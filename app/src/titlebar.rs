@@ -17,8 +17,7 @@ thread_local! {
 }
 
 fn bar_height_px() -> f32 {
-    let r = design::resolved();
-    if r.families.chrome == design::Variant::B { 36. } else { r.titlebar_height_px }
+    design::resolved().titlebar_height_px
 }
 
 fn bar_h() -> f32 {

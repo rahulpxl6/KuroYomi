@@ -190,6 +190,7 @@ pub struct MangaView {
     merge_search: Entity<TextInput>,
     merge_scroll: ScrollHandle,
     merge_confirm: Option<(String, String)>,
+    merge_confirm_task: Option<gpui::Task<()>>,
     scan_search: Entity<TextInput>,
     scan_include: std::collections::HashSet<String>,
     dl_range_from: Entity<TextInput>,
@@ -199,6 +200,7 @@ pub struct MangaView {
     recs_loading: bool,
     recs: Option<Result<Vec<crate::recs::Rec>, String>>,
     confirm_action: Option<&'static str>,
+    confirm_task: Option<gpui::Task<()>>,
     pub(crate) expanded: bool,
     _subs: Vec<Subscription>,
 }
@@ -415,6 +417,7 @@ impl MangaView {
             merge_search,
             merge_scroll: ScrollHandle::new(),
             merge_confirm: None,
+            merge_confirm_task: None,
             scan_search,
             scan_include: Default::default(),
             dl_range_from,
@@ -424,6 +427,7 @@ impl MangaView {
             recs_loading: false,
             recs: None,
             confirm_action: None,
+            confirm_task: None,
             expanded: false,
             updating: false,
             failed: false,
@@ -584,7 +588,38 @@ impl MangaView {
             self.ov_day.update(cx, |i, cx| i.clear(cx));
         }
         self.confirm_action = None;
+        self.confirm_task = None;
         self.edit_open = true;
+        cx.notify();
+    }
+
+    fn arm_confirm(&mut self, action: &'static str, cx: &mut Context<Self>) {
+        self.confirm_action = Some(action);
+        self.confirm_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(crate::ui::CONFIRM_FOR).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.confirm_action == Some(action) {
+                    this.confirm_action = None;
+                    this.confirm_task = None;
+                    cx.notify();
+                }
+            });
+        }));
+        cx.notify();
+    }
+
+    fn arm_merge_confirm(&mut self, key: (String, String), cx: &mut Context<Self>) {
+        self.merge_confirm = Some(key.clone());
+        self.merge_confirm_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(crate::ui::CONFIRM_FOR).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.merge_confirm.as_ref() == Some(&key) {
+                    this.merge_confirm = None;
+                    this.merge_confirm_task = None;
+                    cx.notify();
+                }
+            });
+        }));
         cx.notify();
     }
 
@@ -1138,8 +1173,16 @@ impl MangaView {
             1 => names[0].clone(),
             n => format!("{} + {}", names[0], n - 1),
         };
+        let r_cat = crate::design::resolved();
         let button = pill("categories", label, false)
-            .border_color(theme::with_alpha(self.accent_color(cx), 0x80))
+            .border_color(if r_cat.allows_colored_outer_ring {
+                theme::with_alpha(
+                    self.accent_color(cx),
+                    (r_cat.max_accent_border_alpha * 255.).round() as u8,
+                )
+            } else {
+                theme::rim_strong()
+            })
             .h(u(34.))
             .px(u(10.))
             .text_size(u(12.))
@@ -1153,8 +1196,6 @@ impl MangaView {
                 this.close_cats(window, cx);
             }
         }));
-        let fill_color = self.accent_color(cx);
-        let fill_fg = theme::on(fill_color);
         let rows = all.into_iter().map(|c| {
             let on = mine.contains(&c.id);
             let id = c.id;
@@ -1168,18 +1209,7 @@ impl MangaView {
                 .rounded(u(6.))
                 .cursor_pointer()
                 .hover(|s| s.bg(rgb(theme::hover())))
-                .child(
-                    div()
-                        .flex_none()
-                        .size(u(16.))
-                        .rounded(u(4.))
-                        .border_1()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .when(on, |d| d.bg(rgb(fill_color)).border_color(rgb(fill_color)).child(crate::check(12., fill_fg)))
-                        .when(!on, |d| d.border_color(rgb(theme::line()))),
-                )
+                .child(crate::ui::checkbox(on, crate::ui::ControlState::Normal))
                 .child(div().flex_1().min_w_0().truncate().text_size(u(13.)).child(c.name))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.edit(cx, |s| {
@@ -1368,6 +1398,8 @@ impl MangaView {
             if !dl_read.is_empty() {
                 let n = dl_read.len();
                 let armed = self.confirm_action == Some("dl-delete-read");
+                let danger_fill = theme::danger();
+                let danger_fg = theme::on(danger_fill);
                 choices.push(
                     div()
                         .id("dl-delete-read")
@@ -1382,18 +1414,25 @@ impl MangaView {
                         .gap(u(12.))
                         .rounded(u(6.))
                         .text_size(u(13.))
-                        .text_color(rgb(theme::accent_text()))
+                        .when(armed, |d| {
+                            d.bg(rgb(danger_fill))
+                                .text_color(rgb(danger_fg))
+                                .hover(move |s| s.bg(rgb(crate::ui::hover_solid(danger_fill, danger_fg))))
+                        })
+                        .when(!armed, |d| {
+                            d.text_color(rgb(theme::danger_text()))
+                                .hover(|s| s.bg(theme::wash_rgba(theme::danger())))
+                        })
                         .cursor_pointer()
-                        .hover(|s| s.bg(rgb(theme::hover())))
                         .child(if armed { "Confirm delete read?" } else { "Delete read" })
-                        .child(mono(div()).text_color(rgb(theme::faint())).child(n.to_string()))
+                        .child(mono(div()).text_color(rgb(if armed { danger_fg } else { theme::faint() })).child(n.to_string()))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if this.confirm_action != Some("dl-delete-read") {
-                                this.confirm_action = Some("dl-delete-read");
-                                cx.notify();
+                                this.arm_confirm("dl-delete-read", cx);
                                 return;
                             }
                             this.confirm_action = None;
+                            this.confirm_task = None;
                             this.dl_menu = false;
                             let jobs: Vec<_> = dl_read.iter().map(|&i| this.job(i)).collect();
                             cx.spawn(async move |this, cx| {
@@ -1545,11 +1584,11 @@ impl MangaView {
                     })
                     .child(crate::ui::confirm_button_compact("ch-sel-del", "Delete dl", "Confirm?", self.confirm_action == Some("ch-sel-del")).on_click(cx.listener(|this, _, _, cx| {
                         if this.confirm_action != Some("ch-sel-del") {
-                            this.confirm_action = Some("ch-sel-del");
-                            cx.notify();
+                            this.arm_confirm("ch-sel-del", cx);
                             return;
                         }
                         this.confirm_action = None;
+                        this.confirm_task = None;
                         let jobs: Vec<_> = this.selected_indices().into_iter().filter(|&i| this.is_downloaded(i)).map(|i| this.job(i)).collect();
                         this.clear_chapter_selection(cx);
                         if jobs.is_empty() {
@@ -2012,7 +2051,7 @@ impl MangaView {
                 div().w_full().flex().flex_wrap().gap(u(6.)).children(ChapterFilter::ALL.map(|f| {
                     let on = self.ch_filter == f;
                     crate::ui::filter_chip_compact(SharedString::from(format!("chf-{}", f.label())), f.label(), on)
-                        .when(on, |d| d.bg(rgb(theme::mix(theme::bg(), accent, 0.2))).border_color(rgb(accent)).text_color(rgb(accent_text)))
+                        .when(on, |d| d.bg(theme::wash_rgba(accent)).text_color(rgb(accent_text)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.ch_filter = f;
                             this.changed(cx);
@@ -2085,19 +2124,31 @@ impl MangaView {
             (0, e) => format!("− {e} excluded"),
             (i, e) => format!("+{i} / −{e}"),
         };
+        let scan_active = inc_n > 0 || exc_n > 0;
+        let r_scan = crate::design::resolved();
         let button = div()
             .id("scanlators")
             .h(u(crate::ui::CTRL_H))
             .max_w(u(280.))
             .px(u(14.))
-            .rounded(u(crate::ui::CTRL_H / 2.))
-            .border_1()
-            .border_color(rgb(if inc_n > 0 || exc_n > 0 { self.accent_color(cx) } else { theme::line() }))
+            .rounded(u(r_scan.radii.pill))
+            .when(scan_active, |d| {
+                d.bg(theme::wash_rgba(self.accent_color(cx)))
+                    .when(r_scan.allows_colored_outer_ring, |d| {
+                        d.border_1().border_color(theme::with_alpha(
+                            self.accent_color(cx),
+                            (r_scan.max_accent_border_alpha * 255.).round() as u8,
+                        ))
+                    })
+            })
+            .when(!scan_active, |d| {
+                d.border_1().border_color(rgb(theme::line()))
+            })
             .flex()
             .items_center()
             .gap(u(8.))
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(theme::surface())))
+            .hover(|s| s.bg(rgb(theme::hover())))
             .child(div().min_w_0().truncate().text_size(u(13.)).child(label))
             .child(
                 gpui::svg()
@@ -2135,8 +2186,8 @@ impl MangaView {
                         .justify_center()
                         .text_size(u(11.))
                         .font_weight(FontWeight::BOLD)
-                        .when(state > 0, |d| d.bg(rgb(fill_color)).border_color(rgb(fill_color)).text_color(rgb(fill_fg)).child("+"))
-                        .when(state < 0, |d| d.bg(rgb(theme::hover())).border_color(rgb(theme::accent())).text_color(rgb(theme::accent_text())).child("−"))
+                        .when(state > 0, |d| d.bg(rgb(fill_color)).border_color(theme::rim()).text_color(rgb(fill_fg)).child("+"))
+                        .when(state < 0, |d| d.bg(theme::wash_rgba(theme::danger())).border_color(theme::rim()).text_color(rgb(theme::danger_text())).child("−"))
                         .when(state == 0, |d| d.border_color(rgb(theme::line()))),
                 )
                 .child(div().flex_1().min_w_0().truncate().text_size(u(13.)).child(name))
@@ -2396,7 +2447,12 @@ impl MangaView {
         let accent = self.accent_color(cx);
         let accent_text = self.accent_text_color(cx);
         let adaptive = self.store.read(cx).prefs().adaptive_accent && self.adaptive_tint.is_some();
-        let outline = if adaptive { theme::mix(theme::line(), accent, 0.52) } else { theme::line() };
+        let r_panel = crate::design::resolved();
+        let outline = if adaptive && r_panel.allows_colored_outer_ring {
+            theme::with_alpha(accent, (r_panel.max_accent_border_alpha * 255.).round() as u8)
+        } else {
+            theme::rim_strong()
+        };
         let copy_title_val = title.to_string();
         let copied = self.copied_title;
 
@@ -2446,8 +2502,16 @@ impl MangaView {
                     .gap_2()
                     .child(mono(div()).flex_1().min_w_0().truncate().text_size(u(11.)).text_color(rgb(accent_text)).child(kicker))
                     .when_some(status_info, |d, (label, tone)| d.child(crate::ui::status_pill(label, tone)))
-                    .child(crate::ui::action_button_compact("copy-title", if copied { "Copied" } else { "Copy" }, if copied { crate::ui::ButtonTone::AccentText } else { crate::ui::ButtonTone::Secondary })
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                    .child(
+                        crate::ui::action_button_compact("copy-title", if copied { "Copied" } else { "Copy" }, if copied { crate::ui::ButtonTone::AccentText } else { crate::ui::ButtonTone::Secondary })
+                            .gap(u(5.))
+                            .child(
+                                gpui::svg()
+                                    .path(if copied { "icons/check.svg" } else { "icons/copy.svg" })
+                                    .flex_none()
+                                    .size(u(11.)),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
                             cx.write_clipboard(gpui::ClipboardKind::Standard, gpui::ClipboardItem::new_string(copy_title_val.clone()));
                             this.copied_title = true;
                             cx.notify();
@@ -2581,7 +2645,7 @@ impl MangaView {
                                         .py(u(2.))
                                         .rounded(u(11.))
                                         .border_1()
-                                        .border_color(rgb(outline))
+                                        .border_color(outline)
                                         .text_size(u(12.))
                                         .text_color(rgb(theme::muted()))
                                         .cursor_pointer()
@@ -2606,7 +2670,7 @@ impl MangaView {
                                                 .py(u(2.))
                                                 .rounded(u(11.))
                                                 .border_1()
-                                                .border_color(rgb(outline))
+                                                .border_color(outline)
                                                 .text_size(u(12.))
                                                 .text_color(rgb(if adaptive { accent_text } else { theme::body() }))
                                                 .cursor_pointer()
@@ -2667,7 +2731,7 @@ impl MangaView {
                                     .h(u(34.))
                                     .px(u(12.))
                                     .text_size(u(12.5))
-                                    .border_color(rgb(outline)).text_color(rgb(accent_text))
+                                    .border_color(outline).text_color(rgb(accent_text))
                                     .when(in_library, |d| d.gap_1().child(crate::check(14., accent_text)).flex_row_reverse())
                                     .on_click(cx.listener(|this, _, _, cx| this.toggle_library(cx))),
                             )
@@ -2732,9 +2796,11 @@ impl MangaView {
                                         let (ss, su) = (m.source.clone(), m.url.clone());
                                         crate::ui::action_button_compact(
                                             SharedString::from(format!("unmerge-{mi}")),
-                                            format!("+ {} ×", m.source_name),
+                                            format!("+ {}", m.source_name),
                                             crate::ui::ButtonTone::Secondary,
                                         )
+                                        .gap(u(5.))
+                                        .child(gpui::svg().path("icons/close.svg").flex_none().size(u(10.)))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.store.update(cx, |s, cx| {
                                                 s.unmerge_source(&ps, &pu, &ss, &su, cx);
@@ -3151,11 +3217,11 @@ impl Render for MangaView {
                                 .gap(u(8.))
                                 .child(crate::ui::confirm_button_compact("ov-reset", "Reset", "Confirm reset?", self.confirm_action == Some("ov-reset")).on_click(cx.listener(|this, _, _, cx| {
                                     if this.confirm_action != Some("ov-reset") {
-                                        this.confirm_action = Some("ov-reset");
-                                        cx.notify();
+                                        this.arm_confirm("ov-reset", cx);
                                         return;
                                     }
                                     this.confirm_action = None;
+                                    this.confirm_task = None;
                                     let (src, url) = (this.source.id.clone(), this.url().to_string());
                                     this.store.update(cx, |s, cx| s.set_override(&src, &url, crate::store::SeriesOverride::default(), cx));
                                     this.edit_open = false;
@@ -3257,41 +3323,51 @@ impl Render for MangaView {
                                 .children(candidates.into_iter().take(60).enumerate().map(|(ci, (is_match, src, url, ttl, src_name, ch_n))| {
                                     let key = (src.clone(), url.clone());
                                     let armed = self.merge_confirm.as_ref() == Some(&key);
-                                    div()
-                                        .id(("merge-cand", ci))
-                                        .p(u(8.))
-                                        .rounded(u(8.))
-                                        .bg(rgb(if armed { theme::wash() } else { theme::bg() }))
-                                        .border_1()
-                                        .border_color(rgb(if armed { theme::accent() } else { theme::rule() }))
-                                        .flex()
-                                        .items_center()
-                                        .gap(u(8.))
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(rgb(theme::hover())))
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .child(div().text_size(u(13.)).font_weight(FontWeight::MEDIUM).truncate().child(ttl))
-                                                .child(mono(div()).text_size(u(11.)).text_color(rgb(theme::faint())).child(format!("{src_name} · {ch_n} ch"))),
+                                let r_m = crate::design::resolved();
+                                div()
+                                    .id(("merge-cand", ci))
+                                    .p(u(8.))
+                                    .rounded(u(8.))
+                                    .bg(if armed { theme::wash_rgba(theme::accent()) } else { rgb(theme::bg()) })
+                                    .border_1()
+                                    .border_color(if armed && r_m.allows_colored_outer_ring {
+                                        theme::with_alpha(
+                                            theme::accent(),
+                                            (r_m.max_accent_border_alpha * 255.).round() as u8,
                                         )
-                                        .when(is_match && !armed, |d| d.child(crate::ui::badge_count("Match", true)))
-                                        .when(armed, |d| d.child(crate::ui::badge_count("Click to merge", true)))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if this.merge_confirm.as_ref() != Some(&key) {
-                                                this.merge_confirm = Some(key.clone());
-                                                cx.notify();
-                                                return;
-                                            }
-                                            let (ps, pu) = (this.source.id.clone(), this.url().to_string());
-                                            this.store.update(cx, |s, cx| {
-                                                s.merge_series(&ps, &pu, std::slice::from_ref(&key), cx);
-                                            });
-                                            this.merge_open = false;
-                                            this.merge_confirm = None;
-                                            this.changed(cx);
-                                        }))
+                                    } else if armed {
+                                        theme::rim_strong()
+                                    } else {
+                                        rgb(theme::rule())
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .gap(u(8.))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(rgb(theme::hover())))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(div().text_size(u(13.)).font_weight(FontWeight::MEDIUM).truncate().child(ttl))
+                                            .child(mono(div()).text_size(u(11.)).text_color(rgb(theme::faint())).child(format!("{src_name} · {ch_n} ch"))),
+                                    )
+                                    .when(is_match && !armed, |d| d.child(crate::ui::badge_count("Match", true)))
+                                    .when(armed, |d| d.child(crate::ui::badge_count("Click to merge", true)))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if this.merge_confirm.as_ref() != Some(&key) {
+                                            this.arm_merge_confirm(key.clone(), cx);
+                                            return;
+                                        }
+                                        let (ps, pu) = (this.source.id.clone(), this.url().to_string());
+                                        this.store.update(cx, |s, cx| {
+                                            s.merge_series(&ps, &pu, std::slice::from_ref(&key), cx);
+                                        });
+                                        this.merge_open = false;
+                                        this.merge_confirm = None;
+                                        this.merge_confirm_task = None;
+                                        this.changed(cx);
+                                    }))
                                 })),
                         ),
                 )

@@ -99,7 +99,8 @@ fn doh_provider_label(key: &str) -> &'static str {
 
 #[derive(Default)]
 struct PendingInputs {
-    sync: bool,
+    sync_host: bool,
+    sync_key: bool,
     solver: bool,
     ua: bool,
     discord_id: bool,
@@ -120,7 +121,8 @@ struct PendingInputs {
 
 impl PendingInputs {
     fn any(&self) -> bool {
-        self.sync
+        self.sync_host
+            || self.sync_key
             || self.solver
             || self.ua
             || self.discord_id
@@ -437,13 +439,40 @@ pub struct Settings {
 impl Settings {
     pub fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
         cx.observe(&store, |this, store, cx| {
-            let cur_rt = store.read(cx).prefs().mangadex_refresh_token.clone();
-            if cur_rt != this.last_md_rt && !this.pending.md_rt {
-                if this.md_rt_input.read(cx).text == cur_rt {
-                    this.last_md_rt = cur_rt;
+            let sync_if_idle = |input: &Entity<TextInput>, pending: bool, desired: &str, cx: &mut Context<Settings>| {
+                if !pending && !input.read(cx).is_composing() && input.read(cx).text != desired {
+                    let owned = desired.to_string();
+                    input.update(cx, |i, cx| i.set_text(owned, cx));
+                }
+            };
+            let (cfg_host, cfg_key, solver_url, p) = {
+                let s = store.read(cx);
+                let cfg = s.sync_config();
+                (cfg.host.clone(), cfg.key.clone(), s.solver_url().to_string(), s.prefs().clone())
+            };
+            sync_if_idle(&this.sync_host, this.pending.sync_host, &cfg_host, cx);
+            sync_if_idle(&this.sync_key, this.pending.sync_key, &cfg_key, cx);
+            sync_if_idle(&this.solver, this.pending.solver, &solver_url, cx);
+            sync_if_idle(&this.ua_input, this.pending.ua, &p.custom_user_agent, cx);
+            sync_if_idle(&this.discord_id_input, this.pending.discord_id, &p.discord_client_id, cx);
+            sync_if_idle(&this.tag_sort_input, this.pending.tag_sort, &p.tag_sort_tags, cx);
+            sync_if_idle(&this.webdav_url, this.pending.webdav_url, &p.webdav_url, cx);
+            sync_if_idle(&this.webdav_user, this.pending.webdav_user, &p.webdav_user, cx);
+            sync_if_idle(&this.webdav_pass, this.pending.webdav_pass, &p.webdav_pass, cx);
+            sync_if_idle(&this.cbz_pw_input, this.pending.cbz_pw, &p.cbz_password, cx);
+            sync_if_idle(&this.gdrive_token_input, this.pending.gdrive_token, &p.gdrive_token, cx);
+            sync_if_idle(&this.sh_url_input, this.pending.sh_url, &p.self_hosted_url, cx);
+            sync_if_idle(&this.sh_user_input, this.pending.sh_user, &p.self_hosted_user, cx);
+            sync_if_idle(&this.sh_key_input, this.pending.sh_key, &p.self_hosted_key, cx);
+            sync_if_idle(&this.doh_url_input, this.pending.doh_url, &p.doh_url, cx);
+            sync_if_idle(&this.proxy_input, this.pending.proxy, &p.proxy_url, cx);
+            sync_if_idle(&this.ds_proxy_input, this.pending.ds_proxy, &p.data_saver_proxy, cx);
+            if p.mangadex_refresh_token != this.last_md_rt && !this.pending.md_rt {
+                if this.md_rt_input.read(cx).text == p.mangadex_refresh_token {
+                    this.last_md_rt = p.mangadex_refresh_token;
                 } else if !this.md_rt_input.read(cx).is_composing() {
-                    this.last_md_rt = cur_rt.clone();
-                    this.md_rt_input.update(cx, |i, cx| i.set_text(cur_rt, cx));
+                    this.last_md_rt = p.mangadex_refresh_token.clone();
+                    this.md_rt_input.update(cx, |i, cx| i.set_text(p.mangadex_refresh_token, cx));
                 }
             }
             cx.notify();
@@ -459,7 +488,10 @@ impl Settings {
         };
         let sync_field = |placeholder: &str, text: &str, cx: &mut Context<Self>| {
             let input = plain(placeholder, text, cx);
-            cx.subscribe(&input, |this, _, _: &InputEvent, cx| this.sync_now(cx)).detach();
+            cx.subscribe(&input, |this, _, ev: &InputEvent, cx| match ev {
+                InputEvent::Submit => this.sync_now(cx),
+                InputEvent::Blur => this.flush_pending_inputs(cx),
+            }).detach();
             input
         };
         let cfg = store.read(cx).sync_config().clone();
@@ -470,14 +502,14 @@ impl Settings {
             if input.read(cx).is_composing() {
                 return;
             }
-            this.pending.sync = true;
+            this.pending.sync_host = true;
             this.schedule_input_flush(cx);
         }).detach();
         cx.observe(&sync_key, |this, input, cx| {
             if input.read(cx).is_composing() {
                 return;
             }
-            this.pending.sync = true;
+            this.pending.sync_key = true;
             this.schedule_input_flush(cx);
         }).detach();
 
@@ -551,16 +583,22 @@ impl Settings {
         }
 
         let new_category = plain("New category name", "", cx);
-        cx.subscribe(&new_category, |this, _, _: &InputEvent, cx| this.add_category(cx)).detach();
+        cx.subscribe(&new_category, |this, _, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Submit) { this.add_category(cx); }
+        }).detach();
         let rename_cat = plain("Category name", "", cx);
         rename_cat.update(cx, |i, _| i.compact = true);
-        cx.subscribe(&rename_cat, |this, _, _: &InputEvent, cx| this.commit_rename_category(cx)).detach();
+        cx.subscribe(&rename_cat, |this, _, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Submit) { this.commit_rename_category(cx); }
+        }).detach();
 
         let login_user = plain("Username", "", cx);
         let login_pass = plain("Password", "", cx);
         login_pass.update(cx, |i, _| i.secret = true);
         for input in [&login_user, &login_pass] {
-            cx.subscribe(input, |this, _, _: &InputEvent, cx| this.password_sign_in(cx)).detach();
+            cx.subscribe(input, |this, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Submit) { this.password_sign_in(cx); }
+            }).detach();
         }
 
         let font_search = plain("Search Google Fonts", "", cx);
@@ -572,14 +610,20 @@ impl Settings {
         let custom_accent = plain("#4C9BFF", "#4C9BFF", cx);
         let custom_import = plain("Paste theme JSON…", "", cx);
         for input in [&custom_name, &custom_bg, &custom_surface, &custom_accent] {
-            cx.subscribe(input, |this, _, _: &InputEvent, cx| this.create_custom_theme(cx)).detach();
+            cx.subscribe(input, |this, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Submit) { this.create_custom_theme(cx); }
+            }).detach();
             cx.observe(input, |_, _, cx| cx.notify()).detach();
         }
-        cx.subscribe(&custom_import, |this, _, _: &InputEvent, cx| this.import_custom_theme(cx)).detach();
+        cx.subscribe(&custom_import, |this, _, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Submit) { this.import_custom_theme(cx); }
+        }).detach();
 
         let pin_input = plain("Enter PIN", "", cx);
         pin_input.update(cx, |i, _| i.secret = true);
-        cx.subscribe(&pin_input, |this, _, _: &InputEvent, cx| this.set_pin(cx)).detach();
+        cx.subscribe(&pin_input, |this, _, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Submit) { this.set_pin(cx); }
+        }).detach();
 
         let cbz_pw_input = plain("Optional CBZ AES-256 password", &p_init.cbz_password, cx);
         cbz_pw_input.update(cx, |i, _| i.secret = true);
@@ -619,7 +663,10 @@ impl Settings {
             this.schedule_input_flush(cx);
         }).detach();
         for input in [&sh_url_input, &sh_user_input, &sh_key_input] {
-            cx.subscribe(input, |this, _, _: &InputEvent, cx| this.test_self_hosted(cx)).detach();
+            cx.subscribe(input, |this, _, ev: &InputEvent, cx| match ev {
+                InputEvent::Submit => this.test_self_hosted(cx),
+                InputEvent::Blur => this.flush_pending_inputs(cx),
+            }).detach();
         }
 
         let doh_url_input = plain("https://dns.example.com/dns-query", &p_init.doh_url, cx);
@@ -628,7 +675,10 @@ impl Settings {
             this.pending.doh_url = true;
             this.schedule_input_flush(cx);
         }).detach();
-        cx.subscribe(&doh_url_input, |this, _, _: &InputEvent, cx| this.apply_doh_network(cx)).detach();
+        cx.subscribe(&doh_url_input, |this, _, ev: &InputEvent, cx| match ev {
+            InputEvent::Submit => this.apply_doh_network(cx),
+            InputEvent::Blur => this.flush_pending_inputs(cx),
+        }).detach();
 
         let proxy_input = plain("http://127.0.0.1:8080 or socks5h://host:1080", &p_init.proxy_url, cx);
         proxy_input.update(cx, |i, _| i.secret = true);
@@ -637,7 +687,10 @@ impl Settings {
             this.pending.proxy = true;
             this.schedule_input_flush(cx);
         }).detach();
-        cx.subscribe(&proxy_input, |this, _, _: &InputEvent, cx| this.apply_proxy_network(cx)).detach();
+        cx.subscribe(&proxy_input, |this, _, ev: &InputEvent, cx| match ev {
+            InputEvent::Submit => this.apply_proxy_network(cx),
+            InputEvent::Blur => this.flush_pending_inputs(cx),
+        }).detach();
 
         let ds_proxy_input = plain("Optional proxy (e.g. https://wsrv.nl/)", &p_init.data_saver_proxy, cx);
         cx.observe(&ds_proxy_input, |this, input, cx| {
@@ -645,7 +698,10 @@ impl Settings {
             this.pending.ds_proxy = true;
             this.schedule_input_flush(cx);
         }).detach();
-        cx.subscribe(&ds_proxy_input, |this, _, _: &InputEvent, cx| this.apply_ds_network(cx)).detach();
+        cx.subscribe(&ds_proxy_input, |this, _, ev: &InputEvent, cx| match ev {
+            InputEvent::Submit => this.apply_ds_network(cx),
+            InputEvent::Blur => this.flush_pending_inputs(cx),
+        }).detach();
 
         let md_rt_input = plain("Optional MangaDex refresh token", &p_init.mangadex_refresh_token, cx);
         let last_md_rt = p_init.mangadex_refresh_token.clone();
@@ -659,7 +715,9 @@ impl Settings {
 
         let qr_import_input = plain("Paste pairing JSON or syncyomi:// URI…", "", cx);
         qr_import_input.update(cx, |i, _| i.secret = true);
-        cx.subscribe(&qr_import_input, |this, _, _: &InputEvent, cx| this.import_sync_pairing(cx)).detach();
+        cx.subscribe(&qr_import_input, |this, _, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Submit) { this.import_sync_pairing(cx); }
+        }).detach();
 
         let search = cx.new(|cx| {
             let mut t = TextInput::new("Search settings…", cx);
@@ -808,17 +866,17 @@ impl Settings {
         }));
     }
 
-    fn flush_pending_inputs(&mut self, cx: &mut Context<Self>) {
+    pub fn flush_pending_inputs(&mut self, cx: &mut Context<Self>) {
         self.debounce_task = None;
         if !self.pending.any() {
             return;
         }
         let p = std::mem::take(&mut self.pending);
-        let sync_vals = p.sync.then(|| {
-            (
-                self.sync_host.read(cx).text.clone(),
-                self.sync_key.read(cx).text.clone(),
-            )
+        let sync_vals = (p.sync_host || p.sync_key).then(|| {
+            let cur = self.store.read(cx).sync_config();
+            let host = if p.sync_host { self.sync_host.read(cx).text.clone() } else { cur.host.clone() };
+            let key = if p.sync_key { self.sync_key.read(cx).text.clone() } else { cur.key.clone() };
+            (host, key)
         });
         let solver_val = p.solver.then(|| self.solver.read(cx).text.clone());
         let ua_val = p.ua.then(|| self.ua_input.read(cx).text.clone());
@@ -958,12 +1016,16 @@ impl Settings {
         self.confirm_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(ui::CONFIRM_FOR).await;
             let _ = this.update(cx, |this, cx| {
-                this.confirm_maint = None;
-                this.confirm_del_cat = None;
-                this.confirm_del_theme = None;
-                this.confirm_secret = None;
-                this.confirm_bucket = None;
-                this.revoke_armed = None;
+                this.clear_confirms();
+                if this.pin_note.starts_with("Click again") {
+                    this.pin_note.clear();
+                }
+                if this.disk_note.starts_with("Click again") {
+                    this.disk_note.clear();
+                }
+                if this.maint_note.starts_with("Click again") {
+                    this.maint_note.clear();
+                }
                 cx.notify();
             });
         }));
@@ -977,6 +1039,44 @@ impl Settings {
         self.confirm_bucket = None;
         self.revoke_armed = None;
         self.confirm_task = None;
+    }
+
+    fn clear_covers(&mut self, note: Option<&'static str>, cx: &mut Context<Self>) {
+        crate::covers::clear_cache();
+        crate::local::release_cached_archives(None);
+        cx.emit(SettingsEvent::ClearCovers);
+        self.covers_cleared = true;
+        if let Some(msg) = note {
+            self.disk_note = msg.into();
+        }
+        self.invalidate_storage();
+        self.covers_cleared_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(CLEARED_RESET).await;
+            let _ = this.update(cx, |this, cx| {
+                this.covers_cleared_task = None;
+                this.covers_cleared = false;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn clear_pages(&mut self, note: Option<&'static str>, cx: &mut Context<Self>) {
+        crate::page_cache::clear();
+        self.pages_cleared = true;
+        if let Some(msg) = note {
+            self.disk_note = msg.into();
+        }
+        self.invalidate_storage();
+        self.pages_cleared_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(CLEARED_RESET).await;
+            let _ = this.update(cx, |this, cx| {
+                this.pages_cleared_task = None;
+                this.pages_cleared = false;
+                cx.notify();
+            });
+        }));
+        cx.notify();
     }
 
     pub fn set_cookie_note(&mut self, msg: String, clearing: bool, cx: &mut Context<Self>) {
@@ -1425,11 +1525,20 @@ impl Settings {
         let home = std::env::home_dir().unwrap_or_default();
         let rx = cx.prompt_for_new_path(&home, Some(default_name));
         self.export_task = Some(cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(path))) = rx.await else { return };
-            let note = match crate::fs_util::atomic_write(&path, content) {
-                Ok(()) => format!("Exported {label} to {}", path.display()),
-                Err(e) => format!("Export failed: {e}"),
+            let Ok(Ok(Some(path))) = rx.await else {
+                let _ = this.update(cx, |this, _| this.export_task = None);
+                return;
             };
+            let path_bg = path.clone();
+            let note = cx
+                .background_executor()
+                .spawn(async move {
+                    match crate::fs_util::atomic_write(&path_bg, content) {
+                        Ok(()) => format!("Exported {label} to {}", path_bg.display()),
+                        Err(e) => format!("Export failed: {e}"),
+                    }
+                })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 this.export_task = None;
                 this.export_note = note;
@@ -1446,8 +1555,14 @@ impl Settings {
             prompt: Some("Import".into()),
         });
         self.backup_task = Some(cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = rx.await else { return };
-            let Some(path) = paths.into_iter().next() else { return };
+            let Ok(Ok(Some(paths))) = rx.await else {
+                let _ = this.update(cx, |this, _| this.backup_task = None);
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                let _ = this.update(cx, |this, _| this.backup_task = None);
+                return;
+            };
             let read_res = cx
                 .background_executor()
                 .spawn(async move {
@@ -1596,18 +1711,7 @@ impl Settings {
             self.custom_note = "Accent must be a 6-digit hex colour like #4C9BFF.".into();
             return cx.notify();
         };
-        let mut slug = String::new();
-        let mut prev_dash = true;
-        for c in name.to_lowercase().chars() {
-            if c.is_ascii_alphanumeric() {
-                slug.push(c);
-                prev_dash = false;
-            } else if !prev_dash {
-                slug.push('-');
-                prev_dash = true;
-            }
-        }
-        let slug = slug.trim_matches('-');
+        let slug = theme::slugify_theme_id(&name);
         if slug.is_empty() {
             self.custom_note = "Theme name must include at least one letter or digit.".into();
             return cx.notify();
@@ -1734,8 +1838,6 @@ impl Settings {
 
     fn sync_now(&mut self, cx: &mut Context<Self>) {
         self.flush_pending_inputs(cx);
-        let (host, key) = (self.sync_host.read(cx).text.clone(), self.sync_key.read(cx).text.clone());
-        self.store.update(cx, |s, cx| s.set_sync_account(&host, &key, cx));
         crate::sync::run(self.store.clone(), cx);
     }
 
@@ -1766,6 +1868,11 @@ impl Settings {
             Ok(cfg) => {
                 self.sync_host.update(cx, |i, cx| i.set_text(cfg.host.clone(), cx));
                 self.sync_key.update(cx, |i, cx| i.set_text(cfg.key.clone(), cx));
+                self.pending.sync_host = false;
+                self.pending.sync_key = false;
+                if !self.pending.any() {
+                    self.debounce_task = None;
+                }
                 self.qr_import_input.update(cx, |i, cx| i.clear(cx));
                 self.store.update(cx, |s, cx| {
                     let _ = s.ensure_sync_device_id(cx);

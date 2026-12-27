@@ -405,6 +405,7 @@ impl Store {
             let skip_keys = [
                 "library_options",
                 "design_spec_json",
+                "custom_themes_json",
                 "fonts",
                 "webdav_url",
                 "webdav_user",
@@ -474,6 +475,22 @@ impl Store {
                             None => {
                                 tracing::warn!(target: "sync", "keeping local design_spec_json (backup value is not a string)");
                                 parsed.design_spec_json = local.design_spec_json.clone();
+                            }
+                        }
+                    }
+                    if let Some(inc_themes) = src_obj.get("custom_themes_json") {
+                        match inc_themes.as_str() {
+                            Some(s) if s.trim().is_empty() => parsed.custom_themes_json.clear(),
+                            Some(s) => match crate::theme::validate_custom_themes_json(s) {
+                                Ok(()) => parsed.custom_themes_json = s.to_string(),
+                                Err(e) => {
+                                    tracing::warn!(target: "sync", "keeping local custom_themes_json (backup value invalid: {e})");
+                                    parsed.custom_themes_json = local.custom_themes_json.clone();
+                                }
+                            },
+                            None => {
+                                tracing::warn!(target: "sync", "keeping local custom_themes_json (backup value is not a string)");
+                                parsed.custom_themes_json = local.custom_themes_json.clone();
                             }
                         }
                     }

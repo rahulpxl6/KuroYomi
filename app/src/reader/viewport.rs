@@ -133,7 +133,7 @@ impl Reader {
                         .items_center()
                         .gap(crate::u(10.))
                         .cursor_pointer()
-                        .hover(|s| s.bg(rgb(theme::hover())).border_color(rgb(theme::accent())))
+                        .hover(|s| s.bg(rgb(theme::hover())).border_color(theme::rim_strong()))
                         .child(
                             div()
                                 .flex_none()
@@ -823,10 +823,11 @@ impl Render for Reader {
                 d.child(
                     div().absolute().inset_0().children(active_zones.iter().map(|z| {
                         let (lbl, col) = match z.action {
-                            TapAction::Prev => ("Prev", 0x3366FFu32),
-                            TapAction::Menu => ("Menu", 0xFF8800u32),
-                            TapAction::Next => ("Next", 0x00AA66u32),
+                            TapAction::Prev => ("Prev", theme::info()),
+                            TapAction::Menu => ("Menu", theme::warning()),
+                            TapAction::Next => ("Next", theme::success()),
                         };
+                        let label_fg = theme::with_alpha(theme::on(reader_bg), 0xB8);
                         div()
                             .absolute()
                             .left(relative(z.x))
@@ -841,7 +842,7 @@ impl Render for Reader {
                             .justify_center()
                             .text_size(crate::u(14.))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(theme::with_alpha(0xFFFFFF, 0x99))
+                            .text_color(label_fg)
                             .child(lbl)
                     })),
                 )
@@ -898,7 +899,7 @@ impl Render for Reader {
                         .items_center()
                         .gap(crate::u(10.))
                         .cursor_pointer()
-                        .hover(|s| s.border_color(rgb(theme::accent())))
+                        .hover(|s| s.border_color(theme::rim_strong()))
                         .child(
                             div()
                                 .flex_none()
@@ -952,6 +953,9 @@ impl Render for Reader {
             );
         }
         if !self.chrome && !self.scrubbing && self.menu.is_none() {
+            self.bar_bounds.set(None);
+            self.scrubber_bounds.set(None);
+            self.filmstrip_bounds.set(None);
             if show_hud && seg.len > 0 {
                 let frac = ((last_local + 1) as f32 / seg.len as f32).clamp(0., 1.);
                 let pct = (frac * 100.).round() as usize;
@@ -1006,6 +1010,10 @@ impl Render for Reader {
             Some(Menu::Keys) => paged,
         };
         let show_scrubber = len > 1 || (self.mode == Mode::Vertical && len == 1 && self.ratio(0) * self.column_width() * self.zoom > f32::from(self.viewport.height) * 1.05);
+        if !(show_scrubber && slider) {
+            self.scrubber_bounds.set(None);
+            self.filmstrip_bounds.set(None);
+        }
         let root = root.when(show_scrubber && slider, |r| r.child(self.scrubber(cx)));
         let root = match self.menu {
             Some(Menu::Chapters) => root.child(self.chapter_list(cx)),
@@ -1268,10 +1276,9 @@ impl Reader {
                         .w(crate::u(390.))
                         .max_h(self.viewport.height * 0.65)
                         .p(crate::u(14.))
-                        .rounded(crate::u(12.))
+                        .rounded(crate::u(crate::design::resolved().radii.card))
                         .bg(theme::with_alpha(theme::surface(), 0xF2))
-                        .border_1()
-                        .border_color(rgb(theme::line()))
+                        .map(|d| crate::ui::apply_overlay_rim_stateful(d, &crate::design::resolved()))
                         .shadow_lg()
                         .flex()
                         .flex_col()
@@ -1292,10 +1299,16 @@ impl Reader {
                                 .child(
                                     div()
                                         .id("ocr-close")
+                                        .flex_none()
+                                        .size(crate::u(24.))
+                                        .rounded(crate::u(crate::design::resolved().radii.btn))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
                                         .cursor_pointer()
                                         .text_color(rgb(theme::muted()))
-                                        .hover(|s| s.text_color(rgb(theme::text())))
-                                        .child("×")
+                                        .hover(|s| s.bg(rgb(theme::hover())).text_color(rgb(theme::text())))
+                                        .child(gpui::svg().path("icons/close.svg").size(crate::u(13.)))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             cx.stop_propagation();
                                             this.close_ocr_drawer(cx);

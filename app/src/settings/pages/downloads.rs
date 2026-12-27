@@ -150,26 +150,31 @@ impl Settings {
         let auto_del_remove_row = self.toggle_row("adel-rm-sw", "Auto-delete on library removal", "Delete downloads after a library removal commits past Undo.", prefs.auto_delete_on_remove, |p, v| p.auto_delete_on_remove = v);
         let all_cats = self.store.read(cx).categories();
         let excl_cats = prefs.auto_delete_excluded_cats.clone();
-        let excluded_cats_row = (!all_cats.is_empty()).then(|| {
-            row(
-                "Exclude categories from auto-delete",
-                "Downloads in these categories are kept even after chapters are marked read.",
+        let excluded_cats_row = Some(row(
+            "Exclude categories from auto-delete",
+            "Downloads in these categories are kept even after chapters are marked read.",
+            if all_cats.is_empty() {
+                div().text_size(u(12.5)).text_color(rgb(theme::faint())).child("No categories yet.")
+            } else {
                 div().flex().flex_wrap().gap(u(6.)).children(all_cats.into_iter().map(|c| {
                     let on = excl_cats.contains(&c.id);
                     let id = c.id;
+                    let tip: SharedString = c.name.clone().into();
                     let store = self.store.clone();
-                    ui::filter_chip_compact(SharedString::from(format!("adel-cat-{id}")), c.name, on).on_click(move |_, _, cx| {
-                        store.update(cx, |s, cx| s.edit_prefs(cx, |p| {
-                            if let Some(pos) = p.auto_delete_excluded_cats.iter().position(|x| *x == id) {
-                                p.auto_delete_excluded_cats.remove(pos);
-                            } else {
-                                p.auto_delete_excluded_cats.push(id);
-                            }
-                        }));
-                    })
-                })),
-            )
-        });
+                    ui::filter_chip_compact(SharedString::from(format!("adel-cat-{id}")), c.name, on)
+                        .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into())
+                        .on_click(move |_, _, cx| {
+                            store.update(cx, |s, cx| s.edit_prefs(cx, |p| {
+                                if let Some(pos) = p.auto_delete_excluded_cats.iter().position(|x| *x == id) {
+                                    p.auto_delete_excluded_cats.remove(pos);
+                                } else {
+                                    p.auto_delete_excluded_cats.push(id);
+                                }
+                            }));
+                        })
+                }))
+            },
+        ));
         let badge = self.toggle_row("badge-sw", "Download badge", "Show how many chapters are downloaded on each Library cover.", prefs.download_badge, |p, v| p.download_badge = v);
 
         let mut cleanup_rows = vec![
