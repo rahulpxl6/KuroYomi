@@ -1,0 +1,450 @@
+use super::super::primitives::*;
+use super::super::schema;
+use super::super::*;
+
+impl Settings {
+    // -------------------------------------------------------------------------
+    // Page 2: Library
+    // -------------------------------------------------------------------------
+    pub(in crate::settings) fn page_library(&mut self, cx: &mut Context<Self>) -> Vec<gpui::Div> {
+        let prefs = self.store.read(cx).prefs().clone();
+        let (categories, default_cat, hidden_cats, cat_counts) = {
+            let store = self.store.read(cx);
+            let cats = store.categories();
+            let mut counts: std::collections::HashMap<i64, usize> = std::collections::HashMap::new();
+            for s in store.library() {
+                if !store.is_visible(crate::store::Area::Library, s, false) {
+                    continue;
+                }
+                for &cid in &s.categories {
+                    *counts.entry(cid).or_default() += 1;
+                }
+            }
+            (cats, prefs.default_category, prefs.hidden_categories.clone(), counts)
+        };
+        let category_ids: Vec<i64> = categories.iter().map(|c| c.id).collect();
+        let slots: Vec<(f32, f32)> = self.cat_drag.as_ref().map(|d| d.slots.clone()).unwrap_or_default();
+        let held = self.cat_drag.as_ref().map(|d| d.from);
+        let moves = self.cat_moves;
+        let preview_w = self.cat_w.clone();
+
+        let data = self.store.read(cx);
+        let cat_hidden = |id: i64| data.hides_category(id) || hidden_cats.contains(&id);
+        let start_on_hidden = prefs.start_on.parse().is_ok_and(cat_hidden);
+        let start_on = if start_on_hidden { String::new() } else { prefs.start_on.clone() };
+        let fixed = |value: &str, label: &str| (value.to_string(), label.to_string());
+        let start_chips: Vec<_> = std::iter::once(fixed("", "Library"))
+            .chain(categories.iter().filter(|c| !cat_hidden(c.id)).map(|c| (c.id.to_string(), c.name.clone())))
+            .chain([fixed("updates", "Updates"), fixed("history", "History")])
+            .enumerate()
+            .map(|(i, (value, label))| {
+                let (on, store) = (start_on == value, self.store.clone());
+                let tip: SharedString = label.clone().into();
+                choice_item(("start-on", i), label, on)
+                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into())
+                    .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.start_on = value.clone())))
+                    .into_any_element()
+            })
+            .collect();
+
+        let startup = div()
+            .w_full()
+            .py(u(14.))
+            .flex()
+            .flex_col()
+            .gap(u(10.))
+            .child(label(format!("Open {} on", ui::APP_NAME), format!("Where {} starts the next time you open it.", ui::APP_NAME)))
+            .child(choice_group(start_chips))
+            .when(start_on_hidden, |d| {
+                d.child(note_line("Your saved startup category is currently hidden — opening on Library instead."))
+            });
+
+        let empty_cats_row = self.toggle_row(
+            "empty-cats-sw",
+            "Show empty categories",
+            "Keep category tabs with zero matches visible while searching or filtering.",
+            prefs.show_empty_categories,
+            |p, v| p.show_empty_categories = v,
+        );
+        let tag_sort_row = div()
+            .w_full()
+            .py(u(14.))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_4()
+            .child(label("Tag priority sorting", "Comma-separated tags boosted first when sorting by 'Tag priority'."))
+            .child(div().flex_none().w(u(320.)).max_w_full().child(self.tag_sort_input.clone()));
+        let source_badges = self.toggle_row(
+            "src-badge-sw",
+            "Source badges",
+            "Show a circular source icon on Library covers.",
+            prefs.show_source_badge,
+            |p, v| p.show_source_badge = v,
+        );
+        let extra_badges = row(
+            "Extra cover badges",
+            "Toggle unread count, language, and status pills on Library covers.",
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(u(6.))
+                .child(ui::filter_chip_compact("b-unread", "Unread", !prefs.hide_unread_badge).on_click({
+                    let store = self.store.clone();
+                    move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.hide_unread_badge = !p.hide_unread_badge))
+                }))
+                .child(ui::filter_chip_compact("b-lang", "Language", prefs.show_lang_badge).on_click({
+                    let store = self.store.clone();
+                    move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.show_lang_badge = !p.show_lang_badge))
+                }))
+                .child(ui::filter_chip_compact("b-status", "Status", prefs.show_status_badge).on_click({
+                    let store = self.store.clone();
+                    move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.show_status_badge = !p.show_status_badge))
+                })),
+        );
+        let scanlator_row = row(
+            "Scanlator display",
+            "How scanlation groups appear on chapter rows.",
+            choice_group(
+                [("", "Full"), ("title", "Group only"), ("compact", "Hidden")]
+                    .into_iter()
+                    .map(|(val, lbl)| {
+                        let store = self.store.clone();
+                        choice_item(SharedString::from(format!("scan-{lbl}")), lbl, prefs.scanlator_display == val)
+                            .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.scanlator_display = val.to_string())))
+                            .into_any_element()
+                    })
+                    .collect(),
+            ),
+        );
+        let mark_dups = self.toggle_row(
+            "mark_duplicates_read",
+            "Mark duplicate chapters read",
+            "Mark matching releases by other scanlators when you finish a chapter or mark it read.",
+            prefs.mark_duplicates_read,
+            |p, v| p.mark_duplicates_read = v,
+        );
+
+        let category_rows = categories.into_iter().enumerate().map(|(i, c)| {
+            let id = c.id;
+            let name: SharedString = c.name.clone().into();
+            let raw_name = c.name.clone();
+            let count = cat_counts.get(&id).copied().unwrap_or(0);
+            let is_default = default_cat == Some(id);
+            let is_hidden = hidden_cats.contains(&id);
+            let editing = self.editing_cat == Some(id);
+            let (a, b) = slots.get(i).copied().unwrap_or((0., 0.));
+            let (preview_name, preview_w) = (name.clone(), preview_w.clone());
+
+            let cat_name_tip = name.clone();
+            let center = if editing {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(u(6.))
+                    .child(div().flex_1().max_w(u(260.)).child(self.rename_cat.clone()))
+                    .child(ui::action_button_compact(("rename-save", id as usize), "Save", ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| this.commit_rename_category(cx))))
+                    .child(ui::action_button_compact(("rename-cancel", id as usize), "Cancel", ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                        this.editing_cat = None;
+                        cx.notify();
+                    })))
+                    .into_any_element()
+            } else {
+                div()
+                    .id(("cat-name", id as usize))
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(u(8.))
+                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(cat_name_tip.clone())).into())
+                    .child(div().min_w_0().truncate().child(name))
+                    .child(div().flex_none().font_family(fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child(count.to_string()))
+                    .into_any_element()
+            };
+
+            let cat_row = div()
+                .id(("category-row", id as usize))
+                .size_full()
+                .flex()
+                .items_center()
+                .gap(u(6.))
+                .border_b_1()
+                .border_color(rgb(theme::rule()))
+                .text_size(u(14.))
+                .when(!editing, |d| d.cursor(gpui::CursorStyle::OpenHand))
+                .when(held == Some(i), |d| d.opacity(0.3))
+                .child(
+                    div()
+                        .id(("cat-grip", id as usize))
+                        .flex_none()
+                        .tooltip(|_, cx| cx.new(|_| crate::Tip("Drag to reorder".into())).into())
+                        .child(grip(1.)),
+                )
+                .child(center)
+                .when(!editing, |d| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(u(6.))
+                            .child(
+                                ui::action_button_compact(("rename-category", id as usize), "Rename", ButtonTone::Secondary)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.editing_cat = Some(id);
+                                        let val = raw_name.clone();
+                                        this.rename_cat.update(cx, |i, cx| {
+                                            i.set_text(val, cx);
+                                            i.focus(window, cx);
+                                        });
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                ui::filter_chip_compact(("default-category", id as usize), "Default", is_default)
+                                    .tooltip(|_, cx| cx.new(|_| crate::Tip("Assign to newly added series".into())).into())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.store.update(cx, |s, cx| {
+                                            s.edit_prefs(cx, |p| p.default_category = if p.default_category == Some(id) { None } else { Some(id) })
+                                        });
+                                    })),
+                            )
+                            .child(
+                                ui::filter_chip_compact(("hide-category", id as usize), if is_hidden { "Hidden" } else { "Hide" }, is_hidden)
+                                    .tooltip(|_, cx| cx.new(|_| crate::Tip("Hide from Library tabs without deleting".into())).into())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.store.update(cx, |s, cx| {
+                                            s.edit_prefs(cx, |p| match p.hidden_categories.iter().position(|x| *x == id) {
+                                                Some(pos) => drop(p.hidden_categories.remove(pos)),
+                                                None => p.hidden_categories.push(id),
+                                            })
+                                        });
+                                    })),
+                            ),
+                    )
+                })
+                .child({
+                    let armed = self.confirm_del_cat == Some(id);
+                    ui::action_button_compact(
+                        ("delete-category", id as usize),
+                        if armed { "Confirm?" } else { "Delete" },
+                        if armed { ButtonTone::DangerSolid } else { ButtonTone::Danger },
+                    )
+                    .flex_none()
+                    .tooltip(move |_, cx| {
+                        let tip = if armed { "Click again to delete category (can undo)" } else { "Delete category" };
+                        cx.new(|_| crate::Tip(tip.into())).into()
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.confirm_del_cat != Some(id) {
+                            this.confirm_del_cat = Some(id);
+                            this.arm_confirm_timer(cx);
+                            return cx.notify();
+                        }
+                        this.confirm_del_cat = None;
+                        this.confirm_task = None;
+                        if this.editing_cat == Some(id) {
+                            this.editing_cat = None;
+                        }
+                        if let Some(undo) = this.store.update(cx, |s, cx| s.remove_category_undoable(id, cx)) {
+                            this.cat_undo_seq = this.cat_undo_seq.wrapping_add(1);
+                            this.cat_undo = Some(undo);
+                            this.cat_undo_task = Some(cx.spawn(async move |this, cx| {
+                                cx.background_executor().timer(CAT_UNDO_FOR).await;
+                                let _ = this.update(cx, |this, cx| {
+                                    this.cat_undo_task = None;
+                                    if this.cat_undo.take().is_some() {
+                                        crate::sync::run(this.store.clone(), cx);
+                                        cx.notify();
+                                    }
+                                });
+                            }));
+                        }
+                        cx.notify();
+                    }))
+                })
+                .on_drag(DraggedCategory(id), move |_, _, _, cx| {
+                    cx.new(|_| CategoryDragPreview(preview_name.clone(), preview_w.clone()))
+                });
+
+            div()
+                .relative()
+                .w_full()
+                .h(u(ROW_H))
+                .child(cat_row)
+                .with_animation(
+                    SharedString::from(format!("cat-slide-{i}-{moves}")),
+                    Animation::new(Duration::from_millis(SLIDE_MS)).with_easing(gpui::ease_out_quint()),
+                    move |d, t| d.top(u((a + (b - a) * t) * ROW_H)),
+                )
+        });
+
+        let (drag_ids, drop_ids) = (category_ids.clone(), category_ids);
+        let categories_card = div()
+            .w_full()
+            .py(u(10.))
+            .child(
+                div()
+                    .w_full()
+                    .relative()
+                    .on_drag_move(cx.listener(move |this, ev: &DragMoveEvent<DraggedCategory>, _, cx| {
+                        this.cat_w.set(f32::from(ev.bounds.size.width));
+                        let n = drag_ids.len();
+                        let Some(from) = drag_ids.iter().position(|id| *id == ev.drag(cx).0) else { return };
+                        let over = if ev.bounds.contains(&ev.event.position) {
+                            let row = f32::from(ev.event.position.y - ev.bounds.origin.y) / f32::from(u(ROW_H));
+                            (row.floor().max(0.) as usize).min(n - 1)
+                        } else {
+                            from
+                        };
+                        this.drag_category_to(from, over, n, cx);
+                    }))
+                    .on_drop(cx.listener(move |this, from: &DraggedCategory, _, cx| {
+                        let over = this.cat_drag.take().map(|d| d.over);
+                        this.cat_moves += 1;
+                        if let Some(to) = over.and_then(|i| drop_ids.get(i).copied()).filter(|to| *to != from.0) {
+                            this.store.update(cx, |s, cx| s.reorder_category(from.0, to, cx));
+                            crate::sync::run(this.store.clone(), cx);
+                        }
+                        cx.notify();
+                    }))
+                    .children(category_rows),
+            )
+            .child(
+                div()
+                    .pt(u(12.))
+                    .flex()
+                    .items_center()
+                    .gap(u(10.))
+                    .child(div().flex_1().max_w(u(420.)).child(self.new_category.clone()))
+                    .child(ui::action_button("add-category", "Add category", ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.add_category(cx)))),
+            )
+            .when_some(self.cat_undo.as_ref().map(|u| (self.cat_undo_seq, u.category.name.clone())), |d, (seq, name)| {
+                d.child(
+                    div().pt(u(10.)).child(
+                        ui::undo_banner(
+                            "settings-cat-undo",
+                            format!("Deleted category \"{name}\""),
+                            Some((SharedString::from(format!("cat-undo-cd-{seq}")), CAT_UNDO_FOR)),
+                            ui::action_button_compact("cat-undo-btn", "Undo", ButtonTone::AccentText)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.cat_undo_task = None;
+                                    if let Some(undo) = this.cat_undo.take() {
+                                        if !this.store.update(cx, |s, cx| s.restore_category(undo, cx)) {
+                                            cx.emit(SettingsEvent::Toast {
+                                                message: "Could not restore category because that name is now in use.".into(),
+                                                is_error: true,
+                                            });
+                                        } else {
+                                            crate::sync::run(this.store.clone(), cx);
+                                        }
+                                    }
+                                    cx.notify();
+                                }))
+                                .into_any_element(),
+                            ui::icon_button_compact(
+                                "cat-undo-dismiss",
+                                "icons/close.svg",
+                                ButtonTone::Ghost,
+                                ui::ControlState::Normal,
+                            )
+                            .tooltip(|_, cx| cx.new(|_| crate::Tip("Dismiss".into())).into())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                    this.cat_undo_task = None;
+                                    if this.cat_undo.take().is_some() {
+                                        crate::sync::run(this.store.clone(), cx);
+                                    }
+                                    cx.notify();
+                                }))
+                                .into_any_element(),
+                        ),
+                    ),
+                )
+            });
+
+        let fetch_metadata = self.toggle_row(
+            "fetch-meta-sw",
+            "Fetch metadata on add",
+            "Load series details automatically when adding from Browse.",
+            !prefs.skip_fetch_metadata,
+            |p, v| p.skip_fetch_metadata = !v,
+        );
+        let fetch_chapters = self.toggle_row(
+            "fetch-ch-sw",
+            "Fetch chapters on add",
+            "Load the chapter list automatically when adding from Browse.",
+            !prefs.skip_fetch_chapters,
+            |p, v| p.skip_fetch_chapters = !v,
+        );
+        let auto_update_row = row(
+            "Automatic library refresh",
+            format!("Check sources for new chapters on a schedule while {} is open.", ui::APP_NAME),
+            choice_group(
+                [(0u32, "Off"), (12, "12h"), (24, "Daily"), (72, "3 days")]
+                    .into_iter()
+                    .map(|(h, lbl)| {
+                        let store = self.store.clone();
+                        choice_item(("aup", h as usize), lbl, prefs.auto_update_hours == h)
+                            .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.auto_update_hours = h)))
+                            .into_any_element()
+                    })
+                    .collect(),
+            ),
+        );
+        let forecast = self.toggle_row(
+            "smart-upd-sw",
+            "Smart Update",
+            "Skip scheduled checks before a predicted release. Manual refresh always checks.",
+            prefs.smart_updates,
+            |p, v| p.smart_updates = v,
+        );
+        let smart_updates = row(
+            "Skip during global update",
+            "Exclude series matching these rules to keep refreshes fast.",
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(u(6.))
+                .child(ui::filter_chip_compact("su-comp", "Completed", prefs.update_skip_completed).on_click({
+                    let store = self.store.clone();
+                    move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.update_skip_completed = !p.update_skip_completed))
+                }))
+                .child(ui::filter_chip_compact("su-unr", "Has unread", prefs.update_skip_with_unread).on_click({
+                    let store = self.store.clone();
+                    move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.update_skip_with_unread = !p.update_skip_with_unread))
+                }))
+                .child(ui::filter_chip_compact("su-ns", "Not started", prefs.update_skip_not_started).on_click({
+                    let store = self.store.clone();
+                    move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.update_skip_not_started = !p.update_skip_not_started))
+                })),
+        );
+
+        vec![
+            section("Display & startup", "", many(vec![
+                self.tracked_row(schema::ids::LIB_START_ON, startup),
+                self.tracked_row(schema::ids::LIB_EMPTY_CATS, empty_cats_row),
+                self.tracked_row(schema::ids::LIB_TAG_SORT, tag_sort_row),
+                self.tracked_row(schema::ids::LIB_SRC_BADGE, source_badges),
+                self.tracked_row(schema::ids::LIB_EXTRA_BADGES, extra_badges),
+                self.tracked_row(schema::ids::LIB_SCANLATOR, scanlator_row),
+                self.tracked_row(schema::ids::LIB_MARK_DUPS, mark_dups),
+            ])),
+            section(
+                "Categories",
+                "Drag to reorder shelves, mark a default for new additions, or hide without deleting. Syncs via SyncYomi.",
+                one(self.tracked_row(schema::ids::LIB_CATEGORIES, categories_card)),
+            ),
+            section("Global update", "", many(vec![
+                self.tracked_row(schema::ids::LIB_FETCH_META, fetch_metadata),
+                self.tracked_row(schema::ids::LIB_FETCH_CH, fetch_chapters),
+                self.tracked_row(schema::ids::LIB_AUTO_REFRESH, auto_update_row),
+                self.tracked_row(schema::ids::LIB_SMART_UPDATE, forecast),
+                self.tracked_row(schema::ids::LIB_UPDATE_FILTERS, smart_updates),
+            ])),
+        ]
+    }
+
+}

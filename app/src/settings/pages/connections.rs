@@ -1,0 +1,240 @@
+use super::super::primitives::*;
+use super::super::schema;
+use super::super::*;
+
+impl Settings {
+    // -------------------------------------------------------------------------
+    // Page 6: Connections
+    // -------------------------------------------------------------------------
+    pub(in crate::settings) fn page_connections(&mut self, cx: &mut Context<Self>) -> Vec<gpui::Div> {
+        let prefs = self.store.read(cx).prefs().clone();
+        let discord_row = self.toggle_row(
+            "discord-rpc-sw",
+            "Discord Rich Presence",
+            "Show what you're reading via local Discord IPC (no user token required).",
+            prefs.discord_rpc,
+            |p, v| {
+                p.discord_rpc = v;
+                if !v {
+                    crate::discord::clear();
+                }
+            },
+        );
+        let discord_id_row = div()
+            .w_full()
+            .py(u(14.))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_4()
+            .child(label("Discord Application ID", "Optional Discord developer app ID used for local Rich Presence handshakes."))
+            .child(div().flex_none().w(u(320.)).max_w_full().child(self.discord_id_input.clone()));
+
+        let data = self.store.read(cx);
+        let (sync_label, sync_dot) = match &data.sync_status {
+            SyncStatus::Idle if data.sync_config().key.is_empty() => ("Not set up".to_string(), theme::faint()),
+            SyncStatus::Idle => ("Not synced yet".into(), theme::faint()),
+            SyncStatus::Syncing => ("Syncing…".into(), theme::warning()),
+            SyncStatus::Done(at) => (format!("Synced {}", crate::store::ago(*at, crate::store::now_ms())), theme::success()),
+            SyncStatus::Failed(e) => (e.clone(), theme::danger()),
+        };
+        let hidden = self.sync_key.read(cx).secret;
+        let eye = div()
+            .id("sync-key-eye")
+            .flex_none()
+            .size(u(34.))
+            .rounded(u(8.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(theme::hover())))
+            .tooltip(move |_, cx| {
+                cx.new(|_| crate::Tip(if hidden { "Show API key" } else { "Hide API key" }.into())).into()
+            })
+            .child(gpui::svg().path(if hidden { "icons/eye.svg" } else { "icons/eye-off.svg" }).size(u(16.)).text_color(rgb(theme::muted())))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.sync_key.update(cx, |i, cx| {
+                    i.set_secret(!i.secret);
+                    cx.notify();
+                })
+            }));
+        let named = |name: &'static str| div().flex_1().min_w(u(180.)).flex().flex_col().gap(u(6.)).child(div().text_size(u(13.)).font_weight(FontWeight::MEDIUM).child(name));
+        let sync = div()
+            .w_full()
+            .py(u(16.))
+            .flex()
+            .flex_col()
+            .gap(u(14.))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(u(12.))
+                    .child(tile("icons/refresh.svg", 18.))
+                    .child(label("SyncYomi", "Syncs library, categories and reading progress across devices."))
+                    .child(status("sync-status", sync_label, sync_dot)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_end()
+                    .gap(u(10.))
+                    .child(named("Server URL").child(self.sync_host.clone()))
+                    .child(named("API key").child(div().flex().items_center().gap(u(6.)).child(div().flex_1().min_w_0().child(self.sync_key.clone())).child(eye)))
+                    .child(ui::action_button("sync-now", "Sync now", ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| this.sync_now(cx))))
+                    .child(
+                        ui::action_button(
+                            "sync-qr-btn",
+                            if self.qr_open { "Hide QR" } else { "QR pair" },
+                            if self.qr_open { ButtonTone::AccentText } else { ButtonTone::Secondary },
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.flush_pending_inputs(cx);
+                            this.qr_open = !this.qr_open;
+                            if this.qr_open {
+                                let host = this.sync_host.read(cx).text.trim().to_owned();
+                                let key = this.sync_key.read(cx).text.trim().to_owned();
+                                if !host.is_empty() && !key.is_empty() {
+                                    this.store.update(cx, |s, cx| {
+                                        let _ = s.ensure_sync_device_id(cx);
+                                    });
+                                }
+                            } else {
+                                this.qr_copied = None;
+                            }
+                            cx.notify();
+                        })),
+                    ),
+            )
+            .when(self.qr_open, |d| {
+                let host_raw = self.sync_host.read(cx).text.trim().to_owned();
+                let key_raw = self.sync_key.read(cx).text.trim().to_owned();
+                let qr_body = if host_raw.is_empty() || key_raw.is_empty() {
+                    div()
+                        .text_size(u(12.5))
+                        .text_color(rgb(theme::muted()))
+                        .child("Enter both a SyncYomi server URL and API key above to generate a pairing QR code, or paste a pairing payload below to import.")
+                        .into_any_element()
+                } else {
+                let pair_cfg = crate::qr::PairingConfig {
+                    host: host_raw,
+                    key: key_raw,
+                    device_id: self.store.read(cx).sync_config().device_id.clone(),
+                };
+                let encoded = crate::qr::format_pairing_uri(&pair_cfg)
+                    .and_then(|uri| Ok((uri, crate::qr::format_pairing_json(&pair_cfg)?)));
+                match encoded {
+                    Ok((uri, json_payload)) => {
+                        let copy_uri = uri.clone();
+                        let qr_view = match crate::qr::encode(&uri) {
+                            Ok(mat) => {
+                                let cell = 4.0f32;
+                                let quiet = 4.0 * cell;
+                                let side = mat.size as f32 * cell;
+                                let rows = (0..mat.size).map(|y| {
+                                    div().flex().children((0..mat.size).map(|x| {
+                                        div().size(gpui::px(cell)).bg(rgb(if mat.get(x, y) { 0x000000 } else { 0xFFFFFF }))
+                                    }))
+                                });
+                                div()
+                                    .p(gpui::px(quiet))
+                                    .rounded(u(8.))
+                                    .bg(rgb(0xFFFFFF))
+                                    .w(gpui::px(side + 2.0 * quiet))
+                                    .flex()
+                                    .flex_col()
+                                    .children(rows)
+                                    .into_any_element()
+                            }
+                            Err(e) => note_line(&e).into_any_element(),
+                        };
+                        let json_lbl = if self.qr_copied == Some("json") { "Copied!" } else { "Copy pairing JSON" };
+                        let uri_lbl = if self.qr_copied == Some("uri") { "Copied!" } else { "Copy URI" };
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(u(14.))
+                            .child(qr_view)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(u(200.))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(u(8.))
+                                    .child(div().text_size(u(13.)).font_weight(FontWeight::MEDIUM).child("Pair another device"))
+                                    .child(div().text_size(u(12.)).text_color(rgb(theme::muted())).child("Scan this syncyomi:// QR code or copy the pairing payload into your other device."))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .gap(u(6.))
+                                            .child(
+                                                ui::action_button_compact("sync-qr-copy", json_lbl, ButtonTone::Secondary)
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.copy_qr_pairing(json_payload.clone(), "json", "Copied pairing JSON.", cx);
+                                                    })),
+                                            )
+                                            .child(
+                                                ui::action_button_compact("sync-qr-copy-uri", uri_lbl, ButtonTone::Secondary)
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.copy_qr_pairing(copy_uri.clone(), "uri", "Copied syncyomi:// pairing URI.", cx);
+                                                    })),
+                                            ),
+                                    ),
+                            )
+                            .into_any_element()
+                    }
+                    Err(e) => warn_line(&e).into_any_element(),
+                }
+                };
+                d.child(
+                    div()
+                        .p(u(12.))
+                        .rounded(u(10.))
+                        .bg(rgb(theme::bg()))
+                        .border_1()
+                        .border_color(rgb(theme::rule()))
+                        .flex()
+                        .flex_col()
+                        .gap(u(10.))
+                        .child(qr_body)
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(u(8.))
+                                .child(div().flex_1().min_w(u(220.)).child(self.qr_import_input.clone()))
+                                .child(
+                                    ui::action_button_compact("sync-qr-import", "Import pairing", ButtonTone::Secondary)
+                                        .on_click(cx.listener(|this, _, _, cx| this.import_sync_pairing(cx))),
+                                ),
+                        )
+                        .when(!self.qr_note.is_empty(), |d| d.child(note_line(&self.qr_note))),
+                )
+            })
+            .when(insecure_http_url(&self.sync_host.read(cx).text), |d| {
+                let allowed = self.store.read(cx).prefs().allow_insecure_http;
+                d.child(self.insecure_http_banner(
+                    "sync-allow-http",
+                    "Warning: plain http:// sends your X-API-Token unencrypted outside localhost (blocked until opted in).",
+                    allowed,
+                    cx,
+                ))
+            });
+
+        vec![
+            section("Discord Rich Presence", "", many(vec![
+                self.tracked_row(schema::ids::CON_DISCORD_RPC, discord_row),
+                self.tracked_row(schema::ids::CON_DISCORD_ID, discord_id_row),
+            ])),
+            section("Cross-device sync", "Self-hosted SyncYomi server compatible with Mihon / Komikku.", one(self.tracked_row(schema::ids::CON_SYNCYOMI, sync))),
+        ]
+    }
+
+}

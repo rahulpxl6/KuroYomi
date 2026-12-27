@@ -1,0 +1,940 @@
+use super::super::primitives::*;
+use super::super::schema;
+use super::super::*;
+
+impl Settings {
+    // -------------------------------------------------------------------------
+    // Page 8: Data & storage
+    // -------------------------------------------------------------------------
+    pub(in crate::settings) fn page_data(&mut self, cx: &mut Context<Self>) -> Vec<gpui::Div> {
+        let prefs = self.store.read(cx).prefs().clone();
+        let usage = self.disk_usage.clone();
+        let data_dir = self.store.read(cx).dir();
+        let size_note = |bytes: Option<u64>| match bytes {
+            Some(b) => format!(" Currently using {}.", crate::downloads::format_bytes(b)),
+            None if self.disk_loading => " Calculating size…".into(),
+            None => String::new(),
+        };
+        let total_used = usage.as_ref().map(storage::StorageSnapshot::total_bytes).unwrap_or(0);
+        let usage_bar = {
+            let denom = total_used.max(1) as f32;
+            let segments: [(storage::StorageBucket, u32, &'static str); 7] = [
+                (storage::StorageBucket::Downloads, theme::accent(), "downloads/"),
+                (storage::StorageBucket::Covers, theme::info(), "covers/"),
+                (storage::StorageBucket::Pages, theme::success(), "pages/"),
+                (storage::StorageBucket::LibraryDb, theme::warning(), "library.db"),
+                (storage::StorageBucket::CacheDb, theme::accent_text(), "cache.db"),
+                (storage::StorageBucket::WebView, theme::body(), "webview/"),
+                (storage::StorageBucket::HostAot, theme::muted(), "host-cache/*.aot"),
+            ];
+            let bar = if total_used == 0 {
+                div().w_full().h(u(8.)).rounded(u(4.)).bg(rgb(theme::hover()))
+            } else {
+                div()
+                    .w_full()
+                    .h(u(8.))
+                    .rounded(u(4.))
+                    .bg(rgb(theme::hover()))
+                    .overflow_hidden()
+                    .flex()
+                    .children(segments.into_iter().filter_map(|(bucket, color, _)| {
+                        let b = usage.as_ref().map(|s| s.bucket_bytes(bucket)).unwrap_or(0);
+                        (b > 0).then(|| {
+                            div()
+                                .h_full()
+                                .w(gpui::relative((b as f32 / denom).max(0.015)))
+                                .bg(rgb(color))
+                        })
+                    }))
+            };
+            let armed_bucket = self.confirm_bucket;
+            let bucket_row = |id_prefix: &'static str,
+                              color: u32,
+                              name: &'static str,
+                              detail: String,
+                              bytes: Option<u64>,
+                              open_dir: Option<std::path::PathBuf>,
+                              action: gpui::AnyElement| {
+                let sz_txt = bytes
+                    .map(crate::downloads::format_bytes)
+                    .unwrap_or_else(|| if self.disk_loading { "…".into() } else { "—".into() });
+                div()
+                    .w_full()
+                    .py(u(8.))
+                    .px(u(10.))
+                    .rounded(u(ui::R_CTRL))
+                    .bg(rgb(theme::surface()))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(u(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(u(200.))
+                            .flex()
+                            .items_center()
+                            .gap(u(8.))
+                            .child(div().flex_none().size(u(8.)).rounded(u(2.)).bg(rgb(color)))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(u(1.))
+                                    .child(
+                                        div()
+                                            .font_family(fonts::mono())
+                                            .text_size(u(12.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(theme::text()))
+                                            .truncate()
+                                            .child(name),
+                                    )
+                                    .child({
+                                        let detail_tip: SharedString = detail.clone().into();
+                                        div()
+                                            .id(SharedString::from(format!("{id_prefix}-detail")))
+                                            .text_size(u(11.5))
+                                            .text_color(rgb(theme::muted()))
+                                            .truncate()
+                                            .tooltip(move |_, cx| cx.new(|_| crate::Tip(detail_tip.clone())).into())
+                                            .child(detail)
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .max_w_full()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(u(6.))
+                            .child(
+                                div()
+                                    .font_family(fonts::mono())
+                                    .text_size(u(12.))
+                                    .text_color(rgb(theme::body()))
+                                    .child(sz_txt),
+                            )
+                            .when_some(open_dir, |d, path| {
+                                let tip: SharedString = format!("Open {}", path.display()).into();
+                                d.child(
+                                    ui::action_button_compact(
+                                        SharedString::from(format!("{id_prefix}-open")),
+                                        "Open",
+                                        ButtonTone::Secondary,
+                                    )
+                                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into())
+                                    .on_click(move |_, _, _| crate::open_folder(&path)),
+                                )
+                            })
+                            .child(action),
+                    )
+            };
+
+            let covers_btn = ui::action_button_compact(
+                "diag-covers-clear",
+                if self.covers_cleared { "Cleared" } else { "Clear" },
+                ButtonTone::Secondary,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                crate::covers::clear_cache();
+                crate::local::release_cached_archives(None);
+                cx.emit(SettingsEvent::ClearCovers);
+                this.covers_cleared = true;
+                this.disk_note = "Cleared cached covers.".into();
+                this.invalidate_storage();
+                this.covers_cleared_task = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(CLEARED_RESET).await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.covers_cleared_task = None;
+                        this.covers_cleared = false;
+                        cx.notify();
+                    });
+                }));
+                cx.notify();
+            }))
+            .into_any_element();
+
+            let pages_btn = ui::action_button_compact(
+                "diag-pages-clear",
+                if self.pages_cleared { "Cleared" } else { "Clear" },
+                ButtonTone::Secondary,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                crate::page_cache::clear();
+                this.pages_cleared = true;
+                this.disk_note = "Cleared cached reader pages.".into();
+                this.invalidate_storage();
+                this.pages_cleared_task = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(CLEARED_RESET).await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.pages_cleared_task = None;
+                        this.pages_cleared = false;
+                        cx.notify();
+                    });
+                }));
+                cx.notify();
+            }))
+            .into_any_element();
+
+            let dl_armed = armed_bucket == Some(storage::StorageBucket::Downloads);
+            let dl_clearing = self.storage_clear_task.is_some();
+            let downloads_btn = ui::action_button_compact(
+                "diag-downloads-clear",
+                if dl_clearing {
+                    "Busy…"
+                } else if dl_armed {
+                    "Confirm clear?"
+                } else {
+                    "Clear all"
+                },
+                if dl_armed && !dl_clearing { ButtonTone::DangerSolid } else { ButtonTone::Danger },
+            )
+            .tooltip(|_, cx| cx.new(|_| crate::Tip("Remove downloaded chapter folders/CBZs inside downloads folder (2-click confirm)".into())).into())
+            .on_click(cx.listener(|this, _, _, cx| {
+                if this.storage_clear_task.is_some() {
+                    return;
+                }
+                if this.confirm_bucket != Some(storage::StorageBucket::Downloads) {
+                    this.confirm_bucket = Some(storage::StorageBucket::Downloads);
+                    this.arm_confirm_timer(cx);
+                    this.disk_note = "Click again to delete all downloaded series folders inside your downloads directory.".into();
+                    return cx.notify();
+                }
+                this.confirm_bucket = None;
+                this.confirm_task = None;
+                this.disk_note = "Removing downloaded chapters…".into();
+                this.invalidate_storage();
+                this.storage_clear_task = Some(cx.spawn(async move |this, cx| {
+                    let (removed, failed) = cx
+                        .background_executor()
+                        .spawn(async move { crate::downloads::clear_all() })
+                        .await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.storage_clear_task = None;
+                        this.disk_note = if failed > 0 {
+                            format!("Removed {removed} downloaded series; {failed} could not be removed (in use).")
+                        } else {
+                            format!("Removed {removed} downloaded series and unpacked scratch files.")
+                        };
+                        this.invalidate_storage();
+                        cx.notify();
+                    });
+                }));
+                cx.notify();
+            }))
+            .into_any_element();
+
+            let cache_armed = armed_bucket == Some(storage::StorageBucket::CacheDb);
+            let cache_btn = ui::action_button_compact(
+                "diag-cachedb-clear",
+                if cache_armed { "Confirm?" } else { "Clear index" },
+                if cache_armed { ButtonTone::DangerSolid } else { ButtonTone::Secondary },
+            )
+            .tooltip(|_, cx| cx.new(|_| crate::Tip("Clears cached extension repo indexes & recommendations and compacts cache.db; cover/page disk tracking stays intact.".into())).into())
+            .on_click(cx.listener(|this, _, _, cx| {
+                if this.confirm_bucket != Some(storage::StorageBucket::CacheDb) {
+                    this.confirm_bucket = Some(storage::StorageBucket::CacheDb);
+                    this.arm_confirm_timer(cx);
+                    this.disk_note = "Click again to clear cached repo indexes and AniList recommendations from cache.db.".into();
+                    return cx.notify();
+                }
+                this.confirm_bucket = None;
+                this.confirm_task = None;
+                this.disk_note = match crate::cache_db::clear_index_caches() {
+                    Ok((repos, recs)) => format!("Cleared {repos} repo index row(s) and {recs} recommendation row(s); compacted cache.db."),
+                    Err(e) => e,
+                };
+                this.invalidate_storage();
+                cx.notify();
+            }))
+            .into_any_element();
+
+            let wv_armed = armed_bucket == Some(storage::StorageBucket::WebView);
+            let clearing_cookies = self.clearing_cookies;
+            let webview_btn = ui::action_button_compact(
+                "diag-webview-clear",
+                if clearing_cookies {
+                    "Clearing…"
+                } else if wv_armed {
+                    "Confirm?"
+                } else {
+                    "Clear"
+                },
+                if wv_armed && !clearing_cookies { ButtonTone::DangerSolid } else { ButtonTone::Secondary },
+            )
+            .tooltip(|_, cx| cx.new(|_| crate::Tip("Clears WebView2 profile data and host cookies (2-click confirm)".into())).into())
+            .on_click(cx.listener(|this, _, _, cx| {
+                if this.clearing_cookies {
+                    return;
+                }
+                if this.confirm_bucket != Some(storage::StorageBucket::WebView) {
+                    this.confirm_bucket = Some(storage::StorageBucket::WebView);
+                    this.arm_confirm_timer(cx);
+                    this.disk_note = "Click again to clear WebView2 browsing data and host cookies.".into();
+                    return cx.notify();
+                }
+                this.confirm_bucket = None;
+                this.confirm_task = None;
+                this.clearing_cookies = true;
+                this.disk_note = "Clearing WebView2 data & host cookies…".into();
+                this.cookie_note = "Clearing cookies & WebView data…".into();
+                cx.emit(SettingsEvent::ClearHostCookies);
+                cx.notify();
+            }))
+            .into_any_element();
+
+            let aot_armed = armed_bucket == Some(storage::StorageBucket::HostAot);
+            let aot_clearing = self.storage_clear_task.is_some();
+            let aot_data_dir = data_dir.clone();
+            let aot_btn = ui::action_button_compact(
+                "diag-aot-clear",
+                if aot_clearing {
+                    "Busy…"
+                } else if aot_armed {
+                    "Confirm?"
+                } else {
+                    "Clear"
+                },
+                if aot_armed && !aot_clearing { ButtonTone::DangerSolid } else { ButtonTone::Secondary },
+            )
+            .tooltip(|_, cx| cx.new(|_| crate::Tip("Removes cached JDK 25 AOT files in host-cache/ (rebuilt automatically on next launch)".into())).into())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if this.storage_clear_task.is_some() {
+                    return;
+                }
+                if this.confirm_bucket != Some(storage::StorageBucket::HostAot) {
+                    this.confirm_bucket = Some(storage::StorageBucket::HostAot);
+                    this.arm_confirm_timer(cx);
+                    this.disk_note = "Click again to remove host-cache/*.aot files (retrained automatically next launch).".into();
+                    return cx.notify();
+                }
+                this.confirm_bucket = None;
+                this.confirm_task = None;
+                let dir_bg = aot_data_dir.clone();
+                this.disk_note = "Removing host-cache/*.aot files…".into();
+                this.invalidate_storage();
+                this.storage_clear_task = Some(cx.spawn(async move |this, cx| {
+                    let (removed, locked) = cx
+                        .background_executor()
+                        .spawn(async move { storage::clear_host_aot(&dir_bg) })
+                        .await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.storage_clear_task = None;
+                        this.disk_note = if locked > 0 {
+                            format!("Removed {removed} AOT file(s); {locked} in use by the active extension host — restart to finish clearing.")
+                        } else {
+                            format!("Removed {removed} AOT cache file(s).")
+                        };
+                        this.invalidate_storage();
+                        cx.notify();
+                    });
+                }));
+                cx.notify();
+            }))
+            .into_any_element();
+
+            let lib_note = usage
+                .as_ref()
+                .map(|u| format!("Main library database · {} · read-only here for safety", storage::format_db_note(u.library_db)))
+                .unwrap_or_else(|| "Main library database · read-only here for safety".into());
+            let cache_note = usage
+                .as_ref()
+                .map(|u| format!("Rebuildable indexes & LRU tracking · {}", storage::format_db_note(u.cache_db)))
+                .unwrap_or_else(|| "Rebuildable indexes & LRU tracking".into());
+            let aot_note = usage
+                .as_ref()
+                .map(|u| format!("{} JVM AOT archive(s) in host-cache/", u.host_aot.archives))
+                .unwrap_or_else(|| "JVM AOT startup caches in host-cache/".into());
+
+            div()
+                .w_full()
+                .py(u(14.))
+                .flex()
+                .flex_col()
+                .gap(u(10.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(u(8.))
+                        .child(label(
+                            "Storage diagnostics",
+                            if usage.is_some() {
+                                format!("Total across 7 buckets: {}", crate::downloads::format_bytes(total_used))
+                            } else {
+                                "Calculating sizes across all 7 buckets…".into()
+                            },
+                        ))
+                        .child(ui::action_button_compact("disk-refresh", if self.disk_loading { "Scanning…" } else { "Refresh" }, ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                            let d = crate::downloads::dir().map(|p| p.display().to_string()).unwrap_or_default();
+                            this.refresh_disk_usage(d, cx);
+                        }))),
+                )
+                .child(bar)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(u(6.))
+                        .child(bucket_row("diag-covers", theme::info(), "covers/", "Thumbnail & full cover artwork cache".into(), usage.as_ref().map(|u| u.covers_bytes), crate::covers::cache_dir().map(std::path::Path::to_path_buf), covers_btn))
+                        .child(bucket_row("diag-pages", theme::success(), "pages/", "Cached reader pages (capped below)".into(), usage.as_ref().map(|u| u.pages_bytes), crate::page_cache::dir().map(std::path::Path::to_path_buf), pages_btn))
+                        .child(bucket_row("diag-dl", theme::accent(), "downloads/", "Offline downloaded chapters & CBZs".into(), usage.as_ref().map(|u| u.downloads_bytes), crate::downloads::dir(), downloads_btn))
+                        .child(bucket_row("diag-libdb", theme::warning(), "library.db", lib_note, usage.as_ref().map(|u| u.library_db.total()), Some(data_dir.clone()), ui::status_pill("Protected", ui::StatusTone::Info).into_any_element()))
+                        .child(bucket_row("diag-cachedb", theme::accent_text(), "cache.db", cache_note, usage.as_ref().map(|u| u.cache_db.total()), Some(data_dir.clone()), cache_btn))
+                        .child(bucket_row("diag-wv", theme::body(), "webview/", "WebView2 profile cache & cookies".into(), usage.as_ref().map(|u| u.webview_bytes), Some(data_dir.join("webview")).filter(|p| p.exists()), webview_btn))
+                        .child(bucket_row("diag-aot", theme::muted(), "host-cache/*.aot", aot_note, usage.as_ref().map(|u| u.host_aot.bytes), Some(data_dir.join("host-cache")).filter(|p| p.exists()), aot_btn)),
+                )
+                .when(!self.disk_note.is_empty(), |d| d.child(note_line(&self.disk_note)))
+        };
+        let storage = row(
+            "Cover cache",
+            format!("Covers are kept for a week to avoid re-fetching. Clear to refresh artwork.{}", size_note(usage.as_ref().map(|u| u.covers_bytes))),
+            div()
+                .flex()
+                .gap(u(6.))
+                .child(
+                    ui::action_button_compact("covers-open", "Open", ButtonTone::Secondary)
+                        .tooltip(|_, cx| cx.new(|_| crate::Tip("Open cover cache folder".into())).into())
+                        .on_click(|_, _, _| {
+                            if let Some(d) = crate::covers::cache_dir() {
+                                crate::open_folder(d);
+                            }
+                        }),
+                )
+                .child(ui::action_button_compact("covers-clear", if self.covers_cleared { "Cleared" } else { "Clear" }, ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                    crate::covers::clear_cache();
+                    crate::local::release_cached_archives(None);
+                    cx.emit(SettingsEvent::ClearCovers);
+                    this.covers_cleared = true;
+                    this.invalidate_storage();
+                    this.covers_cleared_task = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(CLEARED_RESET).await;
+                        let _ = this.update(cx, |this, cx| {
+                            this.covers_cleared_task = None;
+                            this.covers_cleared = false;
+                            cx.notify();
+                        });
+                    }));
+                    cx.notify();
+                }))),
+        );
+        let cap = self.store.read(cx).page_cache_mb();
+        let pages = row(
+            "Page cache",
+            format!("Read pages stay on disk up to the limit.{}", size_note(usage.as_ref().map(|u| u.pages_bytes))),
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(u(6.))
+                .child(choice_group(
+                    crate::page_cache::CAPS_MB
+                        .into_iter()
+                        .map(|mb| {
+                            let lbl = if mb >= 1024 { format!("{} GB", mb / 1024) } else { format!("{mb} MB") };
+                            let store = self.store.clone();
+                            choice_item(("page-cap", mb as usize), lbl, mb == cap)
+                                .on_click(move |_, _, cx| store.update(cx, |s, cx| s.set_page_cache_mb(mb, cx)))
+                                .into_any_element()
+                        })
+                        .collect(),
+                ))
+                .child(
+                    ui::action_button_compact("pages-open", "Open", ButtonTone::Secondary)
+                        .tooltip(|_, cx| cx.new(|_| crate::Tip("Open page cache folder".into())).into())
+                        .on_click(|_, _, _| {
+                            if let Some(d) = crate::page_cache::dir() {
+                                crate::open_folder(d);
+                            }
+                        }),
+                )
+                .child(ui::action_button_compact("pages-clear", if self.pages_cleared { "Cleared" } else { "Clear" }, ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                    crate::page_cache::clear();
+                    this.pages_cleared = true;
+                    this.invalidate_storage();
+                    this.pages_cleared_task = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(CLEARED_RESET).await;
+                        let _ = this.update(cx, |this, cx| {
+                            this.pages_cleared_task = None;
+                            this.pages_cleared = false;
+                            cx.notify();
+                        });
+                    }));
+                    cx.notify();
+                }))),
+        );
+
+        let backup = div()
+            .w_full()
+            .py(u(14.))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(u(12.))
+            .child(tile("icons/archive.svg", 18.))
+            .child(
+                label("Manual backup", "Mihon .tachibk or versioned KuroYomi JSON (excludes secrets). Import auto-detects both.")
+                    .when(!self.backup_note.is_empty(), |d| d.child(note_line(&self.backup_note))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(u(6.))
+                    .child(ui::action_button_compact("backup-export", "Export .tachibk", ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.export_backup(cx))))
+                    .child(ui::action_button_compact("backup-export-json", "Export JSON", ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.export_backup_json(cx))))
+                    .child(ui::action_button_compact("backup-import", "Import", ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| this.import_backup(cx)))),
+            );
+
+        let (bk_h, bk_keep, bk_last, bk_custom) = (
+            prefs.auto_backup_hours,
+            if prefs.auto_backup_count == 0 { 5 } else { prefs.auto_backup_count },
+            prefs.last_auto_backup,
+            !prefs.auto_backup_dir.is_empty(),
+        );
+        let bk_dir = self.store.read(cx).backup_dir();
+        let auto_backup_card = div()
+            .w_full()
+            .py(u(14.))
+            .flex()
+            .flex_col()
+            .gap(u(10.))
+            .child(row(
+                "Automatic backups",
+                if bk_last > 0 { format!("Last automatic backup: {}.", crate::store::ago(bk_last, crate::store::now_ms())) } else { format!("Save timestamped .tachibk backups automatically while {} runs.", ui::APP_NAME) },
+                choice_group(
+                    [(0u32, "Off"), (24, "Daily"), (168, "Weekly")]
+                        .into_iter()
+                        .map(|(h, lbl)| {
+                            let store = self.store.clone();
+                            choice_item(("abk-h", h as usize), lbl, bk_h == h)
+                                .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.auto_backup_hours = h)))
+                                .into_any_element()
+                        })
+                        .collect(),
+                ),
+            ))
+            .child(row(
+                "Backups to keep",
+                "Oldest automatic backups are pruned automatically.",
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(u(8.))
+                    .child(choice_group(
+                        [3u32, 5, 10]
+                            .into_iter()
+                            .map(|n| {
+                                let store = self.store.clone();
+                                choice_item(("abk-k", n as usize), n.to_string(), bk_keep == n)
+                                    .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.auto_backup_count = n)))
+                                    .into_any_element()
+                            })
+                            .collect(),
+                    ))
+                    .child(ui::action_button_compact("abk-now", "Backup now", ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
+                        let (snap, dir, keep) = this.store.read(cx).prepare_auto_backup_snapshot();
+                        this.auto_backup_note = "Saving backup…".into();
+                        cx.notify();
+                        this.abk_task = Some(cx.spawn(async move |this, cx| {
+                            let res = cx.background_executor().spawn(async move {
+                                let (bytes, _) = snap.build_tachibk()?;
+                                crate::store::Store::write_auto_backup(bytes, dir, keep)
+                            }).await;
+                            let _ = this.update(cx, |this, cx| {
+                                this.abk_task = None;
+                                match res {
+                                    Ok(p) => {
+                                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |pr| pr.last_auto_backup = crate::store::now_ms()));
+                                        this.auto_backup_note = format!("Saved {}", p.display());
+                                    }
+                                    Err(e) => this.auto_backup_note = e,
+                                }
+                                cx.notify();
+                            });
+                        }));
+                    }))),
+            ))
+            .child(row(
+                "Backup folder",
+                bk_dir.display().to_string(),
+                div()
+                    .flex()
+                    .gap(u(6.))
+                    .child(
+                        ui::action_button_compact("abk-open", "Open", ButtonTone::Secondary)
+                            .tooltip({
+                                let tip: SharedString = format!("Open {}", bk_dir.display()).into();
+                                move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into()
+                            })
+                            .on_click(move |_, _, _| crate::open_folder(&bk_dir)),
+                    )
+                    .child(ui::action_button_compact("abk-dir", "Change", ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.pick_backup_dir(cx))))
+                    .children(bk_custom.then(|| {
+                        let store = self.store.clone();
+                        ui::action_button_compact("abk-reset", "Default", ButtonTone::Secondary).on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.auto_backup_dir.clear())))
+                    })),
+            ))
+            .when(!self.auto_backup_note.is_empty(), |d| d.child(note_line(&self.auto_backup_note)));
+
+        let webdav_card = div()
+            .w_full()
+            .py(u(14.))
+            .flex()
+            .flex_col()
+            .gap(u(10.))
+            .child(label("WebDAV backup", "Upload or restore your .tachibk or .json backup to Nextcloud, OwnCloud, or any WebDAV folder."))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(u(8.))
+                    .child(div().w(u(300.)).max_w_full().child(self.webdav_url.clone()))
+                    .child(div().w(u(175.)).max_w_full().child(self.webdav_user.clone()))
+                    .child(div().w(u(175.)).max_w_full().child(self.webdav_pass.clone())),
+            )
+            .when(insecure_http_url(&self.webdav_url.read(cx).text), |d| {
+                d.child(self.insecure_http_banner(
+                    "wd-allow-http",
+                    "Warning: plain http:// sends Basic Auth credentials unencrypted outside localhost (blocked until opted in).",
+                    prefs.allow_insecure_http,
+                    cx,
+                ))
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(u(8.))
+                    .child(ui::action_button_compact("wd-upload", "Upload backup", ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
+                        this.flush_pending_inputs(cx);
+                        let Some(wd_guard) = crate::webdav::try_acquire_sync() else {
+                            this.webdav_note = "WebDAV sync already in progress.".into();
+                            cx.notify();
+                            return;
+                        };
+                        let p = this.store.read(cx).prefs().clone();
+                        let is_json = crate::webdav::is_json_target(&p.webdav_url);
+                        let (json_snap, tb_snap) = if is_json {
+                            (Some(this.store.read(cx).backup_json_snapshot()), None)
+                        } else {
+                            (None, Some(this.store.read(cx).backup_snapshot()))
+                        };
+                        let url_sent = p.webdav_url.clone();
+                        this.webdav_note = "Uploading…".into();
+                        cx.notify();
+                        this.webdav_task = Some(cx.spawn(async move |this, cx| {
+                            let _wd_guard = wd_guard;
+                            let res = cx.background_executor().spawn(async move {
+                                let bytes = if let Some(js) = json_snap {
+                                    js.build_json()?.0
+                                } else {
+                                    tb_snap.unwrap().build_tachibk()?.0
+                                };
+                                crate::webdav::upload_with_meta(
+                                    &p.webdav_url,
+                                    &p.webdav_user,
+                                    &p.webdav_pass,
+                                    bytes,
+                                    crate::webdav::UploadCondition::Unconditional,
+                                )
+                            }).await;
+                            let _ = this.update(cx, |this, cx| {
+                                this.webdav_task = None;
+                                match res {
+                                    Ok(crate::webdav::UploadOutcome::Uploaded { message, version }) => {
+                                        let now = crate::store::now_ms();
+                                        let tok = version.and_then(|v| v.token().map(str::to_owned)).unwrap_or_default();
+                                        this.store.update(cx, |s, cx| {
+                                            if s.prefs().webdav_url == url_sent {
+                                                s.edit_prefs(cx, |p| {
+                                                    p.webdav_last_sync = now;
+                                                    p.webdav_last_etag = tok;
+                                                });
+                                            }
+                                        });
+                                        this.webdav_note = message;
+                                    }
+                                    Ok(crate::webdav::UploadOutcome::PreconditionFailed) => {
+                                        this.webdav_note = "Remote backup changed during upload (HTTP 412).".into();
+                                    }
+                                    Err(e) => this.webdav_note = e,
+                                }
+                                cx.notify();
+                            });
+                        }));
+                    })))
+                    .child(ui::action_button_compact("wd-restore", "Restore backup", ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                        this.flush_pending_inputs(cx);
+                        let Some(wd_guard) = crate::webdav::try_acquire_sync() else {
+                            this.webdav_note = "WebDAV sync already in progress.".into();
+                            cx.notify();
+                            return;
+                        };
+                        let p = this.store.read(cx).prefs().clone();
+                        let url_sent = p.webdav_url.clone();
+                        this.webdav_note = "Downloading…".into();
+                        cx.notify();
+                        this.webdav_task = Some(cx.spawn(async move |this, cx| {
+                            let _wd_guard = wd_guard;
+                            let res = cx.background_executor().spawn(async move {
+                                crate::webdav::download_with_meta(&p.webdav_url, &p.webdav_user, &p.webdav_pass)
+                            }).await;
+                            let _ = this.update(cx, |this, cx| {
+                                this.webdav_task = None;
+                                let ok = match res {
+                                    Ok(Some(dl)) => {
+                                        let tok = dl.version.token().unwrap_or_default().to_owned();
+                                        let fmt = if dl.is_json { "JSON" } else { "tachibk" };
+                                        match this.store.update(cx, |s, cx| s.restore(dl.bytes, cx)) {
+                                            Ok(n) => {
+                                                let now = crate::store::now_ms();
+                                                this.store.update(cx, |s, cx| {
+                                                    if s.prefs().webdav_url == url_sent {
+                                                        s.edit_prefs(cx, |p| {
+                                                            p.webdav_last_sync = now;
+                                                            p.webdav_last_etag = tok;
+                                                        });
+                                                    }
+                                                });
+                                                this.webdav_note = format!("Restored {n} series ({fmt}) from WebDAV.");
+                                                true
+                                            }
+                                            Err(e) => {
+                                                this.webdav_note = e;
+                                                false
+                                            }
+                                        }
+                                    }
+                                    Ok(None) => {
+                                        this.webdav_note = "No backup file found on WebDAV (HTTP 404).".into();
+                                        false
+                                    }
+                                    Err(e) => {
+                                        this.webdav_note = e;
+                                        false
+                                    }
+                                };
+                                if ok {
+                                    crate::sync::run(this.store.clone(), cx);
+                                }
+                                cx.notify();
+                            });
+                        }));
+                    })))
+                    .child(ui::toggle_switch("wd-auto-sync", prefs.webdav_auto_sync, Some("Continuous sync (15m)".into())).on_click(cx.listener(|this, _, _, cx| {
+                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.webdav_auto_sync = !p.webdav_auto_sync));
+                    }))),
+            )
+            .when(!self.webdav_note.is_empty(), |d| d.child(note_line(&self.webdav_note)));
+
+        let gdrive_card = div()
+            .w_full()
+            .py(u(14.))
+            .flex()
+            .flex_col()
+            .gap(u(10.))
+            .child(label("Google Drive backup", "Uses appDataFolder with your own OAuth access token (stored encrypted with Windows DPAPI)."))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(u(8.))
+                    .child(div().flex_1().min_w(u(260.)).child(self.gdrive_token_input.clone()))
+                    .child(ui::action_button_compact("gd-oauth-help", "Get token", ButtonTone::Secondary).on_click(|_, _, cx| cx.open_url(crate::gdrive::OAUTH_HELP_URL)))
+                    .child(ui::action_button_compact("gd-upload", "Upload", ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
+                        this.flush_pending_inputs(cx);
+                        let tok = this.store.read(cx).prefs().gdrive_token.clone();
+                        let snap = this.store.read(cx).backup_snapshot();
+                        this.gdrive_note = "Uploading…".into();
+                        cx.notify();
+                        this.gdrive_task = Some(cx.spawn(async move |this, cx| {
+                            let res = cx.background_executor().spawn(async move {
+                                let (bytes, _) = snap.build_tachibk()?;
+                                crate::gdrive::upload(&tok, bytes)
+                            }).await;
+                            let _ = this.update(cx, |this, cx| {
+                                this.gdrive_task = None;
+                                this.gdrive_note = res.unwrap_or_else(|e| e);
+                                cx.notify();
+                            });
+                        }));
+                    })))
+                    .child(ui::action_button_compact("gd-restore", "Restore", ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                        this.flush_pending_inputs(cx);
+                        let tok = this.store.read(cx).prefs().gdrive_token.clone();
+                        this.gdrive_note = "Downloading…".into();
+                        cx.notify();
+                        this.gdrive_task = Some(cx.spawn(async move |this, cx| {
+                            let res = cx.background_executor().spawn(async move { crate::gdrive::download(&tok) }).await;
+                            let _ = this.update(cx, |this, cx| {
+                                this.gdrive_task = None;
+                                let ok = match res.and_then(|b| this.store.update(cx, |s, cx| s.restore(b, cx))) {
+                                    Ok(n) => { this.gdrive_note = format!("Restored {n} series from Google Drive."); true }
+                                    Err(e) => { this.gdrive_note = e; false }
+                                };
+                                if ok {
+                                    crate::sync::run(this.store.clone(), cx);
+                                }
+                                cx.notify();
+                            });
+                        }));
+                    }))),
+            )
+            .when(!self.gdrive_note.is_empty(), |d| d.child(note_line(&self.gdrive_note)));
+
+        let export_list_row = div()
+            .w_full()
+            .py(u(14.))
+            .flex()
+            .flex_col()
+            .gap(u(10.))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(u(10.))
+                    .child(label("Export library list", "Save a readable CSV spreadsheet or Markdown checklist of your library."))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(u(6.))
+                            .child(ui::action_button_compact("maint-export-csv", "Export CSV", ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                                this.export_library_list(false, cx);
+                            })))
+                            .child(ui::action_button_compact("maint-export-md", "Export Markdown", ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                                this.export_library_list(true, cx);
+                            }))),
+                    ),
+            )
+            .when(!self.export_note.is_empty(), |d| d.child(note_line(&self.export_note)));
+
+        let json_keys = self.store.read(cx).corrupt_json_keys();
+        let mut sections = vec![
+            section("Storage usage", "", many(vec![
+                self.tracked_row(schema::ids::DATA_STORAGE_DIAG, usage_bar),
+                self.tracked_row(schema::ids::DATA_COVERS, storage),
+                self.tracked_row(schema::ids::DATA_PAGES, pages),
+            ])),
+            section("Backups", "", many(vec![
+                self.tracked_row(schema::ids::DATA_MANUAL_BACKUP, backup),
+                self.tracked_row(schema::ids::DATA_AUTO_BACKUP, auto_backup_card),
+            ])),
+            section("Cloud backups", "", many(vec![
+                self.tracked_row(schema::ids::DATA_WEBDAV, webdav_card),
+                self.tracked_row(schema::ids::DATA_GDRIVE, gdrive_card),
+            ])),
+            section("Exports", "", one(self.tracked_row(schema::ids::DATA_EXPORT_LIST, export_list_row))),
+        ];
+        if !json_keys.is_empty() {
+            let confirm_all = self.confirm_secret.as_deref() == Some("json-all");
+            let json_card = div()
+                .w_full()
+                .py(u(14.))
+                .flex()
+                .flex_col()
+                .gap(u(10.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(u(10.))
+                        .child(label(
+                            "Corrupt JSON settings preserved",
+                            "These settings failed to parse on load. Their raw DB values are preserved until you replace or reset them.",
+                        ))
+                        .child(
+                            ui::action_button_compact(
+                                "json-clear-all",
+                                if confirm_all { "Confirm reset all?" } else { "Reset all" },
+                                if confirm_all { ButtonTone::DangerSolid } else { ButtonTone::Danger },
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this.confirm_secret.as_deref() != Some("json-all") {
+                                    this.confirm_secret = Some("json-all".into());
+                                    this.arm_confirm_timer(cx);
+                                    return cx.notify();
+                                }
+                                this.confirm_secret = None;
+                                this.confirm_task = None;
+                                this.json_note = match this.store.update(cx, |s, cx| {
+                                    s.clear_all_preserved(crate::store::PreservedKind::CorruptJson, cx)
+                                }) {
+                                    Ok(()) => "Reset all corrupt JSON settings to defaults.".into(),
+                                    Err(e) => format!("Failed to reset corrupt JSON settings: {e}"),
+                                };
+                                cx.notify();
+                            })),
+                        ),
+                )
+                .children(json_keys.into_iter().enumerate().map(|(i, key)| {
+                    let confirm_key = format!("json:{key}");
+                    let armed = self.confirm_secret.as_deref() == Some(confirm_key.as_str());
+                    let lbl = crate::store::preserved_label(&key);
+                    div()
+                        .w_full()
+                        .py(u(6.))
+                        .px(u(10.))
+                        .rounded(u(8.))
+                        .bg(rgb(theme::warning_wash()))
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(u(8.))
+                        .child({
+                            let tip: SharedString = lbl.clone().into();
+                            div()
+                                .id(("json-lbl", i))
+                                .min_w_0()
+                                .truncate()
+                                .text_size(u(12.5))
+                                .text_color(rgb(theme::warning()))
+                                .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into())
+                                .child(lbl)
+                        })
+                        .child(
+                            ui::action_button_compact(
+                                ("json-clear-one", i),
+                                if armed { "Confirm?" } else { "Reset to default" },
+                                if armed { ButtonTone::DangerSolid } else { ButtonTone::Danger },
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if this.confirm_secret.as_deref() != Some(confirm_key.as_str()) {
+                                    this.confirm_secret = Some(confirm_key.clone());
+                                    this.arm_confirm_timer(cx);
+                                    return cx.notify();
+                                }
+                                this.confirm_secret = None;
+                                this.confirm_task = None;
+                                this.json_note = match this.store.update(cx, |s, cx| s.clear_preserved_secret(&key, cx)) {
+                                    Ok(()) => format!("Reset {} to default.", crate::store::preserved_label(&key)),
+                                    Err(e) => format!("Failed to reset setting: {e}"),
+                                };
+                                cx.notify();
+                            })),
+                        )
+                }))
+                .when(!self.json_note.is_empty(), |d| d.child(note_line(&self.json_note)));
+            sections.insert(0, section("Attention required", "", one(json_card)));
+        } else if !self.json_note.is_empty() {
+            sections.insert(0, section("Attention required", "", one(div().py(u(10.)).child(note_line(&self.json_note)))));
+        }
+        sections
+    }
+
+}

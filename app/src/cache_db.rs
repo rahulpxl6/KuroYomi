@@ -196,6 +196,23 @@ pub fn checkpoint_and_close() {
     }
 }
 
+/// Clears rebuildable metadata cache tables (`repo_exts`, `anilist_recs`) without dropping
+/// `pages`/`covers` disk-LRU tracking, then incrementally vacuums and truncates the WAL.
+pub fn clear_index_caches() -> Result<(usize, usize), String> {
+    let guard = CONN.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(conn) = guard.as_ref() else {
+        return Err("Cache database is not open.".into());
+    };
+    let repo_rows = conn
+        .execute("DELETE FROM repo_exts", [])
+        .map_err(|e| format!("Failed clearing repo index cache: {e}"))?;
+    let rec_rows = conn
+        .execute("DELETE FROM anilist_recs", [])
+        .map_err(|e| format!("Failed clearing recommendation cache: {e}"))?;
+    let _ = conn.execute_batch("PRAGMA incremental_vacuum; PRAGMA wal_checkpoint(TRUNCATE);");
+    Ok((repo_rows, rec_rows))
+}
+
 /// An empty cache database in memory, for tests.
 #[cfg(test)]
 pub fn memory() -> Connection {

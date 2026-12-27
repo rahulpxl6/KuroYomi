@@ -1,0 +1,226 @@
+use super::super::primitives::*;
+use super::super::schema;
+use super::super::*;
+
+impl Settings {
+    // -------------------------------------------------------------------------
+    // Page 5: Tracking
+    // -------------------------------------------------------------------------
+    pub(in crate::settings) fn page_tracking(&mut self, cx: &mut Context<Self>) -> Vec<gpui::Div> {
+        let prefs = self.store.read(cx).prefs().clone();
+        let trackers: Vec<AnyElement> = crate::track::TRACKERS
+            .into_iter()
+            .filter(|t| crate::track::configured(*t))
+            .map(|tracker| {
+                let user = self.store.read(cx).login(tracker).map(|l| l.user.clone());
+                let waiting = self.signing_in == Some(tracker);
+                let (note, dot) = match &user {
+                    Some(name) => (format!("Signed in as {name}"), theme::success()),
+                    None if waiting && (crate::track::uses_password(tracker) || crate::track::uses_token(tracker)) => ("Signing in…".into(), theme::warning()),
+                    None if waiting => ("Waiting for the browser…".into(), theme::warning()),
+                    None => ("Not signed in".to_string(), theme::faint()),
+                };
+                let (plain, colour) = crate::track::icons(tracker);
+                let logo = match &user {
+                    Some(_) => img(colour).flex_none().size(u(34.)).rounded(u(8.)).into_any_element(),
+                    None if plain.ends_with(".svg") => tile(plain, 22.).into_any_element(),
+                    None => img(plain).flex_none().size(u(34.)).rounded(u(8.)).into_any_element(),
+                };
+                let button = match user {
+                    Some(_) => ui::action_button_compact(("tracker-out", tracker as usize), "Sign out", ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
+                        let old = this.store.read(cx).login(tracker).cloned();
+                        this.store.update(cx, |s, cx| s.set_login(tracker, None, cx));
+                        if let Some(login) = old {
+                            std::thread::spawn(move || crate::track::revoke(tracker, &login));
+                        }
+                    })),
+                    None => ui::action_button_compact(("tracker-in", tracker as usize), "Sign in", ButtonTone::Primary).on_click(cx.listener(move |this, _, window, cx| {
+                        if crate::track::uses_password(tracker) {
+                            this.login_open = Some(tracker);
+                            this.track_note.clear();
+                            let hint = if tracker == crate::track::KITSU { "Email" } else { "Username" };
+                            this.login_user.update(cx, |i, cx| {
+                                i.placeholder = hint.into();
+                                i.focus(window, cx)
+                            });
+                            this.login_pass.update(cx, |i, _| i.placeholder = "Password".into());
+                            cx.notify();
+                        } else if crate::track::uses_token(tracker) {
+                            this.login_open = Some(tracker);
+                            this.track_note.clear();
+                            this.login_pass.update(cx, |i, cx| {
+                                i.placeholder = "Access / Bearer token".into();
+                                i.focus(window, cx)
+                            });
+                            cx.notify();
+                        } else {
+                            this.sign_in(tracker, cx)
+                        }
+                    })),
+                };
+                let form = (self.login_open == Some(tracker) && user.is_none()).then(|| {
+                    let is_token = crate::track::uses_token(tracker);
+                    let help = crate::track::token_help(tracker);
+                    div()
+                        .pb(u(12.))
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(u(8.))
+                        .when(!is_token, |d| d.child(div().flex_1().min_w(u(160.)).child(self.login_user.clone())))
+                        .child(div().flex_1().min_w(u(220.)).child(self.login_pass.clone()))
+                        .when_some(help, |d, (url, lbl)| {
+                            d.child(ui::action_button_compact(("tracker-help", tracker as usize), lbl, ButtonTone::Secondary).on_click(move |_, _, cx| cx.open_url(url)))
+                        })
+                        .child(ui::action_button_compact("tracker-submit", "Sign in", ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| this.password_sign_in(cx))))
+                        .child(ui::action_button_compact("tracker-cancel", "Cancel", ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                            this.login_open = None;
+                            cx.notify();
+                        })))
+                });
+                div()
+                    .w_full()
+                    .child(
+                        div()
+                            .py(u(12.))
+                            .flex()
+                            .items_center()
+                            .gap(u(12.))
+                            .child(logo)
+                            .child(label(crate::track::name(tracker), ""))
+                            .child(status(("tracker-status", tracker as usize), note, dot))
+                            .child(button),
+                    )
+                    .children(form)
+                    .into_any_element()
+            })
+            .collect();
+
+        let tracking = div()
+            .flex()
+            .flex_col()
+            .gap(u(10.))
+            .child(card(trackers))
+            .when(!self.track_note.is_empty(), |d| d.child(note_line(&self.track_note)));
+
+        let auto_link = self.toggle_row("alink-sw", "Auto-link tracker on add", "Open the tracking picker automatically when adding a new series to your library.", prefs.auto_link_tracker, |p, v| p.auto_link_tracker = v);
+        let track_mark = self.toggle_row("tmark-sw", "Update tracker when marked read", "Push chapter progress to linked trackers when marking chapters read manually.", prefs.track_on_mark_read, |p, v| p.track_on_mark_read = v);
+        let track_sync = self.toggle_row("ttwo-sw", "Two-way tracker sync", "Sync ahead progress from linked trackers into local read marks when refreshing.", prefs.track_two_way_sync, |p, v| p.track_two_way_sync = v);
+
+        let sh_kind = crate::selfhosted::ServerKind::from_key(&prefs.self_hosted_kind);
+        let selfhosted_card = div()
+            .w_full()
+            .py(u(14.))
+            .flex()
+            .flex_col()
+            .gap(u(10.))
+            .child(label("Self-hosted server (connection test preview)", "Preview connectivity test for Komga, Kavita, or Suwayomi-Server (credentials encrypted with Windows DPAPI). Full browsing and progress sync are not built yet."))
+            .child(
+                choice_group(
+                    [crate::selfhosted::ServerKind::Komga, crate::selfhosted::ServerKind::Kavita, crate::selfhosted::ServerKind::Suwayomi]
+                        .into_iter()
+                        .map(|k| {
+                            let store = self.store.clone();
+                            choice_item(SharedString::from(format!("sh-kind-{}", k.key())), k.label(), sh_kind == k)
+                                .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.self_hosted_kind = k.key().into())))
+                                .into_any_element()
+                        })
+                        .collect(),
+                ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(u(8.))
+                    .child(div().w(u(260.)).max_w_full().child(self.sh_url_input.clone()))
+                    .child(div().w(u(185.)).max_w_full().child(self.sh_user_input.clone()))
+                    .child(div().w(u(210.)).max_w_full().child(self.sh_key_input.clone()))
+                    .child(ui::action_button("sh-test", "Test connection", ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
+                        this.test_self_hosted(cx);
+                    }))),
+            )
+            .when(insecure_http_url(&self.sh_url_input.read(cx).text), |d| {
+                d.child(self.insecure_http_banner(
+                    "sh-allow-http",
+                    "Warning: plain http:// sends credentials unencrypted outside localhost (blocked until opted in).",
+                    prefs.allow_insecure_http,
+                    cx,
+                ))
+            })
+            .when(!self.sh_note.is_empty(), |d| d.child(note_line(&self.sh_note)));
+
+        let mangadex_auth = div()
+            .w_full()
+            .py(u(14.))
+            .flex()
+            .flex_col()
+            .gap(u(8.))
+            .child(label("MangaDex auto-renew auth", "Optional personal OAuth refresh token auto-renewed at launch and before expiry (encrypted with DPAPI)."))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(u(8.))
+                    .child(div().flex_1().min_w(u(260.)).child(self.md_rt_input.clone()))
+                    .child(ui::action_button_compact("md-renew-btn", "Renew now", ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                        this.flush_pending_inputs(cx);
+                        let Some(_md_guard) = crate::track::try_begin_mangadex_renew(crate::store::now_ms(), false) else {
+                            this.md_note = "A MangaDex token renewal is already running.".into();
+                            cx.notify();
+                            return;
+                        };
+                        let rt = this.store.read(cx).prefs().mangadex_refresh_token.clone();
+                        let rt_sent = rt.clone();
+                        this.md_note = "Renewing…".into();
+                        cx.notify();
+                        this.md_renew_task = Some(cx.spawn(async move |this, cx| {
+                            let _guard = _md_guard;
+                            let res = cx.background_executor().spawn(async move { crate::track::refresh_mangadex_auth(&rt) }).await;
+                            let _ = this.update(cx, |this, cx| {
+                                this.md_renew_task = None;
+                                match res {
+                                    Ok((access, new_rt, expires_at)) => {
+                                        if this.store.read(cx).prefs().mangadex_refresh_token != rt_sent {
+                                            this.md_note = "Refresh token changed while renewing; ignored stale response.".into();
+                                        } else {
+                                            this.store.update(cx, |s, cx| {
+                                                s.edit_prefs(cx, |p| {
+                                                    p.mangadex_refresh_token = new_rt.clone();
+                                                    p.mangadex_access_token = access;
+                                                    p.mangadex_token_expires_at = expires_at;
+                                                })
+                                            });
+                                            if !this.md_rt_input.read(cx).is_composing() {
+                                                this.last_md_rt = new_rt.clone();
+                                                this.md_rt_input.update(cx, |i, cx| i.set_text(new_rt, cx));
+                                            }
+                                            cx.emit(SettingsEvent::ApplyNetwork);
+                                            let mins = ((expires_at - crate::store::now_ms()).max(0)) / 60_000;
+                                            this.md_note = format!("MangaDex token renewed (expires in ~{mins}m).");
+                                        }
+                                    }
+                                    Err(e) => this.md_note = e,
+                                }
+                                cx.notify();
+                            });
+                        }));
+                    }))),
+            )
+            .when(!self.md_note.is_empty(), |d| d.child(note_line(&self.md_note)));
+
+        vec![
+            section("Tracking services", format!("Link a series from its page under Tracking. Chapters read in {} sync automatically.", ui::APP_NAME), self.tracked_row(schema::ids::TRK_SERVICES, tracking)),
+            section("Sync behaviour", "", many(vec![
+                self.tracked_row(schema::ids::TRK_AUTO_LINK, auto_link),
+                self.tracked_row(schema::ids::TRK_MARK_READ, track_mark),
+                self.tracked_row(schema::ids::TRK_TWO_WAY, track_sync),
+            ])),
+            section("Enhanced self-hosted tracking (preview)", "Connection test preview only — full Komga, Kavita, and Suwayomi-Server clients are not implemented yet.", one(self.tracked_row(schema::ids::TRK_SELF_HOSTED, selfhosted_card))),
+            section("Source accounts", "", one(self.tracked_row(schema::ids::TRK_MANGADEX_RT, mangadex_auth))),
+        ]
+    }
+
+}

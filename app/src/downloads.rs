@@ -457,6 +457,61 @@ pub fn clear_scratch() {
     let _ = std::fs::remove_dir_all(extract_root());
 }
 
+/// Removes downloaded series folders discovered under `downloads::dir()`, empty source dirs,
+/// and unpacked scratch files. Returns `(removed_series, failed_series)`.
+pub fn clear_all() -> (usize, usize) {
+    let Some(root) = dir() else {
+        clear_scratch();
+        return (0, 0);
+    };
+    let (removed, failed) = clear_all_in(&root);
+    clear_scratch();
+    if removed > 0 {
+        DISK_GEN.fetch_add(1, Ordering::Relaxed);
+    }
+    (removed, failed)
+}
+
+/// Removes downloaded series folders (identified by `chapter_names` or `series.json`) under `root`
+/// and any source directories left empty, leaving unrelated top-level files untouched.
+pub fn clear_all_in(root: &Path) -> (usize, usize) {
+    let Ok(sources) = std::fs::read_dir(root) else {
+        return (0, 0);
+    };
+    let mut removed = 0usize;
+    let mut failed = 0usize;
+    for src_entry in sources.flatten() {
+        let src = src_entry.path();
+        if !src.is_dir() {
+            continue;
+        }
+        let Ok(children) = std::fs::read_dir(&src) else {
+            continue;
+        };
+        let mut touched = false;
+        for ch_entry in children.flatten() {
+            let series = ch_entry.path();
+            if !series.is_dir() {
+                continue;
+            }
+            if !chapter_names(&series).is_empty() || series.join(SIDECAR).is_file() {
+                touched = true;
+                match std::fs::remove_dir_all(&series) {
+                    Ok(()) => removed += 1,
+                    Err(e) => {
+                        tracing::warn!(target: "downloads", "failed removing {}: {e}", series.display());
+                        failed += 1;
+                    }
+                }
+            }
+        }
+        if touched {
+            let _ = std::fs::remove_dir(&src);
+        }
+    }
+    (removed, failed)
+}
+
 #[derive(Clone)]
 pub struct Job {
     pub source: Source,
