@@ -338,6 +338,7 @@ pub struct Settings {
     confirm_maint: Option<&'static str>,
     confirm_del_cat: Option<i64>,
     confirm_del_theme: Option<String>,
+    confirm_design_reset: bool,
     confirm_secret: Option<String>,
     confirm_bucket: Option<storage::StorageBucket>,
     confirm_task: Option<Task<()>>,
@@ -375,6 +376,16 @@ pub struct Settings {
     custom_import: Entity<TextInput>,
     custom_light: bool,
     custom_note: String,
+    design_studio_open: bool,
+    design_group: crate::design::FamilyGroup,
+    design_show_all: bool,
+    design_preview_palette: &'static str,
+    design_search: Entity<TextInput>,
+    design_search_query: String,
+    design_import_open: bool,
+    design_import: Entity<TextInput>,
+    design_note: String,
+    design_note_is_err: bool,
     pin_input: Entity<TextInput>,
     pin_note: String,
     hello_status: Option<crate::security::HelloAvailability>,
@@ -619,6 +630,28 @@ impl Settings {
             if matches!(ev, InputEvent::Submit) { this.import_custom_theme(cx); }
         }).detach();
 
+        let design_search = cx.new(|cx| {
+            let mut t = TextInput::new("Search 22 families, edges, or overrides…", cx);
+            t.compact = true;
+            t
+        });
+        cx.observe(&design_search, |this, input, cx| {
+            let q = input.read(cx).text.trim().to_lowercase();
+            if q != this.design_search_query {
+                this.design_search_query = q;
+                cx.notify();
+            }
+        })
+        .detach();
+        let design_import = plain("Paste Design Studio JSON…", "", cx);
+        cx.subscribe(&design_import, |this, _, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Submit) {
+                let raw = this.design_import.read(cx).text.clone();
+                this.import_design_json(&raw, cx);
+            }
+        })
+        .detach();
+
         let pin_input = plain("Enter PIN", "", cx);
         pin_input.update(cx, |i, _| i.secret = true);
         cx.subscribe(&pin_input, |this, _, ev: &InputEvent, cx| {
@@ -758,6 +791,7 @@ impl Settings {
             confirm_maint: None,
             confirm_del_cat: None,
             confirm_del_theme: None,
+            confirm_design_reset: false,
             confirm_secret: None,
             confirm_bucket: None,
             confirm_task: None,
@@ -795,6 +829,16 @@ impl Settings {
             custom_import,
             custom_light: false,
             custom_note: String::new(),
+            design_studio_open: false,
+            design_group: crate::design::FamilyGroup::Foundation,
+            design_show_all: false,
+            design_preview_palette: "",
+            design_search,
+            design_search_query: String::new(),
+            design_import_open: false,
+            design_import,
+            design_note: String::new(),
+            design_note_is_err: false,
             pin_input,
             pin_note: String::new(),
             hello_status: None,
@@ -1035,6 +1079,7 @@ impl Settings {
         self.confirm_maint = None;
         self.confirm_del_cat = None;
         self.confirm_del_theme = None;
+        self.confirm_design_reset = false;
         self.confirm_secret = None;
         self.confirm_bucket = None;
         self.revoke_armed = None;
@@ -1103,6 +1148,7 @@ impl Settings {
     fn go_to(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
         self.flush_pending_inputs(cx);
         self.page = page;
+        self.design_studio_open = false;
         self.clear_confirms();
         self.highlight_row = None;
         self.highlight_task = None;
@@ -1147,6 +1193,16 @@ impl Settings {
             }
         }
         self.page = entry.page;
+        self.design_studio_open = matches!(
+            target,
+            schema::ids::APP_DESIGN_EDGE
+                | schema::ids::APP_DESIGN_FAMILIES
+                | schema::ids::APP_DESIGN_OVERRIDES
+        );
+        if self.design_studio_open && !self.design_search_query.is_empty() {
+            self.design_search_query.clear();
+            self.design_search.update(cx, |i, cx| i.clear(cx));
+        }
         self.clear_confirms();
         self.search_query.clear();
         self.search.update(cx, |s, cx| s.clear(cx));
@@ -2171,6 +2227,45 @@ impl Render for Settings {
                         .child(div().text_size(u(13.5)).text_color(rgb(theme::muted())).child("Click any match to scroll straight to it, or use a mode pill to switch & jump.")),
                 )
                 .child(body)
+        } else if self.page == SettingsPage::Appearance && self.design_studio_open {
+            let sections = self.page_design_studio(window, cx);
+            div()
+                .w_full()
+                .max_w(u(980.))
+                .flex()
+                .flex_col()
+                .gap(u(22.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(u(6.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .justify_between()
+                                .gap(u(10.))
+                                .child(ui::page_header("Design Studio", "設計"))
+                                .child(
+                                    ui::action_button_compact("design-back-appearance", "Back to Appearance", ButtonTone::Secondary)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.design_studio_open = false;
+                                            this.clear_confirms();
+                                            this.scroll = Default::default();
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(u(13.5))
+                                .text_color(rgb(theme::muted()))
+                                .child("Live-customize V1–V6 edge treatments, all 22 component families, and 11 fine overrides. Changes apply instantly across every window."),
+                        ),
+                )
+                .children(sections)
         } else {
             let pg = self.page;
             let sections = match pg {
@@ -2244,6 +2339,8 @@ impl Render for Settings {
                 )
         });
 
+        let show_design_float =
+            q.is_empty() && self.page == SettingsPage::Appearance && self.design_studio_open;
         div()
             .size_full()
             .flex()
@@ -2251,6 +2348,7 @@ impl Render for Settings {
             .child(menu)
             .child(
                 div()
+                    .relative()
                     .flex_1()
                     .min_w_0()
                     .h_full()
@@ -2266,11 +2364,12 @@ impl Render for Settings {
                             .pl(u(28.))
                             .pr(u(PAD))
                             .pt(u(26.))
-                            .pb(u(48.))
+                            .pb(u(if show_design_float { 88. } else { 48. }))
                             .children(health_banner)
                             .child(content),
                     )
-                    .child(crate::scrollbar("settings-scroll", self.scroll.clone())),
+                    .child(crate::scrollbar("settings-scroll", self.scroll.clone()))
+                    .when(show_design_float, |d| d.child(self.design_studio_floating_bar(cx))),
             )
     }
 }

@@ -1,4 +1,5 @@
 mod appearance;
+mod design_studio;
 mod library;
 mod reader;
 mod downloads;

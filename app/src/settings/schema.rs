@@ -12,6 +12,10 @@ pub(crate) mod ids {
     pub(crate) const APP_PURE_BLACK: &str = "app-pure-black";
     pub(crate) const APP_ACCENT: &str = "app-accent";
     pub(crate) const APP_CUSTOM_THEME: &str = "app-custom-theme";
+    pub(crate) const APP_DESIGN_STUDIO: &str = "app-design-studio";
+    pub(crate) const APP_DESIGN_EDGE: &str = "app-design-edge";
+    pub(crate) const APP_DESIGN_FAMILIES: &str = "app-design-families";
+    pub(crate) const APP_DESIGN_OVERRIDES: &str = "app-design-overrides";
     pub(crate) const APP_LOGO_STYLE: &str = "app-logo-style";
     pub(crate) const APP_LOGO_GLYPH: &str = "app-logo-glyph";
     pub(crate) const APP_LOGO_MODE: &str = "app-logo-mode";
@@ -278,6 +282,10 @@ pub(crate) const SETTINGS_SCHEMA: &[SettingEntry] = &[
     SettingEntry { id: "app-pure-black", anchor: ids::APP_PURE_BLACK, page: SettingsPage::Appearance, section: "Theme & colours", title: "Pure black dark mode", keywords: "amoled oled true black overlay", condition: SettingCondition::Always },
     SettingEntry { id: "app-accent", anchor: ids::APP_ACCENT, page: SettingsPage::Appearance, section: "Theme & colours", title: "Accent colour", keywords: "highlight preset swatch color", condition: SettingCondition::Always },
     SettingEntry { id: "app-custom-theme", anchor: ids::APP_CUSTOM_THEME, page: SettingsPage::Appearance, section: "Theme & colours", title: "Custom theme creator", keywords: "json import export colors hex", condition: SettingCondition::Always },
+    SettingEntry { id: "app-design-studio", anchor: ids::APP_DESIGN_STUDIO, page: SettingsPage::Appearance, section: "Design Studio", title: "Design Studio", keywords: "customize layout studio live preview variants 22 families json", condition: SettingCondition::Always },
+    SettingEntry { id: "app-design-edge", anchor: ids::APP_DESIGN_EDGE, page: SettingsPage::Appearance, section: "Design Studio", title: "Edge & surface style", keywords: "v1 v2 v3 v4 v5 v6 pure tinted wash neutral hairline solid fill elevated dot soft glow rim top specular border", condition: SettingCondition::Always },
+    SettingEntry { id: "app-design-families", anchor: ids::APP_DESIGN_FAMILIES, page: SettingsPage::Appearance, section: "Design Studio", title: "Component family variants", keywords: "tokens chrome sidebar headers buttons toggles navcontrols inputs palette cards updates series panel rows settings bulk undo modals stats reader filters extensions trackers app lock variant", condition: SettingCondition::Always },
+    SettingEntry { id: "app-design-overrides", anchor: ids::APP_DESIGN_OVERRIDES, page: SettingsPage::Appearance, section: "Design Studio", title: "Design overrides & ClearType", keywords: "radius scale square hero cta badge shape sidebar counter density compact spacious stealth filter summary filmstrip grayscale cleartype aa", condition: SettingCondition::Always },
     SettingEntry { id: "app-logo-style", anchor: ids::APP_LOGO_STYLE, page: SettingsPage::Appearance, section: "KuroYomi Logo Studio", title: "KuroYomi Logo Studio — design style", keywords: "app icon logo gen brush neon panel eclipse glass hanko cyber peel violet bloom signature rim obsidian flat manga glyph transparent", condition: SettingCondition::Always },
     SettingEntry { id: "app-logo-glyph", anchor: ids::APP_LOGO_GLYPH, page: SettingsPage::Appearance, section: "KuroYomi Logo Studio", title: "KuroYomi Logo Studio — kanji mark", keywords: "kanji mark glyph surprise random icon", condition: SettingCondition::Always },
     SettingEntry { id: "app-logo-mode", anchor: ids::APP_LOGO_MODE, page: SettingsPage::Appearance, section: "KuroYomi Logo Studio", title: "Icon surface", keywords: "transparent glyph auto framed obsidian true black crisp pearl light dark amoled taskbar titlebar", condition: SettingCondition::Always },
@@ -476,19 +484,19 @@ mod tests {
     use super::*;
     use std::collections::{BTreeMap, BTreeSet};
 
-    fn page_file_for(page: SettingsPage) -> &'static str {
+    fn page_files_for(page: SettingsPage) -> &'static [&'static str] {
         match page {
-            SettingsPage::Appearance => "appearance.rs",
-            SettingsPage::Library => "library.rs",
-            SettingsPage::Reader => "reader.rs",
-            SettingsPage::Downloads => "downloads.rs",
-            SettingsPage::Tracking => "tracking.rs",
-            SettingsPage::Connections => "connections.rs",
-            SettingsPage::Browse => "browse.rs",
-            SettingsPage::DataStorage => "data.rs",
-            SettingsPage::Security => "security.rs",
-            SettingsPage::Advanced => "advanced.rs",
-            SettingsPage::About => "about.rs",
+            SettingsPage::Appearance => &["appearance.rs", "design_studio.rs"],
+            SettingsPage::Library => &["library.rs"],
+            SettingsPage::Reader => &["reader.rs"],
+            SettingsPage::Downloads => &["downloads.rs"],
+            SettingsPage::Tracking => &["tracking.rs"],
+            SettingsPage::Connections => &["connections.rs"],
+            SettingsPage::Browse => &["browse.rs"],
+            SettingsPage::DataStorage => &["data.rs"],
+            SettingsPage::Security => &["security.rs"],
+            SettingsPage::Advanced => &["advanced.rs"],
+            SettingsPage::About => &["about.rs"],
         }
     }
 
@@ -515,6 +523,10 @@ mod tests {
             ids::APP_PURE_BLACK => "APP_PURE_BLACK",
             ids::APP_ACCENT => "APP_ACCENT",
             ids::APP_CUSTOM_THEME => "APP_CUSTOM_THEME",
+            ids::APP_DESIGN_STUDIO => "APP_DESIGN_STUDIO",
+            ids::APP_DESIGN_EDGE => "APP_DESIGN_EDGE",
+            ids::APP_DESIGN_FAMILIES => "APP_DESIGN_FAMILIES",
+            ids::APP_DESIGN_OVERRIDES => "APP_DESIGN_OVERRIDES",
             ids::APP_LOGO_STYLE => "APP_LOGO_STYLE",
             ids::APP_LOGO_GLYPH => "APP_LOGO_GLYPH",
             ids::APP_LOGO_MODE => "APP_LOGO_MODE",
@@ -682,10 +694,13 @@ mod tests {
 
         let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/settings/pages");
         for pg in SettingsPage::ALL {
-            let file = page_file_for(pg);
-            let src = std::fs::read_to_string(base.join(file))
-                .unwrap_or_else(|e| panic!("missing {file}: {e}"));
-            let rendered = extract_schema_id_refs(&src);
+            let files = page_files_for(pg);
+            let mut rendered = BTreeSet::new();
+            for file in files {
+                let src = std::fs::read_to_string(base.join(file))
+                    .unwrap_or_else(|e| panic!("missing {file}: {e}"));
+                rendered.extend(extract_schema_id_refs(&src));
+            }
             let expected: BTreeSet<String> = expected_by_page
                 .get(&(pg as usize))
                 .expect("page must have schema entries")
@@ -694,7 +709,7 @@ mod tests {
                 .collect();
             assert_eq!(
                 rendered, expected,
-                "schema anchor mismatch in {file}: rendered={rendered:?}, expected={expected:?}"
+                "schema anchor mismatch in {files:?}: rendered={rendered:?}, expected={expected:?}"
             );
         }
     }

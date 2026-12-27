@@ -666,6 +666,12 @@ pub fn apply(theme_id: &str, accent_id: &str) {
     *SNAPSHOT.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(snap);
 }
 
+/// Builds a read-only `ThemeSnapshot` for live previews without mutating the active app theme.
+pub fn preview_snapshot(theme_id: &str, accent_id: &str, pure_black: bool) -> ThemeSnapshot {
+    let custom = CUSTOM_THEMES.read().unwrap_or_else(|e| e.into_inner()).iter().find(|c| c.id.eq_ignore_ascii_case(theme_id)).cloned();
+    build_snapshot(find(theme_id), custom.as_ref(), accent_id, pure_black)
+}
+
 pub fn snapshot() -> Arc<ThemeSnapshot> {
     Arc::clone(&SNAPSHOT.read().unwrap_or_else(|e| e.into_inner()))
 }

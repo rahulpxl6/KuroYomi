@@ -1088,6 +1088,72 @@ impl Settings {
             ]),
         );
 
+        let design_spec = design::current();
+        let design_custom = design_spec.customized_count();
+        let design_pill_text = if design_custom == 0 {
+            "22/22 set · Default".to_string()
+        } else {
+            format!("22/22 set · {design_custom} customized")
+        };
+        let design_card = div()
+            .w_full()
+            .py(u(14.))
+            .flex()
+            .flex_col()
+            .gap(u(10.))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(u(10.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(u(220.))
+                            .flex()
+                            .flex_col()
+                            .gap(u(4.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(u(8.))
+                                    .child(
+                                        div()
+                                            .text_size(u(14.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child("Design Studio"),
+                                    )
+                                    .child(ui::status_pill(
+                                        design_pill_text,
+                                        if design_custom == 0 { ui::StatusTone::Neutral } else { ui::StatusTone::Accent },
+                                    ))
+                                    .child(ui::status_pill(
+                                        format!("{} {}", design_spec.edge_style.code(), design_spec.edge_style.label()),
+                                        ui::StatusTone::Info,
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .text_size(u(12.5))
+                                    .text_color(rgb(theme::muted()))
+                                    .child("Live-customize V1–V6 edges, all 22 component families, and 11 fine overrides with instant previews and JSON import/export."),
+                            ),
+                    )
+                    .child(
+                        ui::action_button_compact("open-design-studio", "Open Design Studio", ButtonTone::Primary)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.design_studio_open = true;
+                                this.scroll = Default::default();
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .when_some(design::last_error(), |d, msg| d.child(warn_line(&msg)));
+
         vec![
             section("Theme & colours", "", many(vec![
                 self.tracked_row(schema::ids::APP_THEME, theme_picker),
@@ -1095,6 +1161,7 @@ impl Settings {
                 self.tracked_row(schema::ids::APP_ACCENT, accent_picker),
                 self.tracked_row(schema::ids::APP_CUSTOM_THEME, custom_editor),
             ])),
+            section("Design Studio", "Fine-tune geometry, edge rules, and all 22 UI families live without restarting.", one(self.tracked_row(schema::ids::APP_DESIGN_STUDIO, design_card))),
             section("KuroYomi Logo Studio", "Mix 12 HD icon designs with 24 Japanese kanji marks — updates sidebar, About, App Lock, and taskbar live.", many(vec![
                 icon_cards,
                 self.tracked_row(schema::ids::APP_LOGO_MODE, mode_row),
