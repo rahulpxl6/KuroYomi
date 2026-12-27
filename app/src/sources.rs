@@ -152,13 +152,19 @@ impl SourcesView {
         });
         let migrate_search = cx.new(|cx| TextInput::new("Filter series…", cx));
         let subs = vec![
-            cx.subscribe(&search, |this, input, _: &InputEvent, cx| {
-                this.query = input.read(cx).text.trim().to_lowercase();
-                cx.notify();
+            cx.observe(&search, |this, input, cx| {
+                let next = input.read(cx).text.trim().to_lowercase();
+                if next != this.query {
+                    this.query = next;
+                    cx.notify();
+                }
             }),
-            cx.subscribe(&filter_search, |this, input, _: &InputEvent, cx| {
-                this.filter_query = input.read(cx).text.trim().to_lowercase();
-                cx.notify();
+            cx.observe(&filter_search, |this, input, cx| {
+                let next = input.read(cx).text.trim().to_lowercase();
+                if next != this.filter_query {
+                    this.filter_query = next;
+                    cx.notify();
+                }
             }),
             cx.subscribe(&source_cat_input, |this, input, _: &InputEvent, cx| {
                 let name = input.read(cx).text.trim().to_string();
@@ -173,10 +179,13 @@ impl SourcesView {
                     cx.notify();
                 }
             }),
-            cx.subscribe(&migrate_search, |this, input, _: &InputEvent, cx| {
-                this.migrate_query = input.read(cx).text.trim().to_lowercase();
-                this.migrate_last_idx = None;
-                cx.notify();
+            cx.observe(&migrate_search, |this, input, cx| {
+                let next = input.read(cx).text.trim().to_lowercase();
+                if next != this.migrate_query {
+                    this.migrate_query = next;
+                    this.migrate_last_idx = None;
+                    cx.notify();
+                }
             }),
             cx.observe(&registry, |_, _, cx| cx.notify()),
             cx.observe(&store, |this, store, cx| {
@@ -231,6 +240,7 @@ impl SourcesView {
             self.migrate_selected.clear();
             self.migrate_last_idx = None;
             self.migrate_query.clear();
+            self.migrate_search.update(cx, |t, cx| t.set_text(String::new(), cx));
             self.scroll.set_offset(Default::default());
             cx.notify();
         }
@@ -895,7 +905,7 @@ impl SourcesView {
                     .child(div().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(theme::muted())).child(format!("{total} series")))
                     .when(sel_count > 0, |d| d.child(ui::badge_count(format!("{sel_count} selected"), true)))
                     .child(div().ml_auto().flex().flex_wrap().items_center().gap(u(8.))
-                        .child(div().w(u(220.)).child(self.migrate_search.clone()))
+                        .child(div().w(u(220.)).max_w_full().child(self.migrate_search.clone()))
                         .child(ui::action_button("mig-sel-all", if all_selected { "Select none" } else { "Select all" }, ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
                             if all_selected {
                                 for u_str in &vis_for_all {
@@ -1082,7 +1092,7 @@ impl SourcesView {
                     .flex_wrap()
                     .items_center()
                     .gap(u(10.))
-                    .child(div().flex_1().min_w(u(200.)).max_w(u(360.)).child(self.search.clone()))
+                    .child(div().flex_1().min_w(u(160.)).max_w(u(360.)).child(self.search.clone()))
                     .child(ui::filter_chip("mig-missing", "Missing only", self.missing_only).on_click(cx.listener(|this, _, _, cx| {
                         this.missing_only = !this.missing_only;
                         cx.notify();
@@ -1218,7 +1228,7 @@ impl Render for SourcesView {
                     .flex_wrap()
                     .items_center()
                     .gap(u(10.))
-                    .child(div().flex_1().min_w(u(200.)).max_w(u(360.)).child(self.search.clone()))
+                    .child(div().flex_1().min_w(u(160.)).max_w(u(360.)).child(self.search.clone()))
                     .child(small_button("src-filter-btn", "Sources filter", self.filter_open).on_click(cx.listener(|this, _, _, cx| {
                         this.filter_open = true;
                         cx.notify();

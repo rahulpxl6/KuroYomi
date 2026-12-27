@@ -44,17 +44,22 @@ struct PendingAdd {
     matches: Vec<Duplicate>,
 }
 
+use std::time::Instant;
+
 pub struct SeriesMenu {
     pending: Option<PendingAdd>,
     store: Entity<Store>,
     open: Option<(Target, Point<Pixels>)>,
     menu_categories: bool,
-    /// "Delete all chapters" takes a second click
-    confirm_delete: bool,
+    /// "Delete all chapters" takes a second click within `ui::CONFIRM_FOR`.
+    confirm_delete: Option<Instant>,
+    confirm_task: Option<gpui::Task<()>>,
     categories_scroll: ScrollHandle,
+    duplicate_scroll: ScrollHandle,
     /// Where the Categories row and its list were last drawn
     categories_row: Rc<Cell<Bounds<Pixels>>>,
     categories_list: Rc<Cell<Bounds<Pixels>>>,
+    submenu_anchor: Option<Point<Pixels>>,
     _sub: Subscription,
 }
 
@@ -73,10 +78,13 @@ pub fn init(store: Entity<Store>, cx: &mut App) -> Entity<SeriesMenu> {
         pending: None,
         open: None,
         menu_categories: false,
-        confirm_delete: false,
+        confirm_delete: None,
+        confirm_task: None,
         categories_scroll: ScrollHandle::new(),
+        duplicate_scroll: ScrollHandle::new(),
         categories_row: Default::default(),
         categories_list: Default::default(),
+        submenu_anchor: None,
     });
     cx.set_global(Shared(menu.clone()));
     menu
@@ -86,7 +94,9 @@ pub fn show(source: Source, manga: Value, local: Option<Vec<Value>>, at: Point<P
     cx.global::<Shared>().0.clone().update(cx, |m, cx| {
         m.open = Some((Target { source, manga, local }, at));
         m.menu_categories = false;
-        m.confirm_delete = false;
+        m.submenu_anchor = None;
+        m.confirm_delete = None;
+        m.confirm_task = None;
         m.categories_scroll = ScrollHandle::new();
         cx.notify();
     });
@@ -106,7 +116,37 @@ impl SeriesMenu {
     pub fn close(&mut self, cx: &mut Context<Self>) {
         self.pending = None;
         self.open = None;
+        self.menu_categories = false;
+        self.submenu_anchor = None;
+        self.confirm_delete = None;
+        self.confirm_task = None;
         cx.notify();
+    }
+
+    fn check_submenu_leave(&mut self, pos: Point<Pixels>, pressed: Option<gpui::MouseButton>, cx: &mut Context<Self>) {
+        if !self.menu_categories || pressed.is_some() {
+            return;
+        }
+        let row = self.categories_row.get();
+        let list = self.categories_list.get();
+        let row_rect = (
+            f32::from(row.origin.x),
+            f32::from(row.origin.y),
+            f32::from(row.size.width),
+            f32::from(row.size.height),
+        );
+        let list_rect = (
+            f32::from(list.origin.x),
+            f32::from(list.origin.y),
+            f32::from(list.size.width),
+            f32::from(list.size.height),
+        );
+        let anchor = self.submenu_anchor.map(|p| (f32::from(p.x), f32::from(p.y)));
+        if !in_submenu_grace_zone((f32::from(pos.x), f32::from(pos.y)), row_rect, list_rect, anchor, 7. * crate::zoom()) {
+            self.menu_categories = false;
+            self.submenu_anchor = None;
+            cx.notify();
+        }
     }
 
     /// Changes the series' record, creating it if needed
@@ -139,6 +179,7 @@ impl SeriesMenu {
         if matches.is_empty() {
             self.add_confirmed(target, detail, cx);
         } else {
+            self.duplicate_scroll = ScrollHandle::new();
             self.pending = Some(PendingAdd { target, detail, matches });
             cx.notify();
         }
@@ -244,27 +285,43 @@ impl SeriesMenu {
     }
 }
 
-/// Watches the whole window, since the pointer can leave the Categories row and its list for anywhere
-fn on_leave(row: Rc<Cell<Bounds<Pixels>>>, list: Rc<Cell<Bounds<Pixels>>>, menu: Entity<SeriesMenu>) -> impl IntoElement {
-    gpui::canvas(|_, _, _| {}, move |_, _, window, _| {
-        window.on_mouse_event(move |ev: &gpui::MouseMoveEvent, phase, _, cx| {
-            // A held button means the list's scrollbar is being dragged
-            if phase != gpui::DispatchPhase::Bubble || ev.pressed_button.is_some() {
-                return;
-            }
-            // Widened to cover the gap between the row and the list
-            let (mut row, bridge) = (row.get(), px(7. * crate::zoom()));
-            row.origin.x -= bridge;
-            row.size.width += bridge * 2.;
-            if !row.contains(&ev.position) && !list.get().contains(&ev.position) {
-                menu.update(cx, |m, cx| {
-                    m.menu_categories = false;
-                    cx.notify();
-                });
-            }
-        });
-    })
-    .absolute()
+fn point_in_triangle(p: (f32, f32), a: (f32, f32), b: (f32, f32), c: (f32, f32)) -> bool {
+    let cross = |o: (f32, f32), u: (f32, f32), v: (f32, f32)| (u.0 - o.0) * (v.1 - o.1) - (u.1 - o.1) * (v.0 - o.0);
+    let d1 = cross(p, a, b);
+    let d2 = cross(p, b, c);
+    let d3 = cross(p, c, a);
+    let has_neg = d1 < 0. || d2 < 0. || d3 < 0.;
+    let has_pos = d1 > 0. || d2 > 0. || d3 > 0.;
+    !(has_neg && has_pos)
+}
+
+fn rect_contains(rect: (f32, f32, f32, f32), p: (f32, f32)) -> bool {
+    let (x, y, w, h) = rect;
+    w > 0. && h > 0. && p.0 >= x && p.0 <= x + w && p.1 >= y && p.1 <= y + h
+}
+
+/// Keeps the Categories submenu open across the gap and diagonal travel triangle toward the list.
+fn in_submenu_grace_zone(
+    pos: (f32, f32),
+    row: (f32, f32, f32, f32),
+    list: (f32, f32, f32, f32),
+    anchor: Option<(f32, f32)>,
+    bridge: f32,
+) -> bool {
+    let bridged_row = (row.0 - bridge, row.1, row.2 + bridge * 2., row.3);
+    if rect_contains(bridged_row, pos) || rect_contains(list, pos) {
+        return true;
+    }
+    let Some(apex) = anchor else { return false };
+    if list.2 <= 0. || list.3 <= 0. {
+        return false;
+    }
+    let list_on_right = list.0 >= row.0;
+    let edge_x = if list_on_right { list.0 } else { list.0 + list.2 };
+    let pad_y = bridge.max(0.);
+    let top_corner = (edge_x, list.1 - pad_y);
+    let bot_corner = (edge_x, list.1 + list.3 + pad_y);
+    point_in_triangle(pos, apex, top_corner, bot_corner)
 }
 
 fn measure(into: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
@@ -356,7 +413,12 @@ impl SeriesMenu {
             .child(div().text_size(u(19.)).font_weight(gpui::FontWeight::SEMIBOLD).child("Possible duplicates"))
             .child(div().text_color(rgb(theme::muted())).line_clamp(2).child(format!("Adding {} from {}",
                 pending.target.manga["title"].as_str().unwrap_or("Untitled"), pending.target.source.name)))
-            .child(div().id("duplicate-list").max_h(u(240.)).overflow_y_scroll().children(rows))
+            .child(
+                div()
+                    .relative()
+                    .child(div().id("duplicate-list").track_scroll(&self.duplicate_scroll).max_h(u(240.)).overflow_y_scroll().pr(u(10.)).children(rows))
+                    .child(crate::scrollbar("menu-duplicates", self.duplicate_scroll.clone())),
+            )
             .child(div().flex().justify_end().gap(u(8.))
                 .child(ui::action_button("duplicate-cancel", "Cancel", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.close(cx))))
                 .child(ui::action_button("duplicate-add", "+ Add anyway", ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
@@ -386,7 +448,11 @@ impl SeriesMenu {
         let (all_read, all_unread) = (urls.clone(), urls);
         let on_disk = t.local.clone().unwrap_or_default();
         let read_on_disk: Vec<Value> = on_disk.iter().zip(&flags).filter(|(_, read)| **read).map(|(c, _)| c.clone()).collect();
-        let confirm = self.confirm_delete;
+        if self.confirm_delete.is_some_and(|t| t.elapsed() >= crate::ui::CONFIRM_FOR) {
+            self.confirm_delete = None;
+            self.confirm_task = None;
+        }
+        let confirm = self.confirm_delete.is_some();
         let item = |id: &'static str, label: &'static str, danger: bool| {
             ui::context_menu_item(id, None, label, None, danger)
         };
@@ -435,6 +501,9 @@ impl SeriesMenu {
                     cx.notify();
                 }
             }))
+            .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, _| {
+                this.submenu_anchor = Some(ev.position);
+            }))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.menu_categories = true;
                 cx.notify();
@@ -443,18 +512,23 @@ impl SeriesMenu {
         let list = (self.menu_categories && any_categories).then(|| {
             let (row, z) = (self.categories_row.get(), crate::zoom());
             let (width, edge) = (px(210. * z), px(5. * z));
+            let vp_h = f32::from(window.viewport_size().height);
+            let max_list_h = (vp_h - 24. * z).max(80.).min(280. * z);
             let right = row.origin.x + row.size.width + edge;
             let x = if right + width + px(8.) > window_width { row.origin.x - edge - width } else { right };
             let list = panel("category-menu-shell")
                 .relative()
                 .w(width)
                 .child(measure(self.categories_list.clone()))
-                .child(div().id("category-list").track_scroll(&self.categories_scroll).max_h(u(280.)).overflow_y_scroll().children(categories))
+                .child(div().id("category-list").track_scroll(&self.categories_scroll).max_h(px(max_list_h)).overflow_y_scroll().pr(u(10.)).children(categories))
                 .child(crate::scrollbar("menu-categories", self.categories_scroll.clone()));
             gpui::deferred(gpui::anchored().position(gpui::point(x, row.origin.y - edge)).snap_to_window_with_margin(u(8.)).child(list)).with_priority(3)
         });
         let menu = panel("series-actions")
             .w(u(230.))
+            .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
+                this.check_submenu_leave(ev.position, ev.pressed_button, cx);
+            }))
             .when(has_chapters, |d| {
                 d.child(item("resume", if started { "Continue reading" } else { "Start reading" }, false).on_click(cx.listener(|this, _, _, cx| this.resume(cx))))
             })
@@ -471,10 +545,22 @@ impl SeriesMenu {
                         d.child(item("delete-read", "Delete read chapters", true).on_click(cx.listener(move |this, _, _, cx| this.delete(&read_on_disk, cx))))
                     })
                     .child(item("delete-all", if confirm { "Click again to delete all" } else { "Delete all chapters" }, true).when(confirm, |d| d.bg(theme::wash_rgba(theme::danger()))).on_click(cx.listener(move |this, _, _, cx| {
-                        if this.confirm_delete {
+                        if this.confirm_delete.take().is_some_and(|t| t.elapsed() <= crate::ui::CONFIRM_FOR) {
+                            this.confirm_task = None;
                             this.delete(&on_disk, cx);
                         } else {
-                            this.confirm_delete = true;
+                            let armed = Instant::now();
+                            this.confirm_delete = Some(armed);
+                            this.confirm_task = Some(cx.spawn(async move |this, cx| {
+                                cx.background_executor().timer(crate::ui::CONFIRM_FOR).await;
+                                let _ = this.update(cx, |this, cx| {
+                                    if this.confirm_delete == Some(armed) {
+                                        this.confirm_delete = None;
+                                        this.confirm_task = None;
+                                        cx.notify();
+                                    }
+                                });
+                            }));
                             cx.notify();
                         }
                     })))
@@ -506,7 +592,43 @@ impl SeriesMenu {
                 }
             }));
         let menu = gpui::deferred(gpui::anchored().position(at).snap_to_window_with_margin(u(8.)).child(menu)).with_priority(2);
-        let watch = self.menu_categories.then(|| on_leave(self.categories_row.clone(), self.categories_list.clone(), cx.entity()));
+        let watch = (self.menu_categories && any_categories).then(|| {
+            gpui::deferred(
+                div()
+                    .id("menu-categories-watch")
+                    .absolute()
+                    .inset_0()
+                    .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
+                        this.check_submenu_leave(ev.position, ev.pressed_button, cx);
+                    })),
+            )
+            .with_priority(1)
+        });
         Some(div().absolute().child(menu).children(list).children(watch).into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{in_submenu_grace_zone, point_in_triangle};
+
+    #[test]
+    fn point_in_triangle_checks_interior_and_outside() {
+        assert!(point_in_triangle((5., 5.), (0., 0.), (10., 0.), (10., 10.)));
+        assert!(!point_in_triangle((2., 8.), (0., 0.), (10., 0.), (10., 10.)));
+    }
+
+    #[test]
+    fn grace_triangle_holds_submenu_open_for_diagonal_travel_on_either_side() {
+        let row = (100., 200., 200., 28.);
+        let right_list = (305., 195., 210., 180.);
+        assert!(in_submenu_grace_zone((280., 290.), row, right_list, Some((140., 214.)), 7.));
+        assert!(!in_submenu_grace_zone((140., 150.), row, right_list, Some((140., 214.)), 7.));
+        assert!(in_submenu_grace_zone((302., 214.), row, right_list, None, 7.));
+
+        let left_list = (100., 195., 210., 180.);
+        let shifted_row = (315., 200., 200., 28.);
+        assert!(in_submenu_grace_zone((330., 290.), shifted_row, left_list, Some((450., 214.)), 7.));
+        assert!(!in_submenu_grace_zone((450., 150.), shifted_row, left_list, Some((450., 214.)), 7.));
     }
 }

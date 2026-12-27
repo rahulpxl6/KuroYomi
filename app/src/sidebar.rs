@@ -6,6 +6,47 @@ use gpui::{Animation, AnimationExt, AnimationPhase, SpringAnimation, SpringConfi
 
 pub const WIDE: f32 = 232.;
 pub const NARROW: f32 = 64.;
+/// Under this logical viewport height the sources section would shrink below two rows.
+const SHORT: f32 = 620.;
+
+fn is_short_sidebar(vp_h_px: f32, zoom: f32) -> bool {
+    vp_h_px < SHORT * zoom.max(0.01)
+}
+
+/// Reorders `visible` IDs by moving `from_id` to `to_id` while preserving hidden/unloaded IDs in place.
+fn reorder_source_ids(existing: &[String], visible: &[String], from_id: &str, to_id: &str) -> Vec<String> {
+    if from_id == to_id {
+        return existing.to_vec();
+    }
+    let mut vis = visible.to_vec();
+    let (Some(a), Some(b)) = (vis.iter().position(|id| id == from_id), vis.iter().position(|id| id == to_id)) else {
+        return existing.to_vec();
+    };
+    let moved = vis.remove(a);
+    vis.insert(b, moved);
+
+    let vis_set: std::collections::HashSet<&str> = vis.iter().map(String::as_str).collect();
+    let mut vis_iter = vis.iter();
+    let mut out = Vec::with_capacity(existing.len().max(vis.len()));
+    let mut seen = std::collections::HashSet::new();
+
+    for id in existing {
+        let candidate = if vis_set.contains(id.as_str()) {
+            vis_iter.next().unwrap_or(id)
+        } else {
+            id
+        };
+        if seen.insert(candidate.as_str()) {
+            out.push(candidate.clone());
+        }
+    }
+    for id in vis_iter {
+        if seen.insert(id.as_str()) {
+            out.push(id.clone());
+        }
+    }
+    out
+}
 
 /// The source being dragged, and whether it is in the pinned group
 struct Dragged(String, bool);
@@ -316,10 +357,6 @@ impl Root {
                 None
             }
         };
-        let ext_badge = {
-            let n = self.registry.read(cx).update_count();
-            (n > 0).then(|| (SharedString::from(n.to_string()), theme::accent()))
-        };
         let nav = |tab: Tab, jp: &'static str, en: &'static str, badge: Option<(SharedString, u32)>, cx: &mut Context<Self>| {
             let on = in_screen && self.tab == tab;
             item_with_badge(en, ja(jp, on, narrow), en.into(), badge, on, narrow).on_click(cx.listener(move |this, _, window, cx| this.show(tab, window, cx)))
@@ -418,11 +455,14 @@ impl Root {
                         if from.1 != pin {
                             return;
                         }
-                        let mut ids = ids.clone();
-                        let (Some(a), Some(b)) = (ids.iter().position(|i| *i == from.0), ids.iter().position(|i| *i == target)) else { return };
-                        let moved = ids.remove(a);
-                        ids.insert(b, moved);
-                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.source_order = ids));
+                        let from_id = from.0.clone();
+                        let target_id = target.clone();
+                        let visible = ids.clone();
+                        this.store.update(cx, |s, cx| {
+                            s.edit_prefs(cx, |p| {
+                                p.source_order = reorder_source_ids(&p.source_order, &visible, &from_id, &target_id);
+                            });
+                        });
                     }))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_source_view(&id, false, window, cx);
@@ -449,9 +489,20 @@ impl Root {
 
         let sync = match &self.store.read(cx).sync_status {
             SyncStatus::Idle => None,
-            SyncStatus::Syncing => Some((theme::warning(), "Syncing…".to_string())),
-            SyncStatus::Done(ms) => Some((theme::success(), format!("Synced {}", store::ago(*ms, store::now_ms())))),
-            SyncStatus::Failed(_) => Some((theme::danger(), "Sync failed".to_string())),
+            SyncStatus::Syncing => Some((theme::warning(), "Syncing…".to_string(), Some("Syncing library…".to_string()), false)),
+            SyncStatus::Done(ms) => {
+                let text = format!("Synced {}", store::ago(*ms, store::now_ms()));
+                Some((theme::success(), text.clone(), Some(text), false))
+            }
+            SyncStatus::Failed(err) => {
+                let detail = err.trim();
+                let tip = if detail.is_empty() {
+                    "Sync failed — click to open Connections settings".to_string()
+                } else {
+                    format!("Sync failed — {detail}\nClick to open Connections settings")
+                };
+                Some((theme::danger(), "Sync failed".to_string(), Some(tip), true))
+            }
         };
 
         let search = div()
@@ -533,6 +584,101 @@ impl Root {
         let (from, to) = if narrow { (wide_w, rail_w) } else { (rail_w, wide_w) };
         // The first frame starts settled, so launching doesn't play the slide.
         let from = if self.sidebar_moves == 0 { to } else { from };
+        let short = is_short_sidebar(f32::from(titlebar::viewport(window).height), zoom());
+        let reading = div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(u(2.))
+            .when(!narrow, |d| d.child(label("READING")))
+            .child(nav(Tab::Library, "書庫", "Library", None, cx))
+            .when(!self.store.read(cx).prefs().hide_updates_nav, |d| d.child(nav(Tab::Updates, "新着", "Updates", updates_badge, cx)))
+            .when(!self.store.read(cx).prefs().hide_feed_nav, |d| d.child(nav(Tab::Feed, "配信", "Feed", None, cx)))
+            .when(!self.store.read(cx).prefs().hide_history_nav, |d| d.child(nav(Tab::History, "履歴", "History", None, cx)))
+            .child(nav(Tab::Search, "検索", "Global search", None, cx))
+            .child(nav(Tab::Stats, "統計", "Statistics", None, cx));
+        let pages = div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(u(2.))
+            .child(nav(Tab::Browse, "一覧", "Browse", None, cx))
+            .child(nav(Tab::Downloads, "保存", "Downloads", downloads_badge, cx))
+            .child(nav(Tab::Settings, "設定", "Settings", None, cx));
+        let sources_header = (!narrow && !source_rows.is_empty()).then(|| label(if pinned > 0 { "PINNED" } else { "SOURCES" }));
+        let recent_header = (!recent.is_empty()).then(|| label("LAST USED"));
+        let has_sources = !source_rows.is_empty();
+        let middle = if short {
+            let sources_block = has_sources.then(|| {
+                div()
+                    .flex_grow(1.)
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_col()
+                    .gap(u(2.))
+                    .children(recent_header)
+                    .children(recent)
+                    .children(sources_header)
+                    .children(source_rows)
+            });
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .id("side-all")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.side_scroll)
+                        .flex()
+                        .flex_col()
+                        .gap(u(18.))
+                        .child(reading)
+                        .children(sources_block)
+                        .child(pages),
+                )
+                .child(crate::scrollbar("sidebar-scroll", self.side_scroll.clone()))
+        } else {
+            let sources_block = if has_sources {
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .id("side-sources")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.side_scroll)
+                            .flex()
+                            .flex_col()
+                            .gap(u(2.))
+                            .children(recent_header)
+                            .children(recent)
+                            .children(sources_header)
+                            .children(source_rows),
+                    )
+                    .child(crate::scrollbar("sidebar-scroll", self.side_scroll.clone()))
+            } else {
+                div().flex_1()
+            };
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .gap(u(18.))
+                .child(reading)
+                .child(sources_block)
+                .child(pages)
+        };
         div()
             .flex_none()
             .overflow_hidden()
@@ -548,66 +694,48 @@ impl Root {
             .pb(u(14.))
             .child(brand)
             .child(search)
+            .child(middle)
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap(u(2.))
-                    .when(!narrow, |d| d.child(label("READING")))
-                    .child(nav(Tab::Library, "書庫", "Library", None, cx))
-                    .when(!self.store.read(cx).prefs().hide_updates_nav, |d| d.child(nav(Tab::Updates, "新着", "Updates", updates_badge, cx)))
-                    .when(!self.store.read(cx).prefs().hide_feed_nav, |d| d.child(nav(Tab::Feed, "配信", "Feed", None, cx)))
-                    .when(!self.store.read(cx).prefs().hide_history_nav, |d| d.child(nav(Tab::History, "履歴", "History", None, cx)))
-                    .child(nav(Tab::Search, "検索", "Global search", None, cx))
-                    .child(nav(Tab::Stats, "統計", "Statistics", None, cx)),
-            )
-            .when(source_rows.is_empty(), |d| d.child(div().flex_1()))
-            .when(!source_rows.is_empty(), |d| {
-                d.child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .flex()
-                        .flex_col()
-                        .child(div().id("side-sources").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.side_scroll).flex().flex_col().gap(u(2.))
-                            .when(!recent.is_empty(), |d| d.child(label("LAST USED")).children(recent))
-                            .when(!narrow, |d| d.child(label(if pinned > 0 { "PINNED" } else { "SOURCES" })))
-                            .children(source_rows))
-                        .child(crate::scrollbar("sidebar-scroll", self.side_scroll.clone())),
-                )
-            })
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(u(2.))
-                    .child(nav(Tab::Browse, "一覧", "Browse", ext_badge, cx))
-                    .child(nav(Tab::Downloads, "保存", "Downloads", downloads_badge, cx))
-                    .child(nav(Tab::Settings, "設定", "Settings", None, cx)),
-            )
-            .child(
-                div()
+                    .flex_none()
                     .pt(u(8.))
                     .border_t_1()
                     .border_color(rgb(theme::rule()))
                     .child(incognito),
             )
-            .children(sync.map(|(color, text)| {
+            .children(sync.map(|(color, text, tip, failed)| {
                 div()
+                    .id("side-sync")
+                    .flex_none()
                     .mt(u(-12.))
                     .flex()
                     .items_center()
                     .gap(u(8.))
                     .pt(u(8.))
+                    .pb(u(2.))
                     .px(u(10.))
+                    .rounded(u(6.))
                     .when(narrow, |d| d.justify_center().px_0())
                     .border_t_1()
                     .border_color(rgb(theme::rule()))
                     .font_family(crate::fonts::mono())
                     .text_size(u(11.))
-                    .text_color(rgb(theme::faint()))
+                    .text_color(rgb(if failed { theme::danger_text() } else { theme::faint() }))
+                    .when(failed, |d| {
+                        d.cursor_pointer()
+                            .hover(|s| s.bg(rgb(theme::hover())))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.show(Tab::Settings, window, cx);
+                                if let Some(settings) = &this.settings {
+                                    settings.update(cx, |s, cx| s.open_page(settings::SettingsPage::Connections, cx));
+                                }
+                            }))
+                    })
+                    .when_some(tip, |d, tip| {
+                        d.tooltip(move |_, cx| cx.new(|_| Tip(tip.clone().into())).into())
+                    })
                     .child(div().flex_none().size(u(6.)).rounded(u(3.)).bg(rgb(color)))
-                    .when(!narrow, |d| d.child(text))
+                    .when(!narrow, |d| d.child(div().min_w_0().truncate().child(text)))
             }))
             .children(pin_menu)
             .with_animation(("sidebar", self.sidebar_moves), Animation::new(SLIDE).with_easing(gpui::ease_out_quint()), move |d, t| {
@@ -620,7 +748,7 @@ impl Root {
 
 #[cfg(test)]
 mod tests {
-    use super::{Reflow, hat};
+    use super::{Reflow, hat, is_short_sidebar, reorder_source_ids};
 
     #[test]
     fn rows_slide_from_where_they_were_only_on_a_pin_change() {
@@ -641,5 +769,26 @@ mod tests {
             assert_eq!(hat(on, 1.), (3., -8.));
         }
         assert!(hat(true, 0.79).1 > 6.9, "it lifts before it dips");
+    }
+
+    #[test]
+    fn reorder_source_ids_preserves_hidden_and_unloaded_entries() {
+        let s = |xs: &[&str]| xs.iter().map(|v| v.to_string()).collect::<Vec<_>>();
+        let out = reorder_source_ids(&s(&["a", "hidden", "b", "c"]), &s(&["a", "b", "c"]), "c", "a");
+        assert_eq!(out, s(&["c", "hidden", "a", "b"]));
+
+        let out_new = reorder_source_ids(&s(&["hidden"]), &s(&["a", "b"]), "b", "a");
+        assert_eq!(out_new, s(&["hidden", "b", "a"]));
+
+        let out_same = reorder_source_ids(&s(&["a", "hidden", "b"]), &s(&["a", "b"]), "a", "a");
+        assert_eq!(out_same, s(&["a", "hidden", "b"]));
+    }
+
+    #[test]
+    fn short_sidebar_threshold_scales_with_zoom() {
+        assert!(is_short_sidebar(600., 1.0));
+        assert!(!is_short_sidebar(620., 1.0));
+        assert!(is_short_sidebar(860., 1.5));
+        assert!(!is_short_sidebar(940., 1.5));
     }
 }

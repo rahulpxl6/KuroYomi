@@ -815,11 +815,11 @@ pub fn cover_accent(image: &gpui::RenderImage, light_theme: bool) -> Option<u32>
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::Mutex;
 
-    static TEST_LOCK: Mutex<()> = Mutex::new(());
+    pub(crate) static TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn finds_themes_and_falls_back_to_kuro() {

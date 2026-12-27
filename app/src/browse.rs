@@ -538,12 +538,13 @@ impl Render for Browse {
                 .right_0()
                 .bottom_0()
                 .w(u(400.))
+                .max_w_full()
                 .bg(rgb(theme::surface()))
                 .border_l_1()
                 .border_color(theme::rim())
                 .flex()
                 .flex_col()
-                .child(div().px(u(24.)).pt(u(24.)).pb(u(12.)).flex().items_center().child(div().flex_1().text_size(u(17.)).font_weight(FontWeight::SEMIBOLD).child("Filters")).child(
+                .child(div().px(u(24.)).pt(u(24.)).pb(u(12.)).flex().items_center().gap(u(8.)).child(div().flex_1().min_w_0().truncate().text_size(u(17.)).font_weight(FontWeight::SEMIBOLD).child("Filters")).child(
                     small_button("filters-close", "Close", false).on_click(cx.listener(|this, _, _, cx| {
                         this.filters_open = false;
                         cx.notify();
@@ -559,6 +560,7 @@ impl Render for Browse {
                         .border_t_1()
                         .border_color(theme::rim())
                         .flex()
+                        .flex_wrap()
                         .justify_end()
                         .gap(u(10.))
                         .child(small_button("filters-reset", "Reset", false).on_click(cx.listener(|this, _, _, cx| this.reset_filters(cx))))
@@ -733,6 +735,9 @@ impl Render for Browse {
                     .top(u(92.))
                     .right(u(PAD))
                     .w(u(340.))
+                    .max_w_full()
+                    .max_h(u(440.))
+                    .overflow_y_scroll()
                     .p(u(14.))
                     .rounded(u(12.))
                     .bg(rgb(theme::surface()))
@@ -747,7 +752,8 @@ impl Render for Browse {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child("Saved searches"))
+                            .gap(u(8.))
+                            .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child("Saved searches"))
                             .child(small_button("ss-close", "Close", false).on_click(cx.listener(|this, _, _, cx| {
                                 this.saved_open = false;
                                 cx.notify();
@@ -758,7 +764,7 @@ impl Render for Browse {
                             .flex()
                             .items_center()
                             .gap(u(6.))
-                            .child(div().flex_1().child(self.save_name.clone()))
+                            .child(div().flex_1().min_w_0().child(self.save_name.clone()))
                             .child(small_button("ss-save", "Save", true).on_click(cx.listener(|this, _, _, cx| {
                                 let Some(src) = this.source.as_ref().map(|s| s.id.clone()) else { return };
                                 this.sync_filter_texts(cx);

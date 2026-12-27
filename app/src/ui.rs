@@ -1748,6 +1748,7 @@ mod tests {
 
     #[test]
     fn segmented_and_button_styles_follow_design_spec() {
+        let _g = theme::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let def = DesignSpec::default().resolve();
         let seg_def = segmented_style(&def);
         assert_eq!(seg_def.outer_radius, 8.);

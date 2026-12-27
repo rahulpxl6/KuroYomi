@@ -39,6 +39,7 @@ pub struct Registry {
     pub busy: HashSet<String>,
     pub errors: std::collections::HashMap<String, String>,
     pub index: Option<Arc<Vec<Ext>>>,
+    update_count: usize,
     pub status: SharedString,
     pub index_errors: Vec<String>,
 }
@@ -59,6 +60,7 @@ impl Registry {
             busy: HashSet::new(),
             errors: Default::default(),
             index: None,
+            update_count: 0,
             status: "Loading extensions…".into(),
             index_errors: vec![],
         };
@@ -105,6 +107,7 @@ impl Registry {
                 }
                 r.sources.sort_by_cached_key(|s| s.name.to_lowercase());
                 r.rebuild_icon_lookup();
+                r.rebuild_update_count();
                 r.ready = true;
                 if r.status.starts_with("Loading") {
                     r.status = "".into();
@@ -171,18 +174,25 @@ impl Registry {
         has
     }
 
-    /// Number of installed extension packages with a newer version listed in their originating repo.
+    /// Cached number of installed extension packages with a newer version listed in their originating repo.
     pub fn update_count(&self) -> usize {
-        let Some(index) = self.index.as_deref() else { return 0 };
+        self.update_count
+    }
+
+    fn rebuild_update_count(&mut self) {
+        let Some(index) = self.index.as_deref() else {
+            self.update_count = 0;
+            return;
+        };
         let mut seen = HashSet::new();
-        index
+        self.update_count = index
             .iter()
             .filter(|e| self.installed.contains(&e.pkg) && seen.insert(e.pkg.as_str()))
             .filter(|e| {
                 let origin = self.origins.get(&e.pkg).map(String::as_str);
                 self.versions.get(&e.pkg).is_some_and(|have| e.is_update_over_from(have, origin))
             })
-            .count()
+            .count();
     }
 
     /// The installed source whose downloads folder is named `dir`, like "MangaDex (EN)".
@@ -263,6 +273,7 @@ impl Registry {
                 if r.index.is_none() {
                     r.index = Some(Arc::new(cached));
                     r.rebuild_icon_lookup();
+                    r.rebuild_update_count();
                     cx.notify();
                 }
             });
@@ -278,12 +289,14 @@ impl Registry {
             let _ = this.update(cx, |r, cx| {
                 r.index = Some(Arc::new(cached));
                 r.rebuild_icon_lookup();
+                r.rebuild_update_count();
                 cx.notify();
             });
             let (fresh, errors) = cx.background_executor().spawn(async move { extensions::fetch_index(&repos, &dir) }).await;
             let _ = this.update(cx, |r, cx| {
                 r.index = Some(Arc::new(fresh));
                 r.rebuild_icon_lookup();
+                r.rebuild_update_count();
                 r.index_errors = errors;
                 cx.notify();
             });
@@ -369,6 +382,7 @@ impl Registry {
         self.errors.remove(pkg);
         self.sources.retain(|s| s.pkg != pkg);
         self.rebuild_icon_lookup();
+        self.rebuild_update_count();
         let host = self.host.clone();
         let dir = self.data_dir.clone();
         let pkg_owned = pkg.to_string();
@@ -443,6 +457,7 @@ async fn load(this: &WeakEntity<Registry>, host: &Arc<Host>, cx: &mut AsyncApp, 
         apply_loaded(r, pkg, version, icon, origin, result);
         r.sources.sort_by_cached_key(|s| s.name.to_lowercase());
         r.rebuild_icon_lookup();
+        r.rebuild_update_count();
         cx.notify();
     });
 }
@@ -478,6 +493,7 @@ mod tests {
             busy: HashSet::new(),
             errors: Default::default(),
             index: None,
+            update_count: 0,
             status: "".into(),
             index_errors: vec![],
         };
@@ -492,5 +508,15 @@ mod tests {
         assert!(r.installed.contains("good.ext"));
         assert_eq!(r.versions.get("good.ext").map(String::as_str), Some("2.0"));
         assert_eq!(r.origins.get("good.ext").map(String::as_str), Some("https://r/index.json"));
+
+        let mut ext = Ext::orphan("good.ext", "Good", "2.1", vec!["en".into()], String::new());
+        ext.key = "signing-key".into();
+        ext.repo_url = "https://r/index.json".into();
+        r.index = Some(Arc::new(vec![ext]));
+        r.rebuild_update_count();
+        assert_eq!(r.update_count(), 1);
+        r.installed.remove("good.ext");
+        r.rebuild_update_count();
+        assert_eq!(r.update_count(), 0);
     }
 }

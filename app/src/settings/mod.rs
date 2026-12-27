@@ -996,6 +996,10 @@ impl Settings {
         cx.notify();
     }
 
+    pub fn open_page(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
+        self.go_to(page, cx);
+    }
+
     fn go_to(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
         self.flush_pending_inputs(cx);
         self.page = page;

@@ -248,6 +248,7 @@ impl Render for ExtSettings {
             .right_0()
             .bottom_0()
             .w(u(460.))
+            .max_w_full()
             .bg(rgb(theme::surface()))
             .border_l_1()
             .border_color(rgb(theme::line()))

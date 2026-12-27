@@ -1987,6 +1987,19 @@ impl Root {
                             }
                         })),
                     )
+                    .when(ext_updates > 0 && self.browse_sub != BrowseSub::Extensions, |d| {
+                        d.child(
+                            div()
+                                .id("browse-ext-updates")
+                                .cursor_pointer()
+                                .tooltip(|_, cx| cx.new(|_| Tip("Open Extensions to update".into())).into())
+                                .child(ui::status_pill(
+                                    format!("{ext_updates} ext {}", if ext_updates == 1 { "update" } else { "updates" }),
+                                    ui::StatusTone::Accent,
+                                ))
+                                .on_click(cx.listener(|this, _, window, cx| this.show(Tab::Extensions, window, cx))),
+                        )
+                    })
                     .child(
                         div()
                             .id("browse-global-search")

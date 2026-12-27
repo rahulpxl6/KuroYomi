@@ -328,6 +328,7 @@ impl Catalog {
                 .right_0()
                 .bottom_0()
                 .w(u(460.))
+                .max_w_full()
                 .bg(rgb(theme::surface()))
                 .border_l_1()
                 .border_color(rgb(theme::line()))
@@ -363,6 +364,7 @@ impl Catalog {
                         .child(
                             div()
                                 .flex()
+                                .flex_wrap()
                                 .gap_3()
                                 .child(crate::ui::action_button_compact("local-install", "Install at your own risk", crate::ui::ButtonTone::DangerSolid).on_click(cx.listener(|this, _, _, cx| this.install_local(cx))))
                                 .child(crate::ui::action_button_compact("local-cancel", "Cancel", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
@@ -728,6 +730,7 @@ impl Catalog {
         }));
         crate::ui::extension_row_shell(has_update, &r)
             .w(u(self.card_w))
+            .max_w_full()
             .flex()
             .flex_col()
             .gap(u(10.))
@@ -770,6 +773,7 @@ impl Catalog {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_end()
                     .gap(u(6.))
@@ -795,6 +799,7 @@ impl Catalog {
         };
         crate::ui::extension_row_shell(false, &r)
             .w(u(self.card_w))
+            .max_w_full()
             .flex()
             .items_center()
             .gap_3()
@@ -1135,11 +1140,12 @@ impl Render for Catalog {
                     .pt(u(14.))
                     .pb(u(6.))
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(u(12.))
                     .child(div().flex_1().min_w(u(120.)).font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(theme::faint())).child(note))
                     .child(crate::ui::action_button("ext-refresh", "Refresh", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.refresh(cx))))
-                    .when(!on_repos, |d| d.child(div().w(u(320.)).child(self.search.clone())))
+                    .when(!on_repos, |d| d.child(div().w(u(320.)).max_w_full().child(self.search.clone())))
                     .child(self.tabs.render("catalog-tabs", cx.listener(|this, i: &usize, _, cx| {
                         this.tabs.pick(*i);
                         cx.notify();
