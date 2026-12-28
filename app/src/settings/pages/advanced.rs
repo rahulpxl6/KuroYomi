@@ -250,6 +250,7 @@ impl Settings {
                     .child(ui::action_button_compact("maint-reindex", "Reindex downloads", ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                         this.confirm_maint = None;
                         let count = crate::downloads::reindex();
+                        crate::downloads::get(cx).update(cx, |_, cx| cx.notify());
                         this.maint_note = format!("Reindexed downloads: {count} chapter(s) found on disk.");
                         cx.notify();
                     })))

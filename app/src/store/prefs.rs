@@ -658,6 +658,7 @@ impl Store {
         let before = (
             self.data.prefs.nsfw,
             self.data.prefs.nsfw_sources.clone(),
+            self.data.prefs.mixed_sources.clone(),
             self.data.prefs.nsfw_categories.clone(),
             self.data.prefs.hidden_categories.clone(),
             self.data.prefs.show_excluded_updates,
@@ -672,6 +673,7 @@ impl Store {
         let after = (
             &self.data.prefs.nsfw,
             &self.data.prefs.nsfw_sources,
+            &self.data.prefs.mixed_sources,
             &self.data.prefs.nsfw_categories,
             &self.data.prefs.hidden_categories,
             self.data.prefs.show_excluded_updates,
@@ -680,7 +682,8 @@ impl Store {
             || before.1 != *after.1
             || before.2 != *after.2
             || before.3 != *after.3
-            || before.4 != after.4
+            || before.4 != *after.4
+            || before.5 != after.5
         {
             self.bump_library_gen();
         }

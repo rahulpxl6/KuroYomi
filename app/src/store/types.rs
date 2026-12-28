@@ -60,25 +60,25 @@ impl SeriesViewModel {
     pub fn from_series(s: &Series, ov: Option<&SeriesOverride>, cover_exists: bool) -> Self {
         let raw_title = s.title().to_string();
         let display_title = ov
-            .map(|o| o.title.as_str())
+            .map(|o| o.title.trim())
             .filter(|t| !t.is_empty())
             .unwrap_or(&raw_title)
             .to_string();
         let status = ov.and_then(|o| o.status).or_else(|| s.manga["status"].as_i64());
         let author = ov
-            .map(|o| o.author.as_str())
+            .map(|o| o.author.trim())
             .filter(|t| !t.is_empty())
             .or_else(|| s.manga["author"].as_str())
             .unwrap_or_default()
             .to_string();
         let artist = ov
-            .map(|o| o.artist.as_str())
+            .map(|o| o.artist.trim())
             .filter(|t| !t.is_empty())
             .or_else(|| s.manga["artist"].as_str())
             .unwrap_or_default()
             .to_string();
         let genre = ov
-            .map(|o| o.genre.as_str())
+            .map(|o| o.genre.trim())
             .filter(|t| !t.is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| match &s.manga["genre"] {
@@ -87,12 +87,12 @@ impl SeriesViewModel {
                 _ => String::new(),
             });
         let description = ov
-            .map(|o| o.description.as_str())
+            .map(|o| o.description.trim())
             .filter(|t| !t.is_empty())
             .or_else(|| s.manga["description"].as_str())
             .unwrap_or_default()
             .to_string();
-        let notes = ov.map(|o| o.notes.clone()).unwrap_or_default();
+        let notes = ov.map(|o| o.notes.trim().to_string()).unwrap_or_default();
         let thumb_url = s.manga["thumbnailUrl"]
             .as_str()
             .map(str::trim)
@@ -183,6 +183,65 @@ pub(crate) fn chapter_state_key_with<'a>(
     }
 }
 
+/// Migrates secondary chapter state (`marks`, `bookmarks`, `chapter_progress`, `progress`) between
+/// bare URLs and `\u{1}m:{src}\u{1}{url}` keys whenever chapter collisions appear or disappear.
+pub(crate) fn reconcile_collision_keys(s: &mut Series, old_chapters: &[Value], new_chapters: &[Value]) {
+    let old_col: HashSet<String> = colliding_chapter_urls(&s.source, old_chapters)
+        .map(|set| set.into_iter().map(str::to_owned).collect())
+        .unwrap_or_default();
+    let new_col: HashSet<String> = colliding_chapter_urls(&s.source, new_chapters)
+        .map(|set| set.into_iter().map(str::to_owned).collect())
+        .unwrap_or_default();
+    if old_col == new_col {
+        return;
+    }
+    let migrate_key = |s: &mut Series, from: &str, to: &str| {
+        if from == to {
+            return;
+        }
+        if let Some(mark) = s.marks.remove(from) {
+            s.marks.entry(to.to_owned()).or_insert(mark);
+        }
+        if s.bookmarks.remove(from) {
+            s.bookmarks.insert(to.to_owned());
+        }
+        if let Some(cp) = s.chapter_progress.remove(from) {
+            s.chapter_progress.entry(to.to_owned()).or_insert(cp);
+        }
+        if let Some(pr) = s.progress.as_mut()
+            && pr.chapter_url == from
+        {
+            pr.chapter_url = to.to_owned();
+        }
+    };
+    let mut moves: Vec<(String, String)> = Vec::new();
+    // Newly colliding URLs: promote previously-bare secondary state from old_chapters to scoped keys.
+    for ch in old_chapters {
+        let Some(ch_url) = ch["url"].as_str().filter(|u| !u.is_empty()) else { continue };
+        if old_col.contains(ch_url) || !new_col.contains(ch_url) {
+            continue;
+        }
+        let ch_src = effective_chapter_source(&s.source, ch);
+        if ch_src != s.source {
+            moves.push((ch_url.to_owned(), scoped_merged_key(ch_src, ch_url)));
+        }
+    }
+    // Resolved collisions: demote sole remaining secondary in new_chapters back to its bare URL.
+    for ch in new_chapters {
+        let Some(ch_url) = ch["url"].as_str().filter(|u| !u.is_empty()) else { continue };
+        if !old_col.contains(ch_url) || new_col.contains(ch_url) {
+            continue;
+        }
+        let ch_src = effective_chapter_source(&s.source, ch);
+        if ch_src != s.source {
+            moves.push((scoped_merged_key(ch_src, ch_url), ch_url.to_owned()));
+        }
+    }
+    for (from, to) in moves {
+        migrate_key(s, &from, &to);
+    }
+}
+
 mod arc_vec {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
     use std::sync::Arc;
@@ -258,6 +317,9 @@ pub struct Series {
     /// Whether `chapters` has been loaded from SQLite (false only for lazily skipped rows).
     #[serde(skip, default = "default_true")]
     pub chapters_loaded: bool,
+    /// Stable SQLite `series.key` identity loaded from disk so duplicate removals/reorders never shift keys.
+    #[serde(skip)]
+    pub(crate) db_key: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -477,7 +539,7 @@ pub struct Progress {
     pub at: i64,
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct ChapterProgress {
     pub page: usize,
     pub pages: usize,
@@ -518,6 +580,7 @@ impl Series {
             chapter_count: 0,
             unread_count: 0,
             chapters_loaded: true,
+            db_key: None,
         }
     }
 

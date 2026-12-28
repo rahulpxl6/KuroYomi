@@ -50,6 +50,7 @@ pub struct Feed {
     filter_category: Option<String>,
     generation: u64,
     loaded_once: bool,
+    store_gen_seen: (u64, u64, u64),
     _subs: Vec<Subscription>,
 }
 
@@ -62,7 +63,18 @@ impl Feed {
             if reg.read(cx).ready && !this.loaded_once {
                 this.refresh(cx);
             }
-        }), cx.observe(&store, |_, _, cx| cx.notify())];
+        }), cx.observe(&store, |this, store, cx| {
+            let s = store.read(cx);
+            let g = (s.library_gen(), s.overrides_gen(), s.prefs_gen());
+            if g != this.store_gen_seen {
+                this.store_gen_seen = g;
+                cx.notify();
+            }
+        })];
+        let store_gen_seen = {
+            let s = store.read(cx);
+            (s.library_gen(), s.overrides_gen(), s.prefs_gen())
+        };
         let mut feed = Feed {
             registry,
             store,
@@ -76,6 +88,7 @@ impl Feed {
             filter_category: None,
             generation: 0,
             loaded_once: false,
+            store_gen_seen,
             _subs: subs,
         };
         if feed.registry.read(cx).ready {
@@ -254,12 +267,23 @@ impl Feed {
                     .into_iter()
                     .enumerate()
                     .map(|(j, manga)| {
-                        let title = manga["title"].as_str().unwrap_or("Untitled").to_string();
                         let url = manga["thumbnailUrl"].as_str().map(str::to_string);
                         let murl = manga["url"].as_str().unwrap_or_default();
-                        let in_lib = self.store.read(cx).in_visible_library(crate::store::Area::Library, &source.id, murl);
+                        let (in_lib, title, ov_cov, ov_gen) = {
+                            let st = self.store.read(cx);
+                            let in_lib = st.in_visible_library(crate::store::Area::Library, &source.id, murl);
+                            let raw = manga["title"].as_str().unwrap_or("Untitled");
+                            let title = if in_lib { st.display_title(&source.id, murl, raw).to_string() } else { raw.to_string() };
+                            let ov_cov = in_lib.then(|| st.override_cover(&source.id, murl)).flatten();
+                            (in_lib, title, ov_cov, st.overrides_gen())
+                        };
                         let image = if near_vertical && j >= h_lo && j <= h_hi {
-                            self.covers.get(&self.cache, Some(Fetch::Cover(source.clone())), url.as_deref(), |f: &mut Feed| &mut f.covers, cx)
+                            if let Some(path) = ov_cov {
+                                let key = format!("ovcover:{ov_gen}:{}", path.display());
+                                self.covers.get(&self.cache, Some(Fetch::File(path)), Some(&key), |f: &mut Feed| &mut f.covers, cx)
+                            } else {
+                                self.covers.get(&self.cache, Some(Fetch::Cover(source.clone())), url.as_deref(), |f: &mut Feed| &mut f.covers, cx)
+                            }
                         } else {
                             self.covers.peek(&self.cache, url.as_deref(), cx)
                         };

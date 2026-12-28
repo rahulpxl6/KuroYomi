@@ -494,7 +494,23 @@ pub struct Library {
     _subs: Vec<Subscription>,
 }
 
-type ViewKey = (Option<i64>, Option<i64>, Filters, bool, Vec<i64>, Sort, bool, String, UpdatesFilter, UpdatesView, bool, bool);
+#[derive(PartialEq)]
+struct ViewKey {
+    category: Option<i64>,
+    dynamic_cat: Option<i64>,
+    filter: Filters,
+    filter_or: bool,
+    tracker_statuses: Vec<i64>,
+    sort: Sort,
+    reversed: bool,
+    query: String,
+    updates_filter: UpdatesFilter,
+    updates_view: UpdatesView,
+    show_hidden_cats: bool,
+    show_dupes: bool,
+    smart_query_active: String,
+    tag_sort_key: String,
+}
 
 impl EventEmitter<OpenManga> for Library {}
 impl EventEmitter<Resume> for Library {}
@@ -895,10 +911,8 @@ impl Library {
             let store = self.store.read(cx);
             let reg = self.registry.read(cx);
             let mut out = Vec::new();
-            for s in store.all_series() {
-                if !keys.contains(&(s.source.clone(), s.url().to_string())) {
-                    continue;
-                }
+            for (src_id, url) in &keys {
+                let Some(s) = store.get(src_id, url) else { continue };
                 let src = reg.source_or_saved(&s.source, &s.source_name);
                 let title = s.title().to_string();
                 for ch in s.chapters.iter() {
@@ -911,12 +925,16 @@ impl Library {
         if jobs.is_empty() {
             return;
         }
-        crate::store::spawn_bg("dl-delete", move || {
-            for (src, title, ch) in jobs {
-                crate::downloads::delete(&src, &title, &ch);
-            }
-            crate::downloads::bump_disk_gen();
-        });
+        let store = self.store.clone();
+        cx.spawn(async move |_, cx| {
+            cx.background_executor().spawn(async move {
+                for (src, title, ch) in jobs {
+                    crate::downloads::delete(&src, &title, &ch);
+                }
+                crate::downloads::bump_disk_gen();
+            }).await;
+            store.update(cx, |_, cx| cx.notify());
+        }).detach();
     }
 
     fn bulk_reset_info(&mut self, cx: &mut Context<Self>) {
@@ -935,13 +953,11 @@ impl Library {
         if read && self.store.read(cx).prefs().auto_delete_on_manual_mark {
             let store = self.store.read(cx);
             let reg = self.registry.read(cx);
-            for s in store.all_series() {
-                let key = (s.source.clone(), s.url().to_string());
-                if !keys.contains(&key) { continue }
+            for (src_id, url) in &keys {
+                let Some(s) = store.get(src_id, url) else { continue };
                 let title = s.title().to_string();
                 for ch in s.visible().iter() {
-                    let u = ch["url"].as_str().unwrap_or_default();
-                    if store.auto_delete_allowed(&s.source, s.url(), u, true) {
+                    if store.auto_delete_allowed(&s.source, s.url(), ch, true) {
                         let src = reg.source_or_saved(&s.source, &s.source_name).for_chapter(ch);
                         to_delete.push((src, title.clone(), ch.clone()));
                     }
@@ -950,22 +966,28 @@ impl Library {
         }
         self.store.update(cx, |store, cx| {
             let duplicates = store.prefs().mark_duplicates_read;
-            store.edit_series(cx, |series| {
-                for s in series {
-                    if keys.contains(&(s.source.clone(), s.url().to_string())) {
-                        let s = Arc::make_mut(s);
-                        let urls: Vec<String> = s.chapter_keys_in(&s.visible());
-                        s.mark_chapters(&urls, read, duplicates);
-                    }
-                }
-            });
+            for (src_id, url) in &keys {
+                let Some(s) = store.get(src_id, url) else { continue };
+                let (src, sname, manga) = (s.source.clone(), s.source_name.clone(), s.manga.clone());
+                let urls: Vec<String> = s.chapter_keys_in(&s.visible());
+                store.update(&src, &sname, &manga, cx, |s| {
+                    s.mark_chapters(&urls, read, duplicates);
+                });
+            }
         });
         if !to_delete.is_empty() {
-            crate::store::spawn_bg("dl-delete", move || {
-                for (src, title, ch) in to_delete {
-                    crate::downloads::delete(&src, &title, &ch);
-                }
-            });
+            let store = self.store.clone();
+            cx.spawn(async move |_, cx| {
+                cx.background_executor().spawn(async move {
+                    for (src, title, ch) in to_delete {
+                        crate::downloads::delete(&src, &title, &ch);
+                    }
+                }).await;
+                store.update(cx, |s, cx| {
+                    s.bump_downloads_gen();
+                    cx.notify();
+                });
+            }).detach();
         }
         crate::sync::run(self.store.clone(), cx);
         self.clear_bulk(cx);
@@ -996,18 +1018,17 @@ impl Library {
                 .iter()
                 .filter_map(|(src, url)| store.get(src, url))
                 .all(|s| s.categories.contains(&cat_id));
-            store.edit_series(cx, |series| {
-                for s in series {
-                    if keys.contains(&(s.source.clone(), s.url().to_string())) {
-                        let s = Arc::make_mut(s);
-                        if all_have {
-                            s.categories.retain(|c| *c != cat_id);
-                        } else if !s.categories.contains(&cat_id) {
-                            s.categories.push(cat_id);
-                        }
+            for (src_id, url) in &keys {
+                let Some(s) = store.get(src_id, url) else { continue };
+                let (src, sname, manga) = (s.source.clone(), s.source_name.clone(), s.manga.clone());
+                store.update(&src, &sname, &manga, cx, |s| {
+                    if all_have {
+                        s.categories.retain(|c| *c != cat_id);
+                    } else if !s.categories.contains(&cat_id) {
+                        s.categories.push(cat_id);
                     }
-                }
-            });
+                });
+            }
         });
         crate::sync::run(self.store.clone(), cx);
         cx.notify();
@@ -1111,13 +1132,9 @@ impl Library {
         let jobs: Vec<crate::downloads::Job> = {
             let registry = self.registry.read(cx);
             let store = self.store.read(cx);
-            store
-                .library()
-                .into_iter()
-                .filter(|s| {
-                    keys.contains(&(s.source.clone(), s.url().to_string()))
-                        && store.is_visible(crate::store::Area::Library, s, self.show_hidden_cats)
-                })
+            keys.iter()
+                .filter_map(|(src, url)| store.get(src, url))
+                .filter(|s| s.in_library && store.is_visible(crate::store::Area::Library, s, self.show_hidden_cats))
                 .filter_map(|s| {
                     let source = registry.source(&s.source)?;
                     let list = s.visible();
@@ -1153,14 +1170,14 @@ impl Library {
 
     fn bulk_migrate(&mut self, cx: &mut Context<Self>) {
         let keys = self.selected.clone();
-        let list: Vec<Series> = self
-            .store
-            .read(cx)
-            .library()
-            .into_iter()
-            .filter(|s| keys.contains(&(s.source.clone(), s.url().to_string())))
-            .cloned()
-            .collect();
+        let list: Vec<Series> = {
+            let store = self.store.read(cx);
+            keys.iter()
+                .filter_map(|(src, url)| store.get(src, url))
+                .filter(|s| s.in_library)
+                .cloned()
+                .collect()
+        };
         self.clear_bulk(cx);
         if !list.is_empty() {
             cx.emit(BulkMigrate(list));
@@ -1382,14 +1399,13 @@ impl Library {
         let targets: Vec<UpdateTarget> = {
             let registry = self.registry.read(cx);
             let store = self.store.read(cx);
-            store
-                .all_series()
-                .iter()
+            let base: Vec<&Series> = match &only {
+                Some(keys) => keys.iter().filter_map(|(src, url)| store.get(src, url)).collect(),
+                None => store.all_series().iter().map(Arc::as_ref).collect(),
+            };
+            base.into_iter()
                 .filter(|s| s.in_library && s.source != crate::local::SOURCE_ID)
-                .filter(|s| match &only {
-                    Some(keys) => keys.contains(&(s.source.clone(), s.url().to_string())),
-                    None => store.is_visible(crate::store::Area::Library, s, self.show_hidden_cats) && store.should_update_series(s),
-                })
+                .filter(|s| only.is_some() || (store.is_visible(crate::store::Area::Library, s, self.show_hidden_cats) && store.should_update_series(s)))
                 .filter(|s| !automatic || !store.prefs().smart_updates
                     || forecast::predict_with_status(
                         store.effective_status(&s.source, s.url(), s.manga["status"].as_i64()),
@@ -1594,7 +1610,7 @@ impl Library {
         let s = &self.series[ix];
         let custom_cover = self.store.read(cx).override_cover(&s.source, s.url());
         if let Some(path) = custom_cover {
-            let key = format!("ovcover:{}", path.display());
+            let key = format!("ovcover:{}:{}", self.store.read(cx).overrides_gen(), path.display());
             return self.covers.get(&self.cache, Some(Fetch::File(path)), Some(&key), |l: &mut Library| &mut l.covers, cx);
         }
         let source = self.registry.read(cx).source(&s.source);
@@ -1648,27 +1664,40 @@ impl Library {
         true
     }
 
-    /// Groups duplicates using union-find over normalized title keys AND shared tracker IDs.
-    fn duplicate_groups(&self) -> Vec<(String, String, Vec<usize>)> {
+    /// Groups duplicates using union-find over normalized title keys (raw + override) AND shared tracker IDs.
+    fn duplicate_groups(&self, cx: &App) -> Vec<(String, String, Vec<usize>)> {
         let n = self.library_len;
-        let groups = duplicate_indices_union(&self.series[..n]);
+        let store = self.store.read(cx);
+        let ov_titles: Vec<Option<String>> = self.series[..n]
+            .iter()
+            .map(|s| {
+                store
+                    .override_for(&s.source, s.url())
+                    .map(|o| o.title.trim())
+                    .filter(|t| !t.is_empty())
+                    .map(str::to_string)
+            })
+            .collect();
+        let groups = duplicate_indices_union(&self.series[..n], &ov_titles);
         let mut out: Vec<(String, String, Vec<usize>)> = groups
             .into_iter()
             .map(|indices| {
-                let reason = duplicate_reason(&self.series[..n], &indices);
-                let key = Series::title_key(self.series[indices[0]].title());
+                let reason = duplicate_reason(&self.series[..n], &ov_titles, &indices);
+                let first = &self.series[indices[0]];
+                let disp = store.display_title(&first.source, first.url(), first.title());
+                let key = Series::title_key(disp);
                 let key = if key.is_empty() {
-                    format!("id:{}:{}", self.series[indices[0]].source, self.series[indices[0]].url())
+                    format!("id:{}:{}", first.source, first.url())
                 } else {
-                    format!("{key}:{}:{}", self.series[indices[0]].source, self.series[indices[0]].url())
+                    format!("{key}:{}:{}", first.source, first.url())
                 };
                 (key, reason, indices)
             })
             .collect();
         out.sort_by(|a, b| {
-            b.2.len()
-                .cmp(&a.2.len())
-                .then_with(|| self.series[a.2[0]].title().to_lowercase().cmp(&self.series[b.2[0]].title().to_lowercase()))
+            let ta = store.display_title(&self.series[a.2[0]].source, self.series[a.2[0]].url(), self.series[a.2[0]].title()).to_lowercase();
+            let tb = store.display_title(&self.series[b.2[0]].source, self.series[b.2[0]].url(), self.series[b.2[0]].title()).to_lowercase();
+            b.2.len().cmp(&a.2.len()).then_with(|| ta.cmp(&tb))
         });
         out
     }
@@ -1677,7 +1706,7 @@ impl Library {
         if !self.dupes_open {
             return None;
         }
-        let groups = self.duplicate_groups();
+        let groups = self.duplicate_groups(cx);
         let total_entries: usize = groups.iter().map(|(_, _, v)| v.len()).sum();
         let cat_names: HashMap<i64, String> = {
             let store = self.store.read(cx);
@@ -2649,7 +2678,7 @@ impl Library {
                     ),
             )
             .when(self.show_dupes && dupe_count > 0, |d| {
-                let gcount = self.duplicate_groups().len();
+                let gcount = self.duplicate_groups(cx).len();
                 let r_dup = crate::design::resolved();
                 d.child(
                     crate::ui::apply_surface_rim(
@@ -3590,10 +3619,15 @@ impl Library {
             .into_any_element()
     }
 
-    fn mark_update(&self, src: &str, name: &str, manga: &Value, urls: &[String], cx: &mut Context<Self>) {
+    fn mark_update(&self, src: &str, name: &str, manga: &Value, chapters: &[Value], cx: &mut Context<Self>) {
+        let url = manga["url"].as_str().unwrap_or_default();
         self.store.update(cx, |store, cx| {
             let duplicates = store.prefs().mark_duplicates_read;
-            store.update(src, name, manga, cx, |s| s.mark_chapters(urls, true, duplicates));
+            let keys: Vec<String> = match store.get(src, url) {
+                Some(s) => s.chapter_keys_in(chapters),
+                None => chapters.iter().filter_map(|c| c["url"].as_str().map(str::to_string)).collect(),
+            };
+            store.update(src, name, manga, cx, |s| s.mark_chapters(&keys, true, duplicates));
         });
     }
 
@@ -3604,7 +3638,7 @@ impl Library {
         let read = self.read_flags[&si][ci];
         let ch = &s.chapters[ci];
         let ch_name = ch["name"].as_str().unwrap_or("Chapter").to_string();
-        let ch_url = ch["url"].as_str().unwrap_or_default().to_string();
+        let ch_val = ch.clone();
         let when = ch["dateUpload"].as_i64().filter(|d| *d > 0).map(|d| ago(d, now_ms())).unwrap_or_default();
         let title = self.store.read(cx).display_title(&s.source, s.url(), s.title()).to_string();
         let source_name = s.source_name.clone();
@@ -3639,13 +3673,12 @@ impl Library {
                     .child(div().w(u(120.)).flex_none().truncate().text_size(u(12.)).text_color(rgb(theme::faint())).child(source_name))
                     .child(div().w(u(84.)).flex_none().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child(when))
                     .when(!read, |d| {
-                        let ch_url = ch_url.clone();
+                        let ch_val = ch_val.clone();
                         d.child(crate::ui::action_button_compact(SharedString::from(format!("upd-mk-{u_ix}")), "Read", crate::ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             let s = &this.series[si];
                             let (src, sname, manga) = (s.source.clone(), s.source_name.clone(), s.manga.clone());
-                            let urls = vec![ch_url.clone()];
-                            this.mark_update(&src, &sname, &manga, &urls, cx);
+                            this.mark_update(&src, &sname, &manga, std::slice::from_ref(&ch_val), cx);
                         })))
                     })
                     .when(source_installed, |d| {
@@ -3726,9 +3759,9 @@ impl Library {
                                 d.child(crate::ui::action_button_compact(SharedString::from(format!("gd-mk-{gi}")), "Mark read", crate::ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     let s = &this.series[si];
-                                    let urls: Vec<String> = mark_chapters.iter().filter_map(|&ci| s.chapters[ci]["url"].as_str().map(str::to_string)).collect();
+                                    let chs: Vec<Value> = mark_chapters.iter().map(|&ci| s.chapters[ci].clone()).collect();
                                     let (src, sname, manga) = (s.source.clone(), s.source_name.clone(), s.manga.clone());
-                                    this.mark_update(&src, &sname, &manga, &urls, cx);
+                                    this.mark_update(&src, &sname, &manga, &chs, cx);
                                 })))
                             })
                             .when(source_installed, |d| {
@@ -3853,9 +3886,9 @@ impl Library {
                         d.child(crate::ui::action_button_compact(SharedString::from(format!("pdrop-mk-{i}")), "Read", crate::ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             let s = &this.series[si];
-                            let urls: Vec<String> = mark_chapters.iter().filter_map(|&ci| s.chapters[ci]["url"].as_str().map(str::to_string)).collect();
+                            let chs: Vec<Value> = mark_chapters.iter().map(|&ci| s.chapters[ci].clone()).collect();
                             let (src, sn, manga) = (s.source.clone(), s.source_name.clone(), s.manga.clone());
-                            this.mark_update(&src, &sn, &manga, &urls, cx);
+                            this.mark_update(&src, &sn, &manga, &chs, cx);
                         })))
                     })
                     .when(source_installed, |d| {
@@ -3991,9 +4024,9 @@ impl Library {
                                 d.child(action_btn(format!("drop-mark-{i}").into(), "icons/check.svg", "Mark read").on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     let s = &this.series[si];
-                                    let urls: Vec<String> = mark_chapters.iter().filter_map(|&ci| s.chapters[ci]["url"].as_str().map(str::to_string)).collect();
+                                    let chs: Vec<Value> = mark_chapters.iter().map(|&ci| s.chapters[ci].clone()).collect();
                                     let (src, url, manga) = (s.source.clone(), s.source_name.clone(), s.manga.clone());
-                                    this.mark_update(&src, &url, &manga, &urls, cx);
+                                    this.mark_update(&src, &url, &manga, &chs, cx);
                                 })))
                             })
                             .when(source_installed, |d| {
@@ -4138,7 +4171,11 @@ impl Render for Library {
             } else {
                 self.stats.iter().map(|st| st.unread).sum()
             };
-            self.dupe_count = duplicate_indices_union(&self.series[..self.library_len])
+            let ov_titles: Vec<Option<String>> = self.series[..self.library_len]
+                .iter()
+                .map(|s| store.override_for(&s.source, s.url()).map(|o| o.title.trim()).filter(|t| !t.is_empty()).map(str::to_string))
+                .collect();
+            self.dupe_count = duplicate_indices_union(&self.series[..self.library_len], &ov_titles)
                 .iter()
                 .map(Vec::len)
                 .sum();
@@ -4213,8 +4250,14 @@ impl Render for Library {
             let reading: Vec<_> = store.history().into_iter()
                 .filter(|s| store.is_visible(crate::store::Area::History, s, self.show_hidden_cats))
                 .take(CONTINUE_READING_SIZE).collect();
+            let pos_map: HashMap<(String, String), usize> = self
+                .series
+                .iter()
+                .enumerate()
+                .map(|(i, s)| ((s.source.clone(), s.url().to_string()), i))
+                .collect();
             self.shelf = reading.into_iter().map(|r| {
-                self.series.iter().position(|s| s.source == r.source && s.url() == r.url()).unwrap_or_else(|| {
+                pos_map.get(&(r.source.clone(), r.url().to_string())).copied().unwrap_or_else(|| {
                     let mut extra = r.clone();
                     if !extra.chapters_loaded {
                         extra.chapters = store.chapters_of(r);
@@ -4237,19 +4280,41 @@ impl Render for Library {
             let inner = width / crate::zoom() - 2. * PAD - GAP * (cols - 1) as f32;
             (cols, (inner / cols as f32).max(1.))
         };
-        let (filter_or, tracker_statuses, smart_query_active) = {
-            let opts = &self.store.read(cx).prefs().library_options;
-            let sq = self.dynamic_cat.and_then(|id| opts.dynamic_categories.iter().find(|d| d.id == id).map(|d| d.query.to_lowercase()));
-            (opts.filter_or, opts.tracker_statuses.clone(), sq)
+        let (filter_or, tracker_statuses, smart_query_active, tag_sort_key) = {
+            let p = self.store.read(cx).prefs();
+            let opts = &p.library_options;
+            let sq = self.dynamic_cat.and_then(|id| opts.dynamic_categories.iter().find(|d| d.id == id).map(|d| d.query.to_lowercase())).unwrap_or_default();
+            let tkey = if self.sort == Sort::TagPriority { p.tag_sort_tags.clone() } else { String::new() };
+            (opts.filter_or, opts.tracker_statuses.clone(), sq, tkey)
         };
-        let view_key = (self.category, self.dynamic_cat, self.filter, filter_or, tracker_statuses.clone(), self.sort, self.reversed, self.query.clone(), self.updates_filter, self.updates_view, self.show_hidden_cats, self.show_dupes);
+        let view_key = ViewKey {
+            category: self.category,
+            dynamic_cat: self.dynamic_cat,
+            filter: self.filter,
+            filter_or,
+            tracker_statuses: tracker_statuses.clone(),
+            sort: self.sort,
+            reversed: self.reversed,
+            query: self.query.clone(),
+            updates_filter: self.updates_filter,
+            updates_view: self.updates_view,
+            show_hidden_cats: self.show_hidden_cats,
+            show_dupes: self.show_dupes,
+            smart_query_active: smart_query_active.clone(),
+            tag_sort_key,
+        };
         if self.built_view.as_ref() != Some(&view_key) {
             let labels: Vec<String> = std::iter::once("All".to_string()).chain(self.shelves.iter().map(|c| c.name.clone())).collect();
             let at = self.category.and_then(|id| self.shelves.iter().position(|c| c.id == id)).map_or(0, |p| p + 1);
             self.dial_labels = Some((labels, at));
             let q = &self.query;
             let dupe_set: Option<HashSet<usize>> = self.show_dupes.then(|| {
-                duplicate_indices_union(&self.series[..self.library_len])
+                let store = self.store.read(cx);
+                let ov_titles: Vec<Option<String>> = self.series[..self.library_len]
+                    .iter()
+                    .map(|s| store.override_for(&s.source, s.url()).map(|o| o.title.trim()).filter(|t| !t.is_empty()).map(str::to_string))
+                    .collect();
+                duplicate_indices_union(&self.series[..self.library_len], &ov_titles)
                     .into_iter()
                     .flatten()
                     .collect()
@@ -4264,7 +4329,7 @@ impl Render for Library {
                 .filter(|&i| {
                     let s = &self.series[i];
                     let ov = self.store.read(cx).override_for(&s.source, s.url());
-                    smart_query_active.as_deref().is_none_or(|sq| matches_smart_query_ov(s, ov, sq))
+                    (smart_query_active.is_empty() || matches_smart_query_ov(s, ov, &smart_query_active))
                         && matches_smart_query_ov(s, ov, q)
                 })
                 .filter(|&i| {
@@ -4667,8 +4732,8 @@ impl Render for Library {
     }
 }
 
-/// Union-find grouping library series by normalized title key OR shared `(tracker > 0, media_id > 0)`.
-fn duplicate_indices_union(series: &[Series]) -> Vec<Vec<usize>> {
+/// Union-find grouping library series by normalized title key (raw + override) OR shared `(tracker > 0, media_id > 0)`.
+fn duplicate_indices_union(series: &[Series], ov_titles: &[Option<String>]) -> Vec<Vec<usize>> {
     let n = series.len();
     let mut parent: Vec<usize> = (0..n).collect();
     fn find(p: &mut [usize], mut x: usize) -> usize {
@@ -4688,12 +4753,22 @@ fn duplicate_indices_union(series: &[Series]) -> Vec<Vec<usize>> {
     let mut by_title: HashMap<String, usize> = HashMap::new();
     let mut by_track: HashMap<(i64, i64), usize> = HashMap::new();
     for (i, s) in series.iter().enumerate() {
-        let key = Series::title_key(s.title());
-        if !key.is_empty() {
-            if let Some(&prev) = by_title.get(&key) {
+        let raw_key = Series::title_key(s.title());
+        if !raw_key.is_empty() {
+            if let Some(&prev) = by_title.get(&raw_key) {
                 union(&mut parent, prev, i);
             } else {
-                by_title.insert(key, i);
+                by_title.insert(raw_key.clone(), i);
+            }
+        }
+        if let Some(ov_t) = ov_titles.get(i).and_then(|o| o.as_deref()) {
+            let ov_key = Series::title_key(ov_t);
+            if !ov_key.is_empty() && ov_key != raw_key {
+                if let Some(&prev) = by_title.get(&ov_key) {
+                    union(&mut parent, prev, i);
+                } else {
+                    by_title.insert(ov_key, i);
+                }
             }
         }
         for t in &s.tracks {
@@ -4714,15 +4789,21 @@ fn duplicate_indices_union(series: &[Series]) -> Vec<Vec<usize>> {
     groups.into_values().filter(|v| v.len() > 1).collect()
 }
 
-fn duplicate_reason(series: &[Series], indices: &[usize]) -> String {
+fn duplicate_reason(series: &[Series], ov_titles: &[Option<String>], indices: &[usize]) -> String {
     let mut same_title = false;
     let mut same_track = false;
     let mut titles = HashSet::new();
     let mut tracks = HashSet::new();
     for &i in indices {
-        let key = Series::title_key(series[i].title());
-        if !key.is_empty() && !titles.insert(key) {
+        let raw_key = Series::title_key(series[i].title());
+        if !raw_key.is_empty() && !titles.insert(raw_key.clone()) {
             same_title = true;
+        }
+        if let Some(ov_t) = ov_titles.get(i).and_then(|o| o.as_deref()) {
+            let ov_key = Series::title_key(ov_t);
+            if !ov_key.is_empty() && ov_key != raw_key && !titles.insert(ov_key) {
+                same_title = true;
+            }
         }
         for t in &series[i].tracks {
             if t.tracker > 0 && t.media_id > 0 && !tracks.insert((t.tracker, t.media_id)) {
@@ -4815,6 +4896,7 @@ mod tests {
             chapter_count: 0,
             unread_count: 0,
             chapters_loaded: true,
+            db_key: None,
         };
         let list = vec![
             mk("s1", "/a", "Solo Leveling", 2, 105398),
@@ -4822,9 +4904,10 @@ mod tests {
             mk("s3", "/c", "Solo Leveling!", 0, 0),            // same title_key, no tracker
             mk("s4", "/d", "Unique Story", 2, 999),
         ];
-        let groups = duplicate_indices_union(&list);
+        let ov_titles = vec![None, None, None, None];
+        let groups = duplicate_indices_union(&list, &ov_titles);
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0], vec![0, 1, 2]);
-        assert_eq!(duplicate_reason(&list, &groups[0]), "title + tracker");
+        assert_eq!(duplicate_reason(&list, &ov_titles, &groups[0]), "title + tracker");
     }
 }

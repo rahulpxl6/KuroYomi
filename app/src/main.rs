@@ -891,7 +891,11 @@ impl Root {
         downloads::set_page_concurrency(store.read(cx).prefs().download_page_concurrency);
         downloads::set_skip_queue_retry(store.read(cx).prefs().download_skip_queue_retry);
         let group_by_src = store.read(cx).prefs().download_group_by_source;
-        downloads::get(cx).update(cx, |d, cx| d.set_group_by_source(group_by_src, cx));
+        let dl_store = store.clone();
+        downloads::get(cx).update(cx, |d, cx| {
+            d.set_store(dl_store);
+            d.set_group_by_source(group_by_src, cx);
+        });
         page_cache::set_cap_mb(store.read(cx).page_cache_mb());
         solver::set_url(store.read(cx).solver_url());
         let init_d = design::resolved();

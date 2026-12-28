@@ -59,18 +59,25 @@ impl Store {
 
     /// Replaces or adds a series' entry for that tracker, or removes it when `t.media_id` is 0.
     pub fn put_track(&mut self, key: &(String, String), t: Track, cx: &mut Context<Self>) {
-        self.edit_series(cx, |series| {
-            if let Some(s) = series
-                .iter_mut()
-                .find(|s| s.source == key.0 && s.url() == key.1)
-            {
-                let s = Arc::make_mut(s);
-                s.tracks.retain(|x| x.tracker != t.tracker);
-                if t.media_id != 0 {
-                    s.tracks.push(t);
-                }
-            }
-        });
+        let Some(ix) = self.index_position(&key.0, &key.1) else {
+            return;
+        };
+        let s = Arc::make_mut(&mut self.data.series[ix]);
+        s.tracks.retain(|x| x.tracker != t.tracker);
+        if t.media_id != 0 {
+            s.tracks.push(t);
+        }
+        let merged_keys = self.merged_target_keys();
+        if !Self::keep_series(&self.data.series[ix], &merged_keys) {
+            self.data.series.remove(ix);
+            self.series_dirty_all = true;
+        } else {
+            self.dirty_series_keys.insert(key.clone());
+        }
+        self.invalidate_indices();
+        self.bump_library_gen();
+        self.save_soon(cx);
+        cx.notify();
     }
 
 

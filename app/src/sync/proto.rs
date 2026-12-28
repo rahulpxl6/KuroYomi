@@ -516,7 +516,7 @@ pub(super) fn reader_mode_to_viewer_flags(mode: &str, existing: i64) -> Option<i
     Some((existing & !0x07) | bits)
 }
 
-pub(super) type ChaptersLoader = Box<dyn Fn(&Series) -> Arc<Vec<Value>> + Send>;
+pub(super) type ChaptersLoader = Box<dyn Fn(&str) -> Arc<Vec<Value>> + Send>;
 
 pub(super) fn viewer_flags_to_reader_mode(flags: i64) -> &'static str {
     match flags & 0x07 {
@@ -601,14 +601,27 @@ pub(super) fn outgoing_since_mode(
     let mut out = raw.manga.clone();
     // Same fields as Mihon's backup: read (4), bookmark (5) and last page read (6), each with a version bump.
     // Iterate ALL chapters (not s.visible()) so hidden-scanlator marks/bookmarks/progress still sync.
+    let is_scoped = |k: &str| k.starts_with(crate::store::MERGED_KEY_PREFIX);
     let chapters = s.chapters.as_ref();
     let read = s.read_flags(chapters);
-    let p = s.progress.as_ref();
-    let reading = p.and_then(|p| chapters.iter().position(|c| c["url"] == p.chapter_url.as_str()));
-    let cur_progress = s.progress.as_ref().map(|p| (p.chapter_url.as_str(), p.page, p.at));
+    let p = s.progress.as_ref().filter(|p| !is_scoped(&p.chapter_url));
+    let reading = p.and_then(|p| {
+        chapters.iter().position(|c| {
+            crate::store::effective_chapter_source(&s.source, c) == s.source
+                && c["url"] == p.chapter_url.as_str()
+        })
+    });
+    let cur_progress = p.map(|p| (p.chapter_url.as_str(), p.page, p.at));
     let progress_moved = old.is_none_or(|o| o.progress.as_ref().map(|p| (p.0.as_str(), p.1, p.2)) != cur_progress);
     for (i, c) in chapters.iter().enumerate() {
+        // External SyncYomi payloads must only contain primary-source chapters with bare URLs.
+        if crate::store::effective_chapter_source(&s.source, c) != s.source {
+            continue;
+        }
         let url = c["url"].as_str().unwrap_or("");
+        if url.is_empty() || is_scoped(url) {
+            continue;
+        }
         let current = progress_moved && Some(i) == reading;
         let have = raw.chapters.get(url);
         let (was_read, page, was_marked) = have.map_or((false, 0, false), |m| {
@@ -1150,11 +1163,14 @@ pub(super) fn put_sources(body: &mut Msg, sources: HashMap<String, String>) {
 
 /// The series as the server last had it.
 pub(super) fn whole(raw: &Raw, s: &Series) -> Msg {
+    let is_scoped = |k: &str| k.starts_with(crate::store::MERGED_KEY_PREFIX);
     let mut m = raw.manga.clone();
     for c in raw.chapters.values() {
-        m.push(M_CHAPTERS, c);
+        if !is_scoped(&c.str(C_URL)) {
+            m.push(M_CHAPTERS, c);
+        }
     }
-    if let Some(p) = &s.progress {
+    if let Some(p) = s.progress.as_ref().filter(|p| !is_scoped(&p.chapter_url)) {
         let mut h = Msg::default();
         h.set_str(H_URL, &p.chapter_url);
         h.set_int(H_READ_AT, p.at);

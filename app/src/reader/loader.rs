@@ -590,8 +590,8 @@ impl Reader {
                 Ok(list)
             } else {
                 let local = {
-                    let (source, chapter) = (source.clone(), chapter.clone());
-                    cx.background_executor().spawn(async move { crate::downloads::local_pages(&source, &title, &chapter) }).await
+                    let (src, chapter) = (source.for_chapter(&chapter), chapter.clone());
+                    cx.background_executor().spawn(async move { crate::downloads::local_pages(&src, &title, &chapter) }).await
                 };
                 match local {
                     Some(files) => Ok(files.into_iter().map(|f| json!({ "local": f })).collect()),

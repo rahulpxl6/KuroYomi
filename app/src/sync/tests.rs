@@ -1523,3 +1523,44 @@ use std::sync::Arc;
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn external_tachibk_and_sync_never_leak_scoped_merged_keys() {
+        let mut s = series();
+        s.in_library = true;
+        let scoped = crate::store::scoped_merged_key("other-src", "/c1");
+        s.chapters = Arc::new(vec![
+            json!({ "url": "/c1", "name": "Ch.1", "chapterNumber": 1.0 }),
+            json!({ "url": "/c1", "name": "Ch.1 (Other)", "chapterNumber": 1.0, "_sourceId": "other-src", "_mangaUrl": "/o" }),
+        ]);
+        s.marks.insert("/c1".into(), false);
+        s.marks.insert(scoped.clone(), true);
+        s.bookmarks.insert(scoped.clone());
+        s.progress = Some(crate::store::Progress {
+            chapter_url: scoped.clone(),
+            chapter_name: "Ch.1 (Other)".into(),
+            page: 4,
+            pages: 10,
+            at: 500,
+        });
+
+        let msg = super::tachibk::backup_manga(&s, None, &categories());
+        for ch_bytes in msg.all(M_CHAPTERS) {
+            let ch = Msg::parse(ch_bytes).unwrap();
+            let u = ch.str(C_URL);
+            assert!(!u.starts_with(crate::store::MERGED_KEY_PREFIX), "tachibk leaked scoped C_URL: {u:?}");
+            if u == "/c1" {
+                assert_eq!(ch.bool(C_READ), Some(false), "secondary read must not overwrite primary C_READ");
+                assert_eq!(ch.bool(C_BOOKMARK), Some(false), "secondary bookmark must not leak onto primary");
+            }
+        }
+        assert!(msg.all(M_HISTORY).next().is_none(), "tachibk must not leak scoped M_HISTORY");
+
+        let raw = Raw { manga: new_manga(&s), chapters: HashMap::new() };
+        let (out, _) = super::proto::outgoing_since_mode(&s, None, Some(raw), 100, &categories(), false);
+        for ch_bytes in out.all(M_CHAPTERS) {
+            let ch = Msg::parse(ch_bytes).unwrap();
+            assert!(!ch.str(C_URL).starts_with(crate::store::MERGED_KEY_PREFIX));
+        }
+        assert!(out.all(M_HISTORY).next().is_none(), "sync outgoing must not leak scoped M_HISTORY");
+    }

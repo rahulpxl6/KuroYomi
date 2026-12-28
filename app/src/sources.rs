@@ -52,6 +52,7 @@ pub struct SourcesView {
     migrate_search: Entity<TextInput>,
     migrate_query: String,
     lib_counts: HashMap<String, usize>,
+    lib_gen_seen: u64,
     _subs: Vec<Subscription>,
 }
 
@@ -191,10 +192,15 @@ impl SourcesView {
             }),
             cx.observe(&registry, |_, _, cx| cx.notify()),
             cx.observe(&store, |this, store, cx| {
-                this.lib_counts = Self::compute_lib_counts(store.read(cx));
-                cx.notify();
+                let lg = store.read(cx).library_gen();
+                if lg != this.lib_gen_seen {
+                    this.lib_gen_seen = lg;
+                    this.lib_counts = Self::compute_lib_counts(store.read(cx));
+                    cx.notify();
+                }
             }),
         ];
+        let lib_gen_seen = store.read(cx).library_gen();
         let lib_counts = Self::compute_lib_counts(store.read(cx));
         SourcesView {
             registry,
@@ -220,14 +226,15 @@ impl SourcesView {
             migrate_search,
             migrate_query: String::new(),
             lib_counts,
+            lib_gen_seen,
             _subs: subs,
         }
     }
 
     fn compute_lib_counts(store: &Store) -> HashMap<String, usize> {
         let mut counts: HashMap<String, usize> = HashMap::new();
-        for s in store.library() {
-            if store.is_visible(Area::Library, s, false) {
+        for s in store.all_series() {
+            if s.in_library && store.is_visible(Area::Library, s, false) {
                 *counts.entry(s.source.clone()).or_default() += 1;
             }
         }
@@ -775,9 +782,9 @@ impl SourcesView {
             let store = self.store.read(cx);
             let q = &self.migrate_query;
             store
-                .library()
+                .by_source(&src_id)
                 .into_iter()
-                .filter(|s| s.source == src_id && store.is_visible(Area::Library, s, false))
+                .filter(|s| s.in_library && store.is_visible(Area::Library, s, false))
                 .filter(|s| {
                     let disp = store.display_title(&s.source, s.url(), s.title());
                     q.is_empty() || disp.to_lowercase().contains(q) || s.title().to_lowercase().contains(q)
@@ -785,7 +792,7 @@ impl SourcesView {
                 .map(|s| {
                     let disp = store.display_title(&s.source, s.url(), s.title()).to_string();
                     let ov_cov = store.override_cover(&s.source, s.url());
-                    (s.clone(), disp, ov_cov)
+                    ((*s).clone(), disp, ov_cov)
                 })
                 .collect()
         };
@@ -796,10 +803,10 @@ impl SourcesView {
         let total = entries.len();
         let to_migrate: Vec<Series> = {
             let store = self.store.read(cx);
-            store
-                .library()
-                .into_iter()
-                .filter(|s| s.source == src_id && store.is_visible(Area::Library, s, false) && self.migrate_selected.contains(s.url()))
+            self.migrate_selected
+                .iter()
+                .filter_map(|url| store.get(&src_id, url))
+                .filter(|s| s.in_library && store.is_visible(Area::Library, s, false))
                 .cloned()
                 .collect()
         };
@@ -821,7 +828,7 @@ impl SourcesView {
                 let visible_for_click = visible_urls.clone();
                 let row_url = url.clone();
                 let thumb = if let Some(path) = ov_cov.clone() {
-                    let key = format!("ovcover:{}", path.display());
+                    let key = format!("ovcover:{}:{}", self.store.read(cx).overrides_gen(), path.display());
                     self.covers.get(&self.cache, Some(Fetch::File(path)), Some(&key), |v: &mut SourcesView| &mut v.covers, cx)
                 } else {
                     let img_src = s.manga["thumbnailUrl"].as_str().map(str::to_string);

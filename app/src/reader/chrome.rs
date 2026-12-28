@@ -797,7 +797,7 @@ impl Reader {
     pub(super) fn chapter_list(&self, cx: &mut Context<Self>) -> AnyElement {
         let current = self.chapter;
         let filtered = self.filtered_chapters();
-        let (read_keys, bookmarks): (HashSet<String>, std::collections::BTreeSet<String>) = self
+        let (ch_keys, read_keys, bookmarks): (Arc<Vec<String>>, HashSet<String>, std::collections::BTreeSet<String>) = self
             .store
             .read(cx)
             .get(&self.source.id, self.manga["url"].as_str().unwrap_or_default())
@@ -805,16 +805,22 @@ impl Reader {
                 let flags = s.read_flags(&self.chapters);
                 let keys = s.chapter_keys_in(&self.chapters);
                 let read = keys
-                    .into_iter()
+                    .iter()
                     .zip(flags)
                     .filter(|(_, r)| *r)
-                    .map(|(k, _)| k)
+                    .map(|(k, _)| k.clone())
                     .collect();
-                (read, s.bookmarks.clone())
+                (Arc::new(keys), read, s.bookmarks.clone())
             })
-            .unwrap_or_default();
-        let colliding = crate::store::colliding_chapter_urls(&self.source.id, &self.chapters)
-            .map(|set| set.into_iter().map(str::to_string).collect::<HashSet<_>>());
+            .unwrap_or_else(|| {
+                let colliding = crate::store::colliding_chapter_urls(&self.source.id, &self.chapters);
+                let keys = self
+                    .chapters
+                    .iter()
+                    .map(|ch| crate::store::chapter_state_key_with(&self.source.id, ch, colliding.as_ref()).into_owned())
+                    .collect();
+                (Arc::new(keys), HashSet::new(), Default::default())
+            });
         let filtered_arc = Arc::new(filtered);
         let len = filtered_arc.len();
         let list = uniform_list(
@@ -826,16 +832,10 @@ impl Reader {
                         let i = filtered_arc[pos];
                         let ch = &this.chapters[i];
                         let name = ch["name"].as_str().unwrap_or("Chapter").to_string();
-                        let ch_url = ch["url"].as_str().unwrap_or_default();
-                        let ch_src = crate::store::effective_chapter_source(&this.source.id, ch);
-                        let ch_key = if ch_src != this.source.id && colliding.as_ref().is_some_and(|set| set.contains(ch_url)) {
-                            crate::store::scoped_merged_key(ch_src, ch_url)
-                        } else {
-                            ch_url.to_string()
-                        };
+                        let ch_key = ch_keys.get(i).map(String::as_str).unwrap_or_default();
                         let on = i == current;
-                        let is_read = read_keys.contains(&ch_key);
-                        let is_bm = bookmarks.contains(&ch_key);
+                        let is_read = read_keys.contains(ch_key);
+                        let is_bm = bookmarks.contains(ch_key);
                         let is_dl = this.downloaded.contains(&crate::downloads::chapter_name(ch));
                         let can_dl = this.source.installed && this.source.id != crate::local::SOURCE_ID && !is_dl;
                         div()

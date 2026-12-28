@@ -258,7 +258,7 @@ impl Migrate {
                     }
                 }
                 from.migrate_read_marks();
-                let progress = from.progress.as_ref().filter(|_| with_chapters).and_then(|p| map_progress(p, &from.chapters, &chapters));
+                let progress = from.progress.as_ref().filter(|_| with_chapters).and_then(|p| map_progress_scoped(p, &from.source, &from.chapters, &source.id, &chapters));
                 let (read, bookmarks) = if with_chapters { carry(&from, &chapters) } else { Default::default() };
                 this.store.update(cx, |store, cx| {
                     store.update(&source.id, &source.name, &manga, cx, |s| {
@@ -324,22 +324,40 @@ pub fn name_number(name: &str) -> Option<f64> {
 /// The new chapters to mark read and to bookmark, matched by chapter number as Mihon does
 fn carry(from: &Series, chapters: &[Value]) -> (Vec<String>, Vec<String>) {
     let url = |c: &Value| c["url"].as_str().unwrap_or_default().to_string();
-    let read_to = from.chapters.iter().filter(|c| from.marks.get(&url(c)) == Some(&true)).filter_map(chapter_number).reduce(f64::max);
-    let bookmarked: Vec<f64> = from.chapters.iter().filter(|c| from.bookmarks.contains(&url(c))).filter_map(chapter_number).collect();
+    let read_to = from.chapters.iter().filter(|c| from.is_chapter_read(c)).filter_map(chapter_number).reduce(f64::max);
+    let bookmarked: Vec<f64> = from.chapters.iter().filter(|c| from.is_chapter_bookmarked(c)).filter_map(chapter_number).collect();
     let pick = |keep: &dyn Fn(f64) -> bool| chapters.iter().filter(|c| chapter_number(c).is_some_and(keep)).map(url).collect();
     (pick(&|n| read_to.is_some_and(|to| n <= to)), pick(&|n| bookmarked.contains(&n)))
 }
 
 /// Finds the chapter with the same number, or else the same name.
+#[cfg(test)]
 pub fn map_progress(p: &Progress, old: &[Value], new: &[Value]) -> Option<Progress> {
-    let old_ch = old.iter().find(|c| c["url"] == p.chapter_url.as_str());
+    map_progress_scoped(p, "", old, "", new)
+}
+
+/// Finds the matching chapter in `new`, resolving collision-scoped keys against `old_src`/`new_src`.
+pub fn map_progress_scoped(
+    p: &Progress,
+    old_src: &str,
+    old: &[Value],
+    new_src: &str,
+    new: &[Value],
+) -> Option<Progress> {
+    let old_col = crate::store::colliding_chapter_urls(old_src, old);
+    let old_ch = old.iter().find(|c| {
+        crate::store::chapter_state_key_with(old_src, c, old_col.as_ref()) == p.chapter_url.as_str()
+            || (old_col.is_none() && c["url"] == p.chapter_url.as_str())
+    });
     let number = old_ch.and_then(chapter_number).or_else(|| name_number(&p.chapter_name));
     let name = old_ch.and_then(|c| c["name"].as_str()).unwrap_or(&p.chapter_name).to_lowercase();
     let hit = number
         .and_then(|n| new.iter().find(|c| chapter_number(c).is_some_and(|m| (m - n).abs() < 0.001)))
         .or_else(|| new.iter().find(|c| c["name"].as_str().is_some_and(|s| s.to_lowercase() == name)))?;
+    let new_col = crate::store::colliding_chapter_urls(new_src, new);
+    let key = crate::store::chapter_state_key_with(new_src, hit, new_col.as_ref()).into_owned();
     Some(Progress {
-        chapter_url: hit["url"].as_str()?.to_string(),
+        chapter_url: key,
         chapter_name: hit["name"].as_str().unwrap_or("Chapter").to_string(),
         page: p.page,
         pages: p.pages,
@@ -565,7 +583,7 @@ impl Render for Migrate {
 #[test]
 fn read_chapters_and_bookmarks_carry_over_by_number() {
     let chapter = |url: &str, n: f64| json!({ "url": url, "name": format!("Ch. {n}"), "chapterNumber": n });
-    let mut from = Series { source: "1".into(), source_name: "A".into(), manga: json!({}), in_library: true, added_at: 0, chapters: std::sync::Arc::new(vec![chapter("/a/3", 3.), chapter("/a/2", 2.), chapter("/a/1", 1.)]), progress: None, hidden_scanlators: vec![], scanlators_chosen: false, sync: None, sync1: None, marks: Default::default(), bookmarks: Default::default(), categories: vec![], tracks: vec![], independent_chapters: true, history_cleared_at: 0, chapter_progress: Default::default(), reader: None, chapter_count: 3, unread_count: 0, chapters_loaded: true };
+    let mut from = Series { source: "1".into(), source_name: "A".into(), manga: json!({}), in_library: true, added_at: 0, chapters: std::sync::Arc::new(vec![chapter("/a/3", 3.), chapter("/a/2", 2.), chapter("/a/1", 1.)]), progress: None, hidden_scanlators: vec![], scanlators_chosen: false, sync: None, sync1: None, marks: Default::default(), bookmarks: Default::default(), categories: vec![], tracks: vec![], independent_chapters: true, history_cleared_at: 0, chapter_progress: Default::default(), reader: None, chapter_count: 3, unread_count: 0, chapters_loaded: true, db_key: None };
     from.mark(&["/a/2".into()], true);
     from.toggle_bookmark("/a/3");
     let new = [chapter("/b/3", 3.), chapter("/b/2", 2.), chapter("/b/1", 1.)];

@@ -549,6 +549,7 @@ pub struct Downloads {
     drag_over: Option<usize>,
     /// Set when a running chapter is cancelled.
     cancelled: HashSet<String>,
+    store: Option<Entity<crate::store::Store>>,
 }
 
 struct Shared(Entity<Downloads>);
@@ -568,8 +569,15 @@ pub fn init(cx: &mut App) {
         drag_from: None,
         drag_over: None,
         cancelled: HashSet::new(),
+        store: None,
     });
     cx.set_global(Shared(entity));
+}
+
+impl Downloads {
+    pub fn set_store(&mut self, store: Entity<crate::store::Store>) {
+        self.store = Some(store);
+    }
 }
 
 pub fn get(cx: &App) -> Entity<Downloads> {
@@ -1111,7 +1119,13 @@ impl gpui::Render for Downloads {
                                 .flex()
                                 .items_center()
                                 .gap(u(8.))
-                                .child(div().flex_none().font_weight(gpui::FontWeight::SEMIBOLD).child(job.title.clone()))
+                                .child(div().flex_none().font_weight(gpui::FontWeight::SEMIBOLD).child({
+                                    let murl = job.manga["url"].as_str().unwrap_or_default();
+                                    this.store
+                                        .as_ref()
+                                        .map(|st| st.read(cx).display_title(&job.source.id, murl, &job.title).to_string())
+                                        .unwrap_or_else(|| job.title.clone())
+                                }))
                                 .child(div().min_w_0().truncate().text_color(rgb(theme::muted())).child(job.chapter["name"].as_str().unwrap_or("Chapter").to_string()))
                                 .when(!grouped, |d| d.child(div().flex_none().font_family(crate::fonts::mono()).text_size(u(10.5)).text_color(rgb(theme::faint())).child(job.source.name.clone())))
                                 .child(ui::status_pill(pill_label, pill_tone)),

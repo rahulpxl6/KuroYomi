@@ -415,13 +415,25 @@ impl Browse {
     }
 
     fn card(&mut self, i: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let title = self.mangas[i]["title"].as_str().unwrap_or("Untitled").to_string();
         let url = self.mangas[i]["thumbnailUrl"].as_str().map(str::to_string);
-        let in_lib = self.source.as_ref().is_some_and(|s| {
-            let murl = self.mangas[i]["url"].as_str().unwrap_or_default();
-            self.store.read(cx).in_visible_library(crate::store::Area::Library, &s.id, murl)
-        });
-        let image = self.covers.get(&self.cache, self.source.clone().map(Fetch::Cover), url.as_deref(), |b: &mut Browse| &mut b.covers, cx);
+        let (in_lib, title, ov_cov, ov_gen) = match self.source.as_ref() {
+            Some(s) => {
+                let murl = self.mangas[i]["url"].as_str().unwrap_or_default();
+                let st = self.store.read(cx);
+                let in_lib = st.in_visible_library(crate::store::Area::Library, &s.id, murl);
+                let raw = self.mangas[i]["title"].as_str().unwrap_or("Untitled");
+                let title = if in_lib { st.display_title(&s.id, murl, raw).to_string() } else { raw.to_string() };
+                let ov_cov = in_lib.then(|| st.override_cover(&s.id, murl)).flatten();
+                (in_lib, title, ov_cov, st.overrides_gen())
+            }
+            None => (false, self.mangas[i]["title"].as_str().unwrap_or("Untitled").to_string(), None, 0),
+        };
+        let image = if let Some(path) = ov_cov {
+            let key = format!("ovcover:{ov_gen}:{}", path.display());
+            self.covers.get(&self.cache, Some(Fetch::File(path)), Some(&key), |b: &mut Browse| &mut b.covers, cx)
+        } else {
+            self.covers.get(&self.cache, self.source.clone().map(Fetch::Cover), url.as_deref(), |b: &mut Browse| &mut b.covers, cx)
+        };
         let quick_src = self.source.clone();
         let quick_manga = self.mangas[i].clone();
         div()

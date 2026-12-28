@@ -339,14 +339,19 @@ fn fuzzy_title_hit(title_lower: &str, needle: &str) -> bool {
 }
 
 fn eval_term(s: &Series, ov: Option<&SeriesOverride>, tok: &str, allow_fuzzy: bool) -> bool {
+    let raw_title = s.title().to_lowercase();
     let title = ov
-        .map(|o| o.title.as_str())
+        .map(|o| o.title.trim())
         .filter(|t| !t.is_empty())
         .unwrap_or_else(|| s.title())
         .to_lowercase();
     let src_name = s.source_name.to_lowercase();
     if let Some(val) = tok.strip_prefix("title:") {
-        return if allow_fuzzy { fuzzy_title_hit(&title, val) } else { title.contains(val) };
+        return if allow_fuzzy {
+            fuzzy_title_hit(&title, val) || (raw_title != title && fuzzy_title_hit(&raw_title, val))
+        } else {
+            title.contains(val) || (raw_title != title && raw_title.contains(val))
+        };
     }
     if let Some(val) = tok.strip_prefix("src:") {
         return if val == "local" {
@@ -364,13 +369,13 @@ fn eval_term(s: &Series, ov: Option<&SeriesOverride>, tok: &str, allow_fuzzy: bo
     }
     if let Some(val) = tok.strip_prefix("author:") {
         let author = ov
-            .map(|o| o.author.as_str())
+            .map(|o| o.author.trim())
             .filter(|t| !t.is_empty())
             .or_else(|| s.manga["author"].as_str())
             .unwrap_or("")
             .to_lowercase();
         let artist = ov
-            .map(|o| o.artist.as_str())
+            .map(|o| o.artist.trim())
             .filter(|t| !t.is_empty())
             .or_else(|| s.manga["artist"].as_str())
             .unwrap_or("")
@@ -378,7 +383,7 @@ fn eval_term(s: &Series, ov: Option<&SeriesOverride>, tok: &str, allow_fuzzy: bo
         return author.contains(val) || artist.contains(val);
     }
     if let Some(val) = tok.strip_prefix("genre:") {
-        let ov_genre = ov.map(|o| o.genre.as_str());
+        let ov_genre = ov.map(|o| o.genre.trim());
         return series_genres(s, ov_genre).iter().any(|g| g.contains(val));
     }
     if let Some(val) = tok.strip_prefix("status:") {
@@ -395,9 +400,13 @@ fn eval_term(s: &Series, ov: Option<&SeriesOverride>, tok: &str, allow_fuzzy: bo
         return st.contains(val);
     }
     if allow_fuzzy {
-        fuzzy_title_hit(&title, tok) || src_name.contains(tok)
+        fuzzy_title_hit(&title, tok)
+            || (raw_title != title && fuzzy_title_hit(&raw_title, tok))
+            || src_name.contains(tok)
     } else {
-        title.contains(tok) || src_name.contains(tok)
+        title.contains(tok)
+            || (raw_title != title && raw_title.contains(tok))
+            || src_name.contains(tok)
     }
 }
 
@@ -559,6 +568,7 @@ fn boolean_fuzzy_and_autocomplete_work() {
         chapter_count: 0,
         unread_count: 0,
         chapters_loaded: true,
+        db_key: None,
     };
     assert!(matches_smart_query_ov(&s, None, "(genre:romance || genre:action) && !status:completed"));
     assert!(!matches_smart_query_ov(&s, None, "(genre:romance || genre:comedy) && title:solo"));
@@ -643,6 +653,7 @@ fn smart_query_and_tag_priority_work_with_comma_separated_strings() {
         chapter_count: 0,
         unread_count: 0,
         chapters_loaded: true,
+        db_key: None,
     };
     assert!(matches_smart_query(&s, None, "genre:manhwa status:ongoing"));
     assert!(!matches_smart_query(&s, None, "genre:romance"));
@@ -683,6 +694,7 @@ fn smart_query_and_tag_priority_work() {
         chapter_count: 0,
         unread_count: 0,
         chapters_loaded: true,
+        db_key: None,
     };
     assert!(matches_smart_query(&s, None, "src:local \"solo leveling\""));
     assert!(matches_smart_query(&s, None, "author:chugong status:completed genre:manhwa tracked:no"));
@@ -712,4 +724,13 @@ fn grouping_uses_source_ids_and_distinguishes_series_status() {
     assert!(!Group::Sources.matches_with_status("Example", &s, s.manga["status"].as_i64()));
     assert!(Group::Sources.matches_with_status("source-1", &s, s.manga["status"].as_i64()));
     for group in Group::ALL { assert!(group.matches_with_status("", &s, s.manga["status"].as_i64())); }
+}
+
+#[test]
+fn smart_query_matches_both_override_and_raw_title() {
+    let s = Series::new("src".into(), "Src".into(), json!({ "url": "/x", "title": "Original Raw Name" }));
+    let ov = SeriesOverride { title: "Renamed English Title".into(), author: "   ".into(), ..Default::default() };
+    assert!(matches_smart_query_ov(&s, Some(&ov), "title:renamed"));
+    assert!(matches_smart_query_ov(&s, Some(&ov), "title:original"));
+    assert!(matches_smart_query_ov(&s, Some(&ov), "raw name"));
 }

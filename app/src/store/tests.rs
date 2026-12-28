@@ -1572,3 +1572,31 @@ fn duplicate_source_url_suffix_keys_load_distinct_chapters_and_backups() {
     assert_eq!(store.all_series()[1].chapters[0]["url"], "/c2");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn backup_snapshots_load_distinct_chapters_when_first_duplicate_filtered_or_loaded() {
+    let dir = std::env::temp_dir().join(format!("kuro-dupbak-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let json_path = dir.join("library.json");
+    let db_path = json_path.with_extension("db");
+
+    // Row 0 has NO backup data; Row 1 is lazy and has progress.
+    let mut s0 = Series::new("src".into(), "Src".into(), json!({ "url": "/dup", "title": "Row0" }));
+    s0.chapters = Arc::new(vec![json!({ "url": "/c0", "name": "Ch. 0" })]);
+    let mut s1 = Series::new("src".into(), "Src".into(), json!({ "url": "/dup", "title": "Row1" }));
+    s1.chapters = Arc::new(vec![json!({ "url": "/c1", "name": "Ch. 1" })]);
+    s1.progress = Some(Progress { chapter_url: "/c1".into(), chapter_name: "Ch. 1".into(), page: 0, pages: 5, at: 200 });
+
+    let mut db = db::Db::new(db_path);
+    db.save(Data { series: vec![Arc::new(s0), Arc::new(s1)], ..Default::default() }).unwrap();
+    db.checkpoint_and_close();
+    drop(db);
+
+    let store = Store::load(json_path);
+    let (json_bytes, count) = store.backup_json().unwrap();
+    assert_eq!(count, 1);
+    let doc: serde_json::Value = serde_json::from_slice(&json_bytes).unwrap();
+    assert_eq!(doc["series"][0]["chapters"][0]["url"], "/c1", "filtered Row 0 must not shift Row 1's DB key");
+    let _ = std::fs::remove_dir_all(&dir);
+}

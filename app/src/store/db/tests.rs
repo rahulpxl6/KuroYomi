@@ -67,6 +67,7 @@ use std::collections::BTreeMap;
             chapter_count: 1,
             unread_count: 0,
             chapters_loaded: true,
+            db_key: None,
         };
         Data {
             series: vec![Arc::new(series)],
@@ -1340,7 +1341,8 @@ use std::collections::BTreeMap;
         db.checkpoint_and_close();
         assert!(db.save_groups(&d).is_err());
         assert_eq!(db.groups.len(), g_len);
-        assert!(db.save_subset(Some(&d), vec![(0, d.series[0].clone())]).is_err());
+        let k0 = format!("{}\u{1}{}", d.series[0].source, d.series[0].url());
+        assert!(db.save_subset(Some(&d), vec![(0, k0, d.series[0].clone())]).is_err());
         assert_eq!(db.groups.len(), g_len);
         assert_eq!(db.series.len(), s_len);
     }
@@ -1497,7 +1499,8 @@ use std::collections::BTreeMap;
             at: 1_700_000_999_999,
         });
         let t2 = Instant::now();
-        let subset_writes = db.save_subset(None, vec![(0, Arc::new(flipped))]).unwrap();
+        let k0 = format!("{}\u{1}{}", flipped.source, flipped.url());
+        let subset_writes = db.save_subset(None, vec![(0, k0, Arc::new(flipped))]).unwrap();
         let subset_changes = db.open().unwrap().total_changes() - c1;
         let subset_ms = t2.elapsed().as_secs_f64() * 1000.0;
         drop(db);
@@ -1577,4 +1580,44 @@ use std::collections::BTreeMap;
         }
         drop(conn);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn duplicate_rows_keep_stable_db_key_on_remove_and_reorder() {
+        let dir = std::env::temp_dir().join(format!("kuro-stable-dupkey-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("library.db");
+
+        let mut s0 = series("/dup", 0);
+        s0.in_library = false;
+        s0.chapters = Arc::new(vec![json!({ "url": "/row0-ch", "name": "Row0" })]);
+        s0.progress = Some(Progress { chapter_url: "/row0-ch".into(), chapter_name: "Row0".into(), page: 0, pages: 1, at: 10 });
+        let mut s1 = series("/dup", 0);
+        s1.in_library = false;
+        s1.chapters = Arc::new(vec![json!({ "url": "/row1-ch", "name": "Row1" })]);
+        s1.progress = Some(Progress { chapter_url: "/row1-ch".into(), chapter_name: "Row1".into(), page: 0, pages: 1, at: 20 });
+
+        let mut db = Db::new(path.clone());
+        db.save(Data { series: vec![Arc::new(s0), Arc::new(s1)], ..Default::default() }).unwrap();
+        db.checkpoint_and_close();
+        drop(db);
+
+        // Load lazily, remove row 0, save — row 1 MUST keep its real chapters (not row 0's)!
+        let mut db = Db::new(path.clone());
+        let mut loaded = db.load_with_mode(LoadMode::LazyAll).unwrap().unwrap();
+        assert_eq!(loaded.series.len(), 2);
+        assert_eq!(loaded.series[0].db_key.as_deref(), Some("1\u{1}/dup"));
+        assert_eq!(loaded.series[1].db_key.as_deref(), Some("1\u{1}/dup\u{1}2"));
+        loaded.series.remove(0);
+        db.save(loaded).unwrap();
+        db.checkpoint_and_close();
+        drop(db);
+
+        let mut db = Db::new(path.clone());
+        let after = db.load().unwrap().unwrap();
+        assert_eq!(after.series.len(), 1);
+        assert_eq!(after.series[0].chapters[0]["url"], "/row1-ch");
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
     }

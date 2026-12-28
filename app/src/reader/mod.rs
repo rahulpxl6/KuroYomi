@@ -215,9 +215,15 @@ impl Reader {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let prefs = store.read(cx).prefs().clone();
+        let series_url = manga["url"].as_str().unwrap_or_default();
+        let override_genre = store
+            .read(cx)
+            .override_for(&source.id, series_url)
+            .map(|o| o.genre.trim().to_string())
+            .filter(|g| !g.is_empty());
         let override_p = store
             .read(cx)
-            .get(&source.id, manga["url"].as_str().unwrap_or_default())
+            .get(&source.id, series_url)
             .and_then(|s| s.reader.clone())
             .filter(|r| !r.is_empty());
         let per_series = override_p.as_ref().is_some_and(|r| !r.layout_is_empty());
@@ -230,7 +236,7 @@ impl Reader {
             match ov.mode.as_str() {
                 "vertical" => Mode::Vertical,
                 "ltr" | "rtl" => Mode::Paged,
-                _ if prefs.auto_webtoon && is_webtoon(&manga) => Mode::Vertical,
+                _ if prefs.auto_webtoon && is_webtoon_with_override(&manga, override_genre.as_deref()) => Mode::Vertical,
                 _ if prefs.vertical_reader => Mode::Vertical,
                 _ => Mode::Paged,
             }
@@ -469,8 +475,14 @@ impl Reader {
 
     pub(in crate::reader) fn base_page_key(&self, i: usize) -> String {
         let s = self.segment(i);
-        let url = self.chapters.get(s.chapter).and_then(|c| c["url"].as_str()).unwrap_or_default();
-        format!("page:{:?}:{}#{}", self.mode, url, i - s.start)
+        let ch = self.chapters.get(s.chapter);
+        let url = ch.and_then(|c| c["url"].as_str()).unwrap_or_default();
+        let src = ch.map_or(self.source.id.as_str(), |c| crate::store::effective_chapter_source(&self.source.id, c));
+        if src != self.source.id {
+            format!("page:{:?}:{src}\u{1}{}#{}", self.mode, url, i - s.start)
+        } else {
+            format!("page:{:?}:{}#{}", self.mode, url, i - s.start)
+        }
     }
 
 
@@ -487,10 +499,16 @@ impl Reader {
 
     pub(in crate::reader) fn key(&self, i: usize) -> String {
         let s = self.segment(i);
-        let url = self.chapters.get(s.chapter).and_then(|c| c["url"].as_str()).unwrap_or_default();
+        let ch = self.chapters.get(s.chapter);
+        let url = ch.and_then(|c| c["url"].as_str()).unwrap_or_default();
+        let src = ch.map_or(self.source.id.as_str(), |c| crate::store::effective_chapter_source(&self.source.id, c));
         let dbl = self.effective_dbl();
         let flags = page_key_flags(self.mode, dbl, self.split_wide, self.rotate_wide, self.rtl, i == self.page && self.split_step);
-        format!("page:{:?}:{}#{}{flags}", self.mode, url, i - s.start)
+        if src != self.source.id {
+            format!("page:{:?}:{src}\u{1}{}#{}{flags}", self.mode, url, i - s.start)
+        } else {
+            format!("page:{:?}:{}#{}{flags}", self.mode, url, i - s.start)
+        }
     }
 
     pub(in crate::reader) fn segment(&self, i: usize) -> Segment {

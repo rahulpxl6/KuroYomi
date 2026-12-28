@@ -183,10 +183,20 @@ impl SeriesMenu {
         let raw_title = target.manga["title"].as_str().unwrap_or_default();
         let disp_title = store.display_title(&target.source.id, target.url(), raw_title);
         let title_key = Series::title_key(disp_title);
+        let raw_key = Series::title_key(raw_title);
         let tracks = store.get(&target.source.id, target.url()).map_or(&[][..], |s| s.tracks.as_slice());
-        let matches: Vec<_> = store
-            .matching_add(&target.source.id, target.url(), &title_key, tracks)
+        let mut matched_set = std::collections::HashSet::new();
+        let mut matches_raw = store.matching_add(&target.source.id, target.url(), &title_key, tracks);
+        if !raw_key.is_empty() && raw_key != title_key {
+            for s in store.matching_add(&target.source.id, target.url(), &raw_key, &[]) {
+                if matches_raw.iter().all(|e| !(e.source == s.source && e.url() == s.url())) {
+                    matches_raw.push(s);
+                }
+            }
+        }
+        let matches: Vec<_> = matches_raw
             .into_iter()
+            .filter(|s| matched_set.insert((s.source.clone(), s.url().to_string())))
             .filter(|s| store.is_visible(crate::store::Area::Library, s, false))
             .map(|s| Duplicate {
                 source: s.source.clone(),
@@ -471,7 +481,12 @@ impl SeriesMenu {
                     ),
             )
             .child(div().text_color(rgb(theme::muted())).line_clamp(2).child(format!("Adding {} from {}",
-                pending.target.manga["title"].as_str().unwrap_or("Untitled"), pending.target.source.name)))
+                self.store.read(cx).display_title(
+                    &pending.target.source.id,
+                    pending.target.url(),
+                    pending.target.manga["title"].as_str().unwrap_or("Untitled"),
+                ),
+                pending.target.source.name)))
             .child(
                 div()
                     .relative()
@@ -503,7 +518,10 @@ impl SeriesMenu {
         let unread = flags.contains(&false);
         let any_read = flags.contains(&true);
         let mine = visible_saved.map(|s| s.categories.clone()).unwrap_or_default();
-        let urls: Rc<Vec<String>> = Rc::new(chapters.iter().filter_map(|c| c["url"].as_str().map(String::from)).collect());
+        let urls: Rc<Vec<String>> = Rc::new(match saved {
+            Some(s) => s.chapter_keys_in(&chapters),
+            None => chapters.iter().filter_map(|c| c["url"].as_str().map(String::from)).collect(),
+        });
         let (all_read, all_unread) = (urls.clone(), urls);
         let on_disk = t.local.clone().unwrap_or_default();
         let read_on_disk: Vec<Value> = on_disk.iter().zip(&flags).filter(|(_, read)| **read).map(|(c, _)| c.clone()).collect();

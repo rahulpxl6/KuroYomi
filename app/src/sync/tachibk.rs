@@ -17,7 +17,7 @@ use std::path::PathBuf;
 /// Snapshot taken cheaply on the UI thread so `.tachibk` backup encoding runs off the UI thread.
 pub struct BackupSnapshot {
     pub(super) dir: PathBuf,
-    pub(super) series: Vec<Series>,
+    pub(super) series: Vec<(Series, String)>,
     pub(super) categories: Vec<Category>,
     pub(super) repos: Vec<crate::extensions::Repo>,
     pub(super) languages: HashMap<String, Vec<String>>,
@@ -102,6 +102,8 @@ pub(super) fn backup_manga_with_override(
     }
     put_tracks(&mut m, &s.tracks);
     let p = s.progress.as_ref();
+    let is_scoped = |k: &str| k.starts_with(crate::store::MERGED_KEY_PREFIX);
+    let primary_progress = p.filter(|p| !is_scoped(&p.chapter_url));
     if s.chapters.is_empty() {
         // Never opened here, so start from synced chapters while overlaying local marks/bookmarks/page.
         for c in chapters.values() {
@@ -113,7 +115,7 @@ pub(super) fn backup_manga_with_override(
             if s.bookmarks.contains(&url) {
                 ch.set_int(C_BOOKMARK, 1);
             }
-            if let Some(p) = p.filter(|p| p.chapter_url == url) {
+            if let Some(p) = primary_progress.filter(|p| p.chapter_url == url) {
                 ch.set_int(C_PAGE, p.page as i64);
             }
             m.push(M_CHAPTERS, &ch);
@@ -122,12 +124,19 @@ pub(super) fn backup_manga_with_override(
     let read = s.read_flags(&s.chapters);
     let mut emitted_urls = std::collections::HashSet::with_capacity(s.chapters.len());
     for (i, c) in s.chapters.iter().enumerate() {
+        // External `.tachibk` backups must only contain primary-source chapters with bare URLs.
+        if crate::store::effective_chapter_source(&s.source, c) != s.source {
+            continue;
+        }
         let url = c["url"].as_str().unwrap_or("");
+        if url.is_empty() || is_scoped(url) {
+            continue;
+        }
         emitted_urls.insert(url.to_string());
         let mut ch = chapters.get(url).cloned().unwrap_or_else(|| new_chapter(c, i));
         ch.set_int(C_READ, read[i] as i64);
         ch.set_int(C_BOOKMARK, s.bookmarks.contains(url) as i64);
-        if let Some(p) = p.filter(|p| p.chapter_url == url) {
+        if let Some(p) = primary_progress.filter(|p| p.chapter_url == url) {
             ch.set_int(C_PAGE, p.page as i64);
         }
         if ch.get(C_MEMO).is_none()
@@ -144,7 +153,7 @@ pub(super) fn backup_manga_with_override(
         }
     }
     for (url, &is_read) in &s.marks {
-        if !emitted_urls.contains(url.as_str()) {
+        if !is_scoped(url) && !emitted_urls.contains(url.as_str()) {
             let mut ch = Msg::default();
             ch.set_str(super::proto::C_URL, url);
             ch.set_int(C_READ, is_read as i64);
@@ -154,14 +163,14 @@ pub(super) fn backup_manga_with_override(
         }
     }
     for url in &s.bookmarks {
-        if !emitted_urls.contains(url.as_str()) {
+        if !is_scoped(url) && !emitted_urls.contains(url.as_str()) {
             let mut ch = Msg::default();
             ch.set_str(super::proto::C_URL, url);
             ch.set_int(C_BOOKMARK, 1);
             m.push(M_CHAPTERS, &ch);
         }
     }
-    if let Some(p) = p {
+    if let Some(p) = primary_progress {
         // Emit a minimal chapter stub with C_PAGE when chapter-less so progress.page survives `.tachibk` restore.
         if !emitted_urls.contains(p.chapter_url.as_str()) {
             let mut ch = Msg::default();
@@ -329,7 +338,7 @@ impl BackupSnapshot {
         let mut body = Msg::default();
         let mut sources = HashMap::new();
         let mut count = 0;
-        for s in &self.series {
+        for (s, db_key) in &self.series {
             if encode_source_id(&s.source).is_none() {
                 continue;
             }
@@ -338,7 +347,7 @@ impl BackupSnapshot {
                 s
             } else {
                 let mut cloned = s.clone();
-                cloned.chapters = (self.load_chapters)(s);
+                cloned.chapters = (self.load_chapters)(db_key);
                 cloned.chapters_loaded = true;
                 owned = cloned;
                 &owned
@@ -388,22 +397,16 @@ impl Store {
     pub fn backup_snapshot(&self) -> BackupSnapshot {
         let db_keys = self.db_keys_snapshot();
         let mut series = Vec::new();
-        let mut key_by_series: HashMap<(String, String, usize), String> = HashMap::new();
-        let mut dup_seen: HashMap<(String, String), usize> = HashMap::new();
         for (i, s) in self.all_series().iter().enumerate() {
-            let pair = (s.source.clone(), s.url().to_string());
-            let occ = dup_seen.entry(pair.clone()).or_insert(0);
-            let cur_occ = *occ;
-            *occ += 1;
             if has_backup_data(s) {
-                if let Some(k) = db_keys.get(i) {
-                    key_by_series.insert((pair.0, pair.1, cur_occ), k.clone());
-                }
-                series.push((**s).clone());
+                let key = db_keys
+                    .get(i)
+                    .cloned()
+                    .unwrap_or_else(|| format!("{}\u{1}{}", s.source, s.url()));
+                series.push(((**s).clone(), key));
             }
         }
         let db = self.backup_db_reader();
-        let loader_seen = std::sync::Mutex::new(HashMap::<(String, String), usize>::new());
         BackupSnapshot {
             dir: self.sync_dir(),
             series,
@@ -413,25 +416,10 @@ impl Store {
             sites: self.all_sites().clone(),
             prefs: self.prefs().clone(),
             overrides: self.all_overrides().clone(),
-            load_chapters: Box::new(move |s: &Series| {
-                let pair = (s.source.clone(), s.url().to_string());
-                let occ = {
-                    let mut g = loader_seen.lock().unwrap_or_else(|e| e.into_inner());
-                    let n = g.entry(pair.clone()).or_insert(0);
-                    let cur = *n;
-                    *n += 1;
-                    cur
-                };
-                if s.chapters_loaded {
-                    return s.chapters.clone();
-                }
-                let key = key_by_series
-                    .get(&(pair.0, pair.1, occ))
-                    .cloned()
-                    .unwrap_or_else(|| format!("{}\u{1}{}", s.source, s.url()));
-                db.chapters_of_ro(&key).unwrap_or_else(|e| {
-                    tracing::warn!(target: "store", "chapters_of_ro({}): {e}", s.url());
-                    s.chapters.clone()
+            load_chapters: Box::new(move |key: &str| {
+                db.chapters_of_ro(key).unwrap_or_else(|e| {
+                    tracing::warn!(target: "store", "chapters_of_ro({key}): {e}");
+                    std::sync::Arc::default()
                 })
             }),
         }

@@ -94,7 +94,9 @@ impl Library {
                 let local_hit: Option<LocalHit> = this
                     .read_with(cx, |this, cx| {
                         let store = this.store.read(cx);
-                        store.all_series().iter().find_map(|s| {
+                        let tk = crate::store::Series::title_key(&q);
+                        let by_tk = if !tk.is_empty() { store.by_title_key(&tk) } else { Default::default() };
+                        let check = |s: &crate::store::Series| {
                             let disp = store.display_title(&s.source, s.url(), s.title());
                             let url_eq = s.url().eq_ignore_ascii_case(&q);
                             let full_url_eq = q.to_lowercase().ends_with(&s.url().to_lowercase()) && !s.url().is_empty() && s.url().len() > 3;
@@ -107,7 +109,11 @@ impl Library {
                             } else {
                                 Some(LocalHit::Visible(s.in_library, s.source.clone(), s.url().to_string(), disp.to_string(), s.source_name.clone()))
                             }
-                        })
+                        };
+                        by_tk
+                            .into_iter()
+                            .find_map(|s| check(&s))
+                            .or_else(|| store.all_series().iter().find_map(|s| check(s)))
                     })
                     .unwrap_or(None);
                 if let Some(LocalHit::Hidden) = local_hit {
@@ -121,11 +127,10 @@ impl Library {
                         let _ = this.update(cx, |this, cx| {
                             this.store.update(cx, |store, cx| {
                                 store.ensure_chapters(&src_id, &url);
-                                store.edit_series(cx, |all| {
-                                    if let Some(s) = all.iter_mut().find(|s| s.source == src_id && s.url() == url) {
-                                        std::sync::Arc::make_mut(s).in_library = true;
-                                    }
-                                });
+                                let manga = store.get(&src_id, &url).map(|s| s.manga.clone());
+                                if let Some(manga) = manga {
+                                    store.update(&src_id, &src_name, &manga, cx, |s| s.in_library = true);
+                                }
                             });
                         });
                         results.push(format!("✓ Restored to library: {title} ({src_name})"));

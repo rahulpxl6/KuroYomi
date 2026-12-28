@@ -21,6 +21,14 @@ pub struct StatsView {
 
 impl StatsView {
     pub fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
+        let downloads = crate::downloads::get(cx);
+        cx.observe(&downloads, |this, _, cx| {
+            this.downloaded_info = None;
+            this.dl_loading = false;
+            this.dl_gen = this.dl_gen.wrapping_add(1);
+            this.dl_gen_seen = (this.store.read(cx).library_gen(), this.store.read(cx).downloads_gen());
+            cx.notify();
+        }).detach();
         cx.observe(&store, |this, store, cx| {
             let s = store.read(cx);
             let data_g = (s.library_gen(), s.history_gen(), s.progress_gen(), s.overrides_gen());
@@ -242,7 +250,7 @@ pub fn summarize(store: &Store, sessions: &[SessionStat], today_ms: i64) -> Summ
             5 => status_map[3] += 1,
             _ => status_map[4] += 1,
         }
-        let ov_genre = store.override_for(&s.source, s.url()).map(|o| o.genre.as_str()).filter(|g| !g.is_empty());
+        let ov_genre = store.override_for(&s.source, s.url()).map(|o| o.genre.trim()).filter(|g| !g.is_empty());
         let genre_list: Vec<String> = if let Some(raw) = ov_genre {
             raw.split(',').map(str::trim).filter(|g| !g.is_empty()).map(str::to_string).collect()
         } else {

@@ -190,22 +190,34 @@ impl GlobalSearch {
                     .into_iter()
                     .enumerate()
                     .map(|(j, manga)| {
-                        let title = manga["title"].as_str().unwrap_or("Untitled").to_string();
                         let url = manga["thumbnailUrl"].as_str().map(str::to_string);
                         let murl = manga["url"].as_str().unwrap_or_default();
-                        let (in_lib, is_merged) = {
+                        let (in_lib, is_merged, title, image) = {
                             let st = self.store.read(cx);
                             let in_lib = st.in_visible_library(crate::store::Area::Library, &source.id, murl);
+                            let title = if in_lib {
+                                st.display_title(&source.id, murl, manga["title"].as_str().unwrap_or("Untitled")).to_string()
+                            } else {
+                                manga["title"].as_str().unwrap_or("Untitled").to_string()
+                            };
+                            let ov_cov = in_lib.then(|| st.override_cover(&source.id, murl)).flatten();
+                            let ov_gen = st.overrides_gen();
                             let is_merged = in_lib && {
                                 let key = crate::store::LibraryOptions::series_key(&source.id, murl);
                                 let merged = &st.prefs().library_options.merged_sources;
                                 merged.contains_key(&key)
                                     || merged.values().any(|list| list.iter().any(|m| m.source == source.id && m.url == murl))
                             };
-                            (in_lib, is_merged)
+                            (in_lib, is_merged, title, (ov_cov, ov_gen))
                         };
+                        let (ov_cov, ov_gen) = image;
                         let image = if near_vertical && j >= h_lo && j <= h_hi {
-                            self.covers.get(&self.cache, Some(Fetch::Cover(source.clone())), url.as_deref(), |g: &mut GlobalSearch| &mut g.covers, cx)
+                            if let Some(path) = ov_cov {
+                                let key = format!("ovcover:{ov_gen}:{}", path.display());
+                                self.covers.get(&self.cache, Some(Fetch::File(path)), Some(&key), |g: &mut GlobalSearch| &mut g.covers, cx)
+                            } else {
+                                self.covers.get(&self.cache, Some(Fetch::Cover(source.clone())), url.as_deref(), |g: &mut GlobalSearch| &mut g.covers, cx)
+                            }
                         } else {
                             self.covers.peek(&self.cache, url.as_deref(), cx)
                         };

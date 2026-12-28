@@ -18,7 +18,7 @@ struct OverrideEntry {
 
 /// Snapshot taken cheaply on the UI thread so JSON backup encoding and DB reads run off the UI thread.
 pub struct BackupJsonSnapshot {
-    series: Vec<Series>,
+    series: Vec<(Series, String)>,
     categories: Vec<Category>,
     prefs: Prefs,
     zoom: Option<f32>,
@@ -224,9 +224,9 @@ impl BackupJsonSnapshot {
         let series: Vec<Series> = self
             .series
             .into_iter()
-            .map(|mut c| {
+            .map(|(mut c, db_key)| {
                 if !c.chapters_loaded {
-                    c.chapters = (self.load_chapters)(&c);
+                    c.chapters = (self.load_chapters)(&db_key);
                     c.chapters_loaded = true;
                 }
                 c
@@ -267,18 +267,13 @@ impl Store {
     pub fn backup_json_snapshot(&self) -> BackupJsonSnapshot {
         let db_keys = self.db_keys_snapshot();
         let mut series = Vec::new();
-        let mut key_by_series: HashMap<(String, String, usize), String> = HashMap::new();
-        let mut dup_seen: HashMap<(String, String), usize> = HashMap::new();
         for (i, s) in self.all_series().iter().enumerate() {
-            let pair = (s.source.clone(), s.url().to_string());
-            let occ = dup_seen.entry(pair.clone()).or_insert(0);
-            let cur_occ = *occ;
-            *occ += 1;
             if super::tachibk::has_backup_data(s) {
-                if let Some(k) = db_keys.get(i) {
-                    key_by_series.insert((pair.0, pair.1, cur_occ), k.clone());
-                }
-                series.push((**s).clone());
+                let key = db_keys
+                    .get(i)
+                    .cloned()
+                    .unwrap_or_else(|| format!("{}\u{1}{}", s.source, s.url()));
+                series.push(((**s).clone(), key));
             }
         }
         let overrides = self
@@ -293,7 +288,6 @@ impl Store {
         let db_ch = self.backup_db_reader();
         let db_ev = db_ch.clone();
         let db_sess = db_ch.clone();
-        let loader_seen = std::sync::Mutex::new(HashMap::<(String, String), usize>::new());
         BackupJsonSnapshot {
             series,
             categories: self.categories(),
@@ -306,25 +300,10 @@ impl Store {
             sites: self.all_sites().clone(),
             overrides,
             saved_searches: self.all_saved_searches().to_vec(),
-            load_chapters: Box::new(move |s: &Series| {
-                let pair = (s.source.clone(), s.url().to_string());
-                let occ = {
-                    let mut g = loader_seen.lock().unwrap_or_else(|e| e.into_inner());
-                    let n = g.entry(pair.clone()).or_insert(0);
-                    let cur = *n;
-                    *n += 1;
-                    cur
-                };
-                if s.chapters_loaded {
-                    return s.chapters.clone();
-                }
-                let key = key_by_series
-                    .get(&(pair.0, pair.1, occ))
-                    .cloned()
-                    .unwrap_or_else(|| format!("{}\u{1}{}", s.source, s.url()));
-                db_ch.chapters_of_ro(&key).unwrap_or_else(|e| {
-                    tracing::warn!(target: "store", "chapters_of_ro({}): {e}", s.url());
-                    s.chapters.clone()
+            load_chapters: Box::new(move |key: &str| {
+                db_ch.chapters_of_ro(key).unwrap_or_else(|e| {
+                    tracing::warn!(target: "store", "chapters_of_ro({key}): {e}");
+                    std::sync::Arc::default()
                 })
             }),
             load_read_events: Box::new(move || db_ev.read_events_ro(usize::MAX)),

@@ -1048,6 +1048,19 @@ async fn load_cover_for_gen(source: &Source, cx: &mut gpui::AsyncApp, url: &str,
         .await
 }
 
+/// Loads a full-resolution local override cover image from disk on a background worker.
+pub async fn load_full_file(cx: &mut gpui::AsyncApp, path: PathBuf) -> Option<Picture> {
+    let cache_gen = covers_gen();
+    cx.background_executor()
+        .spawn(async move {
+            let bytes = read_file_capped(&path, MAX_COVER_BYTES, "override cover").ok()?;
+            images::decode_cover_bytes_priority(bytes, covers_cancel_token(cache_gen), images::fit(1600, 2400))
+                .await
+                .ok()
+        })
+        .await
+}
+
 /// Loads full-resolution artwork on demand, checking `covers/full/`, legacy flat cache, remote source, then thumb fallback.
 pub async fn load_full(source: Option<&Source>, cx: &mut gpui::AsyncApp, url: &str) -> Option<Picture> {
     if url.trim().is_empty() {

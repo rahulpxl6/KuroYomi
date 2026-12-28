@@ -192,9 +192,12 @@ impl Reader {
         let pages = std::mem::take(&mut self.session_pages);
         let chs = std::mem::take(&mut self.session_chapters);
         let (src, url) = (self.source.id.clone(), self.manga["url"].as_str().unwrap_or_default().to_string());
-        self.store.update(cx, |store, _| {
+        self.store.update(cx, |store, cx| {
             store.flush_read_event();
             store.record_session(&src, &url, secs, pages, chs);
+            if secs > 0 || pages > 0 || chs > 0 {
+                cx.notify();
+            }
         });
     }
 
@@ -390,14 +393,22 @@ impl Reader {
             return;
         };
         let title = self.manga["title"].as_str().unwrap_or_default().to_string();
-        let colliding = crate::store::colliding_chapter_urls(&self.source.id, &self.chapters);
-        let ch_key = crate::store::chapter_state_key_with(&self.source.id, &chapter, colliding.as_ref());
+        let series_url = self.manga["url"].as_str().unwrap_or_default();
+        let ch_key = {
+            let store = self.store.read(cx);
+            match store.get(&self.source.id, series_url) {
+                Some(s) => s.chapter_key_for_list(&self.chapters, &chapter).into_owned(),
+                None => {
+                    let colliding = crate::store::colliding_chapter_urls(&self.source.id, &self.chapters);
+                    crate::store::chapter_state_key_with(&self.source.id, &chapter, colliding.as_ref()).into_owned()
+                }
+            }
+        };
         let start = start_page(
-            self.store.read(cx).get(&self.source.id, self.manga["url"].as_str().unwrap_or_default()),
-            ch_key.as_ref(),
+            self.store.read(cx).get(&self.source.id, series_url),
+            &ch_key,
             start,
         );
-        drop(colliding);
         cx.spawn(async move |this, cx| {
             // Local source reads archives/folders directly; downloaded chapters read from disk.
             let result = if source.id == crate::local::SOURCE_ID {
@@ -410,7 +421,7 @@ impl Reader {
                 }).await;
                 Ok(Value::Array(pages))
             } else {
-                let local = { let (source, chapter) = (source.clone(), chapter.clone()); cx.background_executor().spawn(async move { crate::downloads::local_pages(&source, &title, &chapter) }).await };
+                let local = { let (src, chapter) = (source.for_chapter(&chapter), chapter.clone()); cx.background_executor().spawn(async move { crate::downloads::local_pages(&src, &title, &chapter) }).await };
                 match local {
                     Some(files) => Ok(Value::Array(files.into_iter().map(|f| json!({ "local": f })).collect())),
                     None => source.for_chapter(&chapter).call(cx, "pages", json!({ "chapter": chapter })).await,
@@ -576,8 +587,8 @@ impl Reader {
                 Ok(Value::Array(pages))
             } else {
                 let local = {
-                    let (source, chapter) = (source.clone(), chapter.clone());
-                    cx.background_executor().spawn(async move { crate::downloads::local_pages(&source, &title, &chapter) }).await
+                    let (src, chapter) = (source.for_chapter(&chapter), chapter.clone());
+                    cx.background_executor().spawn(async move { crate::downloads::local_pages(&src, &title, &chapter) }).await
                 };
                 match local {
                     Some(files) => Ok(Value::Array(files.into_iter().map(|f| json!({ "local": f })).collect())),
@@ -760,9 +771,17 @@ impl Reader {
             let ch_name = ch["name"].as_str().unwrap_or("Chapter").to_string();
             crate::discord::update(discord_on, &discord_id, &title, &ch_name);
         }
-        let colliding = crate::store::colliding_chapter_urls(&self.source.id, &self.chapters);
-        let ch_url = crate::store::chapter_state_key_with(&self.source.id, &ch, colliding.as_ref()).into_owned();
-        let ch_raw_url = ch["url"].as_str().unwrap_or_default().to_string();
+        let series_url = self.manga["url"].as_str().unwrap_or_default();
+        let ch_url = {
+            let store = self.store.read(cx);
+            match store.get(&self.source.id, series_url) {
+                Some(s) => s.chapter_key_for_list(&self.chapters, &ch).into_owned(),
+                None => {
+                    let colliding = crate::store::colliding_chapter_urls(&self.source.id, &self.chapters);
+                    crate::store::chapter_state_key_with(&self.source.id, &ch, colliding.as_ref()).into_owned()
+                }
+            }
+        };
         let progress = Progress {
             chapter_url: ch_url.clone(),
             chapter_name: ch["name"].as_str().unwrap_or("Chapter").to_string(),
@@ -777,7 +796,7 @@ impl Reader {
             let was_read = store
                 .get(&source.id, url)
                 .is_some_and(|s| s.marks.get(&ch_url) == Some(&true));
-            let can_del = store.auto_delete_allowed(&source.id, url, &ch_raw_url, false);
+            let can_del = store.auto_delete_allowed(&source.id, url, &ch, false);
             store.update(&source.id, &source.name, &manga, cx, |s| {
                 if s.chapters.is_empty() {
                     s.chapters = chapters;
@@ -803,7 +822,15 @@ impl Reader {
             if allow_delete {
                 let title = manga["title"].as_str().unwrap_or_default().to_string();
                 let src = source.for_chapter(&ch);
-                crate::store::spawn_bg("dl-delete", move || crate::downloads::delete(&src, &title, &ch));
+                let store = self.store.clone();
+                cx.spawn(async move |_, cx| {
+                    cx.background_executor().spawn(async move { crate::downloads::delete(&src, &title, &ch) }).await;
+                    store.update(cx, |s, cx| {
+                        s.bump_downloads_gen();
+                        cx.notify();
+                    });
+                })
+                .detach();
             }
         }
     }
@@ -828,42 +855,53 @@ impl Reader {
                 done.push(seg.chapter);
             }
         }
-        let urls = pending_mark_urls(done, &self.chapters, &self.marked_urls);
-        if urls.is_empty() {
+        if done.is_empty() {
             return;
         }
-        let colliding = crate::store::colliding_chapter_urls(&self.source.id, &self.chapters);
-        let url_pairs: Vec<(String, String)> = urls
-            .iter()
-            .filter_map(|raw_u| {
-                let ch = self.chapters.iter().find(|c| c["url"].as_str() == Some(raw_u.as_str()))?;
-                let key = crate::store::chapter_state_key_with(&self.source.id, ch, colliding.as_ref()).into_owned();
-                Some((raw_u.clone(), key))
-            })
-            .collect();
-        drop(colliding);
         let series_url = self.manga["url"].as_str().unwrap_or_default().to_string();
-        let unmarked: Vec<(String, String)> = {
+        let mut seen_keys = std::collections::HashSet::new();
+        let pending_entries: Vec<(String, Value)> = {
+            let store = self.store.read(cx);
+            let saved = store.get(&self.source.id, &series_url);
+            let fallback_col = saved.is_none().then(|| crate::store::colliding_chapter_urls(&self.source.id, &self.chapters)).flatten();
+            done.into_iter()
+                .filter_map(|i| self.chapters.get(i))
+                .filter(|c| c["url"].as_str().is_some_and(|u| !u.is_empty()))
+                .filter_map(|c| {
+                    let key = match saved {
+                        Some(s) => s.chapter_key_for_list(&self.chapters, c).into_owned(),
+                        None => crate::store::chapter_state_key_with(&self.source.id, c, fallback_col.as_ref()).into_owned(),
+                    };
+                    if self.marked_urls.contains(&key) || !seen_keys.insert(key.clone()) {
+                        return None;
+                    }
+                    Some((key, c.clone()))
+                })
+                .collect()
+        };
+        if pending_entries.is_empty() {
+            return;
+        }
+        let unmarked: Vec<(String, Value)> = {
             let store = self.store.read(cx);
             match store.get(&self.source.id, &series_url) {
-                Some(s) => url_pairs.into_iter().filter(|(_, k)| s.marks.get(k) != Some(&true)).collect(),
-                None => url_pairs,
+                Some(s) => pending_entries.into_iter().filter(|(k, _)| s.marks.get(k) != Some(&true)).collect(),
+                None => pending_entries,
             }
         };
-        self.marked_urls.extend(urls);
+        self.marked_urls.extend(seen_keys);
         if unmarked.is_empty() {
             return;
         }
-        let unmarked_keys: Vec<String> = unmarked.iter().map(|(_, k)| k.clone()).collect();
+        let unmarked_keys: Vec<String> = unmarked.iter().map(|(k, _)| k.clone()).collect();
         let (source, manga, chapters) = (self.source.clone(), self.manga.clone(), self.chapters.clone());
         let to_delete: Vec<(crate::Source, Value)> = self.store.update(cx, |store, cx| {
             let duplicates = store.prefs().mark_duplicates_read;
             let url = manga["url"].as_str().unwrap_or_default();
             let del_list: Vec<(crate::Source, Value)> = unmarked
                 .iter()
-                .filter(|(raw_u, _)| store.auto_delete_allowed(&source.id, url, raw_u, false))
-                .filter_map(|(raw_u, _)| chapters.iter().find(|c| c["url"].as_str() == Some(raw_u.as_str())).cloned())
-                .map(|c| (source.for_chapter(&c), c))
+                .filter(|(_, ch)| store.auto_delete_allowed(&source.id, url, ch, false))
+                .map(|(_, ch)| (source.for_chapter(ch), ch.clone()))
                 .collect();
             store.update(&source.id, &source.name, &manga, cx, |s| {
                 if s.chapters.is_empty() {
@@ -875,11 +913,19 @@ impl Reader {
         });
         if !to_delete.is_empty() {
             let title = manga["title"].as_str().unwrap_or_default().to_string();
-            crate::store::spawn_bg("dl-delete", move || {
-                for (src, ch) in to_delete {
-                    crate::downloads::delete(&src, &title, &ch);
-                }
-            });
+            let store = self.store.clone();
+            cx.spawn(async move |_, cx| {
+                cx.background_executor().spawn(async move {
+                    for (src, ch) in to_delete {
+                        crate::downloads::delete(&src, &title, &ch);
+                    }
+                }).await;
+                store.update(cx, |s, cx| {
+                    s.bump_downloads_gen();
+                    cx.notify();
+                });
+            })
+            .detach();
         }
     }
 

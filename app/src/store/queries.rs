@@ -234,6 +234,26 @@ impl Store {
         }
     }
 
+    pub(crate) fn apply_override_cover_exists(&mut self, next: HashMap<(String, String), bool>, cx: &mut Context<Self>) {
+        // Keep entries consistent if overrides were added/edited while the background stat ran.
+        let mut updated = self.override_cover_exists.clone();
+        let mut changed = false;
+        for (k, exists) in next {
+            let still_has_path = self.overrides.get(&k).is_some_and(|o| !o.cover_path.trim().is_empty());
+            if still_has_path && updated.get(&k).copied() != Some(exists) {
+                updated.insert(k, exists);
+                changed = true;
+            }
+        }
+        if changed {
+            self.override_cover_exists = updated;
+            self.view_models.borrow_mut().take();
+            self.bump_overrides_gen();
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
     pub fn refresh_override_covers(&mut self) {
         self.override_cover_exists = self
             .overrides
@@ -362,10 +382,11 @@ impl Store {
         let drop_keys = drop_keys.to_vec();
         let mut merged_donor_keys = Vec::new();
         let merged = self.edit_series(cx, |series| {
-            let Some(keep_idx) = series
-                .iter()
-                .position(|s| s.source == keep.0 && s.url() == keep.1)
-            else {
+            let mut pos_by_key: HashMap<(String, String), usize> = HashMap::with_capacity(series.len());
+            for (i, s) in series.iter().enumerate() {
+                pos_by_key.entry((s.source.clone(), s.url().to_string())).or_insert(i);
+            }
+            let Some(&keep_idx) = pos_by_key.get(&keep) else {
                 return 0;
             };
             let mut merged = 0usize;
@@ -374,11 +395,10 @@ impl Store {
                 if src == &keep.0 && url == &keep.1 {
                     continue;
                 }
-                if let Some(d) = series
-                    .iter_mut()
-                    .find(|s| s.source == *src && s.url() == *url && s.in_library)
+                if let Some(&d_ix) = pos_by_key.get(&(src.clone(), url.clone()))
+                    && series[d_ix].in_library
                 {
-                    let d = Arc::make_mut(d);
+                    let d = Arc::make_mut(&mut series[d_ix]);
                     let mut snap = d.clone();
                     snap.migrate_read_marks();
                     merged_donor_keys.push((src.clone(), url.clone()));
@@ -396,6 +416,24 @@ impl Store {
         });
         if merged > 0 {
             self.merge_overrides(&keep, &merged_donor_keys);
+            // Delete donor overrides only if the donor row was permanently purged.
+            let mut cleared_any = false;
+            for d_key in &merged_donor_keys {
+                if d_key != &keep && self.index_position(&d_key.0, &d_key.1).is_none()
+                    && self.overrides.remove(d_key).is_some()
+                {
+                    self.override_cover_exists.remove(d_key);
+                    let db_key = format!("{}\u{1}{}", d_key.0, d_key.1);
+                    if let Err(e) = self.db.set_override(db_key, SeriesOverride::default()) {
+                        tracing::warn!(target: "store", "clear merged donor override({}, {}): {e}", d_key.0, d_key.1);
+                    }
+                    cleared_any = true;
+                }
+            }
+            if cleared_any {
+                self.invalidate_indices();
+                self.bump_overrides_gen();
+            }
         }
         merged
     }
@@ -403,19 +441,22 @@ impl Store {
     pub(super) fn merge_series_into(target: &mut Series, donors: Vec<Series>) {
         target.in_library = true;
         target.migrate_read_marks();
-        // Build O(T) lookup maps once instead of scanning target chapters per donor chapter.
-        let mut by_num: HashMap<i64, String> = HashMap::with_capacity(target.chapters.len());
-        let mut by_name: HashMap<String, String> = HashMap::with_capacity(target.chapters.len());
-        for nc in target.chapters.iter() {
-            let Some(nu) = nc["url"].as_str() else { continue };
-            if let Some(k) = number_key(nc) {
-                by_num.entry(k).or_insert_with(|| nu.to_owned());
+        let (by_num, by_name) = {
+            let target_col = target.colliding_urls();
+            let mut by_num: HashMap<i64, String> = HashMap::with_capacity(target.chapters.len());
+            let mut by_name: HashMap<String, String> = HashMap::with_capacity(target.chapters.len());
+            for nc in target.chapters.iter() {
+                let tkey = chapter_state_key_with(&target.source, nc, target_col.as_ref()).into_owned();
+                if let Some(k) = number_key(nc) {
+                    by_num.entry(k).or_insert_with(|| tkey.clone());
+                }
+                if let Some(nm) = nc["name"].as_str().filter(|s| !s.is_empty()) {
+                    by_name.entry(nm.to_lowercase()).or_insert(tkey);
+                }
             }
-            if let Some(nm) = nc["name"].as_str().filter(|s| !s.is_empty()) {
-                by_name.entry(nm.to_lowercase()).or_insert_with(|| nu.to_owned());
-            }
-        }
-        let match_url = |ch: &Value| -> Option<&str> {
+            (by_num, by_name)
+        };
+        let match_key = |ch: &Value| -> Option<&str> {
             if let Some(k) = number_key(ch)
                 && let Some(u) = by_num.get(&k)
             {
@@ -433,57 +474,68 @@ impl Store {
                 (a, 0) => a,
                 (a, b) => a.min(b),
             };
-            for c in d.categories {
-                if !target.categories.contains(&c) {
-                    target.categories.push(c);
+            for c in &d.categories {
+                if !target.categories.contains(c) {
+                    target.categories.push(*c);
                 }
             }
-            for track in d.tracks {
+            for track in &d.tracks {
                 if !target.tracks.iter().any(|t| t.tracker == track.tracker) {
-                    target.tracks.push(track);
+                    target.tracks.push(track.clone());
                 }
             }
             merge_reader_prefs_into(&mut target.reader, &d.reader);
-            let mut read_urls = Vec::new();
-            let mut unread_urls = Vec::new();
-            let mut bm_urls = Vec::new();
+            let d_col = d.colliding_urls();
+            let mut read_keys = Vec::new();
+            let mut unread_keys = Vec::new();
+            let mut bm_keys = Vec::new();
             for old_ch in d.chapters.iter() {
-                let Some(old_url) = old_ch["url"].as_str() else {
+                let Some(_) = old_ch["url"].as_str() else {
                     continue;
                 };
-                let mark = d.marks.get(old_url).copied();
-                let is_bm = d.bookmarks.contains(old_url);
-                let cp = d.chapter_progress.get(old_url).copied();
+                let dkey = chapter_state_key_with(&d.source, old_ch, d_col.as_ref());
+                let mark = d.marks.get(dkey.as_ref()).copied();
+                let is_bm = d.bookmarks.contains(dkey.as_ref());
+                let cp = d.chapter_progress.get(dkey.as_ref()).copied();
                 if mark.is_none() && !is_bm && cp.is_none() {
                     continue;
                 }
-                if let Some(nu) = match_url(old_ch) {
+                if let Some(nk) = match_key(old_ch) {
                     match mark {
-                        Some(true) => read_urls.push(nu.to_string()),
-                        Some(false) => unread_urls.push(nu.to_string()),
+                        Some(true) => read_keys.push(nk.to_string()),
+                        Some(false) => unread_keys.push(nk.to_string()),
                         None => {}
                     }
                     if is_bm {
-                        bm_urls.push(nu.to_string());
+                        bm_keys.push(nk.to_string());
                     }
                     if let Some(cp) = cp {
-                        target.chapter_progress.entry(nu.to_string()).or_insert(cp);
+                        target.chapter_progress.entry(nk.to_string()).or_insert(cp);
                     }
                 }
             }
-            for u in unread_urls {
-                target.marks.entry(u).or_insert(false);
+            for k in unread_keys {
+                target.marks.entry(k).or_insert(false);
             }
-            if !read_urls.is_empty() {
-                target.mark(&read_urls, true);
+            if !read_keys.is_empty() {
+                for k in read_keys {
+                    target.marks.insert(k, true);
+                }
             }
-            target.bookmarks.extend(bm_urls);
+            target.bookmarks.extend(bm_keys);
             if let Some(dp) = d.progress.as_ref() {
                 let newer = target.progress.as_ref().is_none_or(|kp| dp.at > kp.at);
                 if newer
-                    && let Some(mapped) =
-                        crate::migrate::map_progress(dp, &d.chapters, &target.chapters)
+                    && let Some(mut mapped) =
+                        crate::migrate::map_progress_scoped(dp, &d.source, &d.chapters, &target.source, &target.chapters)
                 {
+                    let target_col = target.colliding_urls();
+                    if let Some(ch) = target.chapters.iter().find(|c| {
+                        chapter_state_key_with(&target.source, c, target_col.as_ref()) == mapped.chapter_url.as_str()
+                    }) {
+                        mapped.chapter_url = chapter_state_key_with(&target.source, ch, target_col.as_ref()).into_owned();
+                    }
+                    drop(target_col);
                     target.set_progress(mapped);
                 }
             }
@@ -503,7 +555,7 @@ impl Store {
                 let read = s
                     .chapters
                     .iter()
-                    .filter(|c| c["url"].as_str().is_some_and(|u| s.marks.get(u) == Some(&true)))
+                    .filter(|c| s.is_chapter_read(c))
                     .count();
                 (
                     !s.tracks.is_empty(),

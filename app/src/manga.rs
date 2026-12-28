@@ -486,9 +486,11 @@ impl MangaView {
                         this.save_if_known(cx);
                         if crate::demo().is_some() && !this.chapters.is_empty() && !crate::demo_mode().starts_with("series") {
                             let last = this.chapters.len() - 1;
-                            let url = this.chapters[last]["url"].as_str().unwrap_or_default();
                             let preserve = this.store.read(cx).prefs().preserve_position_on_read;
-                            let page = this.store.read(cx).get(&this.source.id, this.url()).map_or(0, |s| s.resume_page_with(url, preserve));
+                            let page = this.store.read(cx).get(&this.source.id, this.url()).map_or(0, |s| {
+                                let k = s.chapter_key_for_list(&this.chapters, &this.chapters[last]);
+                                s.resume_page_with(k.as_ref(), preserve)
+                            });
                             cx.emit(MangaEvent::Read { chapters: this.chapters.clone(), index: last, page });
                         }
                     }
@@ -564,7 +566,31 @@ impl MangaView {
     }
 
     fn open_edit_override(&mut self, cx: &mut Context<Self>) {
-        self.store.update(cx, |s, _| s.refresh_override_covers());
+        // Refresh override cover existence off the UI thread so slow/offline paths cannot stall click response.
+        let paths: Vec<((String, String), String)> = self
+            .store
+            .read(cx)
+            .all_overrides()
+            .iter()
+            .filter_map(|(k, ov)| {
+                let p = ov.cover_path.trim();
+                (!p.is_empty()).then(|| (k.clone(), p.to_string()))
+            })
+            .collect();
+        let store = self.store.clone();
+        cx.spawn(async move |_, cx| {
+            let exists_map: std::collections::HashMap<(String, String), bool> = cx
+                .background_executor()
+                .spawn(async move {
+                    paths
+                        .into_iter()
+                        .map(|(k, p)| (k, std::path::Path::new(&p).is_file()))
+                        .collect()
+                })
+                .await;
+            store.update(cx, |s, cx| s.apply_override_cover_exists(exists_map, cx));
+        })
+        .detach();
         let local_info = self.folder.as_ref().and_then(|f| crate::local::read_comic_info(&f.dir));
         let ov = self.store.read(cx).override_for(&self.source.id, self.url()).cloned().unwrap_or_default();
         let seed = |ov_val: String, xml_val: Option<&str>| {
@@ -920,11 +946,16 @@ impl MangaView {
             s.chapters.len().hash(&mut h);
             s.marks.hash(&mut h);
             s.bookmarks.hash(&mut h);
-            s.chapter_progress.len().hash(&mut h);
+            s.chapter_progress.hash(&mut h);
+            s.categories.hash(&mut h);
+            for t in &s.tracks {
+                (t.tracker, t.media_id, t.last_read.to_bits(), t.status).hash(&mut h);
+            }
             s.hidden_scanlators.hash(&mut h);
             s.scanlators_chosen.hash(&mut h);
             s.progress.as_ref().map(|p| (&p.chapter_url, p.page, p.at)).hash(&mut h);
         }
+        store.overrides_gen().hash(&mut h);
         let p = store.prefs();
         p.chapters_oldest_first.hash(&mut h);
         p.library_options.chapter_sort.hash(&mut h);
@@ -973,17 +1004,24 @@ impl MangaView {
                     urls.iter().any(|u| u == k.as_ref())
                 })
                 .filter(|c| {
-                    let u = c["url"].as_str().unwrap_or_default();
-                    self.store.read(cx).auto_delete_allowed(&src_id, &manga_url, u, true)
+                    self.store.read(cx).auto_delete_allowed(&src_id, &manga_url, c, true)
                 })
                 .map(|c| (self.source.for_chapter(c), c.clone()))
                 .collect();
             if !jobs.is_empty() {
-                crate::store::spawn_bg("dl-delete", move || {
-                    for (src, ch) in jobs {
-                        crate::downloads::delete(&src, &title, &ch);
-                    }
-                });
+                let store = self.store.clone();
+                cx.spawn(async move |_, cx| {
+                    cx.background_executor().spawn(async move {
+                        for (src, ch) in jobs {
+                            crate::downloads::delete(&src, &title, &ch);
+                        }
+                    }).await;
+                    store.update(cx, |s, cx| {
+                        s.bump_downloads_gen();
+                        cx.notify();
+                    });
+                })
+                .detach();
             }
         }
     }
@@ -998,7 +1036,7 @@ impl MangaView {
 
     fn open_tracking(&mut self, cx: &mut Context<Self>) {
         let key = (self.source.id.clone(), self.url().to_string());
-        let (store, cache, title) = (self.store.clone(), self.cache.clone(), self.title());
+        let (store, cache, title) = (self.store.clone(), self.cache.clone(), self.display_title(cx));
         let view = cx.new(|cx| crate::tracking::Tracking::new(store, cache, key, title, cx));
         self._subs.push(cx.subscribe(&view, |this, _, _: &crate::tracking::Close, cx| {
             this.tracking = None;
@@ -1129,7 +1167,7 @@ impl MangaView {
     /// An icon per tracker, opening the linked entry, or else a search for the title
     fn tracker_links(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let tracks = self.store.read(cx).get(&self.source.id, self.url()).map(|s| s.tracks.clone()).unwrap_or_default();
-        let title = self.title();
+        let title = self.display_title(cx);
         div().w_full().flex().justify_center().gap(u(18.)).children(crate::track::TRACKERS.map(|tracker| {
             // Synced entries can come from elsewhere, so only web addresses are opened
             let entry = tracks
@@ -1470,6 +1508,7 @@ impl MangaView {
                                 let _ = rx.await;
                                 let _ = this.update(cx, |this, cx| {
                                     crate::downloads::bump_disk_gen();
+                                    this.store.update(cx, |_, cx| cx.notify());
                                     this.refresh_downloaded(cx);
                                 });
                             }).detach();
@@ -1633,6 +1672,7 @@ impl MangaView {
                             let _ = rx.await;
                             let _ = this.update(cx, |this, cx| {
                                 crate::downloads::bump_disk_gen();
+                                this.store.update(cx, |_, cx| cx.notify());
                                 this.refresh_downloaded(cx);
                             });
                         }).detach();
@@ -1699,6 +1739,7 @@ impl MangaView {
                             let _ = rx.await;
                             let _ = this.update(cx, |this, cx| {
                                 crate::downloads::bump_disk_gen();
+                                this.store.update(cx, |_, cx| cx.notify());
                                 this.refresh_downloaded(cx);
                             });
                         }).detach();
@@ -1720,9 +1761,14 @@ impl MangaView {
         let page = if page > 0 {
             page
         } else {
-            let url = self.visible.get(index).and_then(|c| c["url"].as_str()).unwrap_or_default();
             let preserve = self.store.read(cx).prefs().preserve_position_on_read;
-            self.store.read(cx).get(&self.source.id, self.url()).map_or(0, |s| s.resume_page_with(url, preserve))
+            match self.visible.get(index) {
+                Some(ch) => self.store.read(cx).get(&self.source.id, self.url()).map_or(0, |s| {
+                    let k = s.chapter_key_for_list(&self.chapters, ch);
+                    s.resume_page_with(k.as_ref(), preserve)
+                }),
+                None => 0,
+            }
         };
         cx.emit(MangaEvent::Read { chapters: self.visible.clone(), index, page });
     }
@@ -2323,12 +2369,16 @@ impl MangaView {
     fn open_cover(&mut self, thumb: Arc<gpui::RenderImage>, cx: &mut Context<Self>) {
         self.zoom_gen = self.zoom_gen.wrapping_add(1);
         let zgen = self.zoom_gen;
+        let custom_cover = self.store.read(cx).override_cover(&self.source.id, self.url());
         let url = self.manga["thumbnailUrl"].as_str().map(str::to_string);
         let source = self.source.installed.then(|| self.source.clone());
         cx.spawn(async move |this, cx| {
-            let picture = match url {
-                Some(url) => crate::covers::load_full(source.as_ref(), cx, &url).await,
-                None => None,
+            let picture = match custom_cover {
+                Some(path) => crate::covers::load_full_file(cx, path).await,
+                None => match url {
+                    Some(url) => crate::covers::load_full(source.as_ref(), cx, &url).await,
+                    None => None,
+                },
             };
             let _ = this.update(cx, |this, cx| {
                 let large = picture.and_then(|p| p.first().cloned());
@@ -2434,7 +2484,10 @@ impl MangaView {
             match store.get(&self.source.id, self.url()) {
                 Some(s) => {
                     let resume = s.progress.as_ref().and_then(|p| {
-                        Some((self.visible.iter().position(|c| c["url"] == p.chapter_url.as_str())?, p.page, p.chapter_name.clone()))
+                        let ix = self.visible.iter().position(|c| {
+                            s.chapter_key_for_list(&self.chapters, c) == p.chapter_url.as_str()
+                        })?;
+                        Some((ix, p.page, p.chapter_name.clone()))
                     });
                     (true, s.in_library, !s.tracks.is_empty(), resume)
                 }
@@ -2454,30 +2507,31 @@ impl MangaView {
         let status = status_info.map(|(s, _)| s).unwrap_or("");
         let updating = self.updating;
         let kicker = [self.source.name.as_str(), status, &self.status].iter().filter(|s| !s.is_empty()).map(|s| s.to_uppercase()).collect::<Vec<_>>().join(" · ");
-        let people: SharedString = {
-            let a = if !ov.author.is_empty() { Some(ov.author.clone()) } else { self.text("author").map(|s| s.to_string()) };
-            let r = if !ov.artist.is_empty() { Some(ov.artist.clone()) } else { self.text("artist").map(|s| s.to_string()) };
-            [a, r]
-                .into_iter()
-                .flatten()
-                .fold(Vec::<String>::new(), |mut v, s| {
-                    if !s.is_empty() && !v.contains(&s) {
-                        v.push(s)
-                    }
-                    v
-                })
-                .join(", ")
-                .into()
-        };
+        let ov_author = (!ov.author.trim().is_empty()).then(|| ov.author.trim().to_string());
+        let ov_artist = (!ov.artist.trim().is_empty()).then(|| ov.artist.trim().to_string());
+        let people_author = ov_author.clone().or_else(|| self.text("author").map(|s| s.to_string()));
+        let people_artist = ov_artist.clone().or_else(|| self.text("artist").map(|s| s.to_string()));
+        let first_author = people_author.clone().or_else(|| people_artist.clone()).unwrap_or_default();
+        let people: SharedString = [people_author, people_artist]
+            .into_iter()
+            .flatten()
+            .fold(Vec::<String>::new(), |mut v, s| {
+                if !s.is_empty() && !v.contains(&s) {
+                    v.push(s)
+                }
+                v
+            })
+            .join(", ")
+            .into();
         let desc_override_blocks = (!ov.description.trim().is_empty()).then(|| crate::rich::parse(&ov.description));
-        let genre_str = if !ov.genre.is_empty() { Some(ov.genre.clone().into()) } else { self.text("genre") };
+        let genre_str = if !ov.genre.trim().is_empty() { Some(ov.genre.trim().to_string().into()) } else { self.text("genre") };
         let tags: Vec<SharedString> = genre_str
             .map(|g| g.split(',').map(|t| t.trim().to_string().into()).filter(|t: &SharedString| !t.is_empty()).collect())
             .unwrap_or_default();
         let shown = if self.tags_open { tags.len() } else { tags.len().min(TAGS_SHOWN) };
         let more = tags.len() - shown;
         let tags_open = self.tags_open;
-        let title: SharedString = if !ov.title.is_empty() { ov.title.clone().into() } else { self.text("title").unwrap_or_default() };
+        let title: SharedString = if !ov.title.trim().is_empty() { ov.title.trim().to_string().into() } else { self.text("title").unwrap_or_default() };
         let notes_text = ov.notes.clone();
         let has_chapters = !self.visible.is_empty();
         let backdrop = cover.clone().filter(|_| !self.store.read(cx).prefs().hide_cover_hero).and_then(|c| self.blurred_cover(c, cx));
@@ -2667,7 +2721,6 @@ impl MangaView {
                                     .child(title.to_uppercase()),
                             )
                             .when(!people.is_empty(), |d| {
-                                let first_author = self.text("author").or_else(|| self.text("artist")).map(|s| s.to_string()).unwrap_or_default();
                                 d.child(
                                     div()
                                         .id("series-author")
@@ -3264,6 +3317,7 @@ impl Render for MangaView {
                                     this.confirm_task = None;
                                     let (src, url) = (this.source.id.clone(), this.url().to_string());
                                     this.store.update(cx, |s, cx| s.set_override(&src, &url, crate::store::SeriesOverride::default(), cx));
+                                    this.cover_rev = this.cover_rev.wrapping_add(1);
                                     this.edit_open = false;
                                     cx.notify();
                                 })))
@@ -3284,17 +3338,22 @@ impl Render for MangaView {
         let merge_modal = self.merge_open.then(|| {
             let (ps, pu) = (self.source.id.clone(), self.url().to_string());
             let my_key = crate::store::Series::title_key(&self.display_title(cx));
-            let my_tracks: std::collections::HashSet<(i64, i64)> = self.store.read(cx)
+            let my_tracks: Vec<crate::store::Track> = self.store.read(cx)
                 .get(&ps, &pu)
-                .map(|s| s.tracks.iter().filter(|t| t.tracker > 0 && t.media_id > 0).map(|t| (t.tracker, t.media_id)).collect())
+                .map(|s| s.tracks.clone())
                 .unwrap_or_default();
             let mq = self.merge_search.read(cx).text.trim().to_lowercase();
             let mut candidates: Vec<(bool, String, String, String, String, usize)> = {
                 let store = self.store.read(cx);
-                store
-                    .library()
+                let matched_keys: std::collections::HashSet<(String, String)> = store
+                    .matching_add(&ps, &pu, &my_key, &my_tracks)
                     .into_iter()
-                    .filter(|s| !(s.source == ps && s.url() == pu))
+                    .map(|s| (s.source.clone(), s.url().to_string()))
+                    .collect();
+                store
+                    .all_series()
+                    .iter()
+                    .filter(|s| s.in_library && !(s.source == ps && s.url() == pu))
                     .filter(|s| store.is_visible(crate::store::Area::Library, s, false))
                     .filter(|s| {
                         let disp = store.display_title(&s.source, s.url(), s.title());
@@ -3302,8 +3361,7 @@ impl Render for MangaView {
                     })
                     .map(|s| {
                         let disp = store.display_title(&s.source, s.url(), s.title());
-                        let is_match = (!my_key.is_empty() && (crate::store::Series::title_key(disp) == my_key || crate::store::Series::title_key(s.title()) == my_key))
-                            || s.tracks.iter().any(|t| t.tracker > 0 && t.media_id > 0 && my_tracks.contains(&(t.tracker, t.media_id)));
+                        let is_match = matched_keys.contains(&(s.source.clone(), s.url().to_string()));
                         (is_match, s.source.clone(), s.url().to_string(), disp.to_string(), s.source_name.clone(), s.chapters.len())
                     })
                     .collect()

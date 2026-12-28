@@ -76,18 +76,31 @@ pub struct Db {
     preserved_secrets: HashMap<String, String>,
 }
 
-/// A row key per series, counting repeats so two with the same source and url, or none, both survive.
+/// A stable SQLite row key per series. Preserves existing `Series::db_key` identities first so
+/// removing or reordering duplicate rows never shifts another row onto the wrong SQLite record.
 pub(super) fn keys(series: &[Arc<Series>]) -> Vec<String> {
-    let mut seen: HashMap<String, usize> = HashMap::new();
-    series
+    let mut used: std::collections::HashSet<String> = std::collections::HashSet::with_capacity(series.len());
+    let mut chosen: Vec<Option<String>> = series
         .iter()
         .map(|s| {
-            let base = format!("{}\u{1}{}", s.source, s.url());
-            let n = seen.entry(base.clone()).or_insert(0);
-            *n += 1;
-            if *n == 1 { base } else { format!("{base}\u{1}{n}") }
+            let k = s.db_key.as_deref().filter(|k| !k.is_empty())?;
+            used.insert(k.to_owned()).then(|| k.to_owned())
         })
-        .collect()
+        .collect();
+    for (slot, s) in chosen.iter_mut().zip(series.iter()) {
+        if slot.is_some() {
+            continue;
+        }
+        let base = format!("{}\u{1}{}", s.source, s.url());
+        let mut candidate = base.clone();
+        let mut n = 1usize;
+        while !used.insert(candidate.clone()) {
+            n += 1;
+            candidate = format!("{base}\u{1}{n}");
+        }
+        *slot = Some(candidate);
+    }
+    chosen.into_iter().map(Option::unwrap_or_default).collect()
 }
 
 struct Part<'a> {
@@ -414,6 +427,7 @@ impl Db {
             for row in rows {
                 let (id, key, manga, mut s) = row?;
                 s.manga = serde_json::from_str(&manga)?;
+                s.db_key = Some(key.clone());
                 ids.push(id);
                 keys.push(key);
                 data.series.push(Arc::new(s));
@@ -773,11 +787,10 @@ impl Db {
     }
 
     /// Saves only changed metadata groups and a subset of uniquely keyed series rows.
-    pub fn save_subset(&mut self, meta: Option<&Data>, mut changed: Vec<(usize, Arc<Series>)>) -> Res<usize> {
+    pub fn save_subset(&mut self, meta: Option<&Data>, mut changed: Vec<(usize, String, Arc<Series>)>) -> Res<usize> {
         let groups = meta.map(group_hashes);
         let mut updates: Vec<(usize, String, SeriesHashes, Arc<Series>)> = Vec::with_capacity(changed.len());
-        for (pos, s) in changed.drain(..) {
-            let key = format!("{}\u{1}{}", s.source, s.url());
+        for (pos, key, s) in changed.drain(..) {
             let new_h = series_hashes(&s);
             updates.push((pos, key, new_h, s));
         }

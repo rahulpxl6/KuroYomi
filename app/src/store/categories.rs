@@ -125,6 +125,7 @@ impl Store {
         let uid = self.new_category_uid();
         self.data.categories.push(Category { id, name: name.into(), order, flags: 0, uid, version: 1, modified: 0 });
         self.data.categories_changed = true;
+        self.bump_library_gen();
         self.save_meta(cx);
         cx.notify();
     }
@@ -141,6 +142,7 @@ impl Store {
         c.name = name.into();
         c.modified = 0;
         self.data.categories_changed = true;
+        self.bump_library_gen();
         self.save_meta(cx);
         cx.notify();
         true
@@ -221,10 +223,11 @@ impl Store {
             c.order = i as i64;
         }
         for (src, url) in undo.series_keys {
-            if let Some(ix) = self.index_position(&src, &url)
-                && !self.data.series[ix].categories.contains(&target_id)
-            {
-                Arc::make_mut(&mut self.data.series[ix]).categories.push(target_id);
+            let positions = self.ensure_indices().positions(&src, &url);
+            for ix in positions {
+                if !self.data.series[ix].categories.contains(&target_id) {
+                    Arc::make_mut(&mut self.data.series[ix]).categories.push(target_id);
+                }
             }
         }
         if undo.was_nsfw && !self.data.prefs.nsfw_categories.contains(&target_id) {
@@ -267,19 +270,18 @@ impl Store {
     /// `gone` means the server already dropped it.
     pub(super) fn forget_category(&mut self, id: i64, gone: bool) {
         self.data.categories.retain(|c| c.id != id);
-        for s in &mut self.data.series {
-            let has_cat = s.categories.contains(&id);
-            let has_gone = gone
-                && [&s.sync, &s.sync1]
+        if gone {
+            for s in &mut self.data.series {
+                let has_cat = s.categories.contains(&id);
+                let has_gone = [&s.sync, &s.sync1]
                     .into_iter()
                     .flatten()
                     .any(|m| m.sent.categories.contains(&id));
-            if !has_cat && !has_gone {
-                continue;
-            }
-            let s = Arc::make_mut(s);
-            s.categories.retain(|i| *i != id);
-            if gone {
+                if !has_cat && !has_gone {
+                    continue;
+                }
+                let s = Arc::make_mut(s);
+                s.categories.retain(|i| *i != id);
                 for m in [&mut s.sync, &mut s.sync1].into_iter().flatten() {
                     if let Some(at) = m.sent.categories.iter().position(|i| *i == id) {
                         m.sent.categories.remove(at);
@@ -287,6 +289,18 @@ impl Store {
                             m.sent.category_orders.remove(at);
                         }
                     }
+                }
+            }
+        } else {
+            let positions = self
+                .ensure_indices()
+                .by_category
+                .get(&id)
+                .cloned()
+                .unwrap_or_default();
+            for ix in positions {
+                if let Some(s) = self.data.series.get_mut(ix) {
+                    Arc::make_mut(s).categories.retain(|i| *i != id);
                 }
             }
         }
@@ -355,6 +369,7 @@ impl Store {
                 }
             }
         }
+        self.bump_library_gen();
     }
 
     /// Matches by uid then name, and returns the ids the server lacks.
@@ -412,6 +427,7 @@ impl Store {
             // An old stamp would have the phone drop them again.
             self.adopt(categories.into_iter().map(|c| Category { modified: 0, ..c }).collect());
             self.data.categories_changed = true;
+            self.bump_library_gen();
         }
     }
 
@@ -443,6 +459,7 @@ impl Store {
         }
 
         self.data.categories_changed = true;
+        self.bump_library_gen();
         self.save_meta(cx);
         cx.notify();
     }

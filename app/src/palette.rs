@@ -24,6 +24,7 @@ enum Go {
 struct SeriesCoverMeta {
     source_id: String,
     override_cover: Option<std::path::PathBuf>,
+    ov_gen: u64,
     thumb_url: Option<String>,
     title: String,
 }
@@ -238,6 +239,7 @@ pub struct Palette {
     rows: Vec<PaletteRow>,
     entry_to_row: Vec<usize>,
     dirty: bool,
+    store_gen_seen: (u64, u64, u64),
     reset_list: bool,
     selected: usize,
     page_step: usize,
@@ -268,12 +270,17 @@ impl Root {
                 cx.notify();
             }
         });
-        let store_obs = cx.observe(&self.store, |this, _, cx| {
-            if let Some(p) = this.palette.as_mut() {
-                p.dirty = true;
-                cx.notify();
-            }
-        });
+    let store_obs = cx.observe(&self.store, |this, store, cx| {
+        let s = store.read(cx);
+        let cur_gen = (s.library_gen(), s.progress_gen(), s.overrides_gen());
+        if let Some(p) = this.palette.as_mut()
+            && p.store_gen_seen != cur_gen
+        {
+            p.store_gen_seen = cur_gen;
+            p.dirty = true;
+            cx.notify();
+        }
+    });
         let reg_obs = cx.observe(&self.registry, |this, _, cx| {
             if let Some(p) = this.palette.as_mut() {
                 p.dirty = true;
@@ -291,6 +298,10 @@ impl Root {
             rows: vec![],
             entry_to_row: vec![],
             dirty: true,
+            store_gen_seen: {
+                let s = self.store.read(cx);
+                (s.library_gen(), s.progress_gen(), s.overrides_gen())
+            },
             reset_list: true,
             selected: 0,
             page_step: 8,
@@ -339,6 +350,7 @@ impl Root {
                     cover: Some(SeriesCoverMeta {
                         source_id: s.source.clone(),
                         override_cover: store.override_cover(&s.source, s.url()),
+                        ov_gen: store.overrides_gen(),
                         thumb_url: s.manga["thumbnailUrl"]
                             .as_str()
                             .filter(|u| !u.trim().is_empty())
@@ -568,7 +580,7 @@ impl Root {
         let thumb_el = if show_covers {
             cover_meta.map(|cm| {
                 let image = if let Some(path) = cm.override_cover {
-                    let key = format!("ovcover:{}", path.display());
+                    let key = format!("ovcover:{}:{}", cm.ov_gen, path.display());
                     self.palette_covers.get(
                         &self.cache,
                         Some(covers::Fetch::File(path)),

@@ -415,7 +415,10 @@ impl History {
             let Some(source) = self.registry.read(cx).source(&s.source) else {
                 return self.open_series(i, cx);
             };
-            let idx = vis.iter().position(|c| c["url"].as_str() == Some(ev.chapter_url.as_str())).unwrap_or(0);
+            let idx = vis
+                .iter()
+                .position(|c| s.chapter_key_for_list(&vis, c) == ev.chapter_url.as_str())
+                .unwrap_or(0);
             cx.emit(Resume { source, manga: s.manga, chapters: Arc::new(vis), index: idx, page: ev.page });
             return;
         }
@@ -434,7 +437,7 @@ impl History {
         let image = {
             let s = &self.rows[i];
             if let Some(path) = self.store.read(cx).override_cover(&s.source, s.url()) {
-                let key = format!("ovcover:{}", path.display());
+                let key = format!("ovcover:{}:{}", self.store.read(cx).overrides_gen(), path.display());
                 self.covers.get(&self.cache, Some(Fetch::File(path)), Some(&key), |h: &mut History| &mut h.covers, cx)
             } else {
                 let source = self.registry.read(cx).source(&s.source);
@@ -557,7 +560,7 @@ impl History {
                 None => (ev.url.clone(), ev.source.clone(), None, None),
             };
             let image = if let Some(path) = self.store.read(cx).override_cover(&ev.source, &ev.url) {
-                let key = format!("ovcover:{}", path.display());
+                let key = format!("ovcover:{}:{}", self.store.read(cx).overrides_gen(), path.display());
                 self.covers.get(&self.cache, Some(Fetch::File(path)), Some(&key), |h: &mut History| &mut h.covers, cx)
             } else {
                 let source = self.registry.read(cx).source(&ev.source);
@@ -676,7 +679,7 @@ impl History {
         let image = {
             let s = &self.rows[i];
             if let Some(path) = self.store.read(cx).override_cover(&s.source, s.url()) {
-                let key = format!("ovcover:{}", path.display());
+                let key = format!("ovcover:{}:{}", self.store.read(cx).overrides_gen(), path.display());
                 self.covers.get(&self.cache, Some(Fetch::File(path)), Some(&key), |h: &mut History| &mut h.covers, cx)
             } else {
                 let source = self.registry.read(cx).source(&s.source);
@@ -807,7 +810,7 @@ impl History {
         let image = {
             let s = &self.rows[i];
             if let Some(path) = self.store.read(cx).override_cover(&s.source, s.url()) {
-                let key = format!("ovcover:{}", path.display());
+                let key = format!("ovcover:{}:{}", self.store.read(cx).overrides_gen(), path.display());
                 self.covers.get(&self.cache, Some(Fetch::File(path)), Some(&key), |h: &mut History| &mut h.covers, cx)
             } else {
                 let source = self.registry.read(cx).source(&s.source);
@@ -1051,7 +1054,10 @@ impl Render for History {
                         if !self.filters.matches(saved, unfinished, e.page, e.pages) { return false }
                         if q.is_empty() { return true }
                         let title = saved.map(|s| store.display_title(&s.source, s.url(), s.title())).unwrap_or(&e.url);
-                        title.to_lowercase().contains(q) || e.chapter_name.to_lowercase().contains(q) || e.source.to_lowercase().contains(q)
+                        title.to_lowercase().contains(q)
+                            || saved.is_some_and(|s| s.title().to_lowercase().contains(q) || s.source_name.to_lowercase().contains(q))
+                            || e.chapter_name.to_lowercase().contains(q)
+                            || e.source.to_lowercase().contains(q)
                     })
                     .collect()
             } else {

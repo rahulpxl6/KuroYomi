@@ -38,12 +38,21 @@ impl Store {
         let mut dropped = false;
         let mut removed_any = !deleted_events.is_empty();
         self.history_events_undo.extend(deleted_events);
-        for series in &mut self.data.series {
-            if series.progress.is_none() { continue }
+        let positions: Vec<usize> = {
+            let idx = self.ensure_indices();
+            let mut pos = std::collections::BTreeSet::new();
+            for (src, url) in keys {
+                pos.extend(idx.positions(src, url));
+            }
+            pos.into_iter().collect()
+        };
+        for ix in positions {
+            let Some(series) = self.data.series.get_mut(ix) else { continue };
+            if series.progress.is_none() {
+                continue;
+            }
             let key = (series.source.clone(), series.url().to_string());
-            if keys.contains(&key)
-                && let Some(entry) = take_progress(Arc::make_mut(series), at, timeline)
-            {
+            if let Some(entry) = take_progress(Arc::make_mut(series), at, timeline) {
                 dropped |= !Self::keep_series(series, &merged_keys);
                 self.history_undo.push(entry);
                 self.dirty_series_keys.insert(key);
@@ -93,15 +102,30 @@ impl Store {
 
     pub fn remove_from_library(&mut self, source: &str, url: &str, cx: &mut Context<Self>) {
         let now = now_ms();
-        let removed = self.edit_series(cx, |series| {
-            let s = series.iter_mut().find(|s| s.source == source && s.url() == url && s.in_library)?;
-            let s = Arc::make_mut(s);
+        let ix = {
+            let positions = self.ensure_indices().positions(source, url);
+            positions.into_iter().find(|&i| self.data.series[i].in_library)
+        };
+        let Some(ix) = ix else { return };
+        let old = {
+            let s = Arc::make_mut(&mut self.data.series[ix]);
             let old = s.clone();
             s.in_library = false;
             s.added_at = now;
-            Some(old)
-        });
-        let Some(old) = removed else { return };
+            old
+        };
+        let merged_keys = self.merged_target_keys();
+        if !Self::keep_series(&self.data.series[ix], &merged_keys) {
+            self.data.series.remove(ix);
+            self.series_dirty_all = true;
+        } else {
+            self.dirty_series_keys.insert((source.to_string(), url.to_string()));
+        }
+        self.invalidate_indices();
+        self.bump_library_gen();
+        self.bump_progress_gen();
+        self.save_soon(cx);
+        cx.notify();
         self.library_undo.push(old);
         let stamp = Instant::now();
         self.library_undo_at = stamp;
@@ -161,12 +185,25 @@ impl Store {
     pub fn remove_from_history(&mut self, source: &str, url: &str, cx: &mut Context<Self>) {
         self.flush_read_event();
         let at = now_ms();
-        if let Some(entry) =
-            self.edit_series(cx, |series| clear_progress_for(series, source, url, at))
-        {
-            self.history_undo.push(entry);
-            self.schedule_undo_dismiss(cx);
+        let Some(ix) = self.index_position(source, url) else { return };
+        let Some(entry) = take_history_entry(Arc::make_mut(&mut self.data.series[ix]), at) else {
+            return;
+        };
+        let merged_keys = self.merged_target_keys();
+        if !Self::keep_series(&self.data.series[ix], &merged_keys) {
+            self.data.series.remove(ix);
+            self.invalidate_indices();
+            self.bump_library_gen();
+            self.series_dirty_all = true;
+        } else {
+            self.dirty_series_keys.insert((source.to_string(), url.to_string()));
         }
+        self.bump_history_gen();
+        self.bump_progress_gen();
+        self.history_undo.push(entry);
+        self.schedule_undo_dismiss(cx);
+        self.save_soon_quiet(cx);
+        cx.notify();
     }
 
     /// Clears reading progress and Timeline events, keeping snapshots of both for Undo.
@@ -286,6 +323,7 @@ pub(super) fn take_progress(s: &mut Series, at: i64, timeline: bool) -> Option<H
     }
 }
 
+#[cfg(test)]
 pub(crate) fn clear_progress_for(
     series: &mut [Arc<Series>],
     source: &str,
@@ -307,10 +345,15 @@ pub(crate) fn clear_all_progress(series: &mut [Arc<Series>], at: i64) -> Vec<His
 }
 
 pub(crate) fn restore_removed(series: &mut Vec<Arc<Series>>, removed: Vec<Series>) {
+    let mut idx: HashMap<(String, String), usize> = HashMap::with_capacity(series.len());
+    for (i, s) in series.iter().enumerate() {
+        idx.entry((s.source.clone(), s.url().to_string())).or_insert(i);
+    }
     for mut old in removed {
-        match series.iter_mut().find(|s| s.source == old.source && s.url() == old.url()) {
-            Some(s) => {
-                let s = Arc::make_mut(s);
+        let key = (old.source.clone(), old.url().to_string());
+        match idx.get(&key).copied() {
+            Some(i) => {
+                let s = Arc::make_mut(&mut series[i]);
                 s.in_library = true;
                 s.added_at = old.added_at;
             }
@@ -319,6 +362,7 @@ pub(crate) fn restore_removed(series: &mut Vec<Arc<Series>>, removed: Vec<Series
                 for meta in [&mut old.sync, &mut old.sync1].into_iter().flatten() {
                     meta.sent.in_library = false;
                 }
+                idx.insert(key, series.len());
                 series.push(Arc::new(old));
             }
         }
@@ -326,6 +370,10 @@ pub(crate) fn restore_removed(series: &mut Vec<Arc<Series>>, removed: Vec<Series
 }
 
 pub(crate) fn restore_progress_entries(series: &mut Vec<Arc<Series>>, saved: Vec<HistoryEntry>) {
+    let mut idx: HashMap<(String, String), usize> = HashMap::with_capacity(series.len());
+    for (i, s) in series.iter().enumerate() {
+        idx.entry((s.source.clone(), s.url().to_string())).or_insert(i);
+    }
     for entry in saved {
         let (source, url, progress, chapter_progress, cleared_at, dropped) = match entry {
             HistoryEntry::Progress {
@@ -351,12 +399,10 @@ pub(crate) fn restore_progress_entries(series: &mut Vec<Arc<Series>>, saved: Vec
                 )
             }
         };
-        match series
-            .iter_mut()
-            .find(|s| s.source == source && s.url() == url)
-        {
-            Some(s) if s.progress.is_none() => {
-                let s = Arc::make_mut(s);
+        let key = (source, url);
+        match idx.get(&key).copied() {
+            Some(i) if series[i].progress.is_none() => {
+                let s = Arc::make_mut(&mut series[i]);
                 s.progress = Some(progress);
                 s.chapter_progress = chapter_progress;
                 s.history_cleared_at = cleared_at;
@@ -367,6 +413,7 @@ pub(crate) fn restore_progress_entries(series: &mut Vec<Arc<Series>>, saved: Vec
                     old.progress = Some(progress);
                     old.chapter_progress = chapter_progress;
                     old.history_cleared_at = cleared_at;
+                    idx.insert(key, series.len());
                     series.push(Arc::new(*old));
                 }
             }

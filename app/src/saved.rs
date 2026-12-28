@@ -51,6 +51,8 @@ pub struct Saved {
     card_w: f32,
     confirm_all: Option<std::time::Instant>,
     confirm_task: Option<gpui::Task<()>>,
+    store_gen_seen: (u64, u64, u64),
+    dl_gen_seen: u64,
     _subs: Vec<Subscription>,
 }
 
@@ -69,7 +71,18 @@ impl Saved {
         let search = cx.new(|cx| TextInput::new("Search downloaded…", cx));
         let subs = vec![
             cx.observe(&downloads, |this, _, cx| this.rescan(cx)),
-            cx.observe(&store, |_, _, cx| cx.notify()),
+            cx.observe(&store, |this, store, cx| {
+                let s = store.read(cx);
+                let g = (s.library_gen(), s.overrides_gen(), s.progress_gen());
+                let dg = s.downloads_gen();
+                if dg != this.dl_gen_seen {
+                    this.dl_gen_seen = dg;
+                    this.rescan(cx);
+                } else if g != this.store_gen_seen {
+                    this.store_gen_seen = g;
+                    cx.notify();
+                }
+            }),
             cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify()),
             cx.observe(&search, |this, input, cx| {
                 let q = input.read(cx).text.trim().to_lowercase();
@@ -79,6 +92,10 @@ impl Saved {
                 }
             }),
         ];
+        let (store_gen_seen, dl_gen_seen) = {
+            let s = store.read(cx);
+            ((s.library_gen(), s.overrides_gen(), s.progress_gen()), s.downloads_gen())
+        };
         let mut this = Saved {
             grid: UniformListScrollHandle::new(),
             store,
@@ -96,6 +113,8 @@ impl Saved {
             card_w: CARD_W,
             confirm_all: None,
             confirm_task: None,
+            store_gen_seen,
+            dl_gen_seen,
             _subs: subs,
         };
         this.rescan(cx);
@@ -171,8 +190,18 @@ impl Saved {
                             if let Some(sec_url) = ch["_mangaUrl"].as_str()
                                 && let Some(sec) = store.get(sec_src, sec_url)
                             {
-                                if p.auto_delete_keep_bookmarked && sec.bookmarks.contains(cu) {
-                                    return false;
+                                if p.auto_delete_keep_bookmarked {
+                                    let sec_bm = sec
+                                        .chapters
+                                        .iter()
+                                        .find(|c| {
+                                            c["url"].as_str() == Some(cu)
+                                                && crate::store::effective_chapter_source(&sec.source, c) == sec_src
+                                        })
+                                        .map_or_else(|| sec.bookmarks.contains(cu), |c| sec.is_chapter_bookmarked(c));
+                                    if sec_bm {
+                                        return false;
+                                    }
                                 }
                                 if !p.auto_delete_excluded_cats.is_empty()
                                     && sec.categories.iter().any(|c| p.auto_delete_excluded_cats.contains(c))
@@ -288,7 +317,7 @@ impl Saved {
         let size = format_bytes(row.bytes);
         let field: fn(&mut Saved) -> &mut Covers = |s| &mut s.covers;
         let image = if let Some(path) = custom_cover {
-            let key = format!("ovcover:{}", path.display());
+            let key = format!("ovcover:{}:{}", self.store.read(cx).overrides_gen(), path.display());
             self.covers.get(&self.cache, Some(Fetch::File(path)), Some(&key), field, cx)
         } else {
             let row = &self.rows[i];

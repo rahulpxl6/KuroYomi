@@ -285,9 +285,17 @@ pub(super) fn snap_tile_bounds(r: images::TileRect, sx: f32, sy: f32, dev_scale:
 
 
 
+#[cfg(test)]
 pub(super) fn is_webtoon(manga: &Value) -> bool {
+    is_webtoon_with_override(manga, None)
+}
+
+pub(super) fn is_webtoon_with_override(manga: &Value, override_genre: Option<&str>) -> bool {
     let matches = |tag: &str| matches!(tag.trim().to_ascii_lowercase().as_str(),
         "webtoon" | "webtoons" | "long strip" | "longstrip" | "manhwa" | "manhua" | "vertical strip");
+    if let Some(raw) = override_genre.map(str::trim).filter(|g| !g.is_empty()) {
+        return raw.split([',', ';']).any(matches);
+    }
     match &manga["genre"] {
         Value::String(tags) => tags.split([',', ';']).any(matches),
         Value::Array(tags) => tags.iter().filter_map(Value::as_str).any(matches),
@@ -586,6 +594,7 @@ pub(super) fn cursor_anchor_pan(pan: Point<f32>, ratio: f32, anchor: Option<(f32
 }
 
 
+#[cfg(test)]
 pub(super) fn pending_mark_urls(done: Vec<usize>, chapters: &[Value], marked: &HashSet<String>) -> Vec<String> {
     let mut seen = HashSet::new();
     done.into_iter()
@@ -960,6 +969,16 @@ mod tests {
         assert!((r[1] - 0.25).abs() < 0.001);
         assert!((r[2] - 0.75).abs() < 0.001);
         assert!((r[3] - 0.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn is_webtoon_honors_override_genre() {
+        let manga = serde_json::json!({ "genre": ["Drama", "Slice of Life"] });
+        assert!(!super::is_webtoon(&manga));
+        assert!(super::is_webtoon_with_override(&manga, Some("Action, Manhwa")));
+        let webtoon = serde_json::json!({ "genre": ["Webtoon"] });
+        assert!(!super::is_webtoon_with_override(&webtoon, Some("Comedy")));
+        assert!(super::is_webtoon_with_override(&webtoon, Some("   ")));
     }
 }
 
