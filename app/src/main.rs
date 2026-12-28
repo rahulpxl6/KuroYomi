@@ -2707,7 +2707,7 @@ impl Root {
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             if design::last_fatal() {
                                                 this.show_toast(
-                                                    "Design JSON has errors — fix or reset it in Settings → Design Studio first.".into(),
+                                                    "Saved style settings have an error — reset defaults in Settings → Design Studio first.".into(),
                                                     true,
                                                     cx,
                                                 );

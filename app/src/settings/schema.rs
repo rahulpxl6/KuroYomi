@@ -17,6 +17,7 @@ pub(crate) mod ids {
     pub(crate) const APP_DESIGN_EDGE: &str = "app-design-edge";
     pub(crate) const APP_DESIGN_FAMILIES: &str = "app-design-families";
     pub(crate) const APP_DESIGN_OVERRIDES: &str = "app-design-overrides";
+    pub(crate) const APP_DESIGN_COMING_SOON: &str = "app-design-coming-soon";
     pub(crate) const APP_LOGO_STYLE: &str = "app-logo-style";
     pub(crate) const APP_LOGO_GLYPH: &str = "app-logo-glyph";
     pub(crate) const APP_LOGO_MODE: &str = "app-logo-mode";
@@ -286,8 +287,9 @@ pub(crate) const SETTINGS_SCHEMA: &[SettingEntry] = &[
     SettingEntry { id: "app-design-studio", anchor: ids::APP_DESIGN_STUDIO, page: SettingsPage::Appearance, section: "Design Studio", title: "Design Studio", keywords: "customize layout studio live preview variants 22 families json import export copy paste conflict reset", condition: SettingCondition::Always },
     SettingEntry { id: "app-design-presets", anchor: ids::APP_DESIGN_PRESETS, page: SettingsPage::Appearance, section: "Design Studio", title: "Design presets", keywords: "preset presets builtin custom save duplicate rename delete kuroyomi default crisp editorial soft pill compact power elevated calm stealth minimal", condition: SettingCondition::Always },
     SettingEntry { id: "app-design-edge", anchor: ids::APP_DESIGN_EDGE, page: SettingsPage::Appearance, section: "Design Studio", title: "Edge & surface style", keywords: "v1 v2 v3 v4 v5 v6 pure tinted wash neutral hairline solid fill elevated dot soft glow rim top specular border reset", condition: SettingCondition::Always },
-    SettingEntry { id: "app-design-families", anchor: ids::APP_DESIGN_FAMILIES, page: SettingsPage::Appearance, section: "Design Studio", title: "Component family variants", keywords: "tokens chrome sidebar headers buttons toggles navcontrols inputs palette cards updates series panel rows settings bulk undo modals stats reader filters extensions trackers app lock variant downloads queue heatmap empty customize reset", condition: SettingCondition::Always },
-    SettingEntry { id: "app-design-overrides", anchor: ids::APP_DESIGN_OVERRIDES, page: SettingsPage::Appearance, section: "Design Studio", title: "Fine-tune layout & shapes", keywords: "radius scale square corner hero cta crisp pill badge shape sidebar counter density compact comfortable spacious stealth filter summary genre strikethrough exclude dial picker filmstrip grayscale cleartype anti-aliasing aa reset", condition: SettingCondition::Always },
+    SettingEntry { id: "app-design-families", anchor: ids::APP_DESIGN_FAMILIES, page: SettingsPage::Appearance, section: "Design Studio", title: "Controls & surfaces", keywords: "chrome sidebar headers buttons toggles navcontrols inputs cards series panel rows settings bulk undo stats filters app lock variant customize reset", condition: SettingCondition::Always },
+    SettingEntry { id: "app-design-overrides", anchor: ids::APP_DESIGN_OVERRIDES, page: SettingsPage::Appearance, section: "Design Studio", title: "Fine-tune layout & shapes", keywords: "radius scale square corner hero cta crisp pill badge shape sidebar counter density compact comfortable spacious stealth privacy filter summary genre strikethrough exclude filmstrip page strip reset", condition: SettingCondition::Always },
+    SettingEntry { id: "app-design-coming-soon", anchor: ids::APP_DESIGN_COMING_SOON, page: SettingsPage::Appearance, section: "Design Studio", title: "Upcoming styles", keywords: "tokens palette updates modals drawers menus reader empty extensions trackers dial picker grayscale cleartype anti-aliasing aa coming soon planned", condition: SettingCondition::Always },
     SettingEntry { id: "app-logo-style", anchor: ids::APP_LOGO_STYLE, page: SettingsPage::Appearance, section: "KuroYomi Logo Studio", title: "KuroYomi Logo Studio — design style", keywords: "app icon logo gen brush neon panel eclipse glass hanko cyber peel violet bloom signature rim obsidian flat manga glyph transparent", condition: SettingCondition::Always },
     SettingEntry { id: "app-logo-glyph", anchor: ids::APP_LOGO_GLYPH, page: SettingsPage::Appearance, section: "KuroYomi Logo Studio", title: "KuroYomi Logo Studio — kanji mark", keywords: "kanji mark glyph surprise random icon", condition: SettingCondition::Always },
     SettingEntry { id: "app-logo-mode", anchor: ids::APP_LOGO_MODE, page: SettingsPage::Appearance, section: "KuroYomi Logo Studio", title: "Icon surface", keywords: "transparent glyph auto framed obsidian true black crisp pearl light dark amoled taskbar titlebar", condition: SettingCondition::Always },
@@ -530,6 +532,7 @@ mod tests {
             ids::APP_DESIGN_EDGE => "APP_DESIGN_EDGE",
             ids::APP_DESIGN_FAMILIES => "APP_DESIGN_FAMILIES",
             ids::APP_DESIGN_OVERRIDES => "APP_DESIGN_OVERRIDES",
+            ids::APP_DESIGN_COMING_SOON => "APP_DESIGN_COMING_SOON",
             ids::APP_LOGO_STYLE => "APP_LOGO_STYLE",
             ids::APP_LOGO_GLYPH => "APP_LOGO_GLYPH",
             ids::APP_LOGO_MODE => "APP_LOGO_MODE",

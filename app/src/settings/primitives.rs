@@ -175,7 +175,7 @@ pub(super) fn choice_group(items: Vec<AnyElement>) -> gpui::Div {
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(u(2.))
+            .gap(u(3.))
             .p(u(3.))
             .rounded(u(s.outer_radius))
             .bg(rgb(s.track_bg)),
@@ -243,13 +243,23 @@ pub(super) fn many(rows: Vec<gpui::Div>) -> gpui::Div {
 /// A card under a standard uppercase monospace section label.
 pub(super) fn section(title: &'static str, note: impl Into<SharedString>, body: gpui::Div) -> gpui::Div {
     let note: SharedString = note.into();
-    let head = div()
+    let has_head = !title.is_empty() || !note.is_empty();
+    div()
+        .w_full()
         .flex()
         .flex_col()
-        .gap(u(2.))
-        .child(ui::section_label(title, None))
-        .when(!note.is_empty(), |d| d.child(div().text_size(u(12.5)).text_color(rgb(theme::muted())).child(note)));
-    div().w_full().flex().flex_col().gap(u(8.)).child(head).child(body)
+        .gap(u(8.))
+        .when(has_head, |d| {
+            d.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(u(2.))
+                    .when(!title.is_empty(), |h| h.child(ui::section_label(title, None)))
+                    .when(!note.is_empty(), |h| h.child(div().text_size(u(12.5)).text_color(rgb(theme::muted())).child(note))),
+            )
+        })
+        .child(body)
 }
 
 pub(super) fn tile(icon: &'static str, size: f32) -> gpui::Div {

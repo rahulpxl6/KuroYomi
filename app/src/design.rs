@@ -1492,9 +1492,9 @@ pub fn parse_custom_presets_lenient(json: &str) -> Result<(Vec<DesignPreset>, Ve
         return Ok((Vec::new(), Vec::new()));
     }
     let val: Value = serde_json::from_str(trimmed)
-        .map_err(|e| format!("Could not parse custom design presets JSON: {e}"))?;
+        .map_err(|e| format!("Could not read saved presets ({e})."))?;
     let Some(arr) = val.as_array() else {
-        return Err("Custom design presets JSON must be an array.".to_string());
+        return Err("Saved presets list is invalid.".to_string());
     };
     let mut seen_ids = std::collections::HashSet::new();
     let mut seen_names = std::collections::HashSet::new();
@@ -1711,7 +1711,7 @@ fn parse_enum_field<T: serde::de::DeserializeOwned>(
     match serde_json::from_value::<T>(val.clone()) {
         Ok(parsed) => parsed,
         Err(_) => {
-            warnings.push(format!("Unknown value for '{key}'; using default."));
+            warnings.push(format!("Unrecognized value for '{key}'; kept default."));
             default
         }
     }
@@ -1771,9 +1771,9 @@ fn parse_f32_field(
 /// - Preserves valid fields when sibling fields have unknown enum variants or wrong types.
 /// - Ignores unknown keys cleanly while reporting them in the returned warnings vector.
 pub fn from_json_lenient(json: &str) -> Result<(DesignSpec, Vec<String>), String> {
-    let value: Value = serde_json::from_str(json).map_err(|e| format!("Invalid JSON: {e}"))?;
+    let value: Value = serde_json::from_str(json).map_err(|e| format!("Invalid style code ({e})."))?;
     let Some(root) = value.as_object() else {
-        return Err("Design JSON must be an object.".to_string());
+        return Err("Style code must represent a single style object.".to_string());
     };
 
     let mut warnings = Vec::new();
@@ -1783,17 +1783,17 @@ pub fn from_json_lenient(json: &str) -> Result<(DesignSpec, Vec<String>), String
             Some(n) if (1..=SCHEMA_VERSION as u64).contains(&n) => n as u32,
             Some(n) => {
                 return Err(format!(
-                    "Unsupported design spec version {n} (expected 1..={SCHEMA_VERSION})."
+                    "Unsupported style format version {n} (expected 1..={SCHEMA_VERSION})."
                 ));
             }
-            None => return Err("Design spec 'version' must be a positive integer.".to_string()),
+            None => return Err("Style format version must be a positive number.".to_string()),
         },
     };
 
     for k in root.keys() {
         if !matches!(k.as_str(), "version" | "preset_id" | "edge_style" | "families" | "overrides")
         {
-            warnings.push(format!("Ignored unknown design key '{k}'."));
+            warnings.push(format!("Ignored unrecognized field '{k}'."));
         }
     }
 
@@ -1824,7 +1824,7 @@ pub fn from_json_lenient(json: &str) -> Result<(DesignSpec, Vec<String>), String
             .or_else(|| serde_json::from_value::<EdgeStyle>(v.clone()).ok());
         match parsed {
             Some(style) => spec.edge_style = style,
-            None => warnings.push("Unknown 'edge_style'; using default V1 Pure Tinted Wash.".to_string()),
+            None => warnings.push("Unknown surface style; using Pure Tinted Wash.".to_string()),
         }
     }
 
@@ -1833,7 +1833,7 @@ pub fn from_json_lenient(json: &str) -> Result<(DesignSpec, Vec<String>), String
             Some(fams_obj) => {
                 for k in fams_obj.keys() {
                     if !Family::ALL.iter().any(|f| f.key() == k.as_str()) {
-                        warnings.push(format!("Ignored unknown family '{k}'."));
+                        warnings.push(format!("Ignored unrecognized style '{k}'."));
                     }
                 }
                 for &fam in &Family::ALL {
@@ -1853,13 +1853,14 @@ pub fn from_json_lenient(json: &str) -> Result<(DesignSpec, Vec<String>), String
                         match parsed {
                             Some(v) => spec.families.set(fam, v),
                             None => warnings.push(format!(
-                                "Unknown variant for family '{key}'; using default."
+                                "Unrecognized choice for '{}'; kept default.",
+                                fam.title()
                             )),
                         }
                     }
                 }
             }
-            None => warnings.push("Expected object for 'families'; using defaults.".to_string()),
+            None => warnings.push("Style settings section was invalid; kept defaults.".to_string()),
         }
     }
 
@@ -1881,7 +1882,7 @@ pub fn from_json_lenient(json: &str) -> Result<(DesignSpec, Vec<String>), String
                             | "reader_filmstrip_default"
                             | "grayscale_text"
                     ) {
-                        warnings.push(format!("Ignored unknown override '{k}'."));
+                        warnings.push(format!("Ignored unrecognized option '{k}'."));
                     }
                 }
                 let def = DesignOverrides::default();

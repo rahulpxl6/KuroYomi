@@ -1287,9 +1287,13 @@ impl Settings {
                 | schema::ids::APP_DESIGN_EDGE
                 | schema::ids::APP_DESIGN_FAMILIES
                 | schema::ids::APP_DESIGN_OVERRIDES
+                | schema::ids::APP_DESIGN_COMING_SOON
         );
         if self.design_studio_open {
             self.reset_design_studio_transient(cx);
+            if target == schema::ids::APP_DESIGN_COMING_SOON {
+                self.design_coming_soon_open = true;
+            }
         }
         self.clear_confirms();
         self.search_query.clear();
