@@ -892,7 +892,12 @@ impl Root {
         downloads::get(cx).update(cx, |d, cx| d.set_group_by_source(group_by_src, cx));
         page_cache::set_cap_mb(store.read(cx).page_cache_mb());
         solver::set_url(store.read(cx).solver_url());
-        set_sidebar_width(if store.read(cx).prefs().sidebar_collapsed { sidebar::NARROW } else { sidebar::WIDE });
+        let init_d = design::resolved();
+        set_sidebar_width(if store.read(cx).prefs().sidebar_collapsed {
+            init_d.sidebar_width_rail
+        } else {
+            init_d.sidebar_width_wide
+        });
         let host_handle = host.clone();
         let prefs_net = store.read(cx).prefs().clone();
         apply_network_prefs(&host_handle, &prefs_net, cx);
@@ -1745,7 +1750,8 @@ impl Root {
                 .is_some_and(|s| s.read(cx).is_design_studio_open());
         let checking = !self.locked && self.reader.is_none() && self.library.read(cx).checking().is_some();
         let bottom_px = if studio_float {
-            if checking { 132. } else { 76. }
+            // Leave room above the floating palette switcher even when it wraps on narrow / 1.5x viewports.
+            if checking { 164. } else { 116. }
         } else if checking {
             76.
         } else {
@@ -2235,7 +2241,12 @@ impl Root {
                         let z = zoom().max(0.5);
                         let dx = (start_x - f32::from(ev.position.x)) / z;
                         let vp_w = f32::from(titlebar::viewport(window).width) / z;
-                        let sidebar_w = f32::from_bits(SIDEBAR.load(Ordering::Relaxed));
+                        let d_drag = design::resolved();
+                        let sidebar_w = if this.store.read(cx).prefs().sidebar_collapsed {
+                            d_drag.sidebar_width_rail
+                        } else {
+                            d_drag.sidebar_width_wide
+                        };
                         let max_w = (vp_w - sidebar_w).max(360.);
                         this.panel_width = Some((start_w + dx).clamp(360., max_w));
                         cx.notify();
@@ -2303,7 +2314,7 @@ impl Root {
             } else {
                 d_spec.series_panel_base_width
             };
-            base_w.clamp(360., full_panel_w).min(full_panel_w)
+            base_w.min(full_panel_w).max(320.)
         };
         let panel = view.map(|view| {
             let (from, to) = if open { (0., target_w) } else { (target_w, 0.) };
@@ -2442,12 +2453,18 @@ impl Root {
             .when_some(self.library.read(cx).checking(), |d, (done, total)| {
                 let pct = if total > 0 { (done as f32 / total as f32).clamp(0., 1.) } else { 0. };
                 let d_spec = design::resolved();
+                let studio_float = !self.locked
+                    && self.tab == Tab::Settings
+                    && self
+                        .settings
+                        .as_ref()
+                        .is_some_and(|s| s.read(cx).is_design_studio_open());
                 d.child(ui::apply_overlay_rim_stateful(
                     div()
                         .id("global-update-pill")
                         .absolute()
                         .right(u(20.))
-                        .bottom(u(20.))
+                        .bottom(u(if studio_float { 116. } else { 20. }))
                         .min_w(u(216.))
                         .px(u(12.))
                         .py(u(9.))
@@ -2717,18 +2734,15 @@ impl Root {
                                                 return;
                                             }
                                             let mut spec = (*design::current()).clone();
+                                            let preset_wants_c = design::find_preset(&spec.preset_id, &design::custom_presets())
+                                                .is_some_and(|p| p.spec.families.applock == design::Variant::C);
                                             if stealth {
                                                 spec.overrides.app_lock_stealth = false;
-                                                if spec.families.applock == design::Variant::C {
+                                                if preset_wants_c && spec.families.applock == design::Variant::C {
                                                     spec.families.applock = design::Variant::D;
                                                 }
                                             } else {
                                                 spec.overrides.app_lock_stealth = true;
-                                                if design::find_preset(&spec.preset_id, &design::custom_presets())
-                                                    .is_some_and(|p| p.spec.families.applock == design::Variant::C)
-                                                {
-                                                    spec.families.applock = design::Variant::C;
-                                                }
                                             }
                                             this.store.update(cx, |s, cx| s.set_design_spec(spec, true, cx));
                                             cx.refresh_windows();

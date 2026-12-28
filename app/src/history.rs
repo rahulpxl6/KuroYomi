@@ -521,7 +521,7 @@ impl History {
                     .px(u(if framed { 2. } else { 0. }))
                     .font_family(crate::fonts::mono())
                     .text_size(u(11.5))
-                    .text_color(rgb(theme::faint()))
+                    .text_color(rgb(if picked_card { theme::body() } else { theme::faint() }))
                     .truncate()
                     .tooltip(move |_, cx| cx.new(|_| crate::Tip(meta_tip.clone().into())).into())
                     .child(meta_text),
@@ -935,9 +935,30 @@ impl History {
                 .py(u(16.))
                 .flex()
                 .justify_center()
-                .child(ui::action_button("hist-load-more", "Load more entries", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                .child(ui::action_button(
+                    "hist-load-more",
+                    if self.loading { "Loading…" } else { "Load more entries" },
+                    ui::ButtonTone::Secondary,
+                ).on_click(cx.listener(|this, _, _, cx| {
+                    if this.loading {
+                        return;
+                    }
                     this.timeline_limit += 300;
-                    this.loaded = None;
+                    this.loading = true;
+                    let generation = this.data_gen;
+                    let limit = this.timeline_limit;
+                    let events = this.store.read(cx).read_events(limit, cx);
+                    this.load_task = Some(cx.spawn(async move |this, cx| {
+                        let events = events.await;
+                        let _ = this.update(cx, |this, cx| {
+                            this.loading = false;
+                            this.load_task = None;
+                            if generation == this.data_gen {
+                                this.refresh(events, cx);
+                            }
+                            cx.notify();
+                        });
+                    }));
                     cx.notify();
                 })))
                 .into_any_element(),
@@ -950,7 +971,6 @@ impl Render for History {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.zoom_seen != crate::zoom() {
             self.zoom_seen = crate::zoom();
-            self.list_layout = None;
             self.list.remeasure();
         }
         if self.confirm_clear.is_some_and(|t| t.elapsed() > CONFIRM_FOR) {
@@ -1040,8 +1060,22 @@ impl Render for History {
         }
         let layout_key = (items.len(), effective_list, pano);
         if self.list_layout != Some(layout_key) || items.len() != self.list.item_count() {
-            let h = u(row_height_estimate(effective_list, pano, self.card_w));
-            self.list.reset_with_uniform_height(items.len(), h);
+            if let Some((old_len, old_list, old_pano)) = self.list_layout
+                && old_list == effective_list
+                && old_pano == pano
+                && effective_list
+                && self.use_events
+                && old_len > 0
+                && items.len() > old_len
+                && self.list.item_count() == old_len
+            {
+                let prev_end = old_len.saturating_sub(1);
+                let added = items.len() - old_len;
+                self.list.splice(prev_end..prev_end, added);
+            } else {
+                let h = u(row_height_estimate(effective_list, pano, self.card_w));
+                self.list.reset_with_uniform_height(items.len(), h);
+            }
             self.list_layout = Some(layout_key);
             self.list_card_w = self.card_w;
         } else if !effective_list && (self.card_w - self.list_card_w).abs() > 2. {

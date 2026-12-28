@@ -380,6 +380,7 @@ fn bar_section(title: &'static str, items: Vec<(String, usize)>, color: u32) -> 
             .gap(u(12.))
             .child(ui::section_label(title, None)),
         &r,
+        r.radii.card,
     );
     if items.iter().all(|(_, v)| *v == 0) {
         return box_.child(div().text_size(u(13.)).text_color(rgb(theme::muted())).child("No data yet."));
@@ -605,6 +606,8 @@ impl Render for StatsView {
             }));
         let heatmap = div()
             .id("stats-heatmap")
+            .w_full()
+            .min_w_0()
             .flex()
             .flex_col()
             .gap(u(4.))
@@ -749,14 +752,15 @@ impl Render for StatsView {
                                     .flex()
                                     .flex_wrap()
                                     .gap(u(18.))
-                                    .child(recap_metric("stats-recap-ch", fmt_num(summary.year_chapters), format!("chapters in {}", summary.year_label), false))
-                                    .child(recap_metric("stats-recap-pg", fmt_num(summary.year_pages), "pages logged".into(), false))
-                                    .child(recap_metric("stats-recap-time", format_duration(summary.year_seconds), format!("{} active days", summary.year_days), false))
-                                    .child(recap_metric("stats-recap-streak", format!("{}d", summary.longest_streak), "longest streak".into(), false))
+                                    .child(recap_metric("stats-recap-ch", fmt_num(summary.year_chapters), format!("chapters in {}", summary.year_label), true))
+                                    .child(recap_metric("stats-recap-pg", fmt_num(summary.year_pages), "pages logged".into(), true))
+                                    .child(recap_metric("stats-recap-time", format_duration(summary.year_seconds), format!("{} active days", summary.year_days), true))
+                                    .child(recap_metric("stats-recap-streak", format!("{}d", summary.longest_streak), "longest streak".into(), true))
                                     .child(recap_metric("stats-recap-genre", top_genre, "top genre".into(), true))
                                     .child(recap_metric("stats-recap-source", top_source, "top source".into(), true)),
                             ),
                         &r,
+                        r.radii.card,
                     ))
                     .child(
                         div()
@@ -816,6 +820,7 @@ impl Render for StatsView {
                                     )
                                     .child(div().text_size(u(11.5)).font_family(fonts::mono()).text_color(rgb(theme::faint())).child("active days in a row")),
                                 &r,
+                                r.radii.card,
                             ))
                             .child(ui::apply_surface_rim(
                                 div()
@@ -858,7 +863,7 @@ impl Render for StatsView {
                                                                 } else {
                                                                     gpui::rgba((theme::accent() << 8) | ((55. + 200. * t) as u32))
                                                                 };
-                                                                div().size(u(10.)).rounded(u(2.)).bg(c)
+                                                                div().size(u(10.)).rounded(u(if r.radius_scale == 0.0 { 0. } else { 2. })).bg(c)
                                                             }))
                                                             .child("More"),
                                                     ),
@@ -866,6 +871,7 @@ impl Render for StatsView {
                                     )
                                     .child(heatmap),
                                 &r,
+                                r.radii.card,
                             )),
                     )
                     .child(

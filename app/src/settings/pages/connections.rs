@@ -43,7 +43,7 @@ impl Settings {
             .id("sync-key-eye")
             .flex_none()
             .size(u(34.))
-            .rounded(u(8.))
+            .rounded(u(crate::design::resolved().radii.ctrl))
             .flex()
             .items_center()
             .justify_center()
@@ -141,7 +141,7 @@ impl Settings {
                                 });
                                 div()
                                     .p(gpui::px(quiet))
-                                    .rounded(u(8.))
+                                    .rounded(u(crate::design::resolved().radii.ctrl))
                                     .bg(rgb(0xFFFFFF))
                                     .w(gpui::px(side + 2.0 * quiet))
                                     .flex()
@@ -200,6 +200,7 @@ impl Settings {
                             .rounded(u(r_qr.radii.ctrl))
                             .bg(rgb(theme::bg())),
                         &r_qr,
+                        r_qr.radii.ctrl,
                     )
                         .flex()
                         .flex_col()

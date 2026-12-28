@@ -495,18 +495,9 @@ impl Reader {
                     this.toggle_per_series(cx);
                 }
             })));
-        let row = |label: &'static str, key: &'static str, options: gpui::Div| {
-            let badge = (!key.is_empty()).then(|| {
-                div()
-                    .px(crate::u(5.))
-                    .rounded(crate::u(4.))
-                    .border_1()
-                    .border_color(rgb(theme::line()))
-                    .font_family(crate::fonts::mono())
-                    .text_size(crate::u(10.5))
-                    .text_color(rgb(theme::muted()))
-                    .child(key)
-            });
+        let r_opt = crate::design::resolved();
+        let row = move |label: &'static str, key: &'static str, options: gpui::Div| {
+            let badge = (!key.is_empty()).then(|| crate::ui::kbd(key));
             div()
                 .min_h(crate::u(32.))
                 .flex()
@@ -521,7 +512,7 @@ impl Reader {
             .flex()
             .gap(crate::u(4.))
             .p(crate::u(3.))
-            .rounded(crate::u(9.))
+            .rounded(crate::u(r_opt.radii.ctrl))
             .bg(theme::with_alpha(theme::bg(), 0x80))
             .children(["Layout", "Colour", "Controls"].into_iter().enumerate().map(|(ti, lbl)| {
                 let on = tab == ti;
@@ -529,7 +520,7 @@ impl Reader {
                     .id(SharedString::from(format!("ltab-{ti}")))
                     .flex_1()
                     .py(crate::u(5.))
-                    .rounded(crate::u(7.))
+                    .rounded(crate::u((r_opt.radii.ctrl - 2.).max(0.)))
                     .flex()
                     .justify_center()
                     .text_size(crate::u(12.))
@@ -624,10 +615,11 @@ impl Reader {
                 .relative()
                 .w_full()
                 .h(crate::u(42.))
-                .rounded(crate::u(5.))
+                .rounded(crate::u(r_opt.radii.badge))
                 .overflow_hidden()
-                .border_1()
-                .border_color(rgb(theme::line()))
+                .when(r_opt.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                    d.border_1().border_color(rgb(theme::line()))
+                })
                 .children(active_rects.into_iter().map(|z| {
                     let (lbl, col) = match z.action {
                         TapAction::Prev => ("PREV", theme::info()),

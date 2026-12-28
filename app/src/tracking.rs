@@ -446,6 +446,7 @@ impl Tracking {
                 .child(label("SCORE"))
                 .child(score_picker),
             &r,
+            r.radii.card,
         )
         .into_any_element()
     }

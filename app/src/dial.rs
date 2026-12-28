@@ -575,12 +575,28 @@ impl Render for Dial {
                 let drawer = self.drawer(cx).absolute().top(u(dy)).left(u(dx)).with_animation(("dial-close", moves), Animation::new(LEAVE).with_easing(ease_out_quint()), move |d, t| {
                     d.opacity(1. - t).left(u(dx + slide * t))
                 });
+                let row_w = (self.drawer_w_clamped - 2. * (PAD + ROW_INSET)).max(40.);
+                let end_w = (240. - LABEL_X - 30.).max(40.);
                 let flier = fly.clone().map(|(label, x, y)| {
-                    div().absolute().h(u(ROW)).flex().items_center().justify_center().text_color(rgb(theme::text())).whitespace_nowrap().child(label).with_animation(
-                        ("dial-fly", moves),
-                        Animation::new(LEAVE).with_easing(ease_out_quint()),
-                        move |d, t| d.left(u(x + (LABEL_X - x) * t)).top(u(y + (3. - y) * t)).text_size(u(15. + (13. - 15.) * t)),
-                    )
+                    div()
+                        .absolute()
+                        .h(u(ROW))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(rgb(theme::text()))
+                        .overflow_hidden()
+                        .child(div().min_w_0().max_w_full().truncate().child(label))
+                        .with_animation(
+                            ("dial-fly", moves),
+                            Animation::new(LEAVE).with_easing(ease_out_quint()),
+                            move |d, t| {
+                                d.left(u(x + (LABEL_X - x) * t))
+                                    .top(u(y + (3. - y) * t))
+                                    .w(u(row_w + (end_w - row_w) * t))
+                                    .text_size(u(15. + (13. - 15.) * t))
+                            },
+                        )
                 });
                 Some(div().absolute().top_0().left_0().child(drawer).children(flier).into_any_element())
             }

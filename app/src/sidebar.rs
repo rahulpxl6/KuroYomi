@@ -5,7 +5,6 @@ use crate::*;
 use gpui::{Animation, AnimationExt, AnimationPhase, SpringAnimation, SpringConfig, StyledImage};
 
 pub const WIDE: f32 = 232.;
-pub const NARROW: f32 = 64.;
 /// Under this logical viewport height the sources section would shrink below two rows.
 const SHORT: f32 = 620.;
 
@@ -587,8 +586,9 @@ impl Root {
             .child(
                 div()
                     .id("collapse")
+                    .flex_none()
                     .size(u(28.))
-                    .rounded(u(7.))
+                    .rounded(u(crate::design::resolved().radii.btn))
                     .flex()
                     .items_center()
                     .justify_center()

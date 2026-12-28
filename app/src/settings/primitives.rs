@@ -102,7 +102,7 @@ pub(super) fn tracked_row(
                         .left(u(-12.))
                         .top(u(8.))
                         .bottom(u(8.))
-                        .w(u(3.))
+                        .w(u(2.))
                         .when(outline_r > 0.0, |d| d.rounded_full())
                         .bg(rgb(theme::accent()))
                         .with_animation(
@@ -180,6 +180,7 @@ pub(super) fn choice_group(items: Vec<AnyElement>) -> gpui::Div {
             .rounded(u(s.outer_radius))
             .bg(rgb(s.track_bg)),
         &d,
+        s.outer_radius,
     )
     .children(items)
 }
@@ -227,6 +228,7 @@ pub(super) fn card(rows: Vec<AnyElement>) -> gpui::Div {
                     .child(r)
             })),
         &d,
+        d.radii.card,
     )
 }
 

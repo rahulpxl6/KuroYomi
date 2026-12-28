@@ -2023,7 +2023,14 @@ impl Render for TextInput {
                         }))
                         .when(r.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
                             d.border_1().border_color(if focused {
-                                theme::rim_strong()
+                                if r.allows_colored_outer_ring {
+                                    theme::with_alpha(
+                                        theme::accent(),
+                                        (r.max_accent_border_alpha * 255.).round() as u8,
+                                    )
+                                } else {
+                                    theme::rim_strong()
+                                }
                             } else {
                                 gpui::transparent_black().into()
                             })
@@ -2031,8 +2038,12 @@ impl Render for TextInput {
                     }
                     crate::design::Variant::C => d
                         .bg(rgb(theme::mix(theme::bg(), theme::surface(), 0.65)))
-                        .when(focused && r.input_bottom_accent_line, |d| {
-                            d.border_b_2().border_color(rgb(theme::accent()))
+                        .when(r.input_bottom_accent_line, |d| {
+                            d.border_b_2().border_color(if focused {
+                                rgb(theme::accent())
+                            } else {
+                                gpui::transparent_black().into()
+                            })
                         }),
                     crate::design::Variant::B => d
                         .bg(rgb(theme::mix(theme::bg(), theme::surface(), 0.55)))

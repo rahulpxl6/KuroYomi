@@ -99,6 +99,10 @@ fn bar(subtitle: Option<&str>, window: &Window) -> Stateful<Div> {
         .gap(crate::u(7.))
         .window_control_area(WindowControlArea::Drag)
         .font_family(fonts::sans())
+        .map(|mut d| {
+            d.text_style().font_fallbacks = Some(fonts::fallbacks());
+            d
+        })
         .text_size(crate::u(11.5))
         .text_color(rgb(theme::muted()))
         .when(show_mark, |d| {

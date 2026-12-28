@@ -76,6 +76,7 @@ pub struct Catalog {
     local_scroll: gpui::ScrollHandle,
     repos_scroll: gpui::ScrollHandle,
     confirm_rm: Option<String>,
+    confirm_task: Option<gpui::Task<()>>,
     _subs: Vec<Subscription>,
 }
 
@@ -149,6 +150,7 @@ impl Catalog {
             local_scroll: Default::default(),
             repos_scroll: Default::default(),
             confirm_rm: None,
+            confirm_task: None,
             registry,
             store,
             cache,
@@ -405,11 +407,12 @@ impl Catalog {
             let avatar = div()
                 .size(u(32.))
                 .flex_none()
-                .rounded(u(16.))
+                .rounded(u(crate::design::resolved().radii.pill))
                 .overflow_hidden()
                 .bg(rgb(theme::surface()))
-                .border_1()
-                .border_color(rgb(theme::rule()))
+                .when(crate::design::resolved().edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                    d.border_1().border_color(rgb(theme::rule()))
+                })
                 .flex()
                 .items_center()
                 .justify_center()
@@ -484,22 +487,26 @@ impl Catalog {
                 .child(crate::ui::action_button_compact(SharedString::from(format!("cp-repo-{url}")), "Copy URL", crate::ui::ButtonTone::Secondary).on_click(move |_, _, cx| {
                     cx.write_clipboard(gpui::ClipboardKind::Standard, gpui::ClipboardItem::new_string(copy_url.clone()));
                 }))
-                .child(crate::ui::action_button_compact(
-                    SharedString::from(format!("rm-repo-{url}")),
-                    if self.confirm_rm.as_deref() == Some(&format!("repo:{url}")) { "Confirm?" } else { "Remove" },
-                    crate::ui::ButtonTone::Danger,
-                ).on_click(cx.listener(move |this, _, _, cx| {
-                    let key = format!("repo:{url}");
-                    if this.confirm_rm.as_deref() != Some(key.as_str()) {
-                        this.confirm_rm = Some(key);
-                        cx.notify();
-                        return;
-                    }
-                    this.confirm_rm = None;
-                    let url = url.clone();
-                    this.store.update(cx, |s, cx| s.remove_repo(&url, cx));
-                    this.refresh(cx);
-                })))
+                .child({
+                    let armed = self.confirm_rm.as_deref() == Some(&format!("repo:{url}"));
+                    crate::ui::confirm_button_compact(
+                        SharedString::from(format!("rm-repo-{url}")),
+                        "Remove",
+                        "Confirm?",
+                        armed,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let key = format!("repo:{url}");
+                        if this.confirm_rm.as_deref() != Some(key.as_str()) {
+                            this.arm_confirm(key, cx);
+                            return;
+                        }
+                        this.clear_confirm();
+                        let url = url.clone();
+                        this.store.update(cx, |s, cx| s.remove_repo(&url, cx));
+                        this.refresh(cx);
+                    }))
+                })
                 .into_any_element()
         }).collect();
         let trusted: Vec<String> = self.store.read(cx).prefs().trusted_extensions.clone();
@@ -541,35 +548,35 @@ impl Catalog {
                         )
                         .child(div().text_size(u(11.)).text_color(rgb(theme::faint())).child(if is_inst { "Installed from file" } else { "Not currently installed" })),
                 )
-                .child(crate::ui::action_button_compact(
+                .child(crate::ui::confirm_button_compact(
                     SharedString::from(format!("rev-trust-{pkg}")),
-                    if rev_armed { "Confirm?" } else { "Revoke" },
-                    crate::ui::ButtonTone::Secondary,
+                    "Revoke",
+                    "Confirm?",
+                    rev_armed,
                 ).on_click(cx.listener(move |this, _, _, cx| {
                     let key = format!("trust:{pkg_rev}");
                     if this.confirm_rm.as_deref() != Some(key.as_str()) {
-                        this.confirm_rm = Some(key);
-                        cx.notify();
+                        this.arm_confirm(key, cx);
                         return;
                     }
-                    this.confirm_rm = None;
+                    this.clear_confirm();
                     let target = pkg_rev.clone();
                     this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.trusted_extensions.retain(|x| x != &target)));
                     cx.notify();
                 })))
                 .when(is_inst, |d| {
-                    d.child(crate::ui::action_button_compact(
+                    d.child(crate::ui::confirm_button_compact(
                         SharedString::from(format!("rev-un-{pkg}")),
-                        if un_armed { "Confirm?" } else { "Revoke & uninstall" },
-                        crate::ui::ButtonTone::Danger,
+                        "Revoke & uninstall",
+                        "Confirm?",
+                        un_armed,
                     ).on_click(cx.listener(move |this, _, _, cx| {
                         let key = format!("trust-un:{pkg_un}");
                         if this.confirm_rm.as_deref() != Some(key.as_str()) {
-                            this.confirm_rm = Some(key);
-                            cx.notify();
+                            this.arm_confirm(key, cx);
                             return;
                         }
-                        this.confirm_rm = None;
+                        this.clear_confirm();
                         let target = pkg_un.clone();
                         this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.trusted_extensions.retain(|x| x != &target)));
                         this.registry.update(cx, |r, cx| r.uninstall(&target, cx));
@@ -625,6 +632,26 @@ impl Catalog {
     }
 
     /// Every language the extension offers has its own settings, enabled ones first.
+    fn arm_confirm(&mut self, key: String, cx: &mut Context<Self>) {
+        self.confirm_rm = Some(key.clone());
+        self.confirm_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(crate::ui::CONFIRM_FOR).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.confirm_rm.as_deref() == Some(key.as_str()) {
+                    this.confirm_rm = None;
+                    this.confirm_task = None;
+                    cx.notify();
+                }
+            });
+        }));
+        cx.notify();
+    }
+
+    fn clear_confirm(&mut self) {
+        self.confirm_rm = None;
+        self.confirm_task = None;
+    }
+
     fn open_settings(&mut self, pkg: &str, site: Option<&str>, cx: &mut Context<Self>) {
         let registry = self.registry.read(cx);
         let enabled = registry.enabled_languages(pkg, self.store.read(cx));
@@ -760,7 +787,7 @@ impl Catalog {
             .id(SharedString::from(format!("pin-{}", row_key(&e))))
             .flex_none()
             .size(u(26.))
-            .rounded(u(13.))
+            .rounded(u(r.radii.pill))
             .flex()
             .items_center()
             .justify_center()
@@ -783,11 +810,10 @@ impl Catalog {
         let remove = crate::ui::confirm_button_compact(SharedString::from(format!("rm-{rk}")), "Remove", "Confirm?", armed).on_click(cx.listener(move |this, _, _, cx| {
             let key = format!("ext:{rk}");
             if this.confirm_rm.as_deref() != Some(key.as_str()) {
-                this.confirm_rm = Some(key);
-                cx.notify();
+                this.arm_confirm(key, cx);
                 return;
             }
-            this.confirm_rm = None;
+            this.clear_confirm();
             this.remove(&row, cx);
         }));
         crate::ui::extension_row_shell(has_update, &r)
@@ -836,7 +862,7 @@ impl Catalog {
                                     .truncate()
                                     .font_family(crate::fonts::mono())
                                     .text_size(u(11.5))
-                                    .text_color(rgb(theme::faint()))
+                                    .text_color(rgb(if has_update { theme::body() } else { theme::faint() }))
                                     .tooltip(move |_, cx| cx.new(|_| crate::Tip(meta_tip.clone())).into())
                                     .child(meta)
                             }),

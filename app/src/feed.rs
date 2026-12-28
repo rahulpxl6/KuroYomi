@@ -221,8 +221,8 @@ impl Feed {
                 .child(
                     div().flex().gap(u(14.)).overflow_hidden().children((0..6).map(|_| {
                         div().w(u(CARD)).flex_none().flex().flex_col().gap(u(6.))
-                            .child(div().w(u(CARD)).h(u(CARD * CARD_H / CARD_W)).rounded(u(8.)).bg(rgb(theme::surface())).border_1().border_color(rgb(theme::rule())))
-                            .child(div().w(u(CARD * 0.72)).h(u(11.)).rounded(u(4.)).bg(rgb(theme::surface())))
+                            .child(div().w(u(CARD)).h(u(CARD * CARD_H / CARD_W)).rounded(u(crate::design::resolved().radii.badge)).bg(rgb(theme::surface())).when(crate::design::resolved().edge_style != crate::design::EdgeStyle::SolidFill, |d| d.border_1().border_color(rgb(theme::rule()))))
+                            .child(div().w(u(CARD * 0.72)).h(u(11.)).rounded(u(crate::design::resolved().radii.badge)).bg(rgb(theme::surface())))
                     })),
                 )
                 .into_any_element(),
@@ -488,6 +488,7 @@ impl Render for Feed {
                             .rounded(u(r_fe.radii.card))
                             .bg(rgb(theme::surface())),
                         &r_fe,
+                        r_fe.radii.card,
                     )
                         .flex()
                         .flex_col()

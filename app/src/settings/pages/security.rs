@@ -191,6 +191,7 @@ impl Settings {
                         this.confirm_task = None;
                         this.clearing_cookies = true;
                         this.cookie_note = "Clearing cookies & WebView data…".into();
+                        this.invalidate_storage();
                         cx.emit(SettingsEvent::ClearHostCookies);
                         cx.notify();
                     })),
@@ -259,7 +260,7 @@ impl Settings {
                         .w_full()
                         .py(u(6.))
                         .px(u(10.))
-                        .rounded(u(8.))
+                        .rounded(u(crate::design::resolved().radii.ctrl))
                         .bg(rgb(theme::warning_wash()))
                         .flex()
                         .flex_wrap()

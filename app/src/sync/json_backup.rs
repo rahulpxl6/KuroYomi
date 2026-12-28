@@ -493,7 +493,10 @@ impl Store {
                     }
                     if let Some(inc_presets) = src_obj.get("design_presets_json") {
                         match inc_presets.as_str() {
-                            Some(s) if s.trim().is_empty() => parsed.design_presets_json.clear(),
+                            Some(s) if s.trim().is_empty() => {
+                                // Keep local custom presets when restoring a fresh-install/empty backup.
+                                parsed.design_presets_json = local.design_presets_json.clone();
+                            }
                             Some(s) => match crate::design::parse_custom_presets_lenient(s) {
                                 Ok((list, warnings)) => {
                                     if !warnings.is_empty() {

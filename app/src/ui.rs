@@ -34,12 +34,10 @@ pub const R_BADGE: f32 = 4.;
 pub const R_BTN: f32 = 6.;
 #[allow(dead_code)]
 pub const R_CTRL: f32 = 8.;
+#[allow(dead_code)]
 pub const R_CARD: f32 = 12.;
 #[allow(dead_code)]
 pub const R_PILL: f32 = 999.;
-
-/// Legacy radius constant retained for screens migrating in `L5.1.3b`.
-pub const CARD_RADIUS: f32 = R_CARD;
 
 /// Shared control heights and confirm timer.
 pub const CTRL_H: f32 = 34.;
@@ -179,17 +177,12 @@ pub fn segmented_style(d: &ResolvedDesign) -> SegmentedStyle {
     }
 }
 
-/// Returns the crisp `1px` inset top specular catchlight used by `V6 TopSpecular` (zero layout shift).
-pub fn top_specular_bar(r: &ResolvedDesign, is_light: bool) -> Div {
-    top_specular_bar_inset(r, is_light, 8.)
-}
-
 /// Returns the `1px` inset top specular catchlight sized to stay inside `corner_radius` at `1.25x`/`1.5x`.
 pub fn top_specular_bar_inset(r: &ResolvedDesign, is_light: bool, corner_radius: f32) -> Div {
     let inset = if r.radius_scale == 0.0 {
         0.
     } else {
-        corner_radius.max(8.)
+        corner_radius.clamp(8., 18.)
     };
     let color = theme::with_alpha(0xFFFFFF, if is_light { 0xCC } else { 0x32 });
     div()
@@ -204,11 +197,13 @@ pub fn top_specular_bar_inset(r: &ResolvedDesign, is_light: bool, corner_radius:
 /// Applies the edge-style hairline for neutral structural containers (never opaque colored curves in `V1`–`V4`).
 /// Applies `.shadow_sm()` under `V4 ElevatedDot`; floating overlays already carrying `.shadow_lg()`/`.shadow_md()`
 /// should call `apply_overlay_rim_stateful` so their stronger shadow is preserved.
-pub fn apply_surface_rim(d: Div, r: &ResolvedDesign) -> Div {
+pub fn apply_surface_rim<E: Styled + ParentElement>(d: E, r: &ResolvedDesign, corner_radius: f32) -> E {
     let d = apply_overlay_rim_stateful(d, r);
     match r.edge_style {
         EdgeStyle::ElevatedDot => d.shadow_sm(),
-        EdgeStyle::TopSpecular => d.relative().child(top_specular_bar(r, theme::is_light())),
+        EdgeStyle::TopSpecular => d
+            .relative()
+            .child(top_specular_bar_inset(r, theme::is_light(), corner_radius)),
         _ => d,
     }
 }
@@ -529,7 +524,7 @@ pub fn badge_count(text: impl Into<SharedString>, accent: bool) -> Div {
 pub fn status_pill(label: impl Into<SharedString>, tone: StatusTone) -> Div {
     let r = design::resolved();
     let (bg, fg) = match tone {
-        StatusTone::Neutral => (theme::with_alpha(theme::text(), 0x14), theme::body()),
+        StatusTone::Neutral => (rgb(theme::hover()), theme::body()),
         StatusTone::Accent => (rgb(theme::wash()), theme::accent_text()),
         StatusTone::Ok => (rgb(theme::success_wash()), theme::success()),
         StatusTone::Warn => (rgb(theme::warning_wash()), theme::warning()),
@@ -675,7 +670,7 @@ fn kpi_cell_with(
                     .child(label.to_lowercase()),
             )
             .when_some(delta, |d, (tag, tone)| d.child(status_pill(tag, tone)));
-        return apply_surface_rim(cell, r);
+        return apply_surface_rim(cell, r, r.radii.pill);
     }
     let editorial = matches!(r.families.stats, Variant::B | Variant::D);
     let base = div()
@@ -745,6 +740,7 @@ fn kpi_cell_with(
         apply_surface_rim(
             inner.p(u(14.)).rounded(u(r.radii.card)).bg(rgb(theme::surface())),
             r,
+            r.radii.card,
         )
     }
 }
@@ -770,6 +766,7 @@ fn kpi_strip_with(r: &ResolvedDesign, cells: Vec<Div>) -> Div {
                 .gap(u(8.))
                 .children(cells),
             r,
+            r.radii.card,
         );
     }
     if matches!(r.families.stats, Variant::B | Variant::D) {
@@ -792,6 +789,7 @@ fn kpi_strip_with(r: &ResolvedDesign, cells: Vec<Div>) -> Div {
                 .bg(rgb(theme::surface()))
                 .child(div().w_full().overflow_hidden().child(row)),
             r,
+            r.radii.card,
         );
     }
     div().w_full().flex().flex_wrap().gap(u(12.)).children(cells)
@@ -809,6 +807,7 @@ pub fn extension_row_shell(has_update: bool, r: &ResolvedDesign) -> Div {
                 rgb(theme::surface())
             }),
         r,
+        r.radii.card,
     )
 }
 
@@ -849,7 +848,7 @@ pub fn tracker_metric_cell(label: impl Into<SharedString>, tone: StatusTone) -> 
 
 /// Calm `#22 D` App Lock card container (`12px`, `panel_bg()`, neutral `V1` rim).
 pub fn app_lock_card(r: &ResolvedDesign) -> Div {
-    apply_surface_rim(
+    apply_overlay_rim_stateful(
         div()
             .relative()
             .w(u(420.))
@@ -865,6 +864,9 @@ pub fn app_lock_card(r: &ResolvedDesign) -> Div {
             .gap(u(16.)),
         r,
     )
+    .when(r.edge_style == EdgeStyle::TopSpecular, |d| {
+        d.child(top_specular_bar_inset(r, theme::is_light(), r.radii.card))
+    })
 }
 
 /// One-shot command button (`34px` header/toolbar height, crisp `6px` in default `#5 D`).
@@ -1034,7 +1036,7 @@ fn chip_sized(
         .text_size(u(font_sz))
         .cursor_pointer()
         .when(on, |d| {
-            d.bg(theme::wash_rgba(theme::accent()))
+            d.bg(rgb(theme::wash()))
                 .text_color(rgb(theme::accent_text()))
                 .font_weight(FontWeight::MEDIUM)
                 .when(r.allows_colored_outer_ring, |d| {
@@ -1415,7 +1417,7 @@ pub fn kbd(label: impl Into<SharedString>) -> Div {
 /// Shared tooltip surface (deduplicates `main.rs` and `sidebar.rs` `Tip`).
 pub fn tooltip_box(label: impl Into<SharedString>) -> Div {
     let r = design::resolved();
-    apply_surface_rim(
+    apply_overlay_rim_stateful(
         div()
             .px(u(8.))
             .py(u(4.))
@@ -1427,6 +1429,10 @@ pub fn tooltip_box(label: impl Into<SharedString>) -> Div {
             .child(label.into()),
         &r,
     )
+    .when(r.edge_style == EdgeStyle::TopSpecular, |d| {
+        d.relative()
+            .child(top_specular_bar_inset(&r, theme::is_light(), r.radii.btn))
+    })
 }
 
 /// Dimmed full-window backdrop for modal dialogs (`#16 D`).
@@ -1511,7 +1517,7 @@ pub fn context_menu_item(
 ) -> Stateful<Div> {
     let r = design::resolved();
     let fg = if danger { theme::danger_text() } else { theme::body() };
-    let hover_bg = if danger { theme::wash_rgba(theme::danger()) } else { rgb(theme::hover()) };
+    let hover_bg = if danger { rgb(theme::danger_wash()) } else { rgb(theme::hover()) };
     let hover_fg = if danger { theme::danger_text() } else { theme::text() };
     div()
         .id(id)
@@ -1738,6 +1744,7 @@ pub fn empty_state(
                                 .text_color(rgb(theme::accent_text())),
                         ),
                     &r,
+                    r.radii.card,
                 ))
                 .child(
                     div()
@@ -1755,6 +1762,7 @@ pub fn empty_state(
                 )
                 .when_some(action, |d, el| d.child(div().pt(u(4.)).child(el))),
             &r,
+            r.radii.card,
         ))
 }
 
@@ -1867,15 +1875,44 @@ mod tests {
         assert!(theme::contrast_ratio(red_fg, hover_solid(0xDC2626, red_fg)) >= 4.5);
         for t in theme::THEMES {
             for pure_black in [false, true] {
-                let pal = theme::preview_snapshot(t.id, "", pure_black);
-                for (lbl, fill, fg) in [
-                    ("AccentText", pal.wash, pal.accent_text),
-                    ("Danger", pal.danger_wash, pal.danger_text),
-                ] {
-                    let idle = theme::contrast_ratio(fg, fill);
-                    let hov = theme::contrast_ratio(fg, hover_solid(fill, fg));
-                    assert!(idle >= 4.5, "{lbl} idle failed on {} (pb={pure_black}): {idle:.2}", t.id);
-                    assert!(hov >= 4.5, "{lbl} hover failed on {} (pb={pure_black}): {hov:.2}", t.id);
+                for &(acc_id, _, _) in theme::ACCENTS {
+                    let pal = theme::preview_snapshot(t.id, acc_id, pure_black);
+                    let on_acc = theme::on(pal.accent);
+                    assert!(
+                        theme::contrast_ratio(on_acc, pal.accent) >= 4.5,
+                        "Primary idle failed on {}+{acc_id} (pb={pure_black})",
+                        t.id
+                    );
+                    assert!(
+                        theme::contrast_ratio(on_acc, hover_solid(pal.accent, on_acc)) >= 4.5,
+                        "Primary hover failed on {}+{acc_id} (pb={pure_black})",
+                        t.id
+                    );
+                    for (lbl, fill, fg) in [
+                        ("AccentText", pal.wash, pal.accent_text),
+                        ("Danger", pal.danger_wash, pal.danger_text),
+                    ] {
+                        let idle = theme::contrast_ratio(fg, fill);
+                        let hov = theme::contrast_ratio(fg, hover_solid(fill, fg));
+                        assert!(idle >= 4.5, "{lbl} idle failed on {}+{acc_id} (pb={pure_black}): {idle:.2}", t.id);
+                        assert!(hov >= 4.5, "{lbl} hover failed on {}+{acc_id} (pb={pure_black}): {hov:.2}", t.id);
+                    }
+                    // Opaque StatusTone::Neutral (`hover()` + `body()`) and danger menu hover stay >= 4.5:1 everywhere.
+                    assert!(
+                        theme::contrast_ratio(pal.body, pal.hover) >= 4.5,
+                        "StatusTone::Neutral failed on {}+{acc_id} (pb={pure_black})",
+                        t.id
+                    );
+                    assert!(
+                        theme::contrast_ratio(pal.body, pal.surface) >= 4.5,
+                        "body/surface failed on {}+{acc_id} (pb={pure_black})",
+                        t.id
+                    );
+                    assert!(
+                        theme::contrast_ratio(pal.danger_text, pal.danger_wash) >= 4.5,
+                        "danger hover failed on {}+{acc_id} (pb={pure_black})",
+                        t.id
+                    );
                 }
             }
         }

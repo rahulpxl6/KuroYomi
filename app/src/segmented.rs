@@ -123,7 +123,13 @@ impl Segmented {
                     .with_animation(SharedString::from(format!("{id}-label-{i}-{}", self.moves)), Animation::new(MOVE).with_easing(gpui::ease_out_quint()), move |d, t| {
                         let (left, width) = slide(t);
                         let middle = x + w / 2.;
-                        if middle > left && middle < left + width { d.text_color(rgb(style.active_fg)) } else { d.text_color(rgb(if on { theme::text() } else { theme::muted() })) }
+                        if middle > left && middle < left + width {
+                            d.text_color(rgb(style.active_fg))
+                        } else if on {
+                            d.text_color(rgb(theme::text()))
+                        } else {
+                            d
+                        }
                     })
                     .into_any_element(),
                 _ => item.into_any_element(),
@@ -139,10 +145,14 @@ impl Segmented {
                 .rounded(u(style.outer_radius))
                 .bg(rgb(style.track_bg)),
             &d,
+            style.outer_radius,
         )
         .child(
             div()
                 .relative()
+                .min_w_0()
+                .max_w_full()
+                .overflow_hidden()
                 .flex()
                 .gap_1()
                 .children(indicator)

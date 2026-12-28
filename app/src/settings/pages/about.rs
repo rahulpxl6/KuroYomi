@@ -26,7 +26,10 @@ impl Settings {
             .gap(u(16.))
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(u(14.))
                     .child(
@@ -36,6 +39,8 @@ impl Settings {
                     )
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .flex_col()
                             .gap(u(3.))

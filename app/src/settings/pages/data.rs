@@ -26,8 +26,9 @@ impl Settings {
                 (storage::StorageBucket::WebView, theme::body(), "webview/"),
                 (storage::StorageBucket::HostAot, theme::muted(), "host-cache/*.aot"),
             ];
+            let r_ds = crate::design::resolved();
             let bar = if total_used == 0 {
-                div().w_full().h(u(8.)).rounded(u(4.)).bg(rgb(theme::hover()))
+                div().w_full().h(u(8.)).rounded(u(r_ds.radii.badge)).bg(rgb(theme::hover()))
             } else {
                 let raw_bytes: Vec<u64> = segments
                     .iter()
@@ -37,7 +38,7 @@ impl Settings {
                 div()
                     .w_full()
                     .h(u(8.))
-                    .rounded(u(4.))
+                    .rounded(u(r_ds.radii.badge))
                     .bg(rgb(theme::hover()))
                     .overflow_hidden()
                     .flex()
@@ -64,7 +65,7 @@ impl Settings {
                     .w_full()
                     .py(u(8.))
                     .px(u(10.))
-                    .rounded(u(ui::R_CTRL))
+                    .rounded(u(r_ds.radii.ctrl))
                     .bg(rgb(theme::surface()))
                     .flex()
                     .flex_wrap()
@@ -78,7 +79,7 @@ impl Settings {
                             .flex()
                             .items_center()
                             .gap(u(8.))
-                            .child(div().flex_none().size(u(8.)).rounded(u(2.)).bg(rgb(color)))
+                            .child(div().flex_none().size(u(8.)).rounded(u(if r_ds.radius_scale == 0.0 { 0. } else { 2. })).bg(rgb(color)))
                             .child(
                                 div()
                                     .flex_1()
@@ -176,6 +177,13 @@ impl Settings {
             .on_click(cx.listener(|this, _, _, cx| {
                 if this.storage_clear_task.is_some() || this.clearing_cookies {
                     this.disk_note = "Wait for the active storage cleanup to finish.".into();
+                    return cx.notify();
+                }
+                let (active_dl, _) = crate::downloads::get(cx).read(cx).counts();
+                if active_dl > 0 {
+                    this.confirm_bucket = None;
+                    this.confirm_task = None;
+                    this.disk_note = format!("Pause or finish {active_dl} active download(s) before clearing downloads/.");
                     return cx.notify();
                 }
                 if this.confirm_bucket != Some(storage::StorageBucket::Downloads) {
@@ -293,6 +301,7 @@ impl Settings {
                 this.clearing_cookies = true;
                 this.disk_note = "Clearing WebView2 data & host cookies…".into();
                 this.cookie_note = "Clearing cookies & WebView data…".into();
+                this.invalidate_storage();
                 cx.emit(SettingsEvent::ClearHostCookies);
                 cx.notify();
             }))
@@ -405,7 +414,9 @@ impl Settings {
                         .child({
                             let wv = data_dir.join("webview");
                             let eb = data_dir.join("EBWebView");
-                            let (wv_label, wv_dir) = if wv.exists() {
+                            let (wv_label, wv_dir) = if wv.exists() && eb.exists() {
+                                ("webview/ + EBWebView/", Some(wv))
+                            } else if wv.exists() {
                                 ("webview/", Some(wv))
                             } else if eb.exists() {
                                 ("EBWebView/", Some(eb))
@@ -523,6 +534,7 @@ impl Settings {
                 "Oldest automatic backups are pruned automatically.",
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(u(8.))
                     .child(choice_group(
@@ -886,7 +898,7 @@ impl Settings {
                         .w_full()
                         .py(u(6.))
                         .px(u(10.))
-                        .rounded(u(8.))
+                        .rounded(u(crate::design::resolved().radii.ctrl))
                         .bg(rgb(theme::warning_wash()))
                         .flex()
                         .flex_wrap()

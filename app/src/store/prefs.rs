@@ -517,6 +517,14 @@ impl Prefs {
         p.mangadex_token_expires_at = 0;
         p.privacy_pin_hash.clear();
         p.design_presets_json.clear();
+        p.custom_themes_json.clear();
+        if !p.design_spec_json.trim().is_empty()
+            && let Ok((mut spec, _)) = crate::design::validate_import_json(&p.design_spec_json)
+            && !crate::design::is_reserved_preset_id(&spec.preset_id)
+        {
+            spec.preset_id = "custom".to_string();
+            p.design_spec_json = crate::design::to_json(&spec);
+        }
         p.webdav_url.clear();
         p.webdav_user.clear();
         p.webdav_last_etag.clear();
@@ -699,7 +707,11 @@ impl Store {
             .eq_ignore_ascii_case(crate::design::DEFAULT_PRESET_ID);
         let is_custom_sentinel = spec.preset_id.eq_ignore_ascii_case("custom");
         if customized == 0
-            && (!preserve_preset_id || spec.preset_id.is_empty() || is_default_id || is_custom_sentinel)
+            && (!preserve_preset_id
+                || spec.preset_id.is_empty()
+                || is_default_id
+                || is_custom_sentinel
+                || crate::design::find_preset(&spec.preset_id, &crate::design::custom_presets()).is_none())
         {
             spec.preset_id = crate::design::DEFAULT_PRESET_ID.to_string();
         } else if customized > 0 && (!preserve_preset_id || is_default_id) {
@@ -724,7 +736,10 @@ impl Store {
         json: String,
         cx: &mut Context<Self>,
     ) -> Result<usize, String> {
-        let (list, _warnings) = crate::design::parse_custom_presets_lenient(&json)?;
+        let (list, warnings) = crate::design::parse_custom_presets_lenient(&json)?;
+        if !warnings.is_empty() {
+            tracing::warn!(target: "design", "normalized custom presets on save ({})", warnings.join(" "));
+        }
         let normalized = crate::design::encode_custom_presets(&list);
         let count = crate::design::set_custom_presets(&normalized)?;
         self.data.prefs.design_presets_json = normalized;

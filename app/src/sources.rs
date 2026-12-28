@@ -244,6 +244,10 @@ impl SourcesView {
             self.migrate_last_idx = None;
             self.migrate_query.clear();
             self.migrate_search.update(cx, |t, cx| t.set_text(String::new(), cx));
+            self.query.clear();
+            self.search.update(cx, |t, cx| t.set_text(String::new(), cx));
+            self.filter_query.clear();
+            self.filter_search.update(cx, |t, cx| t.set_text(String::new(), cx));
             self.scroll.set_offset(Default::default());
             cx.notify();
         }
@@ -261,6 +265,10 @@ impl SourcesView {
             self.migrate_last_idx = None;
             self.migrate_query.clear();
             self.migrate_search.update(cx, |t, cx| t.set_text(String::new(), cx));
+            self.query.clear();
+            self.search.update(cx, |t, cx| t.set_text(String::new(), cx));
+            self.filter_query.clear();
+            self.filter_search.update(cx, |t, cx| t.set_text(String::new(), cx));
             self.scroll.set_offset(Default::default());
             cx.notify();
             return true;
@@ -273,14 +281,16 @@ impl SourcesView {
         let icon = self.covers.get(&self.cache, Some(Fetch::Icon), url.as_deref(), |v: &mut SourcesView| &mut v.covers, cx);
         let initial = s.name.chars().next().unwrap_or('?').to_uppercase().to_string();
         let is_local = s.id == crate::local::SOURCE_ID;
+        let r_ic = crate::design::resolved();
         div()
             .flex_none()
             .size(u(size))
-            .rounded(u(8.))
+            .rounded(u(r_ic.radii.ctrl))
             .overflow_hidden()
             .bg(rgb(theme::bg()))
-            .border_1()
-            .border_color(rgb(theme::line()))
+            .when(r_ic.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                d.border_1().border_color(rgb(theme::line()))
+            })
             .flex()
             .items_center()
             .justify_center()
@@ -305,19 +315,29 @@ impl SourcesView {
         let lang = lang_label(&s.lang);
         let subtitle = if lib_count > 0 { format!("{lang} · {lib_count} in library") } else { lang };
         let supports_latest = s.supports_latest;
+        let r_row = crate::design::resolved();
+        let row_solid = r_row.edge_style == crate::design::EdgeStyle::SolidFill;
         div()
             .id(key.clone())
             .h(u(56.))
             .px(u(12.))
-            .rounded(u(ui::CARD_RADIUS))
+            .rounded(u(r_row.radii.card))
             .bg(rgb(theme::surface()))
-            .border_1()
-            .border_color(rgb(theme::rule()))
+            .when(!row_solid, |d| {
+                d.border_1().border_color(rgb(theme::rule()))
+            })
             .flex()
             .items_center()
             .gap(u(12.))
             .cursor_pointer()
-            .hover(|st| st.bg(rgb(theme::hover())).border_color(rgb(theme::line())))
+            .hover(move |st| {
+                let st = st.bg(rgb(theme::hover()));
+                if !row_solid {
+                    st.border_color(rgb(theme::line()))
+                } else {
+                    st
+                }
+            })
             .child(icon)
             .child(
                 div()
@@ -354,11 +374,12 @@ impl SourcesView {
                         .id(SharedString::from(format!("{key}-latest")))
                         .px(u(12.))
                         .h(u(ui::CHIP_H))
-                        .rounded_full()
+                        .rounded(u(r_row.radii.pill))
                         .flex()
                         .items_center()
-                        .border_1()
-                        .border_color(rgb(theme::line()))
+                        .when(r_row.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                            d.border_1().border_color(rgb(theme::line()))
+                        })
                         .text_size(u(12.))
                         .text_color(rgb(theme::muted()))
                         .hover(|st| st.bg(rgb(theme::hover())).text_color(rgb(theme::text())))
@@ -374,7 +395,7 @@ impl SourcesView {
                     div()
                         .id(SharedString::from(format!("{key}-pin")))
                         .size(u(ui::BTN_H))
-                        .rounded_full()
+                        .rounded(u(r_row.radii.pill))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -862,11 +883,12 @@ impl SourcesView {
                             .flex_none()
                             .w(u(34.))
                             .h(u(46.))
-                            .rounded(u(5.))
+                            .rounded(u(crate::design::resolved().radii.badge))
                             .overflow_hidden()
                             .bg(rgb(theme::bg()))
-                            .border_1()
-                            .border_color(rgb(theme::rule()))
+                            .when(crate::design::resolved().edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                                d.border_1().border_color(rgb(theme::rule()))
+                            })
                             .flex()
                             .items_center()
                             .justify_center()
@@ -1083,19 +1105,28 @@ impl SourcesView {
                 let initial = g.name.chars().next().unwrap_or('?').to_uppercase().to_string();
                 let src_id = g.series[0].source.clone();
                 let src_name = g.name.clone();
+                let r_ms = crate::design::resolved();
                 div()
                     .id(SharedString::from(format!("mig-src-{idx}")))
                     .h(u(56.))
                     .px(u(12.))
-                    .rounded(u(ui::CARD_RADIUS))
+                    .rounded(u(r_ms.radii.card))
                     .bg(rgb(theme::surface()))
-                    .border_1()
-                    .border_color(rgb(theme::rule()))
+                    .when(r_ms.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                        d.border_1().border_color(rgb(theme::rule()))
+                    })
                     .flex()
                     .items_center()
                     .gap(u(12.))
                     .cursor_pointer()
-                    .hover(|st| st.bg(rgb(theme::hover())).border_color(rgb(theme::line())))
+                    .hover(move |st| {
+                        let st = st.bg(rgb(theme::hover()));
+                        if r_ms.edge_style != crate::design::EdgeStyle::SolidFill {
+                            st.border_color(rgb(theme::line()))
+                        } else {
+                            st
+                        }
+                    })
                     .child(
                         div()
                             .flex_none()

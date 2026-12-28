@@ -167,8 +167,11 @@ impl Settings {
 
             let cat_row = div()
                 .id(("category-row", id as usize))
-                .size_full()
+                .w_full()
+                .min_h(u(ROW_H))
+                .py(u(6.))
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap(u(6.))
                 .border_b_1()

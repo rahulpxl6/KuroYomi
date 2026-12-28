@@ -21,10 +21,11 @@ impl Settings {
                     None => ("Not signed in".to_string(), theme::faint()),
                 };
                 let (plain, colour) = crate::track::icons(tracker);
+                let logo_r = crate::design::resolved().radii.ctrl;
                 let logo = match &user {
-                    Some(_) => img(colour).flex_none().size(u(34.)).rounded(u(8.)).into_any_element(),
+                    Some(_) => img(colour).flex_none().size(u(34.)).rounded(u(logo_r)).into_any_element(),
                     None if plain.ends_with(".svg") => tile(plain, 22.).into_any_element(),
-                    None => img(plain).flex_none().size(u(34.)).rounded(u(8.)).into_any_element(),
+                    None => img(plain).flex_none().size(u(34.)).rounded(u(logo_r)).into_any_element(),
                 };
                 let button = match user {
                     Some(_) => ui::action_button_compact(("tracker-out", tracker as usize), "Sign out", ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
@@ -84,6 +85,7 @@ impl Settings {
                         div()
                             .py(u(12.))
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .gap(u(12.))
                             .child(logo)

@@ -1763,6 +1763,7 @@ impl Library {
                         .rounded(u(r_dp.radii.ctrl))
                         .bg(rgb(theme::surface())),
                     &r_dp,
+                    r_dp.radii.ctrl,
                 )
                     .flex()
                     .flex_col()
@@ -1864,17 +1865,20 @@ impl Library {
                                 .child("Pick the entry to keep in each group. Read marks, bookmarks, categories, trackers, and newer progress merge by chapter number. Downloads on disk are never deleted."),
                         )
                         .when(!self.dupes_note.is_empty(), |d| {
+                            let r_dn = crate::design::resolved();
                             d.child(
-                                div()
-                                    .px(u(10.))
-                                    .py(u(7.))
-                                    .rounded(u(8.))
-                                    .bg(theme::wash_rgba(theme::accent()))
-                                    .border_1()
-                                    .border_color(theme::rim())
-                                    .text_size(u(12.))
-                                    .text_color(rgb(theme::accent_text()))
-                                    .child(self.dupes_note.clone()),
+                                crate::ui::apply_surface_rim(
+                                    div()
+                                        .px(u(10.))
+                                        .py(u(7.))
+                                        .rounded(u(r_dn.radii.ctrl))
+                                        .bg(theme::wash_rgba(theme::accent()))
+                                        .text_size(u(12.))
+                                        .text_color(rgb(theme::accent_text()))
+                                        .child(self.dupes_note.clone()),
+                                    &r_dn,
+                                    r_dn.radii.ctrl,
+                                ),
                             )
                         })
                         .child(
@@ -1998,14 +2002,16 @@ impl Library {
         } else {
             icon.into_any_element()
         };
+        let r_rb = crate::design::resolved();
         div()
             .id(id)
             .group(id)
             .flex_none()
             .size(u(34.))
-            .rounded(u(17.))
-            .border_1()
-            .border_color(rgb(theme::line()))
+            .rounded(u(r_rb.radii.pill))
+            .when(r_rb.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                d.border_1().border_color(rgb(theme::line()))
+            })
             .flex()
             .items_center()
             .justify_center()
@@ -2167,18 +2173,21 @@ impl Library {
                 } else {
                     "Nothing here with this filter."
                 };
-                div()
-                    .mx(u(PAD))
-                    .mt(u(24.))
-                    .p(u(40.))
-                    .rounded(u(12.))
-                    .border_1()
-                    .border_color(rgb(theme::line()))
-                    .flex()
-                    .justify_center()
-                    .text_color(rgb(theme::muted()))
-                    .child(text)
-                    .into_any_element()
+                let r_nm = crate::design::resolved();
+                crate::ui::apply_surface_rim(
+                    div()
+                        .mx(u(PAD))
+                        .mt(u(24.))
+                        .p(u(40.))
+                        .rounded(u(r_nm.radii.card))
+                        .flex()
+                        .justify_center()
+                        .text_color(rgb(theme::muted()))
+                        .child(text),
+                    &r_nm,
+                    r_nm.radii.card,
+                )
+                .into_any_element()
             }
             Some(Item::Line(row)) => self.line(row, cx),
             Some(Item::Empty) => div()
@@ -2603,15 +2612,18 @@ impl Library {
             )
             .when(self.show_dupes && dupe_count > 0, |d| {
                 let gcount = self.duplicate_groups().len();
+                let r_dup = crate::design::resolved();
                 d.child(
-                    div()
-                        .w_full()
-                        .px(u(12.))
-                        .py(u(8.))
-                        .rounded(u(10.))
-                        .bg(rgb(theme::surface()))
-                        .border_1()
-                        .border_color(rgb(theme::line()))
+                    crate::ui::apply_surface_rim(
+                        div()
+                            .w_full()
+                            .px(u(12.))
+                            .py(u(8.))
+                            .rounded(u(r_dup.radii.card))
+                            .bg(rgb(theme::surface())),
+                        &r_dup,
+                        r_dup.radii.card,
+                    )
                         .flex()
                         .flex_wrap()
                         .items_center()
@@ -2833,14 +2845,16 @@ impl Library {
     }
 
     fn direction_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let r = crate::design::resolved();
         div()
             .id("sort-direction")
             .h(u(crate::ui::CHIP_H))
             .px(u(12.))
             .flex_none()
-            .rounded(u(crate::ui::CHIP_H / 2.))
-            .border_1()
-            .border_color(rgb(theme::line()))
+            .rounded(u(r.radii.pill))
+            .when(r.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                d.border_1().border_color(rgb(theme::line()))
+            })
             .flex()
             .items_center()
             .justify_center()
@@ -2858,14 +2872,16 @@ impl Library {
 
     fn sort_menu(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let open = self.sort_open;
+        let r = crate::design::resolved();
         let button = div()
             .id("sort")
             .h(u(crate::ui::CHIP_H))
             .w(u(148.))
             .px(u(12.))
-            .rounded(u(crate::ui::CHIP_H / 2.))
-            .border_1()
-            .border_color(rgb(theme::line()))
+            .rounded(u(r.radii.pill))
+            .when(r.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                d.border_1().border_color(rgb(theme::line()))
+            })
             .flex()
             .items_center()
             .gap(u(8.))
@@ -3328,9 +3344,13 @@ impl Library {
         let url = registry.sources.iter().find(|src| src.id == s.source).and_then(|src| registry.icon_url(&src.pkg)).map(str::to_string);
         let name = s.source_name.clone();
         let icon = self.covers.get(&self.cache, Some(Fetch::Icon), url.as_deref(), |l: &mut Library| &mut l.covers, cx);
+        let r_sb = crate::design::resolved();
         div().id(("source-icon", i)).absolute().top(u(8.)).right(u(8.)).size(u(26.))
-            .rounded_full().overflow_hidden().bg(rgb(theme::surface())).shadow_sm()
-            .border_1().border_color(theme::with_alpha(theme::text(), 0x28))
+            .rounded(u(r_sb.radii.pill)).overflow_hidden().bg(rgb(theme::surface()))
+            .when(r_sb.edge_style == crate::design::EdgeStyle::ElevatedDot, |d| d.shadow_sm())
+            .when(r_sb.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                d.border_1().border_color(theme::with_alpha(theme::text(), 0x28))
+            })
             .flex().items_center().justify_center()
             .map(|d| match icon {
                 Some(image) => d.child(gpui::img(image).size(u(20.)).object_fit(gpui::ObjectFit::Contain)),
@@ -3823,13 +3843,17 @@ impl Library {
         let dl_chapters = chapters.clone();
         let mark_chapters = fresh.clone();
         let source_installed = self.registry.read(cx).source(&s.source).is_some();
-        let action_btn = |id: SharedString, icon: &'static str, tip: &'static str| {
+        let r_dr = crate::design::resolved();
+        let dr_pill = r_dr.radii.pill;
+        let dr_solid = r_dr.edge_style == crate::design::EdgeStyle::SolidFill;
+        let action_btn = move |id: SharedString, icon: &'static str, tip: &'static str| {
             div()
                 .id(id)
                 .size(u(26.))
-                .rounded(u(13.))
-                .border_1()
-                .border_color(rgb(theme::line()))
+                .rounded(u(dr_pill))
+                .when(!dr_solid, |d| {
+                    d.border_1().border_color(rgb(theme::line()))
+                })
                 .flex()
                 .items_center()
                 .justify_center()
@@ -3838,17 +3862,19 @@ impl Library {
                 .child(gpui::svg().path(icon).size(u(13.)).text_color(rgb(theme::muted())))
                 .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.into())).into())
         };
-        let card = div()
-            .id(("drop", i))
-            .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(si, ev.position, cx)))
-            .flex()
-            .gap(u(16.))
-            .p(u(12.))
-            .rounded(u(12.))
-            .border_1()
-            .border_color(rgb(theme::rule()))
-            .cursor_pointer()
-            .hover(|d| d.bg(rgb(theme::surface())))
+        let card = crate::ui::apply_surface_rim(
+            div()
+                .id(("drop", i))
+                .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(si, ev.position, cx)))
+                .flex()
+                .gap(u(16.))
+                .p(u(12.))
+                .rounded(u(r_dr.radii.card))
+                .cursor_pointer()
+                .hover(|d| d.bg(rgb(theme::surface()))),
+            &r_dr,
+            r_dr.radii.card,
+        )
             .when(fresh.is_empty(), |d| d.opacity(0.65))
             .child(div().flex_none().child(cover(image, "", 52., 74., 0)))
             .child(

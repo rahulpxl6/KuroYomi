@@ -424,27 +424,25 @@ impl Render for Banner {
         let Some(update) = pending(s) else { return div().into_any_element() };
         let (version, url) = (update.version.clone(), update.url.clone());
         let store = self.store.clone();
-        div()
-            .id("update-banner")
-            .occlude()
-            .absolute()
-            .bottom(u(24.))
-            .right(u(24.))
-            .h(u(40.))
-            .pl(u(16.))
-            .pr(u(5.))
-            .gap(u(14.))
-            .flex()
-            .items_center()
-            .rounded(u(crate::design::resolved().radii.pill))
-            .bg(rgb(theme::surface()))
-            .when(crate::design::resolved().edge_style != crate::design::EdgeStyle::SolidFill, |d| {
-                d.border_1().border_color(if crate::design::resolved().edge_style == crate::design::EdgeStyle::NeutralHairline {
-                    rgb(theme::line())
-                } else {
-                    theme::rim()
-                })
-            })
+        let r_ub = crate::design::resolved();
+        crate::ui::apply_overlay_rim_stateful(
+            div()
+                .id("update-banner")
+                .occlude()
+                .absolute()
+                .bottom(u(24.))
+                .right(u(24.))
+                .h(u(40.))
+                .pl(u(16.))
+                .pr(u(5.))
+                .gap(u(14.))
+                .flex()
+                .items_center()
+                .rounded(u(r_ub.radii.pill))
+                .bg(rgb(theme::surface()))
+                .shadow_md(),
+            &r_ub,
+        )
             .text_size(u(13.))
             .text_color(rgb(theme::muted()))
             .child(div().size(u(8.)).rounded(u(crate::design::resolved().radii.pill)).bg(rgb(theme::accent())))

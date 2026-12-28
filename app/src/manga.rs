@@ -1133,6 +1133,7 @@ impl MangaView {
                     .with_animation(("tracker-fill", tracker as usize * 100_000 + f.moves), gpui::Animation::new(FILL).with_easing(gpui::ease_in_out), move |d, t| d.child(ink(colour, f.from + (f.target() - f.from) * t)))
                     .into_any_element(),
             };
+            let r_tr = crate::design::resolved();
             div()
                 .id(("tracker-link", tracker as usize))
                 .relative()
@@ -1144,10 +1145,11 @@ impl MangaView {
                 }))
                 .flex_none()
                 .size(u(28.))
-                .rounded(u(8.))
+                .rounded(u(r_tr.radii.ctrl))
                 .bg(rgb(theme::surface()))
-                .border_1()
-                .border_color(rgb(theme::line()))
+                .when(r_tr.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                    d.border_1().border_color(rgb(theme::line()))
+                })
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1155,7 +1157,7 @@ impl MangaView {
                 .child(if plain.ends_with(".svg") {
                     gpui::svg().path(plain).size(u(22.)).text_color(rgb(theme::body())).into_any_element()
                 } else {
-                    img(plain).size(u(28.)).rounded(u(8.)).into_any_element()
+                    img(plain).size(u(28.)).rounded(u(r_tr.radii.ctrl)).into_any_element()
                 })
                 .child(colour)
                 .when(linked, |d| d.child(div().absolute().bottom(u(-3.)).right(u(-3.)).size(u(10.)).rounded(u(5.)).border_2().border_color(rgb(theme::panel_bg())).bg(rgb(self.accent_color(cx)))))
@@ -1274,12 +1276,14 @@ impl MangaView {
 
     fn download_menu(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let accent = self.accent_text_color(cx);
+        let r_dm = crate::design::resolved();
         let button = div()
             .id("download-chapters")
             .size(u(40.))
-            .rounded(u(20.))
-            .border_1()
-            .border_color(rgb(theme::line()))
+            .rounded(u(r_dm.radii.pill))
+            .when(r_dm.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                d.border_1().border_color(rgb(theme::line()))
+            })
             .flex()
             .items_center()
             .justify_center()
@@ -1984,13 +1988,15 @@ impl MangaView {
             3 => "A–Z",
             _ => "Source",
         };
+        let r_ch = crate::design::resolved();
         let sort_key_btn = div()
             .id("sort-chapters-key")
             .h(u(crate::ui::BTN_H))
             .px(u(10.))
-            .rounded(u(crate::ui::BTN_H / 2.))
-            .border_1()
-            .border_color(rgb(theme::line()))
+            .rounded(u(r_ch.radii.pill))
+            .when(r_ch.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                d.border_1().border_color(rgb(theme::line()))
+            })
             .bg(rgb(theme::surface()))
             .flex()
             .items_center()
@@ -2008,9 +2014,10 @@ impl MangaView {
             .id("sort-chapters")
             .h(u(crate::ui::BTN_H))
             .px(u(10.))
-            .rounded(u(crate::ui::BTN_H / 2.))
-            .border_1()
-            .border_color(rgb(theme::line()))
+            .rounded(u(r_ch.radii.pill))
+            .when(r_ch.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                d.border_1().border_color(rgb(theme::line()))
+            })
             .bg(rgb(theme::surface()))
             .flex()
             .items_center()
@@ -2167,6 +2174,7 @@ impl MangaView {
         let fill_color = self.accent_color(cx);
         let fill_fg = theme::on(fill_color);
         let sq = self.scan_search.read(cx).text.trim().to_lowercase();
+        let r_sc = crate::design::resolved();
         let row = |id: SharedString, state: i8, name: String, count: Option<usize>| {
             div()
                 .id(id)
@@ -2181,16 +2189,16 @@ impl MangaView {
                     div()
                         .flex_none()
                         .size(u(16.))
-                        .rounded(u(4.))
-                        .border_1()
+                        .rounded(u(r_sc.radii.badge))
+                        .when(r_sc.edge_style != crate::design::EdgeStyle::SolidFill, |d| d.border_1())
                         .flex()
                         .items_center()
                         .justify_center()
                         .text_size(u(11.))
                         .font_weight(FontWeight::BOLD)
-                        .when(state > 0, |d| d.bg(rgb(fill_color)).border_color(theme::rim()).text_color(rgb(fill_fg)).child("+"))
-                        .when(state < 0, |d| d.bg(theme::wash_rgba(theme::danger())).border_color(theme::rim()).text_color(rgb(theme::danger_text())).child("−"))
-                        .when(state == 0, |d| d.border_color(rgb(theme::line()))),
+                        .when(state > 0, |d| d.bg(rgb(fill_color)).when(r_sc.edge_style != crate::design::EdgeStyle::SolidFill, |d| d.border_color(theme::rim())).text_color(rgb(fill_fg)).child("+"))
+                        .when(state < 0, |d| d.bg(theme::wash_rgba(theme::danger())).when(r_sc.edge_style != crate::design::EdgeStyle::SolidFill, |d| d.border_color(theme::rim())).text_color(rgb(theme::danger_text())).child("−"))
+                        .when(state == 0, |d| d.when(r_sc.edge_style != crate::design::EdgeStyle::SolidFill, |d| d.border_color(rgb(theme::line())))),
                 )
                 .child(div().flex_1().min_w_0().truncate().text_size(u(13.)).child(name))
                 .children(count.map(|n| mono(div()).text_color(rgb(theme::faint())).child(n.to_string())))
@@ -2586,11 +2594,12 @@ impl MangaView {
                             .flex_none()
                             .w(u(120.))
                             .h(u(180.))
-                            .rounded(u(4.))
+                            .rounded(u(r_panel.radii.badge))
                             .overflow_hidden()
                             .bg(rgb(theme::surface()))
-                            .border_1()
-                            .border_color(rgb(theme::line()))
+                            .when(r_panel.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                                d.border_1().border_color(rgb(theme::line()))
+                            })
                             .map(|d| match cover {
                                 Some(image) => {
                                     let (big, at) = (image.clone(), self.thumb_at.clone());
@@ -2646,9 +2655,10 @@ impl MangaView {
                                         .id("tags-toggle")
                                         .px(u(9.))
                                         .py(u(2.))
-                                        .rounded(u(11.))
-                                        .border_1()
-                                        .border_color(outline)
+                                        .rounded(u(r_panel.radii.pill))
+                                        .when(r_panel.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                                            d.border_1().border_color(outline)
+                                        })
                                         .text_size(u(12.))
                                         .text_color(rgb(theme::muted()))
                                         .cursor_pointer()
@@ -2671,9 +2681,10 @@ impl MangaView {
                                                 .id(("tag", ti))
                                                 .px(u(9.))
                                                 .py(u(2.))
-                                                .rounded(u(11.))
-                                                .border_1()
-                                                .border_color(outline)
+                                                .rounded(u(r_panel.radii.pill))
+                                                .when(r_panel.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                                                    d.border_1().border_color(outline)
+                                                })
                                                 .text_size(u(12.))
                                                 .text_color(rgb(if adaptive { accent_text } else { theme::body() }))
                                                 .cursor_pointer()
@@ -2820,18 +2831,20 @@ impl MangaView {
             )
             .when(!notes_text.is_empty(), |d| {
                 d.child(
-                    div()
-                        .w_full()
-                        .p(u(10.))
-                        .rounded(u(8.))
-                        .bg(rgb(theme::surface()))
-                        .border_1()
-                        .border_color(rgb(theme::line()))
-                        .flex()
-                        .flex_col()
-                        .gap(u(4.))
-                        .child(mono(div()).text_size(u(10.5)).text_color(rgb(theme::faint())).child("NOTES"))
-                        .child(div().text_size(u(13.)).text_color(rgb(theme::body())).child(notes_text)),
+                    crate::ui::apply_surface_rim(
+                        div()
+                            .w_full()
+                            .p(u(10.))
+                            .rounded(u(r_panel.radii.ctrl))
+                            .bg(rgb(theme::surface()))
+                            .flex()
+                            .flex_col()
+                            .gap(u(4.))
+                            .child(mono(div()).text_size(u(10.5)).text_color(rgb(theme::faint())).child("NOTES"))
+                            .child(div().text_size(u(13.)).text_color(rgb(theme::body())).child(notes_text)),
+                        &r_panel,
+                        r_panel.radii.ctrl,
+                    ),
                 )
             })
             .when(self.recs_open, |d| {
@@ -2860,18 +2873,20 @@ impl MangaView {
                     }
                 };
                 d.child(
-                    div()
-                        .w_full()
-                        .p(u(12.))
-                        .rounded(u(8.))
-                        .bg(rgb(theme::surface()))
-                        .border_1()
-                        .border_color(rgb(theme::line()))
-                        .flex()
-                        .flex_col()
-                        .gap(u(8.))
-                        .child(mono(div()).text_size(u(10.5)).text_color(rgb(theme::faint())).child("SIMILAR SERIES · ANILIST"))
-                        .child(body),
+                    crate::ui::apply_surface_rim(
+                        div()
+                            .w_full()
+                            .p(u(12.))
+                            .rounded(u(r_panel.radii.ctrl))
+                            .bg(rgb(theme::surface()))
+                            .flex()
+                            .flex_col()
+                            .gap(u(8.))
+                            .child(mono(div()).text_size(u(10.5)).text_color(rgb(theme::faint())).child("SIMILAR SERIES · ANILIST"))
+                            .child(body),
+                        &r_panel,
+                        r_panel.radii.ctrl,
+                    ),
                 )
             })
             .child(self.tracker_links(cx))

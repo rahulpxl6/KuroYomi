@@ -7,7 +7,7 @@ use crate::{theme, u};
 use futures::channel::oneshot;
 use gpui::{
     App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Render, Size,
-    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, WindowHandle, div, prelude::FluentBuilder, px, rgb,
+    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, WindowHandle, div, px, rgb,
 };
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -868,27 +868,25 @@ impl Render for Check {
             if !self.waiting || self.solved {
                 return div().into_any_element();
             }
-            return div()
-                .id("check-pill")
-                .occlude()
-                .absolute()
-                .bottom(u(if crate::update::pending(self.store.read(cx)).is_some() { 24. + 52. } else { 24. }))
-                .right(u(24.))
-                .h(u(40.))
-                .pl(u(16.))
-                .pr(u(5.))
-                .gap(u(12.))
-                .flex()
-                .items_center()
-                .rounded(u(crate::design::resolved().radii.pill))
-                .bg(rgb(theme::surface()))
-                .when(crate::design::resolved().edge_style != crate::design::EdgeStyle::SolidFill, |d| {
-                    d.border_1().border_color(if crate::design::resolved().edge_style == crate::design::EdgeStyle::NeutralHairline {
-                        rgb(theme::line())
-                    } else {
-                        theme::rim()
-                    })
-                })
+            let r_ck = crate::design::resolved();
+            return crate::ui::apply_overlay_rim_stateful(
+                div()
+                    .id("check-pill")
+                    .occlude()
+                    .absolute()
+                    .bottom(u(if crate::update::pending(self.store.read(cx)).is_some() { 24. + 52. } else { 24. }))
+                    .right(u(24.))
+                    .h(u(40.))
+                    .pl(u(16.))
+                    .pr(u(5.))
+                    .gap(u(12.))
+                    .flex()
+                    .items_center()
+                    .rounded(u(r_ck.radii.pill))
+                    .bg(rgb(theme::surface()))
+                    .shadow_md(),
+                &r_ck,
+            )
                 .text_size(u(13.))
                 .text_color(rgb(theme::muted()))
                 .child(format!("Checking {}…", self.site))
@@ -908,21 +906,18 @@ impl Render for Check {
             .items_center()
             .justify_center()
             .child(
-                div()
-                    .w(px(w))
-                    .h(px(h))
-                    .flex()
-                    .flex_col()
-                    .bg(rgb(theme::surface()))
-                    .when(crate::design::resolved().edge_style != crate::design::EdgeStyle::SolidFill, |d| {
-                        d.border_1().border_color(if crate::design::resolved().edge_style == crate::design::EdgeStyle::NeutralHairline {
-                            rgb(theme::line())
-                        } else {
-                            theme::rim()
-                        })
-                    })
-                    .rounded(u(crate::design::resolved().radii.card))
-                    .overflow_hidden()
+                crate::ui::apply_overlay_rim_stateful(
+                    div()
+                        .w(px(w))
+                        .h(px(h))
+                        .flex()
+                        .flex_col()
+                        .bg(rgb(theme::surface()))
+                        .rounded(u(crate::design::resolved().radii.card))
+                        .shadow_lg()
+                        .overflow_hidden(),
+                    &crate::design::resolved(),
+                )
                     .child(
                         div()
                             .h(px(head))

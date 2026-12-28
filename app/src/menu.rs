@@ -378,9 +378,11 @@ impl SeriesMenu {
                     .occlude()
                     .absolute()
                     .bottom(u(bottom))
+                    .left(u(24.))
                     .right(u(24.))
                     .h(u(52.))
                     .max_w(u(480.))
+                    .ml_auto()
                     .pl(u(22.))
                     .pr(u(12.))
                     .flex()
@@ -401,7 +403,7 @@ impl SeriesMenu {
                         .id("library-undo-dismiss")
                         .flex_none()
                         .size(u(24.))
-                        .rounded(u(12.))
+                        .rounded(u(r.radii.pill))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -543,7 +545,7 @@ impl SeriesMenu {
             let (row, z) = (self.categories_row.get(), crate::zoom());
             let (width, edge) = (px(210. * z), px(5. * z));
             let vp_h = f32::from(crate::titlebar::viewport(window).height);
-            let max_list_h = (vp_h - 24. * z).max(80.).min(280. * z);
+            let max_list_h = (vp_h - 24. * z).max(0.).min(280. * z);
             let right = row.origin.x + row.size.width + edge;
             let on_right = right + width + u(8.) <= window_width;
             self.categories_on_right.set(on_right);

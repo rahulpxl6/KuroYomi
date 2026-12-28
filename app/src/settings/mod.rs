@@ -97,6 +97,17 @@ fn doh_provider_label(key: &str) -> &'static str {
     }
 }
 
+fn custom_doh_note(url: &str) -> String {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        "Enter a custom DoH endpoint URL (e.g. https://dns.example.com/dns-query).".into()
+    } else if trimmed.len() < 8 || !trimmed[..8].eq_ignore_ascii_case("https://") {
+        "Custom DoH requires https:// — non-HTTPS URLs are ignored and fall back to the OS resolver.".into()
+    } else {
+        "DoH set to Custom (applied live).".into()
+    }
+}
+
 #[derive(Default)]
 struct PendingInputs {
     sync_host: bool,
@@ -654,6 +665,7 @@ impl Settings {
             let q = input.read(cx).text.trim().to_lowercase();
             if q != this.design_search_query {
                 this.design_search_query = q;
+                this.clear_design_preset_rename(cx);
                 cx.notify();
             }
         })
@@ -795,6 +807,7 @@ impl Settings {
             let q = input.read(cx).text.trim().to_lowercase();
             if q != this.search_query {
                 this.search_query = q;
+                this.clear_design_preset_rename(cx);
                 cx.notify();
             }
         })
@@ -1092,6 +1105,17 @@ impl Settings {
             self.last_md_rt = v;
         }
         if emit_network {
+            let doh_p = self.store.read(cx).prefs().doh_provider.clone();
+            if doh_p == "custom" && !self.doh_note.is_empty() {
+                let u_txt = self.doh_url_input.read(cx).text.trim().to_string();
+                self.doh_note = custom_doh_note(&u_txt);
+            }
+            if self.store.read(cx).prefs().data_saver && !self.ds_note.is_empty() {
+                self.ds_note = "Data Saver settings updated (applied live).".into();
+            }
+            if !self.proxy_note.is_empty() {
+                self.proxy_note = "Proxy setting updated (applied live).".into();
+            }
             cx.emit(SettingsEvent::ApplyNetwork);
         }
     }
@@ -1167,7 +1191,9 @@ impl Settings {
     }
 
     pub fn set_cookie_note(&mut self, msg: String, clearing: bool, cx: &mut Context<Self>) {
-        if !clearing {
+        if clearing {
+            self.invalidate_storage();
+        } else {
             if self.disk_note.starts_with("Clearing WebView2") {
                 self.disk_note = msg.clone();
             }
@@ -1311,8 +1337,8 @@ impl Settings {
         let prov = p.doh_provider.clone();
         let url = p.doh_url.trim().to_string();
         cx.emit(SettingsEvent::ApplyNetwork);
-        self.doh_note = if prov == "custom" && url.is_empty() {
-            "Enter a custom DoH endpoint URL (e.g. https://dns.example.com/dns-query).".into()
+        self.doh_note = if prov == "custom" {
+            custom_doh_note(&url)
         } else if prov.is_empty() {
             "DoH disabled (applied live).".into()
         } else {
@@ -1713,11 +1739,12 @@ impl Settings {
             prompt: Some("Choose".into()),
         });
         self.picker_task = Some(cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = rx.await else { return };
-            let Some(path) = paths.into_iter().next() else { return };
+            let picked = rx.await.ok().and_then(Result::ok).flatten().and_then(|p| p.into_iter().next());
             let _ = this.update(cx, |this, cx| {
                 this.picker_task = None;
-                set_downloads(&this.store, cx, |p| p.download_dir = crate::portable::stored(&path))
+                if let Some(path) = picked {
+                    set_downloads(&this.store, cx, |p| p.download_dir = crate::portable::stored(&path));
+                }
             });
         }));
     }
@@ -1730,11 +1757,12 @@ impl Settings {
             prompt: Some("Choose local source folder".into()),
         });
         self.picker_task = Some(cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = rx.await else { return };
-            let Some(path) = paths.into_iter().next() else { return };
+            let picked = rx.await.ok().and_then(Result::ok).flatten().and_then(|p| p.into_iter().next());
             let _ = this.update(cx, |this, cx| {
                 this.picker_task = None;
-                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.local_dir = crate::portable::stored(&path)));
+                if let Some(path) = picked {
+                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.local_dir = crate::portable::stored(&path)));
+                }
             });
         }));
     }
@@ -1747,11 +1775,12 @@ impl Settings {
             prompt: Some("Choose backup folder".into()),
         });
         self.picker_task = Some(cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = rx.await else { return };
-            let Some(path) = paths.into_iter().next() else { return };
+            let picked = rx.await.ok().and_then(Result::ok).flatten().and_then(|p| p.into_iter().next());
             let _ = this.update(cx, |this, cx| {
                 this.picker_task = None;
-                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.auto_backup_dir = crate::portable::stored(&path)));
+                if let Some(path) = picked {
+                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.auto_backup_dir = crate::portable::stored(&path)));
+                }
             });
         }));
     }
@@ -1870,7 +1899,9 @@ impl Settings {
         let mut list = theme::custom_themes();
         list.retain(|t| t.id != id);
         let json = serde_json::to_string(&list).unwrap_or_default();
-        let _ = theme::set_custom_themes(&json);
+        if let Err(e) = theme::set_custom_themes(&json) {
+            tracing::warn!(target: "theme", "custom theme list warning after delete: {e}");
+        }
         let (next_theme, next_accent) = {
             let p = self.store.read(cx).prefs();
             (if p.theme == id { "kuro".into() } else { p.theme.clone() }, p.accent.clone())
@@ -2264,6 +2295,7 @@ impl Render for Settings {
                                                     .text_color(rgb(theme::accent_text()))
                                                     .child(entry.page.title()),
                                                 &d_spec,
+                                                d_spec.radii.pill,
                                             )
                                         }),
                                 )

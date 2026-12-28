@@ -339,6 +339,22 @@ fn override_matches_query(key: &str, title: &str, desc: &str, q: &str) -> bool {
     token_matches(&hay, q)
 }
 
+fn radius_override_matches_query(q: &str) -> bool {
+    if q.is_empty() {
+        return true;
+    }
+    const BASE: &str = "radius_scale Corner radius scale square tight subtle default soft round badge btn ctrl card custom";
+    let stops = [0.0f32, 0.5, 0.75, 1.0, 1.25, 1.5];
+    let q_low = q.to_lowercase();
+    q_low.split_whitespace().all(|tok| {
+        if looks_like_scale_token(tok) {
+            stops.iter().any(|&s| matches_scale_token(s, tok))
+        } else {
+            BASE.to_lowercase().contains(tok)
+        }
+    })
+}
+
 fn format_radius_scale_chip(scale: f32) -> String {
     if (scale - scale.round()).abs() <= 1e-4 {
         format!("{:.0}x", scale)
@@ -416,12 +432,13 @@ fn preset_meta_chips(preset: &DesignPreset) -> (String, String) {
 
 fn render_preset_swatch(preset: &DesignPreset, pal: &ThemeSnapshot) -> gpui::Div {
     let r = preset.spec.resolve();
+    let sw_r = r.radii.ctrl.min(10.);
     let frame = preview_box_rim(
         div()
             .w_full()
             .h(u(46.))
             .p(u(5.))
-            .rounded(u(r.radii.ctrl.min(10.)))
+            .rounded(u(sw_r))
             .bg(rgb(pal.bg))
             .overflow_hidden()
             .flex()
@@ -429,6 +446,7 @@ fn render_preset_swatch(preset: &DesignPreset, pal: &ThemeSnapshot) -> gpui::Div
             .gap(u(5.)),
         &r,
         pal,
+        sw_r,
     );
     let rail_w = match r.families.sidebar {
         Variant::C => 22.,
@@ -575,7 +593,7 @@ fn render_preset_swatch(preset: &DesignPreset, pal: &ThemeSnapshot) -> gpui::Div
     frame.child(rail).child(main)
 }
 
-fn preview_box_rim(d: gpui::Div, r: &ResolvedDesign, pal: &ThemeSnapshot) -> gpui::Div {
+fn preview_box_rim(d: gpui::Div, r: &ResolvedDesign, pal: &ThemeSnapshot, corner_radius: f32) -> gpui::Div {
     match r.edge_style {
         EdgeStyle::PureWash => d.border_1().border_color(pal.rim()),
         EdgeStyle::NeutralHairline => d.border_1().border_color(rgb(pal.line)),
@@ -589,7 +607,7 @@ fn preview_box_rim(d: gpui::Div, r: &ResolvedDesign, pal: &ThemeSnapshot) -> gpu
             .relative()
             .border_1()
             .border_color(pal.rim_strong())
-            .child(ui::top_specular_bar(r, pal.is_light)),
+            .child(ui::top_specular_bar_inset(r, pal.is_light, corner_radius)),
     }
 }
 
@@ -668,7 +686,7 @@ fn render_edge_swatch(style: EdgeStyle, pal: &ThemeSnapshot, r: &ResolvedDesign)
             .bg(rgb(pal.surface))
             .border_1()
             .border_color(pal.rim_strong())
-            .child(ui::top_specular_bar(r, pal.is_light))
+            .child(ui::top_specular_bar_inset(r, pal.is_light, r.radii.btn))
             .child(bar)
             .child(div().size(u(6.)).rounded(u(r.radii.pill)).bg(rgb(pal.info))),
     }
@@ -1078,6 +1096,7 @@ fn render_family_preview(
                     .gap(u(2.)),
                 &r,
                 pal,
+                r.radii.ctrl,
             );
             width_el
                 .when(matches!(variant, Variant::A | Variant::D), |d| {
@@ -1138,7 +1157,7 @@ fn render_family_preview(
                     .items_center()
                     .gap(u(6.))
                     .when(framed, |d| {
-                        preview_box_rim(d.p(u(4.)).rounded(u(r.radii.btn)).bg(rgb(pal.surface)), &r, pal)
+                        preview_box_rim(d.p(u(4.)).rounded(u(r.radii.btn)).bg(rgb(pal.surface)), &r, pal, r.radii.btn)
                     });
                 card.child(
                     div()
@@ -1187,6 +1206,7 @@ fn render_family_preview(
                         .gap(u(4.)),
                     &r,
                     pal,
+                    r.radii.btn,
                 )
                     .child(div().flex_1().min_w_0().truncate().text_size(u(8.5)).text_color(rgb(pal.text)).child(if variant == Variant::C { "Ch. 142 - 2h" } else { "Ch. 142" }))
                     .child(
@@ -1216,6 +1236,7 @@ fn render_family_preview(
                 .bg(rgb(if variant == Variant::B { pal.surface } else { pal.panel_bg })),
             &r,
             pal,
+            r.radii.btn,
         )
             .child(
                 div()
@@ -1295,7 +1316,7 @@ fn render_family_preview(
                 .px(u(7.))
                 .py(u(5.))
                 .when(variant != Variant::B, |d| {
-                    preview_box_rim(d.rounded(u(r.radii.btn)).bg(rgb(pal.panel_bg)), &r, pal)
+                    preview_box_rim(d.rounded(u(r.radii.btn)).bg(rgb(pal.panel_bg)), &r, pal, r.radii.btn)
                 })
                 .when(r.settings_jump_bar, |d| {
                     d.child(
@@ -1372,6 +1393,7 @@ fn render_family_preview(
                                 .child(mini_pill("Remove", pal.danger_wash, pal.danger_text, r.radii.btn)),
                             &r,
                             pal,
+                            dock_r,
                         )
                     },
                 )
@@ -1400,6 +1422,7 @@ fn render_family_preview(
                             .child(div().min_w_0().truncate().text_size(u(8.5)).text_color(rgb(pal.text)).child("Drawer")),
                         &r,
                         pal,
+                        r.radii.badge,
                     )),
                 Variant::C => preview_box_rim(
                     div()
@@ -1414,6 +1437,7 @@ fn render_family_preview(
                         .child(div().text_size(u(8.)).text_color(rgb(pal.danger_text)).child("Delete")),
                     &r,
                     pal,
+                    r.radii.btn,
                 ),
                 _ => preview_box_rim(
                     div()
@@ -1437,6 +1461,7 @@ fn render_family_preview(
                         ),
                     &r,
                     pal,
+                    if variant == Variant::Current { r.radii.card } else { r.radii.ctrl },
                 ),
             }
         }
@@ -1511,6 +1536,7 @@ fn render_family_preview(
                             .gap(u(4.)),
                         &r,
                         pal,
+                        bar_r,
                     )
                         .child(div().flex_none().font_family(fonts::mono()).text_size(u(8.)).text_color(rgb(pal.text)).child(if variant == Variant::Current { "12/24" } else { "12/24 9p" }))
                         .child(div().flex_1().min_w(u(14.)).h(u(3.)).rounded(u(r.radii.pill)).bg(rgb(pal.accent))),
@@ -1583,6 +1609,7 @@ fn render_family_preview(
                 )),
             &r,
             pal,
+            r.radii.btn,
         ),
         Family::Trackers => div()
             .w_full()
@@ -1648,6 +1675,7 @@ fn render_family_preview(
                 }),
             &r,
             pal,
+            r.radii.btn,
         ),
     };
 
@@ -1689,7 +1717,7 @@ impl Settings {
         });
     }
 
-    fn clear_design_preset_rename(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::settings) fn clear_design_preset_rename(&mut self, cx: &mut Context<Self>) {
         if self.design_preset_rename_id.take().is_some() {
             self.design_preset_rename_input.update(cx, |i, cx| i.clear(cx));
         }
@@ -1744,6 +1772,7 @@ impl Settings {
 
     pub(in crate::settings) fn save_current_design_preset(&mut self, cx: &mut Context<Self>) {
         self.clear_confirms();
+        self.clear_design_preset_rename(cx);
         if design::custom_presets_fatal() {
             return self.design_preset_error("Custom presets JSON is invalid — fix or restore backup before saving.".into(), cx);
         }
@@ -1989,7 +2018,11 @@ impl Settings {
             Err(e) => {
                 self.design_note_is_import = true;
                 self.design_note_tone = DesignNoteTone::Error;
-                self.design_note = e;
+                self.design_note = e.clone();
+                cx.emit(SettingsEvent::Toast {
+                    message: e,
+                    is_error: true,
+                });
                 cx.notify();
             }
         }
@@ -2222,6 +2255,10 @@ impl Settings {
                                         this.design_note_is_import = true;
                                         this.design_note_tone = DesignNoteTone::Error;
                                         this.design_note = "Clipboard is empty.".into();
+                                        cx.emit(SettingsEvent::Toast {
+                                            message: "Clipboard is empty.".into(),
+                                            is_error: true,
+                                        });
                                         cx.notify();
                                     } else {
                                         this.import_design_json_inner(&raw, false, cx);
@@ -2507,7 +2544,7 @@ impl Settings {
                                     .flex_wrap()
                                     .items_center()
                                     .gap(u(10.))
-                                    .child(div().flex_none().w(u(132.)).child(render_preset_swatch(&preset, &pal)))
+                                    .child(div().flex_none().w(u(132.)).max_w_full().child(render_preset_swatch(&preset, &pal)))
                                     .child(
                                         div()
                                             .flex_1()
@@ -2682,6 +2719,11 @@ impl Settings {
                                 )),
                         )
                         .when_some(design::custom_presets_error(), |d, msg| {
+                            let warn_text = if presets_fatal {
+                                msg
+                            } else {
+                                format!("{msg} Saving, duplicating, renaming, or deleting overwrites and drops skipped entries — or click Reset custom presets to start clean.")
+                            };
                             d.child(
                                 div()
                                     .flex()
@@ -2689,26 +2731,24 @@ impl Settings {
                                     .items_center()
                                     .justify_between()
                                     .gap(u(8.))
-                                    .child(div().flex_1().min_w(u(200.)).child(warn_line(&msg)))
-                                    .when(presets_fatal, |d| {
-                                        d.child(
-                                            ui::confirm_button_compact(
-                                                "ds-presets-reset",
-                                                "Reset custom presets",
-                                                "Confirm clear?",
-                                                reset_presets_armed,
-                                            )
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                if !this.confirm_design_presets_reset {
-                                                    this.clear_confirms();
-                                                    this.confirm_design_presets_reset = true;
-                                                    this.arm_confirm_timer(cx);
-                                                    return cx.notify();
-                                                }
-                                                this.reset_custom_presets(cx);
-                                            })),
+                                    .child(div().flex_1().min_w(u(200.)).max_w_full().child(warn_line(&warn_text)))
+                                    .child(
+                                        ui::confirm_button_compact(
+                                            "ds-presets-reset",
+                                            "Reset custom presets",
+                                            "Confirm clear?",
+                                            reset_presets_armed,
                                         )
-                                    }),
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            if !this.confirm_design_presets_reset {
+                                                this.clear_confirms();
+                                                this.confirm_design_presets_reset = true;
+                                                this.arm_confirm_timer(cx);
+                                                return cx.notify();
+                                            }
+                                            this.reset_custom_presets(cx);
+                                        })),
+                                    ),
                             )
                         })
                         .child(
@@ -2895,6 +2935,7 @@ impl Settings {
                 choice_item(("ds-grp", i), short, on)
                     .tooltip(move |_, cx| cx.new(|_| crate::Tip(grp.label().into())).into())
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        this.clear_design_preset_rename(cx);
                         this.design_show_all = false;
                         this.design_group = grp;
                         cx.notify();
@@ -2906,6 +2947,7 @@ impl Settings {
             choice_item("ds-grp-all", "All (22)", q.is_empty() && self.design_show_all)
                 .tooltip(|_, cx| cx.new(|_| crate::Tip("Show all 22 component families on one page".into())).into())
                 .on_click(cx.listener(|this, _, _, cx| {
+                    this.clear_design_preset_rename(cx);
                     this.design_show_all = true;
                     cx.notify();
                 }))
@@ -3056,7 +3098,7 @@ impl Settings {
                                                                 .font_family(fonts::mono())
                                                                 .text_size(u(10.))
                                                                 .font_weight(FontWeight::SEMIBOLD)
-                                                                .text_color(rgb(if on { theme::accent_text() } else if resolved.edge_style == EdgeStyle::SolidFill { theme::body() } else { theme::muted() }))
+                                                                .text_color(rgb(if on || resolved.edge_style == EdgeStyle::SolidFill { theme::body() } else { theme::muted() }))
                                                                 .child(var.short_code()),
                                                         )
                                                         .child(
@@ -3115,7 +3157,7 @@ impl Settings {
         let mut ov_rows: Vec<gpui::Div> = Vec::new();
         let def_ov = design::DesignOverrides::default();
 
-        if override_matches_query("radius_scale", "Corner radius scale", "square tight subtle default soft round 0x 0.5x 0.75x 1x 1.25x 1.5x badge btn ctrl card custom", &q) {
+        if radius_override_matches_query(&q) {
             let active_scale = resolved.radius_scale;
             let is_c = (active_scale - def_ov.radius_scale).abs() > 1e-4;
             let matches_stop = RADIUS_STOPS
@@ -3491,6 +3533,9 @@ mod tests {
 
         assert!(override_matches_query("grayscale_text", "Grayscale text anti-aliasing", "cleartype", "cleartype"));
         assert!(!override_matches_query("density", "Layout density", "compact", "nonexistent"));
+        assert!(radius_override_matches_query("0x"));
+        assert!(radius_override_matches_query("1.0x"));
+        assert!(!radius_override_matches_query("5x"));
 
         let builtins = design::builtin_presets();
         let forbidden = ['✓', '✕', '★', '⋮', '⌘', '⇧', '⏎', '→', '−', '⋯', '⧉', '✗', '▾', '▶', '▼'];

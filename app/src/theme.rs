@@ -179,7 +179,7 @@ pub fn parse_hex_color(s: &str) -> Option<u32> {
     u32::from_str_radix(s, 16).ok()
 }
 
-/// Validates custom themes JSON without mutating global state. Returns Ok(true) if empty or valid with >= 1 theme.
+/// Validates custom themes JSON without mutating global state. Returns `Ok(())` if empty or valid with >= 1 theme.
 pub fn validate_custom_themes_json(json: &str) -> Result<(), String> {
     if json.trim().is_empty() {
         return Ok(());
@@ -603,7 +603,20 @@ fn build_snapshot(t: &Theme, custom: Option<&CustomTheme>, accent_id: &str, pure
         wash_c = mix(surf_c, acc_c, if is_l { 0.14 } else { 0.18 });
     }
     let wash_t = if is_l { 0.14 } else { 0.16 };
-    let wash_bgs = |fill: u32, surf_wash: u32| [bg_c, panel_c, surf_c, surf_wash, mix(bg_c, fill, wash_t), mix(panel_c, fill, wash_t)];
+    let wash_bgs = |fill: u32, surf_wash: u32| {
+        [
+            bg_c,
+            panel_c,
+            surf_c,
+            hov_c,
+            surf_wash,
+            mix(bg_c, fill, wash_t),
+            mix(panel_c, fill, wash_t),
+            mix(hov_c, fill, wash_t),
+        ]
+    };
+    let mut_c = ensure_contrast(mut_c, &[bg_c, panel_c, surf_c, hov_c], 4.5, is_l);
+    fnt_c = ensure_contrast(fnt_c, &[bg_c, panel_c, surf_c, hov_c], 4.5, is_l);
     acct_c = ensure_contrast(acct_c, &wash_bgs(acc_c, wash_c), 4.5, is_l);
     let (raw_ok, raw_warn, danger, raw_danger_text, raw_info) = if is_l {
         (0x166534, 0x92400E, 0xDC2626, 0xB91C1C, 0x1D4ED8)
@@ -613,12 +626,13 @@ fn build_snapshot(t: &Theme, custom: Option<&CustomTheme>, accent_id: &str, pure
     let success_wash = mix(surf_c, raw_ok, wash_t);
     let warning_wash = mix(surf_c, raw_warn, wash_t);
     let danger_wash = mix(surf_c, danger, wash_t);
-    let info_wash = mix(surf_c, raw_info, wash_t);
+    let raw_info_wash = mix(surf_c, raw_info, wash_t);
     let success = ensure_contrast(raw_ok, &wash_bgs(raw_ok, success_wash), 4.5, is_l);
     let warning = ensure_contrast(raw_warn, &wash_bgs(raw_warn, warning_wash), 4.5, is_l);
     let danger_text = ensure_contrast(raw_danger_text, &wash_bgs(danger, danger_wash), 4.5, is_l);
-    let raw_info_fg = ensure_contrast(raw_info, &wash_bgs(raw_info, info_wash), 4.5, is_l);
-    let info = ensure_contrast(raw_info_fg, &wash_bgs(raw_info_fg, mix(surf_c, raw_info_fg, wash_t)), 4.6, is_l);
+    let raw_info_fg = ensure_contrast(raw_info, &wash_bgs(raw_info, raw_info_wash), 4.5, is_l);
+    let info_wash = mix(surf_c, raw_info_fg, wash_t);
+    let info = ensure_contrast(raw_info_fg, &wash_bgs(raw_info_fg, info_wash), 4.6, is_l);
 
     ThemeSnapshot {
         is_light: is_l,

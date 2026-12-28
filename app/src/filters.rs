@@ -75,7 +75,16 @@ pub fn changed_with_inputs(filters: &[Value], defaults: &[Value], live_texts: &H
             &x["state"]
         };
         match b.get(p) {
-            Some(y) if !is_structural(y) && x_state != &y["state"] => n += 1,
+            Some(y) if !is_structural(y) => {
+                let differs = if x["type"] == "text" && y["type"] == "text" {
+                    x_state.as_str().unwrap_or("") != y["state"].as_str().unwrap_or("")
+                } else {
+                    x_state != &y["state"]
+                };
+                if differs {
+                    n += 1;
+                }
+            }
             Some(_) => {}
             None => n += 1,
         }
@@ -131,7 +140,12 @@ fn v1_pill_chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, 
             .font_weight(FontWeight::MEDIUM)
             .when(check_icon, |d| d.child(crate::check(12., theme::on(fill))))
     } else if on {
-        base.bg(theme::wash_rgba(theme::accent()))
+        let fill = if r.edge_style == crate::design::EdgeStyle::SolidFill {
+            rgb(theme::wash())
+        } else {
+            theme::wash_rgba(theme::accent())
+        };
+        base.bg(fill)
             .text_color(rgb(theme::accent_text()))
             .font_weight(FontWeight::MEDIUM)
             .when(check_icon, |d| d.child(crate::check(12., theme::accent_text())))
@@ -157,7 +171,11 @@ fn exclude_pill_chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedStri
         .flex()
         .items_center()
         .gap(u(6.))
-        .bg(theme::wash_rgba(theme::danger()))
+        .bg(if r.edge_style == crate::design::EdgeStyle::SolidFill {
+            rgb(theme::danger_wash())
+        } else {
+            theme::wash_rgba(theme::danger())
+        })
         .text_color(rgb(theme::danger_text()))
         .font_family(crate::fonts::sans())
         .text_size(u(12.5))
@@ -202,7 +220,10 @@ fn tri_switcher(p: Path, name: &str, state: u64, cx: &mut Context<Browse>) -> gp
                 .text_size(u(12.))
                 .cursor_pointer()
                 .when(active && val == 0, |d| {
-                    d.bg(rgb(theme::surface()))
+                    d.bg(rgb(theme::panel_bg()))
+                        .when(r.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                            d.border_1().border_color(theme::rim())
+                        })
                         .text_color(rgb(theme::text()))
                         .font_weight(FontWeight::MEDIUM)
                 })
@@ -213,9 +234,13 @@ fn tri_switcher(p: Path, name: &str, state: u64, cx: &mut Context<Browse>) -> gp
                         .font_weight(FontWeight::MEDIUM)
                 })
                 .when(active && val == 2, |d| {
-                    d.bg(theme::wash_rgba(theme::danger()))
-                        .text_color(rgb(theme::danger_text()))
-                        .font_weight(FontWeight::MEDIUM)
+                    d.bg(if r.edge_style == crate::design::EdgeStyle::SolidFill {
+                        rgb(theme::danger_wash())
+                    } else {
+                        theme::wash_rgba(theme::danger())
+                    })
+                    .text_color(rgb(theme::danger_text()))
+                    .font_weight(FontWeight::MEDIUM)
                 })
                 .when(!active, |d| {
                     d.text_color(rgb(theme::muted()))
@@ -340,7 +365,11 @@ pub fn summary_bar(active: usize, on_reset: impl Fn(&gpui::ClickEvent, &mut gpui
             .px(u(12.))
             .py(u(8.))
             .rounded(u(r.radii.ctrl))
-            .bg(theme::wash_rgba(theme::accent()))
+            .bg(if r.edge_style == crate::design::EdgeStyle::SolidFill {
+                rgb(theme::wash())
+            } else {
+                theme::wash_rgba(theme::accent())
+            })
             .flex()
             .items_center()
             .justify_between()
@@ -384,6 +413,12 @@ mod tests {
     #[test]
     fn changed_counts_length_mismatches_and_ignores_groups() {
         let defaults = vec![json!({"type":"checkbox","state":false})];
+        let mut live = HashMap::new();
+        live.insert((0, None), String::new());
+        let null_text = vec![json!({"type":"text","state":null})];
+        assert_eq!(changed_with_inputs(&null_text, &null_text, &live), 0);
+        let missing_text = vec![json!({"type":"text"})];
+        assert_eq!(changed_with_inputs(&missing_text, &missing_text, &live), 0);
         let longer = vec![
             json!({"type":"checkbox","state":false}),
             json!({"type":"tristate","state":1}),

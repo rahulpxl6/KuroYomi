@@ -199,7 +199,7 @@ impl Settings {
                                     .text_color(rgb(fg))
                                     .hover(move |s| s.bg(rgb(ui::hover_solid(fill, fg))).text_color(rgb(fg)))
                             })
-                            .rounded(u(4.))
+                            .rounded(u(r_design.radii.badge))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -219,7 +219,6 @@ impl Settings {
                                         gpui::svg()
                                             .path("icons/close.svg")
                                             .flex_none()
-                                            .text_color(rgb(t.muted))
                                             .size(u(11.)),
                                     )
                                 }
@@ -368,10 +367,11 @@ impl Settings {
                                     d.child(
                                         div()
                                             .size(u(9.))
-                                            .rounded(u(2.5))
+                                            .rounded(u(if r_design.radius_scale == 0.0 { 0. } else { 2.5 * r_design.radius_scale }))
                                             .bg(rgb(c))
-                                            .border_1()
-                                            .border_color(rgb(theme::line())),
+                                            .when(r_design.edge_style != design::EdgeStyle::SolidFill, |d| {
+                                                d.border_1().border_color(rgb(theme::line()))
+                                            }),
                                     )
                                 })
                                 .child(lbl),
@@ -495,6 +495,8 @@ impl Settings {
             .map(|(slot, (key, name, default))| {
                 let current = prefs.fonts.get(key).cloned();
                 let open = self.font_open == Some(slot);
+                let font_btn_r = r_design.radii.btn;
+                let font_pill_r = r_design.radii.pill;
                 let list = open.then(|| {
                     let lead = usize::from(self.font_search.read(cx).text.trim().is_empty());
                     let rows = uniform_list(
@@ -504,7 +506,7 @@ impl Settings {
                             let current = this.store.read(cx).prefs().fonts.get(key).cloned();
                             range
                                 .map(|ix| {
-                                    let row = div().id(("font", ix)).w_full().h(u(34.)).px(u(12.)).rounded(u(6.)).flex().items_center().gap_3();
+                                    let row = div().id(("font", ix)).w_full().h(u(34.)).px(u(12.)).rounded(u(font_btn_r)).flex().items_center().gap_3();
                                     let pick = |row: Stateful<gpui::Div>, on: bool| {
                                         row.cursor_pointer()
                                             .when(on, |d| d.bg(rgb(theme::hover())).font_weight(FontWeight::SEMIBOLD))
@@ -533,7 +535,7 @@ impl Settings {
                                                     .id(("font-download", ix))
                                                     .flex_none()
                                                     .size(u(26.))
-                                                    .rounded(u(13.))
+                                                    .rounded(u(font_pill_r))
                                                     .flex()
                                                     .items_center()
                                                     .justify_center()
@@ -563,9 +565,10 @@ impl Settings {
                                 .w_full()
                                 .h(u(280.))
                                 .p(u(6.))
-                                .rounded(u(10.))
-                                .border_1()
-                                .border_color(rgb(theme::line()))
+                                .rounded(u(r_design.radii.ctrl))
+                                .when(r_design.edge_style != design::EdgeStyle::SolidFill, |d| {
+                                    d.border_1().border_color(rgb(theme::line()))
+                                })
                                 .child(rows)
                                 .child(crate::scrollbar("settings-fonts", self.font_scroll.clone())),
                         )
@@ -604,6 +607,7 @@ impl Settings {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .gap_4()
                             .child(label(format!("{name} font"), ""))
@@ -687,10 +691,11 @@ impl Settings {
         let studio_hero = div()
             .w_full()
             .p(u(16.))
-            .rounded(u(ui::CARD_RADIUS))
+            .rounded(u(r_design.radii.card))
             .bg(rgb(theme::bg()))
-            .border_1()
-            .border_color(rgb(theme::line()))
+            .when(r_design.edge_style != design::EdgeStyle::SolidFill, |d| {
+                d.border_1().border_color(rgb(theme::line()))
+            })
             .flex()
             .flex_wrap()
             .items_center()
@@ -706,10 +711,11 @@ impl Settings {
                     .child(
                         div()
                             .size(u(96.))
-                            .rounded(u(20.))
+                            .rounded(u(if r_design.radius_scale == 0.0 { 0. } else { 20. * r_design.radius_scale }))
                             .bg(rgb(theme::surface()))
-                            .border_1()
-                            .border_color(rgb(theme::rule()))
+                            .when(r_design.edge_style != design::EdgeStyle::SolidFill, |d| {
+                                d.border_1().border_color(rgb(theme::rule()))
+                            })
                             .flex()
                             .items_center()
                             .justify_center()
@@ -757,10 +763,11 @@ impl Settings {
                                         div()
                                             .px(u(8.))
                                             .py(u(4.))
-                                            .rounded(u(8.))
+                                            .rounded(u(r_design.radii.ctrl))
                                             .bg(rgb(theme::surface()))
-                                            .border_1()
-                                            .border_color(rgb(theme::rule()))
+                                            .when(r_design.edge_style != design::EdgeStyle::SolidFill, |d| {
+                                                d.border_1().border_color(rgb(theme::rule()))
+                                            })
                                             .flex()
                                             .items_center()
                                             .gap(u(6.))
@@ -772,10 +779,11 @@ impl Settings {
                                         div()
                                             .px(u(8.))
                                             .py(u(4.))
-                                            .rounded(u(8.))
+                                            .rounded(u(r_design.radii.ctrl))
                                             .bg(rgb(theme::surface()))
-                                            .border_1()
-                                            .border_color(rgb(theme::rule()))
+                                            .when(r_design.edge_style != design::EdgeStyle::SolidFill, |d| {
+                                                d.border_1().border_color(rgb(theme::rule()))
+                                            })
                                             .flex()
                                             .items_center()
                                             .gap(u(5.))
@@ -899,9 +907,10 @@ impl Settings {
                 let preview_el = if pstyle == crate::app_icon::IconStyle::GlyphOnly {
                     div()
                         .size(u(76.))
-                        .rounded(u(16.))
-                        .border_1()
-                        .border_color(rgb(theme::line()))
+                        .rounded(u(if r_design.radius_scale == 0.0 { 0. } else { 16. * r_design.radius_scale }))
+                        .when(r_design.edge_style != design::EdgeStyle::SolidFill, |d| {
+                            d.border_1().border_color(rgb(theme::line()))
+                        })
                         .bg(rgb(theme::surface()))
                         .flex()
                         .items_center()
@@ -1074,22 +1083,24 @@ impl Settings {
         let icon_color_row = row(
             "Icon accent colour",
             icon_color_note,
-            choice_group(vec![
-                choice_item("icon-col-violet", "Signature Violet", icon_fixed)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.app_icon_fixed_accent = true));
-                        cx.emit(SettingsEvent::ApplyAppIcon);
-                        cx.refresh_windows();
-                    }))
-                    .into_any_element(),
-                choice_item("icon-col-app", "Follow app accent", !icon_fixed)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.app_icon_fixed_accent = false));
-                        cx.emit(SettingsEvent::ApplyAppIcon);
-                        cx.refresh_windows();
-                    }))
-                    .into_any_element(),
-            ]),
+            div()
+                .when(active_is_violet, |d| d.opacity(0.6))
+                .child(choice_group(vec![
+                    choice_item("icon-col-violet", "Signature Violet", icon_fixed)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.app_icon_fixed_accent = true));
+                            cx.emit(SettingsEvent::ApplyAppIcon);
+                            cx.refresh_windows();
+                        }))
+                        .into_any_element(),
+                    choice_item("icon-col-app", "Follow app accent", !icon_fixed)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.app_icon_fixed_accent = false));
+                            cx.emit(SettingsEvent::ApplyAppIcon);
+                            cx.refresh_windows();
+                        }))
+                        .into_any_element(),
+                ])),
         );
 
         let design_spec = design::current();

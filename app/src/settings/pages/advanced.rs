@@ -60,7 +60,7 @@ impl Settings {
                         .child(ui::action_button_compact("doh-apply-btn", "Apply", ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| this.apply_doh_network(cx)))),
                 )
                 .when(insecure_http_url(&self.doh_url_input.read(cx).text), |d| {
-                    d.child(warn_line("Warning: plain http:// DoH sends DNS queries unencrypted. Use https://."))
+                    d.child(warn_line("Warning: custom DoH requires https://. Plain http:// URLs are ignored and fall back to the OS resolver."))
                 })
             })
             .when(!self.doh_note.is_empty(), |d| d.child(note_line(&self.doh_note)));

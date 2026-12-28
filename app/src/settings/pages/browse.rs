@@ -85,6 +85,7 @@ impl Settings {
                             .rounded(u(r_tr.radii.ctrl))
                             .bg(rgb(theme::bg())),
                         &r_tr,
+                        r_tr.radii.ctrl,
                     )
                         .flex()
                         .items_center()

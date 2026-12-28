@@ -121,25 +121,36 @@ impl Reader {
                 let preview_card = |id: &'static str, caption: &'static str, idx: usize, open_end: bool, this: &Self| {
                     let title = this.chapters.get(idx).and_then(|c| c["name"].as_str()).unwrap_or("Chapter").to_string();
                     let pic = this.adj_previews.get(&idx).cloned();
-                    div()
-                        .id(id)
-                        .w(crate::u(200.))
-                        .p(crate::u(10.))
-                        .rounded(crate::u(12.))
-                        .bg(rgb(theme::surface()))
-                        .border_1()
-                        .border_color(rgb(theme::line()))
-                        .flex()
-                        .items_center()
-                        .gap(crate::u(10.))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(rgb(theme::hover())).border_color(theme::rim_strong()))
+                    let r_pv = crate::design::resolved();
+                    let pv_solid = r_pv.edge_style == crate::design::EdgeStyle::SolidFill;
+                    crate::ui::apply_surface_rim(
+                        div()
+                            .id(id)
+                            .w(crate::u(200.))
+                            .p(crate::u(10.))
+                            .rounded(crate::u(r_pv.radii.card))
+                            .bg(rgb(theme::surface()))
+                            .flex()
+                            .items_center()
+                            .gap(crate::u(10.))
+                            .cursor_pointer()
+                            .hover(move |s| {
+                                let s = s.bg(rgb(theme::hover()));
+                                if !pv_solid {
+                                    s.border_color(theme::rim_strong())
+                                } else {
+                                    s
+                                }
+                            }),
+                        &r_pv,
+                        r_pv.radii.card,
+                    )
                         .child(
                             div()
                                 .flex_none()
                                 .w(crate::u(46.))
                                 .h(crate::u(66.))
-                                .rounded(crate::u(6.))
+                                .rounded(crate::u(r_pv.radii.badge))
                                 .overflow_hidden()
                                 .bg(rgb(theme::bg()))
                                 .flex()
@@ -293,14 +304,16 @@ impl Reader {
                                 })
                                 .when(failed, |d| {
                                     let retry_id = SharedString::from(format!("retry-{page_ix}-{n}"));
+                                    let r_rt = crate::design::resolved();
                                     d.child(
                                         div()
                                             .id(retry_id)
                                             .h(crate::u(crate::ui::PILL_H))
                                             .px(crate::u(20.))
-                                            .rounded(crate::u(crate::ui::PILL_H / 2.))
-                                            .border_1()
-                                            .border_color(rgb(theme::line()))
+                                            .rounded(crate::u(r_rt.radii.pill))
+                                            .when(r_rt.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                                                d.border_1().border_color(rgb(theme::line()))
+                                            })
                                             .text_color(rgb(theme::text()))
                                             .flex()
                                             .items_center()
@@ -884,28 +897,38 @@ impl Render for Reader {
                 let title = self.chapters.get(ti).and_then(|c| c["name"].as_str()).unwrap_or("Chapter").to_string();
                 let pic = self.adj_previews.get(&ti).cloned();
                 let caption = if at_end { "NEXT CHAPTER" } else { "PREVIOUS CHAPTER" };
+                let r_pt = crate::design::resolved();
+                let pt_solid = r_pt.edge_style == crate::design::EdgeStyle::SolidFill;
                 root = root.child(
-                    div()
-                        .id("paged-transition")
-                        .absolute()
-                        .right(crate::u(24.))
-                        .bottom(crate::u(if self.chrome { 132. } else { 24. }))
-                        .p(crate::u(8.))
-                        .rounded(crate::u(12.))
-                        .bg(theme::with_alpha(theme::surface(), 0xE6))
-                        .border_1()
-                        .border_color(rgb(theme::line()))
-                        .flex()
-                        .items_center()
-                        .gap(crate::u(10.))
-                        .cursor_pointer()
-                        .hover(|s| s.border_color(theme::rim_strong()))
+                    crate::ui::apply_surface_rim(
+                        div()
+                            .id("paged-transition")
+                                .absolute()
+                                .right(crate::u(24.))
+                                .bottom(crate::u(if self.chrome { 132. } else { 24. }))
+                                .p(crate::u(8.))
+                                .rounded(crate::u(r_pt.radii.card))
+                                .bg(theme::with_alpha(theme::surface(), 0xE6))
+                                .flex()
+                                .items_center()
+                                .gap(crate::u(10.))
+                                .cursor_pointer()
+                                .hover(move |s| {
+                                    if !pt_solid {
+                                        s.border_color(theme::rim_strong())
+                                    } else {
+                                        s
+                                    }
+                                }),
+                            &r_pt,
+                            r_pt.radii.card,
+                        )
                         .child(
                             div()
                                 .flex_none()
                                 .w(crate::u(34.))
                                 .h(crate::u(50.))
-                                .rounded(crate::u(5.))
+                                .rounded(crate::u(r_pt.radii.badge))
                                 .overflow_hidden()
                                 .bg(rgb(theme::bg()))
                                 .flex()

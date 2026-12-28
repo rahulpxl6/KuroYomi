@@ -1046,15 +1046,21 @@ fn is_disallowed_preset_char(c: char) -> bool {
         || matches!(
             c,
             '\u{00AD}'
+                | '\u{034F}'
                 | '\u{061C}'
+                | '\u{115F}'..='\u{1160}'
                 | '\u{180E}'
-                | '\u{200B}'
+                | '\u{200B}'..='\u{200D}'
                 | '\u{200E}'..='\u{200F}'
+                | '\u{2028}'..='\u{2029}'
                 | '\u{202A}'..='\u{202E}'
-                | '\u{2060}'..='\u{2069}'
-                | '\u{FEFF}'
+                | '\u{2060}'..='\u{206F}'
                 | '\u{2800}'
                 | '\u{3164}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{E0000}'..='\u{E007F}'
         )
 }
 
@@ -1158,7 +1164,7 @@ pub fn builtin_presets() -> Vec<DesignPreset> {
         make_builtin_preset(
             "soft_pill",
             "Soft Pill",
-            "Classic rounded 12/999px Nano-style pills across buttons, inputs, and badges.",
+            "Classic rounded 12/999px pill styling across buttons, inputs, and badges.",
             DesignSpec {
                 edge_style: EdgeStyle::PureWash,
                 families: FamilyVariants {

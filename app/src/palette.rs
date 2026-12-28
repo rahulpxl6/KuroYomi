@@ -60,7 +60,9 @@ const PALETTE_ROW_H_LOGICAL: f32 = 36.;
 const PALETTE_LIST_PAD_LOGICAL: f32 = 6.;
 
 fn palette_chrome_h_logical(box_w_logical: f32) -> f32 {
-    if box_w_logical < 230. {
+    if box_w_logical < 200. {
+        240.
+    } else if box_w_logical < 230. {
         204.
     } else if box_w_logical < 310. {
         166.
@@ -95,7 +97,7 @@ fn palette_layout(vp_w: f32, vp_h: f32, zoom: f32) -> PaletteLayout {
     let pad_x = (16. * z).min(vp_w * 0.05);
     let pad_bottom = (16. * z).min(vp_h * 0.06);
     let pad_top = (vp_h * 0.12).clamp((16. * z).min(vp_h * 0.1), 110. * z);
-    let rise_px = (12. * z).min((vp_h - pad_top - pad_bottom - 140.).max(0.) * 0.25);
+    let rise_px = (12. * z).min((vp_h - pad_top - pad_bottom - 140. * z).max(0.) * 0.25);
     let avail_h = (vp_h - pad_top - pad_bottom - rise_px).max(1.);
     let box_max_h = avail_h.min(520. * z);
     let box_w = (vp_w - pad_x * 2.).max(1.).min(620. * z);
