@@ -85,7 +85,6 @@ impl Library {
             let mut skipped = 0usize;
             let mut missing = 0usize;
             for (idx, q) in entries.into_iter().enumerate() {
-                let ql = q.to_lowercase();
                 enum LocalHit {
                     Visible(bool, String, String, String, String),
                     Hidden,
@@ -100,7 +99,9 @@ impl Library {
                             let disp = store.display_title(&s.source, s.url(), s.title());
                             let url_eq = s.url().eq_ignore_ascii_case(&q);
                             let full_url_eq = q.to_lowercase().ends_with(&s.url().to_lowercase()) && !s.url().is_empty() && s.url().len() > 3;
-                            let title_eq = s.title().to_lowercase() == ql || disp.to_lowercase() == ql;
+                            let title_eq = !tk.is_empty()
+                                && (crate::store::Series::title_key(s.title()) == tk
+                                    || crate::store::Series::title_key(disp) == tk);
                             if !(url_eq || full_url_eq || title_eq) {
                                 return None;
                             }
@@ -400,7 +401,7 @@ impl Library {
                 this.panels.day = None;
                 cx.notify();
             }));
-        let date = crate::manga::ymd(start * DAY);
+        let date = crate::manga::ymd_utc(start * DAY);
         let months = ["January", "February", "March", "April", "May", "June", "July", "August",
             "September", "October", "November", "December"];
         let (year_str, month_idx) = parse_ymd_year_month(&date);

@@ -18,66 +18,128 @@ pub struct Block {
     pub links: Vec<(Range<usize>, String)>,
 }
 
+/// True for clickable HTTP(S) URLs (case-insensitive scheme, non-empty host).
+fn is_http_url(url: &str) -> bool {
+    let low = url.to_ascii_lowercase();
+    if let Some(rest) = low.strip_prefix("https://").or_else(|| low.strip_prefix("http://")) {
+        !rest.trim().is_empty() && !rest.starts_with('/')
+    } else {
+        false
+    }
+}
+
+/// Attempts to decode a single HTML entity starting at `s` (`&...;`).
+/// Returns `(decoded_char_or_str, bytes_consumed)` without double-unescaping.
+/// Rejects leading `+` signs and C0/DEL control chars (except allowed whitespace when `allow_ws_ctrl` is true).
+fn decode_entity_at(s: &str, allow_ws_ctrl: bool) -> Option<(&'static str, Option<char>, usize)> {
+    let after = s.strip_prefix('&')?;
+    let semi = after.find(';').filter(|&p| p > 0 && p <= 16)?;
+    let ent = &after[..semi];
+    if ent.chars().any(|c| c.is_whitespace() || c == '&') {
+        return None;
+    }
+    let used = 1 + semi + 1;
+    let valid_cp = |cp: u32| -> Option<char> {
+        if allow_ws_ctrl {
+            if (cp < 0x20 && !matches!(cp, 0x09 | 0x0A | 0x0D)) || cp == 0x7F {
+                return None;
+            }
+        } else if cp == 0 {
+            return None;
+        }
+        char::from_u32(cp)
+    };
+    if let Some(hex) = ent.strip_prefix("#x").or_else(|| ent.strip_prefix("#X")) {
+        if !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            let cp = u32::from_str_radix(hex, 16).ok()?;
+            return valid_cp(cp).map(|ch| ("", Some(ch), used));
+        }
+        return None;
+    }
+    if let Some(dec) = ent.strip_prefix('#') {
+        if !dec.is_empty() && dec.bytes().all(|b| b.is_ascii_digit()) {
+            let cp = dec.parse::<u32>().ok()?;
+            return valid_cp(cp).map(|ch| ("", Some(ch), used));
+        }
+        return None;
+    }
+    let named = match ent {
+        "amp" => "&",
+        "lt" => "<",
+        "gt" => ">",
+        "quot" => "\"",
+        "apos" => "'",
+        "nbsp" => " ",
+        "ensp" => "\u{2002}",
+        "emsp" => "\u{2003}",
+        "thinsp" => "\u{2009}",
+        "zwj" => "\u{200D}",
+        "zwnj" => "\u{200C}",
+        "lrm" => "\u{200E}",
+        "rlm" => "\u{200F}",
+        "ndash" => "\u{2013}",
+        "mdash" => "\u{2014}",
+        "hellip" => "\u{2026}",
+        "lsquo" => "\u{2018}",
+        "rsquo" => "\u{2019}",
+        "ldquo" => "\u{201C}",
+        "rdquo" => "\u{201D}",
+        "copy" => "\u{00A9}",
+        "reg" => "\u{00AE}",
+        "trade" => "\u{2122}",
+        "times" => "\u{00D7}",
+        "minus" => "\u{2212}",
+        "middot" => "\u{00B7}",
+        "bull" => "\u{2022}",
+        "deg" => "\u{00B0}",
+        "plusmn" => "\u{00B1}",
+        "frac12" => "\u{00BD}",
+        "frac14" => "\u{00BC}",
+        "euro" => "\u{20AC}",
+        "yen" => "\u{00A5}",
+        "pound" => "\u{00A3}",
+        "sect" => "\u{00A7}",
+        "para" => "\u{00B6}",
+        "laquo" => "\u{00AB}",
+        "raquo" => "\u{00BB}",
+        "prime" => "\u{2032}",
+        "Prime" => "\u{2033}",
+        "szlig" => "\u{00DF}",
+        "eacute" => "\u{00E9}",
+        "Eacute" => "\u{00C9}",
+        _ => return None,
+    };
+    Some((named, None, used))
+}
+
 /// Single-pass HTML entity decoder (avoids double-unescaping like `&amp;lt;` -> `<`).
-fn decode_entities(src: &str) -> String {
+fn decode_entities(src: &str, strip_ctrl: bool) -> String {
     if !src.contains('&') {
-        return src.to_string();
+        return if strip_ctrl {
+            src.chars().filter(|c| !c.is_control()).collect()
+        } else {
+            src.to_string()
+        };
     }
     let mut out = String::with_capacity(src.len());
     let mut i = 0;
     while i < src.len() {
         let rest = &src[i..];
-        if let Some(after) = rest.strip_prefix('&')
-            && let Some(semi) = after.find(';').filter(|&p| p > 0 && p <= 12)
-        {
-            let ent = &after[..semi];
-            if !ent.chars().any(|c| c.is_whitespace() || c == '&') {
-                let decoded = if let Some(hex) = ent.strip_prefix("#x").or_else(|| ent.strip_prefix("#X")) {
-                    u32::from_str_radix(hex, 16)
-                        .ok()
-                        .filter(|&cp| cp > 0)
-                        .and_then(char::from_u32)
-                        .map(|c| c.to_string())
-                } else if let Some(dec) = ent.strip_prefix('#') {
-                    dec.parse::<u32>()
-                        .ok()
-                        .filter(|&cp| cp > 0)
-                        .and_then(char::from_u32)
-                        .map(|c| c.to_string())
-                } else {
-                    match ent.to_ascii_lowercase().as_str() {
-                        "amp" => Some("&".to_string()),
-                        "lt" => Some("<".to_string()),
-                        "gt" => Some(">".to_string()),
-                        "quot" => Some("\"".to_string()),
-                        "apos" => Some("'".to_string()),
-                        "nbsp" => Some(" ".to_string()),
-                        "ndash" => Some("\u{2013}".to_string()),
-                        "mdash" => Some("\u{2014}".to_string()),
-                        "hellip" => Some("\u{2026}".to_string()),
-                        "lsquo" => Some("\u{2018}".to_string()),
-                        "rsquo" => Some("\u{2019}".to_string()),
-                        "ldquo" => Some("\u{201C}".to_string()),
-                        "rdquo" => Some("\u{201D}".to_string()),
-                        "copy" => Some("\u{00A9}".to_string()),
-                        "reg" => Some("\u{00AE}".to_string()),
-                        "trade" => Some("\u{2122}".to_string()),
-                        "times" => Some("\u{00D7}".to_string()),
-                        "minus" => Some("\u{2212}".to_string()),
-                        "middot" => Some("\u{00B7}".to_string()),
-                        "bull" => Some("\u{2022}".to_string()),
-                        _ => None,
-                    }
-                };
-                if let Some(ch) = decoded {
-                    out.push_str(&ch);
-                    i += 1 + semi + 1;
-                    continue;
+        if let Some((s, ch, used)) = decode_entity_at(rest, !strip_ctrl) {
+            if let Some(c) = ch {
+                if !strip_ctrl || !c.is_control() {
+                    out.push(c);
                 }
+            } else {
+                out.push_str(s);
             }
+            i += used;
+            continue;
         }
         let c = rest.chars().next().unwrap();
-        out.push(c);
+        if !strip_ctrl || !c.is_control() {
+            out.push(c);
+        }
         i += c.len_utf8();
     }
     out
@@ -112,8 +174,72 @@ fn escape_unbalanced_parens(url: &str) -> String {
     out
 }
 
+/// Quote-aware scan for the closing `>` of an HTML tag so `>` inside quoted attribute values
+/// (e.g. `<a title="x>y" href="https://z.test">`) never truncates the tag.
+fn find_tag_end(after: &str) -> Option<usize> {
+    let bytes = after.as_bytes();
+    let mut i = 0;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+            }
+        } else if b == b'"' || b == b'\'' {
+            quote = Some(b);
+        } else if b == b'>' {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Checks whether a tag ends with `/` outside quotes and not as part of an unquoted attr value.
+fn is_self_closing_tag(tag: &str) -> bool {
+    let trimmed = tag.trim_end();
+    if !trimmed.ends_with('/') {
+        return false;
+    }
+    let bytes = trimmed.as_bytes();
+    let mut i = 0;
+    let mut quote: Option<u8> = None;
+    let mut last_was_unquoted_value = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' || b == b'\'' {
+            quote = Some(b);
+            last_was_unquoted_value = false;
+            i += 1;
+            continue;
+        }
+        if b == b'=' {
+            i += 1;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            last_was_unquoted_value = i < bytes.len() && !matches!(bytes[i], b'"' | b'\'');
+            continue;
+        }
+        if b.is_ascii_whitespace() {
+            last_was_unquoted_value = false;
+        }
+        i += 1;
+    }
+    !last_was_unquoted_value
+}
+
 /// Extracts an exact HTML attribute value (case-insensitive name match, never matching `data-href=`),
-/// supporting spaces around `=` and quoted or unquoted values.
+/// supporting spaces around `=` and quoted or unquoted values. Leaves HTML entities intact so
+/// `inline_span` decodes them once without double-unescaping or breaking Markdown delimiters.
 fn extract_attr(tag: &str, attr_name: &str) -> Option<String> {
     let bytes = tag.as_bytes();
     let mut i = 0;
@@ -162,9 +288,30 @@ fn extract_attr(tag: &str, attr_name: &str) -> Option<String> {
             }
         }
         if name.eq_ignore_ascii_case(attr_name) {
-            let v = value?.trim();
-            return (!v.is_empty()).then(|| escape_unbalanced_parens(&decode_entities(v)));
+            let cleaned: String = value?.chars().filter(|c| !c.is_control()).collect();
+            let v = cleaned.trim();
+            return (!v.is_empty()).then(|| escape_unbalanced_parens(v));
         }
+    }
+    None
+}
+
+/// Finds the end offset (right after `>`) of a matching closing tag such as `</script>` or `</style>`.
+fn find_raw_tag_close(s: &str, name: &str) -> Option<usize> {
+    let low = s.to_ascii_lowercase();
+    let needle = format!("</{name}");
+    let mut from = 0;
+    while let Some(rel) = low[from..].find(&needle) {
+        let start = from + rel;
+        let after = start + needle.len();
+        let rest = &s[after..];
+        let trimmed = rest.trim_start();
+        if let Some(gt) = trimmed.find('>')
+            && trimmed[..gt].bytes().all(|b| b.is_ascii_whitespace())
+        {
+            return Some(after + (rest.len() - trimmed.len()) + gt + 1);
+        }
+        from = after;
     }
     None
 }
@@ -172,7 +319,9 @@ fn extract_attr(tag: &str, attr_name: &str) -> Option<String> {
 /// Closes any currently open `<a>` span cleanly (removing empty `[` stubs if there was no text).
 fn close_link(out: &mut String, entry: Option<(String, usize)>) {
     if let Some((url, open_pos)) = entry {
-        if out.len() <= open_pos + 1 || out[open_pos + 1..].trim().is_empty() {
+        let inner = &out[open_pos + 1..];
+        let trimmed = inner.trim_matches(|c: char| c.is_whitespace() || c == '*');
+        if out.len() <= open_pos + 1 || trimmed.is_empty() {
             out.truncate(open_pos);
         } else {
             out.push_str("](");
@@ -182,96 +331,284 @@ fn close_link(out: &mut String, entry: Option<(String, usize)>) {
     }
 }
 
-/// Emits a line break while splitting any open `<a>` across lines so inline links stay valid.
-fn push_break(out: &mut String, prefix: &str, href: &mut [Option<(String, usize)>]) {
-    if let Some(last) = href.last_mut()
-        && let Some((url, _)) = last.clone()
-    {
-        close_link(out, last.take());
-        out.push('\n');
-        out.push_str(prefix);
-        let pos = out.len();
-        out.push('[');
-        *last = Some((url, pos));
-        return;
+/// Emits a line break while closing and reopening active `<a>`, `<i>`, and `<b>` spans so
+/// multi-line formatted anchors and paragraphs stay valid across `md.lines()`.
+fn push_break(
+    out: &mut String,
+    prefix: &str,
+    href: &mut Option<(String, usize)>,
+    bold_active: bool,
+    italic_active: &mut bool,
+) {
+    let saved_url = href.take().map(|entry| {
+        let url = entry.0.clone();
+        close_link(out, Some(entry));
+        url
+    });
+    if *italic_active {
+        out.push('*');
+        *italic_active = false;
+    }
+    if bold_active {
+        out.push_str("**");
     }
     out.push('\n');
     out.push_str(prefix);
+    if bold_active {
+        out.push_str("**");
+    }
+    if let Some(url) = saved_url {
+        let pos = out.len();
+        out.push('[');
+        *href = Some((url, pos));
+    }
 }
 
-/// Turns HTML into the bit of Markdown `parse` reads, and decodes entities in a single pass.
+/// Escapes `]` inside HTML anchor text so literal `foo](bar)` never splits an emitted Markdown link.
+fn push_html_text(
+    out: &mut String,
+    chunk: &str,
+    in_link: bool,
+    italic_pending: &mut bool,
+    italic_active: &mut bool,
+) {
+    if chunk.is_empty() {
+        return;
+    }
+    let mut rest = chunk;
+    if *italic_pending {
+        let lead_end = rest.find(|c: char| !c.is_whitespace()).unwrap_or(rest.len());
+        if lead_end > 0 {
+            out.push_str(&rest[..lead_end]);
+            rest = &rest[lead_end..];
+        }
+        if !rest.is_empty() {
+            if out.ends_with('*') && !out.ends_with("**") {
+                out.pop();
+            } else {
+                out.push('*');
+            }
+            *italic_pending = false;
+            *italic_active = true;
+        } else {
+            return;
+        }
+    }
+    if in_link && rest.contains(']') {
+        out.push_str(&rest.replace(']', "&#93;"));
+    } else {
+        out.push_str(rest);
+    }
+}
+
+/// Turns HTML into the bit of Markdown `parse` reads, leaving entities intact so `inline_span`
+/// decodes them once without double-unescaping or Markdown syntax injection.
 fn html_to_markdown(src: &str) -> String {
     let mut out = String::new();
-    let mut href: Vec<Option<(String, usize)>> = vec![];
+    let mut href: Option<(String, usize)> = None;
+    let mut bold_depth = 0usize;
+    let mut italic_depth = 0usize;
+    let mut italic_active = false;
+    let mut italic_pending = false;
     let mut rest = src;
     while let Some(start) = rest.find('<') {
-        out.push_str(&decode_entities(&rest[..start]));
+        push_html_text(&mut out, &rest[..start], href.is_some(), &mut italic_pending, &mut italic_active);
         let after = &rest[start + 1..];
-        // Skip HTML comments (`<!-- ... -->`) even when they contain `>` characters.
+        // Skip HTML comments (`<!-- ... -->`) including HTML5 abrupt-closing `<!-->` / `<!--->`.
         if let Some(comment) = after.strip_prefix("!--") {
-            if let Some(end) = comment.find("-->") {
-                rest = &comment[end + 3..];
+            if let Some(tail) = comment.strip_prefix('>') {
+                rest = tail;
+                continue;
+            }
+            if let Some(tail) = comment.strip_prefix("->") {
+                rest = tail;
+                continue;
+            }
+            let end_a = comment.find("-->").map(|i| (i, 3));
+            let end_b = comment.find("--!>").map(|i| (i, 4));
+            let end = match (end_a, end_b) {
+                (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),
+                (a, b) => a.or(b),
+            };
+            if let Some((i, len)) = end {
+                rest = &comment[i + len..];
                 continue;
             }
             rest = "";
             break;
         }
         let is_tag = after.starts_with(|c: char| c.is_ascii_alphabetic() || c == '/' || c == '!');
-        let Some(end) = after.find('>').filter(|_| is_tag) else {
-            out.push('<');
+        let Some(end) = find_tag_end(after).filter(|_| is_tag) else {
+            push_html_text(&mut out, "<", href.is_some(), &mut italic_pending, &mut italic_active);
             rest = after;
             continue;
         };
         let tag = &after[..end];
         let trimmed = tag.trim_start();
         let closing = trimmed.starts_with('/');
+        let self_closing = !closing && is_self_closing_tag(trimmed);
         let name = trimmed
             .trim_start_matches('/')
             .split(|c: char| c.is_whitespace() || c == '/')
             .next()
             .unwrap_or("")
             .to_ascii_lowercase();
+        let next_rest = &after[end + 1..];
         match (name.as_str(), closing) {
-            ("br" | "p" | "div" | "ul" | "ol" | "h1" | "h2" | "h3" | "h4", _) => push_break(&mut out, "", &mut href),
-            ("li", false) => push_break(&mut out, "- ", &mut href),
-            ("b" | "strong", _) => out.push_str("**"),
-            ("i" | "em", _) => out.push('*'),
-            ("a", false) => {
+            ("script" | "style", false) if !self_closing => {
+                rest = match find_raw_tag_close(next_rest, &name) {
+                    Some(skip) => &next_rest[skip..],
+                    None => "",
+                };
+                continue;
+            }
+            ("br", false)
+            | ("p" | "div" | "ul" | "ol" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "blockquote" | "hr" | "tr" | "section" | "article", _)
+            | ("li", true) => {
+                let reopen_italic = italic_depth > 0;
+                push_break(&mut out, "", &mut href, bold_depth > 0, &mut italic_active);
+                italic_pending = reopen_italic;
+            }
+            ("li", false) => {
+                let reopen_italic = italic_depth > 0;
+                push_break(&mut out, "- ", &mut href, bold_depth > 0, &mut italic_active);
+                italic_pending = reopen_italic;
+            }
+            ("b" | "strong", false) => {
+                if !self_closing {
+                    bold_depth += 1;
+                    if bold_depth == 1 {
+                        out.push_str("**");
+                    }
+                }
+            }
+            ("b" | "strong", true) => {
+                if bold_depth > 0 {
+                    bold_depth -= 1;
+                    if bold_depth == 0 {
+                        out.push_str("**");
+                    }
+                }
+            }
+            ("i" | "em", false) => {
+                if !self_closing {
+                    italic_depth += 1;
+                    if italic_depth == 1 {
+                        italic_pending = true;
+                    }
+                }
+            }
+            ("i" | "em", true) => {
+                if italic_depth > 0 {
+                    italic_depth -= 1;
+                    if italic_depth == 0 {
+                        if italic_active {
+                            out.push('*');
+                            italic_active = false;
+                        }
+                        italic_pending = false;
+                    }
+                }
+            }
+            ("a", false) if !self_closing => {
+                // HTML5 closes any currently open anchor when a new `<a>` starts (no nested anchors).
+                if let Some(prev) = href.take() {
+                    close_link(&mut out, Some(prev));
+                }
                 if let Some(url) = extract_attr(trimmed, "href") {
                     let pos = out.len();
                     out.push('[');
-                    href.push(Some((url, pos)));
-                } else {
-                    href.push(None);
+                    href = Some((url, pos));
                 }
             }
             ("a", true) => {
-                if let Some(entry) = href.pop() {
-                    close_link(&mut out, entry);
+                if let Some(entry) = href.take() {
+                    close_link(&mut out, Some(entry));
                 }
             }
             _ => {}
         }
-        rest = &after[end + 1..];
+        rest = next_rest;
     }
-    out.push_str(&decode_entities(rest));
-    while let Some(entry) = href.pop() {
-        close_link(&mut out, entry);
+    push_html_text(&mut out, rest, href.is_some(), &mut italic_pending, &mut italic_active);
+    if let Some(entry) = href.take() {
+        close_link(&mut out, Some(entry));
+    }
+    if italic_active {
+        out.push('*');
+    }
+    if bold_depth > 0 {
+        out.push_str("**");
     }
     out
 }
 
 fn looks_like_html(s: &str) -> bool {
-    let low = s.to_ascii_lowercase();
-    [
-        "<br", "<p", "<b>", "<b ", "<i>", "<i ", "<a ", "<a>", "<a\n", "<a\t", "<div", "<li", "<strong", "<em", "</",
-        "<!--",
-    ]
-    .iter()
-    .any(|t| low.contains(t))
+    if s.contains("<!--") {
+        return true;
+    }
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'<' {
+            let mut j = i + 1;
+            let closing = bytes.get(j) == Some(&b'/');
+            if closing {
+                j += 1;
+                if bytes.get(j).is_some_and(u8::is_ascii_alphabetic) {
+                    return true;
+                }
+                i += 1;
+                continue;
+            }
+            let name_start = j;
+            while j < bytes.len() && bytes[j].is_ascii_alphanumeric() {
+                j += 1;
+            }
+            if j > name_start {
+                let name = s[name_start..j].to_ascii_lowercase();
+                let next_ok = bytes
+                    .get(j)
+                    .is_some_and(|b| b.is_ascii_whitespace() || *b == b'/' || *b == b'>');
+                if next_ok
+                    && matches!(
+                        name.as_str(),
+                        "br" | "p"
+                            | "div"
+                            | "li"
+                            | "ul"
+                            | "ol"
+                            | "h1"
+                            | "h2"
+                            | "h3"
+                            | "h4"
+                            | "h5"
+                            | "h6"
+                            | "hr"
+                            | "tr"
+                            | "b"
+                            | "i"
+                            | "a"
+                            | "strong"
+                            | "em"
+                            | "script"
+                            | "style"
+                            | "blockquote"
+                            | "section"
+                            | "article"
+                    )
+                {
+                    return true;
+                }
+            }
+        }
+        i += 1;
+    }
+    false
 }
 
-/// Parses inline bold, italic, and backslash escapes without allowing nested links.
+/// Parses inline bold, italic, backslash escapes, and (optionally) links while decoding HTML
+/// entities directly into emitted literal text/URLs (never feeding decoded chars back into Markdown).
 fn inline_span(line: &str, b: &mut Block, allow_links: bool) {
     let (mut bold, mut italic): (Option<usize>, Option<usize>) = (None, None);
     let mut i = 0;
@@ -283,33 +620,57 @@ fn inline_span(line: &str, b: &mut Block, allow_links: bool) {
             i += 1 + c.len_utf8();
         } else if rest.starts_with("**") || rest.starts_with("__") {
             match bold.take() {
-                Some(s) => b.bold.push(s..b.text.len()),
+                Some(s) if s < b.text.len() => b.bold.push(s..b.text.len()),
+                Some(_) => {}
                 None => bold = Some(b.text.len()),
             }
             i += 2;
         } else if rest.starts_with('*') && (italic.is_some() || !rest[1..].starts_with(' ')) {
             match italic.take() {
-                Some(s) => b.italic.push(s..b.text.len()),
+                Some(s) if s < b.text.len() => b.italic.push(s..b.text.len()),
+                Some(_) => {}
                 None => italic = Some(b.text.len()),
             }
             i += 1;
-        } else if allow_links && let Some((text, url, used)) = link(rest) {
+        } else if allow_links && let Some((text, raw_url, used)) = link(rest) {
             let s = b.text.len();
             inline_span(text, b, false);
-            if b.text.len() > s {
-                b.links.push((s..b.text.len(), url.to_string()));
+            let url = escape_unbalanced_parens(&decode_entities(raw_url, true));
+            if b.text.len() > s && !url.trim().is_empty() {
+                b.links.push((s..b.text.len(), url));
             }
             i += used;
         } else if allow_links && (rest.starts_with("http://") || rest.starts_with("https://")) {
+            let scheme_len = if rest.starts_with("https://") { 8 } else { 7 };
             let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
-            let mut url = rest[..end].trim_end_matches(['.', ',', ';', ':', '!', '?', '\'', '"']);
-            while url.ends_with(')') && url.matches(')').count() > url.matches('(').count() {
-                url = &url[..url.len() - 1];
+            let mut url = rest[..end].trim_end_matches(['*', '_', '>', ']']);
+            loop {
+                let prev = url;
+                url = url.trim_end_matches(['.', ',', ';', ':', '!', '?', '\'', '"']);
+                while url.ends_with(')') && url.matches(')').count() > url.matches('(').count() {
+                    url = &url[..url.len() - 1];
+                }
+                if url == prev {
+                    break;
+                }
             }
-            let s = b.text.len();
-            b.text.push_str(url);
-            b.links.push((s..b.text.len(), url.to_string()));
-            i += url.len();
+            if url.len() > scheme_len {
+                let decoded = decode_entities(url, true);
+                let s = b.text.len();
+                b.text.push_str(&decoded);
+                b.links.push((s..b.text.len(), decoded));
+                i += url.len();
+            } else {
+                b.text.push_str(&rest[..scheme_len]);
+                i += scheme_len;
+            }
+        } else if let Some((named, ch, used)) = decode_entity_at(rest, true) {
+            if let Some(c) = ch {
+                b.text.push(c);
+            } else {
+                b.text.push_str(named);
+            }
+            i += used;
         } else {
             let c = rest.chars().next().unwrap();
             b.text.push(c);
@@ -330,19 +691,38 @@ fn inline(line: &str, b: &mut Block) {
     inline_span(line, b, true);
 }
 
-/// Returns (text, url, bytes used), keeping balanced parentheses inside URLs (e.g. Wikipedia links).
+/// Returns (text, url, bytes used), matching balanced `[...]` link text and balanced `(...)` URLs.
 fn link(s: &str) -> Option<(&str, &str, usize)> {
-    let close = s.strip_prefix('[')?.find("](")? + 1;
+    let tail0 = s.strip_prefix('[')?;
+    let mut bdepth = 0usize;
+    let mut close = None;
+    let bytes = tail0.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 1,
+            b'[' => bdepth += 1,
+            b']' if bdepth > 0 => bdepth -= 1,
+            b']' if bytes.get(i + 1) == Some(&b'(') => {
+                close = Some(1 + i);
+                break;
+            }
+            b']' => return None,
+            _ => {}
+        }
+        i += 1;
+    }
+    let close = close?;
     let url_start = close + 2;
     let tail = &s[url_start..];
     let mut depth = 0usize;
     let mut url_end = None;
-    for (i, c) in tail.char_indices() {
+    for (j, c) in tail.char_indices() {
         match c {
             '(' => depth += 1,
             ')' if depth > 0 => depth -= 1,
             ')' => {
-                url_end = Some(url_start + i);
+                url_end = Some(url_start + j);
                 break;
             }
             _ => {}
@@ -372,7 +752,7 @@ pub fn parse(src: &str) -> Vec<Block> {
     let md = if looks_like_html(src) {
         html_to_markdown(src)
     } else {
-        decode_entities(&src.replace("\r\n", "\n"))
+        src.replace("\r\n", "\n")
     };
     let mut blocks = vec![];
     let mut gap = false;
@@ -394,12 +774,12 @@ pub fn parse(src: &str) -> Vec<Block> {
         };
         let mut b = Block { bullet, gap, ..Default::default() };
         inline(body, &mut b);
-        if heading {
+        if heading && !b.text.is_empty() {
             b.bold.push(0..b.text.len());
         }
-        gap = false;
         if !b.text.trim().is_empty() {
             blocks.push(b);
+            gap = false;
         }
     }
     blocks
@@ -407,10 +787,21 @@ pub fn parse(src: &str) -> Vec<Block> {
 
 /// GPUI wants highlight ranges in order and not overlapping, so split at every edge.
 fn highlights(b: &Block) -> Vec<(Range<usize>, HighlightStyle)> {
-    let mut edges: Vec<usize> = b.bold.iter().chain(b.italic.iter()).chain(b.links.iter().map(|l| &l.0)).flat_map(|r| [r.start, r.end]).collect();
+    let mut edges: Vec<usize> = b
+        .bold
+        .iter()
+        .chain(b.italic.iter())
+        .chain(b.links.iter().filter(|l| is_http_url(&l.1)).map(|l| &l.0))
+        .flat_map(|r| [r.start, r.end])
+        .collect();
     edges.sort();
     edges.dedup();
-    let link_ranges: Vec<Range<usize>> = b.links.iter().map(|l| l.0.clone()).collect();
+    let link_ranges: Vec<Range<usize>> = b
+        .links
+        .iter()
+        .filter(|l| is_http_url(&l.1))
+        .map(|l| l.0.clone())
+        .collect();
     let within = |rs: &[Range<usize>], s: usize| rs.iter().any(|r| r.start <= s && s < r.end);
     edges
         .windows(2)
@@ -437,14 +828,18 @@ fn highlights(b: &Block) -> Vec<(Range<usize>, HighlightStyle)> {
 }
 
 fn is_rtl_char(c: char) -> bool {
-    matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF)
+    matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFE | 0x10EC0..=0x10EFF)
+}
+
+fn is_rtl_letter(c: char) -> bool {
+    is_rtl_char(c) && c.is_alphabetic()
 }
 
 /// True when the paragraph is mostly right-to-left letters.
 fn is_rtl_block(s: &str) -> bool {
     let (mut rtl, mut other) = (0usize, 0usize);
     for c in s.chars().filter(|c| c.is_alphabetic()) {
-        if is_rtl_char(c) { rtl += 1 } else { other += 1 }
+        if is_rtl_letter(c) { rtl += 1 } else { other += 1 }
     }
     rtl > 0 && rtl >= other
 }
@@ -457,7 +852,7 @@ enum RtlTokClass {
 }
 
 fn is_ltr_alnum(c: char) -> bool {
-    c.is_alphanumeric() && !is_rtl_char(c)
+    c.is_alphanumeric() && !is_rtl_letter(c)
 }
 
 /// Byte ranges of visual tokens: whitespace-separated words, with LTR runs (including non-ASCII
@@ -481,7 +876,7 @@ fn rtl_tokens(s: &str) -> Vec<Range<usize>> {
         .iter()
         .map(|r| {
             let w = &s[r.clone()];
-            if w.chars().any(is_rtl_char) {
+            if w.chars().any(is_rtl_letter) {
                 RtlTokClass::Rtl
             } else if w.chars().any(is_ltr_alnum) {
                 RtlTokClass::Ltr
@@ -559,11 +954,11 @@ fn render_rtl_block(mount_id: u64, block_ix: usize, b: &Block) -> impl IntoEleme
                 let text = InteractiveText::new(rtl_token_id(mount_id, block_ix, ti), text)
                     .on_click(ranges, move |ix, _, cx| {
                         let url = &urls[ix];
-                        if url.starts_with("https://") || url.starts_with("http://") {
+                        if is_http_url(url) {
                             cx.open_url(url);
                         }
                     });
-                div().child(text)
+                div().min_w_0().max_w_full().child(text)
             })
             .collect();
     div()
@@ -604,7 +999,7 @@ pub fn render_blocks(mount_id: u64, blocks: &[Block]) -> gpui::Div {
             let text =
                 InteractiveText::new(block_id(mount_id, i), text).on_click(ranges, move |ix, _, cx| {
                     let url = &urls[ix];
-                    if url.starts_with("https://") || url.starts_with("http://") {
+                    if is_http_url(url) {
                         cx.open_url(url);
                     }
                 });
@@ -635,7 +1030,7 @@ mod tests {
     }
 
     #[test]
-    fn rtl_tokens_keep_latin_connectors_and_non_ascii_together() {
+    fn rtl_tokens_keep_latin_connectors_punctuation_and_non_ascii_together() {
         let s = "قصة مانجا Blue Lock (2018) في";
         let t: Vec<&str> = rtl_tokens(s).into_iter().map(|r| &s[r]).collect();
         assert_eq!(t, ["قصة", "مانجا", "Blue Lock (2018)", "في"]);
@@ -655,6 +1050,11 @@ mod tests {
         let s5 = "قصة Æ Ø في";
         let t5: Vec<&str> = rtl_tokens(s5).into_iter().map(|r| &s5[r]).collect();
         assert_eq!(t5, ["قصة", "Æ Ø", "في"]);
+
+        // Arabic punctuation attached to Latin word must not flip it to RTL.
+        let s6 = "قصة Blue Lock، الجزء";
+        let t6: Vec<&str> = rtl_tokens(s6).into_iter().map(|r| &s6[r]).collect();
+        assert_eq!(t6, ["قصة", "Blue Lock،", "الجزء"]);
     }
 
     #[test]
@@ -696,11 +1096,22 @@ mod tests {
             vec![(0..7, "https://en.wikipedia.org/wiki/Berserk_(manga)".into())]
         );
 
+        // Preceding `[Completed]` must not be swallowed into `[Site](url)`.
+        let bracketed = parse("[Completed] See [Site](https://x.y)");
+        assert_eq!(bracketed[0].text, "[Completed] See Site");
+        assert_eq!(bracketed[0].links, vec![(16..20, "https://x.y".into())]);
+
         let bare = parse("See (https://en.wikipedia.org/wiki/Berserk_(manga)).");
         assert_eq!(
             bare[0].links,
             vec![(5..50, "https://en.wikipedia.org/wiki/Berserk_(manga)".into())]
         );
+        let bare2 = parse("Visit https://x.y/a).) and **https://x.y/b** and https:// end");
+        assert_eq!(
+            bare2[0].links,
+            vec![(6..19, "https://x.y/a".into()), (27..40, "https://x.y/b".into())]
+        );
+        assert_eq!(bare2[0].bold, vec![27..40]);
 
         let tag = parse("#manga #1 favorite\n## Real Heading\n####### Not Heading");
         assert_eq!(tag[0].text, "#manga #1 favorite");
@@ -710,8 +1121,22 @@ mod tests {
         assert_eq!(tag[2].text, "####### Not Heading");
         assert!(tag[2].bold.is_empty());
 
-        let ent = parse("It&#8217;s A &amp;lt;b&gt; &apos;ok&apos; &#x2019;s");
-        assert_eq!(ent[0].text, "It\u{2019}s A &lt;b> 'ok' \u{2019}s");
+        let ent = parse("It&#8217;s A &amp;lt;b&gt; &apos;ok&apos; &#x2019;s &#+39; &#42;&#42;raw&#42;&#42;");
+        assert_eq!(ent[0].text, "It\u{2019}s A &lt;b> 'ok' \u{2019}s &#+39; **raw**");
+        assert!(ent[0].bold.is_empty());
+
+        let md_paren = parse("[link](https://x.y/a&#41;b)");
+        assert_eq!(md_paren[0].links, vec![(0..4, "https://x.y/a%29b".into())]);
+
+        // Plain-text angle brackets must not trigger HTML stripping.
+        assert_eq!(parse("Select <player> to begin")[0].text, "Select <player> to begin");
+        assert_eq!(parse("Hey <brother>")[0].text, "Hey <brother>");
+        assert_eq!(parse("</3 -> :)")[0].text, "</3 -> :)");
+
+        // Gap preserved across whitespace/empty blocks.
+        let g = parse("A\n\n**   **\n\nB");
+        assert_eq!(g.len(), 2);
+        assert!(g[1].gap);
     }
 
     #[test]
@@ -737,6 +1162,41 @@ mod tests {
         assert_eq!(b[0].bold, vec![3..5]);
         assert_eq!(b[0].links, vec![(3..5, "https://good.test/?a=1&b=2".into())]);
 
+        // Quoted `>` inside attributes and abrupt-closing comments.
+        let qgt = parse("<a title=\"x>y\" href=\"https://z.test\">hi</a>");
+        assert_eq!(qgt[0].text, "hi");
+        assert_eq!(qgt[0].links, vec![(0..2, "https://z.test".into())]);
+        assert_eq!(parse("before<!-->after")[0].text, "beforeafter");
+        assert_eq!(parse("before<!--->after")[0].text, "beforeafter");
+
+        // Self-closing anchor, script/style suppression, </li> break, newline entity in href.
+        let sc = parse("<a href=\"https://x.y\"/>hello");
+        assert_eq!(sc[0].text, "hello");
+        assert!(sc[0].links.is_empty());
+        assert_eq!(parse("<p>Hi</p><script>alert(1)</script><style>.x{}</style>")[0].text, "Hi");
+        let li_end = parse("<ul><li>one</li>rest</ul>");
+        assert_eq!(li_end.iter().map(|b| b.text.as_str()).collect::<Vec<_>>(), ["one", "rest"]);
+        let nl_href = parse("<a href=\"https://x.y/a&#10;b\">hi</a>");
+        assert_eq!(nl_href[0].links, vec![(0..2, "https://x.y/ab".into())]);
+
+        // Nested <a>, literal `](` in anchor text, adjacent </i><i>, leading space <i> hi</i>, multiline <b>.
+        let nested_a = parse("<a href=\"https://x.y\"><a href=\"https://z.w\">inner</a>outer</a>");
+        assert_eq!(nested_a[0].text, "innerouter");
+        assert_eq!(nested_a[0].links, vec![(0..5, "https://z.w".into())]);
+        let br_a = parse("<a href=\"https://x.y\">foo](bar)baz</a>");
+        assert_eq!(br_a[0].text, "foo](bar)baz");
+        assert_eq!(br_a[0].links, vec![(0..12, "https://x.y".into())]);
+        let adj_i = parse("<p><i>a</i><i>b</i></p>");
+        assert_eq!(adj_i[0].text, "ab");
+        assert_eq!(adj_i[0].italic, vec![0..2]);
+        assert!(adj_i[0].bold.is_empty());
+        let lead_i = parse("<p><i> hi</i></p>");
+        assert_eq!(lead_i[0].text, "hi");
+        assert_eq!(lead_i[0].italic, vec![0..2]);
+        let ml_b = parse("<b>a<br>b</b>");
+        assert_eq!(ml_b[0].bold, vec![0..1]);
+        assert_eq!(ml_b[1].bold, vec![0..1]);
+
         let data_only = parse("<p><a data-href=\"https://bad\">Plain</a></p>");
         assert_eq!(data_only[0].text, "Plain");
         assert!(data_only[0].links.is_empty());
@@ -751,8 +1211,8 @@ mod tests {
         assert_eq!(multiline[1].text, "line2");
         assert_eq!(multiline[1].links, vec![(0..5, "https://multi.test".into())]);
 
-        let ent = parse("<p>&amp;lt;b&amp;gt; &lt;i&gt;hi&lt;/i&gt;</p>");
-        assert_eq!(ent[0].text, "&lt;b&gt; <i>hi</i>");
+        let ent = parse("<p>&amp;lt;b&amp;gt; &lt;i&gt;hi&lt;/i&gt; &#42;&#42;raw&#42;&#42;</p>");
+        assert_eq!(ent[0].text, "&lt;b&gt; <i>hi</i> **raw**");
         assert!(ent[0].italic.is_empty());
         assert!(ent[0].bold.is_empty());
 

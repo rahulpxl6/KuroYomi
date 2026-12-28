@@ -295,7 +295,7 @@ impl Saved {
             })
             .collect();
         let mut rest: Vec<&String> = found.names.iter().filter(|n| !have.contains(*n)).collect();
-        rest.sort();
+        rest.sort_by(|a, b| crate::chapter_num::natural_cmp(a, b));
         chapters.extend(rest.into_iter().map(|n| json!({ "name": n, "url": format!("local:{}/{}/{}", found.source_dir, title, n), "scanlator": "" })));
         newest_first(&mut chapters, &listed);
         let folder = Folder { chapter: earliest_chapter(&chapters), dir: found.dir, key: local_key };
@@ -508,7 +508,17 @@ fn newest_first(chapters: &mut [Value], listed: &[Value]) {
     if listed.len() > chapters.len() && chapters.iter().all(|c| place(c).is_some()) {
         chapters.sort_by_cached_key(place);
     } else {
-        chapters.sort_by(|a, b| chapter_number(b).partial_cmp(&chapter_number(a)).unwrap_or(std::cmp::Ordering::Equal));
+        chapters.sort_by(|a, b| {
+            chapter_number(b)
+                .partial_cmp(&chapter_number(a))
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| {
+                    crate::chapter_num::natural_cmp(
+                        b["name"].as_str().unwrap_or(""),
+                        a["name"].as_str().unwrap_or(""),
+                    )
+                })
+        });
     }
 }
 

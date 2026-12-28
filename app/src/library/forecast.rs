@@ -32,7 +32,7 @@ pub fn predict_with_status(status: Option<i64>, chapters: &[Value], today: i64) 
 }
 
 pub fn month_start(day: i64) -> i64 {
-    let date = crate::manga::ymd(day * DAY);
+    let date = crate::manga::ymd_utc(day * DAY);
     day + 1 - date.rsplit('-').next().and_then(|d| d.parse::<i64>().ok()).unwrap_or(1)
 }
 

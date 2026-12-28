@@ -2978,9 +2978,17 @@ impl MangaView {
                 )
             })
             .child(self.tracker_links(cx))
-            .when(desc_override_blocks.as_ref().is_some_and(|b| !b.is_empty()) || !self.desc_blocks.is_empty(), |d| {
-                let effective_blocks = desc_override_blocks.as_deref().unwrap_or(&self.desc_blocks);
-                let raw_desc = if !ov.description.trim().is_empty() {
+            .when(!desc_override_blocks.as_ref().is_some_and(Vec::is_empty) || !self.desc_blocks.is_empty(), |d| {
+                let using_override = desc_override_blocks.as_ref().is_some_and(|b| !b.is_empty());
+                let effective_blocks = if using_override {
+                    desc_override_blocks.as_deref().unwrap_or(&[])
+                } else {
+                    &self.desc_blocks
+                };
+                if effective_blocks.is_empty() {
+                    return d;
+                }
+                let raw_desc = if using_override {
                     Some(ov.description.as_str())
                 } else {
                     self.manga["description"].as_str()
@@ -3338,18 +3346,25 @@ impl Render for MangaView {
         let merge_modal = self.merge_open.then(|| {
             let (ps, pu) = (self.source.id.clone(), self.url().to_string());
             let my_key = crate::store::Series::title_key(&self.display_title(cx));
+            let raw_key = crate::store::Series::title_key(self.manga["title"].as_str().unwrap_or_default());
             let my_tracks: Vec<crate::store::Track> = self.store.read(cx)
                 .get(&ps, &pu)
                 .map(|s| s.tracks.clone())
                 .unwrap_or_default();
-            let mq = self.merge_search.read(cx).text.trim().to_lowercase();
+            let mq = self.merge_search.read(cx).text.trim().to_string();
+            let mq_f = crate::text_norm::fold_for_search(&mq);
             let mut candidates: Vec<(bool, String, String, String, String, usize)> = {
                 let store = self.store.read(cx);
-                let matched_keys: std::collections::HashSet<(String, String)> = store
+                let mut matched_keys: std::collections::HashSet<(String, String)> = store
                     .matching_add(&ps, &pu, &my_key, &my_tracks)
                     .into_iter()
                     .map(|s| (s.source.clone(), s.url().to_string()))
                     .collect();
+                if !raw_key.is_empty() && raw_key != my_key {
+                    for s in store.matching_add(&ps, &pu, &raw_key, &[]) {
+                        matched_keys.insert((s.source.clone(), s.url().to_string()));
+                    }
+                }
                 store
                     .all_series()
                     .iter()
@@ -3357,7 +3372,10 @@ impl Render for MangaView {
                     .filter(|s| store.is_visible(crate::store::Area::Library, s, false))
                     .filter(|s| {
                         let disp = store.display_title(&s.source, s.url(), s.title());
-                        mq.is_empty() || disp.to_lowercase().contains(&mq) || s.title().to_lowercase().contains(&mq) || s.source_name.to_lowercase().contains(&mq)
+                        mq_f.is_empty()
+                            || crate::library::fuzzy_title_hit(disp, &mq)
+                            || (disp != s.title() && crate::library::fuzzy_title_hit(s.title(), &mq))
+                            || crate::text_norm::fold_for_search(&s.source_name).contains(&mq_f)
                     })
                     .map(|s| {
                         let disp = store.display_title(&s.source, s.url(), s.title());
@@ -3490,8 +3508,9 @@ fn local_parts(ms: i64) -> (i64, i64, i64, i64, i64) {
     use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
     use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
     // Unix epoch (1970-01-01) in Windows FILETIME 100ns ticks since 1601-01-01.
-    let ticks = ms.saturating_mul(10_000).saturating_add(116_444_736_000_000_000);
-    if ticks >= 0 {
+    if let Some(ticks) = ms.checked_mul(10_000).and_then(|t| t.checked_add(116_444_736_000_000_000))
+        && ticks >= 0
+    {
         let ticks = ticks as u64;
         let ft = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
         let mut utc = SYSTEMTIME::default();
@@ -3552,7 +3571,7 @@ pub fn ymd_utc(ms: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
-/// Epoch milliseconds to YYYY-MM-DD in the user's local timezone (DST-aware on Windows).
+/// Epoch milliseconds to YYYY-MM-DD in the user's local timezone (DST-aware on Windows and Unix).
 pub fn ymd(ms: i64) -> String {
     let (y, m, d, _, _) = local_parts(ms);
     format!("{y:04}-{m:02}-{d:02}")

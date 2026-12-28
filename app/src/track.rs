@@ -2152,7 +2152,7 @@ mod tests {
     #[test]
     fn dates_round_trip() {
         assert_eq!(ms_of("2000-02-29"), 951_782_400_000);
-        assert_eq!(crate::manga::ymd(ms_of("2025-11-17")), "2025-11-17");
+        assert_eq!(crate::manga::ymd_utc(ms_of("2025-11-17")), "2025-11-17");
         assert_eq!(fuzzy_ms(&json!({ "year": 2025, "month": 11, "day": 17 })), ms_of("2025-11-17"));
         assert_eq!(fuzzy_ms(&json!({ "year": null })), 0);
     }

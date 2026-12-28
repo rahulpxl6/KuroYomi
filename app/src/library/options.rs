@@ -91,7 +91,7 @@ impl Library {
                     cx.notify();
                 }))));
         if matches!(self.group, Group::Sources | Group::Status) {
-            let mut counts = std::collections::BTreeMap::new();
+            let mut counts: HashMap<(&str, &str), usize> = HashMap::new();
             let store = self.store.read(cx);
             for s in &self.series[..self.library_len] {
                 if self.is_hidden(s, cx) { continue }
@@ -100,7 +100,10 @@ impl Library {
                 let label = if self.group == Group::Sources { s.source_name.as_str() } else { key };
                 *counts.entry((label, key)).or_insert(0usize) += 1;
             }
-            let buttons = std::iter::once((("All", ""), counts.values().sum())).chain(counts)
+            let mut sorted: Vec<((&str, &str), usize)> = counts.into_iter().collect();
+            sorted.sort_by(|a, b| crate::chapter_num::natural_cmp(a.0.0, b.0.0).then_with(|| a.0.1.cmp(b.0.1)));
+            let total: usize = sorted.iter().map(|(_, n)| *n).sum();
+            let buttons = std::iter::once((("All", ""), total)).chain(sorted)
                 .enumerate().map(|(i, ((label, key), n))| {
                     let key = key.to_owned();
                     crate::ui::scope_tab(("group-choice", i), label, Some(n), self.group_key == key)
@@ -276,26 +279,27 @@ fn tokenize_bool_query(input: &str) -> Vec<QTok> {
         if !buf.is_empty() {
             if neg {
                 out.push(QTok::Not);
-                out.push(QTok::Term(buf.to_lowercase()));
+                out.push(QTok::Term(crate::text_norm::fold_for_search(&buf)));
             } else if buf.eq_ignore_ascii_case("AND") {
                 out.push(QTok::And);
             } else if buf.eq_ignore_ascii_case("OR") {
                 out.push(QTok::Or);
             } else {
-                out.push(QTok::Term(buf.to_lowercase()));
+                out.push(QTok::Term(crate::text_norm::fold_for_search(&buf)));
             }
         }
     }
     out
 }
 
-/// Bounded Levenshtein edit distance over character slices.
-fn edit_chars_within(ac: &[char], bc: &[char], max_d: usize) -> bool {
+/// Bounded Levenshtein edit distance over character slices using caller-owned scratch buffers.
+fn edit_chars_within_buf(ac: &[char], bc: &[char], max_d: usize, prev: &mut Vec<usize>, curr: &mut Vec<usize>) -> bool {
     if ac.len().abs_diff(bc.len()) > max_d {
         return false;
     }
-    let mut prev: Vec<usize> = (0..=bc.len()).collect();
-    let mut curr = vec![0; bc.len() + 1];
+    prev.clear();
+    prev.extend(0..=bc.len());
+    curr.resize(bc.len() + 1, 0);
     for (i, &ca) in ac.iter().enumerate() {
         curr[0] = i + 1;
         let mut row_min = curr[0];
@@ -308,24 +312,22 @@ fn edit_chars_within(ac: &[char], bc: &[char], max_d: usize) -> bool {
         if row_min > max_d {
             return false;
         }
-        std::mem::swap(&mut prev, &mut curr);
+        std::mem::swap(prev, curr);
     }
     prev[bc.len()] <= max_d
 }
 
 /// Checks whether any substring window of a CJK token matches `needle` within `max_d` edits.
-fn cjk_window_within(hay: &[char], needle: &[char], max_d: usize) -> bool {
-    if needle.is_empty() || max_d == 0 || hay.len() > 200 {
+/// Uses `min_w = needle.len()` for 1-edit queries to avoid matching unrelated shorter prefixes/suffixes.
+fn cjk_window_within(hay: &[char], needle: &[char], max_d: usize, prev: &mut Vec<usize>, curr: &mut Vec<usize>) -> bool {
+    if needle.is_empty() || max_d == 0 || hay.len() > 512 || hay.len() <= needle.len() {
         return false;
     }
+    let min_w = if max_d == 1 { needle.len() } else { needle.len().saturating_sub(1).max(2) };
     let max_w = (needle.len() + max_d).min(hay.len());
-    if hay.len() <= max_w {
-        return edit_chars_within(hay, needle, max_d);
-    }
-    let min_w = needle.len().saturating_sub(max_d).max(1);
     for w in min_w..=max_w {
         for start in 0..=hay.len() - w {
-            if edit_chars_within(&hay[start..start + w], needle, max_d) {
+            if edit_chars_within_buf(&hay[start..start + w], needle, max_d, prev, curr) {
                 return true;
             }
         }
@@ -333,45 +335,45 @@ fn cjk_window_within(hay: &[char], needle: &[char], max_d: usize) -> bool {
     false
 }
 
-/// Unicode-normalized, word-order, CJK-aware, and typo-tolerant match against a title string.
-fn fuzzy_title_hit(title: &str, needle: &str) -> bool {
-    let title_f = crate::text_norm::fold_for_search(title);
-    let needle_f = crate::text_norm::fold_for_search(needle);
+/// Matches a pre-folded title string against a pre-folded query string.
+fn fuzzy_title_hit_folded(title_f: &str, needle_f: &str) -> bool {
     if needle_f.is_empty() {
+        return false;
+    }
+    if title_f.contains(needle_f) {
         return true;
     }
-    if title_f.contains(&needle_f) {
-        return true;
-    }
-    let t_key: String = title_f.chars().filter(|c| c.is_alphanumeric()).collect();
-    let n_key: String = needle_f.chars().filter(|c| c.is_alphanumeric()).collect();
+    let n_key: String = needle_f.chars().filter(|&c| crate::text_norm::is_search_key_char(c)).collect();
     let n_key_len = n_key.chars().count();
-    let n_key_cjk = n_key.chars().any(crate::text_norm::is_cjk_char);
-    if ((n_key_cjk && n_key_len >= 2) || n_key_len >= 3) && t_key.contains(&n_key) {
-        return true;
+    let n_key_cjk_count = n_key.chars().filter(|&c| crate::text_norm::is_cjk_char(c)).count();
+    let n_key_cjk_dom = n_key_cjk_count >= 2 && n_key_cjk_count * 2 >= n_key_len;
+    if n_key_len >= 6 || (n_key_cjk_dom && n_key_len >= 2) {
+        let t_key: String = title_f.chars().filter(|&c| crate::text_norm::is_search_key_char(c)).collect();
+        if t_key.contains(&n_key) {
+            return true;
+        }
     }
-    let words: Vec<Vec<char>> = title_f
-        .split(|c: char| !c.is_alphanumeric())
+    let words: Vec<(&str, Vec<char>)> = title_f
+        .split(|c: char| !crate::text_norm::is_search_key_char(c))
         .filter(|w| !w.is_empty())
-        .map(|w| w.chars().collect())
-        .collect();
-    let word_strs: Vec<&str> = title_f
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
+        .map(|w| (w, w.chars().collect()))
         .collect();
     let query_words: Vec<&str> = needle_f
-        .split(|c: char| !c.is_alphanumeric())
+        .split(|c: char| !crate::text_norm::is_search_key_char(c))
         .filter(|w| !w.is_empty())
         .collect();
     if query_words.is_empty() || words.is_empty() {
         return false;
     }
+    let mut prev = Vec::new();
+    let mut curr = Vec::new();
     query_words.iter().all(|qw| {
         let qc: Vec<char> = qw.chars().collect();
         let len = qc.len();
-        let has_cjk = qc.iter().copied().any(crate::text_norm::is_cjk_char);
-        let max_d = if has_cjk {
-            if len >= 5 { 2 } else if len >= 3 { 1 } else { 0 }
+        let cjk_count = qc.iter().copied().filter(|&c| crate::text_norm::is_cjk_char(c)).count();
+        let cjk_dom = cjk_count >= 2 && cjk_count * 2 >= len;
+        let max_d = if cjk_dom {
+            if len >= 6 { 2 } else if len >= 3 { 1 } else { 0 }
         } else if len >= 7 {
             2
         } else if len >= 4 {
@@ -379,47 +381,77 @@ fn fuzzy_title_hit(title: &str, needle: &str) -> bool {
         } else {
             0
         };
-        word_strs.iter().zip(words.iter()).any(|(tw_s, tw_c)| {
-            tw_s.contains(qw)
-                || (max_d > 0 && edit_chars_within(tw_c, &qc, max_d))
-                || (has_cjk && max_d > 0 && cjk_window_within(tw_c, &qc, max_d))
+        words.iter().any(|(tw_s, tw_c)| {
+            if tw_s.contains(qw) {
+                return true;
+            }
+            if max_d > 0 && edit_chars_within_buf(tw_c, &qc, max_d, &mut prev, &mut curr) {
+                return true;
+            }
+            cjk_dom
+                && max_d > 0
+                && tw_c.iter().copied().any(crate::text_norm::is_cjk_char)
+                && cjk_window_within(tw_c, &qc, max_d, &mut prev, &mut curr)
         })
     })
 }
 
+/// Unicode-normalized, word-order, CJK-aware, and typo-tolerant match against a title string.
+pub(crate) fn fuzzy_title_hit(title: &str, needle: &str) -> bool {
+    let title_f = crate::text_norm::fold_for_search(title);
+    let needle_f = crate::text_norm::fold_for_search(needle);
+    fuzzy_title_hit_folded(&title_f, &needle_f)
+}
+
 fn eval_term(s: &Series, ov: Option<&SeriesOverride>, tok: &str, allow_fuzzy: bool) -> bool {
-    let raw_title = crate::text_norm::fold_for_search(s.title());
-    let title = crate::text_norm::fold_for_search(
-        ov.map(|o| o.title.trim())
+    let titles = || {
+        let raw_title = crate::text_norm::fold_for_search(s.title());
+        let title = ov
+            .map(|o| o.title.trim())
             .filter(|t| !t.is_empty())
-            .unwrap_or_else(|| s.title()),
-    );
-    let src_name = crate::text_norm::fold_for_search(&s.source_name);
+            .map(crate::text_norm::fold_for_search)
+            .unwrap_or_else(|| raw_title.clone());
+        (title, raw_title)
+    };
     if let Some(val) = tok.strip_prefix("title:") {
         let val_f = crate::text_norm::fold_for_search(val);
+        if val_f.is_empty() {
+            return false;
+        }
+        let (title, raw_title) = titles();
         return if allow_fuzzy {
-            fuzzy_title_hit(&title, &val_f) || (raw_title != title && fuzzy_title_hit(&raw_title, &val_f))
+            fuzzy_title_hit_folded(&title, &val_f)
+                || (raw_title != title && fuzzy_title_hit_folded(&raw_title, &val_f))
         } else {
             title.contains(&val_f) || (raw_title != title && raw_title.contains(&val_f))
         };
     }
     if let Some(val) = tok.strip_prefix("src:") {
         let val_f = crate::text_norm::fold_for_search(val);
+        if val_f.is_empty() {
+            return false;
+        }
         return if val_f == "local" {
             s.source == crate::local::SOURCE_ID
         } else {
-            src_name.contains(&val_f) || s.source.to_lowercase().contains(val)
+            let src_name = crate::text_norm::fold_for_search(&s.source_name);
+            let src_id = crate::text_norm::fold_for_search(&s.source);
+            src_name.contains(&val_f) || src_id.contains(&val_f)
         };
     }
     if let Some(val) = tok.strip_prefix("id:") {
         return s.tracks.iter().any(|t| t.media_id.to_string() == val || t.library_id.to_string() == val);
     }
     if let Some(val) = tok.strip_prefix("tracked:") {
+        let val_f = crate::text_norm::fold_for_search(val);
         let has = !s.tracks.is_empty();
-        return if val == "no" || val == "false" { !has } else { has };
+        return if val_f == "no" || val_f == "false" { !has } else { has };
     }
     if let Some(val) = tok.strip_prefix("author:") {
         let val_f = crate::text_norm::fold_for_search(val);
+        if val_f.is_empty() {
+            return false;
+        }
         let author = crate::text_norm::fold_for_search(
             ov.map(|o| o.author.trim())
                 .filter(|t| !t.is_empty())
@@ -436,10 +468,17 @@ fn eval_term(s: &Series, ov: Option<&SeriesOverride>, tok: &str, allow_fuzzy: bo
     }
     if let Some(val) = tok.strip_prefix("genre:") {
         let val_f = crate::text_norm::fold_for_search(val);
+        if val_f.is_empty() {
+            return false;
+        }
         let ov_genre = ov.map(|o| o.genre.trim());
         return series_genres(s, ov_genre).iter().any(|g| g.contains(&val_f));
     }
     if let Some(val) = tok.strip_prefix("status:") {
+        let val_f = crate::text_norm::fold_for_search(val);
+        if val_f.is_empty() {
+            return false;
+        }
         let st_num = s.effective_status(ov);
         let st = match st_num {
             Some(1) => "ongoing",
@@ -450,12 +489,17 @@ fn eval_term(s: &Series, ov: Option<&SeriesOverride>, tok: &str, allow_fuzzy: bo
             Some(6) => "hiatus",
             _ => "unknown",
         };
-        return st.contains(val);
+        return st.contains(&val_f);
     }
     let tok_f = crate::text_norm::fold_for_search(tok);
+    if tok_f.is_empty() {
+        return false;
+    }
+    let (title, raw_title) = titles();
+    let src_name = crate::text_norm::fold_for_search(&s.source_name);
     if allow_fuzzy {
-        fuzzy_title_hit(&title, &tok_f)
-            || (raw_title != title && fuzzy_title_hit(&raw_title, &tok_f))
+        fuzzy_title_hit_folded(&title, &tok_f)
+            || (raw_title != title && fuzzy_title_hit_folded(&raw_title, &tok_f))
             || src_name.contains(&tok_f)
     } else {
         title.contains(&tok_f)
@@ -558,7 +602,7 @@ pub(super) fn autocomplete_library_query(raw: &str, sources: &[String], genres: 
     if body.is_empty() {
         return None;
     }
-    let lower = body.to_lowercase();
+    let lower = crate::text_norm::fold_for_search(body);
     let replacement = if let Some(val) = lower.strip_prefix("status:") {
         ["ongoing", "completed", "licensed", "finished", "cancelled", "hiatus"]
             .into_iter()
@@ -572,14 +616,20 @@ pub(super) fn autocomplete_library_query(raw: &str, sources: &[String], genres: 
     } else if let Some(val) = lower.strip_prefix("src:") {
         std::iter::once("local")
             .chain(sources.iter().map(String::as_str))
-            .find(|s| s.to_lowercase().starts_with(val) && !s.eq_ignore_ascii_case(val))
+            .find(|s| {
+                let sf = crate::text_norm::fold_for_search(s);
+                sf.starts_with(val) && sf != val
+            })
             .map(|s| {
                 if s.contains(' ') { format!("src:\"{s}\"") } else { format!("src:{s}") }
             })
     } else if let Some(val) = lower.strip_prefix("genre:") {
         genres
             .iter()
-            .find(|g| g.to_lowercase().starts_with(val) && !g.eq_ignore_ascii_case(val))
+            .find(|g| {
+                let gf = crate::text_norm::fold_for_search(g);
+                gf.starts_with(val) && gf != val
+            })
             .map(|g| {
                 if g.contains(' ') { format!("genre:\"{g}\"") } else { format!("genre:{g}") }
             })
@@ -807,4 +857,27 @@ fn fuzzy_title_hit_handles_cjk_and_unicode_folding() {
     assert!(fuzzy_title_hit("Ｓｏｌｏ　Ｌｅｖｅｌｉｎｇ", "sololeveling"));
     assert!(fuzzy_title_hit("One Piece", "piece one"));
     assert!(!fuzzy_title_hit("One Piece", "xyz"));
+
+    // False-positive regressions caught in L6.1.2 audit.
+    assert!(!fuzzy_title_hit("異世界魔王と召喚少女", "異世界食堂"));
+    assert!(!fuzzy_title_hit("Absolute Duo", "鬼ab"));
+    assert!(!fuzzy_title_hit("Weathering With You", "theのa"));
+    assert!(!fuzzy_title_hit("鬼10", "鬼12"));
+    assert!(!fuzzy_title_hit("One Piece", "nep"));
+    assert!(!fuzzy_title_hit("One Piece", "\u{200B}"));
+    assert!(fuzzy_title_hit("ΦΩΣ", "φως"));
+    assert!(fuzzy_title_hit("あ\u{3099}いう えお", "あ\u{3099}いえ"));
+    assert!(!fuzzy_title_hit("あいう えお", "あ\u{3099}いえ"));
+    assert!(fuzzy_title_hit("が", "か\u{309B}"));
+    assert_eq!(autocomplete_library_query("genre:café", &[], &["cafe".into()]), None);
+    assert_eq!(autocomplete_library_query("src:cafe", &["Café Scans".into()], &[]), Some("src:\"Café Scans\"".into()));
+    let s = Series::new("src".into(), "Src".into(), json!({ "url": "/x", "title": "ΦΩΣ" }));
+    assert!(matches_smart_query_ov(&s, None, "ΦΩΣ"));
+    assert!(!matches_smart_query_ov(&s, None, "!title:ΦΩΣ"));
+    assert!(!matches_smart_query_ov(&s, None, "\u{200B}"));
+    assert!(matches_smart_query_ov(&s, None, "tracked:ｎｏ"));
+    let mut tracked_s = s.clone();
+    tracked_s.tracks.push(crate::store::Track::default());
+    assert!(!matches_smart_query_ov(&tracked_s, None, "tracked:ｎｏ"));
+    assert!(matches_smart_query_ov(&Series::new("src".into(), "Src".into(), json!({ "status": 1 })), None, "status:ｏｎｇｏｉｎｇ"));
 }

@@ -176,7 +176,7 @@ pub fn parse_day_number(ymd: &str) -> Option<i64> {
 }
 
 fn day_from_offset(now: i64, days_ago: i64) -> String {
-    crate::manga::ymd(now - days_ago * 86_400_000)
+    crate::manga::ymd_utc((crate::manga::local_day(now) - days_ago) * 86_400_000)
 }
 
 // Give each rated series one vote, even when linked to multiple trackers.
@@ -273,7 +273,7 @@ pub fn summarize(store: &Store, sessions: &[SessionStat], today_ms: i64) -> Summ
             (n > 0).then_some((c.name, n))
         })
         .collect();
-    category_counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    category_counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| crate::chapter_num::natural_cmp(&a.0, &b.0)));
     category_counts.truncate(8);
 
     let year_label = crate::manga::ymd(today_ms).get(0..4).unwrap_or("2026").to_string();
@@ -303,11 +303,11 @@ pub fn summarize(store: &Store, sessions: &[SessionStat], today_ms: i64) -> Summ
     let (current_streak, longest_streak) = compute_streaks(&days, &today);
 
     let mut top_genres: Vec<(String, usize)> = genres.into_iter().collect();
-    top_genres.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    top_genres.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| crate::chapter_num::natural_cmp(&a.0, &b.0)));
     top_genres.truncate(8);
 
     let mut top_sources: Vec<(String, usize)> = sources.into_iter().collect();
-    top_sources.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    top_sources.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| crate::chapter_num::natural_cmp(&a.0, &b.0)));
     top_sources.truncate(8);
 
     Summary {

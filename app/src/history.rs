@@ -380,10 +380,11 @@ impl History {
     }
 
     fn day_heading(ms: i64, now: i64) -> String {
-        let day = crate::manga::ymd(ms);
-        if day == crate::manga::ymd(now) {
+        let day = crate::manga::local_day(ms);
+        let today = crate::manga::local_day(now);
+        if day == today {
             "TODAY".into()
-        } else if day == crate::manga::ymd(now - 86_400_000) {
+        } else if day == today - 1 {
             "YESTERDAY".into()
         } else {
             crate::library::day_label(ms)

@@ -27,21 +27,10 @@ pub struct ParsedChapter {
     pub scanlator: Option<String>,
 }
 
-/// Converts full-width ASCII (`U+FF01..=U+FF5E`) and ideographic spaces (`U+3000`) to ASCII.
+/// Converts full-width ASCII (`U+FF01..=U+FF5E`), ideographic space (`U+3000`),
+/// Arabic-Indic digits (`٠-٩`, `۰-۹`), and Arabic decimal separators (`٫`) to ASCII.
 pub fn normalize_fullwidth(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '\u{FF01}'..='\u{FF5E}' => {
-                if let Some(ascii) = char::from_u32(c as u32 - 0xFEE0) {
-                    out.push(ascii);
-                }
-            }
-            '\u{3000}' => out.push(' '),
-            _ => out.push(c),
-        }
-    }
-    out
+    crate::text_norm::normalize_width_and_digits(s)
 }
 
 /// Parses a single finite non-negative decimal (accepts full-width digits and dot; normalizes `-0.0` to `0.0`).
@@ -900,14 +889,14 @@ fn tokenize_natural(norm: &str) -> Vec<NatToken<'_>> {
 }
 
 fn fallback_word_cmp(a: &str, b: &str) -> Ordering {
-    let fa = crate::text_norm::fold_for_search(a);
-    let fb = crate::text_norm::fold_for_search(b);
-    fa.cmp(&fb).then_with(|| a.to_lowercase().cmp(&b.to_lowercase()))
+    crate::text_norm::fold_for_search(a).cmp(&crate::text_norm::fold_for_search(b))
 }
 
 #[cfg(windows)]
 fn locale_word_cmp(a: &str, b: &str) -> Ordering {
-    use windows::Win32::Globalization::{CSTR_EQUAL, CSTR_GREATER_THAN, CSTR_LESS_THAN, CompareStringEx, NORM_IGNORECASE};
+    use windows::Win32::Globalization::{
+        CSTR_EQUAL, CSTR_GREATER_THAN, CSTR_LESS_THAN, CompareStringEx, NORM_IGNORECASE, NORM_LINGUISTIC_CASING,
+    };
     use windows::core::PCWSTR;
     if a == b {
         return Ordering::Equal;
@@ -915,7 +904,17 @@ fn locale_word_cmp(a: &str, b: &str) -> Ordering {
     let ua: Vec<u16> = a.encode_utf16().collect();
     let ub: Vec<u16> = b.encode_utf16().collect();
     // `PCWSTR::null()` is Win32 `LOCALE_NAME_USER_DEFAULT`.
-    let res = unsafe { CompareStringEx(PCWSTR::null(), NORM_IGNORECASE, &ua, &ub, None, None, None) };
+    let res = unsafe {
+        CompareStringEx(
+            PCWSTR::null(),
+            NORM_IGNORECASE | NORM_LINGUISTIC_CASING,
+            &ua,
+            &ub,
+            None,
+            None,
+            None,
+        )
+    };
     if res == CSTR_LESS_THAN {
         Ordering::Less
     } else if res == CSTR_GREATER_THAN {
@@ -981,7 +980,7 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
             }
         }
     }
-    a.cmp(b)
+    na.to_lowercase().cmp(&nb.to_lowercase()).then_with(|| a.cmp(b))
 }
 
 fn split_dir_stem_ext(s: &str) -> (&str, &str, &str) {
@@ -1009,8 +1008,10 @@ pub fn natural_cmp_filename(a: &str, b: &str) -> Ordering {
     if a == b {
         return Ordering::Equal;
     }
-    let (da, sa, ea) = split_dir_stem_ext(a);
-    let (db, sb, eb) = split_dir_stem_ext(b);
+    let na = crate::text_norm::normalize_for_collation(a);
+    let nb = crate::text_norm::normalize_for_collation(b);
+    let (da, sa, ea) = split_dir_stem_ext(&na);
+    let (db, sb, eb) = split_dir_stem_ext(&nb);
     natural_cmp(da, db)
         .then_with(|| natural_cmp(sa, sb))
         .then_with(|| natural_cmp(ea, eb))
@@ -1214,6 +1215,12 @@ mod tests {
         assert_eq!(words, vec!["cafe", "café", "caff"]);
         assert_eq!(natural_cmp("فصل ٢", "فصل ١٠"), Ordering::Less);
         assert_eq!(natural_cmp("فصل ۲", "فصل ۱۰"), Ordering::Less);
+        assert_eq!(natural_cmp("١٠٫٢", "١٠٫١٠"), Ordering::Greater);
         assert_eq!(natural_cmp("Cafe\u{0301} 2", "Café 10"), Ordering::Less);
+        assert_eq!(natural_cmp("foo\u{200B}2", "foo 10"), Ordering::Less);
+        assert_eq!(natural_cmp_filename("001\u{FF0E}png", "001a.png"), Ordering::Less);
+        assert_eq!(parse_name("فصل ١٢").number, Some(12.0));
+        assert_eq!(parse_decimal("١٢٫٥"), Some(12.5));
+        assert_eq!(fallback_word_cmp("ΦΩΣ", "φως"), Ordering::Equal);
     }
 }

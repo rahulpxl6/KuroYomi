@@ -454,14 +454,21 @@ impl SourcesView {
                 list.sort_by(|a, b| crate::chapter_num::natural_cmp(&a.1, &b.1));
             }
             type LangSourceItem = (String, String, String, bool);
-            let mut groups: Vec<(String, Vec<LangSourceItem>)> = by_lang.into_iter().collect();
-            groups.sort_by(|(la, ia), (lb, ib)| {
+            let mut groups: Vec<(String, String, Vec<LangSourceItem>)> = by_lang
+                .into_iter()
+                .map(|(lang, items)| {
+                    let lbl = lang_label(&lang);
+                    (lang, lbl, items)
+                })
+                .collect();
+            groups.sort_by(|(la, lbla, ia), (lb, lblb, ib)| {
                 let any_a = ia.iter().any(|(_, _, _, on)| *on);
                 let any_b = ib.iter().any(|(_, _, _, on)| *on);
                 (la != "en", la != "all", !any_a)
                     .cmp(&(lb != "en", lb != "all", !any_b))
-                    .then_with(|| crate::chapter_num::natural_cmp(&lang_label(la), &lang_label(lb)))
+                    .then_with(|| crate::chapter_num::natural_cmp(lbla, lblb))
             });
+            let groups: Vec<(String, Vec<LangSourceItem>)> = groups.into_iter().map(|(l, _, i)| (l, i)).collect();
             (groups, store.prefs().nsfw.get(Area::Sources))
         };
         let drawer = ui::drawer_shell("sources-filter-drawer", 400.)
@@ -542,7 +549,8 @@ impl SourcesView {
                                             }))),
                                     )
                                     .child({
-                                        let cat_names: Vec<String> = self.store.read(cx).prefs().library_options.source_categories.keys().cloned().collect();
+                                        let mut cat_names: Vec<String> = self.store.read(cx).prefs().library_options.source_categories.keys().cloned().collect();
+                                        cat_names.sort_by(|a, b| crate::chapter_num::natural_cmp(a, b));
                                         let managing = self.manage_cat.clone().filter(|m| cat_names.contains(m));
                                         let all_srcs: Vec<(String, String)> = {
                                             let reg = self.registry.read(cx);
@@ -1309,13 +1317,20 @@ impl Render for SourcesView {
             }
             body = body.child(Self::grid_rows(src_cols, cards));
         }
-        let mut lang_order: Vec<String> = by_lang.keys().cloned().collect();
-        lang_order.sort_by(|a, b| {
+        let mut lang_order: Vec<(String, String)> = by_lang
+            .keys()
+            .cloned()
+            .map(|l| {
+                let lbl = lang_label(&l);
+                (l, lbl)
+            })
+            .collect();
+        lang_order.sort_by(|(a, la), (b, lb)| {
             (a != "all", a != "en", a == "local")
                 .cmp(&(b != "all", b != "en", b == "local"))
-                .then_with(|| crate::chapter_num::natural_cmp(&lang_label(a), &lang_label(b)))
+                .then_with(|| crate::chapter_num::natural_cmp(la, lb))
         });
-        for lg in lang_order {
+        for (lg, _) in lang_order {
             if let Some(list) = by_lang.remove(&lg) {
                 body = body.child(Self::section_header(lang_label(&lg), list.len()));
                 let mut cards = Vec::with_capacity(list.len());
@@ -1360,14 +1375,18 @@ impl Render for SourcesView {
                             this.active_source_cat = None;
                             cx.notify();
                         })))
-                        .children(source_cats.keys().enumerate().map(|(ci, cname)| {
-                            let on = self.active_source_cat.as_deref() == Some(cname.as_str());
-                            let cname_c = cname.clone();
-                            ui::scope_tab(("src-cat", ci), cname.clone(), None, on).on_click(cx.listener(move |this, _, _, cx| {
-                                this.active_source_cat = if on { None } else { Some(cname_c.clone()) };
-                                cx.notify();
-                            }))
-                        })),
+                        .children({
+                            let mut cats: Vec<&String> = source_cats.keys().collect();
+                            cats.sort_by(|a, b| crate::chapter_num::natural_cmp(a, b));
+                            cats.into_iter().enumerate().map(|(ci, cname)| {
+                                let on = self.active_source_cat.as_deref() == Some(cname.as_str());
+                                let cname_c = cname.clone();
+                                ui::scope_tab(("src-cat", ci), cname.clone(), None, on).on_click(cx.listener(move |this, _, _, cx| {
+                                    this.active_source_cat = if on { None } else { Some(cname_c.clone()) };
+                                    cx.notify();
+                                }))
+                            })
+                        }),
                 )
             })
             .child(

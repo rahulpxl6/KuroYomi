@@ -3,6 +3,7 @@
 mod options;
 mod panels;
 pub mod forecast;
+pub(crate) use options::fuzzy_title_hit;
 use options::{Filters, Group, autocomplete_library_query, matches_smart_query_ov, series_genres, tag_priority_score};
 use crate::store::LibraryOptions;
 use crate::browse::OpenManga;
@@ -647,7 +648,7 @@ impl Library {
                 let raw = input.read(cx).text.clone();
                 let (sources, genres) = {
                     let mut srcs = Vec::new();
-                    let mut gset = std::collections::BTreeSet::new();
+                    let mut gset = HashSet::new();
                     let store = this.store.read(cx);
                     for s in &this.series[..this.library_len] {
                         if !srcs.contains(&s.source_name) {
@@ -658,15 +659,17 @@ impl Library {
                             gset.insert(g);
                         }
                     }
-                    srcs.sort();
-                    (srcs, gset.into_iter().collect::<Vec<_>>())
+                    srcs.sort_by(|a, b| crate::chapter_num::natural_cmp(a, b));
+                    let mut genres: Vec<String> = gset.into_iter().collect();
+                    genres.sort_by(|a, b| crate::chapter_num::natural_cmp(a, b));
+                    (srcs, genres)
                 };
                 if let Some(next) = autocomplete_library_query(&raw, &sources, &genres) {
                     input.update(cx, |i, cx| i.set_text(next, cx));
                 }
             }),
             cx.observe(&search, |this, input, cx| {
-                let q = input.read(cx).text.trim().to_lowercase();
+                let q = input.read(cx).text.trim().to_string();
                 if q != this.query {
                     this.query = q;
                     this.relayout = true;
@@ -2266,11 +2269,11 @@ impl Library {
                 div().flex().gap(u(GAP)).px(u(PAD)).pt(u(22.)).children(cards).into_any_element()
             }
             Some(Item::Day(i)) => {
-                let day = &self.drops[i].day;
-                let now = now_ms();
-                let label = if *day == crate::manga::ymd(now) {
+                let day = crate::manga::local_day(self.drops[i].at);
+                let today = crate::manga::local_day(now_ms());
+                let label = if day == today {
                     "TODAY".to_string()
-                } else if *day == crate::manga::ymd(now - 86_400_000) {
+                } else if day == today - 1 {
                     "YESTERDAY".to_string()
                 } else {
                     day_label(self.drops[i].at)
@@ -2524,7 +2527,7 @@ impl Library {
                     .iter()
                     .filter(|s| {
                         let ov = store.override_for(&s.source, s.url());
-                        matches_smart_query_ov(s, ov, &dc.query.to_lowercase())
+                        matches_smart_query_ov(s, ov, &dc.query)
                     })
                     .count();
                 let dc_id = dc.id;
@@ -4285,7 +4288,7 @@ impl Render for Library {
         let (filter_or, tracker_statuses, smart_query_active, tag_sort_key) = {
             let p = self.store.read(cx).prefs();
             let opts = &p.library_options;
-            let sq = self.dynamic_cat.and_then(|id| opts.dynamic_categories.iter().find(|d| d.id == id).map(|d| d.query.to_lowercase())).unwrap_or_default();
+            let sq = self.dynamic_cat.and_then(|id| opts.dynamic_categories.iter().find(|d| d.id == id).map(|d| d.query.clone())).unwrap_or_default();
             let tkey = if self.sort == Sort::TagPriority { p.tag_sort_tags.clone() } else { String::new() };
             (opts.filter_or, opts.tracker_statuses.clone(), sq, tkey)
         };
