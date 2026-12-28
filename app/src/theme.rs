@@ -652,8 +652,8 @@ static SNAPSHOT: LazyLock<RwLock<Arc<ThemeSnapshot>>> = LazyLock::new(|| RwLock:
 static PURE_BLACK: AtomicBool = AtomicBool::new(false);
 
 pub fn find(id: &str) -> &'static Theme {
-    let key = if id.is_empty() || id == "nano" { "kuro" } else { id };
-    THEMES.iter().find(|t| t.id == key).unwrap_or(&THEMES[0])
+    let key = if id.is_empty() || id.eq_ignore_ascii_case("nano") { "kuro" } else { id };
+    THEMES.iter().find(|t| t.id.eq_ignore_ascii_case(key)).unwrap_or(&THEMES[0])
 }
 
 pub fn set_pure_black(on: bool) {

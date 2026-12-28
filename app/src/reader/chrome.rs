@@ -274,16 +274,17 @@ impl Reader {
                                 } else {
                                     rgb(theme::surface())
                                 })
-                                .border_1()
-                                .border_color(if active && r.allows_colored_outer_ring {
-                                    theme::with_alpha(
-                                        theme::accent(),
-                                        (r.max_accent_border_alpha * 255.).round() as u8,
-                                    )
-                                } else if active {
-                                    theme::rim_strong()
-                                } else {
-                                    theme::rim()
+                                .when(r.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                                    d.border_1().border_color(if active && r.allows_colored_outer_ring {
+                                        theme::with_alpha(
+                                            theme::accent(),
+                                            (r.max_accent_border_alpha * 255.).round() as u8,
+                                        )
+                                    } else if active {
+                                        theme::rim_strong()
+                                    } else {
+                                        theme::rim()
+                                    })
                                 })
                                 .font_family(crate::fonts::mono())
                                 .text_size(crate::u(8.5))
@@ -322,7 +323,7 @@ impl Reader {
             .items_center()
             .gap(crate::u(10.))
             .when(pill_mode, |d| d.px(crate::u(14.)).py(crate::u(8.)).rounded(crate::u(r.radii.pill)).shadow_lg())
-            .when(!pill_mode, |d| d.p(pad).rounded(crate::u(20.)))
+            .when(!pill_mode, |d| d.p(pad).rounded(crate::u(if r.radius_scale == 0.0 { 0. } else { 20. * r.radius_scale })))
             .bg(bar_bg)
             .map(|d| crate::ui::apply_overlay_rim_stateful(d, &r))
             .when(pill_mode, |d| {
@@ -928,9 +929,10 @@ pub(super) fn option(id: impl Into<gpui::ElementId>, label: &'static str, on: bo
 }
 
 pub(super) fn choice(id: impl Into<gpui::ElementId>, on: bool) -> gpui::Stateful<gpui::Div> {
+    let r = crate::design::resolved();
     div()
         .id(id)
-        .rounded_full()
+        .rounded(crate::u(r.radii.pill))
         .flex()
         .items_center()
         .text_size(crate::u(12.5))
@@ -941,7 +943,15 @@ pub(super) fn choice(id: impl Into<gpui::ElementId>, on: bool) -> gpui::Stateful
 }
 
 pub(super) fn panel(id: &'static str) -> gpui::Stateful<gpui::Div> {
-    div().id(id).occlude().rounded(crate::u(12.)).bg(rgb(theme::surface())).border_1().border_color(rgb(theme::line()))
+    let r = crate::design::resolved();
+    crate::ui::apply_overlay_rim_stateful(
+        div()
+            .id(id)
+            .occlude()
+            .rounded(crate::u(r.radii.card))
+            .bg(rgb(theme::surface())),
+        &r,
+    )
 }
 
 pub(super) fn above_bar(panel: gpui::Stateful<gpui::Div>) -> AnyElement {

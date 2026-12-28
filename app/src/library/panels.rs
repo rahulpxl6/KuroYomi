@@ -406,7 +406,7 @@ impl Library {
                 let n = counts.get(&day).copied().unwrap_or_default();
                 let selected = self.panels.day == Some(day);
                 let r_d = crate::design::resolved();
-                div().id(("forecast", day as usize)).flex_1().h(u(47.)).rounded(u(7.)).flex().flex_col().items_center()
+                div().id(("forecast", day as usize)).flex_1().h(u(47.)).rounded(u(if r_d.radius_scale == 0.0 { 0. } else { 7. * r_d.radius_scale })).flex().flex_col().items_center()
                     .justify_center().text_size(u(13.)).when((start..end).contains(&day), |d| d
                         .bg(if selected {
                             theme::wash_rgba(theme::accent())
@@ -415,7 +415,7 @@ impl Library {
                         } else {
                             rgb(theme::panel_bg())
                         })
-                        .when(day == today || selected, |d| {
+                        .when((day == today || selected) && r_d.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
                             if r_d.allows_colored_outer_ring {
                                 d.border_1().border_color(theme::with_alpha(
                                     theme::accent(),

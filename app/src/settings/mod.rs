@@ -1149,6 +1149,9 @@ impl Settings {
         self.flush_pending_inputs(cx);
         self.page = page;
         self.design_studio_open = false;
+        self.design_note.clear();
+        self.design_note_is_err = false;
+        self.design_import_open = false;
         self.clear_confirms();
         self.highlight_row = None;
         self.highlight_task = None;
@@ -1199,9 +1202,14 @@ impl Settings {
                 | schema::ids::APP_DESIGN_FAMILIES
                 | schema::ids::APP_DESIGN_OVERRIDES
         );
-        if self.design_studio_open && !self.design_search_query.is_empty() {
-            self.design_search_query.clear();
-            self.design_search.update(cx, |i, cx| i.clear(cx));
+        if self.design_studio_open {
+            self.design_note.clear();
+            self.design_note_is_err = false;
+            self.design_import_open = false;
+            if !self.design_search_query.is_empty() {
+                self.design_search_query.clear();
+                self.design_search.update(cx, |i, cx| i.clear(cx));
+            }
         }
         self.clear_confirms();
         self.search_query.clear();
@@ -2068,7 +2076,7 @@ impl Render for Settings {
                                         .top(u(10.))
                                         .bottom(u(10.))
                                         .w(u(3.))
-                                        .rounded_full()
+                                        .when(crate::design::resolved().radius_scale > 0.0, |d| d.rounded_full())
                                         .bg(rgb(theme::accent())),
                                 )
                             })
@@ -2252,6 +2260,12 @@ impl Render for Settings {
                                     ui::action_button_compact("design-back-appearance", "Back to Appearance", ButtonTone::Secondary)
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.design_studio_open = false;
+                                            this.design_note.clear();
+                                            this.design_note_is_err = false;
+                                            this.design_import_open = false;
+                                            this.highlight_row = None;
+                                            this.highlight_task = None;
+                                            this.pending_scroll.set(None);
                                             this.clear_confirms();
                                             this.scroll = Default::default();
                                             cx.notify();
@@ -2262,7 +2276,7 @@ impl Render for Settings {
                             div()
                                 .text_size(u(13.5))
                                 .text_color(rgb(theme::muted()))
-                                .child("Live-customize V1–V6 edge treatments, all 22 component families, and 11 fine overrides. Changes apply instantly across every window."),
+                                .child("Customize V1–V6 edges, 22 component families, and 11 fine overrides. Marked families apply live now; preview-only variants land in Layer 6."),
                         ),
                 )
                 .children(sections)
@@ -2364,7 +2378,7 @@ impl Render for Settings {
                             .pl(u(28.))
                             .pr(u(PAD))
                             .pt(u(26.))
-                            .pb(u(if show_design_float { 88. } else { 48. }))
+                            .pb(u(if show_design_float { 136. } else { 48. }))
                             .children(health_banner)
                             .child(content),
                     )

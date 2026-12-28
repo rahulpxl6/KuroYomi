@@ -1175,13 +1175,15 @@ impl MangaView {
         };
         let r_cat = crate::design::resolved();
         let button = pill("categories", label, false)
-            .border_color(if r_cat.allows_colored_outer_ring {
-                theme::with_alpha(
-                    self.accent_color(cx),
-                    (r_cat.max_accent_border_alpha * 255.).round() as u8,
-                )
-            } else {
-                theme::rim_strong()
+            .when(r_cat.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                d.border_color(if r_cat.allows_colored_outer_ring {
+                    theme::with_alpha(
+                        self.accent_color(cx),
+                        (r_cat.max_accent_border_alpha * 255.).round() as u8,
+                    )
+                } else {
+                    theme::rim_strong()
+                })
             })
             .h(u(34.))
             .px(u(10.))
@@ -2141,7 +2143,7 @@ impl MangaView {
                         ))
                     })
             })
-            .when(!scan_active, |d| {
+            .when(!scan_active && r_scan.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
                 d.border_1().border_color(rgb(theme::line()))
             })
             .flex()
@@ -3327,18 +3329,19 @@ impl Render for MangaView {
                                 div()
                                     .id(("merge-cand", ci))
                                     .p(u(8.))
-                                    .rounded(u(8.))
+                                    .rounded(u(r_m.radii.ctrl))
                                     .bg(if armed { theme::wash_rgba(theme::accent()) } else { rgb(theme::bg()) })
-                                    .border_1()
-                                    .border_color(if armed && r_m.allows_colored_outer_ring {
-                                        theme::with_alpha(
-                                            theme::accent(),
-                                            (r_m.max_accent_border_alpha * 255.).round() as u8,
-                                        )
-                                    } else if armed {
-                                        theme::rim_strong()
-                                    } else {
-                                        rgb(theme::rule())
+                                    .when(r_m.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                                        d.border_1().border_color(if armed && r_m.allows_colored_outer_ring {
+                                            theme::with_alpha(
+                                                theme::accent(),
+                                                (r_m.max_accent_border_alpha * 255.).round() as u8,
+                                            )
+                                        } else if armed {
+                                            theme::rim_strong()
+                                        } else {
+                                            rgb(theme::rule())
+                                        })
                                     })
                                     .flex()
                                     .items_center()

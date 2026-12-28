@@ -52,14 +52,15 @@ impl Settings {
                         .max_w_full()
                         .overflow_hidden()
                         .p(u(12.))
-                        .rounded(u(ui::CARD_RADIUS))
-                        .border_1()
-                        .border_color(if on && r_design.allows_colored_outer_ring {
-                            theme::with_alpha(theme::accent(), (r_design.max_accent_border_alpha * 255.).round() as u8)
-                        } else if on {
-                            theme::rim_strong()
-                        } else {
-                            rgb(theme::line())
+                        .rounded(u(r_design.radii.card))
+                        .when(r_design.edge_style != design::EdgeStyle::SolidFill, |d| {
+                            d.border_1().border_color(if on && r_design.allows_colored_outer_ring {
+                                theme::with_alpha(theme::accent(), (r_design.max_accent_border_alpha * 255.).round() as u8)
+                            } else if on {
+                                theme::rim_strong()
+                            } else {
+                                rgb(theme::line())
+                            })
                         })
                         .bg(rgb(t.bg))
                         .flex()
@@ -73,7 +74,7 @@ impl Settings {
                             div()
                                 .w_full()
                                 .h(u(68.))
-                                .rounded(u(8.))
+                                .rounded(u(r_design.radii.ctrl))
                                 .border_1()
                                 .border_color(rgb(t.border))
                                 .bg(rgb(t.panel_bg))
@@ -166,14 +167,15 @@ impl Settings {
                     .gap(u(8.))
                     .px(u(10.))
                     .py(u(6.))
-                    .rounded(u(8.))
-                    .border_1()
-                    .border_color(if on && r_design.allows_colored_outer_ring {
-                        theme::with_alpha(theme::accent(), (r_design.max_accent_border_alpha * 255.).round() as u8)
-                    } else if on {
-                        theme::rim_strong()
-                    } else {
-                        rgb(theme::line())
+                    .rounded(u(r_design.radii.ctrl))
+                    .when(r_design.edge_style != design::EdgeStyle::SolidFill, |d| {
+                        d.border_1().border_color(if on && r_design.allows_colored_outer_ring {
+                            theme::with_alpha(theme::accent(), (r_design.max_accent_border_alpha * 255.).round() as u8)
+                        } else if on {
+                            theme::rim_strong()
+                        } else {
+                            rgb(theme::line())
+                        })
                     })
                     .bg(rgb(t.bg))
                     .cursor_pointer()
@@ -921,14 +923,15 @@ impl Settings {
                     .w(u(132.))
                     .max_w_full()
                     .p(u(10.))
-                    .rounded(u(ui::CARD_RADIUS))
-                    .border_1()
-                    .border_color(if selected && r_design.allows_colored_outer_ring {
-                        theme::with_alpha(theme::accent(), (r_design.max_accent_border_alpha * 255.).round() as u8)
-                    } else if selected {
-                        theme::rim_strong()
-                    } else {
-                        rgb(theme::line())
+                    .rounded(u(r_design.radii.card))
+                    .when(r_design.edge_style != design::EdgeStyle::SolidFill, |d| {
+                        d.border_1().border_color(if selected && r_design.allows_colored_outer_ring {
+                            theme::with_alpha(theme::accent(), (r_design.max_accent_border_alpha * 255.).round() as u8)
+                        } else if selected {
+                            theme::rim_strong()
+                        } else {
+                            rgb(theme::line())
+                        })
                     })
                     .bg(if selected { theme::wash_rgba(theme::accent()) } else { rgb(theme::bg()) })
                     .flex()
@@ -995,14 +998,15 @@ impl Settings {
                     .w(u(82.))
                     .max_w_full()
                     .p(u(7.))
-                    .rounded(u(10.))
-                    .border_1()
-                    .border_color(if selected && r_design.allows_colored_outer_ring {
-                        theme::with_alpha(theme::accent(), (r_design.max_accent_border_alpha * 255.).round() as u8)
-                    } else if selected {
-                        theme::rim_strong()
-                    } else {
-                        rgb(theme::line())
+                    .rounded(u(if r_design.radius_scale == 0.0 { 0. } else { 10. * r_design.radius_scale }))
+                    .when(r_design.edge_style != design::EdgeStyle::SolidFill, |d| {
+                        d.border_1().border_color(if selected && r_design.allows_colored_outer_ring {
+                            theme::with_alpha(theme::accent(), (r_design.max_accent_border_alpha * 255.).round() as u8)
+                        } else if selected {
+                            theme::rim_strong()
+                        } else {
+                            rgb(theme::line())
+                        })
                     })
                     .bg(if selected { theme::wash_rgba(theme::accent()) } else { rgb(theme::bg()) })
                     .flex()
@@ -1140,12 +1144,19 @@ impl Settings {
                                 div()
                                     .text_size(u(12.5))
                                     .text_color(rgb(theme::muted()))
-                                    .child("Live-customize V1–V6 edges, all 22 component families, and 11 fine overrides with instant previews and JSON import/export."),
+                                    .child("Customize V1–V6 edges, 22 families (preview/partial where noted), and 11 fine overrides with JSON import/export."),
                             ),
                     )
                     .child(
                         ui::action_button_compact("open-design-studio", "Open Design Studio", ButtonTone::Primary)
                             .on_click(cx.listener(|this, _, _, cx| {
+                                this.clear_confirms();
+                                this.highlight_row = None;
+                                this.highlight_task = None;
+                                this.pending_scroll.set(None);
+                                this.design_note.clear();
+                                this.design_note_is_err = false;
+                                this.design_import_open = false;
                                 this.design_studio_open = true;
                                 this.scroll = Default::default();
                                 cx.notify();

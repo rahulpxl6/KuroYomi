@@ -1,9 +1,9 @@
 //! Native `Settings -> Appearance -> Design Studio` live customizer (`L5.2.2`).
 //!
 //! Mirrors `kuroyomi_design_system_lab.html` inside KuroYomi using `crate::design` as the single
-//! source of truth: V1–V6 edge styles, 5 category tabs across all 22 families (each with live
-//! interactive mini-previews rendered against a non-destructive palette preview switcher),
-//! 11 fine overrides, JSON copy/paste import, per-item & full resets, and live conflict hints.
+//! source of truth: V1–V6 edge styles, 5 category tabs across all 22 families (with miniature
+//! previews rendered against a non-destructive floating palette preview switcher), 11 fine
+//! overrides, JSON copy/paste import, per-item & full resets, and live conflict hints.
 
 use crate::design::{
     self, BadgeShape, Density, DesignSpec, EdgeStyle, Family, FamilyGroup, HeroCtaShape,
@@ -31,29 +31,74 @@ const RADIUS_STOPS: &[(f32, &str)] = &[
     (1.5, "Round 1.5x"),
 ];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WiringStatus {
+    Live,
+    Partial,
+    PreviewOnly,
+}
+
+fn family_wiring_status(family: Family) -> WiringStatus {
+    match family {
+        Family::Chrome
+        | Family::Sidebar
+        | Family::Headers
+        | Family::Buttons
+        | Family::Toggles
+        | Family::NavControls
+        | Family::Inputs
+        | Family::SeriesPanel => WiringStatus::Live,
+        Family::Cards
+        | Family::Rows
+        | Family::SettingsCard
+        | Family::BulkUndo
+        | Family::Stats
+        | Family::Filters
+        | Family::AppLock => WiringStatus::Partial,
+        Family::Tokens
+        | Family::Palette
+        | Family::Updates
+        | Family::Modals
+        | Family::Extensions
+        | Family::Trackers
+        | Family::ReaderEmpty => WiringStatus::PreviewOnly,
+    }
+}
+
 fn edge_desc(style: EdgeStyle) -> &'static str {
     match style {
         EdgeStyle::PureWash => "Translucent tinted wash fills with subtle neutral hairlines. Zero opaque colored curves.",
         EdgeStyle::NeutralHairline => "Neutral 1px line() borders for structure, without colored outer rings.",
         EdgeStyle::SolidFill => "Clean tonal surface steps with no outer borders anywhere.",
-        EdgeStyle::ElevatedDot => "Elevated neutral surfaces paired with tiny semantic indicator dots.",
-        EdgeStyle::SoftGlowRim => "Soft translucent accent glow rims with alpha strictly capped.",
-        EdgeStyle::TopSpecular => "Crisp emphasized neutral specular hairline rim.",
+        EdgeStyle::ElevatedDot => "Elevated neutral surfaces (subtle shadow) with clean semantic dots.",
+        EdgeStyle::SoftGlowRim => "Soft translucent accent glow rims with alpha strictly capped at 36%.",
+        EdgeStyle::TopSpecular => "Neutral rim_strong() hairline with a brighter 2px top specular edge.",
+    }
+}
+
+fn edge_keywords(style: EdgeStyle) -> &'static str {
+    match style {
+        EdgeStyle::PureWash => "v1 pure tinted wash neutral hairline translucent",
+        EdgeStyle::NeutralHairline => "v2 neutral hairline border line outline",
+        EdgeStyle::SolidFill => "v3 solid fill borderless flat tonal",
+        EdgeStyle::ElevatedDot => "v4 elevated shadow dot neutral",
+        EdgeStyle::SoftGlowRim => "v5 soft glow rim accent border ring",
+        EdgeStyle::TopSpecular => "v6 top specular highlight rim neutral edge",
     }
 }
 
 fn variant_meta(family: Family, variant: Variant) -> (&'static str, &'static str) {
     match (family, variant) {
-        // 01 Design Tokens
-        (Family::Tokens, Variant::Current) => ("Soft Pill + Ad-hoc", "Legacy radii and ad-hoc status colors."),
-        (Family::Tokens, Variant::A) => ("Rounded Soft", "Full-pill geometry with WCAG semantic washes."),
-        (Family::Tokens, Variant::B) => ("Crisp Editorial", "Tight 8/6px radii and 4px status badges."),
-        (Family::Tokens, Variant::C) => ("Hybrid Tokens", "12px cards, 8px controls, pill badges."),
-        (Family::Tokens, Variant::D) => ("Merged V1 Tokens", "5-tier radii with 4px badges and WCAG washes."),
+        // 01 Design Tokens (5-tier radii scale via `radius_scale`; semantic washes always active)
+        (Family::Tokens, Variant::Current) => ("Soft Pill + Ad-hoc", "Preview: legacy rounded pill tokens and ad-hoc fills."),
+        (Family::Tokens, Variant::A) => ("Rounded Soft", "Preview: full-pill badges with WCAG semantic washes."),
+        (Family::Tokens, Variant::B) => ("Crisp Editorial", "Preview: tight radii and 4px status badges."),
+        (Family::Tokens, Variant::C) => ("Hybrid Tokens", "Preview: 12px cards, 8px controls, pill badges."),
+        (Family::Tokens, Variant::D) => ("Merged V1 Tokens", "Active: 4/6/8/12/999 scaled radii and WCAG washes."),
 
         // 02 Chrome
         (Family::Chrome, Variant::Current) => ("Text 32px Bar", "32px text-only bar with 5px scrollbar."),
-        (Family::Chrome, Variant::A) => ("Glyph + Breadcrumb", "32px bar with mini mark and 4-to-8px rail."),
+        (Family::Chrome, Variant::A) => ("Glyph + Breadcrumb", "32px bar with mini mark and 4-to-8px scrollbar."),
         (Family::Chrome, Variant::B) => ("Flush Integrated", "36px seamless bar blending into the rail."),
         (Family::Chrome, Variant::C) => ("Ultra-Slim 28px", "Compact 28px height maximizing reading area."),
         (Family::Chrome, Variant::D) => ("Slim + Breadcrumb", "28px height, mini mark, live breadcrumb."),
@@ -76,7 +121,7 @@ fn variant_meta(family: Family, variant: Variant) -> (&'static str, &'static str
         (Family::Buttons, Variant::Current) => ("All Full-Pill", "Full-pill buttons with muted danger state."),
         (Family::Buttons, Variant::A) => ("Pill + Red Danger", "Full-pill geometry with true red danger."),
         (Family::Buttons, Variant::B) => ("Crisp 6px Desktop", "Tight 6px radius across toolbars and modals."),
-        (Family::Buttons, Variant::C) => ("Soft-Rect 8px", "8px command buttons with pill hero CTA."),
+        (Family::Buttons, Variant::C) => ("Soft-Rect 8px", "8px command buttons (hero CTA follows override)."),
         (Family::Buttons, Variant::D) => ("6px + V1 Danger", "6px everywhere with solid-red Confirm? step."),
 
         // 06 Toggles
@@ -94,24 +139,24 @@ fn variant_meta(family: Family, variant: Variant) -> (&'static str, &'static str
         (Family::NavControls, Variant::D) => ("3-Shape Grammar", "Box+bar tabs, 8px violet Segmented, V1 chips."),
 
         // 08 Inputs
-        (Family::Inputs, Variant::Current) => ("Pill + Dial", "Rounded pill field with Ctrl K hint."),
+        (Family::Inputs, Variant::Current) => ("Pill + Dial", "Rounded pill field with search shortcut hint."),
         (Family::Inputs, Variant::A) => ("Pill + Select", "Pill search with clean dropdown menu."),
         (Family::Inputs, Variant::B) => ("Soft-Rect Focus", "8px field with border focus highlight."),
-        (Family::Inputs, Variant::C) => ("Bottom Accent Line", "Minimal fill with 2px line (suppressed in V1)."),
+        (Family::Inputs, Variant::C) => ("Bottom Accent Line", "8px fill with 2px bottom line (suppressed in V1)."),
         (Family::Inputs, Variant::D) => ("8px Wash Input", "Borderless 8px wash focus with clear button."),
 
         // 09 Palette
         (Family::Palette, Variant::Current) => ("Plain Launcher", "Flat list without grouped section headings."),
-        (Family::Palette, Variant::A) => ("Grouped + Caps", "Headings and native Ctrl/Shift/Enter caps."),
+        (Family::Palette, Variant::A) => ("Grouped + Caps", "Headings and native shortcut key caps."),
         (Family::Palette, Variant::B) => ("Icon-Rich Rows", "Mini cover thumbnails with source subtitles."),
         (Family::Palette, Variant::C) => ("Compact Strip", "Tighter spotlight width with single hint."),
         (Family::Palette, Variant::D) => ("Merged Launcher", "Grouped headings, mini covers, native caps."),
 
         // 10 Cards
         (Family::Cards, Variant::Current) => ("Clean Poster", "Unframed 2:3 cover with pill badges."),
-        (Family::Cards, Variant::A) => ("Poster + Progress", "Corner badges, 3px progress bar, hover play."),
-        (Family::Cards, Variant::B) => ("Framed Meta Card", "Surface frame wrapping cover and Ch. meta."),
-        (Family::Cards, Variant::C) => ("Scrim Overlay", "Title and source laid over bottom scrim."),
+        (Family::Cards, Variant::A) => ("Poster + Progress", "Unframed poster preview (progress bar live in D/B)."),
+        (Family::Cards, Variant::B) => ("Framed Meta Card", "Surface card frame wrapping cover and Ch. meta."),
+        (Family::Cards, Variant::C) => ("Scrim Overlay", "Preview: title and source over dark bottom scrim."),
         (Family::Cards, Variant::D) => ("Framed + Progress", "V1 framed card, corner pills, progress bar."),
 
         // 11 Updates
@@ -123,38 +168,38 @@ fn variant_meta(family: Family, variant: Variant) -> (&'static str, &'static str
 
         // 12 Series Panel
         (Family::SeriesPanel, Variant::Current) => ("440px Side Hero", "Core 440px side rail without resize toggle."),
-        (Family::SeriesPanel, Variant::A) => ("Split CTA + Resize", "Blurred hero, split icons, draggable edge."),
-        (Family::SeriesPanel, Variant::B) => ("Full-Width Sheet", "Expands cleanly across the content pane."),
-        (Family::SeriesPanel, Variant::C) => ("Text-First Rail", "Compact header showing chapters right away."),
+        (Family::SeriesPanel, Variant::A) => ("Split CTA + Resize", "Core 440px rail with draggable resize edge."),
+        (Family::SeriesPanel, Variant::B) => ("Full-Width Sheet", "Always expands cleanly across the content pane."),
+        (Family::SeriesPanel, Variant::C) => ("Text-First Rail", "Core 440px rail previewing compact header."),
         (Family::SeriesPanel, Variant::D) => ("440px + Expand", "Core 440px rail + resize + Expand toggle."),
 
         // 13 Rows
-        (Family::Rows, Variant::Current) => ("Mixed Dividers", "Mix of flat hairlines and boxed rows."),
-        (Family::Rows, Variant::A) => ("Unified Hairlines", "Clean dividers with 3px progress bar."),
-        (Family::Rows, Variant::B) => ("Individual Cards", "Separated rounded cards with 6px gaps."),
+        (Family::Rows, Variant::Current) => ("Mixed Dividers", "Flat hairlines without left status rail."),
+        (Family::Rows, Variant::A) => ("Unified Hairlines", "Clean dividers without left status rail."),
+        (Family::Rows, Variant::B) => ("Individual Cards", "Preview: separated rounded cards with gaps."),
         (Family::Rows, Variant::C) => ("2px Status Rail", "Left rail colors unread, saved, and failed."),
         (Family::Rows, Variant::D) => ("Hairline + Rail", "Hairlines, 2px left rail, V1 status pills."),
 
         // 14 Settings Card
-        (Family::SettingsCard, Variant::Current) => ("Plain Panel Card", "12px bordered panel card with hairline rows."),
+        (Family::SettingsCard, Variant::Current) => ("Plain Panel Card", "12px card without left jump-rail bar."),
         (Family::SettingsCard, Variant::A) => ("Card + Jump Pulse", "Adds left accent rail pulse on search jump."),
-        (Family::SettingsCard, Variant::B) => ("Open Canvas", "Borderless rows sitting directly on bg."),
-        (Family::SettingsCard, Variant::C) => ("Icon Tiles", "32px rounded leading icon tile per row."),
-        (Family::SettingsCard, Variant::D) => ("Card + Tile + Pulse", "Grouped card, icon tile, V1 jump pulse."),
+        (Family::SettingsCard, Variant::B) => ("Open Canvas", "Preview: borderless rows directly on bg."),
+        (Family::SettingsCard, Variant::C) => ("Icon Tiles", "Preview: 32px rounded leading icon tile per row."),
+        (Family::SettingsCard, Variant::D) => ("Card + Tile + Pulse", "Grouped card with live left jump-rail pulse."),
 
         // 15 Bulk & Undo
-        (Family::BulkUndo, Variant::Current) => ("Plain Bar + Undo", "Surface bar paired with plain Undo strip."),
-        (Family::BulkUndo, Variant::A) => ("Pill Dock", "Floating pill dock with shadow and actions."),
-        (Family::BulkUndo, Variant::B) => ("Countdown Toast", "Status-coded toast with shrinking timer bar."),
-        (Family::BulkUndo, Variant::C) => ("Top Inline Strip", "Pinned full-width top bar during selection."),
+        (Family::BulkUndo, Variant::Current) => ("Plain Bar + Undo", "12px floating dock with plain Undo strip."),
+        (Family::BulkUndo, Variant::A) => ("Pill Dock", "Floating pill-radius dock with shadow."),
+        (Family::BulkUndo, Variant::B) => ("Countdown Toast", "12px dock previewing timer bar toast."),
+        (Family::BulkUndo, Variant::C) => ("Top Inline Strip", "Preview: pinned full-width top bar."),
         (Family::BulkUndo, Variant::D) => ("12px Dock + Toast", "Floating 12px dock with timer undo toast."),
 
         // 16 Modals
-        (Family::Modals, Variant::Current) => ("Ad-hoc Shells", "Mixed border radii and close buttons."),
+        (Family::Modals, Variant::Current) => ("Ad-hoc Shells", "Preview: mixed border radii and close buttons."),
         (Family::Modals, Variant::A) => ("Unified Modal", "12px shell, dimmed backdrop, Esc cap."),
         (Family::Modals, Variant::B) => ("Drawer First", "Non-blocking right-edge sheets for tools."),
         (Family::Modals, Variant::C) => ("Compact Menu", "Tight 8px context menus with 28px items."),
-        (Family::Modals, Variant::D) => ("Modal+Drawer+Menu", "One cohesive neutral-rimmed overlay family."),
+        (Family::Modals, Variant::D) => ("Modal+Drawer+Menu", "Cohesive overlays honoring active edge style."),
 
         // 17 Stats
         (Family::Stats, Variant::Current) => ("Flat KPI Boxes", "Surface boxes with mono labels and bars."),
@@ -164,18 +209,18 @@ fn variant_meta(family: Family, variant: Variant) -> (&'static str, &'static str
         (Family::Stats, Variant::D) => ("Editorial + Delta", "Hairline KPIs, V1 delta pills, 5-step heat."),
 
         // 18 Reader & Empty
-        (Family::ReaderEmpty, Variant::Current) => ("Solid Bar + Card", "Solid bottom bar and bordered empty card."),
+        (Family::ReaderEmpty, Variant::Current) => ("Solid Bar + Card", "Solid bottom bar without clock pill."),
         (Family::ReaderEmpty, Variant::A) => ("Pill Scrubber", "Translucent pill scrubber with live clock."),
         (Family::ReaderEmpty, Variant::B) => ("Slim Edge Bars", "Full-width 36px docked top/bottom chrome."),
         (Family::ReaderEmpty, Variant::C) => ("Side Filmstrip", "Toggleable mini thumbnail rail beside HUD."),
         (Family::ReaderEmpty, Variant::D) => ("Pill + Filmstrip", "Pill scrubber, slim header, filmstrip, empty."),
 
         // 19 Filters
-        (Family::Filters, Variant::Current) => ("Low-Contrast Tri", "Plain tri-state boxes without clear colors."),
+        (Family::Filters, Variant::Current) => ("Low-Contrast Tri", "Wash include without solid fill contrast."),
         (Family::Filters, Variant::A) => ("High-Contrast Tri", "Solid accent include with red wash exclude."),
         (Family::Filters, Variant::B) => ("Genre Pill Chips", "Wrap-friendly pills for fast multi-pick."),
-        (Family::Filters, Variant::C) => ("Any / In / Out", "Dense 3-way segmented flag switch."),
-        (Family::Filters, Variant::D) => ("V1 Pills + Summary", "Pill chips, Any/In/Out, Active Summary bar."),
+        (Family::Filters, Variant::C) => ("Any / In / Out", "Wash include previewing 3-way flag switcher."),
+        (Family::Filters, Variant::D) => ("V1 Pills + Summary", "Solid include, Any/In/Out, summary bar."),
 
         // 20 Extensions
         (Family::Extensions, Variant::Current) => ("Flat Legacy Row", "Plain row using legacy small buttons."),
@@ -185,7 +230,7 @@ fn variant_meta(family: Family, variant: Variant) -> (&'static str, &'static str
         (Family::Extensions, Variant::D) => ("Compact V1 Row", "Compact row, health dot, 18+/Trusted pills."),
 
         // 21 Trackers
-        (Family::Trackers, Variant::Current) => ("Fallback Glyphs", "Legacy rows relying on OS star fallbacks."),
+        (Family::Trackers, Variant::Current) => ("Fallback Glyphs", "Legacy text row before icon/stepper upgrade."),
         (Family::Trackers, Variant::A) => ("Metric Strip", "4 clean cells with sync status and Unlink."),
         (Family::Trackers, Variant::B) => ("Inline Stepper", "Pill bar with -/+ decimal chapter stepper."),
         (Family::Trackers, Variant::C) => ("Expanded Card", "Shows dates, reread, private, and notes."),
@@ -200,51 +245,79 @@ fn variant_meta(family: Family, variant: Variant) -> (&'static str, &'static str
     }
 }
 
+fn token_matches(haystack: &str, q: &str) -> bool {
+    if q.is_empty() {
+        return true;
+    }
+    let query_tokens: Vec<&str> = q.split_whitespace().collect();
+    if query_tokens.is_empty() {
+        return true;
+    }
+    let words: Vec<String> = haystack
+        .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    query_tokens.iter().all(|tok| {
+        if tok.len() == 1 {
+            words.iter().any(|w| w == tok)
+        } else {
+            words.iter().any(|w| w.starts_with(tok) || w.contains(tok))
+        }
+    })
+}
+
 fn family_matches_query(family: Family, q: &str) -> bool {
     if q.is_empty() {
         return true;
     }
     let num_s = format!("{:02}", family.num());
-    if num_s.contains(q)
-        || family.key().to_lowercase().contains(q)
-        || family.title().to_lowercase().contains(q)
-        || family.group().label().to_lowercase().contains(q)
-    {
+    if q.trim() == num_s || q.trim() == family.num().to_string() {
         return true;
     }
-    Variant::ALL.iter().any(|&v| {
+    let mut hay = format!(
+        "{} {} {}",
+        family.key(),
+        family.title(),
+        family.group().label()
+    );
+    for &v in &Variant::ALL {
         let (name, desc) = variant_meta(family, v);
-        v.short_code().to_lowercase().contains(q)
-            || name.to_lowercase().contains(q)
-            || desc.to_lowercase().contains(q)
-    })
+        hay.push(' ');
+        hay.push_str(name);
+        hay.push(' ');
+        hay.push_str(desc);
+    }
+    token_matches(&hay, q)
 }
 
 fn edge_matches_query(style: EdgeStyle, q: &str) -> bool {
-    q.is_empty()
-        || style.code().to_lowercase().contains(q)
-        || style.label().to_lowercase().contains(q)
-        || edge_desc(style).to_lowercase().contains(q)
-        || "edge surface border ring wash".contains(q)
+    if q.is_empty() {
+        return true;
+    }
+    let hay = format!("{} {} {} {}", edge_keywords(style), style.code(), style.label(), edge_desc(style));
+    token_matches(&hay, q)
 }
 
 fn override_matches_query(key: &str, title: &str, desc: &str, q: &str) -> bool {
-    q.is_empty()
-        || key.to_lowercase().contains(q)
-        || title.to_lowercase().contains(q)
-        || desc.to_lowercase().contains(q)
+    if q.is_empty() {
+        return true;
+    }
+    let hay = format!("{key} {title} {desc}");
+    token_matches(&hay, q)
 }
 
 fn preview_box_rim(d: gpui::Div, r: &ResolvedDesign, pal: &ThemeSnapshot) -> gpui::Div {
     match r.edge_style {
-        EdgeStyle::PureWash | EdgeStyle::ElevatedDot => d.border_1().border_color(pal.rim()),
+        EdgeStyle::PureWash => d.border_1().border_color(pal.rim()),
         EdgeStyle::NeutralHairline => d.border_1().border_color(rgb(pal.line)),
         EdgeStyle::SolidFill => d,
+        EdgeStyle::ElevatedDot => d.border_1().border_color(pal.rim()).shadow_sm(),
         EdgeStyle::SoftGlowRim => d.border_1().border_color(theme::with_alpha(
             pal.accent,
             (r.max_accent_border_alpha * 255.).round() as u8,
         )),
-        EdgeStyle::TopSpecular => d.border_1().border_color(pal.rim_strong()),
+        EdgeStyle::TopSpecular => d.border_1().border_color(pal.rim_strong()).border_t_2(),
     }
 }
 
@@ -252,7 +325,7 @@ fn pal_wash_rgba(pal: &ThemeSnapshot, color: u32) -> gpui::Rgba {
     theme::with_alpha(color, if pal.is_light { 0x24 } else { 0x29 })
 }
 
-fn mini_pill(label: &'static str, bg: u32, fg: u32, rad: f32) -> gpui::Div {
+fn mini_pill(label: impl Into<SharedString>, bg: u32, fg: u32, rad: f32) -> gpui::Div {
     div()
         .flex_none()
         .px(u(5.))
@@ -263,19 +336,19 @@ fn mini_pill(label: &'static str, bg: u32, fg: u32, rad: f32) -> gpui::Div {
         .text_size(u(8.5))
         .font_weight(FontWeight::MEDIUM)
         .text_color(rgb(fg))
-        .child(label)
+        .child(label.into())
 }
 
 fn mini_svg(path: &'static str, sz: f32, color: u32) -> gpui::Svg {
     gpui::svg().path(path).flex_none().size(u(sz)).text_color(rgb(color))
 }
 
-fn render_edge_swatch(style: EdgeStyle, pal: &ThemeSnapshot) -> gpui::Div {
+fn render_edge_swatch(style: EdgeStyle, pal: &ThemeSnapshot, r: &ResolvedDesign) -> gpui::Div {
     let inner = div()
         .h(u(26.))
         .w_full()
         .px(u(8.))
-        .rounded(u(6.))
+        .rounded(u(r.radii.btn))
         .flex()
         .items_center()
         .justify_between()
@@ -283,7 +356,7 @@ fn render_edge_swatch(style: EdgeStyle, pal: &ThemeSnapshot) -> gpui::Div {
     let bar = div()
         .h(u(5.))
         .w(u(34.))
-        .rounded_full()
+        .rounded(u(r.radii.pill))
         .bg(rgb(pal.accent_text));
     match style {
         EdgeStyle::PureWash => inner
@@ -297,22 +370,22 @@ fn render_edge_swatch(style: EdgeStyle, pal: &ThemeSnapshot) -> gpui::Div {
             .border_1()
             .border_color(rgb(pal.line))
             .child(bar)
-            .child(div().size(u(6.)).rounded_full().bg(rgb(pal.muted))),
+            .child(div().size(u(6.)).rounded(u(r.radii.pill)).bg(rgb(pal.muted))),
         EdgeStyle::SolidFill => inner
             .bg(rgb(pal.hover))
             .child(bar)
-            .child(div().size(u(6.)).rounded_full().bg(rgb(pal.accent))),
+            .child(div().size(u(6.)).rounded(u(r.radii.pill)).bg(rgb(pal.accent))),
         EdgeStyle::ElevatedDot => inner
             .bg(rgb(pal.surface))
             .border_1()
             .border_color(pal.rim())
             .shadow_sm()
             .child(bar)
-            .child(div().size(u(6.)).rounded_full().bg(rgb(pal.success))),
+            .child(div().size(u(6.)).rounded(u(r.radii.pill)).bg(rgb(pal.success))),
         EdgeStyle::SoftGlowRim => inner
             .bg(pal_wash_rgba(pal, pal.accent))
             .border_1()
-            .border_color(theme::with_alpha(pal.accent, 0x5C))
+            .border_color(theme::with_alpha(pal.accent, (0.36f32 * 255.0).round() as u8))
             .child(bar)
             .child(mini_svg("icons/sparkle.svg", 9., pal.accent_text)),
         EdgeStyle::TopSpecular => inner
@@ -321,7 +394,7 @@ fn render_edge_swatch(style: EdgeStyle, pal: &ThemeSnapshot) -> gpui::Div {
             .border_color(pal.rim_strong())
             .border_t_2()
             .child(bar)
-            .child(div().size(u(6.)).rounded_full().bg(rgb(pal.info))),
+            .child(div().size(u(6.)).rounded(u(r.radii.pill)).bg(rgb(pal.info))),
     }
 }
 
@@ -351,7 +424,7 @@ fn render_family_preview(
         Family::Tokens => {
             let b_rad = match variant {
                 Variant::Current | Variant::A => r.radii.pill,
-                Variant::B | Variant::D => r.radii.badge,
+                Variant::B | Variant::D => r.status_badge_radius,
                 Variant::C => r.radii.ctrl,
             };
             let btn_rad = match variant {
@@ -359,6 +432,7 @@ fn render_family_preview(
                 Variant::B => r.radii.btn,
                 Variant::C | Variant::D => r.radii.ctrl,
             };
+            let lbl_badge = b_rad.min(99.);
             div()
                 .w_full()
                 .flex()
@@ -376,20 +450,25 @@ fn render_family_preview(
                 .child(
                     div()
                         .h(u(16.))
-                        .w(u(84.))
+                        .px(u(6.))
+                        .w(u(96.))
                         .rounded(u(btn_rad))
                         .bg(rgb(pal.accent))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(u(8.5))
+                        .text_size(u(8.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(theme::on(pal.accent)))
-                        .child(format!("{:.0}/{:.0}/{:.0}px", r.radii.badge, r.radii.btn, r.radii.card)),
+                        .child(if b_rad >= 99. {
+                            format!("pill / {:.0}px card", r.radii.card)
+                        } else {
+                            format!("{:.0}/{:.0}/{:.0}px", lbl_badge, btn_rad, r.radii.card)
+                        }),
                 )
         }
         Family::Chrome => {
-            let h = r.titlebar_height_px.min(34.) * 0.72;
+            let h = (r.titlebar_height_px * 0.62).round().clamp(16., 24.);
             let bar = div()
                 .w_full()
                 .h(u(h))
@@ -399,23 +478,27 @@ fn render_family_preview(
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap(u(4.))
                 .child(
                     div()
+                        .min_w_0()
                         .flex()
                         .items_center()
                         .gap(u(4.))
                         .when(matches!(variant, Variant::A | Variant::C | Variant::D), |d| {
-                            d.child(div().text_size(u(9.)).font_weight(FontWeight::BOLD).text_color(rgb(pal.accent_text)).child("玄"))
+                            d.child(div().flex_none().text_size(u(9.)).font_weight(FontWeight::BOLD).text_color(rgb(pal.accent_text)).child("玄"))
                         })
                         .child(
                             div()
+                                .min_w_0()
+                                .truncate()
                                 .font_family(fonts::mono())
                                 .text_size(u(8.))
                                 .text_color(rgb(pal.muted))
                                 .child(if matches!(variant, Variant::A | Variant::D) { "Updates / Ch.42" } else { "KuroYomi" }),
                         ),
                 )
-                .child(div().w(u(18.)).h(u(3.)).rounded_full().bg(rgb(pal.line)));
+                .child(div().flex_none().w(u(16.)).h(u(3.)).rounded(u(r.radii.pill)).bg(rgb(pal.line)));
             div()
                 .w_full()
                 .h_full()
@@ -428,12 +511,14 @@ fn render_family_preview(
                         .w_full()
                         .flex()
                         .justify_end()
-                        .child(div().w(u(r.scrollbar_idle_px)).h(u(14.)).rounded_full().bg(rgb(pal.accent_text))),
+                        .child(div().w(u(r.scrollbar_idle_px)).h(u(14.)).rounded(u(r.radii.pill)).bg(rgb(pal.accent_text))),
                 )
         }
         Family::Sidebar => {
             let row_h = (r.sidebar_row_height_px * 0.56).clamp(14., 20.);
+            let show_tick = matches!(variant, Variant::A | Variant::D);
             let active = div()
+                .relative()
                 .w_full()
                 .h(u(row_h))
                 .px(u(6.))
@@ -441,35 +526,43 @@ fn render_family_preview(
                 .flex()
                 .items_center()
                 .justify_between()
-                .when(matches!(variant, Variant::A | Variant::D), |d| {
-                    d.bg(pal_wash_rgba(pal, pal.accent)).border_l_2().border_color(rgb(pal.accent))
-                })
+                .gap(u(4.))
+                .when(show_tick, |d| d.bg(pal_wash_rgba(pal, pal.accent)))
                 .when(variant == Variant::B, |d| {
-                    d.bg(rgb(pal.surface)).border_1().border_color(if r.allows_colored_outer_ring {
-                        theme::with_alpha(pal.accent, (r.max_accent_border_alpha * 255.).round() as u8)
-                    } else {
-                        rgb(pal.line)
+                    d.bg(rgb(pal.surface)).when(r.edge_style != EdgeStyle::SolidFill, |d| {
+                        d.border_1().border_color(if r.allows_colored_outer_ring {
+                            theme::with_alpha(pal.accent, (r.max_accent_border_alpha * 255.).round() as u8)
+                        } else {
+                            rgb(pal.line)
+                        })
                     })
                 })
                 .when(matches!(variant, Variant::Current | Variant::C), |d| d.bg(rgb(pal.surface)))
+                .when(show_tick, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .left(u(0.))
+                            .top(u(3.))
+                            .bottom(u(3.))
+                            .w(u(3.))
+                            .when(r.radius_scale > 0.0, |d| d.rounded_full())
+                            .bg(rgb(pal.accent)),
+                    )
+                })
                 .child(
                     div()
+                        .min_w_0()
                         .flex()
                         .items_center()
                         .gap(u(4.))
-                        .child(div().text_size(u(8.5)).text_color(rgb(pal.accent_text)).child("書"))
-                        .child(div().text_size(u(8.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(pal.text)).child("Library")),
+                        .child(div().flex_none().text_size(u(8.5)).text_color(rgb(pal.accent_text)).child("書"))
+                        .child(div().min_w_0().truncate().text_size(u(8.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(pal.text)).child("Library")),
                 )
                 .child(match r.overrides.sidebar_counter_style {
-                    SidebarCounterStyle::Dot => div().flex_none().size(u(6.)).rounded_full().bg(rgb(pal.accent)),
+                    SidebarCounterStyle::Dot => div().flex_none().size(u(6.)).rounded(u(r.radii.pill)).bg(rgb(pal.accent)),
                     SidebarCounterStyle::QuietWash => mini_pill("99+", pal.wash, pal.accent_text, r.inline_count_pill_radius),
-                    SidebarCounterStyle::SolidPill => {
-                        if variant == Variant::D {
-                            mini_pill("99+", pal.wash, pal.accent_text, r.inline_count_pill_radius)
-                        } else {
-                            mini_pill("99+", pal.accent, theme::on(pal.accent), r.inline_count_pill_radius)
-                        }
-                    }
+                    SidebarCounterStyle::SolidPill => mini_pill("99+", pal.accent, theme::on(pal.accent), r.inline_count_pill_radius),
                 });
             let idle = div()
                 .w_full()
@@ -478,12 +571,12 @@ fn render_family_preview(
                 .flex()
                 .items_center()
                 .gap(u(4.))
-                .child(div().text_size(u(8.5)).text_color(rgb(pal.faint)).child("更"))
-                .child(div().text_size(u(8.5)).text_color(rgb(pal.muted)).child("Updates"));
+                .child(div().flex_none().text_size(u(8.5)).text_color(rgb(pal.faint)).child("更"))
+                .child(div().min_w_0().truncate().text_size(u(8.5)).text_color(rgb(pal.muted)).child("Updates"));
             div().w_full().flex().flex_col().gap(u(2.)).child(active).child(idle)
         }
         Family::Headers => {
-            let title_sz = if variant == Variant::C { 12. } else { 15. };
+            let title_sz = if variant == Variant::C { 11.5 } else { 14. };
             div()
                 .w_full()
                 .pb(u(4.))
@@ -493,24 +586,27 @@ fn render_family_preview(
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(u(6.))
+                .gap(u(4.))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .flex()
                         .flex_col()
                         .gap(u(1.))
                         .child(
                             div()
+                                .min_w_0()
                                 .flex()
                                 .items_center()
                                 .gap(u(4.))
-                                .child(div().font_family(fonts::display()).font_weight(FontWeight::EXTRA_BOLD).text_size(u(title_sz)).text_color(rgb(pal.text)).child("LIBRARY"))
+                                .child(div().min_w_0().truncate().font_family(fonts::display()).font_weight(FontWeight::EXTRA_BOLD).text_size(u(title_sz)).text_color(rgb(pal.text)).child("LIBRARY"))
                                 .when(matches!(variant, Variant::A | Variant::D), |d| {
                                     d.child(mini_pill("14", pal.wash, pal.accent_text, r.inline_count_pill_radius))
                                 }),
                         )
                         .when(matches!(variant, Variant::B | Variant::D), |d| {
-                            d.child(div().font_family(fonts::mono()).text_size(u(7.5)).text_color(rgb(pal.muted)).child("213 series"))
+                            d.child(div().min_w_0().truncate().font_family(fonts::mono()).text_size(u(8.)).text_color(rgb(pal.muted)).child("213 series"))
                         }),
                 )
                 .when(matches!(variant, Variant::C | Variant::D), |d| {
@@ -526,11 +622,19 @@ fn render_family_preview(
             let d_bg = if variant == Variant::Current { pal.surface } else { pal.danger_wash };
             let d_fg = if variant == Variant::Current { pal.muted } else { pal.danger_text };
             div()
+                .w_full()
                 .flex()
+                .flex_wrap()
                 .items_center()
-                .gap(u(4.))
-                .child(mini_pill("Update", pal.accent, theme::on(pal.accent), b_rad))
-                .child(mini_pill("Delete", d_bg, d_fg, b_rad))
+                .justify_center()
+                .gap(u(3.))
+                .child(mini_pill(
+                    if variant == Variant::C { "Read" } else { "Update" },
+                    pal.accent,
+                    theme::on(pal.accent),
+                    if variant == Variant::C { r.hero_cta_radius } else { b_rad },
+                ))
+                .child(mini_pill("Del", d_bg, d_fg, b_rad))
                 .when(matches!(variant, Variant::B | Variant::D), |d| {
                     d.child(mini_pill("Confirm?", pal.danger, theme::on(pal.danger), b_rad))
                 })
@@ -542,6 +646,7 @@ fn render_family_preview(
                 Variant::D => (26., 14., 10., true, false),
                 Variant::Current | Variant::A => (24., 13., 9., false, false),
             };
+            let tr_rad = r.radii.pill;
             div()
                 .flex()
                 .items_center()
@@ -552,7 +657,7 @@ fn render_family_preview(
                         .w(u(tw))
                         .h(u(th))
                         .p(u(2.))
-                        .rounded_full()
+                        .rounded(u(tr_rad))
                         .bg(rgb(pal.accent))
                         .flex()
                         .items_center()
@@ -560,7 +665,7 @@ fn render_family_preview(
                         .child(
                             div()
                                 .size(u(knob))
-                                .rounded_full()
+                                .rounded(u(tr_rad))
                                 .bg(rgb(theme::on(pal.accent)))
                                 .flex()
                                 .items_center()
@@ -600,64 +705,70 @@ fn render_family_preview(
             };
             div()
                 .flex()
-                .flex_col()
                 .items_center()
-                .gap(u(4.))
+                .gap(u(6.))
                 .child(
                     div()
+                        .relative()
+                        .px(u(6.))
+                        .py(u(2.))
+                        .rounded(u(if variant == Variant::C { 0. } else { r.radii.btn }))
+                        .when(matches!(variant, Variant::Current | Variant::D), |d| d.bg(rgb(pal.surface)))
+                        .when(variant == Variant::A, |d| d.bg(rgb(pal.wash)))
+                        .text_size(u(8.5))
+                        .text_color(rgb(pal.text))
+                        .child("All")
+                        .when(r.scope_tab_bottom_bar || variant == Variant::C, |d| {
+                            d.child(div().absolute().bottom(u(0.)).left(u(3.)).right(u(3.)).h(u(2.)).bg(rgb(pal.accent)))
+                        }),
+                )
+                .child(
+                    div()
+                        .p(u(2.))
+                        .rounded(u(seg_r))
+                        .bg(rgb(pal.surface))
                         .flex()
-                        .items_center()
-                        .gap(u(6.))
-                        .child(
-                            div()
-                                .relative()
-                                .px(u(6.))
-                                .py(u(2.))
-                                .rounded(u(if variant == Variant::C { 0. } else { r.radii.btn }))
-                                .when(matches!(variant, Variant::Current | Variant::D), |d| d.bg(rgb(pal.surface)))
-                                .when(variant == Variant::A, |d| d.bg(rgb(pal.wash)))
-                                .text_size(u(8.5))
-                                .text_color(rgb(pal.text))
-                                .child("All")
-                                .when(r.scope_tab_bottom_bar || variant == Variant::C, |d| {
-                                    d.child(div().absolute().bottom(u(0.)).left(u(3.)).right(u(3.)).h(u(2.)).bg(rgb(pal.accent)))
-                                }),
-                        )
-                        .child(
-                            div()
-                                .p(u(2.))
-                                .rounded(u(seg_r))
-                                .bg(rgb(pal.surface))
-                                .flex()
-                                .gap(u(2.))
-                                .child(mini_pill("Grid", seg_bg, seg_fg, (seg_r - 1.).max(0.)))
-                                .child(mini_pill("List", pal.surface, pal.muted, (seg_r - 1.).max(0.))),
-                        ),
+                        .gap(u(2.))
+                        .child(mini_pill("Grid", seg_bg, seg_fg, (seg_r - 1.).max(0.)))
+                        .child(mini_pill("List", pal.surface, pal.muted, (seg_r - 1.).max(0.))),
                 )
         }
         Family::Inputs => {
             let i_rad = match variant {
                 Variant::Current | Variant::A => r.radii.pill,
-                Variant::C => 2.,
-                Variant::B | Variant::D => r.radii.ctrl,
+                Variant::B | Variant::C | Variant::D => r.radii.ctrl,
             };
+            let key_cap = ui::shortcut_label(&[ui::ShortcutMod::CmdOrCtrl], "K");
+            let kbd_rad = if r.radius_scale == 0.0 { 0. } else { 3. * r.radius_scale };
             div()
+                .relative()
                 .w_full()
                 .h(u(22.))
                 .px(u(7.))
                 .rounded(u(i_rad))
                 .bg(rgb(pal.surface))
-                .when(variant == Variant::B, |d| {
+                .when(variant == Variant::B && r.edge_style != EdgeStyle::SolidFill, |d| {
                     d.border_1().border_color(if r.allows_colored_outer_ring {
                         theme::with_alpha(pal.accent, (r.max_accent_border_alpha * 255.).round() as u8)
                     } else {
                         pal.rim_strong()
                     })
                 })
-                .when(r.input_bottom_accent_line, |d| d.border_b_2().border_color(rgb(pal.accent)))
+                .when(r.input_bottom_accent_line, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .bottom(u(0.))
+                            .left(u(i_rad.min(6.)))
+                            .right(u(i_rad.min(6.)))
+                            .h(u(2.))
+                            .bg(rgb(pal.accent)),
+                    )
+                })
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap(u(4.))
                 .child(
                     div()
                         .min_w_0()
@@ -671,79 +782,107 @@ fn render_family_preview(
                                 .truncate()
                                 .text_size(u(8.5))
                                 .text_color(rgb(pal.faint))
-                                .child(if r.overrides.use_dial_picker { "Search / Dial..." } else { "Search library..." }),
+                                .child(if r.overrides.use_dial_picker { "Search / Dial..." } else { "Search..." }),
                         ),
                 )
-                .child(mini_pill("Ctrl K", pal.hover, pal.muted, 3.))
+                .child(mini_pill(key_cap, pal.hover, pal.muted, kbd_rad))
         }
-        Family::Palette => div()
-            .w_full()
-            .p(u(4.))
-            .rounded(u(r.radii.ctrl))
-            .bg(rgb(pal.surface))
-            .flex()
-            .flex_col()
-            .gap(u(2.))
-            .when(matches!(variant, Variant::A | Variant::D), |d| {
-                d.child(div().font_family(fonts::mono()).text_size(u(7.)).text_color(rgb(pal.faint)).child("SERIES"))
-            })
-            .child(
-                div()
-                    .w_full()
-                    .px(u(5.))
-                    .py(u(3.))
-                    .rounded(u(r.radii.btn))
-                    .bg(pal_wash_rgba(pal, pal.accent))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex()
-                            .items_center()
-                            .gap(u(4.))
-                            .when(matches!(variant, Variant::B | Variant::D), |d| {
-                                d.child(div().flex_none().w(u(8.)).h(u(11.)).rounded(u(2.)).bg(rgb(pal.accent)))
-                            })
-                            .child(div().min_w_0().truncate().text_size(u(8.5)).text_color(rgb(pal.text)).child("Solo Leveling")),
-                    )
-                    .child(div().font_family(fonts::mono()).text_size(u(7.5)).text_color(rgb(pal.muted)).child(if variant == Variant::Current { "Open" } else { "Enter" })),
-            ),
-        Family::Cards => {
-            let framed = matches!(variant, Variant::B | Variant::D);
-            let card = div()
-                .h(u(42.))
-                .w(u(92.))
+        Family::Palette => {
+            let enter_cap = ui::shortcut_enter();
+            let width_el = div()
+                .when(variant == Variant::C, |d| d.w(u(108.)))
+                .when(variant != Variant::C, |d| d.w_full())
+                .p(u(4.))
+                .rounded(u(r.radii.ctrl))
+                .bg(rgb(pal.surface))
                 .flex()
-                .items_center()
-                .gap(u(6.))
-                .when(framed, |d| {
-                    preview_box_rim(d.p(u(4.)).rounded(u(r.radii.btn)).bg(rgb(pal.surface)), &r, pal)
-                });
-            card.child(
+                .flex_col()
+                .gap(u(2.));
+            width_el
+                .when(matches!(variant, Variant::A | Variant::D), |d| {
+                    d.child(div().font_family(fonts::mono()).text_size(u(8.)).text_color(rgb(pal.faint)).child("SERIES"))
+                })
+                .child(
+                    div()
+                        .w_full()
+                        .px(u(5.))
+                        .py(u(3.))
+                        .rounded(u(r.radii.btn))
+                        .bg(pal_wash_rgba(pal, pal.accent))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(u(4.))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap(u(4.))
+                                .when(matches!(variant, Variant::B | Variant::D), |d| {
+                                    d.child(div().flex_none().w(u(8.)).h(u(11.)).rounded(u(if r.radius_scale == 0.0 { 0. } else { 2. })).bg(rgb(pal.accent)))
+                                })
+                                .child(div().min_w_0().truncate().text_size(u(8.5)).text_color(rgb(pal.text)).child("Solo Leveling")),
+                        )
+                        .child(div().flex_none().font_family(fonts::mono()).text_size(u(8.)).text_color(rgb(pal.muted)).child(if variant == Variant::Current { "Open" } else { enter_cap })),
+                )
+        }
+        Family::Cards => {
+            if variant == Variant::C {
                 div()
                     .relative()
-                    .w(u(24.))
-                    .h_full()
-                    .rounded(u(4.))
+                    .w(u(64.))
+                    .h(u(42.))
+                    .rounded(u(r.radii.btn))
                     .bg(rgb(pal.hover))
                     .overflow_hidden()
-                    .child(div().absolute().top(u(2.)).left(u(2.)).px(u(2.5)).rounded(u(r.corner_unread_radius.min(4.))).bg(rgb(pal.accent)).font_family(fonts::mono()).text_size(u(6.5)).text_color(rgb(theme::on(pal.accent))).child("3"))
-                    .when(matches!(variant, Variant::A | Variant::D), |d| {
-                        d.child(div().absolute().bottom(u(0.)).left(u(0.)).right(u(0.)).h(u(2.)).bg(rgb(pal.bg)).child(div().h_full().w(gpui::relative(0.7)).bg(rgb(pal.accent))))
-                    }),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
+                    .child(div().absolute().top(u(3.)).left(u(3.)).px(u(3.)).rounded(u(r.corner_unread_radius)).bg(rgb(pal.accent)).font_family(fonts::mono()).text_size(u(8.)).text_color(rgb(theme::on(pal.accent))).child("3"))
+                    .child(
+                        div()
+                            .absolute()
+                            .bottom_0()
+                            .left_0()
+                            .right_0()
+                            .px(u(4.))
+                            .py(u(2.))
+                            .bg(theme::with_alpha(0x000000, 0xB8))
+                            .child(div().truncate().text_size(u(8.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(0xFAF7F2)).child("Title")),
+                    )
+            } else {
+                let framed = matches!(variant, Variant::B | Variant::D);
+                let card = div()
+                    .h(u(42.))
+                    .w(u(96.))
                     .flex()
-                    .flex_col()
-                    .gap(u(2.))
-                    .child(div().truncate().text_size(u(8.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(pal.text)).child("Title"))
-                    .child(div().font_family(fonts::mono()).text_size(u(7.5)).text_color(rgb(pal.muted)).child(if variant == Variant::C { "Scrim" } else { "48 / 60" })),
-            )
+                    .items_center()
+                    .gap(u(6.))
+                    .when(framed, |d| {
+                        preview_box_rim(d.p(u(4.)).rounded(u(r.radii.btn)).bg(rgb(pal.surface)), &r, pal)
+                    });
+                card.child(
+                    div()
+                        .relative()
+                        .w(u(24.))
+                        .h_full()
+                        .rounded(u(r.radii.badge))
+                        .bg(rgb(pal.hover))
+                        .overflow_hidden()
+                        .child(div().absolute().top(u(2.)).left(u(2.)).px(u(2.5)).rounded(u(r.corner_unread_radius)).bg(rgb(pal.accent)).font_family(fonts::mono()).text_size(u(7.5)).text_color(rgb(theme::on(pal.accent))).child("3"))
+                        .when(matches!(variant, Variant::A | Variant::D), |d| {
+                            d.child(div().absolute().bottom(u(0.)).left(u(0.)).right(u(0.)).h(u(2.)).bg(rgb(pal.bg)).child(div().h_full().w(gpui::relative(0.7)).bg(rgb(pal.accent))))
+                        }),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(u(2.))
+                        .child(div().min_w_0().truncate().text_size(u(8.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(pal.text)).child("Title"))
+                        .child(div().min_w_0().truncate().font_family(fonts::mono()).text_size(u(8.)).text_color(rgb(pal.muted)).child("48 / 60")),
+                )
+            }
         }
         Family::Updates => div()
             .w_full()
@@ -751,7 +890,7 @@ fn render_family_preview(
             .flex_col()
             .gap(u(3.))
             .when(matches!(variant, Variant::A | Variant::D), |d| {
-                d.child(div().font_family(fonts::mono()).text_size(u(7.)).text_color(rgb(pal.muted)).child("TODAY - 2 SERIES"))
+                d.child(div().min_w_0().truncate().font_family(fonts::mono()).text_size(u(8.)).text_color(rgb(pal.muted)).child("TODAY - 2 SERIES"))
             })
             .child(
                 div()
@@ -764,14 +903,15 @@ fn render_family_preview(
                     .items_center()
                     .justify_between()
                     .gap(u(4.))
-                    .child(div().truncate().text_size(u(8.5)).text_color(rgb(pal.text)).child(if variant == Variant::C { "Ch. 142 - 2h" } else { "Ch. 142" }))
+                    .child(div().flex_1().min_w_0().truncate().text_size(u(8.5)).text_color(rgb(pal.text)).child(if variant == Variant::C { "Ch. 142 - 2h" } else { "Ch. 142" }))
                     .child(
                         div()
+                            .flex_none()
                             .flex()
                             .items_center()
                             .gap(u(3.))
                             .when(matches!(variant, Variant::B | Variant::D), |d| {
-                                d.child(mini_pill("+3 new", pal.wash, pal.accent_text, r.radii.badge))
+                                d.child(mini_pill("+3 new", pal.wash, pal.accent_text, r.inline_count_pill_radius))
                             })
                             .when(matches!(variant, Variant::A | Variant::D), |d| {
                                 d.child(mini_pill("DL", pal.surface, pal.body, r.radii.btn))
@@ -783,23 +923,33 @@ fn render_family_preview(
             .flex()
             .items_center()
             .justify_between()
-            .gap(u(6.))
+            .gap(u(5.))
             .px(u(5.))
             .py(u(4.))
             .rounded(u(r.radii.btn))
-            .bg(rgb(pal.panel_bg))
+            .bg(rgb(if variant == Variant::B { pal.surface } else { pal.panel_bg }))
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .items_center()
                     .gap(u(5.))
-                    .child(div().w(u(16.)).h(u(24.)).rounded(u(3.)).bg(rgb(pal.accent)))
+                    .when(variant != Variant::C, |d| {
+                        d.child(div().flex_none().w(u(if variant == Variant::B { 20. } else { 15. })).h(u(24.)).rounded(u(if r.radius_scale == 0.0 { 0. } else { 3. })).bg(rgb(pal.accent)))
+                    })
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .flex_col()
                             .gap(u(2.))
-                            .child(div().font_family(fonts::mono()).text_size(u(7.5)).text_color(rgb(pal.text)).child(if variant == Variant::B { "Full width" } else { "440px rail" }))
+                            .child(div().min_w_0().truncate().font_family(fonts::mono()).text_size(u(8.)).text_color(rgb(pal.text)).child(match variant {
+                                Variant::B => "Full-width sheet",
+                                Variant::C => "Ch. 142 (compact)",
+                                _ => "440px rail",
+                            }))
                             .child(mini_pill("Resume", pal.accent, theme::on(pal.accent), r.hero_cta_radius)),
                     ),
             )
@@ -813,41 +963,63 @@ fn render_family_preview(
             .gap(u(if variant == Variant::B { 4. } else { 0. }))
             .child(
                 div()
+                    .relative()
                     .w_full()
                     .h(u(17.))
                     .px(u(6.))
-                    .when(variant == Variant::B, |d| d.rounded(u(4.)).bg(rgb(pal.surface)))
-                    .when(r.row_status_rail, |d| d.border_l_2().border_color(rgb(pal.accent)))
+                    .when(variant == Variant::B, |d| d.rounded(u(r.radii.badge)).bg(rgb(pal.surface)))
                     .when(variant != Variant::B, |d| d.border_b_1().border_color(rgb(pal.rule)))
+                    .overflow_hidden()
+                    .when(r.row_status_rail, |d| {
+                        d.child(div().absolute().left_0().top_0().bottom_0().w(u(2.)).bg(rgb(pal.accent)))
+                    })
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(div().text_size(u(8.5)).text_color(rgb(pal.text)).child("Ch. 48"))
+                    .gap(u(4.))
+                    .child(div().min_w_0().truncate().text_size(u(8.5)).text_color(rgb(pal.text)).child("Ch. 48"))
                     .child(mini_pill("Saved", pal.success_wash, pal.success, r.status_badge_radius)),
             )
             .child(
                 div()
+                    .relative()
                     .w_full()
                     .h(u(17.))
                     .px(u(6.))
-                    .rounded(u(if variant == Variant::B { 4. } else { 0. }))
+                    .rounded(u(if variant == Variant::B { r.radii.badge } else { 0. }))
                     .bg(rgb(pal.danger_wash))
-                    .when(r.row_status_rail, |d| d.border_l_2().border_color(rgb(pal.danger)))
+                    .overflow_hidden()
+                    .when(r.row_status_rail, |d| {
+                        d.child(div().absolute().left_0().top_0().bottom_0().w(u(2.)).bg(rgb(pal.danger)))
+                    })
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(div().text_size(u(8.5)).text_color(rgb(pal.body)).child("Ch. 47"))
+                    .gap(u(4.))
+                    .child(div().min_w_0().truncate().text_size(u(8.5)).text_color(rgb(pal.body)).child("Ch. 47"))
                     .child(mini_pill("Retry", pal.danger_wash, pal.danger_text, r.status_badge_radius)),
             ),
         Family::SettingsCard => {
             let box_el = div()
+                .relative()
                 .w_full()
-                .px(u(6.))
+                .px(u(7.))
                 .py(u(5.))
                 .when(variant != Variant::B, |d| {
                     preview_box_rim(d.rounded(u(r.radii.btn)).bg(rgb(pal.panel_bg)), &r, pal)
                 })
-                .when(r.settings_jump_bar, |d| d.border_l_2().border_color(rgb(pal.accent)))
+                .when(r.settings_jump_bar, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .left(u(0.))
+                            .top(u(3.))
+                            .bottom(u(3.))
+                            .w(u(2.))
+                            .when(r.radius_scale > 0.0, |d| d.rounded_full())
+                            .bg(rgb(pal.accent)),
+                    )
+                })
                 .flex()
                 .items_center()
                 .gap(u(6.));
@@ -855,8 +1027,9 @@ fn render_family_preview(
                 .when(matches!(variant, Variant::C | Variant::D), |d| {
                     d.child(
                         div()
+                            .flex_none()
                             .size(u(18.))
-                            .rounded(u(4.))
+                            .rounded(u(r.radii.badge))
                             .bg(rgb(pal.surface))
                             .flex()
                             .items_center()
@@ -865,10 +1038,14 @@ fn render_family_preview(
                     )
                 })
                 .child(div().flex_1().min_w_0().truncate().text_size(u(8.5)).text_color(rgb(pal.text)).child("Appearance"))
-                .child(div().w(u(16.)).h(u(9.)).rounded_full().bg(rgb(pal.accent)))
+                .child(div().flex_none().w(u(16.)).h(u(9.)).rounded(u(r.radii.pill)).bg(rgb(pal.accent)))
         }
         Family::BulkUndo => {
-            let dock_r = if variant == Variant::A { r.radii.pill } else { r.radii.btn };
+            let dock_r = match variant {
+                Variant::A => r.radii.pill,
+                Variant::C => 0.,
+                _ => r.radii.btn,
+            };
             div()
                 .w_full()
                 .flex()
@@ -880,53 +1057,92 @@ fn render_family_preview(
                         .px(u(6.))
                         .py(u(3.))
                         .rounded(u(dock_r))
+                        .bg(rgb(if variant == Variant::C { pal.panel_bg } else { pal.surface }))
+                        .when(variant == Variant::C, |d| d.border_b_1().border_color(rgb(pal.rule)))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(u(4.))
+                        .child(div().min_w_0().truncate().font_family(fonts::mono()).text_size(u(8.)).text_color(rgb(pal.accent_text)).child("3 selected"))
+                        .child(mini_pill("Remove", pal.danger_wash, pal.danger_text, r.radii.btn)),
+                )
+                .when(matches!(variant, Variant::B | Variant::D), |d| {
+                    d.child(div().w_full().h(u(3.)).rounded(u(r.radii.pill)).bg(rgb(pal.hover)).child(div().h_full().w(gpui::relative(0.6)).rounded(u(r.radii.pill)).bg(rgb(pal.accent))))
+                })
+        }
+        Family::Modals => {
+            let esc_rad = if r.radius_scale == 0.0 { 0. } else { 3. * r.radius_scale };
+            match variant {
+                Variant::B => div()
+                    .w_full()
+                    .h_full()
+                    .flex()
+                    .justify_end()
+                    .child(preview_box_rim(
+                        div()
+                            .w(u(68.))
+                            .h_full()
+                            .px(u(6.))
+                            .rounded(u(r.radii.badge))
+                            .bg(rgb(pal.panel_bg))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(div().min_w_0().truncate().text_size(u(8.5)).text_color(rgb(pal.text)).child("Drawer")),
+                        &r,
+                        pal,
+                    )),
+                Variant::C => preview_box_rim(
+                    div()
+                        .w(u(88.))
+                        .p(u(4.))
+                        .rounded(u(r.radii.btn))
+                        .bg(rgb(pal.surface))
+                        .flex()
+                        .flex_col()
+                        .gap(u(2.))
+                        .child(div().text_size(u(8.)).text_color(rgb(pal.text)).child("Open"))
+                        .child(div().text_size(u(8.)).text_color(rgb(pal.danger_text)).child("Delete")),
+                    &r,
+                    pal,
+                ),
+                _ => preview_box_rim(
+                    div()
+                        .w_full()
+                        .p(u(6.))
+                        .rounded(u(if variant == Variant::Current { r.radii.card } else { r.radii.ctrl }))
                         .bg(rgb(pal.surface))
                         .flex()
                         .items_center()
                         .justify_between()
-                        .child(div().font_family(fonts::mono()).text_size(u(8.)).text_color(rgb(pal.accent_text)).child("3 selected"))
-                        .child(mini_pill("Remove", pal.danger_wash, pal.danger_text, r.radii.btn)),
-                )
-                .when(matches!(variant, Variant::B | Variant::D), |d| {
-                    d.child(div().w_full().h(u(3.)).rounded_full().bg(rgb(pal.hover)).child(div().h_full().w(gpui::relative(0.6)).rounded_full().bg(rgb(pal.accent))))
-                })
-        }
-        Family::Modals => preview_box_rim(
-            div()
-                .w_full()
-                .p(u(6.))
-                .rounded(u(if variant == Variant::C { r.radii.btn } else { r.radii.ctrl }))
-                .bg(rgb(pal.surface))
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
                         .gap(u(4.))
-                        .child(div().text_size(u(8.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(pal.text)).child(if variant == Variant::B { "Drawer" } else if variant == Variant::C { "Menu" } else { "Confirm" })),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(u(3.))
-                        .child(mini_pill("Esc", pal.hover, pal.muted, 3.))
-                        .child(mini_pill("OK", pal.accent, theme::on(pal.accent), r.radii.btn)),
+                        .child(div().min_w_0().truncate().text_size(u(8.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(pal.text)).child("Confirm"))
+                        .child(
+                            div()
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .gap(u(3.))
+                                .child(mini_pill("Esc", pal.hover, pal.muted, esc_rad))
+                                .child(mini_pill("OK", pal.accent, theme::on(pal.accent), r.radii.btn)),
+                        ),
+                    &r,
+                    pal,
                 ),
-            &r,
-            pal,
-        ),
+            }
+        }
         Family::Stats => {
             if variant == Variant::C {
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
+                    .justify_center()
                     .gap(u(4.))
                     .child(mini_pill("213 series", pal.surface, pal.text, r.radii.pill))
                     .child(mini_pill("42h read", pal.wash, pal.accent_text, r.radii.pill))
             } else {
+                let sq_r = if r.radius_scale == 0.0 { 0. } else { 2. * r.radius_scale };
                 div()
                     .w_full()
                     .flex()
@@ -936,72 +1152,95 @@ fn render_family_preview(
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
                             .when(matches!(variant, Variant::B | Variant::D), |d| d.border_r_1().border_color(rgb(pal.rule)))
                             .flex()
                             .flex_col()
                             .child(div().font_family(fonts::display()).text_size(u(14.)).font_weight(FontWeight::BOLD).text_color(rgb(pal.text)).child("213"))
-                            .child(div().font_family(fonts::mono()).text_size(u(7.)).text_color(rgb(pal.muted)).child("SERIES")),
+                            .child(div().font_family(fonts::mono()).text_size(u(8.)).text_color(rgb(pal.muted)).child("SERIES")),
                     )
                     .child(
                         div()
+                            .flex_none()
                             .flex()
                             .items_center()
                             .gap(u(2.))
                             .when(matches!(variant, Variant::A | Variant::D), |d| {
                                 d.child(mini_pill("+18", pal.success_wash, pal.success, r.status_badge_radius))
                             })
-                            .children([0.2f32, 0.45, 0.7, 1.0].into_iter().map(|a| {
-                                div().size(u(7.)).rounded(u(2.)).bg(theme::with_alpha(pal.accent, (a * 255.) as u8))
+                            .children([0.14f32, 0.30, 0.50, 0.72, 1.0].into_iter().map(|a| {
+                                div().size(u(6.)).rounded(u(sq_r)).bg(theme::with_alpha(pal.accent, (a * 255.) as u8))
                             })),
                     )
             }
         }
-        Family::ReaderEmpty => div()
-            .w_full()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(u(5.))
-            .child(
-                div()
-                    .flex_1()
-                    .h(u(22.))
-                    .px(u(8.))
-                    .rounded(u(if variant == Variant::B { 3. } else { r.radii.pill }))
-                    .bg(rgb(pal.surface))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(div().font_family(fonts::mono()).text_size(u(8.)).text_color(rgb(pal.text)).child("12 / 24"))
-                    .child(div().w(u(28.)).h(u(3.)).rounded_full().bg(rgb(pal.accent))),
-            )
-            .when(matches!(variant, Variant::C | Variant::D) || r.overrides.reader_filmstrip_default, |d| {
-                d.child(
+        Family::ReaderEmpty => {
+            let show_strip = matches!(variant, Variant::C | Variant::D) || r.overrides.reader_filmstrip_default;
+            let bar_r = if variant == Variant::B {
+                if r.radius_scale == 0.0 { 0. } else { 3. * r.radius_scale }
+            } else {
+                r.radii.pill
+            };
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(u(5.))
+                .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
+                        .h(u(22.))
+                        .px(u(7.))
+                        .rounded(u(bar_r))
+                        .bg(rgb(pal.surface))
                         .flex()
-                        .gap(u(2.))
-                        .child(div().w(u(6.)).h(u(14.)).rounded(u(2.)).bg(rgb(pal.accent)))
-                        .child(div().w(u(6.)).h(u(14.)).rounded(u(2.)).bg(rgb(pal.hover))),
+                        .items_center()
+                        .justify_between()
+                        .gap(u(4.))
+                        .child(div().flex_none().font_family(fonts::mono()).text_size(u(8.)).text_color(rgb(pal.text)).child(if variant == Variant::Current { "12/24" } else { "12/24 9p" }))
+                        .child(div().flex_1().min_w(u(14.)).h(u(3.)).rounded(u(r.radii.pill)).bg(rgb(pal.accent))),
                 )
-            }),
-        Family::Filters => div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(u(4.))
-            .child(mini_pill("Action", pal.accent, theme::on(pal.accent), r.radii.pill))
-            .child(
-                mini_pill("Gore", pal.danger_wash, pal.danger_text, r.radii.pill)
-                    .when(r.drawer_genre_exclude_strikethrough, |d| d.line_through()),
-            )
-            .when(matches!(variant, Variant::C | Variant::D), |d| {
-                d.child(mini_pill("Any/In/Out", pal.surface, pal.muted, r.radii.btn))
-            }),
+                .when(show_strip, |d| {
+                    let tile_r = if r.radius_scale == 0.0 { 0. } else { 2. * r.radius_scale };
+                    d.child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .gap(u(2.))
+                            .child(div().w(u(6.)).h(u(14.)).rounded(u(tile_r)).bg(rgb(pal.accent)))
+                            .child(div().w(u(6.)).h(u(14.)).rounded(u(tile_r)).bg(rgb(pal.hover))),
+                    )
+                })
+        }
+        Family::Filters => {
+            let (inc_bg, inc_fg) = if r.drawer_genre_include_solid {
+                (pal.accent, theme::on(pal.accent))
+            } else {
+                (pal.wash, pal.accent_text)
+            };
+            div()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_center()
+                .gap(u(3.))
+                .child(mini_pill("Action", inc_bg, inc_fg, if variant == Variant::Current { r.radii.badge } else { r.radii.pill }))
+                .child(
+                    mini_pill("Gore", pal.danger_wash, pal.danger_text, if variant == Variant::Current { r.radii.badge } else { r.radii.pill })
+                        .when(r.drawer_genre_exclude_strikethrough, |d| d.line_through()),
+                )
+                .when(matches!(variant, Variant::C | Variant::D), |d| {
+                    d.child(mini_pill("Any/In/Out", pal.surface, pal.muted, r.radii.btn))
+                })
+        }
         Family::Extensions => preview_box_rim(
             div()
                 .w_full()
                 .px(u(6.))
-                .py(u(5.))
+                .py(u(if variant == Variant::C { 3. } else { 5. }))
                 .rounded(u(r.radii.btn))
                 .bg(rgb(pal.surface))
                 .flex()
@@ -1010,18 +1249,25 @@ fn render_family_preview(
                 .gap(u(4.))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .flex()
                         .items_center()
-                        .gap(u(4.))
+                        .gap(u(3.))
                         .when(matches!(variant, Variant::B | Variant::D), |d| {
-                            d.child(div().size(u(6.)).rounded_full().bg(rgb(pal.success)))
+                            d.child(div().flex_none().size(u(5.)).rounded(u(r.radii.pill)).bg(rgb(pal.success)))
                         })
-                        .child(div().text_size(u(8.5)).text_color(rgb(pal.text)).child("MangaDex"))
-                        .when(variant != Variant::Current, |d| {
+                        .child(div().min_w_0().truncate().text_size(u(8.5)).text_color(rgb(pal.text)).child("MangaDex"))
+                        .when(matches!(variant, Variant::A | Variant::D), |d| {
                             d.child(mini_pill("18+", pal.danger_wash, pal.danger_text, r.status_badge_radius))
                         }),
                 )
-                .child(mini_pill("Open", pal.wash, pal.accent_text, r.radii.btn)),
+                .child(mini_pill(
+                    if variant == Variant::B { "Install" } else { "Open" },
+                    pal.wash,
+                    pal.accent_text,
+                    r.radii.btn,
+                )),
             &r,
             pal,
         ),
@@ -1030,43 +1276,63 @@ fn render_family_preview(
             .flex()
             .flex_wrap()
             .items_center()
+            .justify_center()
             .gap(u(3.))
-            .child(mini_pill("- 48.5/120 +", pal.wash, pal.accent_text, r.radii.btn))
-            .child(mini_pill("8.5/10", pal.warning_wash, pal.warning, r.radii.btn))
+            .child(mini_pill(
+                if matches!(variant, Variant::B | Variant::D) { "- 48.5 +" } else { "48/120" },
+                pal.wash,
+                pal.accent_text,
+                r.radii.btn,
+            ))
+            .child(mini_pill(
+                if variant == Variant::Current { "Score 8" } else { "8.5/10" },
+                if variant == Variant::Current { pal.surface } else { pal.warning_wash },
+                if variant == Variant::Current { pal.muted } else { pal.warning },
+                r.radii.btn,
+            ))
             .when(matches!(variant, Variant::A | Variant::C | Variant::D), |d| {
-                d.child(mini_pill("Unlink", pal.danger_wash, pal.danger_text, r.radii.btn))
+                d.child(mini_pill(if variant == Variant::C { "Note" } else { "Unlink" }, pal.danger_wash, pal.danger_text, r.radii.btn))
             }),
         Family::AppLock => preview_box_rim(
             div()
                 .w_full()
-                .px(u(8.))
+                .px(u(7.))
                 .py(u(5.))
                 .rounded(u(r.radii.btn))
-                .bg(rgb(pal.panel_bg))
+                .bg(rgb(if variant == Variant::Current { pal.bg } else { pal.panel_bg }))
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap(u(4.))
                 .child(
                     div()
+                        .min_w_0()
                         .flex()
                         .items_center()
                         .gap(u(5.))
                         .when(r.lock_show_brand, |d| {
-                            d.child(div().text_size(u(10.)).font_weight(FontWeight::BOLD).text_color(rgb(pal.accent_text)).child("玄"))
+                            d.child(div().flex_none().text_size(u(10.)).font_weight(FontWeight::BOLD).text_color(rgb(pal.accent_text)).child("玄"))
                         })
                         .when(!r.lock_show_brand, |d| {
                             d.child(mini_svg("icons/eye-off.svg", 10., pal.muted))
                         })
-                        .child(
-                            div()
-                                .flex()
-                                .gap(u(3.))
-                                .children((0..4).map(|i| {
-                                    div().size(u(5.)).rounded_full().bg(rgb(if i < 2 { pal.accent } else { pal.line }))
-                                })),
-                        ),
+                        .when(matches!(variant, Variant::B | Variant::D), |d| {
+                            d.child(
+                                div()
+                                    .flex()
+                                    .gap(u(3.))
+                                    .children((0..4).map(|i| {
+                                        div().size(u(5.)).rounded(u(r.radii.pill)).bg(rgb(if i < 2 { pal.accent } else { pal.line }))
+                                    })),
+                            )
+                        })
+                        .when(matches!(variant, Variant::Current | Variant::A | Variant::C), |d| {
+                            d.child(div().min_w_0().truncate().font_family(fonts::mono()).text_size(u(8.)).text_color(rgb(pal.muted)).child(if r.lock_show_brand { "PIN" } else { "Locked" }))
+                        }),
                 )
-                .child(mini_pill("Hello", pal.accent, theme::on(pal.accent), r.radii.btn)),
+                .when(variant != Variant::B, |d| {
+                    d.child(mini_pill("Hello", pal.accent, theme::on(pal.accent), r.radii.btn))
+                }),
             &r,
             pal,
         ),
@@ -1085,31 +1351,19 @@ impl Settings {
         }
     }
 
-    fn apply_design_spec(&mut self, mut spec: DesignSpec, preserve_preset_id: bool, cx: &mut Context<Self>) {
+    fn apply_design_spec(&mut self, spec: DesignSpec, preserve_preset_id: bool, cx: &mut Context<Self>) {
+        self.clear_confirms();
         if !preserve_preset_id {
             self.design_note.clear();
             self.design_note_is_err = false;
-            spec.preset_id = if spec.customized_count() == 0 {
-                design::DEFAULT_PRESET_ID.to_string()
-            } else {
-                "custom".to_string()
-            };
         }
-        let raw = if spec == DesignSpec::default() {
-            String::new()
-        } else {
-            design::to_json(&spec)
-        };
-        design::set_spec(spec);
         self.store.update(cx, |s, cx| {
-            s.edit_prefs(cx, |p| p.design_spec_json = raw);
+            s.set_design_spec(spec, preserve_preset_id, cx);
         });
         cx.refresh_windows();
     }
 
     fn reset_design_to_default(&mut self, cx: &mut Context<Self>) {
-        self.confirm_design_reset = false;
-        self.confirm_task = None;
         self.design_note_is_err = false;
         self.design_note = "Reset all settings to KuroYomi Default (V1 Pure Tinted Wash).".into();
         self.apply_design_spec(DesignSpec::default(), true, cx);
@@ -1132,10 +1386,16 @@ impl Settings {
     }
 
     pub(in crate::settings) fn import_design_json(&mut self, raw: &str, cx: &mut Context<Self>) {
+        self.import_design_json_inner(raw, true, cx);
+    }
+
+    fn import_design_json_inner(&mut self, raw: &str, clear_draft: bool, cx: &mut Context<Self>) {
         match design::validate_import_json(raw) {
             Ok((spec, warnings)) => {
-                self.design_import.update(cx, |i, cx| i.clear(cx));
-                self.design_import_open = false;
+                if clear_draft {
+                    self.design_import.update(cx, |i, cx| i.clear(cx));
+                    self.design_import_open = false;
+                }
                 self.design_note_is_err = false;
                 self.design_note = if warnings.is_empty() {
                     "Applied Design Studio JSON.".into()
@@ -1172,17 +1432,15 @@ impl Settings {
             .gap(u(2.))
             .children(PREVIEW_PALETTES.iter().enumerate().map(|(i, &(id, lbl))| {
                 let on = self.design_preview_palette == id;
+                let tip: SharedString = if id.is_empty() {
+                    "Preview mini-cards with your active app theme".into()
+                } else {
+                    format!("Preview mini-cards with {lbl} palette only (app theme unchanged)").into()
+                };
                 choice_item(("ds-float-pal", i), lbl, on)
                     .h(u(24.))
-                    .px(u(9.))
-                    .tooltip(move |_, cx| {
-                        let tip = if id.is_empty() {
-                            "Preview using your active app theme"
-                        } else {
-                            "Preview mini-cards with this palette only (app theme unchanged)"
-                        };
-                        cx.new(|_| crate::Tip(tip.into())).into()
-                    })
+                    .px(u(8.))
+                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.design_preview_palette = id;
                         cx.notify();
@@ -1208,7 +1466,7 @@ impl Settings {
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap(u(8.))
+                    .gap(u(6.))
                     .child(ui::status_pill(
                         status_text,
                         if custom_n == 0 { ui::StatusTone::Neutral } else { ui::StatusTone::Accent },
@@ -1217,7 +1475,6 @@ impl Settings {
                         d.child(ui::status_pill("Preview only", ui::StatusTone::Warn))
                     })
                     .child(div().w(gpui::px(1.)).h(u(16.)).bg(rgb(theme::rule())))
-                    .child(div().font_family(fonts::mono()).text_size(u(10.)).text_color(rgb(theme::muted())).child("PREVIEW"))
                     .child(switcher),
                 &r,
             ))
@@ -1229,6 +1486,7 @@ impl Settings {
         let pal = self.preview_palette_snapshot(cx);
         let q = self.design_search_query.clone();
         let custom_n = spec.customized_count();
+        let can_reset_all = custom_n > 0 || design::last_error().is_some();
         let status_label = if custom_n == 0 {
             "22/22 set · Default".to_string()
         } else {
@@ -1236,6 +1494,34 @@ impl Settings {
         };
 
         let reset_all_armed = self.confirm_design_reset;
+        let reset_btn = ui::confirm_button_compact(
+            "ds-reset-all",
+            "Reset all to KuroYomi Default",
+            "Confirm reset?",
+            reset_all_armed,
+        )
+        .when(!can_reset_all, |d| d.opacity(0.45).cursor_default())
+        .tooltip(move |_, cx| {
+            let msg = if can_reset_all {
+                "Reset edge style, all 22 families, and all 11 overrides to KuroYomi Default"
+            } else {
+                "Already using KuroYomi Default"
+            };
+            cx.new(|_| crate::Tip(msg.into())).into()
+        })
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if !can_reset_all {
+                return;
+            }
+            if !this.confirm_design_reset {
+                this.clear_confirms();
+                this.confirm_design_reset = true;
+                this.arm_confirm_timer(cx);
+                return cx.notify();
+            }
+            this.reset_design_to_default(cx);
+        }));
+
         let toolbar_card = div()
             .w_full()
             .py(u(14.))
@@ -1275,6 +1561,7 @@ impl Settings {
                             .gap(u(6.))
                             .child(
                                 ui::action_button_compact("ds-copy-json", "Copy JSON", ButtonTone::Secondary)
+                                    .tooltip(|_, cx| cx.new(|_| crate::Tip("Copy active Design Studio JSON to clipboard".into())).into())
                                     .on_click(cx.listener(|this, _, _, cx| this.copy_design_json(cx))),
                             )
                             .child(
@@ -1283,28 +1570,17 @@ impl Settings {
                                     if self.design_import_open { "Hide paste" } else { "Paste JSON" },
                                     if self.design_import_open { ButtonTone::AccentText } else { ButtonTone::Secondary },
                                 )
+                                .tooltip(|_, cx| cx.new(|_| crate::Tip("Open inline JSON paste box or import directly from clipboard".into())).into())
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.design_import_open = !this.design_import_open;
+                                    if !this.design_import_open {
+                                        this.design_note.clear();
+                                        this.design_note_is_err = false;
+                                    }
                                     cx.notify();
                                 })),
                             )
-                            .child(
-                                ui::confirm_button_compact(
-                                    "ds-reset-all",
-                                    "Reset all to KuroYomi Default",
-                                    "Confirm reset?",
-                                    reset_all_armed,
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if !this.confirm_design_reset {
-                                        this.clear_confirms();
-                                        this.confirm_design_reset = true;
-                                        this.arm_confirm_timer(cx);
-                                        return cx.notify();
-                                    }
-                                    this.reset_design_to_default(cx);
-                                })),
-                            ),
+                            .child(reset_btn),
                     ),
             )
             .child(
@@ -1337,7 +1613,7 @@ impl Settings {
                             ui::action_button_compact("ds-import-apply", "Apply JSON", ButtonTone::Primary)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     let raw = this.design_import.read(cx).text.clone();
-                                    this.import_design_json(&raw, cx);
+                                    this.import_design_json_inner(&raw, true, cx);
                                 })),
                         )
                         .child(
@@ -1349,7 +1625,7 @@ impl Settings {
                                         this.design_note = "Clipboard is empty.".into();
                                         cx.notify();
                                     } else {
-                                        this.import_design_json(&raw, cx);
+                                        this.import_design_json_inner(&raw, false, cx);
                                     }
                                 })),
                         ),
@@ -1382,6 +1658,8 @@ impl Settings {
                     .child(ui::status_pill(
                         if resolved.allows_colored_outer_ring {
                             format!("{} alpha cap {:.0}%", resolved.edge_style.code(), resolved.max_accent_border_alpha * 100.)
+                        } else if resolved.edge_style == EdgeStyle::SolidFill {
+                            "V3 borderless".to_string()
                         } else {
                             format!("{} neutral rings only", resolved.edge_style.code())
                         },
@@ -1469,24 +1747,30 @@ impl Settings {
                                 .p(u(10.))
                                 .rounded(u(resolved.radii.card))
                                 .bg(if on { theme::wash_rgba(theme::accent()) } else { rgb(theme::bg()) })
-                                .border_1()
-                                .border_color(if on && resolved.allows_colored_outer_ring {
-                                    theme::with_alpha(theme::accent(), (resolved.max_accent_border_alpha * 255.).round() as u8)
-                                } else if on {
-                                    theme::rim_strong()
-                                } else {
-                                    rgb(theme::line())
+                                .when(resolved.edge_style != EdgeStyle::SolidFill, |d| {
+                                    d.border_1().border_color(if on && resolved.allows_colored_outer_ring {
+                                        theme::with_alpha(theme::accent(), (resolved.max_accent_border_alpha * 255.).round() as u8)
+                                    } else if on {
+                                        theme::rim_strong()
+                                    } else {
+                                        rgb(theme::line())
+                                    })
                                 })
                                 .flex()
                                 .flex_col()
                                 .gap(u(8.))
                                 .cursor_pointer()
-                                .hover(|s| s.border_color(theme::rim_strong()))
+                                .when(resolved.edge_style != EdgeStyle::SolidFill, |d| {
+                                    d.hover(|s| s.border_color(theme::rim_strong()))
+                                })
+                                .when(resolved.edge_style == EdgeStyle::SolidFill, |d| {
+                                    d.hover(|s| s.bg(rgb(theme::hover())))
+                                })
                                 .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into())
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.apply_design_spec(next_spec.clone(), false, cx);
                                 }))
-                                .child(render_edge_swatch(style, &pal))
+                                .child(render_edge_swatch(style, &pal, &resolved))
                                 .child(
                                     div()
                                         .flex()
@@ -1508,7 +1792,8 @@ impl Settings {
                                 .child(
                                     div()
                                         .text_size(u(11.5))
-                                        .text_color(rgb(theme::muted()))
+                                        // Use `body()` on active wash for >= 4.5:1 across all 13 themes (incl. Latte / Cotton Candy).
+                                        .text_color(rgb(if on { theme::body() } else { theme::muted() }))
                                         .child(edge_desc(style)),
                                 )
                         })),
@@ -1525,7 +1810,7 @@ impl Settings {
             .into_iter()
             .enumerate()
             .map(|(i, grp)| {
-                let on = !self.design_show_all && self.design_group == grp;
+                let on = q.is_empty() && !self.design_show_all && self.design_group == grp;
                 let short = match grp {
                     FamilyGroup::Foundation => "Foundations (4)",
                     FamilyGroup::Controls => "Controls (5)",
@@ -1544,7 +1829,8 @@ impl Settings {
             })
             .collect();
         group_tabs.push(
-            choice_item("ds-grp-all", "All (22)", self.design_show_all)
+            choice_item("ds-grp-all", "All (22)", q.is_empty() && self.design_show_all)
+                .tooltip(|_, cx| cx.new(|_| crate::Tip("Show all 22 component families on one page".into())).into())
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.design_show_all = true;
                     cx.notify();
@@ -1572,6 +1858,7 @@ impl Settings {
                     let cur_var = spec.families.get(family);
                     let def_var = family.default_variant();
                     let is_custom = cur_var != def_var;
+                    let wiring = family_wiring_status(family);
                     let fam_reset = {
                         let mut s = spec.clone();
                         s.families.set(family, def_var);
@@ -1599,6 +1886,12 @@ impl Settings {
                                         .child(ui::status_pill(format!("{:02}", family.num()), ui::StatusTone::Neutral))
                                         .child(div().text_size(u(14.)).font_weight(FontWeight::SEMIBOLD).child(family.title()))
                                         .child(div().font_family(fonts::mono()).text_size(u(10.5)).text_color(rgb(theme::faint())).child(family.key()))
+                                        .when(wiring == WiringStatus::Partial, |d| {
+                                            d.child(ui::status_pill("Partial", ui::StatusTone::Warn))
+                                        })
+                                        .when(wiring == WiringStatus::PreviewOnly, |d| {
+                                            d.child(ui::status_pill("Preview", ui::StatusTone::Neutral))
+                                        })
                                         .when(is_custom, |d| d.child(ui::status_pill("Customized", ui::StatusTone::Accent)))
                                         .when(!is_custom, |d| d.child(ui::status_pill(format!("Default: {}", def_var.short_code()), ui::StatusTone::Neutral))),
                                 )
@@ -1639,19 +1932,25 @@ impl Settings {
                                         .p(u(8.))
                                         .rounded(u(resolved.radii.ctrl))
                                         .bg(if on { theme::wash_rgba(theme::accent()) } else { rgb(theme::surface()) })
-                                        .border_1()
-                                        .border_color(if on && resolved.allows_colored_outer_ring {
-                                            theme::with_alpha(theme::accent(), (resolved.max_accent_border_alpha * 255.).round() as u8)
-                                        } else if on {
-                                            theme::rim_strong()
-                                        } else {
-                                            rgb(theme::border())
+                                        .when(resolved.edge_style != EdgeStyle::SolidFill, |d| {
+                                            d.border_1().border_color(if on && resolved.allows_colored_outer_ring {
+                                                theme::with_alpha(theme::accent(), (resolved.max_accent_border_alpha * 255.).round() as u8)
+                                            } else if on {
+                                                theme::rim_strong()
+                                            } else {
+                                                rgb(theme::border())
+                                            })
                                         })
                                         .flex()
                                         .flex_col()
                                         .gap(u(6.))
                                         .cursor_pointer()
-                                        .hover(|s| s.border_color(theme::rim_strong()))
+                                        .when(resolved.edge_style != EdgeStyle::SolidFill, |d| {
+                                            d.hover(|s| s.border_color(theme::rim_strong()))
+                                        })
+                                        .when(resolved.edge_style == EdgeStyle::SolidFill, |d| {
+                                            d.hover(|s| s.bg(rgb(theme::hover())))
+                                        })
                                         .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into())
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.apply_design_spec(next_spec.clone(), false, cx);
@@ -1696,7 +1995,7 @@ impl Settings {
                                         .child(
                                             div()
                                                 .text_size(u(10.5))
-                                                .text_color(rgb(theme::muted()))
+                                                .text_color(rgb(if on { theme::body() } else { theme::muted() }))
                                                 .child(v_desc),
                                         )
                                 })),
@@ -1706,7 +2005,7 @@ impl Settings {
 
             out.push(section(
                 "Component families (22)",
-                "Changes apply live across every open window without restart.",
+                "Unbadged families apply live now. Partial = primary flag live; Preview = saved for Layer 6 layout polish.",
                 self.tracked_row(
                     schema::ids::APP_DESIGN_FAMILIES,
                     div()
@@ -1714,7 +2013,17 @@ impl Settings {
                         .flex()
                         .flex_col()
                         .gap(u(10.))
-                        .child(choice_group(group_tabs))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(u(8.))
+                                .child(choice_group(group_tabs))
+                                .when(!q.is_empty(), |d| {
+                                    d.child(ui::status_pill("Searching all 22", ui::StatusTone::Info))
+                                }),
+                        )
                         .child(many(family_rows)),
                 ),
             ));
@@ -1724,19 +2033,43 @@ impl Settings {
         let mut ov_rows: Vec<gpui::Div> = Vec::new();
         let def_ov = design::DesignOverrides::default();
 
-        if override_matches_query("radius_scale", "Corner radius scale", "square tight subtle default soft round badge btn ctrl card", &q) {
+        if override_matches_query("radius_scale", "Corner radius scale", "square tight subtle default soft round badge btn ctrl card custom", &q) {
             let is_c = (spec.overrides.radius_scale - def_ov.radius_scale).abs() > 1e-4;
+            let matches_stop = RADIUS_STOPS
+                .iter()
+                .any(|&(val, _)| (spec.overrides.radius_scale - val).abs() <= 1e-4);
             let reset_s = {
                 let mut s = spec.clone();
                 s.overrides.radius_scale = def_ov.radius_scale;
                 s
             };
+            let mut rad_items: Vec<AnyElement> = RADIUS_STOPS
+                .iter()
+                .enumerate()
+                .map(|(i, &(val, lbl))| {
+                    let on = (spec.overrides.radius_scale - val).abs() <= 1e-4;
+                    let next = {
+                        let mut s = spec.clone();
+                        s.overrides.radius_scale = val;
+                        s
+                    };
+                    choice_item(("ds-rad", i), lbl, on)
+                        .on_click(cx.listener(move |this, _, _, cx| this.apply_design_spec(next.clone(), false, cx)))
+                        .into_any_element()
+                })
+                .collect();
+            if !matches_stop {
+                rad_items.push(
+                    choice_item("ds-rad-custom", format!("Custom {:.2}x", spec.overrides.radius_scale), true)
+                        .into_any_element(),
+                );
+            }
             ov_rows.push(labelled_row(
                 label(
                     "Corner radius scale",
                     format!(
-                        "Scales 5-tier radii together (badge {:.1} / btn {:.1} / ctrl {:.1} / card {:.1} px).",
-                        resolved.radii.badge, resolved.radii.btn, resolved.radii.ctrl, resolved.radii.card
+                        "Active {:.2}x — badge {:.1} / btn {:.1} / ctrl {:.1} / card {:.1} px.",
+                        spec.overrides.radius_scale, resolved.radii.badge, resolved.radii.btn, resolved.radii.ctrl, resolved.radii.card
                     ),
                 ),
                 div()
@@ -1744,23 +2077,7 @@ impl Settings {
                     .flex_wrap()
                     .items_center()
                     .gap(u(6.))
-                    .child(choice_group(
-                        RADIUS_STOPS
-                            .iter()
-                            .enumerate()
-                            .map(|(i, &(val, lbl))| {
-                                let on = (spec.overrides.radius_scale - val).abs() < 0.01;
-                                let next = {
-                                    let mut s = spec.clone();
-                                    s.overrides.radius_scale = val;
-                                    s
-                                };
-                                choice_item(("ds-rad", i), lbl, on)
-                                    .on_click(cx.listener(move |this, _, _, cx| this.apply_design_spec(next.clone(), false, cx)))
-                                    .into_any_element()
-                            })
-                            .collect(),
-                    ))
+                    .child(choice_group(rad_items))
                     .when(is_c, |d| {
                         d.child(
                             ui::action_button_compact("ds-rst-rad", "Reset item", ButtonTone::Secondary)
@@ -1858,7 +2175,13 @@ impl Settings {
             let is_c = spec.overrides.density != def_ov.density;
             let reset_s = { let mut s = spec.clone(); s.overrides.density = def_ov.density; s };
             ov_rows.push(labelled_row(
-                label("Layout density", format!("Controls row height ({:.0}px) and wide sidebar width ({:.0}px).", resolved.row_height_px, resolved.sidebar_width_wide)),
+                label(
+                    "Layout density",
+                    format!(
+                        "Live on wide sidebar ({:.0}px) and sidebar rows ({:.0}px); list row density ({:.0}px) lands in Layer 6.",
+                        resolved.sidebar_width_wide, resolved.sidebar_row_height_px, resolved.row_height_px
+                    ),
+                ),
                 div()
                     .flex()
                     .flex_wrap()
@@ -1898,6 +2221,10 @@ impl Settings {
                 .child(labelled_row(
                     label(title, note),
                     div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(u(6.))
                         .when(is_c, |d| {
                             d.child(
                                 ui::action_button_compact(SharedString::from(format!("ds-rst-{id}")), "Reset item", ButtonTone::Secondary)
@@ -1928,8 +2255,8 @@ impl Settings {
         add_toggle(
             "use_dial_picker",
             "ds-ov-dial",
-            "Use rotating Dial picker",
-            "Preference for the rotating category Dial over standard dropdown menus.",
+            "Use rotating Dial picker (saved for Layer 6)",
+            "Saved preference for rotating category Dial vs dropdown menu (wiring lands in Layer 6).",
             spec.overrides.use_dial_picker,
             def_ov.use_dial_picker,
             |s, v| s.overrides.use_dial_picker = v,
@@ -1938,7 +2265,7 @@ impl Settings {
             "app_lock_stealth",
             "ds-ov-stealth",
             "App Lock stealth mode",
-            "Hide KuroYomi branding and library counts on the lock screen for public privacy.",
+            "Hide KuroYomi branding on the lock screen for public privacy.",
             spec.overrides.app_lock_stealth,
             def_ov.app_lock_stealth,
             |s, v| s.overrides.app_lock_stealth = v,
@@ -1956,7 +2283,7 @@ impl Settings {
             "reader_filmstrip_default",
             "ds-ov-filmstrip",
             "Open Reader filmstrip by default",
-            "Show the mini thumbnail filmstrip alongside the bottom HUD scrubber when opening a chapter.",
+            "Show the mini thumbnail filmstrip when opening a chapter (applies to newly opened chapters).",
             spec.overrides.reader_filmstrip_default,
             def_ov.reader_filmstrip_default,
             |s, v| s.overrides.reader_filmstrip_default = v,
@@ -2001,6 +2328,12 @@ impl Settings {
 mod tests {
     use super::*;
 
+    fn composite_rgb(fg: u32, bg: u32, alpha: f32) -> u32 {
+        let ch = |c: u32, s: u32| ((c >> s) & 0xFF) as f32;
+        let mix_c = |s: u32| (ch(fg, s) * alpha + ch(bg, s) * (1.0 - alpha)).round().clamp(0.0, 255.0) as u32;
+        (mix_c(16) << 16) | (mix_c(8) << 8) | mix_c(0)
+    }
+
     #[test]
     fn all_22_families_have_complete_variant_metadata_and_no_missing_glyphs() {
         let forbidden = ['✓', '✕', '★', '⋮', '⌘', '⇧', '⏎', '→', '−', '⋯', '⧉', '✗', '▾', '▶', '▼'];
@@ -2029,13 +2362,18 @@ mod tests {
     }
 
     #[test]
-    fn design_search_matches_families_edges_and_overrides() {
+    fn design_search_matches_tokens_without_single_letter_spam() {
         assert!(family_matches_query(Family::Sidebar, "outlined"));
         assert!(family_matches_query(Family::SeriesPanel, "12"));
         assert!(family_matches_query(Family::AppLock, "stealth"));
+        assert!(!family_matches_query(Family::Stats, "a"), "single letter 'a' must not match every family");
         assert!(!family_matches_query(Family::Stats, "filmpad-nonexistent"));
+
         assert!(edge_matches_query(EdgeStyle::PureWash, "v1"));
         assert!(edge_matches_query(EdgeStyle::TopSpecular, "specular"));
+        assert!(!edge_matches_query(EdgeStyle::SolidFill, "ring"));
+        assert!(!edge_matches_query(EdgeStyle::PureWash, "e"), "single letter 'e' must not match all edges");
+
         assert!(override_matches_query("grayscale_text", "Grayscale text anti-aliasing", "cleartype", "cleartype"));
         assert!(!override_matches_query("density", "Layout density", "compact", "nonexistent"));
     }
@@ -2052,8 +2390,30 @@ mod tests {
         assert_ne!(paper.bg, before_bg);
         let amoled = theme::preview_snapshot("amoled", "", false);
         assert_eq!(amoled.bg, 0x000000);
+        // Case-insensitive built-in theme lookup.
+        assert_eq!(theme::find("KURO").id, "kuro");
+        assert_eq!(theme::find("Nano").id, "kuro");
 
         assert_eq!(theme::bg(), before_bg, "preview_snapshot must not mutate global bg");
         assert_eq!(theme::is_light(), before_light, "preview_snapshot must not mutate global light flag");
+    }
+
+    #[test]
+    fn active_studio_cards_meet_wcag_contrast_across_all_themes_and_pure_black() {
+        for t in theme::THEMES {
+            for pure_black in [false, true] {
+                let pal = theme::preview_snapshot(t.id, "", pure_black);
+                let alpha = if pal.is_light { 0x24 as f32 / 255.0 } else { 0x29 as f32 / 255.0 };
+                let on_panel = composite_rgb(pal.accent, pal.panel_bg, alpha);
+                let ratio = theme::contrast_ratio(pal.body, on_panel);
+                assert!(
+                    ratio >= 4.5,
+                    "active card body() text failed WCAG 4.5:1 on {} (pure_black={}): {:.2}",
+                    t.id,
+                    pure_black,
+                    ratio
+                );
+            }
+        }
     }
 }

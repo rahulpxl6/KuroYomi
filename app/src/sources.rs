@@ -827,15 +827,16 @@ impl SourcesView {
                     .id(SharedString::from(format!("mig-entry-{idx}")))
                     .h(u(64.))
                     .px(u(12.))
-                    .rounded(u(ui::CARD_RADIUS))
+                    .rounded(u(r_d.radii.card))
                     .bg(if checked { theme::wash_rgba(theme::accent()) } else { rgb(theme::surface()) })
-                    .border_1()
-                    .border_color(if checked && r_d.allows_colored_outer_ring {
-                        theme::with_alpha(theme::accent(), (r_d.max_accent_border_alpha * 255.).round() as u8)
-                    } else if checked {
-                        theme::rim_strong()
-                    } else {
-                        rgb(theme::rule())
+                    .when(r_d.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                        d.border_1().border_color(if checked && r_d.allows_colored_outer_ring {
+                            theme::with_alpha(theme::accent(), (r_d.max_accent_border_alpha * 255.).round() as u8)
+                        } else if checked {
+                            theme::rim_strong()
+                        } else {
+                            rgb(theme::rule())
+                        })
                     })
                     .flex()
                     .items_center()
@@ -1086,16 +1087,17 @@ impl SourcesView {
                         div()
                             .flex_none()
                             .size(u(36.))
-                            .rounded(u(8.))
+                            .rounded(u(crate::design::resolved().radii.ctrl))
                             .overflow_hidden()
                             .bg(rgb(theme::bg()))
-                            .border_1()
-                            .border_color(if g.missing && crate::design::resolved().allows_colored_outer_ring {
-                                theme::with_alpha(theme::accent(), (crate::design::resolved().max_accent_border_alpha * 255.).round() as u8)
-                            } else if g.missing {
-                                theme::rim_strong()
-                            } else {
-                                rgb(theme::line())
+                            .when(crate::design::resolved().edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                                d.border_1().border_color(if g.missing && crate::design::resolved().allows_colored_outer_ring {
+                                    theme::with_alpha(theme::accent(), (crate::design::resolved().max_accent_border_alpha * 255.).round() as u8)
+                                } else if g.missing {
+                                    theme::rim_strong()
+                                } else {
+                                    rgb(theme::line())
+                                })
                             })
                             .flex()
                             .items_center()

@@ -100,7 +100,7 @@ pub(crate) fn item_with_badge(id: impl Into<gpui::ElementId>, short: AnyElement,
                     .top(u(6.))
                     .bottom(u(6.))
                     .w(px(3.))
-                    .rounded_full()
+                    .when(r.radius_scale > 0.0, |d| d.rounded_full())
                     .bg(rgb(theme::accent())),
             )
         })

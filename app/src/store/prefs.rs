@@ -677,6 +677,31 @@ impl Store {
         cx.notify();
     }
 
+    /// Updates `design_spec_json` and the active `crate::design` snapshot directly without
+    /// re-running unrelated network/download/theme runtime configuration or re-parsing JSON.
+    pub fn set_design_spec(
+        &mut self,
+        mut spec: crate::design::DesignSpec,
+        preserve_preset_id: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let customized = spec.customized_count();
+        if customized == 0 {
+            spec.preset_id = crate::design::DEFAULT_PRESET_ID.to_string();
+        } else if !preserve_preset_id || spec.preset_id == crate::design::DEFAULT_PRESET_ID {
+            spec.preset_id = "custom".to_string();
+        }
+        let raw = if spec == crate::design::DesignSpec::default() {
+            String::new()
+        } else {
+            crate::design::to_json(&spec)
+        };
+        crate::design::set_spec_with_raw(spec, raw.clone());
+        self.data.prefs.design_spec_json = raw;
+        self.save_meta(cx);
+        cx.notify();
+    }
+
     pub(crate) fn apply_runtime_prefs(&self) {
         crate::net::set_redact_logs(!self.data.prefs.allow_unredacted_logs);
         crate::net::configure(

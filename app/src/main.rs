@@ -2232,17 +2232,25 @@ impl Root {
         let open = self.manga.is_some();
         let view = self.manga.as_ref().map(|(m, _)| m.clone()).or_else(|| self.closing.clone()).filter(|_| self.migrate.is_none());
         let d_spec = design::resolved();
+        if !d_spec.series_panel_supports_expand && !d_spec.series_panel_always_expanded && self.panel_expanded {
+            self.panel_expanded = false;
+            if let Some((m, _)) = &self.manga {
+                m.update(cx, |mv, _| mv.expanded = false);
+            }
+        }
         let vp_w = f32::from(titlebar::viewport(window).width) / zoom().max(0.5);
         let sidebar_w = f32::from_bits(SIDEBAR.load(Ordering::Relaxed));
         let full_panel_w = (vp_w - sidebar_w).max(320.);
-        let target_w = if self.panel_expanded && d_spec.series_panel_supports_expand {
+        let is_expanded = d_spec.series_panel_always_expanded
+            || (self.panel_expanded && d_spec.series_panel_supports_expand);
+        let target_w = if is_expanded {
             full_panel_w
         } else {
             self.panel_width.unwrap_or(d_spec.series_panel_base_width).clamp(360., full_panel_w.max(360.))
         };
         let panel = view.map(|view| {
             let (from, to) = if open { (0., target_w) } else { (target_w, 0.) };
-            let can_resize = open && !self.panel_expanded && d_spec.series_panel_supports_resize;
+            let can_resize = open && !is_expanded && d_spec.series_panel_supports_resize;
             let resize_handle = can_resize.then(|| {
                 div()
                     .id("panel-resize-handle")
@@ -2677,10 +2685,8 @@ impl Root {
                                             } else {
                                                 spec.overrides.app_lock_stealth = true;
                                             }
-                                            let raw = design::to_json(&spec);
-                                            design::set_spec(spec);
-                                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.design_spec_json = raw));
-                                            cx.notify();
+                                            this.store.update(cx, |s, cx| s.set_design_spec(spec, false, cx));
+                                            cx.refresh_windows();
                                         })),
                                 ),
                         ),

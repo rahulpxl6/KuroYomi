@@ -799,15 +799,16 @@ impl History {
             .id(("history-pano", i))
             .group("history-card")
             .w(u(w))
-            .rounded(u(10.))
+            .rounded(u(r_d.radii.card))
             .overflow_hidden()
-            .border_1()
-            .border_color(if picked && r_d.allows_colored_outer_ring {
-                theme::with_alpha(theme::accent(), (r_d.max_accent_border_alpha * 255.).round() as u8)
-            } else if picked {
-                theme::rim_strong()
-            } else {
-                rgb(theme::rule())
+            .when(r_d.edge_style != design::EdgeStyle::SolidFill, |d| {
+                d.border_1().border_color(if picked && r_d.allows_colored_outer_ring {
+                    theme::with_alpha(theme::accent(), (r_d.max_accent_border_alpha * 255.).round() as u8)
+                } else if picked {
+                    theme::rim_strong()
+                } else {
+                    rgb(theme::rule())
+                })
             })
             .bg(rgb(theme::surface()))
             .cursor_pointer()

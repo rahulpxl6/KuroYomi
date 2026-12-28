@@ -1697,18 +1697,19 @@ impl Library {
                     div()
                         .id(SharedString::from(format!("dupe-row-{gi}-{ei}")))
                         .p(u(8.))
-                        .rounded(u(8.))
+                        .rounded(u(r_d.radii.ctrl))
                         .bg(if is_kept { theme::wash_rgba(theme::accent()) } else { rgb(theme::bg()) })
-                        .border_1()
-                        .border_color(if is_kept && r_d.allows_colored_outer_ring {
-                            theme::with_alpha(
-                                theme::accent(),
-                                (r_d.max_accent_border_alpha * 255.).round() as u8,
-                            )
-                        } else if is_kept {
-                            theme::rim_strong()
-                        } else {
-                            rgb(theme::rule())
+                        .when(r_d.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                            d.border_1().border_color(if is_kept && r_d.allows_colored_outer_ring {
+                                theme::with_alpha(
+                                    theme::accent(),
+                                    (r_d.max_accent_border_alpha * 255.).round() as u8,
+                                )
+                            } else if is_kept {
+                                theme::rim_strong()
+                            } else {
+                                rgb(theme::rule())
+                            })
                         })
                         .flex()
                         .items_center()
@@ -2654,7 +2655,7 @@ impl Library {
                         ))
                     })
             })
-            .when(!extra_on, |d| {
+            .when(!extra_on && r_d.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
                 d.border_1().border_color(rgb(theme::line()))
             })
             .flex()

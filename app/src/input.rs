@@ -2048,12 +2048,13 @@ impl Render for TextInput {
                             })
                         }),
                     crate::design::Variant::Current | crate::design::Variant::A => d
-                        .border_1()
-                        .border_color(rgb(if focused {
-                            theme::mix(theme::line(), theme::text(), 0.35)
-                        } else {
-                            theme::line()
-                        }))
+                        .when(r.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                            d.border_1().border_color(rgb(if focused {
+                                theme::mix(theme::line(), theme::text(), 0.35)
+                            } else {
+                                theme::line()
+                            }))
+                        })
                         .bg(rgb(theme::mix(theme::bg(), theme::surface(), 0.45))),
                 }
             })

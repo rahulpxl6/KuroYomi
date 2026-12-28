@@ -628,6 +628,7 @@ impl DesignSpec {
         };
 
         // Edge-style ring & hairline guard (§4D Edge Rule + Rules 2 & 6).
+        // Only V5 SoftGlowRim permits translucent capped accent outer rings; V1–V4 and V6 stay neutral.
         let (allows_colored_outer_ring, max_accent_border_alpha, overlay_uses_neutral_rim) =
             match self.edge_style {
                 EdgeStyle::PureWash => (false, 0.0, true),
@@ -635,13 +636,15 @@ impl DesignSpec {
                 EdgeStyle::SolidFill => (false, 0.0, true),
                 EdgeStyle::ElevatedDot => (false, 0.0, true),
                 EdgeStyle::SoftGlowRim => (true, 0.36, false),
-                EdgeStyle::TopSpecular => (true, 0.24, false),
+                EdgeStyle::TopSpecular => (false, 0.0, true),
             };
 
-        // Rule 2: `#3 B` Outlined Active Pill uses neutral `theme::line()` border under V1–V4.
-        let sidebar_active_border = match (self.families.sidebar, allows_colored_outer_ring) {
-            (Variant::B, false) => SidebarActiveBorder::NeutralLine,
-            (Variant::B, true) => SidebarActiveBorder::SoftAccentRim,
+        // Rule 2: `#3 B` Outlined Active Pill uses neutral `theme::line()` under V1/V2/V4/V6,
+        // no outer border under V3 SolidFill, and capped accent rim under V5 SoftGlowRim.
+        let sidebar_active_border = match (self.families.sidebar, self.edge_style) {
+            (Variant::B, EdgeStyle::SolidFill) => SidebarActiveBorder::None,
+            (Variant::B, EdgeStyle::SoftGlowRim) => SidebarActiveBorder::SoftAccentRim,
+            (Variant::B, _) => SidebarActiveBorder::NeutralLine,
             _ => SidebarActiveBorder::None,
         };
 
@@ -676,10 +679,12 @@ impl DesignSpec {
         let row_status_rail = matches!(self.families.rows, Variant::C | Variant::D);
         let settings_jump_bar = matches!(self.families.settings_card, Variant::A | Variant::D);
 
-        // Rule 5: `#12 D` preserves core 440px Series Detail Panel & Hero intact.
+        // Rule 5: `#12 D` preserves core 440px Series Detail Panel & Hero intact;
+        // `Variant::B` expands continuously to full width as a sheet view.
         let series_panel_base_width = SERIES_PANEL_BASE_WIDTH;
         let series_panel_supports_resize = matches!(self.families.series_panel, Variant::A | Variant::D);
         let series_panel_supports_expand = self.families.series_panel == Variant::D;
+        let series_panel_always_expanded = self.families.series_panel == Variant::B;
 
         // Rule 7: Status & corner unread badges follow `badge_shape` (default 4px);
         // inline numeric count pills stay `R_PILL` (unless radius_scale == 0).
@@ -759,6 +764,7 @@ impl DesignSpec {
             series_panel_base_width,
             series_panel_supports_resize,
             series_panel_supports_expand,
+            series_panel_always_expanded,
             lock_show_brand: !lock_stealth,
             lock_show_counts: !lock_stealth,
             quick_filter_exclude_strikethrough,
@@ -814,6 +820,7 @@ pub struct ResolvedDesign {
     pub series_panel_base_width: f32,
     pub series_panel_supports_resize: bool,
     pub series_panel_supports_expand: bool,
+    pub series_panel_always_expanded: bool,
     pub lock_show_brand: bool,
     pub lock_show_counts: bool,
     pub quick_filter_exclude_strikethrough: bool,
@@ -870,13 +877,13 @@ impl DesignState {
         self.last_error.clone()
     }
 
-    fn set_spec(&mut self, mut spec: DesignSpec) {
+    fn set_spec_with_raw(&mut self, mut spec: DesignSpec, raw: Option<String>) {
         spec.version = SCHEMA_VERSION;
         spec.preset_id = sanitize_preset_id(&spec.preset_id);
         let resolved = spec.resolve();
         self.spec = Arc::new(spec);
         self.resolved = Arc::new(resolved);
-        self.last_raw = None;
+        self.last_raw = raw;
         self.last_error = None;
         self.last_fatal = false;
     }
@@ -946,7 +953,17 @@ pub fn last_error() -> Option<String> {
 
 /// Replaces the active design specification immediately and clears `last_error`.
 pub fn set_spec(spec: DesignSpec) {
-    STATE.write().unwrap_or_else(|e| e.into_inner()).set_spec(spec);
+    STATE.write().unwrap_or_else(|e| e.into_inner()).set_spec_with_raw(spec, None);
+}
+
+/// Replaces the active design specification and caches its serialized JSON so subsequent
+/// `configure(&raw)` calls hit the cache without re-parsing or re-resolving.
+pub fn set_spec_with_raw(spec: DesignSpec, raw: String) {
+    let cached = Some(raw.trim().to_string());
+    STATE
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .set_spec_with_raw(spec, cached);
 }
 
 /// Resets the active design specification to §4D `KuroYomi Default`.
@@ -1437,8 +1454,13 @@ mod tests {
         assert_eq!((sq.radii.badge, sq.radii.btn, sq.radii.ctrl, sq.radii.card, sq.radii.pill), (0.0, 0.0, 0.0, 0.0, 0.0));
         assert_eq!(sq.inline_count_pill_radius, 0.0);
 
-        // Rule 2 & 6: V1..V4 block colored outer rings and keep overlays neutral-rimmed.
-        for style in [EdgeStyle::PureWash, EdgeStyle::NeutralHairline, EdgeStyle::SolidFill, EdgeStyle::ElevatedDot] {
+        // Rule 2 & 6: V1, V2, V4, V6 keep neutral rims and zero colored outer rings; V3 drops outer border.
+        for style in [
+            EdgeStyle::PureWash,
+            EdgeStyle::NeutralHairline,
+            EdgeStyle::ElevatedDot,
+            EdgeStyle::TopSpecular,
+        ] {
             let st = DesignSpec {
                 edge_style: style,
                 ..Default::default()
@@ -1449,17 +1471,23 @@ mod tests {
             assert!(rs.overlay_uses_neutral_rim);
             assert_eq!(rs.sidebar_active_border, SidebarActiveBorder::NeutralLine);
         }
-        // V5/V6 cap glow/specular alpha (never opaque).
-        for style in [EdgeStyle::SoftGlowRim, EdgeStyle::TopSpecular] {
-            let st = DesignSpec {
-                edge_style: style,
-                ..Default::default()
-            };
-            let rs = st.resolve();
-            assert!(rs.allows_colored_outer_ring);
-            assert!(rs.max_accent_border_alpha > 0.0 && rs.max_accent_border_alpha < 0.5);
-            assert_eq!(rs.sidebar_active_border, SidebarActiveBorder::SoftAccentRim);
+        let v3 = DesignSpec {
+            edge_style: EdgeStyle::SolidFill,
+            ..Default::default()
         }
+        .resolve();
+        assert!(!v3.allows_colored_outer_ring);
+        assert!(v3.overlay_uses_neutral_rim);
+        assert_eq!(v3.sidebar_active_border, SidebarActiveBorder::None);
+        // V5 SoftGlowRim caps translucent accent border alpha (never opaque).
+        let v5 = DesignSpec {
+            edge_style: EdgeStyle::SoftGlowRim,
+            ..Default::default()
+        }
+        .resolve();
+        assert!(v5.allows_colored_outer_ring);
+        assert!(v5.max_accent_border_alpha > 0.0 && v5.max_accent_border_alpha < 0.5);
+        assert_eq!(v5.sidebar_active_border, SidebarActiveBorder::SoftAccentRim);
 
         // Rule 3: Hero CTA FullPill override emits note when buttons stay D.
         let mut s3 = DesignSpec::default();
@@ -1508,6 +1536,11 @@ mod tests {
         assert_eq!(r5.series_panel_base_width, 440.0);
         assert!(!r5.series_panel_supports_resize);
         assert!(!r5.series_panel_supports_expand);
+        assert!(!r5.series_panel_always_expanded);
+        s5.families.series_panel = Variant::B;
+        let r5b = s5.resolve();
+        assert!(r5b.series_panel_always_expanded);
+        assert!(!r5b.series_panel_supports_expand);
 
         // Rule 7: Badge override updates status/corner unread while inline counts stay pill.
         let mut s7 = DesignSpec::default();

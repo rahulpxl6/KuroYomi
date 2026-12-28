@@ -188,14 +188,28 @@ pub fn apply_surface_rim(d: Div, r: &ResolvedDesign) -> Div {
 /// Applies the edge-style hairline for stateful overlays (`modal_shell`, `drawer_shell`, `toast`, `tooltip_box`).
 pub fn apply_overlay_rim_stateful<E: Styled>(el: E, r: &ResolvedDesign) -> E {
     match r.edge_style {
-        EdgeStyle::PureWash | EdgeStyle::ElevatedDot => el.border_1().border_color(theme::rim()),
+        EdgeStyle::PureWash => el.border_1().border_color(theme::rim()),
         EdgeStyle::NeutralHairline => el.border_1().border_color(rgb(theme::line())),
         EdgeStyle::SolidFill => el,
+        EdgeStyle::ElevatedDot => el.border_1().border_color(theme::rim()).shadow_sm(),
         EdgeStyle::SoftGlowRim => el.border_1().border_color(theme::with_alpha(
             theme::accent(),
             (r.max_accent_border_alpha * 255.).round() as u8,
         )),
-        EdgeStyle::TopSpecular => el.border_1().border_color(theme::rim_strong()),
+        EdgeStyle::TopSpecular => el.border_1().border_color(theme::rim_strong()).border_t_2(),
+    }
+}
+
+/// Returns the structural control border color honoring `V2` neutral hairlines and `V5` capped accent rims.
+fn control_border_color(r: &ResolvedDesign) -> gpui::Rgba {
+    match r.edge_style {
+        EdgeStyle::NeutralHairline => rgb(theme::line()),
+        EdgeStyle::SoftGlowRim => theme::with_alpha(
+            theme::accent(),
+            (r.max_accent_border_alpha * 255.).round() as u8,
+        ),
+        EdgeStyle::TopSpecular => theme::rim_strong(),
+        _ => theme::rim(),
     }
 }
 
@@ -886,11 +900,7 @@ fn button_sized(
         .justify_center()
         .gap(u(6.))
         .when(tone == ButtonTone::Secondary && r.edge_style != EdgeStyle::SolidFill, |d| {
-            d.border_1().border_color(if r.edge_style == EdgeStyle::NeutralHairline {
-                rgb(theme::line())
-            } else {
-                theme::rim()
-            })
+            d.border_1().border_color(control_border_color(&r))
         })
         .when(state != ControlState::Disabled, |d| {
             d.hover(move |s| {
@@ -947,11 +957,7 @@ fn icon_button_sized(
         .items_center()
         .justify_center()
         .when(tone == ButtonTone::Secondary && r.edge_style != EdgeStyle::SolidFill, |d| {
-            d.border_1().border_color(if r.edge_style == EdgeStyle::NeutralHairline {
-                rgb(theme::line())
-            } else {
-                theme::rim()
-            })
+            d.border_1().border_color(control_border_color(&r))
         })
         .when(state != ControlState::Disabled, |d| d.hover(move |s| s.bg(hover_bg)))
         .child(
@@ -1115,7 +1121,7 @@ fn scope_tab_inner(
                     .left(u(10.))
                     .right(u(10.))
                     .h(u(2.))
-                    .rounded_full()
+                    .when(r.radius_scale > 0.0, |d| d.rounded_full())
                     .bg(rgb(theme::accent())),
             )
         })
@@ -1348,11 +1354,7 @@ pub fn pill(id: &'static str, label: impl Into<SharedString>, primary: bool) -> 
     } else {
         d.bg(rgb(theme::surface()))
             .when(r.edge_style != EdgeStyle::SolidFill, |d| {
-                d.border_1().border_color(if r.edge_style == EdgeStyle::NeutralHairline {
-                    rgb(theme::line())
-                } else {
-                    theme::rim()
-                })
+                d.border_1().border_color(control_border_color(&r))
             })
             .hover(|s| s.bg(rgb(theme::hover())))
     }
@@ -1372,11 +1374,7 @@ pub fn kbd(label: impl Into<SharedString>) -> Div {
         .rounded(u(rad))
         .bg(rgb(theme::hover()))
         .when(r.edge_style != EdgeStyle::SolidFill, |d| {
-            d.border_1().border_color(if r.edge_style == EdgeStyle::NeutralHairline {
-                rgb(theme::line())
-            } else {
-                theme::rim()
-            })
+            d.border_1().border_color(control_border_color(&r))
         })
         .text_color(rgb(theme::text()))
         .child(div().min_w_0().truncate().child(label.into()))
@@ -1445,11 +1443,7 @@ pub fn drawer_shell(id: impl Into<ElementId>, width_px: f32) -> Stateful<Div> {
         .max_w_full()
         .bg(rgb(theme::panel_bg()))
         .when(r.edge_style != EdgeStyle::SolidFill, |d| {
-            d.border_l_1().border_color(if r.edge_style == EdgeStyle::NeutralHairline {
-                rgb(theme::line())
-            } else {
-                theme::rim()
-            })
+            d.border_l_1().border_color(control_border_color(&r))
         })
         .shadow_lg()
         .occlude()
