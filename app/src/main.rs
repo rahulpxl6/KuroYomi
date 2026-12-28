@@ -1954,11 +1954,27 @@ impl Root {
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .child(div().font_family(fonts::display()).font_weight(FontWeight::EXTRA_BOLD).text_size(u(22.)).child("KEYBOARD SHORTCUTS"))
-                                .child(div().id("shortcuts-close").cursor_pointer().child(ui::kbd("Esc")).on_click(cx.listener(|this, _, _, cx| {
-                                    this.shortcuts_open = false;
-                                    cx.notify();
-                                }))),
+                                .gap(u(10.))
+                                .child(div().min_w_0().truncate().font_family(fonts::display()).font_weight(FontWeight::EXTRA_BOLD).text_size(u(22.)).child("KEYBOARD SHORTCUTS"))
+                                .child(if ui::modal_uses_esc_cap(&design::resolved()) {
+                                    div()
+                                        .id("shortcuts-close")
+                                        .flex_none()
+                                        .cursor_pointer()
+                                        .child(ui::kbd("Esc"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.shortcuts_open = false;
+                                            cx.notify();
+                                        }))
+                                        .into_any_element()
+                                } else {
+                                    ui::icon_button_compact("shortcuts-close", "icons/close.svg", ui::ButtonTone::Ghost, ui::ControlState::Normal)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.shortcuts_open = false;
+                                            cx.notify();
+                                        }))
+                                        .into_any_element()
+                                }),
                         )
                         .child(div().h(px(1.)).bg(rgb(theme::rule())))
                         .children(rows.into_iter().map(|(label, key)| {
@@ -2058,6 +2074,7 @@ impl Root {
                         ui::apply_overlay_rim_stateful(
                             div()
                                 .id("browse-global-search")
+                                .max_w_full()
                                 .h(u(ui::CTRL_H))
                                 .px(u(14.))
                                 .rounded(u(d_spec.radii.ctrl))
@@ -2070,7 +2087,7 @@ impl Root {
                                 .text_color(rgb(theme::muted()))
                                 .hover(|s| s.bg(rgb(theme::hover())).text_color(rgb(theme::text())))
                                 .child(search_icon())
-                                .child("Search all sources…")
+                                .child(div().min_w_0().truncate().child("Search all sources…"))
                                 .child(ui::kbd(ui::shortcut_label(&[ui::ShortcutMod::CmdOrCtrl, ui::ShortcutMod::Shift], "F")))
                                 .on_click(cx.listener(|this, _, window, cx| this.show(Tab::Search, window, cx))),
                             &d_spec,

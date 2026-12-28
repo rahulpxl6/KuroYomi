@@ -20,6 +20,9 @@ pub enum InputEvent {
     Blur,
 }
 
+/// Emitted when the user clicks the inline clear (`×`) button on a `TextInput`.
+pub struct InputCleared;
+
 /// Emitted on `Tab` when `TextInput::accept_tab` is enabled.
 pub struct TabComplete;
 
@@ -603,6 +606,7 @@ pub struct TextInput {
 }
 
 impl EventEmitter<InputEvent> for TextInput {}
+impl EventEmitter<InputCleared> for TextInput {}
 impl EventEmitter<TabComplete> for TextInput {}
 
 impl TextInput {
@@ -2120,6 +2124,7 @@ impl Render for TextInput {
                             cx.stop_propagation();
                             this.clear(cx);
                             window.notify_text_input_changed(&this.focus);
+                            cx.emit(InputCleared);
                         }))
                         .child(
                             gpui::svg()

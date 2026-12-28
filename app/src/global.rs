@@ -69,6 +69,13 @@ impl GlobalSearch {
             }
             let q = input.read(cx).text.trim().to_string();
             this.search(q, cx);
+        }), cx.subscribe(&input, |this, _, _: &crate::input::InputCleared, cx| {
+            this.generation += 1;
+            this.query.clear();
+            this.rows.clear();
+            this.shelves.clear();
+            this.has_results = false;
+            cx.notify();
         }), cx.observe(&store, |_, _, cx| cx.notify())];
         let recent = store.read(cx).prefs().library_options.recent_global_searches.clone();
         GlobalSearch { registry, store, cache, input, query: String::new(), rows: vec![], scroll: ScrollHandle::new(), shelves: vec![], slides: Default::default(), covers: Covers::default(), generation: 0, recent, pinned_only: false, single_source: None, source_menu_open: false, has_results: false, _subs: subs }

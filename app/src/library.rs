@@ -2748,7 +2748,7 @@ impl Library {
                 .cursor_pointer()
                 .text_color(rgb(fg))
                 .when(state != 0, |d| d.bg(rgb(bg)).font_weight(FontWeight::MEDIUM))
-                .hover(move |d| d.bg(rgb(if state != 0 { bg } else { theme::hover() })).text_color(rgb(if state != 0 { fg } else { theme::text() })))
+                .hover(move |d| d.bg(rgb(if state != 0 { crate::ui::hover_solid(bg, fg) } else { theme::hover() })).text_color(rgb(if state != 0 { fg } else { theme::text() })))
                 .when_some(icon, |d, path| {
                     d.child(gpui::svg().path(path).flex_none().size(u(11.)).text_color(rgb(fg)))
                 })

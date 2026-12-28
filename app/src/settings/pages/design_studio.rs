@@ -963,6 +963,11 @@ fn render_family_preview(
                 Variant::B => (pal.danger, theme::on(pal.danger)),
                 _ => (pal.danger_wash, pal.danger_text),
             };
+            let confirm_bg = if variant == Variant::B {
+                ui::hover_solid(pal.danger, theme::on(pal.danger))
+            } else {
+                pal.danger
+            };
             div()
                 .w_full()
                 .flex()
@@ -972,7 +977,7 @@ fn render_family_preview(
                 .gap(u(3.))
                 .child(mini_pill("Update", pal.accent, theme::on(pal.accent), b_rad))
                 .child(mini_pill("Delete", del_bg, del_fg, b_rad))
-                .child(mini_pill("Confirm?", pal.danger, theme::on(pal.danger), b_rad))
+                .child(mini_pill("Confirm?", confirm_bg, theme::on(confirm_bg), b_rad))
         }
         Family::Toggles => {
             let (tw, th, knob, chk, txt) = match variant {
@@ -1067,6 +1072,9 @@ fn render_family_preview(
                 })
                 .when(variant == Variant::Current && r.edge_style != EdgeStyle::SolidFill, |d| {
                     d.border_1().border_color(rgb(pal.line))
+                })
+                .when(variant == Variant::A && r.edge_style != EdgeStyle::SolidFill, |d| {
+                    d.border_1().border_color(pal.rim())
                 })
                 .when(r.input_bottom_accent_line, |d| {
                     d.child(
@@ -1517,7 +1525,11 @@ fn render_family_preview(
                                 .flex()
                                 .items_center()
                                 .gap(u(3.))
-                                .child(mini_pill("Esc", pal.hover, pal.body, esc_rad))
+                                .child(if matches!(variant, Variant::A | Variant::D) {
+                                    mini_pill("Esc", pal.hover, pal.body, esc_rad).into_any_element()
+                                } else {
+                                    mini_svg("icons/close.svg", 8., pal.muted).into_any_element()
+                                })
                                 .child(mini_pill("OK", pal.accent, theme::on(pal.accent), r.radii.btn)),
                         ),
                     &r,

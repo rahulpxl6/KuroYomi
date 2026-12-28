@@ -343,6 +343,13 @@ fn button_colors(tone: ButtonTone, r: &ResolvedDesign) -> (gpui::Rgba, gpui::Rgb
             let fg = theme::danger_text();
             (rgb(fill), rgb(hover_solid(fill, fg)), fg, FontWeight::MEDIUM)
         }
+        ButtonTone::DangerSolid if r.families.buttons == Variant::B => {
+            // `#05 B`: keep 2nd-step `Confirm?` visually distinct from solid red idle `Danger`.
+            let fill = theme::danger();
+            let fg = theme::on(fill);
+            let armed = hover_solid(fill, fg);
+            (rgb(armed), rgb(hover_solid(armed, fg)), fg, FontWeight::SEMIBOLD)
+        }
         ButtonTone::DangerSolid => {
             let fill = theme::danger();
             let fg = theme::on(fill);
@@ -1010,8 +1017,11 @@ fn icon_button_sized(
     let rad = button_radius(&r, size_px);
     let legacy_danger = tone == ButtonTone::Danger && r.families.buttons == Variant::Current;
     let (bg, hover_bg, fg, _) = button_colors(tone, &r);
+    let btn_id: ElementId = id.into();
+    let hover_grp = legacy_danger.then(|| SharedString::from(format!("ib-{btn_id:?}")));
     let base = div()
-        .id(id)
+        .id(btn_id)
+        .when_some(hover_grp.clone(), |d, g| d.group(g))
         .flex_none()
         .size(u(size_px))
         .rounded(u(rad))
@@ -1028,7 +1038,10 @@ fn icon_button_sized(
                 .path(icon_path)
                 .flex_none()
                 .size(u(icon_px))
-                .text_color(rgb(fg)),
+                .text_color(rgb(fg))
+                .when(state != ControlState::Disabled, |s| {
+                    s.when_some(hover_grp, |s, g| s.group_hover(g, |st| st.text_color(rgb(theme::accent_text()))))
+                }),
         );
     apply_state_preserving_fill(base, state, &r)
 }
@@ -1072,6 +1085,7 @@ pub fn filter_chip_tristate(id: impl Into<ElementId>, label: impl Into<SharedStr
             d.bg(rgb(bg))
                 .text_color(rgb(fg))
                 .font_weight(FontWeight::MEDIUM)
+                .hover(move |s| s.bg(rgb(hover_solid(bg, fg))))
                 .when(r.allows_colored_outer_ring, |d| {
                     d.border_1().border_color(theme::with_alpha(
                         ring_color,
@@ -2023,8 +2037,11 @@ mod tests {
             ..Default::default()
         }
         .resolve();
-        let (_, _, b_danger_fg, _) = button_colors(ButtonTone::Danger, &b_btn_spec);
+        let (b_danger_bg, _, b_danger_fg, _) = button_colors(ButtonTone::Danger, &b_btn_spec);
+        let (b_solid_bg, _, b_solid_fg, _) = button_colors(ButtonTone::DangerSolid, &b_btn_spec);
+        assert_ne!(b_danger_bg, b_solid_bg);
         assert!(theme::contrast_ratio(b_danger_fg, theme::danger()) >= 4.5);
+        assert!(theme::contrast_ratio(b_solid_fg, hover_solid(theme::danger(), b_solid_fg)) >= 4.5);
         assert_eq!(context_item_height(&def), 28.);
         assert_eq!(context_item_height(&cur_btn_spec), 28.); // modals is still D
         let cur_modal_spec = DesignSpec {

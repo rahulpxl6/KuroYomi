@@ -86,6 +86,14 @@ impl Browse {
                 let listing = if this.query.is_empty() { Listing::Popular } else { Listing::Search };
                 this.show(listing, cx);
             }),
+            cx.subscribe(&search, |this, _, _: &crate::input::InputCleared, cx| {
+                this.query.clear();
+                if this.listing == Listing::Search {
+                    this.show(Listing::Popular, cx);
+                } else {
+                    cx.notify();
+                }
+            }),
             // Pick a source once extensions load, or when the current one disappears.
             cx.observe(&registry, |this, _, cx| this.check_source(cx)),
             cx.observe(&store, |this, _, cx| {
