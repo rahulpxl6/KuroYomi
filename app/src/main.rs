@@ -1741,22 +1741,8 @@ impl Root {
 
     fn render_toast(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let (note, is_err, seq) = self.toast.clone()?;
-        let studio_float = !self.locked
-            && self.reader.is_none()
-            && self.tab == Tab::Settings
-            && self
-                .settings
-                .as_ref()
-                .is_some_and(|s| s.read(cx).is_design_studio_open());
         let checking = !self.locked && self.reader.is_none() && self.library.read(cx).checking().is_some();
-        let bottom_px = if studio_float {
-            // Leave room above the floating palette switcher even when it wraps on narrow / 1.5x viewports.
-            if checking { 164. } else { 116. }
-        } else if checking {
-            76.
-        } else {
-            20.
-        };
+        let bottom_px = if checking { 76. } else { 20. };
         let tone = if is_err { ui::ToastTone::Error } else { ui::ToastTone::Neutral };
         let dismiss = ui::action_button_compact("app-toast-dismiss", "Dismiss", ui::ButtonTone::Secondary)
             .h(u(24.))
@@ -2453,18 +2439,12 @@ impl Root {
             .when_some(self.library.read(cx).checking(), |d, (done, total)| {
                 let pct = if total > 0 { (done as f32 / total as f32).clamp(0., 1.) } else { 0. };
                 let d_spec = design::resolved();
-                let studio_float = !self.locked
-                    && self.tab == Tab::Settings
-                    && self
-                        .settings
-                        .as_ref()
-                        .is_some_and(|s| s.read(cx).is_design_studio_open());
                 d.child(ui::apply_overlay_rim_stateful(
                     div()
                         .id("global-update-pill")
                         .absolute()
                         .right(u(20.))
-                        .bottom(u(if studio_float { 116. } else { 20. }))
+                        .bottom(u(20.))
                         .min_w(u(216.))
                         .px(u(12.))
                         .py(u(9.))

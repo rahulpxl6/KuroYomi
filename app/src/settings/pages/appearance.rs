@@ -1117,9 +1117,9 @@ impl Settings {
         };
         let design_custom = design_spec.customized_count();
         let design_pill_text = if design_custom == 0 {
-            "22/22 set · Default".to_string()
+            "Default style".to_string()
         } else {
-            format!("22/22 set · {design_custom} customized")
+            format!("{design_custom} customized")
         };
         let design_card = div()
             .w_full()
@@ -1162,7 +1162,7 @@ impl Settings {
                                         if design_custom == 0 { ui::StatusTone::Neutral } else { ui::StatusTone::Accent },
                                     ))
                                     .child(ui::status_pill(
-                                        format!("{} {}", design_spec.edge_style.code(), design_spec.edge_style.label()),
+                                        design_spec.edge_style.label(),
                                         ui::StatusTone::Info,
                                     )),
                             )
@@ -1170,7 +1170,7 @@ impl Settings {
                                 div()
                                     .text_size(u(12.5))
                                     .text_color(rgb(theme::muted()))
-                                    .child("Switch 6 built-in presets, save custom presets, or customize V1–V6 edges, 22 families, and 11 fine overrides."),
+                                    .child("Pick from 6 ready-made presets, save your own looks, or customize surfaces and controls."),
                             ),
                     )
                     .child(
@@ -1196,7 +1196,7 @@ impl Settings {
                 self.tracked_row(schema::ids::APP_ACCENT, accent_picker),
                 self.tracked_row(schema::ids::APP_CUSTOM_THEME, custom_editor),
             ])),
-            section("Design Studio", "Fine-tune geometry, edge rules, and all 22 UI families live without restarting.", one(self.tracked_row(schema::ids::APP_DESIGN_STUDIO, design_card))),
+            section("Design Studio", "Customize presets, surfaces, and live UI styles without restarting.", one(self.tracked_row(schema::ids::APP_DESIGN_STUDIO, design_card))),
             section("KuroYomi Logo Studio", "Mix 12 HD icon designs with 24 Japanese kanji marks — updates sidebar, About, App Lock, and taskbar live.", many(vec![
                 icon_cards,
                 self.tracked_row(schema::ids::APP_LOGO_MODE, mode_row),

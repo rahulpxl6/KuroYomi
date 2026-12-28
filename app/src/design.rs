@@ -631,12 +631,12 @@ impl DesignSpec {
             let clamped = raw_scale.clamp(MIN_RADIUS_SCALE, MAX_RADIUS_SCALE);
             if (clamped - raw_scale).abs() > 1e-4 {
                 notes.push(format!(
-                    "Clamped radius_scale from {raw_scale} to {clamped}."
+                    "Corner roundness was adjusted from {raw_scale:.2}x to {clamped:.2}x to stay within the supported range."
                 ));
             }
             normalize_radius_scale(clamped)
         } else {
-            notes.push("Replaced non-finite radius_scale with 1.0.".to_string());
+            notes.push("Invalid corner roundness was reset to Default (1.0x).".to_string());
             1.0
         };
 
@@ -675,7 +675,7 @@ impl DesignSpec {
             HeroCtaShape::FullPill => {
                 if self.families.buttons == Variant::D {
                     notes.push(
-                        "Hero CTA uses FullPill override while standard buttons stay Crisp 6px."
+                        "Primary Resume button uses pill shape while standard buttons stay crisp."
                             .to_string(),
                     );
                 }
@@ -689,7 +689,8 @@ impl DesignSpec {
             false
         } else if self.edge_style == EdgeStyle::PureWash {
             notes.push(
-                "Suppressed colored input bottom line to honor V1 Pure Tinted Wash.".to_string(),
+                "Bottom typing line is hidden while Pure Tinted Wash surface style is active."
+                    .to_string(),
             );
             false
         } else {
@@ -714,7 +715,7 @@ impl DesignSpec {
             BadgeShape::FullPill => {
                 if self.families.tokens == Variant::D {
                     notes.push(
-                        "Status and corner badges use FullPill override instead of Crisp 4px."
+                        "Status and corner badges are using pill shape instead of crisp corners."
                             .to_string(),
                     );
                 }
@@ -728,8 +729,7 @@ impl DesignSpec {
         let stealth_from_family = self.families.applock == Variant::C;
         if stealth_from_family && !self.overrides.app_lock_stealth {
             notes.push(
-                "App Lock variant C enables stealth mode (hides branding and library counts)."
-                    .to_string(),
+                "The selected App Lock style turns on privacy mode (hides branding).".to_string(),
             );
         }
         let lock_stealth = self.overrides.app_lock_stealth || stealth_from_family;
@@ -945,7 +945,7 @@ impl DesignState {
                 Ok(warnings)
             }
             Err(err) => {
-                let msg = format!("Could not load design spec JSON: {err}");
+                let msg = format!("Could not load saved style settings: {err}");
                 tracing::warn!(target: "design", "{msg}");
                 self.last_raw = None;
                 self.last_fatal = true;
@@ -1023,7 +1023,7 @@ pub fn export_current_json() -> String {
 /// Validates JSON pasted/imported by the user (rejects empty, corrupt, non-object, or unsupported version).
 pub fn validate_import_json(json: &str) -> Result<(DesignSpec, Vec<String>), String> {
     if json.trim().is_empty() {
-        return Err("Design JSON is empty.".to_string());
+        return Err("Style code is empty.".to_string());
     }
     from_json_lenient(json)
 }
@@ -1117,13 +1117,13 @@ pub fn builtin_presets() -> Vec<DesignPreset> {
         make_builtin_preset(
             DEFAULT_PRESET_ID,
             "KuroYomi Default",
-            "Locked §4D spec: V1 Pure Tinted Wash, neutral outlined rail, crisp 5-tier radii.",
+            "Default KuroYomi look: soft tinted fills, outlined rail item, crisp corners.",
             DesignSpec::default(),
         ),
         make_builtin_preset(
             "crisp_editorial",
             "Crisp Editorial",
-            "Dense 0.75x (6px ctrl) geometry, hairline-only V2 rims, and monochrome Segmented controls.",
+            "Compact spacing, subtle neutral borders, and monochrome view switchers.",
             DesignSpec {
                 edge_style: EdgeStyle::NeutralHairline,
                 families: FamilyVariants {
@@ -1164,7 +1164,7 @@ pub fn builtin_presets() -> Vec<DesignPreset> {
         make_builtin_preset(
             "soft_pill",
             "Soft Pill",
-            "Classic rounded 12/999px pill styling across buttons, inputs, and badges.",
+            "Classic rounded pill styling across buttons, inputs, and badges.",
             DesignSpec {
                 edge_style: EdgeStyle::PureWash,
                 families: FamilyVariants {
@@ -1205,7 +1205,7 @@ pub fn builtin_presets() -> Vec<DesignPreset> {
         make_builtin_preset(
             "compact_power",
             "Compact Power",
-            "Tight 28px sidebar & titlebar, dense spreadsheet updates, and compact rows.",
+            "Tighter sidebar and titlebar with dense rows that fit more on screen.",
             DesignSpec {
                 edge_style: EdgeStyle::NeutralHairline,
                 families: FamilyVariants {
@@ -1246,7 +1246,7 @@ pub fn builtin_presets() -> Vec<DesignPreset> {
         make_builtin_preset(
             "elevated_calm",
             "Elevated Calm",
-            "Raised V4 neutral cards with subtle shadows, semantic dots, and spacious padding.",
+            "Raised cards with gentle shadows, clean status dots, and roomy spacing.",
             DesignSpec {
                 edge_style: EdgeStyle::ElevatedDot,
                 families: FamilyVariants {
@@ -1287,7 +1287,7 @@ pub fn builtin_presets() -> Vec<DesignPreset> {
         make_builtin_preset(
             "stealth_minimal",
             "Stealth Minimal",
-            "Discreet unbranded App Lock (#22 C), borderless V3 surfaces, and minimal chrome.",
+            "Discreet unbranded lock screen, borderless flat surfaces, and minimal chrome.",
             DesignSpec {
                 edge_style: EdgeStyle::SolidFill,
                 families: FamilyVariants {

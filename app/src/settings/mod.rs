@@ -404,6 +404,7 @@ pub struct Settings {
     design_search: Entity<TextInput>,
     design_search_query: String,
     design_import_open: bool,
+    design_coming_soon_open: bool,
     design_import: Entity<TextInput>,
     design_preset_name: Entity<TextInput>,
     design_preset_rename_id: Option<String>,
@@ -657,7 +658,7 @@ impl Settings {
         }).detach();
 
         let design_search = cx.new(|cx| {
-            let mut t = TextInput::new("Search presets, 22 families, edges, or overrides…", cx);
+            let mut t = TextInput::new("Search styles, presets, edges, or options…", cx);
             t.compact = true;
             t
         });
@@ -670,7 +671,7 @@ impl Settings {
             }
         })
         .detach();
-        let design_import = plain("Paste Design Studio JSON…", "", cx);
+        let design_import = plain("Paste style code…", "", cx);
         cx.subscribe(&design_import, |this, _, ev: &InputEvent, cx| {
             if matches!(ev, InputEvent::Submit) {
                 let raw = this.design_import.read(cx).text.clone();
@@ -884,6 +885,7 @@ impl Settings {
             design_search,
             design_search_query: String::new(),
             design_import_open: false,
+            design_coming_soon_open: false,
             design_import,
             design_preset_name,
             design_preset_rename_id: None,
@@ -1209,17 +1211,12 @@ impl Settings {
         cx.notify();
     }
 
-    pub fn is_design_studio_open(&self) -> bool {
-        self.design_studio_open
-            && self.page == SettingsPage::Appearance
-            && self.search_query.is_empty()
-    }
-
     pub(in crate::settings) fn reset_design_studio_transient(&mut self, cx: &mut Context<Self>) {
         self.design_note.clear();
         self.design_note_tone = DesignNoteTone::Info;
         self.design_note_is_import = false;
         self.design_import_open = false;
+        self.design_coming_soon_open = false;
         self.design_preview_palette = "";
         self.design_preset_rename_id = None;
         self.confirm_design_preset_delete = None;
@@ -2365,7 +2362,7 @@ impl Render for Settings {
                             div()
                                 .text_size(u(13.5))
                                 .text_color(rgb(theme::muted()))
-                                .child("Customize V1–V6 edges, 22 component families, and 11 fine overrides. Marked families apply live now; preview-only variants land in Layer 6."),
+                                .child("Pick a ready-made look or fine-tune live surfaces across KuroYomi — changes apply immediately."),
                         ),
                 )
                 .children(sections)
@@ -2442,8 +2439,6 @@ impl Render for Settings {
                 )
         });
 
-        let show_design_float =
-            q.is_empty() && self.page == SettingsPage::Appearance && self.design_studio_open;
         div()
             .size_full()
             .flex()
@@ -2467,12 +2462,11 @@ impl Render for Settings {
                             .pl(u(28.))
                             .pr(u(PAD))
                             .pt(u(26.))
-                            .pb(u(if show_design_float { 152. } else { 48. }))
+                            .pb(u(48.))
                             .children(health_banner)
                             .child(content),
                     )
-                    .child(crate::scrollbar("settings-scroll", self.scroll.clone()))
-                    .when(show_design_float, |d| d.child(self.design_studio_floating_bar(cx))),
+                    .child(crate::scrollbar("settings-scroll", self.scroll.clone())),
             )
     }
 }
