@@ -24,7 +24,7 @@ impl Settings {
                 (storage::StorageBucket::LibraryDb, theme::warning(), "library.db"),
                 (storage::StorageBucket::CacheDb, theme::accent_text(), "cache.db"),
                 (storage::StorageBucket::WebView, theme::body(), "webview/"),
-                (storage::StorageBucket::HostAot, theme::muted(), "host-cache/*.aot"),
+                (storage::StorageBucket::HostAot, theme::muted(), "host/host-cache/*.aot"),
             ];
             let r_ds = crate::design::resolved();
             let bar = if total_used == 0 {
@@ -321,7 +321,7 @@ impl Settings {
                 },
                 if aot_armed && !aot_clearing { ButtonTone::DangerSolid } else { ButtonTone::Secondary },
             )
-            .tooltip(|_, cx| cx.new(|_| crate::Tip("Removes cached JDK 25 AOT files in host-cache/ (rebuilt automatically on next launch)".into())).into())
+            .tooltip(|_, cx| cx.new(|_| crate::Tip("Removes cached JDK 25 AOT files in host/host-cache/ (rebuilt automatically on next launch)".into())).into())
             .on_click(cx.listener(move |this, _, _, cx| {
                 if this.storage_clear_task.is_some() || this.clearing_cookies {
                     this.disk_note = "Wait for the active storage cleanup to finish.".into();
@@ -331,14 +331,14 @@ impl Settings {
                     this.clear_confirms();
                     this.confirm_bucket = Some(storage::StorageBucket::HostAot);
                     this.arm_confirm_timer(cx);
-                    this.disk_note = "Click again to remove host-cache/*.aot files (retrained automatically next launch).".into();
+                    this.disk_note = "Click again to remove host/host-cache/*.aot files (retrained automatically next launch).".into();
                     return cx.notify();
                 }
                 this.confirm_bucket = None;
                 this.confirm_task = None;
                 this.clearing_bucket = Some(storage::StorageBucket::HostAot);
                 let dir_bg = aot_data_dir.clone();
-                this.disk_note = "Removing host-cache/*.aot files…".into();
+                this.disk_note = "Removing host/host-cache/*.aot files…".into();
                 this.invalidate_storage();
                 this.storage_clear_task = Some(cx.spawn(async move |this, cx| {
                     let (removed, locked) = cx
@@ -371,8 +371,8 @@ impl Settings {
                 .unwrap_or_else(|| "Rebuildable indexes & LRU tracking".into());
             let aot_note = usage
                 .as_ref()
-                .map(|u| format!("{} JVM AOT archive(s) in host-cache/", u.host_aot.archives))
-                .unwrap_or_else(|| "JVM AOT startup caches in host-cache/".into());
+                .map(|u| format!("{} JVM AOT archive(s) in host/host-cache/", u.host_aot.archives))
+                .unwrap_or_else(|| "JVM AOT startup caches in host/host-cache/".into());
 
             div()
                 .w_full()
@@ -425,7 +425,7 @@ impl Settings {
                             };
                             bucket_row("diag-wv", theme::body(), wv_label, "WebView2 profile cache & cookies".into(), usage.as_ref().map(|u| u.webview_bytes), wv_dir, webview_btn)
                         })
-                        .child(bucket_row("diag-aot", theme::muted(), "host-cache/*.aot", aot_note, usage.as_ref().map(|u| u.host_aot.bytes), Some(data_dir.join("host-cache")).filter(|p| p.exists()), aot_btn)),
+                        .child(bucket_row("diag-aot", theme::muted(), "host/host-cache/*.aot", aot_note, usage.as_ref().map(|u| u.host_aot.bytes), Some(storage::host_aot_dir(&data_dir)).filter(|p| p.exists()), aot_btn)),
                 )
                 .when(!self.disk_note.is_empty(), |d| d.child(note_line(&self.disk_note)))
         };

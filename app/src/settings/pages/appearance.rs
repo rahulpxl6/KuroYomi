@@ -158,6 +158,7 @@ impl Settings {
                 let on = theme_id == t.id;
                 let armed = self.confirm_del_theme.as_deref() == Some(t.id.as_str());
                 let (id, arm_id, del_id, cur_accent) = (t.id.clone(), t.id.clone(), t.id.clone(), accent_id.clone());
+                let del_grp = SharedString::from(format!("ctheme-del-g-{del_id}"));
                 let name_tip: SharedString = t.name.clone().into();
                 div()
                     .id(SharedString::from(format!("ctheme-{id}")))
@@ -186,6 +187,7 @@ impl Settings {
                     .child(
                         div()
                             .id(SharedString::from(format!("ctheme-del-{del_id}")))
+                            .group(del_grp.clone())
                             .ml(u(2.))
                             .h(u(20.))
                             .when(!armed, |d| d.w(u(20.)).text_color(rgb(t.muted)))
@@ -219,7 +221,9 @@ impl Settings {
                                         gpui::svg()
                                             .path("icons/close.svg")
                                             .flex_none()
-                                            .size(u(11.)),
+                                            .size(u(11.))
+                                            .text_color(rgb(t.muted))
+                                            .group_hover(del_grp, |s| s.text_color(rgb(theme::danger_text()))),
                                     )
                                 }
                             })

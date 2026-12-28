@@ -84,8 +84,10 @@ impl Segmented {
             let on = i == self.selected;
             let on_pick = on_pick.clone();
             let icon = self.icons.get(i).copied();
+            let item_group = SharedString::from(format!("{id}-opt-g-{i}"));
             let item = div()
                 .id(SharedString::from(format!("{id}-option-{i}")))
+                .group(item_group.clone())
                 .h(u(crate::ui::SEG_INNER_H))
                 .px(u(if icon.is_some() { 10. } else { 12. }))
                 .rounded(u(style.inner_radius))
@@ -104,12 +106,12 @@ impl Segmented {
                 .map(|d| match icon {
                     Some(path) => {
                         let tip = label.clone();
-                        let svg = gpui::svg().path(path).size(u(14.));
-                        let svg = if measured {
-                            svg
-                        } else {
-                            svg.text_color(rgb(if on { style.active_fg } else { theme::muted() }))
-                        };
+                        // GPUI `Svg::paint` only reads its own `style.text.color` (not parent text style).
+                        let svg = gpui::svg()
+                            .path(path)
+                            .size(u(14.))
+                            .text_color(rgb(if on { style.active_fg } else { theme::muted() }))
+                            .when(!on, |s| s.group_hover(item_group.clone(), |st| st.text_color(rgb(theme::text()))));
                         d.child(svg).tooltip(move |_, cx| {
                             let t = tip.clone();
                             cx.new(|_| crate::Tip(t)).into()

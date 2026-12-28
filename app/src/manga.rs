@@ -2520,7 +2520,8 @@ impl MangaView {
                                 gpui::svg()
                                     .path(if copied { "icons/check.svg" } else { "icons/copy.svg" })
                                     .flex_none()
-                                    .size(u(11.)),
+                                    .size(u(11.))
+                                    .text_color(rgb(if copied { theme::accent_text() } else { theme::body() })),
                             )
                             .on_click(cx.listener(move |this, _, _, cx| {
                             cx.write_clipboard(gpui::ClipboardKind::Standard, gpui::ClipboardItem::new_string(copy_title_val.clone()));
@@ -2818,7 +2819,7 @@ impl MangaView {
                                             crate::ui::ButtonTone::Secondary,
                                         )
                                         .gap(u(5.))
-                                        .child(gpui::svg().path("icons/close.svg").flex_none().size(u(10.)))
+                                        .child(gpui::svg().path("icons/close.svg").flex_none().size(u(10.)).text_color(rgb(theme::muted())))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.store.update(cx, |s, cx| {
                                                 s.unmerge_source(&ps, &pu, &ss, &su, cx);

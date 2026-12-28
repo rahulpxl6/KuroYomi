@@ -483,6 +483,7 @@ impl Render for Banner {
             .child(
                 div()
                     .id("update-hide")
+                    .group("update-hide-g")
                     .ml(px(-6.))
                     .size(u(30.))
                     .flex()
@@ -492,7 +493,13 @@ impl Render for Banner {
                     .text_color(rgb(theme::faint()))
                     .cursor_pointer()
                     .hover(|s| s.text_color(rgb(theme::text())))
-                    .child(gpui::svg().path("icons/close.svg").size(u(14.)))
+                    .child(
+                        gpui::svg()
+                            .path("icons/close.svg")
+                            .size(u(14.))
+                            .text_color(rgb(theme::faint()))
+                            .group_hover("update-hide-g", |s| s.text_color(rgb(theme::text()))),
+                    )
                     .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.dismissed_update = version.clone()))),
             )
             .into_any_element()

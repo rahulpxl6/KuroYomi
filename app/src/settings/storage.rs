@@ -95,9 +95,14 @@ fn file_len(path: &Path) -> u64 {
         .unwrap_or(0)
 }
 
-/// Measures `<data_dir>/host-cache/` (`host-*.aot`, `*.aot.meta`, `*.tmp`, and `train-*` dirs).
+/// Directory where `host.rs` stores JDK 25 AOT cache files (`<data_dir>/host/host-cache/`).
+pub(super) fn host_aot_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("host").join("host-cache")
+}
+
+/// Measures `<data_dir>/host/host-cache/` (`host-*.aot`, `*.aot.meta`, `*.tmp`, and `train-*` dirs).
 pub(super) fn host_aot_stats(data_dir: &Path) -> AotSize {
-    let dir = data_dir.join("host-cache");
+    let dir = host_aot_dir(data_dir);
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return AotSize::default();
     };
@@ -146,10 +151,10 @@ pub(super) fn segment_fractions(bytes: &[u64], min_frac: f32) -> Vec<f32> {
     raw
 }
 
-/// Removes cached JVM AOT files inside `<data_dir>/host-cache/`.
+/// Removes cached JVM AOT files inside `<data_dir>/host/host-cache/`.
 /// Active memory-mapped `.aot` files on Windows may return a sharing violation; those are reported cleanly.
 pub(super) fn clear_host_aot(data_dir: &Path) -> (usize, usize) {
-    let dir = data_dir.join("host-cache");
+    let dir = host_aot_dir(data_dir);
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return (0, 0);
     };
@@ -240,7 +245,7 @@ mod tests {
         let downloads = dir.join("downloads");
         let webview = dir.join("webview");
         let eb = dir.join("EBWebView");
-        let host_cache = dir.join("host-cache");
+        let host_cache = host_aot_dir(&dir);
         let train = host_cache.join("train-99");
         for d in [&covers, &pages, &downloads, &webview, &eb, &train] {
             std::fs::create_dir_all(d).unwrap();

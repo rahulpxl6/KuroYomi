@@ -1326,6 +1326,7 @@ impl Reader {
                                 .child(
                                     div()
                                         .id("ocr-close")
+                                        .group("ocr-close-g")
                                         .flex_none()
                                         .size(crate::u(24.))
                                         .rounded(crate::u(crate::design::resolved().radii.btn))
@@ -1335,7 +1336,13 @@ impl Reader {
                                         .cursor_pointer()
                                         .text_color(rgb(theme::muted()))
                                         .hover(|s| s.bg(rgb(theme::hover())).text_color(rgb(theme::text())))
-                                        .child(gpui::svg().path("icons/close.svg").size(crate::u(13.)))
+                                        .child(
+                                            gpui::svg()
+                                                .path("icons/close.svg")
+                                                .size(crate::u(13.))
+                                                .text_color(rgb(theme::muted()))
+                                                .group_hover("ocr-close-g", |s| s.text_color(rgb(theme::text()))),
+                                        )
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             cx.stop_propagation();
                                             this.close_ocr_drawer(cx);
