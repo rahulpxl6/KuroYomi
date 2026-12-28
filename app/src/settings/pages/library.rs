@@ -59,6 +59,21 @@ impl Settings {
                 d.child(note_line("Your saved startup category is currently hidden — opening on Library instead."))
             });
 
+        let count_mode_row = row(
+            "Library badge count",
+            "Choose whether covers, list rows, and the Library header show new chapters since last read or total unread chapters.",
+            choice_group(
+                [("", "New chapters"), ("total", "Total unread")]
+                    .into_iter()
+                    .map(|(val, lbl)| {
+                        let store = self.store.clone();
+                        choice_item(SharedString::from(format!("cnt-mode-{lbl}")), lbl, prefs.library_count_mode == val)
+                            .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.library_count_mode = val.to_string())))
+                            .into_any_element()
+                    })
+                    .collect(),
+            ),
+        );
         let empty_cats_row = self.toggle_row(
             "empty-cats-sw",
             "Show empty categories",
@@ -434,6 +449,7 @@ impl Settings {
         vec![
             section("Display & startup", "", many(vec![
                 self.tracked_row(schema::ids::LIB_START_ON, startup),
+                self.tracked_row(schema::ids::LIB_COUNT_MODE, count_mode_row),
                 self.tracked_row(schema::ids::LIB_EMPTY_CATS, empty_cats_row),
                 self.tracked_row(schema::ids::LIB_TAG_SORT, tag_sort_row),
                 self.tracked_row(schema::ids::LIB_SRC_BADGE, source_badges),

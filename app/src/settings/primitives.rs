@@ -37,8 +37,8 @@ pub(super) fn anchor_icon(anchor: &str) -> Option<&'static str> {
 
         // Library
         ids::LIB_START_ON => Some("icons/play.svg"),
+        ids::LIB_COUNT_MODE | ids::LIB_TAG_SORT | ids::LIB_SCANLATOR => Some("icons/rows.svg"),
         ids::LIB_EMPTY_CATS => Some("icons/grid.svg"),
-        ids::LIB_TAG_SORT | ids::LIB_SCANLATOR => Some("icons/rows.svg"),
         ids::LIB_SRC_BADGE => Some("icons/circle.svg"),
         ids::LIB_EXTRA_BADGES | ids::LIB_CATEGORIES => Some("icons/bookmark.svg"),
         ids::LIB_MARK_DUPS => Some("icons/check.svg"),

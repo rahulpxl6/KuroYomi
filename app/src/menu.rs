@@ -21,7 +21,12 @@ struct Target {
     manga: Value,
     /// The chapters on disk, when it was opened from Downloaded
     local: Option<Vec<Value>>,
+    /// Whether the menu offers starting Library multi-select on this series
+    select: bool,
 }
+
+/// Starts multi-select in the library with this series selected.
+pub struct Select(pub String, pub String);
 
 impl Target {
     fn url(&self) -> &str {
@@ -67,6 +72,7 @@ pub struct SeriesMenu {
 impl EventEmitter<OpenManga> for SeriesMenu {}
 impl EventEmitter<OpenSaved> for SeriesMenu {}
 impl EventEmitter<Resume> for SeriesMenu {}
+impl EventEmitter<Select> for SeriesMenu {}
 impl EventEmitter<crate::library::BulkMigrate> for SeriesMenu {}
 
 struct Shared(Entity<SeriesMenu>);
@@ -93,8 +99,16 @@ pub fn init(store: Entity<Store>, cx: &mut App) -> Entity<SeriesMenu> {
 }
 
 pub fn show(source: Source, manga: Value, local: Option<Vec<Value>>, at: Point<Pixels>, cx: &mut App) {
+    open(Target { source, manga, local, select: false }, at, cx);
+}
+
+pub fn show_with_select(source: Source, manga: Value, at: Point<Pixels>, cx: &mut App) {
+    open(Target { source, manga, local: None, select: true }, at, cx);
+}
+
+fn open(target: Target, at: Point<Pixels>, cx: &mut App) {
     cx.global::<Shared>().0.clone().update(cx, |m, cx| {
-        m.open = Some((Target { source, manga, local }, at));
+        m.open = Some((target, at));
         m.menu_categories = false;
         m.submenu_anchor = None;
         m.categories_row.set(Bounds::default());
@@ -109,7 +123,7 @@ pub fn show(source: Source, manga: Value, local: Option<Vec<Value>>, at: Point<P
 
 pub fn request_add(source: Source, manga: Value, detail: Option<Detail>, cx: &mut App) {
     cx.global::<Shared>().0.clone().update(cx, |menu, cx| {
-        menu.check_add(Target { source, manga, local: None }, detail, cx);
+        menu.check_add(Target { source, manga, local: None, select: false }, detail, cx);
     });
 }
 
@@ -613,6 +627,13 @@ impl SeriesMenu {
                 d.child(item("resume", if started { "Continue reading" } else { "Start reading" }, false).on_click(cx.listener(|this, _, _, cx| this.resume(cx))))
             })
             .child(item("open", "Open series", false).on_click(cx.listener(|this, _, _, cx| this.open_series(cx))))
+            .when(t.select, |d| {
+                d.child(item("select", "Select", false).on_click(cx.listener(|this, _, _, cx| {
+                    let Some((t, _)) = this.open.take() else { return };
+                    cx.emit(Select(t.source.id.clone(), t.url().to_string()));
+                    cx.notify();
+                })))
+            })
             .when(has_chapters, |d| {
                 d.child(rule())
                     .when(unread, |d| d.child(item("mark-read", "Mark all as read", false).on_click(cx.listener(move |this, _, _, cx| this.mark_all(&all_read, true, cx)))))

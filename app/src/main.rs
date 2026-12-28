@@ -961,6 +961,9 @@ impl Root {
                 this.open_mass_migrate(ev.0.clone(), window, cx);
             }),
             cx.subscribe_in(&menu, window, |this, _, ev: &Resume, window, cx| this.resume(ev, window, cx)),
+            cx.subscribe(&menu, |this, _, ev: &menu::Select, cx| {
+                this.library.update(cx, |l, cx| l.pick_first((ev.0.clone(), ev.1.clone()), cx));
+            }),
             cx.observe(&registry, |this, _, cx| this.sync_nsfw(cx)),
             cx.observe(&store, |this, _, cx| this.sync_lock_timer(cx)),
             cx.subscribe_in(&browse, window, |this, _, ev: &OpenManga, window, cx| this.open_manga(ev, window, cx)),
@@ -2436,6 +2439,7 @@ impl Root {
                     }
                 } else if (matches!(this.tab, Tab::Library | Tab::Updates) && this.library.update(cx, |l, cx| l.close_errors(cx)))
                     || (matches!(this.tab, Tab::Browse) && matches!(this.browse_sub, BrowseSub::Sources | BrowseSub::Migrate) && this.sources_view.update(cx, |s, cx| s.close_overlay(cx)))
+                    || (matches!(this.tab, Tab::Settings) && this.settings.as_ref().is_some_and(|s| s.update(cx, |s, cx| s.close_overlay(cx))))
                 {
                     cx.stop_propagation();
                 } else if !cfg!(target_os = "macos") && window.is_fullscreen() && !this.checking(cx) {

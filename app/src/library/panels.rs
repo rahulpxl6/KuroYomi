@@ -21,10 +21,6 @@ pub(super) struct Panels {
 }
 
 impl Panels {
-    pub(super) fn is_open(&self) -> bool {
-        self.calendar || self.migration || self.batch_add
-    }
-
     pub(super) fn close(&mut self) -> bool {
         let open = self.calendar || self.migration || self.batch_add;
         self.calendar = false;

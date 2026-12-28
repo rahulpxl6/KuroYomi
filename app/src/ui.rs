@@ -572,48 +572,65 @@ pub fn progress_bar(frac: f32, color: u32) -> Div {
         .child(div().h_full().w(gpui::relative(pct)).bg(rgb(color)))
 }
 
-/// Applies the `#13 D` `2px` left status rail (and subtle red wash tint for `Failed` rows).
+/// Applies the `#13 D` `2px` left status rail (and subtle red wash tint for `Failed` rows)
+/// using an absolute overlay bar so the row's bottom divider `border_color` is never overwritten.
 pub fn apply_row_rail(el: Stateful<Div>, rail: RowRail, r: &ResolvedDesign) -> Stateful<Div> {
     if !r.row_status_rail {
         return el.when(rail == RowRail::Failed, |d| d.bg(rgb(theme::danger_wash())));
     }
     let color = match rail {
-        RowRail::None => theme::with_alpha(theme::bg(), 0x00),
+        RowRail::None => return el,
         RowRail::Unread | RowRail::Active => rgb(theme::accent()),
         RowRail::Saved => rgb(theme::success()),
         RowRail::Failed => rgb(theme::danger()),
     };
-    el.border_l_2()
-        .border_color(color)
+    el.relative()
         .when(rail == RowRail::Failed, |d| d.bg(rgb(theme::danger_wash())))
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .bottom_0()
+                .w(gpui::px(2.))
+                .bg(color),
+        )
 }
 
-/// Framed `#10 D` series cover card container (or unframed container for `Current`/`A`/`C`).
+/// Framed `#10 D` series cover card container (`B` borderless tonal frame, `D` rimmed frame, unframed for `Current`/`A`/`C`).
 pub fn series_card_frame(id: impl Into<ElementId>, r: &ResolvedDesign) -> Stateful<Div> {
-    let framed = matches!(r.families.cards, Variant::B | Variant::D);
+    let pad = (6. * r.density_pad_scale).round();
+    let gap = (6. * r.density_pad_scale).round();
     let base = div().id(id).flex().flex_col();
-    if framed {
-        apply_overlay_rim_stateful(
-            base.p(u(6.))
+    match r.families.cards {
+        Variant::D => apply_overlay_rim_stateful(
+            base.p(u(pad))
                 .rounded(u(r.radii.card))
                 .bg(rgb(theme::surface()))
-                .gap(u(6.)),
+                .gap(u(gap)),
             r,
-        )
-    } else {
-        base.gap(u(8.))
+        ),
+        Variant::B => base
+            .p(u(pad))
+            .rounded(u(r.radii.card))
+            .bg(rgb(theme::surface()))
+            .gap(u(gap)),
+        _ => base.gap(u((8. * r.density_pad_scale).round())),
     }
 }
 
 /// Horizontal Continue Reading card container matching `#10 D`.
 pub fn continue_card_frame(id: impl Into<ElementId>, r: &ResolvedDesign) -> Stateful<Div> {
+    let pad = (10. * r.density_pad_scale).round();
+    let gap = (12. * r.density_pad_scale).round();
     apply_overlay_rim_stateful(
         div()
             .id(id)
             .flex_none()
             .flex()
-            .gap(u(12.))
-            .p(u(10.))
+            .gap(u(gap))
+            .p(u(pad))
+            .overflow_hidden()
             .rounded(u(r.radii.card))
             .bg(rgb(theme::surface())),
         r,

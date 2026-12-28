@@ -19,6 +19,24 @@ pub struct CategoryView {
     pub display: String,
     pub size: String,
     pub cards: CardOptions,
+    pub filter: String,
+    pub filter_or: bool,
+    pub tracker_statuses: Vec<i64>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq, Eq)]
+#[serde(default)]
+pub struct LibraryPreset {
+    pub id: i64,
+    pub name: String,
+    pub sort: String,
+    pub reversed: bool,
+    pub display: String,
+    pub size: String,
+    pub filter: String,
+    pub filter_or: bool,
+    pub tracker_statuses: Vec<i64>,
+    pub query: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -69,6 +87,8 @@ pub struct LibraryOptions {
     pub source_categories: std::collections::BTreeMap<String, Vec<String>>,
     /// Active canonical tracker-status filter buckets (1..=5).
     pub tracker_statuses: Vec<i64>,
+    /// Saved smart filter/sort/display view presets (Mango).
+    pub presets: Vec<LibraryPreset>,
 }
 
 impl LibraryOptions {
@@ -173,6 +193,9 @@ pub struct Prefs {
     /// "", "small", or "large".
     #[serde(default)]
     pub library_card_size: String,
+    /// Library badge/heading count mode: "" = new chapters (`unread`), "total" = total unread (`not_read`).
+    #[serde(default)]
+    pub library_count_mode: String,
     /// Show horizontal category tabs with series counts instead of only the dial.
     #[serde(default)]
     pub category_tabs: bool,
@@ -542,6 +565,7 @@ impl Prefs {
         p.library_options.recent_global_searches.clear();
         p.library_options.merged_sources.clear();
         p.library_options.dynamic_categories.clear();
+        p.library_options.presets.clear();
         p.hidden_categories.clear();
         p.nsfw_categories.clear();
         p.nsfw_sources.clear();

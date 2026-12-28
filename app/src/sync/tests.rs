@@ -1564,3 +1564,56 @@ use std::sync::Arc;
         }
         assert!(out.all(M_HISTORY).next().is_none(), "sync outgoing must not leak scoped M_HISTORY");
     }
+
+    #[test]
+    fn json_backup_merges_library_presets_and_count_mode() {
+        let dir = std::env::temp_dir().join(format!("kuro-bk-presets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = series();
+        s.in_library = true;
+        let mut src = Store::load(dir.join("src.json"));
+        src.apply_series_edit_vec(|list| list.push(s.clone()));
+        src.edit_prefs_direct(|p| {
+            p.library_count_mode = "total".into();
+            p.library_options.presets = vec![
+                crate::store::LibraryPreset {
+                    id: 1,
+                    name: "Ongoing KR".into(),
+                    filter: "unread".into(),
+                    filter_or: true,
+                    tracker_statuses: vec![1, 2],
+                    sort: "title".into(),
+                    reversed: true,
+                    display: "compact".into(),
+                    size: "small".into(),
+                    query: "tag:action".into(),
+                },
+                crate::store::LibraryPreset {
+                    id: 7,
+                    name: "Completed".into(),
+                    filter: "completed".into(),
+                    ..Default::default()
+                },
+            ];
+        });
+        let (bytes, _) = src.backup_json().unwrap();
+        let mut dst = Store::load(dir.join("dst.json"));
+        dst.edit_prefs_direct(|p| {
+            p.library_options.presets.push(crate::store::LibraryPreset {
+                id: 5,
+                name: "ongoing kr".into(),
+                filter: "downloaded".into(),
+                ..Default::default()
+            });
+        });
+        dst.apply_json_restore(bytes).unwrap();
+        assert_eq!(dst.prefs().library_count_mode, "total");
+        let merged = &dst.prefs().library_options.presets;
+        assert_eq!(merged.len(), 2, "case-insensitive duplicate preset must not be added twice");
+        assert_eq!(merged[0].id, 5);
+        assert_eq!(merged[0].filter, "downloaded", "existing local preset wins on name collision");
+        assert_eq!(merged[1].id, 6, "incoming preset ID is reassigned sequentially");
+        assert_eq!(merged[1].name, "Completed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }

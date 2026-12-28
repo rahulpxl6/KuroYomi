@@ -101,32 +101,66 @@ impl Store {
     }
 
     pub fn remove_from_library(&mut self, source: &str, url: &str, cx: &mut Context<Self>) {
+        self.remove_many_from_library(&[(source.to_string(), url.to_string())], cx);
+    }
+
+    /// Removes one or more library entries in a single batch (one index rebuild, save, notify, and undo timer).
+    pub fn remove_many_from_library(&mut self, keys: &[(String, String)], cx: &mut Context<Self>) {
+        if keys.is_empty() {
+            return;
+        }
         let now = now_ms();
-        let ix = {
-            let positions = self.ensure_indices().positions(source, url);
-            positions.into_iter().find(|&i| self.data.series[i].in_library)
-        };
-        let Some(ix) = ix else { return };
-        let old = {
-            let s = Arc::make_mut(&mut self.data.series[ix]);
-            let old = s.clone();
-            s.in_library = false;
-            s.added_at = now;
-            old
-        };
+        let mut to_remove_idx: Vec<usize> = Vec::new();
+        let mut removed_snapshots: Vec<Series> = Vec::new();
+        let mut seen_ix = std::collections::HashSet::new();
+        {
+            let indices = self.ensure_indices();
+            for (source, url) in keys {
+                if let Some(ix) = indices
+                    .positions(source, url)
+                    .into_iter()
+                    .find(|&i| self.data.series[i].in_library)
+                    && seen_ix.insert(ix)
+                {
+                    to_remove_idx.push(ix);
+                }
+            }
+        }
+        if to_remove_idx.is_empty() {
+            return;
+        }
         let merged_keys = self.merged_target_keys();
-        if !Self::keep_series(&self.data.series[ix], &merged_keys) {
-            self.data.series.remove(ix);
+        let mut drop_indices: Vec<usize> = Vec::new();
+        for ix in to_remove_idx {
+            let (old, keep) = {
+                let s = Arc::make_mut(&mut self.data.series[ix]);
+                let old = s.clone();
+                s.in_library = false;
+                s.added_at = now;
+                let keep = Self::keep_series(s, &merged_keys);
+                (old, keep)
+            };
+            removed_snapshots.push(old);
+            if !keep {
+                drop_indices.push(ix);
+            } else {
+                let s = &self.data.series[ix];
+                self.dirty_series_keys.insert((s.source.clone(), s.url().to_string()));
+            }
+        }
+        if !drop_indices.is_empty() {
+            drop_indices.sort_unstable_by(|a, b| b.cmp(a));
+            for ix in drop_indices {
+                self.data.series.remove(ix);
+            }
             self.series_dirty_all = true;
-        } else {
-            self.dirty_series_keys.insert((source.to_string(), url.to_string()));
         }
         self.invalidate_indices();
         self.bump_library_gen();
         self.bump_progress_gen();
         self.save_soon(cx);
         cx.notify();
-        self.library_undo.push(old);
+        self.library_undo.extend(removed_snapshots);
         let stamp = Instant::now();
         self.library_undo_at = stamp;
         cx.spawn(async move |this, cx| {
@@ -161,11 +195,21 @@ impl Store {
     pub fn dismiss_library_undo(&mut self, cx: &mut Context<Self>) {
         let dirs_to_delete = self.take_library_undo_deletes();
         if !dirs_to_delete.is_empty() {
-            spawn_bg("undo-auto-delete", move || {
-                for (id, name, title) in dirs_to_delete {
-                    crate::downloads::delete_series_by_name(&id, &name, &title);
-                }
-            });
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .spawn(async move {
+                        for (id, name, title) in dirs_to_delete {
+                            crate::downloads::delete_series_by_name(&id, &name, &title);
+                        }
+                        crate::downloads::bump_disk_gen();
+                    })
+                    .await;
+                let _ = this.update(cx, |s, cx| {
+                    s.bump_downloads_gen();
+                    cx.notify();
+                });
+            })
+            .detach();
         }
         cx.notify();
     }

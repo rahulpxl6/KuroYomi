@@ -136,6 +136,11 @@ impl Registry {
         self.sources.iter().find(|s| s.id == id).map(|s| Source { host: self.host.clone(), id: s.id.clone(), name: s.name.clone(), lang: s.lang.clone(), base_url: s.base_url.clone(), installed: true })
     }
 
+    /// Whether the extension behind a saved series is gone (local source is always built-in).
+    pub fn orphaned(&self, id: &str) -> bool {
+        self.ready && id != crate::local::SOURCE_ID && !self.sources.iter().any(|s| s.id == id)
+    }
+
     pub fn source_lang(&self, id: &str) -> Option<&str> {
         if id == crate::local::SOURCE_ID {
             return Some("local");
@@ -535,5 +540,42 @@ mod tests {
         r.installed.remove("good.ext");
         r.rebuild_update_count();
         assert_eq!(r.update_count(), 0);
+    }
+
+    #[test]
+    fn orphaned_respects_ready_and_local_source() {
+        let (wv_tx, _wv_rx) = futures::channel::mpsc::unbounded();
+        let host = Host::dummy_for_test(wv_tx);
+        let mut r = Registry {
+            host,
+            data_dir: PathBuf::new(),
+            sources: vec![SourceInfo {
+                id: "present".into(),
+                name: "Present".into(),
+                lang: "en".into(),
+                pkg: "pkg".into(),
+                supports_latest: true,
+                base_url: String::new(),
+            }],
+            installed: HashSet::new(),
+            versions: Default::default(),
+            origins: Default::default(),
+            icons: Default::default(),
+            icon_lookup: Default::default(),
+            local_probe: std::cell::Cell::new(None),
+            ready: false,
+            busy: HashSet::new(),
+            errors: Default::default(),
+            index: None,
+            update_count: 0,
+            index_gen: 0,
+            status: "".into(),
+            index_errors: vec![],
+        };
+        assert!(!r.orphaned("missing"), "not orphaned before registry is ready");
+        r.ready = true;
+        assert!(!r.orphaned(crate::local::SOURCE_ID), "local source is never orphaned");
+        assert!(!r.orphaned("present"));
+        assert!(r.orphaned("missing"));
     }
 }

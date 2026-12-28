@@ -1177,6 +1177,12 @@ fn redacted_for_diag_strips_secrets_hosts_paths_recents_and_ids() {
     p.library_options.recent_sources = vec!["src1_recent".into()];
     p.library_options.recent_global_searches = vec!["secret query".into()];
     p.library_options.merged_sources.insert("s1\u{1}/secret-url".into(), vec![]);
+    p.library_options.presets.push(LibraryPreset {
+        id: 1,
+        name: "secret_preset_name".into(),
+        query: "secret_preset_query".into(),
+        ..Default::default()
+    });
     p.hidden_categories = vec![42];
     p.nsfw_categories = vec![77];
     p.nsfw_sources = vec!["nsfw_src_88".into()];
@@ -1186,7 +1192,7 @@ fn redacted_for_diag_strips_secrets_hosts_paths_recents_and_ids() {
         "secret_pw_91", "secret_gt_92", "secret_sk_93", "secret_cp_94", "secret_mr_95", "secret_ph_96",
         "private.dav", "alice_user", "komga.local", "bob_user",
         "dns.private", "proxy_pw_97", "proxy.private", "Alice", "123456789", "eu.kanade.test", "src1_recent", "secret query",
-        "secret-url", "42", "77", "nsfw_src_88", "mixed_src_99",
+        "secret-url", "secret_preset_name", "secret_preset_query", "42", "77", "nsfw_src_88", "mixed_src_99",
     ] {
         assert!(!j.contains(needle), "leaked `{needle}` in redacted prefs:\n{j}");
     }

@@ -32,6 +32,7 @@ pub(crate) mod ids {
 
     // Library
     pub(crate) const LIB_START_ON: &str = "lib-start-on";
+    pub(crate) const LIB_COUNT_MODE: &str = "lib-count-mode";
     pub(crate) const LIB_EMPTY_CATS: &str = "lib-empty-cats";
     pub(crate) const LIB_TAG_SORT: &str = "lib-tag-sort";
     pub(crate) const LIB_SRC_BADGE: &str = "lib-src-badge";
@@ -304,6 +305,7 @@ pub(crate) const SETTINGS_SCHEMA: &[SettingEntry] = &[
 
     // Library
     SettingEntry { id: "lib-start-on", anchor: ids::LIB_START_ON, page: SettingsPage::Library, section: "Display & startup", title: "Open KuroYomi on", keywords: "startup page library updates history category", condition: SettingCondition::Always },
+    SettingEntry { id: "lib-count-mode", anchor: ids::LIB_COUNT_MODE, page: SettingsPage::Library, section: "Display & startup", title: "Library badge count", keywords: "new chapters total unread count mode badge", condition: SettingCondition::Always },
     SettingEntry { id: "lib-empty-cats", anchor: ids::LIB_EMPTY_CATS, page: SettingsPage::Library, section: "Display & startup", title: "Show empty categories", keywords: "hide show filter search tabs", condition: SettingCondition::Always },
     SettingEntry { id: "lib-tag-sort", anchor: ids::LIB_TAG_SORT, page: SettingsPage::Library, section: "Display & startup", title: "Tag priority sorting", keywords: "tags genres sort library", condition: SettingCondition::Always },
     SettingEntry { id: "lib-src-badge", anchor: ids::LIB_SRC_BADGE, page: SettingsPage::Library, section: "Display & startup", title: "Source badges", keywords: "circular icon cover", condition: SettingCondition::Always },
@@ -545,6 +547,7 @@ mod tests {
             ids::APP_TIME_FMT => "APP_TIME_FMT",
             ids::APP_FONTS => "APP_FONTS",
             ids::LIB_START_ON => "LIB_START_ON",
+            ids::LIB_COUNT_MODE => "LIB_COUNT_MODE",
             ids::LIB_EMPTY_CATS => "LIB_EMPTY_CATS",
             ids::LIB_TAG_SORT => "LIB_TAG_SORT",
             ids::LIB_SRC_BADGE => "LIB_SRC_BADGE",

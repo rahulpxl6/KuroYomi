@@ -114,6 +114,7 @@ use std::collections::BTreeMap;
                 library_reversed: true,
                 library_display: "compact".into(),
                 library_card_size: "large".into(),
+                library_count_mode: "total".into(),
                 category_tabs: true,
                 default_category: Some(2),
                 hidden_categories: vec![2],
@@ -410,6 +411,7 @@ use std::collections::BTreeMap;
         expected.prefs.library_reversed = false;
         expected.prefs.library_display.clear();
         expected.prefs.library_card_size.clear();
+        expected.prefs.library_count_mode.clear();
         expected.prefs.category_tabs = false;
         expected.prefs.default_category = None;
         expected.prefs.hidden_categories.clear();

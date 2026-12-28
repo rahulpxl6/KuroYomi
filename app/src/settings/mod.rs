@@ -625,7 +625,10 @@ impl Settings {
             if matches!(ev, InputEvent::Submit) { this.add_category(cx); }
         }).detach();
         let rename_cat = plain("Category name", "", cx);
-        rename_cat.update(cx, |i, _| i.compact = true);
+        rename_cat.update(cx, |i, _| {
+            i.compact = true;
+            i.clear_on_escape = false;
+        });
         cx.subscribe(&rename_cat, |this, _, ev: &InputEvent, cx| {
             if matches!(ev, InputEvent::Submit) { this.commit_rename_category(cx); }
         }).detach();
@@ -1435,11 +1438,33 @@ impl Settings {
         crate::sync::run(self.store.clone(), cx);
     }
 
+    pub fn close_overlay(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.editing_cat.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
     fn commit_rename_category(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.editing_cat.take() else { return };
+        let Some(id) = self.editing_cat else { return };
         let name = self.rename_cat.read(cx).text.trim().to_string();
-        if !name.is_empty() && self.store.update(cx, |s, cx| s.rename_category(id, &name, cx)) {
+        if name.is_empty() {
+            cx.emit(SettingsEvent::Toast {
+                message: "Category name cannot be empty.".into(),
+                is_error: true,
+            });
+            cx.notify();
+            return;
+        }
+        if self.store.update(cx, |s, cx| s.rename_category(id, &name, cx)) {
+            self.editing_cat = None;
             crate::sync::run(self.store.clone(), cx);
+        } else {
+            cx.emit(SettingsEvent::Toast {
+                message: format!("A category named \"{name}\" already exists."),
+                is_error: true,
+            });
         }
         cx.notify();
     }

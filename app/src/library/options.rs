@@ -85,6 +85,8 @@ impl Library {
                     this.built_view = None;
                     this.group_key.clear();
                     this.category = None;
+                    this.dynamic_cat = None;
+                    this.held = None;
                     this.relayout = true;
                     this.cat_scroll.set_offset(Default::default());
                     this.store.update(cx, |s, cx| s.edit_view(cx, |p| p.library_options.group = g.label().into()));
@@ -136,7 +138,16 @@ impl Library {
         self.display = Display::from_key(view.map_or(&p.library_display, |v| &v.display));
         self.card_size = CardSize::from_key(view.map_or(&p.library_card_size, |v| &v.size));
         self.cards = view.map_or(&p.library_options.cards, |v| &v.cards).clone();
+        self.filter = Filters::parse(view.map_or(&p.library_filter, |v| &v.filter));
+        self.filter_or = view.map_or(p.library_options.filter_or, |v| v.filter_or);
+        self.tracker_statuses = view.map_or(&p.library_options.tracker_statuses, |v| &v.tracker_statuses).clone();
+        self.held = None;
+        self.built_view = None;
         self.relayout = true;
+    }
+
+    pub(super) fn filter_key(&self) -> String {
+        self.filter.active().map(|(f, yes)| format!("{}{}", if yes { "" } else { "-" }, f.key())).collect::<Vec<_>>().join(",")
     }
 
     pub(super) fn save_view(&mut self, cx: &mut Context<Self>) {
@@ -144,9 +155,13 @@ impl Library {
             sort: self.sort.key().into(), reversed: self.reversed,
             display: self.display.key().into(), size: self.card_size.key().into(),
             cards: self.cards.clone(),
+            filter: self.filter_key(),
+            filter_or: self.filter_or,
+            tracker_statuses: self.tracker_statuses.clone(),
         };
+        let view_id = self.view_id;
         self.store.update(cx, |s, cx| s.edit_view(cx, |p| {
-            if let Some(id) = self.view_id {
+            if let Some(id) = view_id {
                 p.library_options.categories.insert(id, view);
             } else {
                 p.library_sort = view.sort;
@@ -154,10 +169,57 @@ impl Library {
                 p.library_display = view.display;
                 p.library_card_size = view.size;
                 p.library_options.cards = view.cards;
+                p.library_filter = view.filter;
+                p.library_options.filter_or = view.filter_or;
+                p.library_options.tracker_statuses = view.tracker_statuses;
             }
         }));
+        self.held = None;
+        self.built_view = None;
         self.relayout = true;
         cx.notify();
+    }
+
+    pub(super) fn reset_filters(&mut self, cx: &mut Context<Self>) {
+        self.filter = Filters::parse("");
+        self.filter_or = false;
+        self.tracker_statuses.clear();
+        self.dynamic_cat = None;
+        self.show_dupes = false;
+        self.query.clear();
+        self.ac_matches.clear();
+        self.ac_index = 0;
+        self.held = None;
+        self.search.update(cx, |i, cx| {
+            i.clear_on_escape = true;
+            i.clear(cx);
+        });
+        self.save_view(cx);
+    }
+
+    pub(super) fn apply_preset(&mut self, preset: &crate::store::LibraryPreset, cx: &mut Context<Self>) {
+        self.sort = Sort::from_key(&preset.sort);
+        self.reversed = preset.reversed;
+        self.display = Display::from_key(&preset.display);
+        self.card_size = CardSize::from_key(&preset.size);
+        self.filter = Filters::parse(&preset.filter);
+        self.filter_or = preset.filter_or;
+        self.tracker_statuses = preset.tracker_statuses.clone();
+        self.dynamic_cat = None;
+        self.show_dupes = false;
+        self.held = None;
+        self.query = preset.query.trim().to_string();
+        let text = preset.query.clone();
+        self.ac_matches.clear();
+        self.ac_index = 0;
+        self.search.update(cx, |i, cx| {
+            i.clear_on_escape = true;
+            i.set_text(text, cx);
+        });
+        if self.sort == Sort::Random {
+            self.shuffle = now_ms();
+        }
+        self.save_view(cx);
     }
 
     fn columns(&mut self, count: usize, cx: &mut Context<Self>) {
@@ -192,7 +254,7 @@ impl Library {
                         })))))
                 .child(toggle("Continue reading", self.cards.resume_button, |o| o.resume_button = !o.resume_button)))
             .child(toggle("Hide subtitle", self.cards.hide_subtitle, |o| o.hide_subtitle = !o.hide_subtitle))
-            .child(crate::ui::filter_chip_compact("separate-views", "Per-category sort & display", separate)
+            .child(crate::ui::filter_chip_compact("separate-views", "Per-category sort, filter & display", separate)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.store.update(cx, |s, cx| s.edit_view(cx, |p| p.library_options.separate_views = !separate));
                     cx.notify();
@@ -311,7 +373,6 @@ fn tokenize_bool_query(input: &str) -> Vec<QTok> {
 }
 
 /// Validates syntax for saved smart queries (unclosed quotes, unbalanced parens, dangling operators).
-#[allow(dead_code)] // Reused directly in L6.1.3b-1 smart query modal UI validation.
 pub(super) fn validate_smart_query(input: &str) -> Result<(), String> {
     let mut in_quote = false;
     let mut esc = false;

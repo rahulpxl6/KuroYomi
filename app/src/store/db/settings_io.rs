@@ -105,6 +105,7 @@ pub(super) fn settings_inner(d: &Data, encrypt: bool, preserved: Option<&HashMap
             ("library_reversed", flag(p.library_reversed)),
             ("library_display", text(&p.library_display)),
             ("library_card_size", text(&p.library_card_size)),
+            ("library_count_mode", text(&p.library_count_mode)),
             ("category_tabs", flag(p.category_tabs)),
             ("default_category", p.default_category.map_or(Sql::Null, int)),
             ("show_source_badge", flag(p.show_source_badge)),
@@ -383,6 +384,7 @@ pub(super) fn apply_settings(
     p.library_reversed = on("library_reversed", p.library_reversed);
     p.library_display = txt("library_display", &p.library_display);
     p.library_card_size = txt("library_card_size", &p.library_card_size);
+    p.library_count_mode = txt("library_count_mode", &p.library_count_mode);
     p.category_tabs = on("category_tabs", p.category_tabs);
     p.default_category = match scalars.get("default_category") {
         Some(Sql::Integer(v)) => Some(*v),
