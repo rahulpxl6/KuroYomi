@@ -1684,7 +1684,7 @@ pub fn undo_banner_toned(
     )
 }
 
-/// Undo banner matching `#15 D` (clean `6px` `Undo` wash button, `icons/close.svg`, optional countdown bar).
+/// Undo banner matching `#15 D` (calm dark surface + accent countdown bar, matching PDF p.8).
 pub fn undo_banner(
     id_prefix: &'static str,
     message: impl Into<SharedString>,
@@ -1692,13 +1692,7 @@ pub fn undo_banner(
     undo_btn: AnyElement,
     dismiss_btn: AnyElement,
 ) -> Stateful<Div> {
-    let r = design::resolved();
-    let tone = if matches!(r.families.bulk_undo, Variant::B | Variant::D) {
-        ToastTone::Warn
-    } else {
-        ToastTone::Neutral
-    };
-    undo_banner_toned(id_prefix, message, tone, countdown, undo_btn, dismiss_btn)
+    undo_banner_toned(id_prefix, message, ToastTone::Neutral, countdown, undo_btn, dismiss_btn)
 }
 
 /// Whether `bulk_undo` uses the pinned top inline full-width strip (`#15 C`).

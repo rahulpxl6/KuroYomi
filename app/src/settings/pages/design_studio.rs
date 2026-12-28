@@ -209,9 +209,9 @@ fn variant_meta(family: Family, variant: Variant) -> (&'static str, &'static str
         // 15 Bulk & Undo
         (Family::BulkUndo, Variant::Current) => ("Card Dock", "Floating rounded card dock with plain Undo banners."),
         (Family::BulkUndo, Variant::A) => ("Pill Dock", "Floating pill-shaped dock with plain Undo banners."),
-        (Family::BulkUndo, Variant::B) => ("Card + Timer", "Floating card dock paired with tinted Undo banners and timer bar."),
+        (Family::BulkUndo, Variant::B) => ("Card + Timer", "Floating card dock paired with countdown Undo banners."),
         (Family::BulkUndo, Variant::C) => ("Top Inline Bar", "Pinned full-width top strip while multi-select is active, with timer bar."),
-        (Family::BulkUndo, Variant::D) => ("Dock + Timer Default", "Floating rounded dock with tinted Undo banners and live countdown bar."),
+        (Family::BulkUndo, Variant::D) => ("Dock + Timer Default", "Floating rounded dock with Undo countdown timer bar."),
 
         // 16 Modals (upcoming)
         (Family::Modals, Variant::Current) => ("Mixed Legacy", "Planned: original varied dialog and menu shapes."),
@@ -889,10 +889,22 @@ fn render_family_preview(
                         .child(div().flex_none().text_size(u(8.5)).text_color(rgb(pal.accent_text)).child("書"))
                         .child(div().min_w_0().truncate().text_size(u(8.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(pal.text)).child("Library")),
                 )
-                .child(match r.effective_sidebar_counter_style {
-                    SidebarCounterStyle::Dot => div().flex_none().size(u(6.)).rounded(u(r.radii.pill)).bg(rgb(pal.accent)),
-                    SidebarCounterStyle::QuietWash => mini_pill("99+", pal.wash, pal.accent_text, r.inline_count_pill_radius),
-                    SidebarCounterStyle::Auto | SidebarCounterStyle::SolidPill => mini_pill("99+", pal.accent, theme::on(pal.accent), r.inline_count_pill_radius),
+                .child({
+                    let preview_counter = match spec.overrides.sidebar_counter_style {
+                        SidebarCounterStyle::Auto => {
+                            if variant == Variant::D {
+                                SidebarCounterStyle::QuietWash
+                            } else {
+                                SidebarCounterStyle::SolidPill
+                            }
+                        }
+                        explicit => explicit,
+                    };
+                    match preview_counter {
+                        SidebarCounterStyle::Dot => div().flex_none().size(u(6.)).rounded(u(r.radii.pill)).bg(rgb(pal.accent)).into_any_element(),
+                        SidebarCounterStyle::QuietWash => mini_pill("99+", pal.wash, pal.accent_text, r.inline_count_pill_radius).into_any_element(),
+                        SidebarCounterStyle::Auto | SidebarCounterStyle::SolidPill => mini_pill("99+", pal.accent, theme::on(pal.accent), r.inline_count_pill_radius).into_any_element(),
+                    }
                 });
             let idle = div()
                 .w_full()
@@ -1377,7 +1389,6 @@ fn render_family_preview(
                 _ => r.radii.btn,
             };
             let show_cd = matches!(variant, Variant::B | Variant::C | Variant::D);
-            let tinted_undo = matches!(variant, Variant::B | Variant::D);
             div()
                 .w_full()
                 .flex()
@@ -1423,7 +1434,7 @@ fn render_family_preview(
                     div()
                         .w_full()
                         .rounded(u(r.radii.badge.min(4.)))
-                        .bg(rgb(if tinted_undo { pal.warning_wash } else { pal.surface }))
+                        .bg(rgb(pal.surface))
                         .overflow_hidden()
                         .flex()
                         .flex_col()
@@ -1443,7 +1454,7 @@ fn render_family_preview(
                                     .w_full()
                                     .h(u(2.))
                                     .bg(theme::with_alpha(pal.text, 0x14))
-                                    .child(div().w(gpui::relative(0.62)).h_full().bg(rgb(if tinted_undo { pal.warning } else { pal.accent }))),
+                                    .child(div().w(gpui::relative(0.62)).h_full().bg(rgb(pal.accent))),
                             )
                         }),
                 )

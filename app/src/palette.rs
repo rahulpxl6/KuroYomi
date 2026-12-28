@@ -248,7 +248,7 @@ impl Root {
     pub(crate) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let input = cx.new(|cx| {
             let mut i = TextInput::new("Series, sources, or something to do…", cx);
-            i.icon = false;
+            i.icon = true;
             i
         });
         input.update(cx, |i, cx| i.focus(window, cx));
@@ -370,15 +370,15 @@ impl Root {
             go,
         }));
         let pages = [
-            ("Library", Go::Tab(Tab::Library), String::new()),
-            ("Updates", Go::Tab(Tab::Updates), String::new()),
+            ("Library", Go::Tab(Tab::Library), if variant == design::Variant::Current { String::new() } else { cmd("1") }),
+            ("Updates", Go::Tab(Tab::Updates), if variant == design::Variant::Current { String::new() } else { cmd("2") }),
+            ("History", Go::Tab(Tab::History), if variant == design::Variant::Current { String::new() } else { cmd("3") }),
+            ("Downloaded", Go::Tab(Tab::Saved), if variant == design::Variant::Current { String::new() } else { cmd("4") }),
+            ("Downloads", Go::Tab(Tab::Downloads), if variant == design::Variant::Current { String::new() } else { cmd("6") }),
+            ("Extensions", Go::Tab(Tab::Extensions), if variant == design::Variant::Current { String::new() } else { cmd("7") }),
+            ("Statistics", Go::Tab(Tab::Stats), cmd("8")),
             ("Feed", Go::Tab(Tab::Feed), cmd("9")),
             ("Global search", Go::Tab(Tab::Search), cmd_shift("F")),
-            ("Statistics", Go::Tab(Tab::Stats), cmd("8")),
-            ("History", Go::Tab(Tab::History), String::new()),
-            ("Downloaded", Go::Tab(Tab::Saved), String::new()),
-            ("Downloads", Go::Tab(Tab::Downloads), String::new()),
-            ("Extensions", Go::Tab(Tab::Extensions), String::new()),
             ("Settings", Go::Tab(Tab::Settings), cmd(",")),
         ];
         out.extend(pages.into_iter().filter(|(l, _, _)| hit(l)).map(|(l, go, hint)| Entry {
@@ -647,6 +647,8 @@ impl Root {
                         .child(sub),
                 )
             });
+        let enter_cap = crate::ui::shortcut_enter();
+        let show_enter_cap = on && variant != design::Variant::Current && hint != enter_cap;
         div()
             .id(("pick", i))
             .w_full()
@@ -678,6 +680,7 @@ impl Root {
                         .child(hint),
                 )
             })
+            .when(show_enter_cap, |d| d.child(crate::ui::kbd(enter_cap)))
             .on_click(cx.listener(move |this, _, window, cx| this.pick(Some(i), window, cx)))
             .into_any_element()
     }
@@ -820,7 +823,28 @@ impl Root {
                         &r,
                     )
                         .on_click(|_, _, cx| cx.stop_propagation())
-                        .child(div().flex_none().p(u(10.)).border_b_1().border_color(rgb(theme::rule())).child(input))
+                        .child(
+                            div()
+                                .flex_none()
+                                .p(u(10.))
+                                .border_b_1()
+                                .border_color(rgb(theme::rule()))
+                                .flex()
+                                .items_center()
+                                .gap(u(8.))
+                                .child(div().flex_1().min_w_0().child(input))
+                                .when(variant != design::Variant::Current, |d| {
+                                    d.child(
+                                        div()
+                                            .id("palette-esc")
+                                            .flex_none()
+                                            .cursor_pointer()
+                                            .tooltip(|_, cx| cx.new(|_| crate::Tip("Close (Esc)".into())).into())
+                                            .on_click(cx.listener(|this, _, window, cx| this.close_palette(window, cx)))
+                                            .child(crate::ui::kbd("Esc")),
+                                    )
+                                }),
+                        )
                         .child(
                             div()
                                 .relative()

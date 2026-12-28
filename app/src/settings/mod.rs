@@ -2145,12 +2145,16 @@ impl Render for Settings {
                         let rail_tip: SharedString = format!("{} — {}", pg.title(), sub).into();
                         let r_rail = crate::design::resolved();
                         let use_tick = matches!(r_rail.families.sidebar, crate::design::Variant::A | crate::design::Variant::D);
+                        let bordered_active = on && matches!(
+                            r_rail.sidebar_active_border,
+                            crate::design::SidebarActiveBorder::NeutralLine | crate::design::SidebarActiveBorder::SoftAccentRim
+                        );
                         div()
                             .id(("settings-page", pg.key()))
                             .relative()
                             .flex_none()
                             .h(u(r_rail.sidebar_row_height_px.max(44.)))
-                            .px(u(10.))
+                            .px(u(if bordered_active { 9. } else { 10. }))
                             .py(u(6.))
                             .rounded(u(r_rail.radii.ctrl))
                             .flex()

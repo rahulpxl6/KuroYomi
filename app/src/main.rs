@@ -2771,11 +2771,9 @@ impl Root {
                                                 return;
                                             }
                                             let mut spec = (*design::current()).clone();
-                                            let preset_wants_c = design::find_preset(&spec.preset_id, &design::custom_presets())
-                                                .is_some_and(|p| p.spec.families.applock == design::Variant::C);
                                             if stealth {
                                                 spec.overrides.app_lock_stealth = false;
-                                                if preset_wants_c && spec.families.applock == design::Variant::C {
+                                                if spec.families.applock == design::Variant::C {
                                                     spec.families.applock = design::Variant::D;
                                                 }
                                             } else {

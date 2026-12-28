@@ -333,9 +333,10 @@ impl Settings {
                 );
                 d.child(
                     div().pt(u(10.)).child(
-                        ui::undo_banner(
+                        ui::undo_banner_toned(
                             "settings-cat-undo",
                             format!("Deleted category \"{name}\""),
+                            ui::ToastTone::Warn,
                             show_cd.then(|| (SharedString::from(format!("cat-undo-cd-{seq}")), CAT_UNDO_FOR)),
                             ui::action_button_compact("cat-undo-btn", "Undo", ButtonTone::AccentText)
                                 .on_click(cx.listener(|this, _, _, cx| {
