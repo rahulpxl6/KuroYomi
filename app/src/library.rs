@@ -647,7 +647,7 @@ impl Library {
                 cx.notify();
             }),
             cx.subscribe(&search, |this, input, ev: &InputEvent, cx| {
-                if matches!(ev, InputEvent::Blur) && !this.ac_matches.is_empty() {
+                if matches!(ev, InputEvent::Blur | InputEvent::Submit) && !this.ac_matches.is_empty() {
                     this.ac_matches.clear();
                     this.ac_index = 0;
                     input.update(cx, |i, _| i.clear_on_escape = true);

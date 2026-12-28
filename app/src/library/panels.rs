@@ -541,10 +541,14 @@ impl Library {
                 if self.panels.day.is_none_or(|d| day == d) { entries.push((day, i)) }
             }
         }
-        let nav = |label: &'static str, day| crate::ui::action_button_compact(label, label, crate::ui::ButtonTone::Secondary)
+        let nav = |label: &'static str, day: Option<i64>| crate::ui::action_button_compact(label, label, crate::ui::ButtonTone::Secondary)
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.panels.month = month_start(day);
+                let target = day.unwrap_or_else(|| crate::manga::local_day(now_ms()));
+                this.panels.month = month_start(target);
                 this.panels.day = None;
+                if day.is_none() {
+                    this.predict_releases(cx);
+                }
                 cx.notify();
             }));
         let date = crate::manga::ymd_utc(start * DAY);
@@ -554,7 +558,7 @@ impl Library {
         let month = months[month_idx];
         let grid = div().flex().flex_col().gap(u(5.)).w(u(355.)).max_w(relative(0.52))
             .child(div().flex().items_center().justify_between().pb(u(12.))
-                .child(nav("‹", start - 1)).child(format!("{month} {year_str}")).child(nav("Today", today)).child(nav("›", end)))
+                .child(nav("‹", Some(start - 1))).child(format!("{month} {year_str}")).child(nav("Today", None)).child(nav("›", Some(end))))
             .child(div().flex().children(["M","T","W","T","F","S","S"].map(|d|
                 div().flex_1().text_center().text_size(u(12.)).text_color(rgb(theme::muted())).child(d))))
             .children((first..end).step_by(7).map(|week| div().flex().gap(u(3.)).children((week..week+7).map(|day| {
@@ -704,7 +708,12 @@ fn merge_manga_fields(existing: Option<&Value>, incoming: &Value, fallback_url: 
     if let Some(inc) = incoming.as_object() {
         for (k, v) in inc {
             let empty_str = v.as_str().is_some_and(|s| s.trim().is_empty());
-            if !v.is_null() && (!empty_str || !out.contains_key(k)) {
+            let empty_arr = v.as_array().is_some_and(Vec::is_empty)
+                && out.get(k).and_then(Value::as_array).is_some_and(|a| !a.is_empty());
+            let unknown_status = k == "status"
+                && v.as_i64() == Some(0)
+                && out.get("status").and_then(Value::as_i64).is_some_and(|st| st > 0);
+            if !v.is_null() && (!empty_str || !out.contains_key(k)) && !empty_arr && !unknown_status {
                 out.insert(k.clone(), v.clone());
             }
         }
@@ -818,11 +827,15 @@ mod tests {
         assert!(!is_http_candidate("https://"));
         assert!(is_http_candidate("https://mangadex.org/x"));
         assert!(resolve_manga_payload(&json!({}), None, "/x").is_none());
-        let existing = json!({"url": "/x", "title": "Saved", "thumbnailUrl": "https://img"});
-        let merged = merge_manga_fields(Some(&existing), &json!({"title": "", "status": 1}), "/x");
+        let existing = json!({"url": "/x", "title": "Saved", "thumbnailUrl": "https://img", "genre": ["Action"], "status": 2});
+        let merged = merge_manga_fields(Some(&existing), &json!({"title": "", "genre": [], "status": 0}), "/x");
         assert_eq!(merged["title"], "Saved");
         assert_eq!(merged["thumbnailUrl"], "https://img");
-        assert_eq!(merged["status"], 1);
+        assert_eq!(merged["genre"], json!(["Action"]));
+        assert_eq!(merged["status"], 2);
+        let merged2 = merge_manga_fields(Some(&existing), &json!({"status": 1, "genre": ["Fantasy"]}), "/x");
+        assert_eq!(merged2["status"], 1);
+        assert_eq!(merged2["genre"], json!(["Fantasy"]));
     }
 
     #[test]

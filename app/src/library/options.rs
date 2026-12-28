@@ -364,6 +364,20 @@ pub(super) fn validate_smart_query(input: &str) -> Result<(), String> {
     if matches!(toks.last(), Some(QTok::And | QTok::Or | QTok::Not)) {
         return Err("Query ends with an incomplete operator.".into());
     }
+    for tok in &toks {
+        if let QTok::Term(term, _) = tok {
+            for prefix in ["title:", "src:", "genre:", "author:", "artist:", "status:", "id:", "tracked:"] {
+                if let Some(val) = term.strip_prefix(prefix) {
+                    if val.trim().is_empty() {
+                        return Err(format!("Prefix '{prefix}' requires a value."));
+                    }
+                    if prefix == "tracked:" && !matches!(val, "yes" | "true" | "1" | "no" | "false" | "0") {
+                        return Err("Prefix 'tracked:' accepts yes/no, true/false, or 1/0.".into());
+                    }
+                }
+            }
+        }
+    }
     Ok(())
 }
 
@@ -782,11 +796,20 @@ pub(super) fn autocomplete_candidates(raw: &str, sources: &[String], genres: &[S
         return vec![];
     }
     let lower = crate::text_norm::fold_for_search(body);
-    fn strip_quotes(v: &str) -> (bool, &str) {
+    fn strip_quotes(v: &str) -> (bool, String) {
         if let Some(rest) = v.strip_prefix('"') {
-            (true, rest)
+            let mut out = String::with_capacity(rest.len());
+            let mut chars = rest.chars();
+            while let Some(c) = chars.next() {
+                if c == '\\' && let Some(next @ ('"' | '\\')) = chars.next() {
+                    out.push(next);
+                } else {
+                    out.push(c);
+                }
+            }
+            (true, out)
         } else {
-            (false, v)
+            (false, v.to_owned())
         }
     }
     let mut matches: Vec<String> = if let Some(raw_val) = lower.strip_prefix("status:") {
@@ -794,7 +817,7 @@ pub(super) fn autocomplete_candidates(raw: &str, sources: &[String], genres: &[S
         let (quoted, val) = strip_quotes(raw_val);
         ["ongoing", "completed", "licensed", "publishing finished", "cancelled", "hiatus"]
             .into_iter()
-            .filter(|st| st.starts_with(val) && (val.is_empty() || *st != val))
+            .filter(|st| st.starts_with(val.as_str()) && (val.is_empty() || *st != val))
             .map(|st| format_ac_value("status:", st, quoted))
             .collect()
     } else if let Some(raw_val) = lower.strip_prefix("tracked:") {
@@ -802,7 +825,7 @@ pub(super) fn autocomplete_candidates(raw: &str, sources: &[String], genres: &[S
         let (quoted, val) = strip_quotes(raw_val);
         ["yes", "no"]
             .into_iter()
-            .filter(|t| t.starts_with(val) && (val.is_empty() || *t != val))
+            .filter(|t| t.starts_with(val.as_str()) && (val.is_empty() || *t != val))
             .map(|t| format_ac_value("tracked:", t, quoted))
             .collect()
     } else if let Some(raw_val) = lower.strip_prefix("src:") {
@@ -812,7 +835,7 @@ pub(super) fn autocomplete_candidates(raw: &str, sources: &[String], genres: &[S
             .chain(sources.iter().map(String::as_str).filter(|s| !s.eq_ignore_ascii_case("local")))
             .filter(|s| {
                 let sf = crate::text_norm::fold_for_search(s);
-                sf.starts_with(val) && (val.is_empty() || sf != val)
+                sf.starts_with(val.as_str()) && (val.is_empty() || sf != val)
             })
             .map(|s| format_ac_value("src:", s, quoted))
             .collect()
@@ -823,7 +846,7 @@ pub(super) fn autocomplete_candidates(raw: &str, sources: &[String], genres: &[S
             .iter()
             .filter(|g| {
                 let gf = crate::text_norm::fold_for_search(g);
-                gf.starts_with(val) && (val.is_empty() || gf != val)
+                gf.starts_with(val.as_str()) && (val.is_empty() || gf != val)
             })
             .map(|g| format_ac_value("genre:", g, quoted))
             .collect()
@@ -976,6 +999,14 @@ fn boolean_fuzzy_and_autocomplete_work() {
     assert!(matches_smart_query_ov(&Series::new("s".into(), "S".into(), json!({"status": 5})), None, "status:canceled"));
     assert_eq!(autocomplete_candidates("genre:\"a b\"", &[], &["a b".into(), "a b c".into()]), Vec::<String>::new());
     assert_eq!(format_ac_value("src:", "Scans \"A\"\\", false), "src:\"Scans \\\"A\\\"\\\\\"");
+    assert_eq!(
+        autocomplete_candidates("src:\"Scans \\\"A", &["Scans \"A\"\\".into()], &[]),
+        vec!["src:\"Scans \\\"A\\\"\\\\\"".to_string()]
+    );
+    assert!(validate_smart_query("title:").is_err());
+    assert!(validate_smart_query("title:\"\"").is_err());
+    assert!(validate_smart_query("tracked:foo").is_err());
+    assert!(validate_smart_query("tracked:YES").is_ok());
     assert_eq!(autocomplete_candidates("solo&&ge", &[], &[]), vec!["solo&&genre:".to_string()]);
     assert_eq!(autocomplete_candidates("src:lo", &["local".into(), "Localize".into()], &[]), vec!["src:local".to_string(), "src:Localize".to_string()]);
 }
