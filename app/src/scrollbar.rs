@@ -158,7 +158,11 @@ fn tinted_inner(id: &'static str, scroll: impl Scrolls, explicit_color: Option<u
                 Bounds::new(point(view.right() - width - u(2.), top), size(width, len)),
                 colour.opacity(if hot { 0.78 } else { 0.45 }),
             );
-            bar.corner_radii = Corners::all(width / 2.);
+            bar.corner_radii = if r.radius_scale == 0.0 {
+                Corners::default()
+            } else {
+                Corners::all(width / 2.)
+            };
             window.paint_quad(bar);
 
             // Keeps the held spot of the thumb under the pointer

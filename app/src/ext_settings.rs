@@ -260,8 +260,13 @@ impl Render for ExtSettings {
             .w(u(460.))
             .max_w_full()
             .bg(rgb(theme::surface()))
-            .border_l_1()
-            .border_color(rgb(theme::line()))
+            .when(crate::design::resolved().edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                d.border_l_1().border_color(if crate::design::resolved().edge_style == crate::design::EdgeStyle::NeutralHairline {
+                    rgb(theme::line())
+                } else {
+                    theme::rim()
+                })
+            })
             .flex()
             .flex_col()
             .child(

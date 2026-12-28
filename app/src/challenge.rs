@@ -7,7 +7,7 @@ use crate::{theme, u};
 use futures::channel::oneshot;
 use gpui::{
     App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Render, Size,
-    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, WindowHandle, div, px, rgb,
+    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, WindowHandle, div, prelude::FluentBuilder, px, rgb,
 };
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -880,10 +880,15 @@ impl Render for Check {
                 .gap(u(12.))
                 .flex()
                 .items_center()
-                .rounded(u(20.))
+                .rounded(u(crate::design::resolved().radii.pill))
                 .bg(rgb(theme::surface()))
-                .border_1()
-                .border_color(rgb(theme::line()))
+                .when(crate::design::resolved().edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                    d.border_1().border_color(if crate::design::resolved().edge_style == crate::design::EdgeStyle::NeutralHairline {
+                        rgb(theme::line())
+                    } else {
+                        theme::rim()
+                    })
+                })
                 .text_size(u(13.))
                 .text_color(rgb(theme::muted()))
                 .child(format!("Checking {}…", self.site))
@@ -909,9 +914,14 @@ impl Render for Check {
                     .flex()
                     .flex_col()
                     .bg(rgb(theme::surface()))
-                    .border_1()
-                    .border_color(rgb(theme::line()))
-                    .rounded(u(12.))
+                    .when(crate::design::resolved().edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                        d.border_1().border_color(if crate::design::resolved().edge_style == crate::design::EdgeStyle::NeutralHairline {
+                            rgb(theme::line())
+                        } else {
+                            theme::rim()
+                        })
+                    })
+                    .rounded(u(crate::design::resolved().radii.card))
                     .overflow_hidden()
                     .child(
                         div()

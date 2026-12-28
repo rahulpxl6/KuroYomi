@@ -544,8 +544,13 @@ impl Render for Browse {
                 .w(u(400.))
                 .max_w_full()
                 .bg(rgb(theme::surface()))
-                .border_l_1()
-                .border_color(theme::rim())
+                .when(crate::design::resolved().edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                    d.border_l_1().border_color(if crate::design::resolved().edge_style == crate::design::EdgeStyle::NeutralHairline {
+                        rgb(theme::line())
+                    } else {
+                        theme::rim()
+                    })
+                })
                 .flex()
                 .flex_col()
                 .child(div().px(u(24.)).pt(u(24.)).pb(u(12.)).flex().items_center().gap(u(8.)).child(div().flex_1().min_w_0().truncate().text_size(u(17.)).font_weight(FontWeight::SEMIBOLD).child("Filters")).child(
@@ -743,8 +748,13 @@ impl Render for Browse {
                     .w(u(340.))
                     .max_w_full()
                     .bg(rgb(theme::surface()))
-                    .border_l_1()
-                    .border_color(rgb(theme::line()))
+                    .when(crate::design::resolved().edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                        d.border_l_1().border_color(if crate::design::resolved().edge_style == crate::design::EdgeStyle::NeutralHairline {
+                            rgb(theme::line())
+                        } else {
+                            theme::rim()
+                        })
+                    })
                     .shadow_lg()
                     .flex()
                     .flex_col()

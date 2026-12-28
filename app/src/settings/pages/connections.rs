@@ -192,13 +192,15 @@ impl Settings {
                     Err(e) => warn_line(&e).into_any_element(),
                 }
                 };
+                let r_qr = crate::design::resolved();
                 d.child(
-                    div()
-                        .p(u(12.))
-                        .rounded(u(10.))
-                        .bg(rgb(theme::bg()))
-                        .border_1()
-                        .border_color(rgb(theme::rule()))
+                    ui::apply_surface_rim(
+                        div()
+                            .p(u(12.))
+                            .rounded(u(r_qr.radii.ctrl))
+                            .bg(rgb(theme::bg())),
+                        &r_qr,
+                    )
                         .flex()
                         .flex_col()
                         .gap(u(10.))

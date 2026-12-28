@@ -257,6 +257,13 @@ fn version_subtitle() -> String {
 }
 
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::settings) enum DesignNoteTone {
+    Info,
+    Warn,
+    Error,
+}
+
 struct DraggedCategory(i64);
 
 struct CategoryDragPreview(SharedString, Rc<Cell<f32>>);
@@ -264,28 +271,30 @@ struct CategoryDragPreview(SharedString, Rc<Cell<f32>>);
 impl Render for CategoryDragPreview {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let w = self.1.get();
-        div()
-            .w(if w > 0. { gpui::px(w) } else { u(480.) })
-            .h(u(ROW_H))
-            .px(u(12.))
-            .flex()
-            .items_center()
-            .gap(u(12.))
-            .rounded(u(10.))
-            .bg(rgb(theme::surface()))
-            .border_1()
-            .border_color(rgb(theme::line()))
-            .shadow_lg()
-            .font_family(fonts::sans())
-            .text_size(u(14.))
-            .text_color(rgb(theme::text()))
-            .child(grip(1.))
-            .child(self.0.clone())
-            .with_animation(
-                "category-lift",
-                Animation::new(Duration::from_millis(140)).with_easing(gpui::ease_out_quint()),
-                |d, t| d.opacity(0.6 + 0.4 * t),
-            )
+        let d = crate::design::resolved();
+        ui::apply_overlay_rim_stateful(
+            div()
+                .w(if w > 0. { gpui::px(w) } else { u(480.) })
+                .h(u(ROW_H))
+                .px(u(12.))
+                .flex()
+                .items_center()
+                .gap(u(12.))
+                .rounded(u(d.radii.ctrl))
+                .bg(rgb(theme::surface()))
+                .shadow_lg()
+                .font_family(fonts::sans())
+                .text_size(u(14.))
+                .text_color(rgb(theme::text()))
+                .child(grip(1.))
+                .child(self.0.clone()),
+            &d,
+        )
+        .with_animation(
+            "category-lift",
+            Animation::new(Duration::from_millis(140)).with_easing(gpui::ease_out_quint()),
+            |d, t| d.opacity(0.6 + 0.4 * t),
+        )
     }
 }
 
@@ -385,7 +394,8 @@ pub struct Settings {
     design_import_open: bool,
     design_import: Entity<TextInput>,
     design_note: String,
-    design_note_is_err: bool,
+    design_note_tone: DesignNoteTone,
+    design_note_is_import: bool,
     pin_input: Entity<TextInput>,
     pin_note: String,
     hello_status: Option<crate::security::HelloAvailability>,
@@ -838,7 +848,8 @@ impl Settings {
             design_import_open: false,
             design_import,
             design_note: String::new(),
-            design_note_is_err: false,
+            design_note_tone: DesignNoteTone::Info,
+            design_note_is_import: false,
             pin_input,
             pin_note: String::new(),
             hello_status: None,
@@ -1141,6 +1152,18 @@ impl Settings {
         cx.notify();
     }
 
+    pub(in crate::settings) fn reset_design_studio_transient(&mut self, cx: &mut Context<Self>) {
+        self.design_note.clear();
+        self.design_note_tone = DesignNoteTone::Info;
+        self.design_note_is_import = false;
+        self.design_import_open = false;
+        self.design_preview_palette = "";
+        if !self.design_search_query.is_empty() {
+            self.design_search_query.clear();
+            self.design_search.update(cx, |i, cx| i.clear(cx));
+        }
+    }
+
     pub fn open_page(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
         self.go_to(page, cx);
     }
@@ -1149,9 +1172,7 @@ impl Settings {
         self.flush_pending_inputs(cx);
         self.page = page;
         self.design_studio_open = false;
-        self.design_note.clear();
-        self.design_note_is_err = false;
-        self.design_import_open = false;
+        self.reset_design_studio_transient(cx);
         self.clear_confirms();
         self.highlight_row = None;
         self.highlight_task = None;
@@ -1203,13 +1224,7 @@ impl Settings {
                 | schema::ids::APP_DESIGN_OVERRIDES
         );
         if self.design_studio_open {
-            self.design_note.clear();
-            self.design_note_is_err = false;
-            self.design_import_open = false;
-            if !self.design_search_query.is_empty() {
-                self.design_search_query.clear();
-                self.design_search.update(cx, |i, cx| i.clear(cx));
-            }
+            self.reset_design_studio_transient(cx);
         }
         self.clear_confirms();
         self.search_query.clear();
@@ -2060,7 +2075,7 @@ impl Render for Settings {
                             .flex_none()
                             .px(u(10.))
                             .py(u(8.))
-                            .rounded(u(ui::ROW_RADIUS))
+                            .rounded(u(crate::design::resolved().radii.ctrl))
                             .flex()
                             .items_center()
                             .gap(u(10.))
@@ -2136,7 +2151,7 @@ impl Render for Settings {
                                 .px(u(10.))
                                 .my(u(2.))
                                 .py(u(10.))
-                                .rounded(u(8.))
+                                .rounded(u(crate::design::resolved().radii.ctrl))
                                 .flex()
                                 .flex_wrap()
                                 .items_center()
@@ -2193,20 +2208,22 @@ impl Render for Settings {
                                                 })),
                                             )
                                         })
-                                        .child(
-                                            div()
-                                                .flex_none()
-                                                .px(u(9.))
-                                                .py(u(3.))
-                                                .rounded(u(10.))
-                                                .bg(rgb(theme::surface()))
-                                                .border_1()
-                                                .border_color(rgb(theme::line()))
-                                                .font_family(fonts::mono())
-                                                .text_size(u(11.))
-                                                .text_color(rgb(theme::accent_text()))
-                                                .child(entry.page.title()),
-                                        ),
+                                        .child({
+                                            let d_spec = crate::design::resolved();
+                                            ui::apply_surface_rim(
+                                                div()
+                                                    .flex_none()
+                                                    .px(u(9.))
+                                                    .py(u(3.))
+                                                    .rounded(u(d_spec.radii.pill))
+                                                    .bg(rgb(theme::surface()))
+                                                    .font_family(fonts::mono())
+                                                    .text_size(u(11.))
+                                                    .text_color(rgb(theme::accent_text()))
+                                                    .child(entry.page.title()),
+                                                &d_spec,
+                                            )
+                                        }),
                                 )
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.jump_to_setting(entry, false, cx);
@@ -2260,9 +2277,7 @@ impl Render for Settings {
                                     ui::action_button_compact("design-back-appearance", "Back to Appearance", ButtonTone::Secondary)
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.design_studio_open = false;
-                                            this.design_note.clear();
-                                            this.design_note_is_err = false;
-                                            this.design_import_open = false;
+                                            this.reset_design_studio_transient(cx);
                                             this.highlight_row = None;
                                             this.highlight_task = None;
                                             this.pending_scroll.set(None);
@@ -2331,7 +2346,7 @@ impl Render for Settings {
                 .mb(u(16.))
                 .px(u(12.))
                 .py(u(10.))
-                .rounded(u(ui::R_CTRL))
+                .rounded(u(crate::design::resolved().radii.ctrl))
                 .bg(rgb(theme::warning_wash()))
                 .flex()
                 .flex_wrap()
@@ -2378,7 +2393,7 @@ impl Render for Settings {
                             .pl(u(28.))
                             .pr(u(PAD))
                             .pt(u(26.))
-                            .pb(u(if show_design_float { 136. } else { 48. }))
+                            .pb(u(if show_design_float { 152. } else { 48. }))
                             .children(health_banner)
                             .child(content),
                     )

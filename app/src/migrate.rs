@@ -375,9 +375,17 @@ impl Render for Migrate {
                                 .gap(u(6.))
                                 .cursor_pointer()
                                 .p(u(4.))
-                                .rounded(u(6.))
-                                .border_2()
-                                .border_color(rgb(if on { theme::text() } else { theme::bg() }))
+                                .rounded(u(crate::design::resolved().radii.btn))
+                                .when(on && crate::design::resolved().edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                                    d.border_2().border_color(if crate::design::resolved().allows_colored_outer_ring {
+                                        theme::with_alpha(theme::accent(), (crate::design::resolved().max_accent_border_alpha * 255.).round() as u8)
+                                    } else {
+                                        theme::rim_strong()
+                                    })
+                                })
+                                .when(on && crate::design::resolved().edge_style == crate::design::EdgeStyle::SolidFill, |d| {
+                                    d.bg(rgb(theme::surface()))
+                                })
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.picked = Some((t, r));
                                     cx.notify();
@@ -388,24 +396,31 @@ impl Render for Migrate {
                         })
                         .collect();
                     if has_more {
+                        let r_mm = crate::design::resolved();
                         cards.push(
-                            div()
-                                .id(("m-more", t))
-                                .flex_none()
-                                .w(u(w))
-                                .h(u(h))
-                                .mt(u(6.))
-                                .rounded(u(6.))
-                                .border_1()
-                                .border_color(rgb(theme::line()))
-                                .bg(rgb(theme::surface()))
+                            crate::ui::apply_overlay_rim_stateful(
+                                div()
+                                    .id(("m-more", t))
+                                    .flex_none()
+                                    .w(u(w))
+                                    .h(u(h))
+                                    .mt(u(6.))
+                                    .rounded(u(r_mm.radii.btn))
+                                    .bg(rgb(theme::surface())),
+                                &r_mm,
+                            )
                                 .flex()
                                 .flex_col()
                                 .items_center()
                                 .justify_center()
                                 .gap(u(4.))
                                 .cursor_pointer()
-                                .hover(|s| s.border_color(theme::rim_strong()).bg(rgb(theme::hover())))
+                                .when(r_mm.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                                    d.hover(|s| s.border_color(theme::rim_strong()).bg(rgb(theme::hover())))
+                                })
+                                .when(r_mm.edge_style == crate::design::EdgeStyle::SolidFill, |d| {
+                                    d.hover(|s| s.bg(rgb(theme::hover())))
+                                })
                                 .child(div().text_size(u(16.)).text_color(rgb(theme::accent_text())).child(if loading_more { "…" } else { "+" }))
                                 .child(div().text_size(u(11.5)).text_color(rgb(theme::muted())).child(if loading_more { "Loading…" } else { "Load more" }))
                                 .on_click(cx.listener(move |this, _, _, cx| this.load_more(t, cx)))

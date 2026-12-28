@@ -76,14 +76,16 @@ impl Settings {
                     let armed = self.revoke_armed.as_deref() == Some(pkg.as_str());
                     let pkg_arm = pkg.clone();
                     let pkg_rev = pkg.clone();
-                    div()
-                        .w_full()
-                        .py(u(6.))
-                        .px(u(10.))
-                        .rounded(u(8.))
-                        .bg(rgb(theme::bg()))
-                        .border_1()
-                        .border_color(rgb(theme::rule()))
+                    let r_tr = crate::design::resolved();
+                    ui::apply_surface_rim(
+                        div()
+                            .w_full()
+                            .py(u(6.))
+                            .px(u(10.))
+                            .rounded(u(r_tr.radii.ctrl))
+                            .bg(rgb(theme::bg())),
+                        &r_tr,
+                    )
                         .flex()
                         .items_center()
                         .justify_between()

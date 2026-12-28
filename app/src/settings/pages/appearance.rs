@@ -1154,9 +1154,7 @@ impl Settings {
                                 this.highlight_row = None;
                                 this.highlight_task = None;
                                 this.pending_scroll.set(None);
-                                this.design_note.clear();
-                                this.design_note_is_err = false;
-                                this.design_import_open = false;
+                                this.reset_design_studio_transient(cx);
                                 this.design_studio_open = true;
                                 this.scroll = Default::default();
                                 cx.notify();

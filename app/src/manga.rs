@@ -1175,15 +1175,11 @@ impl MangaView {
         };
         let r_cat = crate::design::resolved();
         let button = pill("categories", label, false)
-            .when(r_cat.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
-                d.border_color(if r_cat.allows_colored_outer_ring {
-                    theme::with_alpha(
-                        self.accent_color(cx),
-                        (r_cat.max_accent_border_alpha * 255.).round() as u8,
-                    )
-                } else {
-                    theme::rim_strong()
-                })
+            .when(r_cat.allows_colored_outer_ring, |d| {
+                d.border_color(theme::with_alpha(
+                    self.accent_color(cx),
+                    (r_cat.max_accent_border_alpha * 255.).round() as u8,
+                ))
             })
             .h(u(34.))
             .px(u(10.))
@@ -1235,10 +1231,11 @@ impl MangaView {
             .on_key_down(cx.listener(Self::on_cat_key))
             .occlude()
             .w(u(240.))
-            .rounded(u(10.))
-            .border_1()
-            .border_color(rgb(theme::line()))
+            .rounded(u(crate::design::resolved().radii.ctrl))
             .bg(rgb(theme::surface()))
+            .when(crate::design::resolved().edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                d.border_1().border_color(rgb(theme::line()))
+            })
             .shadow_lg()
             .child(div().absolute().top_0().left(u(10.)).right_0().h(u(28.)).child(ime_hook(self.cat_typed.clone())))
             .children(preview)
@@ -1456,16 +1453,18 @@ impl MangaView {
                 );
             }
             let nothing = choices.is_empty();
-            let panel = div()
-                .id("download-choices")
-                .occlude()
-                .w(u(230.))
-                .p(u(5.))
-                .rounded(u(10.))
-                .border_1()
-                .border_color(rgb(theme::line()))
-                .bg(rgb(theme::surface()))
-                .shadow_lg()
+            let r_dc = crate::design::resolved();
+            let panel = crate::ui::apply_overlay_rim_stateful(
+                div()
+                    .id("download-choices")
+                    .occlude()
+                    .w(u(230.))
+                    .p(u(5.))
+                    .rounded(u(r_dc.radii.ctrl))
+                    .bg(rgb(theme::surface()))
+                    .shadow_lg(),
+                &r_dc,
+            )
                 .children(choices)
                 .when(nothing, |d| d.child(div().px(u(12.)).py(u(7.)).text_size(u(13.)).text_color(rgb(theme::muted())).child("Nothing left to download")))
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
@@ -1630,10 +1629,11 @@ impl MangaView {
             .occlude()
             .w(u(230.))
             .p(u(5.))
-            .rounded(u(10.))
-            .border_1()
-            .border_color(rgb(theme::line()))
+            .rounded(u(crate::design::resolved().radii.ctrl))
             .bg(rgb(theme::surface()))
+            .when(crate::design::resolved().edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                d.border_1().border_color(rgb(theme::line()))
+            })
             .shadow_lg()
             .child(item("mark", if read { "Mark as unread".into() } else { "Mark as read".into() }).on_click(cx.listener(move |this, _, _, cx| {
                 let url = this.url_of(i);
@@ -2249,10 +2249,11 @@ impl MangaView {
             .max_h(u(360.))
             .overflow_y_scroll()
             .py(u(6.))
-            .rounded(u(10.))
-            .border_1()
-            .border_color(rgb(theme::line()))
+            .rounded(u(crate::design::resolved().radii.ctrl))
             .bg(rgb(theme::surface()))
+            .when(crate::design::resolved().edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                d.border_1().border_color(rgb(theme::line()))
+            })
             .shadow_lg()
             .occlude()
             .children(items)
@@ -2728,15 +2729,19 @@ impl MangaView {
                                 }))),
                                 None => d,
                             }))
-                            .child(
+                            .child({
+                                let r_lib = crate::design::resolved();
                                 pill("library", if in_library { "In library" } else { "+ Library" }, false)
                                     .h(u(34.))
                                     .px(u(12.))
                                     .text_size(u(12.5))
-                                    .border_color(outline).text_color(rgb(accent_text))
+                                    .when(r_lib.edge_style != crate::design::EdgeStyle::SolidFill && r_lib.allows_colored_outer_ring, |d| {
+                                        d.border_color(outline)
+                                    })
+                                    .text_color(rgb(accent_text))
                                     .when(in_library, |d| d.gap_1().child(crate::check(14., accent_text)).flex_row_reverse())
-                                    .on_click(cx.listener(|this, _, _, cx| this.toggle_library(cx))),
-                            )
+                                    .on_click(cx.listener(|this, _, _, cx| this.toggle_library(cx)))
+                            })
                             .when_some(self.interval, |d, n| d.child(div().text_size(u(12.)).text_color(rgb(accent_text))
                                 .child(format!("≈ {n} {}", if n == 1 { "day" } else { "days" }))))
                             .when(in_library, |d| d.child(self.categories_button(cx))),
@@ -3146,10 +3151,11 @@ impl Render for MangaView {
                         .max_h(u(640.))
                         .overflow_y_scroll()
                         .p(u(18.))
-                        .rounded(u(12.))
+                        .rounded(u(crate::design::resolved().radii.card))
                         .bg(rgb(theme::surface()))
-                        .border_1()
-                        .border_color(rgb(theme::line()))
+                        .when(crate::design::resolved().edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                            d.border_1().border_color(rgb(theme::line()))
+                        })
                         .shadow_lg()
                         .flex()
                         .flex_col()
@@ -3289,10 +3295,11 @@ impl Render for MangaView {
                         .max_w(u(420.))
                         .max_h(u(540.))
                         .p(u(18.))
-                        .rounded(u(12.))
+                        .rounded(u(crate::design::resolved().radii.card))
                         .bg(rgb(theme::surface()))
-                        .border_1()
-                        .border_color(rgb(theme::line()))
+                        .when(crate::design::resolved().edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                            d.border_1().border_color(rgb(theme::line()))
+                        })
                         .shadow_lg()
                         .flex()
                         .flex_col()

@@ -441,6 +441,7 @@ impl SourcesView {
             });
             (groups, store.prefs().nsfw.get(Area::Sources))
         };
+        let r_sf = crate::design::resolved();
         let drawer = div()
             .id("sources-filter-drawer")
             .occlude()
@@ -448,8 +449,15 @@ impl SourcesView {
             .max_w_full()
             .h_full()
             .bg(rgb(theme::surface()))
-            .border_l_1()
-            .border_color(rgb(theme::line()))
+            .when(r_sf.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                d.border_l_1().border_color(if r_sf.edge_style == crate::design::EdgeStyle::NeutralHairline {
+                    rgb(theme::line())
+                } else if r_sf.allows_colored_outer_ring {
+                    theme::with_alpha(theme::accent(), (r_sf.max_accent_border_alpha * 255.).round() as u8)
+                } else {
+                    theme::rim_strong()
+                })
+            })
             .shadow_lg()
             .flex()
             .flex_col()
@@ -842,7 +850,12 @@ impl SourcesView {
                     .items_center()
                     .gap(u(12.))
                     .cursor_pointer()
-                    .hover(|st| st.bg(rgb(theme::hover())).border_color(theme::rim_strong()))
+                    .when(r_d.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                        d.hover(|st| st.bg(rgb(theme::hover())).border_color(theme::rim_strong()))
+                    })
+                    .when(r_d.edge_style == crate::design::EdgeStyle::SolidFill, |d| {
+                        d.hover(|st| st.bg(rgb(theme::hover())))
+                    })
                     .child(ui::checkbox(checked, ui::ControlState::Normal))
                     .child(
                         div()

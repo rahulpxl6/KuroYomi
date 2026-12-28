@@ -525,16 +525,18 @@ impl Render for Dial {
         let flying = matches!(&self.phase, Phase::Leaving(Some(_)));
         let label = self.labels.get(self.selected).cloned().unwrap_or_default();
         let pill_tip = label.clone();
-        let pill = div()
-            .id("dial")
-            .relative()
-            .h(u(40.))
-            .max_w(u(240.))
-            .pl(u(LABEL_X))
-            .pr(u(12.))
-            .rounded(u(20.))
-            .border_1()
-            .border_color(rgb(theme::line()))
+        let r_dial = crate::design::resolved();
+        let pill = crate::ui::apply_overlay_rim_stateful(
+            div()
+                .id("dial")
+                .relative()
+                .h(u(40.))
+                .max_w(u(240.))
+                .pl(u(LABEL_X))
+                .pr(u(12.))
+                .rounded(u(r_dial.radii.pill)),
+            &r_dial,
+        )
             .flex()
             .items_center()
             .gap(u(8.))

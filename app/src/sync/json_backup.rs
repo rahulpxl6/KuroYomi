@@ -466,7 +466,19 @@ impl Store {
                         match inc_design.as_str() {
                             Some(s) if s.trim().is_empty() => parsed.design_spec_json.clear(),
                             Some(s) => match crate::design::validate_import_json(s) {
-                                Ok(_) => parsed.design_spec_json = s.to_string(),
+                                Ok((mut spec, warnings)) => {
+                                    if !warnings.is_empty() {
+                                        tracing::warn!(target: "sync", "normalized imported design_spec_json ({})", warnings.join(" "));
+                                    }
+                                    spec.version = crate::design::SCHEMA_VERSION;
+                                    spec.overrides.radius_scale = crate::design::normalize_radius_scale(spec.overrides.radius_scale);
+                                    spec.preset_id = crate::design::sanitize_preset_id(&spec.preset_id);
+                                    parsed.design_spec_json = if spec == crate::design::DesignSpec::default() {
+                                        String::new()
+                                    } else {
+                                        crate::design::to_json(&spec)
+                                    };
+                                }
                                 Err(e) => {
                                     tracing::warn!(target: "sync", "keeping local design_spec_json (backup value invalid: {e})");
                                     parsed.design_spec_json = local.design_spec_json.clone();

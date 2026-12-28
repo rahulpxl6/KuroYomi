@@ -286,22 +286,31 @@ impl Feed {
                     .collect();
                 if has_more {
                     cards.push(
-                        div()
-                            .id(SharedString::from(format!("feed-more-{i}")))
-                            .w(u(CARD))
-                            .h(u(CARD * CARD_H / CARD_W))
-                            .flex_none()
-                            .rounded(u(8.))
-                            .border_1()
-                            .border_color(rgb(theme::line()))
-                            .bg(rgb(theme::surface()))
+                        {
+                            let r_fm = crate::design::resolved();
+                            crate::ui::apply_overlay_rim_stateful(
+                                div()
+                                    .id(SharedString::from(format!("feed-more-{i}")))
+                                    .w(u(CARD))
+                                    .h(u(CARD * CARD_H / CARD_W))
+                                    .flex_none()
+                                    .rounded(u(r_fm.radii.ctrl))
+                                    .bg(rgb(theme::surface())),
+                                &r_fm,
+                            )
                             .flex()
                             .flex_col()
                             .items_center()
                             .justify_center()
                             .gap(u(4.))
                             .cursor_pointer()
-                            .hover(|s| s.border_color(theme::rim_strong()).bg(rgb(theme::hover())))
+                            .when(r_fm.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                                d.hover(|s| s.border_color(theme::rim_strong()).bg(rgb(theme::hover())))
+                            })
+                            .when(r_fm.edge_style == crate::design::EdgeStyle::SolidFill, |d| {
+                                d.hover(|s| s.bg(rgb(theme::hover())))
+                            })
+                        }
                             .child(div().text_size(u(18.)).text_color(rgb(theme::accent_text())).child(if loading_more { "…" } else { "+" }))
                             .child(div().text_size(u(12.)).font_weight(FontWeight::MEDIUM).text_color(rgb(theme::muted())).child(if loading_more { "Loading…" } else { "Load more" }))
                             .on_click(cx.listener(move |this, _, _, cx| this.load_more(i, cx)))
@@ -470,14 +479,16 @@ impl Render for Feed {
                 )
             })
             .when(self.rows.is_empty(), |d| {
+                let r_fe = crate::design::resolved();
                 d.child(
-                    div()
-                        .mt(u(28.))
-                        .p(u(32.))
-                        .rounded(u(12.))
-                        .border_1()
-                        .border_color(rgb(theme::line()))
-                        .bg(rgb(theme::surface()))
+                    crate::ui::apply_surface_rim(
+                        div()
+                            .mt(u(28.))
+                            .p(u(32.))
+                            .rounded(u(r_fe.radii.card))
+                            .bg(rgb(theme::surface())),
+                        &r_fe,
+                    )
                         .flex()
                         .flex_col()
                         .items_start()

@@ -134,10 +134,11 @@ pub(super) fn note_line(text: &str) -> gpui::Div {
 }
 
 pub(super) fn warn_line(text: &str) -> gpui::Div {
+    let r = crate::design::resolved();
     div()
         .px(u(10.))
         .py(u(6.))
-        .rounded(u(8.))
+        .rounded(u(r.radii.ctrl))
         .bg(rgb(theme::warning_wash()))
         .text_size(u(12.))
         .text_color(rgb(theme::warning()))
@@ -212,19 +213,21 @@ pub(super) fn choice_item(id: impl Into<gpui::ElementId>, label: impl Into<Share
 
 /// A bordered rounded card with hairlines between rows.
 pub(super) fn card(rows: Vec<AnyElement>) -> gpui::Div {
-    div()
-        .w_full()
-        .rounded(u(ui::CARD_RADIUS))
-        .border_1()
-        .border_color(rgb(theme::border()))
-        .bg(rgb(theme::panel_bg()))
-        .children(rows.into_iter().enumerate().map(|(i, r)| {
-            div()
-                .w_full()
-                .px(u(16.))
-                .when(i > 0, |d| d.border_t_1().border_color(rgb(theme::border())))
-                .child(r)
-        }))
+    let d = crate::design::resolved();
+    ui::apply_surface_rim(
+        div()
+            .w_full()
+            .rounded(u(d.radii.card))
+            .bg(rgb(theme::panel_bg()))
+            .children(rows.into_iter().enumerate().map(|(i, r)| {
+                div()
+                    .w_full()
+                    .px(u(16.))
+                    .when(i > 0, |el| el.border_t_1().border_color(rgb(theme::border())))
+                    .child(r)
+            })),
+        &d,
+    )
 }
 
 pub(super) fn one(r: gpui::Div) -> gpui::Div {
@@ -248,11 +251,12 @@ pub(super) fn section(title: &'static str, note: impl Into<SharedString>, body: 
 }
 
 pub(super) fn tile(icon: &'static str, size: f32) -> gpui::Div {
+    let d = crate::design::resolved();
     let icon = gpui::svg().path(icon).size(u(size)).text_color(rgb(theme::muted()));
     div()
         .flex_none()
         .size(u(34.))
-        .rounded(u(8.))
+        .rounded(u(d.radii.ctrl))
         .bg(rgb(theme::surface()))
         .flex()
         .items_center()
@@ -262,25 +266,27 @@ pub(super) fn tile(icon: &'static str, size: f32) -> gpui::Div {
 
 /// A dot and concise label saying where things stand.
 pub(super) fn status(id: impl Into<gpui::ElementId>, text: impl Into<SharedString>, dot: u32) -> Stateful<gpui::Div> {
+    let d = crate::design::resolved();
     let text: SharedString = text.into();
     let tip = text.clone();
-    div()
-        .id(id)
-        .min_w_0()
-        .max_w(u(320.))
-        .h(u(24.))
-        .px(u(10.))
-        .rounded(u(12.))
-        .border_1()
-        .border_color(rgb(theme::line()))
-        .flex()
-        .items_center()
-        .gap(u(6.))
-        .text_size(u(12.))
-        .text_color(rgb(theme::muted()))
-        .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into())
-        .child(div().flex_none().size(u(6.)).rounded(u(3.)).bg(rgb(dot)))
-        .child(div().min_w_0().truncate().child(text))
+    ui::apply_overlay_rim_stateful(
+        div()
+            .id(id)
+            .min_w_0()
+            .max_w(u(320.))
+            .h(u(24.))
+            .px(u(10.))
+            .rounded(u(d.radii.pill))
+            .flex()
+            .items_center()
+            .gap(u(6.))
+            .text_size(u(12.))
+            .text_color(rgb(theme::muted()))
+            .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into())
+            .child(div().flex_none().size(u(6.)).rounded(u(d.radii.pill)).bg(rgb(dot)))
+            .child(div().min_w_0().truncate().child(text)),
+        &d,
+    )
 }
 
 /// Saves a download setting and applies it to the queue straight away.

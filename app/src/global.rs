@@ -215,7 +215,7 @@ impl GlobalSearch {
                                         .right(u(6.))
                                         .px(u(6.))
                                         .py(u(2.))
-                                        .rounded(u(8.))
+                                        .rounded(u(crate::design::resolved().status_badge_radius))
                                         .bg(theme::with_alpha(theme::accent(), 0xE6))
                                         .font_family(crate::fonts::mono())
                                         .text_size(u(9.5))
@@ -347,19 +347,21 @@ impl Render for GlobalSearch {
                     })),
             )
             .when(self.source_menu_open, |d| {
-                let menu = div()
-                    .id("gs-src-menu")
-                    .mt(u(4.))
-                    .w(u(220.))
-                    .max_h(u(300.))
-                    .overflow_y_scroll()
-                    .p(u(5.))
-                    .rounded(u(10.))
-                    .border_1()
-                    .border_color(rgb(theme::line()))
-                    .bg(rgb(theme::surface()))
-                    .shadow_lg()
-                    .occlude()
+                let r_gs = crate::design::resolved();
+                let menu = crate::ui::apply_overlay_rim_stateful(
+                    div()
+                        .id("gs-src-menu")
+                        .mt(u(4.))
+                        .w(u(220.))
+                        .max_h(u(300.))
+                        .overflow_y_scroll()
+                        .p(u(5.))
+                        .rounded(u(r_gs.radii.ctrl))
+                        .bg(rgb(theme::surface()))
+                        .shadow_lg()
+                        .occlude(),
+                    &r_gs,
+                )
                     .flex()
                     .flex_col()
                     .gap(u(2.))

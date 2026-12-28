@@ -68,11 +68,11 @@ fn family_wiring_status(family: Family) -> WiringStatus {
 fn edge_desc(style: EdgeStyle) -> &'static str {
     match style {
         EdgeStyle::PureWash => "Translucent tinted wash fills with subtle neutral hairlines. Zero opaque colored curves.",
-        EdgeStyle::NeutralHairline => "Neutral 1px line() borders for structure, without colored outer rings.",
-        EdgeStyle::SolidFill => "Clean tonal surface steps with no outer borders anywhere.",
+        EdgeStyle::NeutralHairline => "Neutral 1px line() borders for structure, no colored accents.",
+        EdgeStyle::SolidFill => "Clean tonal surface steps — flat and borderless.",
         EdgeStyle::ElevatedDot => "Elevated neutral surfaces (subtle shadow) with clean semantic dots.",
         EdgeStyle::SoftGlowRim => "Soft translucent accent glow rims with alpha strictly capped at 36%.",
-        EdgeStyle::TopSpecular => "Neutral rim_strong() hairline with a brighter 2px top specular edge.",
+        EdgeStyle::TopSpecular => "Neutral rim_strong() hairline with bright 1px top specular edge.",
     }
 }
 
@@ -94,7 +94,7 @@ fn variant_meta(family: Family, variant: Variant) -> (&'static str, &'static str
         (Family::Tokens, Variant::A) => ("Rounded Soft", "Preview: full-pill badges with WCAG semantic washes."),
         (Family::Tokens, Variant::B) => ("Crisp Editorial", "Preview: tight radii and 4px status badges."),
         (Family::Tokens, Variant::C) => ("Hybrid Tokens", "Preview: 12px cards, 8px controls, pill badges."),
-        (Family::Tokens, Variant::D) => ("Merged V1 Tokens", "Active: 4/6/8/12/999 scaled radii and WCAG washes."),
+        (Family::Tokens, Variant::D) => ("Merged V1 Tokens", "Preview: 4/6/8/12/999 radius preset (base radii live via scale)."),
 
         // 02 Chrome
         (Family::Chrome, Variant::Current) => ("Text 32px Bar", "32px text-only bar with 5px scrollbar."),
@@ -118,11 +118,11 @@ fn variant_meta(family: Family, variant: Variant) -> (&'static str, &'static str
         (Family::Headers, Variant::D) => ("Merged Header Bar", "Stacked sub, inline actions, bottom rule."),
 
         // 05 Buttons
-        (Family::Buttons, Variant::Current) => ("All Full-Pill", "Full-pill buttons with muted danger state."),
+        (Family::Buttons, Variant::Current) => ("All Full-Pill", "Full-pill buttons with true red danger."),
         (Family::Buttons, Variant::A) => ("Pill + Red Danger", "Full-pill geometry with true red danger."),
         (Family::Buttons, Variant::B) => ("Crisp 6px Desktop", "Tight 6px radius across toolbars and modals."),
         (Family::Buttons, Variant::C) => ("Soft-Rect 8px", "8px command buttons (hero CTA follows override)."),
-        (Family::Buttons, Variant::D) => ("6px + V1 Danger", "6px everywhere with solid-red Confirm? step."),
+        (Family::Buttons, Variant::D) => ("6px + V1 Danger", "6px everywhere (solid-red Confirm? step on all variants)."),
 
         // 06 Toggles
         (Family::Toggles, Variant::Current) => ("Flat 36x20", "Quiet 36x20 pill with plain 14px thumb."),
@@ -134,12 +134,12 @@ fn variant_meta(family: Family, variant: Variant) -> (&'static str, &'static str
         // 07 Nav Controls
         (Family::NavControls, Variant::Current) => ("Mixed Pills", "White Segmented with violet Settings pills."),
         (Family::NavControls, Variant::A) => ("All-Violet Pill", "Unified violet pill across switchers."),
-        (Family::NavControls, Variant::B) => ("3 Distinct Shapes", "Line tabs, 8px violet Segmented, wash chips."),
+        (Family::NavControls, Variant::B) => ("3 Distinct Shapes", "Line tabs, 8px violet Segmented, V1 chips."),
         (Family::NavControls, Variant::C) => ("Quiet Monochrome", "White 8px Segmented and hairline tabs."),
         (Family::NavControls, Variant::D) => ("3-Shape Grammar", "Box+bar tabs, 8px violet Segmented, V1 chips."),
 
         // 08 Inputs
-        (Family::Inputs, Variant::Current) => ("Pill + Dial", "Rounded pill field with search shortcut hint."),
+        (Family::Inputs, Variant::Current) => ("Pill Search", "Rounded pill field with search shortcut hint."),
         (Family::Inputs, Variant::A) => ("Pill + Select", "Pill search with clean dropdown menu."),
         (Family::Inputs, Variant::B) => ("Soft-Rect Focus", "8px field with border focus highlight."),
         (Family::Inputs, Variant::C) => ("Bottom Accent Line", "8px fill with 2px bottom line (suppressed in V1)."),
@@ -154,7 +154,7 @@ fn variant_meta(family: Family, variant: Variant) -> (&'static str, &'static str
 
         // 10 Cards
         (Family::Cards, Variant::Current) => ("Clean Poster", "Unframed 2:3 cover with pill badges."),
-        (Family::Cards, Variant::A) => ("Poster + Progress", "Unframed poster preview (progress bar live in D/B)."),
+        (Family::Cards, Variant::A) => ("Poster + Progress", "Unframed poster preview (read bar always shown)."),
         (Family::Cards, Variant::B) => ("Framed Meta Card", "Surface card frame wrapping cover and Ch. meta."),
         (Family::Cards, Variant::C) => ("Scrim Overlay", "Preview: title and source over dark bottom scrim."),
         (Family::Cards, Variant::D) => ("Framed + Progress", "V1 framed card, corner pills, progress bar."),
@@ -240,16 +240,14 @@ fn variant_meta(family: Family, variant: Variant) -> (&'static str, &'static str
         (Family::AppLock, Variant::Current) => ("Centered Emblem", "Solid backdrop with emblem and PIN field."),
         (Family::AppLock, Variant::A) => ("Card + Hello CTA", "Centered card, Hello primary, backoff pill."),
         (Family::AppLock, Variant::B) => ("Minimal Dot Pad", "Calm emblem with tactile PIN dot row."),
-        (Family::AppLock, Variant::C) => ("Stealth Mode", "Hides branding and library counts entirely."),
+        (Family::AppLock, Variant::C) => ("Stealth Mode", "Hides KuroYomi branding on the lock screen."),
         (Family::AppLock, Variant::D) => ("V1 Card + Stealth", "Card, Hello CTA, PIN dots, optional stealth."),
     }
 }
 
 fn token_matches(haystack: &str, q: &str) -> bool {
-    if q.is_empty() {
-        return true;
-    }
-    let query_tokens: Vec<&str> = q.split_whitespace().collect();
+    let q_lower = q.to_lowercase();
+    let query_tokens: Vec<&str> = q_lower.split_whitespace().collect();
     if query_tokens.is_empty() {
         return true;
     }
@@ -258,13 +256,46 @@ fn token_matches(haystack: &str, q: &str) -> bool {
         .filter(|w| !w.is_empty())
         .map(str::to_lowercase)
         .collect();
+    let hay_lower = haystack.to_lowercase();
     query_tokens.iter().all(|tok| {
+        if tok.contains(['+', '/', '.']) {
+            return hay_lower.contains(tok);
+        }
+        if *tok == "v1-v6" {
+            return hay_lower.contains("v1") || hay_lower.contains("v2") || hay_lower.contains("v6");
+        }
         if tok.len() == 1 {
             words.iter().any(|w| w == tok)
         } else {
-            words.iter().any(|w| w.starts_with(tok) || w.contains(tok))
+            words.iter().any(|w| {
+                if *tok == "border" && w == "borderless" {
+                    return false;
+                }
+                w.starts_with(tok) || w.contains(tok)
+            })
         }
     })
+}
+
+fn is_toolbar_query(q: &str) -> bool {
+    let ql = q.trim().to_lowercase();
+    !ql.is_empty()
+        && matches!(
+            ql.as_str(),
+            "copy" | "paste" | "import" | "export" | "reset" | "conflict" | "conflicts" | "json"
+        )
+}
+
+fn format_custom_radius_label(scale: f32) -> String {
+    let label_2 = format!("{scale:.2}x");
+    let collides = RADIUS_STOPS
+        .iter()
+        .any(|&(val, _)| format!("{val:.2}x") == label_2);
+    if collides {
+        format!("Custom {scale:.4}x")
+    } else {
+        format!("Custom {label_2}")
+    }
 }
 
 fn family_matches_query(family: Family, q: &str) -> bool {
@@ -276,10 +307,11 @@ fn family_matches_query(family: Family, q: &str) -> bool {
         return true;
     }
     let mut hay = format!(
-        "{} {} {}",
+        "{} {} {} {}",
         family.key(),
         family.title(),
-        family.group().label()
+        family.group().label(),
+        if family == Family::Tokens { "radius radii" } else { "" }
     );
     for &v in &Variant::ALL {
         let (name, desc) = variant_meta(family, v);
@@ -317,7 +349,11 @@ fn preview_box_rim(d: gpui::Div, r: &ResolvedDesign, pal: &ThemeSnapshot) -> gpu
             pal.accent,
             (r.max_accent_border_alpha * 255.).round() as u8,
         )),
-        EdgeStyle::TopSpecular => d.border_1().border_color(pal.rim_strong()).border_t_2(),
+        EdgeStyle::TopSpecular => d
+            .relative()
+            .border_1()
+            .border_color(pal.rim_strong())
+            .child(ui::top_specular_bar(r, pal.is_light)),
     }
 }
 
@@ -385,14 +421,18 @@ fn render_edge_swatch(style: EdgeStyle, pal: &ThemeSnapshot, r: &ResolvedDesign)
         EdgeStyle::SoftGlowRim => inner
             .bg(pal_wash_rgba(pal, pal.accent))
             .border_1()
-            .border_color(theme::with_alpha(pal.accent, (0.36f32 * 255.0).round() as u8))
+            .border_color(theme::with_alpha(
+                pal.accent,
+                (design::SOFT_GLOW_MAX_ALPHA * 255.0).round() as u8,
+            ))
             .child(bar)
             .child(mini_svg("icons/sparkle.svg", 9., pal.accent_text)),
         EdgeStyle::TopSpecular => inner
+            .relative()
             .bg(rgb(pal.surface))
             .border_1()
             .border_color(pal.rim_strong())
-            .border_t_2()
+            .child(ui::top_specular_bar(r, pal.is_light))
             .child(bar)
             .child(div().size(u(6.)).rounded(u(r.radii.pill)).bg(rgb(pal.info))),
     }
@@ -450,8 +490,9 @@ fn render_family_preview(
                 .child(
                     div()
                         .h(u(16.))
-                        .px(u(6.))
-                        .w(u(96.))
+                        .px(u(8.))
+                        .max_w_full()
+                        .self_start()
                         .rounded(u(btn_rad))
                         .bg(rgb(pal.accent))
                         .flex()
@@ -460,11 +501,11 @@ fn render_family_preview(
                         .text_size(u(8.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(theme::on(pal.accent)))
-                        .child(if b_rad >= 99. {
+                        .child(div().min_w_0().truncate().child(if b_rad >= 99. {
                             format!("pill / {:.0}px card", r.radii.card)
                         } else {
                             format!("{:.0}/{:.0}/{:.0}px", lbl_badge, btn_rad, r.radii.card)
-                        }),
+                        })),
                 )
         }
         Family::Chrome => {
@@ -687,12 +728,12 @@ fn render_family_preview(
                     .child(
                         div()
                             .size(u(12.))
-                            .rounded_full()
+                            .rounded(u(r.radii.pill))
                             .bg(pal_wash_rgba(pal, pal.accent))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(div().size(u(5.)).rounded_full().bg(rgb(pal.accent))),
+                            .child(div().size(u(5.)).rounded(u(r.radii.pill)).bg(rgb(pal.accent))),
                     )
                 })
         }
@@ -785,19 +826,23 @@ fn render_family_preview(
                                 .child(if r.overrides.use_dial_picker { "Search / Dial..." } else { "Search..." }),
                         ),
                 )
-                .child(mini_pill(key_cap, pal.hover, pal.muted, kbd_rad))
+                .child(mini_pill(key_cap, pal.hover, pal.body, kbd_rad))
         }
         Family::Palette => {
             let enter_cap = ui::shortcut_enter();
-            let width_el = div()
-                .when(variant == Variant::C, |d| d.w(u(108.)))
-                .when(variant != Variant::C, |d| d.w_full())
-                .p(u(4.))
-                .rounded(u(r.radii.ctrl))
-                .bg(rgb(pal.surface))
-                .flex()
-                .flex_col()
-                .gap(u(2.));
+            let width_el = preview_box_rim(
+                div()
+                    .when(variant == Variant::C, |d| d.w(u(108.)))
+                    .when(variant != Variant::C, |d| d.w_full())
+                    .p(u(4.))
+                    .rounded(u(r.radii.ctrl))
+                    .bg(rgb(pal.surface))
+                    .flex()
+                    .flex_col()
+                    .gap(u(2.)),
+                &r,
+                pal,
+            );
             width_el
                 .when(matches!(variant, Variant::A | Variant::D), |d| {
                     d.child(div().font_family(fonts::mono()).text_size(u(8.)).text_color(rgb(pal.faint)).child("SERIES"))
@@ -893,16 +938,20 @@ fn render_family_preview(
                 d.child(div().min_w_0().truncate().font_family(fonts::mono()).text_size(u(8.)).text_color(rgb(pal.muted)).child("TODAY - 2 SERIES"))
             })
             .child(
-                div()
-                    .w_full()
-                    .px(u(5.))
-                    .py(u(3.))
-                    .rounded(u(r.radii.btn))
-                    .bg(rgb(pal.surface))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(u(4.))
+                preview_box_rim(
+                    div()
+                        .w_full()
+                        .px(u(5.))
+                        .py(u(3.))
+                        .rounded(u(r.radii.btn))
+                        .bg(rgb(pal.surface))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(u(4.)),
+                    &r,
+                    pal,
+                )
                     .child(div().flex_1().min_w_0().truncate().text_size(u(8.5)).text_color(rgb(pal.text)).child(if variant == Variant::C { "Ch. 142 - 2h" } else { "Ch. 142" }))
                     .child(
                         div()
@@ -918,16 +967,20 @@ fn render_family_preview(
                             }),
                     ),
             ),
-        Family::SeriesPanel => div()
-            .w_full()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(u(5.))
-            .px(u(5.))
-            .py(u(4.))
-            .rounded(u(r.radii.btn))
-            .bg(rgb(if variant == Variant::B { pal.surface } else { pal.panel_bg }))
+        Family::SeriesPanel => preview_box_rim(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(u(5.))
+                .px(u(5.))
+                .py(u(4.))
+                .rounded(u(r.radii.btn))
+                .bg(rgb(if variant == Variant::B { pal.surface } else { pal.panel_bg })),
+            &r,
+            pal,
+        )
             .child(
                 div()
                     .flex_1()
@@ -1052,19 +1105,39 @@ fn render_family_preview(
                 .flex_col()
                 .gap(u(4.))
                 .child(
-                    div()
-                        .w_full()
-                        .px(u(6.))
-                        .py(u(3.))
-                        .rounded(u(dock_r))
-                        .bg(rgb(if variant == Variant::C { pal.panel_bg } else { pal.surface }))
-                        .when(variant == Variant::C, |d| d.border_b_1().border_color(rgb(pal.rule)))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(u(4.))
-                        .child(div().min_w_0().truncate().font_family(fonts::mono()).text_size(u(8.)).text_color(rgb(pal.accent_text)).child("3 selected"))
-                        .child(mini_pill("Remove", pal.danger_wash, pal.danger_text, r.radii.btn)),
+                    if variant == Variant::C {
+                        div()
+                            .w_full()
+                            .px(u(6.))
+                            .py(u(3.))
+                            .rounded(u(dock_r))
+                            .bg(rgb(pal.panel_bg))
+                            .border_b_1()
+                            .border_color(rgb(pal.rule))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(u(4.))
+                            .child(div().min_w_0().truncate().font_family(fonts::mono()).text_size(u(8.)).text_color(rgb(pal.accent_text)).child("3 selected"))
+                            .child(mini_pill("Remove", pal.danger_wash, pal.danger_text, r.radii.btn))
+                    } else {
+                        preview_box_rim(
+                            div()
+                                .w_full()
+                                .px(u(6.))
+                                .py(u(3.))
+                                .rounded(u(dock_r))
+                                .bg(rgb(pal.surface))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(u(4.))
+                                .child(div().min_w_0().truncate().font_family(fonts::mono()).text_size(u(8.)).text_color(rgb(pal.accent_text)).child("3 selected"))
+                                .child(mini_pill("Remove", pal.danger_wash, pal.danger_text, r.radii.btn)),
+                            &r,
+                            pal,
+                        )
+                    },
                 )
                 .when(matches!(variant, Variant::B | Variant::D), |d| {
                     d.child(div().w_full().h(u(3.)).rounded(u(r.radii.pill)).bg(rgb(pal.hover)).child(div().h_full().w(gpui::relative(0.6)).rounded(u(r.radii.pill)).bg(rgb(pal.accent))))
@@ -1123,7 +1196,7 @@ fn render_family_preview(
                                 .flex()
                                 .items_center()
                                 .gap(u(3.))
-                                .child(mini_pill("Esc", pal.hover, pal.muted, esc_rad))
+                                .child(mini_pill("Esc", pal.hover, pal.body, esc_rad))
                                 .child(mini_pill("OK", pal.accent, theme::on(pal.accent), r.radii.btn)),
                         ),
                     &r,
@@ -1188,17 +1261,21 @@ fn render_family_preview(
                 .justify_between()
                 .gap(u(5.))
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .h(u(22.))
-                        .px(u(7.))
-                        .rounded(u(bar_r))
-                        .bg(rgb(pal.surface))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(u(4.))
+                    preview_box_rim(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h(u(22.))
+                            .px(u(7.))
+                            .rounded(u(bar_r))
+                            .bg(rgb(pal.surface))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(u(4.)),
+                        &r,
+                        pal,
+                    )
                         .child(div().flex_none().font_family(fonts::mono()).text_size(u(8.)).text_color(rgb(pal.text)).child(if variant == Variant::Current { "12/24" } else { "12/24 9p" }))
                         .child(div().flex_1().min_w(u(14.)).h(u(3.)).rounded(u(r.radii.pill)).bg(rgb(pal.accent))),
                 )
@@ -1355,7 +1432,8 @@ impl Settings {
         self.clear_confirms();
         if !preserve_preset_id {
             self.design_note.clear();
-            self.design_note_is_err = false;
+            self.design_note_tone = DesignNoteTone::Info;
+            self.design_note_is_import = false;
         }
         self.store.update(cx, |s, cx| {
             s.set_design_spec(spec, preserve_preset_id, cx);
@@ -1364,7 +1442,8 @@ impl Settings {
     }
 
     fn reset_design_to_default(&mut self, cx: &mut Context<Self>) {
-        self.design_note_is_err = false;
+        self.design_note_tone = DesignNoteTone::Info;
+        self.design_note_is_import = false;
         self.design_note = "Reset all settings to KuroYomi Default (V1 Pure Tinted Wash).".into();
         self.apply_design_spec(DesignSpec::default(), true, cx);
         cx.emit(SettingsEvent::Toast {
@@ -1376,7 +1455,8 @@ impl Settings {
     fn copy_design_json(&mut self, cx: &mut Context<Self>) {
         let json = design::export_current_json();
         cx.write_clipboard(gpui::ClipboardKind::Standard, gpui::ClipboardItem::new_string(json));
-        self.design_note_is_err = false;
+        self.design_note_tone = DesignNoteTone::Info;
+        self.design_note_is_import = false;
         self.design_note = "Copied Design Studio JSON to clipboard.".into();
         cx.emit(SettingsEvent::Toast {
             message: "Copied Design Studio JSON to clipboard.".into(),
@@ -1396,7 +1476,12 @@ impl Settings {
                     self.design_import.update(cx, |i, cx| i.clear(cx));
                     self.design_import_open = false;
                 }
-                self.design_note_is_err = false;
+                self.design_note_is_import = true;
+                self.design_note_tone = if warnings.is_empty() {
+                    DesignNoteTone::Info
+                } else {
+                    DesignNoteTone::Warn
+                };
                 self.design_note = if warnings.is_empty() {
                     "Applied Design Studio JSON.".into()
                 } else {
@@ -1409,7 +1494,8 @@ impl Settings {
                 });
             }
             Err(e) => {
-                self.design_note_is_err = true;
+                self.design_note_is_import = true;
+                self.design_note_tone = DesignNoteTone::Error;
                 self.design_note = e;
                 cx.notify();
             }
@@ -1573,9 +1659,10 @@ impl Settings {
                                 .tooltip(|_, cx| cx.new(|_| crate::Tip("Open inline JSON paste box or import directly from clipboard".into())).into())
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.design_import_open = !this.design_import_open;
-                                    if !this.design_import_open {
+                                    if !this.design_import_open && this.design_note_is_import {
                                         this.design_note.clear();
-                                        this.design_note_is_err = false;
+                                        this.design_note_tone = DesignNoteTone::Info;
+                                        this.design_note_is_import = false;
                                     }
                                     cx.notify();
                                 })),
@@ -1621,7 +1708,8 @@ impl Settings {
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     let raw = cx.read_clipboard(gpui::ClipboardKind::Standard).and_then(|c| c.text()).unwrap_or_default();
                                     if raw.trim().is_empty() {
-                                        this.design_note_is_err = true;
+                                        this.design_note_is_import = true;
+                                        this.design_note_tone = DesignNoteTone::Error;
                                         this.design_note = "Clipboard is empty.".into();
                                         cx.notify();
                                     } else {
@@ -1632,10 +1720,9 @@ impl Settings {
                 )
             })
             .when(!self.design_note.is_empty(), |d| {
-                d.child(if self.design_note_is_err {
-                    warn_line(&self.design_note)
-                } else {
-                    note_line(&self.design_note)
+                d.child(match self.design_note_tone {
+                    DesignNoteTone::Info => note_line(&self.design_note),
+                    DesignNoteTone::Warn | DesignNoteTone::Error => warn_line(&self.design_note),
                 })
             })
             .when_some(design::last_error(), |d, msg| d.child(warn_line(&msg)));
@@ -1741,20 +1828,25 @@ impl Settings {
                             let tip: SharedString = format!("{} {} — {}", style.code(), style.label(), edge_desc(style)).into();
                             div()
                                 .id(SharedString::from(format!("ds-edge-{}", style.code())))
+                                .relative()
                                 .flex_1()
                                 .min_w(u(220.))
                                 .max_w_full()
                                 .p(u(10.))
                                 .rounded(u(resolved.radii.card))
                                 .bg(if on { theme::wash_rgba(theme::accent()) } else { rgb(theme::bg()) })
+                                .when(resolved.edge_style == EdgeStyle::ElevatedDot, |d| d.shadow_sm())
                                 .when(resolved.edge_style != EdgeStyle::SolidFill, |d| {
                                     d.border_1().border_color(if on && resolved.allows_colored_outer_ring {
                                         theme::with_alpha(theme::accent(), (resolved.max_accent_border_alpha * 255.).round() as u8)
-                                    } else if on {
+                                    } else if on || resolved.edge_style == EdgeStyle::TopSpecular {
                                         theme::rim_strong()
                                     } else {
                                         rgb(theme::line())
                                     })
+                                })
+                                .when(resolved.edge_style == EdgeStyle::TopSpecular, |d| {
+                                    d.child(ui::top_specular_bar(&resolved, theme::is_light()))
                                 })
                                 .flex()
                                 .flex_col()
@@ -1926,20 +2018,25 @@ impl Settings {
                                     let tip: SharedString = format!("{} — {}", v_name, v_desc).into();
                                     div()
                                         .id(SharedString::from(format!("ds-{}-{}", family.key(), var.short_code())))
+                                        .relative()
                                         .flex_1()
                                         .min_w(u(170.))
                                         .max_w_full()
                                         .p(u(8.))
                                         .rounded(u(resolved.radii.ctrl))
                                         .bg(if on { theme::wash_rgba(theme::accent()) } else { rgb(theme::surface()) })
+                                        .when(resolved.edge_style == EdgeStyle::ElevatedDot, |d| d.shadow_sm())
                                         .when(resolved.edge_style != EdgeStyle::SolidFill, |d| {
                                             d.border_1().border_color(if on && resolved.allows_colored_outer_ring {
                                                 theme::with_alpha(theme::accent(), (resolved.max_accent_border_alpha * 255.).round() as u8)
-                                            } else if on {
+                                            } else if on || resolved.edge_style == EdgeStyle::TopSpecular {
                                                 theme::rim_strong()
                                             } else {
                                                 rgb(theme::border())
                                             })
+                                        })
+                                        .when(resolved.edge_style == EdgeStyle::TopSpecular, |d| {
+                                            d.child(ui::top_specular_bar(&resolved, theme::is_light()))
                                         })
                                         .flex()
                                         .flex_col()
@@ -2033,11 +2130,12 @@ impl Settings {
         let mut ov_rows: Vec<gpui::Div> = Vec::new();
         let def_ov = design::DesignOverrides::default();
 
-        if override_matches_query("radius_scale", "Corner radius scale", "square tight subtle default soft round badge btn ctrl card custom", &q) {
-            let is_c = (spec.overrides.radius_scale - def_ov.radius_scale).abs() > 1e-4;
+        if override_matches_query("radius_scale", "Corner radius scale", "square tight subtle default soft round 0x 0.5x 0.75x 1x 1.25x 1.5x badge btn ctrl card custom", &q) {
+            let active_scale = resolved.radius_scale;
+            let is_c = (active_scale - def_ov.radius_scale).abs() > 1e-4;
             let matches_stop = RADIUS_STOPS
                 .iter()
-                .any(|&(val, _)| (spec.overrides.radius_scale - val).abs() <= 1e-4);
+                .any(|&(val, _)| (active_scale - val).abs() <= 1e-4);
             let reset_s = {
                 let mut s = spec.clone();
                 s.overrides.radius_scale = def_ov.radius_scale;
@@ -2047,7 +2145,7 @@ impl Settings {
                 .iter()
                 .enumerate()
                 .map(|(i, &(val, lbl))| {
-                    let on = (spec.overrides.radius_scale - val).abs() <= 1e-4;
+                    let on = (active_scale - val).abs() <= 1e-4;
                     let next = {
                         let mut s = spec.clone();
                         s.overrides.radius_scale = val;
@@ -2059,8 +2157,27 @@ impl Settings {
                 })
                 .collect();
             if !matches_stop {
+                let seg_style = ui::segmented_style(&resolved);
+                let custom_lbl = format_custom_radius_label(active_scale);
                 rad_items.push(
-                    choice_item("ds-rad-custom", format!("Custom {:.2}x", spec.overrides.radius_scale), true)
+                    div()
+                        .id("ds-rad-custom")
+                        .flex_none()
+                        .max_w_full()
+                        .h(u(ui::SEG_INNER_H))
+                        .px(u(11.))
+                        .rounded(u(seg_style.inner_radius))
+                        .bg(rgb(seg_style.active_bg))
+                        .text_color(rgb(seg_style.active_fg))
+                        .font_family(fonts::sans())
+                        .text_size(u(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_default()
+                        .tooltip(|_, cx| cx.new(|_| crate::Tip("Custom radius scale loaded from JSON. Choose a preset stop or Reset item to change.".into())).into())
+                        .child(div().min_w_0().truncate().child(custom_lbl))
                         .into_any_element(),
                 );
             }
@@ -2069,7 +2186,7 @@ impl Settings {
                     "Corner radius scale",
                     format!(
                         "Active {:.2}x — badge {:.1} / btn {:.1} / ctrl {:.1} / card {:.1} px.",
-                        spec.overrides.radius_scale, resolved.radii.badge, resolved.radii.btn, resolved.radii.ctrl, resolved.radii.card
+                        active_scale, resolved.radii.badge, resolved.radii.btn, resolved.radii.ctrl, resolved.radii.card
                     ),
                 ),
                 div()
@@ -2306,7 +2423,7 @@ impl Settings {
             ));
         }
 
-        if !q.is_empty() && out.len() <= 2 {
+        if !q.is_empty() && out.len() <= 2 && !is_toolbar_query(&q) {
             out.push(section(
                 "No matches",
                 "",
@@ -2372,7 +2489,19 @@ mod tests {
         assert!(edge_matches_query(EdgeStyle::PureWash, "v1"));
         assert!(edge_matches_query(EdgeStyle::TopSpecular, "specular"));
         assert!(!edge_matches_query(EdgeStyle::SolidFill, "ring"));
+        assert!(!edge_matches_query(EdgeStyle::NeutralHairline, "ring"));
+        assert!(!edge_matches_query(EdgeStyle::SolidFill, "border"));
+        assert!(!edge_matches_query(EdgeStyle::TopSpecular, "a"));
         assert!(!edge_matches_query(EdgeStyle::PureWash, "e"), "single letter 'e' must not match all edges");
+        assert!(family_matches_query(Family::Extensions, "18+"));
+        assert!(family_matches_query(Family::Toggles, "on/off"));
+        assert!(family_matches_query(Family::Filters, "any/in/out"));
+        assert!(family_matches_query(Family::Updates, "+n"));
+        assert!(family_matches_query(Family::Tokens, "radius"));
+        assert!(edge_matches_query(EdgeStyle::PureWash, "v1-v6"));
+        assert!(is_toolbar_query("import"));
+        assert_eq!(format_custom_radius_label(1.4999), "Custom 1.4999x");
+        assert_eq!(format_custom_radius_label(0.83), "Custom 0.83x");
 
         assert!(override_matches_query("grayscale_text", "Grayscale text anti-aliasing", "cleartype", "cleartype"));
         assert!(!override_matches_query("density", "Layout density", "compact", "nonexistent"));
@@ -2412,6 +2541,23 @@ mod tests {
                     t.id,
                     pure_black,
                     ratio
+                );
+                let pill_bg = composite_rgb(pal.text, pal.panel_bg, 0x14 as f32 / 255.0);
+                let pill_ratio = theme::contrast_ratio(pal.body, pill_bg);
+                assert!(
+                    pill_ratio >= 4.5,
+                    "StatusTone::Neutral body() failed WCAG 4.5:1 on {} panel_bg (pure_black={}): {:.2}",
+                    t.id,
+                    pure_black,
+                    pill_ratio
+                );
+                let kbd_ratio = theme::contrast_ratio(pal.body, pal.hover);
+                assert!(
+                    kbd_ratio >= 4.5,
+                    "keycap body() on hover failed WCAG 4.5:1 on {} (pure_black={}): {:.2}",
+                    t.id,
+                    pure_black,
+                    kbd_ratio
                 );
             }
         }

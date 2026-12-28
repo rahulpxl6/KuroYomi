@@ -1049,56 +1049,60 @@ impl Render for Reader {
                 .child(n)
         }))
             .when(keys_fit, |d| {
+                let r_keys = crate::design::resolved();
                 d.child(
-                    choice("keys", self.menu == Some(Menu::Keys))
-                        .on_hover(cx.listener(hover))
-                        .absolute()
-                        .right(crate::u(28.))
-                        .bottom(crate::u(28.))
-                        .size(crate::u(38.))
-                        .justify_center()
-                        .border_1()
-                        .border_color(rgb(theme::line()))
-                        .when(self.menu != Some(Menu::Keys), |d| d.bg(rgb(theme::surface())))
-                        .child("?")
+                    crate::ui::apply_overlay_rim_stateful(
+                        choice("keys", self.menu == Some(Menu::Keys))
+                            .on_hover(cx.listener(hover))
+                            .absolute()
+                            .right(crate::u(28.))
+                            .bottom(crate::u(28.))
+                            .size(crate::u(38.))
+                            .justify_center()
+                            .when(self.menu != Some(Menu::Keys), |d| d.bg(rgb(theme::surface()))),
+                        &r_keys,
+                    )
+                    .child("?")
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
                             this.toggle_menu(Menu::Keys, cx)
                         })),
                 )
             })
-            .child(
+            .child({
+                let r_bar = crate::design::resolved();
                 div().absolute().bottom(crate::u(24.)).left_0().right_0().flex().justify_center().child(
-                    div()
-                        .id("bar")
-                        .relative()
-                        .child({
-                            let bar_right = self.bar_right.clone();
-                            let bar_bounds = self.bar_bounds.clone();
-                            canvas(
-                                move |b, window, _| {
-                                    bar_bounds.set(Some(b));
-                                    let right = f32::from(b.origin.x + b.size.width);
-                                    if bar_right.replace(right) != right {
-                                        window.on_next_frame(|window, _| window.refresh());
-                                    }
-                                },
-                                |_, _, _, _| {},
-                            )
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .size_full()
-                        })
-                        .on_hover(cx.listener(hover))
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .p_1()
-                        .rounded(crate::u(24.))
-                        .bg(rgb(theme::surface()))
-                        .border_1()
-                        .border_color(rgb(theme::line()))
+                    crate::ui::apply_overlay_rim_stateful(
+                        div()
+                            .id("bar")
+                            .relative()
+                            .child({
+                                let bar_right = self.bar_right.clone();
+                                let bar_bounds = self.bar_bounds.clone();
+                                canvas(
+                                    move |b, window, _| {
+                                        bar_bounds.set(Some(b));
+                                        let right = f32::from(b.origin.x + b.size.width);
+                                        if bar_right.replace(right) != right {
+                                            window.on_next_frame(|window, _| window.refresh());
+                                        }
+                                    },
+                                    |_, _, _, _| {},
+                                )
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .size_full()
+                            })
+                            .on_hover(cx.listener(hover))
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .p_1()
+                            .rounded(crate::u(r_bar.radii.pill))
+                            .bg(rgb(theme::surface())),
+                        &r_bar,
+                    )
                         .child(button("prev-ch", false).text_color(rgb(theme::text())).child("‹").when(!has_prev, |d| d.opacity(0.35)).on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
                             this.prev_chapter(cx)
@@ -1201,8 +1205,8 @@ impl Render for Reader {
                         })
                         .child(divider())
                         .child(button("close", false).child("Close").on_click(cx.listener(|_, _, _, cx| cx.emit(ReaderEvent::Close)))),
-                ),
-            );
+                )
+            });
         self.attach_ocr_overlays(root, cx)
     }
 }

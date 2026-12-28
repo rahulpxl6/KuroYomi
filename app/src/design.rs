@@ -23,6 +23,7 @@ pub const R_PILL_BASE: f32 = 999.0;
 
 pub const MIN_RADIUS_SCALE: f32 = 0.0;
 pub const MAX_RADIUS_SCALE: f32 = 1.5;
+pub const SOFT_GLOW_MAX_ALPHA: f32 = 0.36;
 
 pub const MIN_TEXT_CONTRAST: f32 = 4.5;
 pub const MIN_UI_CONTRAST: f32 = 3.0;
@@ -41,11 +42,11 @@ pub enum EdgeStyle {
     NeutralHairline,
     /// V3: Solid tonal fill steps with no outer borders.
     SolidFill,
-    /// V4: Elevated neutral surfaces paired with small color status dots.
+    /// V4: Elevated neutral surfaces (subtle shadow) with clean semantic dots in previews.
     ElevatedDot,
     /// V5: Soft translucent glow rim (capped alpha, never opaque).
     SoftGlowRim,
-    /// V6: Subtle top specular highlight rim (capped alpha, never opaque).
+    /// V6: Neutral `rim_strong()` hairline with a subtle bright top specular edge.
     TopSpecular,
 }
 
@@ -509,7 +510,7 @@ pub enum SidebarActiveBorder {
     NeutralLine,
     /// No outer border (translucent wash only).
     None,
-    /// Translucent accent rim (only permitted outside `PureWash` / `NeutralHairline` / `SolidFill` / `ElevatedDot`).
+    /// Translucent accent rim (only permitted under `SoftGlowRim`).
     SoftAccentRim,
 }
 
@@ -613,7 +614,7 @@ impl DesignSpec {
                     "Clamped radius_scale from {raw_scale} to {clamped}."
                 ));
             }
-            clamped
+            normalize_radius_scale(clamped)
         } else {
             notes.push("Replaced non-finite radius_scale with 1.0.".to_string());
             1.0
@@ -635,7 +636,7 @@ impl DesignSpec {
                 EdgeStyle::NeutralHairline => (false, 0.0, true),
                 EdgeStyle::SolidFill => (false, 0.0, true),
                 EdgeStyle::ElevatedDot => (false, 0.0, true),
-                EdgeStyle::SoftGlowRim => (true, 0.36, false),
+                EdgeStyle::SoftGlowRim => (true, SOFT_GLOW_MAX_ALPHA, false),
                 EdgeStyle::TopSpecular => (false, 0.0, true),
             };
 
@@ -662,7 +663,7 @@ impl DesignSpec {
             }
         };
 
-        // Rule 4: Straight 2px single-edge indicator lines only on scope tab / row rail / Settings jump.
+        // Rule 4: Straight 2px single-edge indicator lines only on scope tab / row rail / Settings jump / `inputs C` (suppressed in V1).
         // In the Design Lab, `inputs` variant `C` is "Minimal Surface + Bottom Accent"; all others have no bottom line.
         let input_bottom_accent_line = if self.families.inputs != Variant::C {
             false
@@ -880,6 +881,7 @@ impl DesignState {
     fn set_spec_with_raw(&mut self, mut spec: DesignSpec, raw: Option<String>) {
         spec.version = SCHEMA_VERSION;
         spec.preset_id = sanitize_preset_id(&spec.preset_id);
+        spec.overrides.radius_scale = normalize_radius_scale(spec.overrides.radius_scale);
         let resolved = spec.resolve();
         self.spec = Arc::new(spec);
         self.resolved = Arc::new(resolved);
@@ -951,6 +953,11 @@ pub fn last_error() -> Option<String> {
     STATE.read().unwrap_or_else(|e| e.into_inner()).last_error()
 }
 
+/// Returns `true` when the last `configure()` call failed fatally (preserving previous valid state).
+pub fn last_fatal() -> bool {
+    STATE.read().unwrap_or_else(|e| e.into_inner()).last_fatal
+}
+
 /// Replaces the active design specification immediately and clears `last_error`.
 pub fn set_spec(spec: DesignSpec) {
     STATE.write().unwrap_or_else(|e| e.into_inner()).set_spec_with_raw(spec, None);
@@ -984,14 +991,7 @@ pub fn to_json(spec: &DesignSpec) -> String {
     let mut normalized = spec.clone();
     normalized.version = SCHEMA_VERSION;
     normalized.preset_id = sanitize_preset_id(&normalized.preset_id);
-    if !normalized.overrides.radius_scale.is_finite() {
-        normalized.overrides.radius_scale = 1.0;
-    } else {
-        normalized.overrides.radius_scale = normalized
-            .overrides
-            .radius_scale
-            .clamp(MIN_RADIUS_SCALE, MAX_RADIUS_SCALE);
-    }
+    normalized.overrides.radius_scale = normalize_radius_scale(normalized.overrides.radius_scale);
     serde_json::to_string_pretty(&normalized).unwrap_or_default()
 }
 
@@ -1008,7 +1008,20 @@ pub fn validate_import_json(json: &str) -> Result<(DesignSpec, Vec<String>), Str
     from_json_lenient(json)
 }
 
-fn sanitize_preset_id(raw: &str) -> String {
+pub(crate) fn normalize_radius_scale(raw: f32) -> f32 {
+    if !raw.is_finite() {
+        return 1.0;
+    }
+    let clamped = raw.clamp(MIN_RADIUS_SCALE, MAX_RADIUS_SCALE);
+    for stop in [0.0f32, 0.5, 0.75, 1.0, 1.25, 1.5] {
+        if (clamped - stop).abs() <= 1e-4 {
+            return stop;
+        }
+    }
+    clamped
+}
+
+pub(crate) fn sanitize_preset_id(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 64 || trimmed.chars().any(char::is_control) {
         return DEFAULT_PRESET_ID.to_string();
@@ -1066,6 +1079,10 @@ fn parse_f32_field(
     match val.as_f64() {
         Some(n) if n.is_finite() => {
             let f = n as f32;
+            if !f.is_finite() {
+                warnings.push(format!("Invalid number for '{key}'; using default."));
+                return default;
+            }
             let clamped = f.clamp(min, max);
             if (clamped - f).abs() > 1e-4 {
                 warnings.push(format!("Clamped '{key}' from {f} to {clamped}."));
@@ -1437,6 +1454,35 @@ mod tests {
 
         // validate_import_json rejects empty input as well.
         assert!(validate_import_json("  ").is_err());
+    }
+
+    #[test]
+    fn set_spec_and_json_parser_normalize_radius_scale_and_reject_overflow() {
+        let mut state = DesignState::default();
+        let mut spec = DesignSpec::default();
+        spec.overrides.radius_scale = 9.0;
+        state.set_spec_with_raw(spec, None);
+        assert_eq!(state.current().overrides.radius_scale, 1.5);
+        assert_eq!(state.resolved().radius_scale, 1.5);
+
+        let mut near_zero = DesignSpec::default();
+        near_zero.overrides.radius_scale = 0.00005;
+        state.set_spec_with_raw(near_zero, None);
+        assert_eq!(state.current().overrides.radius_scale, 0.0);
+        assert_eq!(state.resolved().radii.pill, 0.0);
+        assert_eq!(normalize_radius_scale(f32::NAN), 1.0);
+        assert_eq!(normalize_radius_scale(1.00005), 1.0);
+
+        let (parsed, warnings) =
+            from_json_lenient(r#"{"overrides":{"radius_scale":1e300}}"#).unwrap();
+        assert_eq!(parsed.overrides.radius_scale, 1.0);
+        assert!(
+            warnings.iter().any(|w| w.contains("Invalid number")),
+            "expected invalid-number warning for f32 overflow, got {warnings:?}"
+        );
+        assert!(!state.last_fatal);
+        assert!(state.configure("{bad").is_err());
+        assert!(state.last_fatal);
     }
 
     #[test]

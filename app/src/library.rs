@@ -1229,18 +1229,20 @@ impl Library {
             .filter(|s| s.source != crate::local::SOURCE_ID)
             .count();
         let menu = open.then(|| {
-            div()
-                .id("update-picker-menu")
-                .occlude()
-                .w(u(240.))
-                .max_h(u(320.))
-                .overflow_y_scroll()
-                .p(u(6.))
-                .rounded(u(10.))
-                .border_1()
-                .border_color(rgb(theme::line()))
-                .bg(rgb(theme::surface()))
-                .shadow_lg()
+            let r_m = crate::design::resolved();
+            crate::ui::apply_overlay_rim_stateful(
+                div()
+                    .id("update-picker-menu")
+                    .occlude()
+                    .w(u(240.))
+                    .max_h(u(320.))
+                    .overflow_y_scroll()
+                    .p(u(6.))
+                    .rounded(u(r_m.radii.ctrl))
+                    .bg(rgb(theme::surface()))
+                    .shadow_lg(),
+                &r_m,
+            )
                 .flex()
                 .flex_col()
                 .gap(u(2.))
@@ -1715,7 +1717,9 @@ impl Library {
                         .items_center()
                         .gap(u(10.))
                         .cursor_pointer()
-                        .hover(|st| st.border_color(theme::rim_strong()))
+                        .when(r_d.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                            d.hover(|st| st.border_color(theme::rim_strong()))
+                        })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.dupes_keep.insert(norm_pick.clone(), pick_key.clone());
                             cx.notify();
@@ -1751,13 +1755,15 @@ impl Library {
                         ),
                 );
             }
+            let r_dp = crate::design::resolved();
             cards.push(
-                div()
-                    .p(u(12.))
-                    .rounded(u(10.))
-                    .bg(rgb(theme::surface()))
-                    .border_1()
-                    .border_color(rgb(theme::rule()))
+                crate::ui::apply_surface_rim(
+                    div()
+                        .p(u(12.))
+                        .rounded(u(r_dp.radii.ctrl))
+                        .bg(rgb(theme::surface())),
+                    &r_dp,
+                )
                     .flex()
                     .flex_col()
                     .gap(u(8.))
@@ -1799,19 +1805,21 @@ impl Library {
                     this.dupes_note.clear();
                     cx.notify();
                 }))
-                .child(
-                    div()
-                        .id("dupes-panel")
-                        .w_full()
-                        .max_w(u(780.))
-                        .max_h(u(680.))
-                        .mx(u(24.))
-                        .p(u(20.))
-                        .rounded(u(14.))
-                        .bg(rgb(theme::bg()))
-                        .border_1()
-                        .border_color(rgb(theme::line()))
-                        .shadow_lg()
+                .child({
+                    let r_dp = crate::design::resolved();
+                    crate::ui::apply_overlay_rim_stateful(
+                        div()
+                            .id("dupes-panel")
+                            .w_full()
+                            .max_w(u(780.))
+                            .max_h(u(680.))
+                            .mx(u(24.))
+                            .p(u(20.))
+                            .rounded(u(r_dp.radii.card))
+                            .bg(rgb(theme::bg()))
+                            .shadow_lg(),
+                        &r_dp,
+                    )
                         .flex()
                         .flex_col()
                         .gap(u(12.))
@@ -1888,8 +1896,8 @@ impl Library {
                                     ))
                                 })
                                 .children(cards),
-                        ),
-                )
+                        )
+                })
                 .into_any_element(),
         )
     }
@@ -2697,19 +2705,21 @@ impl Library {
                 .child(current.label(f))
                 .on_click(cx.listener(move |this, _, _, cx| this.set_filter(f, cx)))
         });
-        let panel = div()
-            .id("lib-filter-menu")
-            .max_h(u(465.))
-            .overflow_y_scroll()
-            .mt(u(6.))
-            .w(u(196.))
-            .p(u(6.))
-            .rounded(u(10.))
-            .border_1()
-            .border_color(rgb(theme::line()))
-            .bg(rgb(theme::surface()))
-            .shadow_lg()
-            .occlude()
+        let r_fm = crate::design::resolved();
+        let panel = crate::ui::apply_overlay_rim_stateful(
+            div()
+                .id("lib-filter-menu")
+                .max_h(u(465.))
+                .overflow_y_scroll()
+                .mt(u(6.))
+                .w(u(196.))
+                .p(u(6.))
+                .rounded(u(r_fm.radii.ctrl))
+                .bg(rgb(theme::surface()))
+                .shadow_lg()
+                .occlude(),
+            &r_fm,
+        )
             .child(
                 div()
                     .px(u(6.))
@@ -2893,17 +2903,19 @@ impl Library {
                 .child(sort.label())
                 .on_click(cx.listener(move |this, _, _, cx| this.set_sort(sort, cx)))
         });
-        let panel = div()
-            .id("sort-menu")
-            .mt(u(6.))
-            .w(u(156.))
-            .p(u(5.))
-            .rounded(u(10.))
-            .border_1()
-            .border_color(rgb(theme::line()))
-            .bg(rgb(theme::surface()))
-            .shadow_lg()
-            .occlude()
+        let r_sm = crate::design::resolved();
+        let panel = crate::ui::apply_overlay_rim_stateful(
+            div()
+                .id("sort-menu")
+                .mt(u(6.))
+                .w(u(156.))
+                .p(u(5.))
+                .rounded(u(r_sm.radii.ctrl))
+                .bg(rgb(theme::surface()))
+                .shadow_lg()
+                .occlude(),
+            &r_sm,
+        )
             .children(items)
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.sort_open = false;
@@ -2923,13 +2935,15 @@ impl Library {
 
     fn display_menu(&self, cx: &mut Context<Self>) -> AnyElement {
         let open = self.display_open;
-        let button = div()
-            .id("display-btn")
-            .h(u(crate::ui::CHIP_H))
-            .px(u(12.))
-            .rounded(u(crate::ui::CHIP_H / 2.))
-            .border_1()
-            .border_color(rgb(theme::line()))
+        let r_db = crate::design::resolved();
+        let button = crate::ui::apply_overlay_rim_stateful(
+            div()
+                .id("display-btn")
+                .h(u(crate::ui::CHIP_H))
+                .px(u(12.))
+                .rounded(u(r_db.radii.pill)),
+            &r_db,
+        )
             .flex()
             .items_center()
             .gap(u(6.))
@@ -2950,19 +2964,21 @@ impl Library {
             let p = self.store.read(cx).prefs();
             (!p.hide_unread_badge, p.show_lang_badge, p.show_status_badge, p.show_source_badge, p.download_badge)
         };
-        let panel = div()
-            .id("display-menu")
-            .mt(u(4.))
-            .w(u(268.))
-            .max_h(u(382.))
-            .overflow_y_scroll()
-            .p(u(10.))
-            .rounded(u(10.))
-            .border_1()
-            .border_color(rgb(theme::line()))
-            .bg(rgb(theme::surface()))
-            .shadow_lg()
-            .occlude()
+        let r_dm = crate::design::resolved();
+        let panel = crate::ui::apply_overlay_rim_stateful(
+            div()
+                .id("display-menu")
+                .mt(u(4.))
+                .w(u(268.))
+                .max_h(u(382.))
+                .overflow_y_scroll()
+                .p(u(10.))
+                .rounded(u(r_dm.radii.ctrl))
+                .bg(rgb(theme::surface()))
+                .shadow_lg()
+                .occlude(),
+            &r_dm,
+        )
             .flex()
             .flex_col()
             .gap(u(4.))
@@ -3067,21 +3083,23 @@ impl Library {
                     .child(c.name)
                     .on_click(cx.listener(move |this, _, _, cx| this.bulk_toggle_category(id, cx)))
             });
-            div()
-                .id("bulk-cat-panel")
-                .occlude()
-                .absolute()
-                .bottom(u(54.))
-                .left(u(160.))
-                .w(u(220.))
-                .max_h(u(280.))
-                .overflow_y_scroll()
-                .p(u(5.))
-                .rounded(u(10.))
-                .border_1()
-                .border_color(rgb(theme::line()))
-                .bg(rgb(theme::surface()))
-                .shadow_lg()
+            let r_bc = crate::design::resolved();
+            crate::ui::apply_overlay_rim_stateful(
+                div()
+                    .id("bulk-cat-panel")
+                    .occlude()
+                    .absolute()
+                    .bottom(u(54.))
+                    .left(u(160.))
+                    .w(u(220.))
+                    .max_h(u(280.))
+                    .overflow_y_scroll()
+                    .p(u(5.))
+                    .rounded(u(r_bc.radii.ctrl))
+                    .bg(rgb(theme::surface()))
+                    .shadow_lg(),
+                &r_bc,
+            )
                 .children(rows)
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                     this.bulk_cat_open = false;
@@ -3364,7 +3382,7 @@ impl Library {
                     (r.max_accent_border_alpha * 255.).round() as u8,
                 ))
             })
-            .when(selected && !r.allows_colored_outer_ring, |d| {
+            .when(selected && !r.allows_colored_outer_ring && r.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
                 d.border_1().border_color(theme::rim_strong())
             })
             .child(card_cover(base_cover, st.read_fraction, st.caught_up, display == Display::Cover, show_source && (cover_badge > 0 || on_disk > 0)))
@@ -3629,7 +3647,7 @@ impl Library {
                             .flex_none()
                             .px(u(9.))
                             .py(u(3.))
-                            .rounded(u(10.))
+                            .rounded(u(crate::design::resolved().inline_count_pill_radius))
                             .bg(rgb(if fresh_n > 0 { theme::accent() } else { theme::hover() }))
                             .font_family(crate::fonts::mono())
                             .text_size(u(11.))
@@ -3657,18 +3675,22 @@ impl Library {
         let title = s.title().to_string();
         let src_name = s.source_name.clone();
         let banner_h = (w * 0.56).clamp(130., 210.);
-        div()
-            .id(("pdrop", i))
-            .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(si, ev.position, cx)))
-            .flex()
-            .flex_col()
-            .rounded(u(12.))
-            .overflow_hidden()
-            .border_1()
-            .border_color(rgb(theme::rule()))
-            .bg(rgb(theme::surface()))
+        let r_pd = crate::design::resolved();
+        crate::ui::apply_overlay_rim_stateful(
+            div()
+                .id(("pdrop", i))
+                .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(si, ev.position, cx)))
+                .flex()
+                .flex_col()
+                .rounded(u(r_pd.radii.card))
+                .overflow_hidden()
+                .bg(rgb(theme::surface())),
+            &r_pd,
+        )
             .cursor_pointer()
-            .hover(|d| d.border_color(rgb(theme::line())))
+            .when(r_pd.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                d.hover(|st| st.border_color(theme::rim_strong()))
+            })
             .when(fresh.is_empty(), |d| d.opacity(0.68))
             .child(
                 div()
@@ -3933,7 +3955,7 @@ fn card_cover(cover: AnyElement, read: Option<f32>, caught_up: bool, minimal: bo
                         .flex()
                         .items_center()
                         .bg(pill_bg)
-                        .when(caught_up, |b| b.border_1().border_color(theme::rim()))
+                        .when(caught_up && r.edge_style != crate::design::EdgeStyle::SolidFill, |b| b.border_1().border_color(theme::rim()))
                         .font_family(crate::fonts::mono())
                         .text_size(u(9.5))
                         .text_color(rgb(pill_fg))
@@ -4377,16 +4399,18 @@ impl Render for Library {
                     this.pin_err.clear();
                     cx.notify();
                 }))
-                .child(
-                    div()
-                        .id("pin-dialog")
-                        .w(u(340.))
-                        .p(u(20.))
-                        .rounded(u(12.))
-                        .bg(rgb(theme::surface()))
-                        .border_1()
-                        .border_color(rgb(theme::line()))
-                        .shadow_lg()
+                .child({
+                    let r_pd = crate::design::resolved();
+                    crate::ui::apply_overlay_rim_stateful(
+                        div()
+                            .id("pin-dialog")
+                            .w(u(340.))
+                            .p(u(20.))
+                            .rounded(u(r_pd.radii.card))
+                            .bg(rgb(theme::surface()))
+                            .shadow_lg(),
+                        &r_pd,
+                    )
                         .flex()
                         .flex_col()
                         .gap(u(12.))
@@ -4412,8 +4436,8 @@ impl Render for Library {
                                     cx.notify();
                                 })))
                                 .child(crate::ui::action_button_compact("pin-unlock", "Unlock", crate::ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| this.submit_pin(cx)))),
-                        ),
-                )
+                        )
+                })
         });
         let smart_modal = self.smart_open.then(|| {
             let existing = self.store.read(cx).prefs().library_options.dynamic_categories.clone();
@@ -4430,16 +4454,18 @@ impl Render for Library {
                     this.smart_open = false;
                     cx.notify();
                 }))
-                .child(
-                    div()
-                        .id("smart-dialog")
-                        .w(u(420.))
-                        .p(u(20.))
-                        .rounded(u(12.))
-                        .bg(rgb(theme::surface()))
-                        .border_1()
-                        .border_color(rgb(theme::line()))
-                        .shadow_lg()
+                .child({
+                    let r_sd = crate::design::resolved();
+                    crate::ui::apply_overlay_rim_stateful(
+                        div()
+                            .id("smart-dialog")
+                            .w(u(420.))
+                            .p(u(20.))
+                            .rounded(u(r_sd.radii.card))
+                            .bg(rgb(theme::surface()))
+                            .shadow_lg(),
+                        &r_sd,
+                    )
                         .flex()
                         .flex_col()
                         .gap(u(10.))
@@ -4534,8 +4560,8 @@ impl Render for Library {
                                     this.relayout = true;
                                     cx.notify();
                                 }))),
-                        ),
-                )
+                        )
+                })
         });
         let this = cx.entity();
         div()

@@ -402,52 +402,60 @@ impl Root {
                 let on = browsing && current.as_deref() == Some(s.id.as_str());
                 let initial = s.name.chars().next().unwrap_or('?').to_uppercase().to_string();
                 let short = match (narrow, icon) {
-                    (true, icon) => div()
-                        .flex_none()
-                        .size(u(24.))
-                        .rounded(u(12.))
-                        .overflow_hidden()
-                        .border_1()
-                        .border_color(if on && design::resolved().allows_colored_outer_ring {
-                            theme::with_alpha(
-                                theme::accent(),
-                                (design::resolved().max_accent_border_alpha * 255.).round() as u8,
-                            )
-                        } else if on {
-                            theme::rim_strong()
-                        } else {
-                            rgb(theme::line())
-                        })
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(u(11.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(if on { theme::text() } else { theme::muted() }))
-                        .map(|d| match icon {
-                            Some(image) => d.child(gpui::img(image).size_full().object_fit(gpui::ObjectFit::Cover)),
-                            None => d.child(initial),
-                        })
-                        .into_any_element(),
-                    (false, Some(image)) => div()
-                        .flex_none()
-                        .size(u(18.))
-                        .rounded(u(4.))
-                        .overflow_hidden()
-                        .border_1()
-                        .border_color(if on && design::resolved().allows_colored_outer_ring {
-                            theme::with_alpha(
-                                theme::accent(),
-                                (design::resolved().max_accent_border_alpha * 255.).round() as u8,
-                            )
-                        } else if on {
-                            theme::rim_strong()
-                        } else {
-                            rgb(theme::line())
-                        })
-                        .child(gpui::img(image).size_full().object_fit(gpui::ObjectFit::Cover))
-                        .into_any_element(),
-                    (false, None) => div().flex_none().size(u(6.)).rounded(u(3.)).bg(rgb(if on { theme::accent() } else { theme::line() })).into_any_element(),
+                    (true, icon) => {
+                        let r_d = design::resolved();
+                        div()
+                            .flex_none()
+                            .size(u(24.))
+                            .rounded(u(r_d.radii.pill))
+                            .overflow_hidden()
+                            .when(r_d.edge_style != design::EdgeStyle::SolidFill, |d| {
+                                d.border_1().border_color(if on && r_d.allows_colored_outer_ring {
+                                    theme::with_alpha(
+                                        theme::accent(),
+                                        (r_d.max_accent_border_alpha * 255.).round() as u8,
+                                    )
+                                } else if on {
+                                    theme::rim_strong()
+                                } else {
+                                    rgb(theme::line())
+                                })
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(u(11.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(if on { theme::text() } else { theme::muted() }))
+                            .map(|d| match icon {
+                                Some(image) => d.child(gpui::img(image).size_full().object_fit(gpui::ObjectFit::Cover)),
+                                None => d.child(initial),
+                            })
+                            .into_any_element()
+                    }
+                    (false, Some(image)) => {
+                        let r_d = design::resolved();
+                        div()
+                            .flex_none()
+                            .size(u(18.))
+                            .rounded(u(r_d.radii.badge))
+                            .overflow_hidden()
+                            .when(r_d.edge_style != design::EdgeStyle::SolidFill, |d| {
+                                d.border_1().border_color(if on && r_d.allows_colored_outer_ring {
+                                    theme::with_alpha(
+                                        theme::accent(),
+                                        (r_d.max_accent_border_alpha * 255.).round() as u8,
+                                    )
+                                } else if on {
+                                    theme::rim_strong()
+                                } else {
+                                    rgb(theme::line())
+                                })
+                            })
+                            .child(gpui::img(image).size_full().object_fit(gpui::ObjectFit::Cover))
+                            .into_any_element()
+                    }
+                    (false, None) => div().flex_none().size(u(6.)).rounded(u(design::resolved().radii.pill)).bg(rgb(if on { theme::accent() } else { theme::line() })).into_any_element(),
                 };
                 let name = if s.lang.is_empty() || s.lang == "all" || s.lang == "en" || s.lang == "local" { s.name.clone() } else { format!("{} · {}", s.name, s.lang) };
                 let id = s.id.clone();
@@ -523,15 +531,17 @@ impl Root {
             }
         };
 
-        let search = div()
-            .id("side-search")
-            .flex_none()
-            .h(u(34.))
-            .px(u(10.))
-            .rounded(u(8.))
-            .border_1()
-            .border_color(rgb(theme::line()))
-            .bg(rgb(theme::surface()))
+        let r_search = design::resolved();
+        let search = ui::apply_overlay_rim_stateful(
+            div()
+                .id("side-search")
+                .flex_none()
+                .h(u(34.))
+                .px(u(10.))
+                .rounded(u(r_search.radii.ctrl))
+                .bg(rgb(theme::surface())),
+            &r_search,
+        )
             .flex()
             .items_center()
             .gap(u(8.))

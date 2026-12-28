@@ -1750,6 +1750,9 @@ impl Root {
         let sub = cx.subscribe_in(&view, window, |this, view, ev: &MangaEvent, window, cx| match ev {
             MangaEvent::Back => this.close_manga(cx),
             MangaEvent::ToggleExpand => {
+                if !design::resolved().series_panel_supports_expand {
+                    return;
+                }
                 this.panel_expanded = !this.panel_expanded;
                 let exp = this.panel_expanded;
                 view.update(cx, |m, cx| {
@@ -2015,26 +2018,28 @@ impl Root {
                                 .on_click(cx.listener(|this, _, window, cx| this.show(Tab::Extensions, window, cx))),
                         )
                     })
-                    .child(
-                        div()
-                            .id("browse-global-search")
-                            .h(u(ui::CTRL_H))
-                            .px(u(14.))
-                            .rounded(u(ui::CTRL_H / 2.))
-                            .border_1()
-                            .border_color(rgb(theme::line()))
-                            .bg(rgb(theme::surface()))
-                            .flex()
-                            .items_center()
-                            .gap(u(8.))
-                            .cursor_pointer()
-                            .text_size(u(13.))
-                            .text_color(rgb(theme::muted()))
-                            .hover(|s| s.bg(rgb(theme::hover())).text_color(rgb(theme::text())))
-                            .child(search_icon())
-                            .child("Search all sources…")
-                            .on_click(cx.listener(|this, _, window, cx| this.show(Tab::Search, window, cx))),
-                    ),
+                    .child({
+                        let d_spec = design::resolved();
+                        ui::apply_overlay_rim_stateful(
+                            div()
+                                .id("browse-global-search")
+                                .h(u(ui::CTRL_H))
+                                .px(u(14.))
+                                .rounded(u(d_spec.radii.pill))
+                                .bg(rgb(theme::surface()))
+                                .flex()
+                                .items_center()
+                                .gap(u(8.))
+                                .cursor_pointer()
+                                .text_size(u(13.))
+                                .text_color(rgb(theme::muted()))
+                                .hover(|s| s.bg(rgb(theme::hover())).text_color(rgb(theme::text())))
+                                .child(search_icon())
+                                .child("Search all sources…")
+                                .on_click(cx.listener(|this, _, window, cx| this.show(Tab::Search, window, cx))),
+                            &d_spec,
+                        )
+                    }),
             )
             .child(div().flex_1().min_h_0().child(body))
             .into_any_element()
@@ -2232,10 +2237,15 @@ impl Root {
         let open = self.manga.is_some();
         let view = self.manga.as_ref().map(|(m, _)| m.clone()).or_else(|| self.closing.clone()).filter(|_| self.migrate.is_none());
         let d_spec = design::resolved();
-        if !d_spec.series_panel_supports_expand && !d_spec.series_panel_always_expanded && self.panel_expanded {
+        if !d_spec.series_panel_supports_expand && self.panel_expanded {
             self.panel_expanded = false;
             if let Some((m, _)) = &self.manga {
-                m.update(cx, |mv, _| mv.expanded = false);
+                m.update(cx, |mv, cx| {
+                    if mv.expanded {
+                        mv.expanded = false;
+                        cx.notify();
+                    }
+                });
             }
         }
         let vp_w = f32::from(titlebar::viewport(window).width) / zoom().max(0.5);
@@ -2246,7 +2256,12 @@ impl Root {
         let target_w = if is_expanded {
             full_panel_w
         } else {
-            self.panel_width.unwrap_or(d_spec.series_panel_base_width).clamp(360., full_panel_w.max(360.))
+            let base_w = if d_spec.series_panel_supports_resize {
+                self.panel_width.unwrap_or(d_spec.series_panel_base_width)
+            } else {
+                d_spec.series_panel_base_width
+            };
+            base_w.clamp(360., full_panel_w).min(full_panel_w)
         };
         let panel = view.map(|view| {
             let (from, to) = if open { (0., target_w) } else { (target_w, 0.) };
@@ -2436,7 +2451,7 @@ impl Root {
                                 .child(
                                     div()
                                         .size(u(7.))
-                                        .rounded(u(4.))
+                                        .rounded(u(d_spec.radii.pill))
                                         .bg(rgb(theme::accent())),
                                 )
                                 .child(
@@ -2451,7 +2466,7 @@ impl Root {
                                     div()
                                         .id("global-update-stop")
                                         .size(u(20.))
-                                        .rounded(u(10.))
+                                        .rounded(u(d_spec.radii.pill))
                                         .flex()
                                         .items_center()
                                         .justify_center()
@@ -2557,9 +2572,9 @@ impl Root {
                                                 let filled = i < pin_len;
                                                 div()
                                                     .size(u(9.))
-                                                    .rounded_full()
+                                                    .rounded(u(d.radii.pill))
                                                     .bg(rgb(if filled { theme::accent() } else { theme::surface() }))
-                                                    .when(!filled, |dot| dot.border_1().border_color(theme::rim_strong()))
+                                                    .when(!filled && d.edge_style != design::EdgeStyle::SolidFill, |dot| dot.border_1().border_color(theme::rim_strong()))
                                             })),
                                     )
                                 }),
@@ -2609,7 +2624,7 @@ impl Root {
                                     .gap(u(8.))
                                     .text_size(u(12.5))
                                     .text_color(rgb(if self.lock_busy { theme::muted() } else { theme::danger_text() }))
-                                    .child(div().flex_none().size(u(6.)).rounded_full().bg(rgb(status_dot)))
+                                    .child(div().flex_none().size(u(6.)).rounded(u(d.radii.pill)).bg(rgb(status_dot)))
                                     .child(div().flex_1().min_w_0().text_center().child(self.lock_err.clone())),
                             )
                         })
@@ -2676,6 +2691,14 @@ impl Root {
                                 .child(
                                     ui::filter_chip_compact("lock-stealth", if stealth { "Stealth on" } else { "Stealth" }, stealth)
                                         .on_click(cx.listener(move |this, _, _, cx| {
+                                            if design::last_fatal() {
+                                                this.toast = Some((
+                                                    "Design JSON has errors — fix or reset it in Settings → Design Studio first.".into(),
+                                                    true,
+                                                    this.toast.as_ref().map_or(1, |t| t.2.wrapping_add(1)),
+                                                ));
+                                                return cx.notify();
+                                            }
                                             let mut spec = (*design::current()).clone();
                                             if stealth {
                                                 spec.overrides.app_lock_stealth = false;
@@ -2685,7 +2708,7 @@ impl Root {
                                             } else {
                                                 spec.overrides.app_lock_stealth = true;
                                             }
-                                            this.store.update(cx, |s, cx| s.set_design_spec(spec, false, cx));
+                                            this.store.update(cx, |s, cx| s.set_design_spec(spec, true, cx));
                                             cx.refresh_windows();
                                         })),
                                 ),

@@ -685,6 +685,10 @@ impl Store {
         preserve_preset_id: bool,
         cx: &mut Context<Self>,
     ) {
+        spec.version = crate::design::SCHEMA_VERSION;
+        spec.overrides.radius_scale =
+            crate::design::normalize_radius_scale(spec.overrides.radius_scale);
+        spec.preset_id = crate::design::sanitize_preset_id(&spec.preset_id);
         let customized = spec.customized_count();
         if customized == 0 {
             spec.preset_id = crate::design::DEFAULT_PRESET_ID.to_string();

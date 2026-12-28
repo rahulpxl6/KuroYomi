@@ -38,9 +38,8 @@ pub const R_CARD: f32 = 12.;
 #[allow(dead_code)]
 pub const R_PILL: f32 = 999.;
 
-/// Legacy radius constants retained for screens migrating in `L5.1.3b`.
+/// Legacy radius constant retained for screens migrating in `L5.1.3b`.
 pub const CARD_RADIUS: f32 = R_CARD;
-pub const ROW_RADIUS: f32 = 10.;
 
 /// Shared control heights and confirm timer.
 pub const CTRL_H: f32 = 34.;
@@ -180,9 +179,27 @@ pub fn segmented_style(d: &ResolvedDesign) -> SegmentedStyle {
     }
 }
 
+/// Returns the crisp `1px` inset top specular catchlight used by `V6 TopSpecular` (zero layout shift).
+pub fn top_specular_bar(r: &ResolvedDesign, is_light: bool) -> Div {
+    let inset = if r.radius_scale == 0.0 { 0. } else { 8. };
+    let color = theme::with_alpha(0xFFFFFF, if is_light { 0xCC } else { 0x32 });
+    div()
+        .absolute()
+        .top_0()
+        .left(u(inset))
+        .right(u(inset))
+        .h(gpui::px(1.))
+        .bg(color)
+}
+
 /// Applies the edge-style hairline for neutral structural containers (never opaque colored curves in `V1`–`V4`).
 pub fn apply_surface_rim(d: Div, r: &ResolvedDesign) -> Div {
-    apply_overlay_rim_stateful(d, r)
+    let d = apply_overlay_rim_stateful(d, r);
+    if r.edge_style == EdgeStyle::TopSpecular {
+        d.relative().child(top_specular_bar(r, theme::is_light()))
+    } else {
+        d
+    }
 }
 
 /// Applies the edge-style hairline for stateful overlays (`modal_shell`, `drawer_shell`, `toast`, `tooltip_box`).
@@ -196,7 +213,8 @@ pub fn apply_overlay_rim_stateful<E: Styled>(el: E, r: &ResolvedDesign) -> E {
             theme::accent(),
             (r.max_accent_border_alpha * 255.).round() as u8,
         )),
-        EdgeStyle::TopSpecular => el.border_1().border_color(theme::rim_strong()).border_t_2(),
+        // Neutral `rim_strong()` outer rim without shifting height by 1px; `apply_surface_rim` adds the inner top catchlight.
+        EdgeStyle::TopSpecular => el.border_1().border_color(theme::rim_strong()),
     }
 }
 
@@ -500,7 +518,7 @@ pub fn badge_count(text: impl Into<SharedString>, accent: bool) -> Div {
 pub fn status_pill(label: impl Into<SharedString>, tone: StatusTone) -> Div {
     let r = design::resolved();
     let (bg, fg) = match tone {
-        StatusTone::Neutral => (theme::with_alpha(theme::text(), 0x14), theme::muted()),
+        StatusTone::Neutral => (theme::with_alpha(theme::text(), 0x14), theme::body()),
         StatusTone::Accent => (rgb(theme::wash()), theme::accent_text()),
         StatusTone::Ok => (rgb(theme::success_wash()), theme::success()),
         StatusTone::Warn => (rgb(theme::warning_wash()), theme::warning()),
@@ -785,10 +803,11 @@ pub fn extension_row_shell(has_update: bool, r: &ResolvedDesign) -> Div {
 
 /// Tiny `6px` online/error health indicator dot (`#20 D`).
 pub fn health_dot(ok: bool) -> Div {
+    let r = design::resolved();
     div()
         .flex_none()
         .size(u(6.))
-        .rounded_full()
+        .rounded(u(r.radii.pill))
         .bg(rgb(if ok { theme::success() } else { theme::danger() }))
 }
 
@@ -1017,11 +1036,7 @@ fn chip_sized(
         .when(!on, |d| {
             d.text_color(rgb(theme::muted()))
                 .when(r.edge_style != EdgeStyle::SolidFill, |d| {
-                    d.border_1().border_color(if r.edge_style == EdgeStyle::NeutralHairline {
-                        rgb(theme::line())
-                    } else {
-                        theme::rim()
-                    })
+                    d.border_1().border_color(control_border_color(&r))
                 })
                 .hover(|s| s.bg(rgb(theme::hover())).text_color(rgb(theme::text())))
         })
@@ -1140,7 +1155,7 @@ pub fn toggle_switch(id: impl Into<ElementId>, on: bool, label: Option<SharedStr
         .flex_none()
         .w(u(tw))
         .h(u(th))
-        .rounded_full()
+        .rounded(u(r.radii.pill))
         .flex()
         .items_center()
         .when(on, |d| d.p(u(3.)).justify_end().bg(rgb(theme::accent())))
@@ -1153,6 +1168,8 @@ pub fn toggle_switch(id: impl Into<ElementId>, on: bool, label: Option<SharedStr
                 .when(!solid, |d| {
                     d.border_1().border_color(if r.edge_style == EdgeStyle::NeutralHairline {
                         rgb(theme::line())
+                    } else if r.allows_colored_outer_ring {
+                        control_border_color(&r)
                     } else {
                         theme::rim_strong()
                     })
@@ -1161,7 +1178,7 @@ pub fn toggle_switch(id: impl Into<ElementId>, on: bool, label: Option<SharedStr
         .child(
             div()
                 .size(u(knob))
-                .rounded_full()
+                .rounded(u(r.radii.pill))
                 .bg(rgb(if on { theme::on(theme::accent()) } else { theme::muted() }))
                 .flex()
                 .items_center()
@@ -1234,6 +1251,8 @@ pub fn checkbox(on: bool, state: ControlState) -> Div {
                 .when(r.edge_style != EdgeStyle::SolidFill, |d| {
                     d.border_1().border_color(if r.edge_style == EdgeStyle::NeutralHairline {
                         rgb(theme::line())
+                    } else if r.allows_colored_outer_ring {
+                        control_border_color(&r)
                     } else {
                         theme::rim_strong()
                     })
@@ -1249,7 +1268,7 @@ pub fn radio(on: bool, state: ControlState) -> Div {
     let base = div()
         .flex_none()
         .size(u(16.))
-        .rounded_full()
+        .rounded(u(r.radii.pill))
         .flex()
         .items_center()
         .justify_center()
@@ -1261,13 +1280,15 @@ pub fn radio(on: bool, state: ControlState) -> Div {
                         (r.max_accent_border_alpha * 255.).round() as u8,
                     ))
                 })
-                .child(div().size(u(8.)).rounded_full().bg(rgb(theme::accent())))
+                .child(div().size(u(8.)).rounded(u(r.radii.pill)).bg(rgb(theme::accent())))
         })
         .when(!on, |d| {
             d.bg(rgb(theme::surface()))
                 .when(r.edge_style != EdgeStyle::SolidFill, |d| {
                     d.border_1().border_color(if r.edge_style == EdgeStyle::NeutralHairline {
                         rgb(theme::line())
+                    } else if r.allows_colored_outer_ring {
+                        control_border_color(&r)
                     } else {
                         theme::rim_strong()
                     })

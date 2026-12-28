@@ -436,13 +436,18 @@ impl Render for Banner {
             .gap(u(14.))
             .flex()
             .items_center()
-            .rounded(u(20.))
+            .rounded(u(crate::design::resolved().radii.pill))
             .bg(rgb(theme::surface()))
-            .border_1()
-            .border_color(rgb(theme::line()))
+            .when(crate::design::resolved().edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                d.border_1().border_color(if crate::design::resolved().edge_style == crate::design::EdgeStyle::NeutralHairline {
+                    rgb(theme::line())
+                } else {
+                    theme::rim()
+                })
+            })
             .text_size(u(13.))
             .text_color(rgb(theme::muted()))
-            .child(div().size(u(8.)).rounded_full().bg(rgb(theme::accent())))
+            .child(div().size(u(8.)).rounded(u(crate::design::resolved().radii.pill)).bg(rgb(theme::accent())))
             .child(div().flex().gap(u(4.)).child(crate::ui::APP_NAME).child(div().font_weight(FontWeight::MEDIUM).text_color(rgb(theme::text())).child(version.clone())).child("is available"))
             .child(
                 div()

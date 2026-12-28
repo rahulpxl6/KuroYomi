@@ -1713,7 +1713,7 @@ pub fn mark_in_library(cover: AnyElement, in_library: bool) -> AnyElement {
     div()
         .relative()
         .child(cover)
-        .child(div().absolute().inset_0().rounded(u(4.)).bg(gpui::rgba(0x00000066)))
+        .child(div().absolute().inset_0().rounded(u(crate::design::resolved().radii.badge)).bg(gpui::rgba(0x00000066)))
         .child(in_library_badge())
         .into_any_element()
 }
@@ -1725,7 +1725,7 @@ pub fn cover_with_downloads(image: Option<Arc<RenderImage>>, title: &str, w: f32
         .flex_none()
         .w(u(w))
         .h(u(h))
-        .rounded(u(4.))
+        .rounded(u(crate::design::resolved().radii.badge))
         .overflow_hidden()
         .bg(rgb(theme::surface()))
         .map(|d| match image {
