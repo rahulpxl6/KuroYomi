@@ -592,9 +592,17 @@ pub fn apply_row_rail(el: Stateful<Div>, rail: RowRail, r: &ResolvedDesign) -> S
                 .left_0()
                 .top_0()
                 .bottom_0()
-                .w(gpui::px(2.))
+                .w(u(2.))
                 .bg(color),
         )
+}
+
+/// Cover art width inside `series_card_frame`, matching its density-scaled padding and `Variant::D` border.
+pub fn series_card_cover_w(card_w: f32, r: &ResolvedDesign) -> f32 {
+    let framed = matches!(r.families.cards, Variant::B | Variant::D);
+    let pad = if framed { (6. * r.density_pad_scale).round() } else { 0. };
+    let border = if r.families.cards == Variant::D && r.edge_style != EdgeStyle::SolidFill { 2. } else { 0. };
+    (card_w - 2. * pad - border).max(40.)
 }
 
 /// Framed `#10 D` series cover card container (`B` borderless tonal frame, `D` rimmed frame, unframed for `Current`/`A`/`C`).
@@ -603,12 +611,13 @@ pub fn series_card_frame(id: impl Into<ElementId>, r: &ResolvedDesign) -> Statef
     let gap = (6. * r.density_pad_scale).round();
     let base = div().id(id).flex().flex_col();
     match r.families.cards {
-        Variant::D => apply_overlay_rim_stateful(
+        Variant::D => apply_surface_rim(
             base.p(u(pad))
                 .rounded(u(r.radii.card))
                 .bg(rgb(theme::surface()))
                 .gap(u(gap)),
             r,
+            r.radii.card,
         ),
         Variant::B => base
             .p(u(pad))
@@ -623,7 +632,7 @@ pub fn series_card_frame(id: impl Into<ElementId>, r: &ResolvedDesign) -> Statef
 pub fn continue_card_frame(id: impl Into<ElementId>, r: &ResolvedDesign) -> Stateful<Div> {
     let pad = (10. * r.density_pad_scale).round();
     let gap = (12. * r.density_pad_scale).round();
-    apply_overlay_rim_stateful(
+    apply_surface_rim(
         div()
             .id(id)
             .flex_none()
@@ -634,6 +643,7 @@ pub fn continue_card_frame(id: impl Into<ElementId>, r: &ResolvedDesign) -> Stat
             .rounded(u(r.radii.card))
             .bg(rgb(theme::surface())),
         r,
+        r.radii.card,
     )
 }
 

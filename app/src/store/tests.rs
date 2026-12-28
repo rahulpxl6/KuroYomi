@@ -428,7 +428,7 @@ use super::history::{clear_all_progress, clear_progress_for, restore_progress_en
         list.extend(s.chapters.iter().cloned());
         s.chapters = Arc::new(list);
         s.hidden_scanlators.push("C".into());
-        assert_eq!(s.stats(), Stats { unread: 1, not_read: 1, caught_up: false, read_fraction: None });
+        assert_eq!(s.stats(), Stats { unread: 1, not_read: 1, total_chapters: 3, caught_up: false, read_fraction: None });
         assert_eq!(s.unread(), 1);
         assert_eq!(s.visible().len(), 2);
 
@@ -446,13 +446,13 @@ use super::history::{clear_all_progress, clear_progress_for, restore_progress_en
         s.hidden_scanlators = vec!["B".into()];
         s.scanlators_chosen = true;
         s.mark(&["/a1".into(), "/a3".into()], true);
-        assert_eq!(s.stats(), Stats { unread: 0, not_read: 0, caught_up: true, read_fraction: None });
+        assert_eq!(s.stats(), Stats { unread: 0, not_read: 0, total_chapters: 2, caught_up: true, read_fraction: None });
 
         // A newer one still counts
         let mut list = vec![ch("/b4", "B", 4.)];
         list.extend(s.chapters.iter().cloned());
         s.chapters = Arc::new(list);
-        assert_eq!(s.stats(), Stats { unread: 1, not_read: 1, caught_up: false, read_fraction: None });
+        assert_eq!(s.stats(), Stats { unread: 1, not_read: 1, total_chapters: 3, caught_up: false, read_fraction: None });
     }
 
     #[test]
@@ -462,7 +462,7 @@ use super::history::{clear_all_progress, clear_progress_for, restore_progress_en
         s.chapters = Arc::new(vec![ch("/b16", "B", 16.), ch("/a16", "A", 16.), ch("/b15", "B", 15.), ch("/a15", "A", 15.)]);
         s.scanlators_chosen = true;
         s.mark(&["/a15".into(), "/a16".into()], true);
-        let done = Stats { unread: 0, not_read: 0, caught_up: true, read_fraction: None };
+        let done = Stats { unread: 0, not_read: 0, total_chapters: 2, caught_up: true, read_fraction: None };
         // Both shown, then only the one that wasn't read, then only the one that was
         for hidden in [vec![], vec!["A".to_string()], vec!["B".to_string()]] {
             s.hidden_scanlators = hidden;
@@ -474,7 +474,7 @@ use super::history::{clear_all_progress, clear_progress_for, restore_progress_en
         list.extend(s.chapters.iter().cloned());
         s.chapters = Arc::new(list);
         s.hidden_scanlators.clear();
-        assert_eq!(s.stats(), Stats { unread: 1, not_read: 1, caught_up: false, read_fraction: None });
+        assert_eq!(s.stats(), Stats { unread: 1, not_read: 1, total_chapters: 3, caught_up: false, read_fraction: None });
 
         // Two parts from one group share a number, and each needs reading
         s.hidden_scanlators.clear();
@@ -496,6 +496,7 @@ use super::history::{clear_all_progress, clear_progress_for, restore_progress_en
                 Stats {
                     unread: copy.unread(),
                     not_read: copy.read_flags(&copy.chapters).iter().filter(|r| !**r).count(),
+                    total_chapters: copy.chapters.len(),
                     caught_up: copy.caught_up(),
                     read_fraction: copy.read_fraction(),
                 }

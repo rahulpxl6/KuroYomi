@@ -185,8 +185,16 @@ impl Store {
             return vec![];
         }
         let excluded = self.data.prefs.auto_delete_excluded_cats.clone();
+        let active: std::collections::HashSet<(String, String)> = self
+            .data
+            .series
+            .iter()
+            .filter(|s| s.in_library)
+            .map(|s| (s.source.clone(), s.url().to_string()))
+            .collect();
         removed
             .into_iter()
+            .filter(|s| !active.contains(&(s.source.clone(), s.url().to_string())))
             .filter(|s| excluded.is_empty() || !s.categories.iter().any(|c| excluded.contains(c)))
             .map(|s| (s.source.clone(), s.source_name.clone(), s.title().to_string()))
             .collect()

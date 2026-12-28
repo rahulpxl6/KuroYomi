@@ -132,7 +132,8 @@ impl Store {
 
     pub fn rename_category(&mut self, id: i64, name: &str, cx: &mut Context<Self>) -> bool {
         let name = name.trim();
-        if name.is_empty() || self.data.categories.iter().any(|c| c.id != id && c.name.eq_ignore_ascii_case(name)) {
+        let lower = name.to_lowercase();
+        if name.is_empty() || self.data.categories.iter().any(|c| c.id != id && c.name.to_lowercase() == lower) {
             return false;
         }
         let Some(c) = self.data.categories.iter_mut().find(|c| c.id == id) else { return false };

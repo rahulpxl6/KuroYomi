@@ -70,7 +70,7 @@ fn family_wiring_status(family: Family) -> WiringStatus {
 fn partial_live_note(family: Family) -> Option<&'static str> {
     match family {
         Family::Sidebar => Some("Changes active item style, soft counter badge in Auto mode, and row height. Collapsed rail width stays slim for now."),
-        Family::Cards => Some("Switches between framed and unframed cards on Library, History, and Saved. Scrim overlay arrives later."),
+        Family::Cards => Some("All card styles (including Overlay Title scrim) are live on Library. History and Saved currently switch framed/unframed."),
         Family::SeriesPanel => Some("Changes side-rail resize and expand behavior. Text-first compact mode arrives later."),
         Family::Rows => Some("Turns the left status edge on or off. Individual row cards arrive later."),
         Family::Stats => Some("Switches KPI layout between boxed, divider, and compact pill strip."),
@@ -168,9 +168,9 @@ fn variant_meta(family: Family, variant: Variant) -> (&'static str, &'static str
 
         // 10 Cards
         (Family::Cards, Variant::Current) => ("Clean Poster", "Unframed cover art with corner badges."),
-        (Family::Cards, Variant::A) => ("Clean Poster (Alt)", "Unframed cover art (progress bar behaves the same across styles)."),
+        (Family::Cards, Variant::A) => ("Clean Poster (Divider)", "Unframed cover art with a hairline-divider footer row."),
         (Family::Cards, Variant::B) => ("Framed Card", "Soft card frame wrapping cover art and metadata."),
-        (Family::Cards, Variant::C) => ("Overlay Title", "Planned: title resting over a dark bottom gradient."),
+        (Family::Cards, Variant::C) => ("Overlay Title", "Title and metadata resting over a dark bottom gradient on Library."),
         (Family::Cards, Variant::D) => ("Framed + Badges", "Soft card frame with corner badges and progress bar."),
 
         // 11 Updates (upcoming)

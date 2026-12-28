@@ -451,7 +451,7 @@ impl History {
         let w = self.card_w;
         let r = design::resolved();
         let framed = matches!(r.families.cards, design::Variant::B | design::Variant::D);
-        let cover_w = if framed { (w - 12.).max(40.) } else { w };
+        let cover_w = ui::series_card_cover_w(w, &r);
         let picked_card = self.selecting && self.selected.contains(&i);
         let disp_title = self.store.read(cx).display_title(&s.source, s.url(), s.title()).to_string();
         let title_tip = disp_title.clone();

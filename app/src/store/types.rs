@@ -260,6 +260,8 @@ pub struct Stats {
     pub unread: usize,
     /// Every chapter not read yet, new or not.
     pub not_read: usize,
+    /// Deduplicated counted chapter total (matches `not_read` denominator).
+    pub total_chapters: usize,
     pub caught_up: bool,
     pub read_fraction: Option<f32>,
 }
@@ -805,6 +807,7 @@ impl Series {
             return Stats {
                 unread: self.unread_count,
                 not_read,
+                total_chapters: self.chapter_count,
                 caught_up: false,
                 read_fraction: None,
             };
@@ -847,7 +850,7 @@ impl Series {
             };
             ((read_count as f32 + partial) / list.len() as f32).min(1.)
         });
-        Stats { unread, not_read: list.len() - read_count, caught_up, read_fraction }
+        Stats { unread, not_read: list.len() - read_count, total_chapters: list.len(), caught_up, read_fraction }
     }
 
     /// Marks chapters read or unread by hand.

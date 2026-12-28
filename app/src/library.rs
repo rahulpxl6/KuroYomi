@@ -548,6 +548,7 @@ struct ViewKey {
     show_hidden_cats: bool,
     show_dupes: bool,
     smart_query_active: String,
+    dynamic_cats_key: Vec<(i64, String)>,
     tag_sort_key: String,
 }
 
@@ -1061,6 +1062,8 @@ impl Library {
                 self.selected.insert(self.key_of(idx));
             }
             self.last_selected = Some(key);
+            self.bulk_confirm = None;
+            self.bulk_confirm_task = None;
             cx.notify();
             return;
         }
@@ -1068,6 +1071,8 @@ impl Library {
             self.selected.insert(key.clone());
         }
         self.last_selected = Some(key);
+        self.bulk_confirm = None;
+        self.bulk_confirm_task = None;
         cx.notify();
     }
 
@@ -1301,8 +1306,7 @@ impl Library {
     fn toggle_hidden_cats(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
         if self.show_hidden_cats {
             self.show_hidden_cats = false;
-            self.selected.clear();
-            self.bulk_mode = false;
+            self.clear_bulk(cx);
             self.data_gen += 1;
             self.relayout = true;
             return cx.notify();
@@ -1838,6 +1842,29 @@ impl Library {
         self.dial.read(cx).is_open()
     }
 
+    pub fn close_all_overlays(&mut self, cx: &mut Context<Self>) {
+        self.smart_open = false;
+        self.smart_err.clear();
+        self.presets_open = false;
+        self.preset_err.clear();
+        self.dupes_open = false;
+        self.dupes_note.clear();
+        self.pin_open = false;
+        self.pin_err.clear();
+        self.errors.open = false;
+        self.panels.close();
+        self.sort_open = false;
+        self.display_open = false;
+        self.filter_open = false;
+        self.update_menu_open = false;
+        self.bulk_cat_open = false;
+        self.ac_matches.clear();
+        self.ac_index = 0;
+        self.search.update(cx, |i, _| i.clear_on_escape = true);
+        self.clear_bulk(cx);
+        cx.notify();
+    }
+
     pub fn close_errors(&mut self, cx: &mut Context<Self>) -> bool {
         if self.smart_open {
             self.smart_open = false;
@@ -1906,6 +1933,11 @@ impl Library {
             self.smart_err = err;
             return cx.notify();
         }
+        let lower = name.to_lowercase();
+        if self.store.read(cx).prefs().library_options.dynamic_categories.iter().any(|x| x.name.to_lowercase() == lower) {
+            self.smart_err = format!("A smart category named \"{name}\" already exists.");
+            return cx.notify();
+        }
         self.smart_err.clear();
         let mut created_id = 0;
         self.store.update(cx, |s, cx| {
@@ -1931,7 +1963,8 @@ impl Library {
             self.preset_err = "Enter a preset name.".into();
             return cx.notify();
         }
-        if self.store.read(cx).prefs().library_options.presets.iter().any(|x| x.name.eq_ignore_ascii_case(&name)) {
+        let lower = name.to_lowercase();
+        if self.store.read(cx).prefs().library_options.presets.iter().any(|x| x.name.to_lowercase() == lower) {
             self.preset_err = format!("A preset named \"{name}\" already exists.");
             return cx.notify();
         }
@@ -2135,6 +2168,8 @@ impl Library {
                             crate::ui::action_button_compact(SharedString::from(format!("dupe-open-{gi}-{ei}")), "Open", crate::ui::ButtonTone::Secondary)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
+                                    this.dupes_open = false;
+                                    this.dupes_note.clear();
                                     this.open(si, cx);
                                 })),
                         ),
@@ -2227,6 +2262,15 @@ impl Library {
                                 .text_color(rgb(theme::muted()))
                                 .child("Pick the entry to keep in each group. Read marks, bookmarks, categories, trackers, and newer progress merge by chapter number. Downloads on disk are never deleted."),
                         )
+                        .when(self.disk_scan.is_some(), |d| {
+                            d.child(
+                                div()
+                                    .font_family(crate::fonts::mono())
+                                    .text_size(u(11.5))
+                                    .text_color(rgb(theme::accent_text()))
+                                    .child("Scanning downloads… Best picks update when complete."),
+                            )
+                        })
                         .when(!self.dupes_note.is_empty(), |d| {
                             let r_dn = crate::design::resolved();
                             d.child(
@@ -2635,6 +2679,8 @@ impl Library {
                     } else {
                         "No updates match this filter."
                     }
+                } else if self.filter.state(Filter::Orphaned) != 0 && !self.registry.read(cx).ready {
+                    "Loading extensions…"
                 } else {
                     "Nothing here with this filter."
                 };
@@ -2735,10 +2781,10 @@ impl Library {
                 let disp_title = self.store.read(cx).display_title(&s.source, s.url(), s.title()).to_string();
                 let p = s.progress.clone().unwrap_or_else(|| unreachable!());
                 let st_s = if ix < self.stats.len() { self.stats[ix] } else { s.stats() };
-                let total_ch = if s.chapters_loaded { s.chapters.len() } else { s.chapter_count };
+                let total_ch = if s.chapters_loaded { st_s.total_chapters } else { s.chapter_count };
                 let read_ch = total_ch.saturating_sub(st_s.not_read);
                 let page = if p.pages == 0 { 0. } else { ((p.page + 1) as f32 / p.pages as f32).min(1.) };
-                let sub_right = if total_ch > 0 {
+                let sub_right = if s.chapters_loaded && total_ch > 0 {
                     format!("· {read_ch} / {total_ch} · {}", ago(p.at, now_ms()))
                 } else if p.pages > 0 {
                     format!("· p.{}/{} · {}", p.page + 1, p.pages, ago(p.at, now_ms()))
@@ -2819,8 +2865,8 @@ impl Library {
                                     .font_family(crate::fonts::mono())
                                     .text_size(u(12.))
                                     .text_color(rgb(theme::muted()))
-                                    .child(div().min_w_0().truncate().child(p.chapter_name.clone()))
-                                    .child(div().flex_none().child(sub_right)),
+                                    .child(div().min_w_0().flex_1().truncate().child(p.chapter_name.clone()))
+                                    .child(div().min_w_0().truncate().child(sub_right)),
                             )
                             .child(div().flex_1())
                             .child(crate::ui::progress_bar(page, theme::accent()))
@@ -2846,7 +2892,11 @@ impl Library {
                                             .h(u(24.))
                                             .px(u(10.))
                                             .rounded(u(resume_rad))
-                                            .bg(theme::wash_rgba(theme::accent()))
+                                            .bg(if theme::is_light() {
+                                                rgb(theme::mix(theme::accent(), theme::surface(), 0.84))
+                                            } else {
+                                                theme::wash_rgba(theme::accent())
+                                            })
                                             .hover(|d| d.bg(rgb(theme::accent())).text_color(rgb(theme::on(theme::accent()))))
                                             .flex()
                                             .items_center()
@@ -3004,7 +3054,11 @@ impl Library {
                 cx.notify();
             }));
         let show_empty = self.store.read(cx).prefs().show_empty_categories;
-        let filtering = !self.query.is_empty() || self.filter.active().next().is_some() || !self.tracker_statuses.is_empty() || self.show_dupes;
+        let filtering = !self.query.is_empty()
+            || self.filter.active().next().is_some()
+            || !self.tracker_statuses.is_empty()
+            || self.dynamic_cat.is_some()
+            || self.show_dupes;
         let tabs = self.shelves.iter().enumerate().filter_map(|(i, c)| {
             let id = c.id;
             let on = self.category == Some(id) && self.dynamic_cat.is_none();
@@ -3070,9 +3124,10 @@ impl Library {
             .children(smart_tabs)
             .child(
                 crate::ui::filter_chip("cat-smart-add", "+ Smart", self.smart_open)
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(|this, _, window, cx| {
                         this.smart_err.clear();
                         this.smart_open = true;
+                        this.smart_name.update(cx, |i, cx| i.focus(window, cx));
                         cx.notify();
                     })),
             )
@@ -3116,13 +3171,17 @@ impl Library {
             };
             chip.on_click(cx.listener(move |this, _, _, cx| this.set_filter(f, cx)))
         });
-        let orphaned_count = {
+        let (reg_ready, orphaned_count) = {
             let reg = self.registry.read(cx);
-            self.series[..self.library_len].iter().filter(|s| reg.orphaned(&s.source)).count()
+            (
+                reg.ready,
+                self.series[..self.library_len].iter().filter(|s| reg.orphaned(&s.source)).count(),
+            )
         };
         let orphan_chip = (orphaned_count > 0 || self.filter.state(Filter::Orphaned) != 0).then(|| {
             let state = self.filter.state(Filter::Orphaned);
-            crate::ui::filter_chip_tristate("qf-orphaned", format!("Orphaned · {orphaned_count}"), state)
+            let lbl = if reg_ready { format!("Orphaned · {orphaned_count}") } else { "Orphaned".into() };
+            crate::ui::filter_chip_tristate("qf-orphaned", lbl, state)
                 .on_click(cx.listener(|this, _, _, cx| this.set_filter(Filter::Orphaned, cx)))
         });
         let preset_count = self.store.read(cx).prefs().library_options.presets.len();
@@ -3746,6 +3805,8 @@ impl Library {
                             for i in this.shown.clone() {
                                 this.selected.insert(this.key_of(i));
                             }
+                            this.bulk_confirm = None;
+                            this.bulk_confirm_task = None;
                             cx.notify();
                         })))
                         .child(crate::ui::action_button_compact("bulk-invert", "Invert", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
@@ -3755,6 +3816,8 @@ impl Library {
                                     this.selected.insert(k);
                                 }
                             }
+                            this.bulk_confirm = None;
+                            this.bulk_confirm_task = None;
                             cx.notify();
                         })))
                         .when(has_sel, |d| {
@@ -3845,8 +3908,16 @@ impl Library {
         let bulk = self.bulk_mode;
         let (count, word) = self.count_of(i, cx);
         let s = &self.series[i];
-        let disp_title = self.store.read(cx).display_title(&s.source, s.url(), s.title()).to_string();
-        let total_ch = if s.chapters_loaded { s.chapters.len() } else { s.chapter_count };
+        let st = self.stats[i];
+        let (disp_title, status_code) = match self.store.read(cx).view_model(&s.source, s.url()) {
+            Some(vm) => (vm.display_title.clone(), vm.status),
+            None => (
+                self.store.read(cx).display_title(&s.source, s.url(), s.title()).to_string(),
+                self.store.read(cx).effective_status(&s.source, s.url(), s.manga["status"].as_i64()),
+            ),
+        };
+        let finished = st.caught_up && matches!(status_code, Some(2 | 4));
+        let total_ch = if s.chapters_loaded { st.total_chapters } else { s.chapter_count };
         let chapter = s.progress.as_ref().map_or_else(|| format!("{total_ch} chapters"), |p| p.chapter_name.clone());
         let when = s.progress.as_ref().map_or(String::new(), |p| ago(p.at, now_ms()));
         let r = crate::design::resolved();
@@ -3864,7 +3935,7 @@ impl Library {
         let row = crate::ui::apply_row_rail(
             div()
                 .id(("line", i))
-                .min_h(u(cov_h + 2. * pad_y))
+                .min_h(u((cov_h + 2. * pad_y).max(r.row_height_px)))
                 .px(u(pad_x))
                 .py(u(pad_y))
                 .flex()
@@ -3902,7 +3973,15 @@ impl Library {
                     .font_family(crate::fonts::mono())
                     .text_size(u(12.))
                     .text_color(rgb(theme::accent_text()))
-                    .map(|d| if count > 0 { d.child(format!("{count} {word}")) } else { d.child(crate::check(16., theme::accent_text())) }),
+                    .map(|d| {
+                        if count > 0 {
+                            d.child(format!("{count} {word}"))
+                        } else if finished {
+                            d.child(crate::ui::status_pill("Finished", crate::ui::StatusTone::Ok))
+                        } else {
+                            d.child(crate::check(16., theme::accent_text()))
+                        }
+                    }),
             )
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                 if !this.bulk_mode {
@@ -4025,12 +4104,14 @@ impl Library {
             ),
         };
         let finished = st.caught_up && matches!(status_code, Some(2 | 4));
-        let total_ch = if s.chapters_loaded { s.chapters.len() } else { s.chapter_count };
+        let total_ch = if s.chapters_loaded { st.total_chapters } else { s.chapter_count };
         let read_ch = total_ch.saturating_sub(st.not_read);
-        let meta_left = if total_ch > 0 {
+        let meta_left = if s.chapters_loaded && total_ch > 0 {
             format!("{read_ch} / {total_ch}")
         } else if count > 0 {
             format!("{count} {word}")
+        } else if total_ch > 0 {
+            format!("{total_ch} ch")
         } else if finished {
             "Finished".to_string()
         } else if st.caught_up {
@@ -4046,7 +4127,7 @@ impl Library {
         let lang_code = self.registry.read(cx).source_lang(&s.source).filter(|l| !l.is_empty() && *l != "all" && *l != "local").map(str::to_string);
         let status_lbl = match status_code {
             Some(1) => Some("ONGOING"),
-            Some(2) => Some("DONE"),
+            Some(2 | 4) => Some("DONE"),
             Some(5) => Some("CANCEL"),
             Some(6) => Some("HIATUS"),
             _ => None,
@@ -4064,8 +4145,12 @@ impl Library {
         let status_pill_label = (display != Display::Cover && (st.read_fraction.is_some() || st.caught_up)).then_some(
             if finished { "FINISHED" } else if st.caught_up { "CAUGHT UP" } else { "READING" }
         );
+        let has_inline_chips = display == Display::Compact && !scrim && ((show_lang && lang_code.is_some()) || (show_status && status_lbl.is_some()));
         let top_left_below_counts = show_source && (cover_badge > 0 || on_disk > 0);
-        let show_local_left = local_tag.is_some() && (top_right_busy || (cover_w < 140. && status_pill_label.is_some()));
+        let counts_wrap = cover_badge > 0 && on_disk > 0 && ((show_source && cover_w < 175.) || cover_w < 140.);
+        let suppress_top_left = display == Display::Panorama && scrim && card_h < 118.;
+        let status_pill_label = status_pill_label.filter(|_| !suppress_top_left);
+        let show_local_left = local_tag.is_some() && !suppress_top_left && (top_right_busy || (cover_w < 140. && status_pill_label.is_some()));
         let scrim_accent = if theme::is_light() {
             theme::mix(theme::accent(), 0xFFFFFF, 0.55)
         } else {
@@ -4075,23 +4160,29 @@ impl Library {
             .relative()
             .rounded(u(art_rad))
             .overflow_hidden()
-            .when(selected && r.allows_colored_outer_ring, |d| {
-                d.border_2().border_color(theme::with_alpha(
-                    theme::accent(),
-                    (r.max_accent_border_alpha * 255.).round() as u8,
-                ))
-            })
-            .when(selected && !r.allows_colored_outer_ring && r.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
-                d.border_1().border_color(theme::rim_strong())
-            })
             .child(card_cover(base_cover, st.read_fraction, st.caught_up))
             .when(selected, |d| {
-                d.child(div().absolute().inset_0().bg(theme::with_alpha(theme::accent(), 0x22)))
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(u(art_rad))
+                        .bg(theme::with_alpha(theme::accent(), 0x22))
+                        .when(r.allows_colored_outer_ring, |b| {
+                            b.border_2().border_color(theme::with_alpha(
+                                theme::accent(),
+                                (r.max_accent_border_alpha * 255.).round() as u8,
+                            ))
+                        })
+                        .when(!r.allows_colored_outer_ring && r.edge_style != crate::design::EdgeStyle::SolidFill, |b| {
+                            b.border_1().border_color(theme::rim_strong())
+                        }),
+                )
             })
             .children(icon)
             .when(status_pill_label.is_some() || (show_local_left && display != Display::Cover), |d| {
                 let top_y = if top_left_below_counts {
-                    if cover_w < 140. && cover_badge > 0 && on_disk > 0 { 62. } else { 38. }
+                    if counts_wrap { 62. } else { 38. }
                 } else {
                     8.
                 };
@@ -4138,7 +4229,7 @@ impl Library {
                         }),
                 )
             })
-            .when_some(local_tag.filter(|_| !show_local_left && display != Display::Cover), |d, tag| {
+            .when_some(local_tag.filter(|_| !show_local_left && !suppress_top_left && display != Display::Cover), |d, tag| {
                 d.child(
                     div()
                         .absolute()
@@ -4174,13 +4265,18 @@ impl Library {
                 )
             })
             .when((display == Display::Compact) || (scrim && display != Display::Cover), |d| {
-                let grad = gpui::linear_gradient(
+                let grad_top = gpui::linear_gradient(
                     180.,
                     gpui::linear_color_stop(gpui::rgba(0x00000000), 0.),
-                    gpui::linear_color_stop(gpui::rgba(0x000000E6), 1.),
+                    gpui::linear_color_stop(gpui::rgba(0x000000B0), 1.),
+                );
+                let grad_low = gpui::linear_gradient(
+                    180.,
+                    gpui::linear_color_stop(gpui::rgba(0x00000078), 0.),
+                    gpui::linear_color_stop(gpui::rgba(0x000000E8), 1.),
                 );
                 let scrim_h = if scrim { card_h.min(96.) } else { card_h.min(82.) };
-                let show_inline_chips = display == Display::Compact && !scrim && ((show_lang && lang_code.is_some()) || (show_status && status_lbl.is_some()));
+                let show_inline_chips = has_inline_chips;
                 d.child(
                     div()
                         .absolute()
@@ -4188,7 +4284,16 @@ impl Library {
                         .left_0()
                         .right_0()
                         .h(u(scrim_h))
-                        .bg(grad)
+                        .bg(grad_top)
+                        .child(
+                            div()
+                                .absolute()
+                                .bottom_0()
+                                .left_0()
+                                .right_0()
+                                .h(gpui::relative(0.72))
+                                .bg(grad_low),
+                        )
                         .flex()
                         .flex_col()
                         .justify_end()
@@ -4229,6 +4334,8 @@ impl Library {
             .when(show_resume, |d| {
                 let resume_bottom = if scrim && !self.cards.hide_subtitle {
                     70.
+                } else if has_inline_chips {
+                    74.
                 } else if display == Display::Compact || scrim {
                     54.
                 } else {
@@ -4263,8 +4370,12 @@ impl Library {
                         d.child(
                             div()
                                 .px(u(if framed { 2. } else { 0. }))
-                                .when(card_var == crate::design::Variant::A, |b| b.h(u(22.)).pt(u(4.)).border_t_1().border_color(rgb(theme::rule())))
-                                .when(card_var != crate::design::Variant::A, |b| b.h(u(16.)).mt(u(-2.)))
+                                .when(card_var == crate::design::Variant::A, |b| {
+                                    b.h(u(22.)).pt(u(4.)).when(r.edge_style != crate::design::EdgeStyle::SolidFill, |b| {
+                                        b.border_t_1().border_color(rgb(theme::rule()))
+                                    })
+                                })
+                                .when(card_var != crate::design::Variant::A, |b| b.h(u(16.)).line_height(u(16.)).mt(u(-2.)))
                                 .flex()
                                 .items_center()
                                 .justify_between()
@@ -4834,10 +4945,7 @@ impl Render for Library {
             self.invalidate_downloads();
         }
         let needs_data_rebuild = self.built_data != Some(data_key);
-        if needs_data_rebuild && !self.items.is_empty() && self.held.is_none() && self.built_data.is_some() {
-            self.hold(None);
-            self.settle = SCROLL_SETTLE;
-        }
+        let data_rebuilt = needs_data_rebuild && self.built_data.is_some();
         if needs_data_rebuild {
             let store = self.store.read(cx);
             let area = if self.updates_page { crate::store::Area::Updates } else { crate::store::Area::Library };
@@ -4845,10 +4953,17 @@ impl Render for Library {
             let mut flags_cache: HashMap<usize, Vec<bool>> = HashMap::new();
             let mut built_series: Vec<Series> = Vec::new();
             let mut built_stats: Vec<crate::store::Stats> = Vec::new();
+            let mut built_local_cbz: HashSet<usize> = HashSet::new();
             for s in store.library().into_iter().filter(|s| store.is_visible(area, s, self.show_hidden_cats)) {
                 let mut s = s.clone();
                 let (stats, visible) = s.stats_and_visible();
                 let si = built_series.len();
+                if s.source == crate::local::SOURCE_ID
+                    && (has_archive_ext(s.url())
+                        || s.chapters.iter().any(|c| has_archive_ext(c["url"].as_str().unwrap_or_default())))
+                {
+                    built_local_cbz.insert(si);
+                }
                 if self.updates_page {
                     let display_ch = if store.prefs().show_excluded_updates {
                         s.chapters.clone()
@@ -4868,6 +4983,7 @@ impl Render for Library {
             }
             self.series = built_series;
             self.stats = built_stats;
+            self.local_cbz_indices = built_local_cbz;
             self.library_len = self.series.len();
             // Always compute the Library sidebar badge under Area::Library so viewing Updates never leaks NSFW counts.
             self.library_new_total = if self.updates_page {
@@ -4887,16 +5003,6 @@ impl Render for Library {
             let dupe_groups = duplicate_indices_union(&self.series[..self.library_len], &ov_titles);
             self.dupe_count = dupe_groups.iter().map(Vec::len).sum();
             self.dupe_indices = dupe_groups.into_iter().flatten().collect();
-            self.local_cbz_indices = self.series[..self.library_len]
-                .iter()
-                .enumerate()
-                .filter(|(_, s)| {
-                    s.source == crate::local::SOURCE_ID
-                        && (has_archive_ext(s.url())
-                            || s.chapters.iter().any(|c| has_archive_ext(c["url"].as_str().unwrap_or_default())))
-                })
-                .map(|(i, _)| i)
-                .collect();
             self.shelves = store
                 .categories()
                 .into_iter()
@@ -4964,6 +5070,7 @@ impl Render for Library {
         if self.shelf_dirty && !self.updates_page {
             self.shelf_dirty = false;
             self.series.truncate(self.library_len);
+            self.stats.truncate(self.library_len);
             let store = self.store.read(cx);
             let reading: Vec<_> = store.history().into_iter()
                 .filter(|s| store.is_visible(crate::store::Area::History, s, self.show_hidden_cats))
@@ -4981,10 +5088,12 @@ impl Render for Library {
                         extra.chapters = store.chapters_of(r);
                         extra.chapters_loaded = true;
                     }
-                    extra.chapters = Arc::new(extra.visible());
+                    let (extra_stats, extra_vis) = extra.stats_and_visible();
+                    extra.chapters = Arc::new(extra_vis);
                     extra.hidden_scanlators.clear();
                     extra.scanlators_chosen = true;
                     self.series.push(extra);
+                    self.stats.push(extra_stats);
                     self.series.len() - 1
                 })
             }).collect();
@@ -4992,7 +5101,9 @@ impl Render for Library {
         self.restore_view(cx);
         self.scan_downloads(cx);
         let cols = self.cards.columns.min(10);
-        let (new_cols, new_card_w) = if cols == 0 {
+        let (new_cols, new_card_w) = if !self.updates_page && self.display == Display::List {
+            (1, (width / crate::zoom() - 2. * PAD).max(1.))
+        } else if cols == 0 {
             grid(width, PAD, GAP, self.card_size.width())
         } else {
             let inner = width / crate::zoom() - 2. * PAD - GAP * (cols - 1) as f32;
@@ -5002,12 +5113,13 @@ impl Render for Library {
             self.settle = SCROLL_SETTLE;
         }
         (self.cols, self.card_w) = (new_cols, new_card_w);
-        let (smart_query_active, tag_sort_key) = {
+        let (smart_query_active, dynamic_cats_key, tag_sort_key) = {
             let p = self.store.read(cx).prefs();
             let opts = &p.library_options;
             let sq = self.dynamic_cat.and_then(|id| opts.dynamic_categories.iter().find(|d| d.id == id).map(|d| d.query.clone())).unwrap_or_default();
+            let dck: Vec<(i64, String)> = opts.dynamic_categories.iter().map(|d| (d.id, d.query.clone())).collect();
             let tkey = if self.sort == Sort::TagPriority { p.tag_sort_tags.clone() } else { String::new() };
-            (sq, tkey)
+            (sq, dck, tkey)
         };
         let view_key = ViewKey {
             category: self.category,
@@ -5023,8 +5135,10 @@ impl Render for Library {
             show_hidden_cats: self.show_hidden_cats,
             show_dupes: self.show_dupes,
             smart_query_active: smart_query_active.clone(),
+            dynamic_cats_key,
             tag_sort_key,
         };
+        let same_view = self.built_view.as_ref() == Some(&view_key);
         if self.built_view.as_ref() != Some(&view_key) {
             let labels: Vec<String> = std::iter::once("All".to_string()).chain(self.shelves.iter().map(|c| c.name.clone())).collect();
             let at = self.category.and_then(|id| self.shelves.iter().position(|c| c.id == id)).map_or(0, |p| p + 1);
@@ -5251,13 +5365,15 @@ impl Render for Library {
         let tall = u(if self.updates_page {
             72.
         } else if self.display == Display::List {
-            list_cover_h(&r_tall) + 2. * pad_y_list + 1.
+            (list_cover_h(&r_tall) + 2. * pad_y_list).max(r_tall.row_height_px) + 1.
         } else {
             card_layout_metrics(self.card_w, self.display, self.cards.hide_subtitle, &r_tall).4
         });
-        if self.page_seen != self.updates_page {
+        let page_switched = self.page_seen != self.updates_page;
+        if page_switched {
             self.page_seen = self.updates_page;
             self.held = None;
+            self.tall = tall;
             self.list.reset_with_uniform_height(items.len(), tall);
             self.kept = keep;
         }
@@ -5267,18 +5383,28 @@ impl Render for Library {
             self.relayout = true;
         }
         let old = self.list.item_count();
-        let tall_changed = (tall - self.tall).abs() > px(1.);
+        let tall_changed = (tall - self.tall).abs() > px(0.25);
         if self.relayout || items.len() != old || tall_changed {
-            if tall_changed && self.held.is_none() && self.tall > px(0.) {
-                self.hold(None);
-                self.settle = SCROLL_SETTLE;
+            if tall_changed && self.tall > px(0.) {
+                if self.held.is_some() {
+                    self.settle = SCROLL_SETTLE;
+                } else if !self.relayout {
+                    self.hold(None);
+                    self.settle = SCROLL_SETTLE;
+                }
             }
+            let top = self.list.logical_scroll_top();
+            let stay = data_rebuilt && same_view && !page_switched && !self.relayout && !tall_changed;
             self.relayout = false;
             if tall_changed || keep != self.kept || keep > old {
                 self.list.reset_with_uniform_height(items.len(), tall);
             } else {
                 self.list = self.list.clone().with_uniform_item_height(tall);
                 self.list.splice(keep..old, items.len() - keep);
+                if stay {
+                    let item_ix = top.item_ix.min(items.len().saturating_sub(1));
+                    self.list.scroll_to(ListOffset { item_ix, offset_in_item: top.offset_in_item });
+                }
             }
             self.kept = keep;
         }
@@ -5413,11 +5539,15 @@ impl Render for Library {
                                             )
                                             .child(crate::ui::action_button_compact(SharedString::from(format!("smart-del-{del_id}")), "Delete", crate::ui::ButtonTone::Danger).on_click(cx.listener(move |this, _, _, cx| {
                                                 this.store.update(cx, |s, cx| {
-                                                    s.edit_prefs(cx, |p| p.library_options.dynamic_categories.retain(|x| x.id != del_id));
+                                                    s.edit_prefs(cx, |p| {
+                                                        p.library_options.dynamic_categories.retain(|x| x.id != del_id);
+                                                        p.library_options.categories.remove(&(-del_id));
+                                                    });
                                                 });
                                                 if this.dynamic_cat == Some(del_id) {
                                                     this.dynamic_cat = None;
                                                 }
+                                                this.built_view = None;
                                                 this.relayout = true;
                                                 cx.notify();
                                             })))
@@ -5777,5 +5907,10 @@ mod tests {
 
         let (_, _, cover_p, h_p, _) = card_layout_metrics(200., Display::Panorama, false, &r);
         assert!((h_p - cover_p * 0.65).abs() < 0.01);
+        assert_eq!(crate::ui::series_card_cover_w(200., &r), cover_p);
+        r.families.cards = crate::design::Variant::D;
+        assert_eq!(crate::ui::series_card_cover_w(200., &r), cover_d);
+        r.density_pad_scale = 7. / 6.;
+        assert_eq!(crate::ui::series_card_cover_w(200., &r), 184.);
     }
 }

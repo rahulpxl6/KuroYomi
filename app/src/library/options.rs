@@ -129,7 +129,11 @@ impl Library {
 
     pub(super) fn restore_view(&mut self, cx: &App) {
         let p = self.store.read(cx).prefs();
-        let id = self.category.filter(|_| p.library_options.separate_views);
+        let id = if p.library_options.separate_views {
+            self.dynamic_cat.map(|dc| -dc).or(self.category)
+        } else {
+            None
+        };
         if self.view_id == id { return }
         self.view_id = id;
         let view = id.and_then(|id| p.library_options.categories.get(&id));
@@ -206,7 +210,12 @@ impl Library {
         self.filter_or = preset.filter_or;
         self.tracker_statuses = preset.tracker_statuses.clone();
         self.dynamic_cat = None;
+        self.category = None;
+        self.group_key.clear();
         self.show_dupes = false;
+        if self.store.read(cx).prefs().library_options.separate_views {
+            self.view_id = None;
+        }
         self.held = None;
         self.query = preset.query.trim().to_string();
         let text = preset.query.clone();

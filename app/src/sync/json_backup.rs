@@ -612,7 +612,8 @@ impl Store {
                             }
                         }
                         for pr in opts.presets {
-                            if !parsed.library_options.presets.iter().any(|x| x.name.eq_ignore_ascii_case(&pr.name)) {
+                            let lower = pr.name.to_lowercase();
+                            if !parsed.library_options.presets.iter().any(|x| x.name.to_lowercase() == lower) {
                                 let next_id = parsed.library_options.presets.iter().map(|x| x.id).max().unwrap_or(0) + 1;
                                 let mut added = pr;
                                 added.id = next_id;

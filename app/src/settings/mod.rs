@@ -1457,6 +1457,10 @@ impl Settings {
             cx.notify();
             return;
         }
+        if self.store.read(cx).categories().iter().any(|c| c.id == id && c.name == name) {
+            self.editing_cat = None;
+            return cx.notify();
+        }
         if self.store.update(cx, |s, cx| s.rename_category(id, &name, cx)) {
             self.editing_cat = None;
             crate::sync::run(self.store.clone(), cx);

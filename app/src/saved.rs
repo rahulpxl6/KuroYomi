@@ -328,7 +328,7 @@ impl Saved {
         let w = self.card_w;
         let r = crate::design::resolved();
         let framed = matches!(r.families.cards, crate::design::Variant::B | crate::design::Variant::D);
-        let cover_w = if framed { (w - 12.).max(40.) } else { w };
+        let cover_w = ui::series_card_cover_w(w, &r);
         ui::series_card_frame(("saved", i), &r)
             .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                 let row = &this.rows[i];

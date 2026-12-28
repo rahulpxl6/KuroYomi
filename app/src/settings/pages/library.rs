@@ -285,8 +285,10 @@ impl Settings {
                         cx.notify();
                     }))
                 })
-                .on_drag(DraggedCategory(id), move |_, _, _, cx| {
-                    cx.new(|_| CategoryDragPreview(preview_name.clone(), preview_w.clone()))
+                .when(!editing, |d| {
+                    d.on_drag(DraggedCategory(id), move |_, _, _, cx| {
+                        cx.new(|_| CategoryDragPreview(preview_name.clone(), preview_w.clone()))
+                    })
                 });
 
             div()

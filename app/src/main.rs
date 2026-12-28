@@ -1577,12 +1577,15 @@ impl Root {
         if self.tab == Tab::Settings && effective != Tab::Settings
             && let Some(settings) = self.settings.as_ref()
         {
-            settings.update(cx, |s, cx| s.flush_pending_inputs(cx));
+            settings.update(cx, |s, cx| {
+                s.flush_pending_inputs(cx);
+                s.close_overlay(cx);
+            });
         }
         self.tab = effective;
         self.menu.update(cx, |m, cx| m.close(cx));
         self.library.update(cx, |l, cx| {
-            l.close_errors(cx);
+            l.close_all_overlays(cx);
             l.updates_page = effective == Tab::Updates;
             // Recount on coming back, in case files changed outside KuroYomi
             l.invalidate_downloads();
