@@ -11,14 +11,20 @@ pub(super) struct Panels {
     batch_add: bool,
     batch_input: Option<Entity<crate::input::TextInput>>,
     batch_running: bool,
+    batch_cancel: Arc<std::sync::atomic::AtomicBool>,
+    batch_gen: u64,
     batch_status: String,
-    batch_results: Vec<String>,
+    batch_results: Vec<SharedString>,
     missing: bool,
     by_count: bool,
     predictions: Vec<(i64, usize)>,
 }
 
 impl Panels {
+    pub(super) fn is_open(&self) -> bool {
+        self.calendar || self.migration || self.batch_add
+    }
+
     pub(super) fn close(&mut self) -> bool {
         let open = self.calendar || self.migration || self.batch_add;
         self.calendar = false;
@@ -75,54 +81,89 @@ impl Library {
                 .collect()
         };
         let total = entries.len();
+        self.panels.batch_cancel.store(false, std::sync::atomic::Ordering::Relaxed);
+        self.panels.batch_gen = self.panels.batch_gen.wrapping_add(1);
+        let run_gen = self.panels.batch_gen;
+        let cancel = self.panels.batch_cancel.clone();
         self.panels.batch_running = true;
         self.panels.batch_status = format!("Checking 0 of {total}…");
         self.panels.batch_results.clear();
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let mut results = Vec::with_capacity(total);
             let mut added = 0usize;
             let mut skipped = 0usize;
             let mut missing = 0usize;
+            let mut cancelled = false;
+            let mut processed = 0usize;
             for (idx, q) in entries.into_iter().enumerate() {
+                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    cancelled = true;
+                    break;
+                }
+                processed = idx + 1;
                 enum LocalHit {
                     Visible(bool, String, String, String, String),
                     Hidden,
                 }
-                // 1) Fast local DB check first (never leak or mutate hidden/NSFW entries).
+                // 1) Fast local DB check first (never leak or mutate hidden/NSFW entries; visible beats hidden).
                 let local_hit: Option<LocalHit> = this
                     .read_with(cx, |this, cx| {
                         let store = this.store.read(cx);
+                        let reg = this.registry.read(cx);
+                        let base_urls: HashMap<&str, &str> =
+                            reg.sources.iter().map(|src| (src.id.as_str(), src.base_url.as_str())).collect();
                         let tk = crate::store::Series::title_key(&q);
                         let by_tk = if !tk.is_empty() { store.by_title_key(&tk) } else { Default::default() };
-                        let check = |s: &crate::store::Series| {
-                            let disp = store.display_title(&s.source, s.url(), s.title());
-                            let url_eq = s.url().eq_ignore_ascii_case(&q);
-                            let full_url_eq = q.to_lowercase().ends_with(&s.url().to_lowercase()) && !s.url().is_empty() && s.url().len() > 3;
-                            let title_eq = !tk.is_empty()
-                                && (crate::store::Series::title_key(s.title()) == tk
-                                    || crate::store::Series::title_key(disp) == tk);
-                            if !(url_eq || full_url_eq || title_eq) {
+                        let mut hidden_seen = false;
+                        let mut check_match = |s: &crate::store::Series, check_title: bool| -> Option<LocalHit> {
+                            let base_url = base_urls.get(s.source.as_str()).copied().unwrap_or("");
+                            let url_eq = matches_series_url(&q, s.url(), base_url);
+                            let title_eq = check_title
+                                && !tk.is_empty()
+                                && {
+                                    let disp = store.display_title(&s.source, s.url(), s.title());
+                                    crate::store::Series::title_key(s.title()) == tk
+                                        || crate::store::Series::title_key(disp) == tk
+                                };
+                            if !(url_eq || title_eq) {
                                 return None;
                             }
                             if !store.is_visible(crate::store::Area::Library, s, this.show_hidden_cats) {
-                                Some(LocalHit::Hidden)
+                                hidden_seen = true;
+                                None
                             } else {
-                                Some(LocalHit::Visible(s.in_library, s.source.clone(), s.url().to_string(), disp.to_string(), s.source_name.clone()))
+                                let disp = store.display_title(&s.source, s.url(), s.title());
+                                Some(LocalHit::Visible(
+                                    s.in_library,
+                                    s.source.clone(),
+                                    s.url().to_string(),
+                                    disp.to_string(),
+                                    s.source_name.clone(),
+                                ))
                             }
                         };
-                        by_tk
-                            .into_iter()
-                            .find_map(|s| check(&s))
-                            .or_else(|| store.all_series().iter().find_map(|s| check(s)))
+                        for s in by_tk {
+                            if let Some(hit) = check_match(&s, true) {
+                                return Some(hit);
+                            }
+                        }
+                        if is_http_candidate(&q) {
+                            for s in store.all_series() {
+                                if let Some(hit) = check_match(s, false) {
+                                    return Some(hit);
+                                }
+                            }
+                        }
+                        hidden_seen.then_some(LocalHit::Hidden)
                     })
                     .unwrap_or(None);
+                let line: SharedString;
                 if let Some(LocalHit::Hidden) = local_hit {
-                    results.push(format!("• Skipped: {q}"));
+                    line = format!("• Skipped: {q}").into();
                     skipped += 1;
                 } else if let Some(LocalHit::Visible(in_lib, src_id, url, title, src_name)) = local_hit {
                     if in_lib {
-                        results.push(format!("• Already in library: {title} ({src_name})"));
+                        line = format!("• Already in library: {title} ({src_name})").into();
                         skipped += 1;
                     } else {
                         let _ = this.update(cx, |this, cx| {
@@ -134,10 +175,10 @@ impl Library {
                                 }
                             });
                         });
-                        results.push(format!("✓ Restored to library: {title} ({src_name})"));
+                        line = format!("✓ Restored to library: {title} ({src_name})").into();
                         added += 1;
                     }
-                } else if q.starts_with("http://") || q.starts_with("https://") {
+                } else if is_http_candidate(&q) {
                     // 2) URL resolution against installed sources' base_url (longest exact origin/path prefix wins).
                     let matched_src = sources
                         .iter()
@@ -150,37 +191,73 @@ impl Library {
                     if let Some((src, rel)) = matched_src {
                         match src.call(cx, "update", json!({ "manga": { "url": rel }, "chapters": [], "needsDetails": true, "needsChapters": true })).await {
                             Ok(v) => {
-                                let manga = v["manga"].clone();
-                                let chapters = v["chapters"].as_array().cloned().unwrap_or_default();
-                                let mtitle = manga["title"].as_str().filter(|t| !t.is_empty()).unwrap_or(&q).to_string();
-                                let murl = manga["url"].as_str().filter(|u| !u.is_empty()).unwrap_or(&rel).to_string();
-                                let mut m = manga;
-                                if m["url"].as_str().is_none_or(str::is_empty) {
-                                    m["url"] = json!(murl);
+                                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                                    cancelled = true;
+                                    processed = idx;
+                                    break;
                                 }
-                                let _ = this.update(cx, |this, cx| {
-                                    this.store.update(cx, |store, cx| {
-                                        let cats = store.default_category_ids();
-                                        store.update(&src.id, &src.name, &m, cx, |s| {
-                                            s.in_library = true;
-                                            s.manga = m.clone();
-                                            s.chapters = std::sync::Arc::new(chapters);
-                                            if s.categories.is_empty() && !cats.is_empty() {
-                                                s.categories = cats;
-                                            }
-                                        });
+                                let chapters = v["chapters"].as_array().cloned().unwrap_or_default();
+                                let Some(merged_m) = resolve_manga_payload(&v["manga"], None, &rel) else {
+                                    line = format!("Failed URL ({}): {q} — empty response", src.name).into();
+                                    missing += 1;
+                                    let _ = this.update(cx, |this, cx| {
+                                        if this.panels.batch_gen == run_gen {
+                                            this.panels.batch_status = format!("Checking {} of {total}… (added {added} · skipped {skipped})", idx + 1);
+                                            this.panels.batch_results.push(line);
+                                            cx.notify();
+                                        }
                                     });
-                                });
-                                results.push(format!("✓ Fetched & added: {mtitle} ({})", src.name));
-                                added += 1;
+                                    continue;
+                                };
+                                let target_url = merged_m["url"].as_str().unwrap_or(&rel).to_string();
+                                let outcome = this
+                                    .update(cx, |this, cx| {
+                                        this.store.update(cx, |store, cx| {
+                                            if let Some(existing) = store.get(&src.id, &target_url) {
+                                                if !store.is_visible(crate::store::Area::Library, existing, this.show_hidden_cats) {
+                                                    return (format!("• Skipped: {q}"), false);
+                                                }
+                                                if existing.in_library {
+                                                    let disp = store.display_title(&existing.source, existing.url(), existing.title());
+                                                    return (format!("• Already in library: {disp} ({})", src.name), false);
+                                                }
+                                            }
+                                            let cats = store.default_category_ids();
+                                            let final_obj = merge_manga_fields(store.get(&src.id, &target_url).map(|s| &s.manga), &merged_m, &target_url);
+                                            let mtitle = final_obj["title"].as_str().filter(|t| !t.trim().is_empty()).unwrap_or(&q).to_string();
+                                            store.update(&src.id, &src.name, &final_obj, cx, |s| {
+                                                s.in_library = true;
+                                                s.manga = final_obj.clone();
+                                                if !chapters.is_empty() {
+                                                    s.chapters = std::sync::Arc::new(chapters);
+                                                }
+                                                if s.categories.is_empty() && !cats.is_empty() {
+                                                    s.categories = cats;
+                                                }
+                                            });
+                                            (format!("✓ Fetched & added: {mtitle} ({})", src.name), true)
+                                        })
+                                    })
+                                    .unwrap_or_else(|_| (format!("Failed URL ({}): {q}", src.name), false));
+                                line = outcome.0.into();
+                                if outcome.1 {
+                                    added += 1;
+                                } else {
+                                    skipped += 1;
+                                }
                             }
                             Err(e) => {
-                                results.push(format!("Failed URL ({}): {q} — {e}", src.name));
+                                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                                    cancelled = true;
+                                    processed = idx;
+                                    break;
+                                }
+                                line = format!("Failed URL ({}): {q} — {e}", src.name).into();
                                 missing += 1;
                             }
                         }
                     } else {
-                        results.push(format!("? No installed source matches URL host: {q}"));
+                        line = format!("? No installed source matches URL host: {q}").into();
                         missing += 1;
                     }
                 } else if !sources.is_empty() {
@@ -194,11 +271,20 @@ impl Library {
                     let workers = sources.len().min(4);
                     let mut futs = Vec::with_capacity(workers);
                     for _ in 0..workers {
-                        let (queue, exact, near, q_search, key_q) = (queue.clone(), exact.clone(), near.clone(), q.clone(), key_q.clone());
+                        let (queue, exact, near, q_search, key_q, cancel) = (
+                            queue.clone(),
+                            exact.clone(),
+                            near.clone(),
+                            q.clone(),
+                            key_q.clone(),
+                            cancel.clone(),
+                        );
                         let mut cx = cx.clone();
                         futs.push(async move {
                             loop {
-                                if exact.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+                                if cancel.load(std::sync::atomic::Ordering::Relaxed)
+                                    || exact.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+                                {
                                     break;
                                 }
                                 let next = queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
@@ -208,7 +294,8 @@ impl Library {
                                 };
                                 for m in v["mangas"].as_array().into_iter().flatten() {
                                     let t = m["title"].as_str().unwrap_or_default();
-                                    if !key_q.is_empty() && crate::store::Series::title_key(t) == key_q {
+                                    let u = m["url"].as_str().unwrap_or_default();
+                                    if !key_q.is_empty() && !u.trim().is_empty() && crate::store::Series::title_key(t) == key_q {
                                         let mut slot = exact.lock().unwrap_or_else(|e| e.into_inner());
                                         if slot.is_none() {
                                             *slot = Some((src.clone(), m.clone()));
@@ -222,55 +309,97 @@ impl Library {
                         });
                     }
                     futures::future::join_all(futs).await;
+                    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                        cancelled = true;
+                        processed = idx;
+                        break;
+                    }
                     let picked = exact.lock().unwrap_or_else(|e| e.into_inner()).take();
                     if let Some((src, manga)) = picked {
-                        let title = manga["title"].as_str().unwrap_or(&q).to_string();
+                        let fallback_url = manga["url"].as_str().unwrap_or_default().to_string();
                         let updated = src.call(cx, "update", json!({ "manga": manga, "chapters": [], "needsDetails": true, "needsChapters": true })).await;
+                        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                            cancelled = true;
+                            processed = idx;
+                            break;
+                        }
                         let (final_m, chapters) = match updated {
                             Ok(v) => (
-                                if v["manga"].is_object() { v["manga"].clone() } else { manga.clone() },
+                                resolve_manga_payload(&v["manga"], Some(&manga), &fallback_url).unwrap_or_else(|| manga.clone()),
                                 v["chapters"].as_array().cloned().unwrap_or_default(),
                             ),
                             Err(_) => (manga.clone(), vec![]),
                         };
-                        let _ = this.update(cx, |this, cx| {
-                            this.store.update(cx, |store, cx| {
-                                let cats = store.default_category_ids();
-                                store.update(&src.id, &src.name, &final_m, cx, |s| {
-                                    s.in_library = true;
-                                    s.manga = final_m.clone();
-                                    if !chapters.is_empty() {
-                                        s.chapters = std::sync::Arc::new(chapters);
-                                    }
-                                    if s.categories.is_empty() && !cats.is_empty() {
-                                        s.categories = cats;
-                                    }
-                                });
-                            });
-                        });
-                        results.push(format!("✓ Added from {}: {title}", src.name));
-                        added += 1;
+                        let target_url = final_m["url"].as_str().unwrap_or(&fallback_url).to_string();
+                        if target_url.trim().is_empty() {
+                            line = format!("? Missing URL for \"{q}\" on {}", src.name).into();
+                            missing += 1;
+                        } else {
+                            let outcome = this
+                                .update(cx, |this, cx| {
+                                    this.store.update(cx, |store, cx| {
+                                        if let Some(existing) = store.get(&src.id, &target_url) {
+                                            if !store.is_visible(crate::store::Area::Library, existing, this.show_hidden_cats) {
+                                                return (format!("• Skipped: {q}"), false);
+                                            }
+                                            if existing.in_library {
+                                                let disp = store.display_title(&existing.source, existing.url(), existing.title());
+                                                return (format!("• Already in library: {disp} ({})", src.name), false);
+                                            }
+                                        }
+                                        let cats = store.default_category_ids();
+                                        let final_obj = merge_manga_fields(store.get(&src.id, &target_url).map(|s| &s.manga), &final_m, &target_url);
+                                        let title = final_obj["title"].as_str().filter(|t| !t.trim().is_empty()).unwrap_or(&q).to_string();
+                                        store.update(&src.id, &src.name, &final_obj, cx, |s| {
+                                            s.in_library = true;
+                                            s.manga = final_obj.clone();
+                                            if !chapters.is_empty() {
+                                                s.chapters = std::sync::Arc::new(chapters);
+                                            }
+                                            if s.categories.is_empty() && !cats.is_empty() {
+                                                s.categories = cats;
+                                            }
+                                        });
+                                        (format!("✓ Added from {}: {title}", src.name), true)
+                                    })
+                                })
+                                .unwrap_or_else(|_| (format!("? Failed adding \"{q}\" from {}", src.name), false));
+                            line = outcome.0.into();
+                            if outcome.1 {
+                                added += 1;
+                            } else {
+                                skipped += 1;
+                            }
+                        }
                     } else if let Some((src, best)) = near.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                        results.push(format!("? No exact match for \"{q}\" (closest: \"{best}\" on {})", src.name));
+                        line = format!("? No exact match for \"{q}\" (closest: \"{best}\" on {})", src.name).into();
                         missing += 1;
                     } else {
-                        results.push(format!("? Not found on installed sources: {q}"));
+                        line = format!("? Not found on installed sources: {q}").into();
                         missing += 1;
                     }
                 } else {
-                    results.push(format!("? No installed sources to search: {q}"));
+                    line = format!("? No installed sources to search: {q}").into();
                     missing += 1;
                 }
                 let _ = this.update(cx, |this, cx| {
-                    this.panels.batch_status = format!("Checking {} of {total}… (added {added} · skipped {skipped})", idx + 1);
-                    this.panels.batch_results = results.clone();
-                    cx.notify();
+                    if this.panels.batch_gen == run_gen {
+                        this.panels.batch_status = format!("Checking {} of {total}… (added {added} · skipped {skipped})", idx + 1);
+                        this.panels.batch_results.push(line);
+                        cx.notify();
+                    }
                 });
             }
             let _ = this.update(cx, |this, cx| {
                 this.panels.batch_running = false;
-                this.panels.batch_status = format!("Added {added} · skipped {skipped} · {missing} unresolved");
-                this.panels.batch_results = results;
+                this.panels.batch_cancel.store(false, std::sync::atomic::Ordering::Relaxed);
+                if this.panels.batch_gen == run_gen {
+                    this.panels.batch_status = if cancelled {
+                        format!("Cancelled after {processed} of {total} (added {added} · skipped {skipped} · {missing} unresolved)")
+                    } else {
+                        format!("Added {added} · skipped {skipped} · {missing} unresolved")
+                    };
+                }
                 cx.notify();
             });
         })
@@ -279,7 +408,7 @@ impl Library {
     pub(super) fn upcoming(&self, cx: &mut Context<Self>) -> AnyElement {
         crate::ui::action_button("upcoming", "Upcoming", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
             this.panels.calendar = true;
-            this.panels.month = month_start(now_ms() / DAY);
+            this.panels.month = month_start(crate::manga::local_day(now_ms()));
             this.panels.day = None;
             this.predict_releases(cx);
             cx.notify();
@@ -288,13 +417,19 @@ impl Library {
 
     pub(super) fn predict_releases(&mut self, cx: &App) {
         if !self.panels.calendar { return }
-        let today = now_ms() / DAY;
+        let today = crate::manga::local_day(now_ms());
         let store = self.store.read(cx);
+        let respect_hidden = self.updates_page && store.prefs().show_excluded_updates;
         let mut predictions = Vec::new();
         for (i, s) in self.series[..self.library_len].iter().enumerate() {
             if self.is_hidden(s, cx) || s.source == crate::local::SOURCE_ID { continue }
             let status = store.effective_status(&s.source, s.url(), s.manga["status"].as_i64());
-            if let Some(f) = forecast::predict_with_status(status, &s.chapters, today) {
+            let pred = if respect_hidden {
+                store.get(&s.source, s.url()).and_then(|orig| forecast::predict_local(status, &orig.visible(), today))
+            } else {
+                forecast::predict_local(status, &s.chapters, today)
+            };
+            if let Some(f) = pred {
                 let day = f.due + ((today - f.due).max(0) + f.interval - 1) / f.interval * f.interval;
                 predictions.push((day, i));
             }
@@ -350,7 +485,18 @@ impl Library {
                     .items_center()
                     .gap(u(8.))
                     .child(crate::ui::action_button_compact("batch-run", if self.panels.batch_running { "Adding…" } else { "Add entries" }, crate::ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| this.run_batch_add(cx))))
+                    .when(self.panels.batch_running, |d| {
+                        d.child(crate::ui::action_button_compact("batch-cancel", "Cancel", crate::ui::ButtonTone::Danger).on_click(cx.listener(|this, _, _, cx| {
+                            this.panels.batch_cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                            this.panels.batch_status = "Cancelling…".into();
+                            cx.notify();
+                        })))
+                    })
                     .child(crate::ui::action_button_compact("batch-clear", "Clear", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                        this.panels.batch_gen = this.panels.batch_gen.wrapping_add(1);
+                        if this.panels.batch_running {
+                            this.panels.batch_cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
                         if let Some(input) = &this.panels.batch_input {
                             input.update(cx, |i, cx| i.clear(cx));
                         }
@@ -383,7 +529,7 @@ impl Library {
     }
 
     fn calendar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let today = now_ms() / DAY;
+        let today = crate::manga::local_day(now_ms());
         let start = self.panels.month;
         let end = month_start(start + 32);
         let first = start - (start + 3).rem_euclid(7);
@@ -445,7 +591,7 @@ impl Library {
             .child(div().pt(u(8.)).text_size(u(12.)).text_color(rgb(theme::muted()))
                 .child("Next release estimates from recent upload intervals. Select a date to filter."));
         let rows = div().flex_1().min_w_0().when(entries.is_empty(), |d| d.child("No predicted releases this month."))
-            .when(!entries.is_empty(), |d| d.child(gpui::uniform_list(("calendar-list", self.panels.day.unwrap_or(start) as usize), entries.len(),
+            .when(!entries.is_empty(), |d| d.child(gpui::uniform_list(("calendar-list", self.panels.day.map_or(0usize, |d| (d - start + 1).max(1) as usize)), entries.len(),
                 cx.processor(move |this, range: std::ops::Range<usize>, _, cx| range.map(|r| {
                     let (day, i) = entries[r];
                     let image = this.cover_of(i, cx);
@@ -463,7 +609,7 @@ impl Library {
                     };
                     let heading = if r > 0 && entries[r-1].0 == day { String::new() } else {
                         let when = match day - today {
-                            0 => "Today".into(), 1 => "Tomorrow".into(), n => format!("In {n} days"),
+                            n if n <= 0 => "Today".into(), 1 => "Tomorrow".into(), n => format!("In {n} days"),
                         };
                         format!("{month} {} · {when} [{}]", day - start + 1, counts[&day])
                     };
@@ -524,6 +670,106 @@ impl Library {
     }
 }
 
+/// True when `s` is an HTTP(S) URL with a non-empty host.
+fn is_http_candidate(s: &str) -> bool {
+    let rest = if let Some(p) = s.get(..8).filter(|p| p.eq_ignore_ascii_case("https://")) {
+        &s[p.len()..]
+    } else if let Some(p) = s.get(..7).filter(|p| p.eq_ignore_ascii_case("http://")) {
+        &s[p.len()..]
+    } else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    !host.is_empty()
+}
+
+/// Normalizes a manga JSON response from `update` without letting `{}` or missing `url` wipe state.
+fn resolve_manga_payload(incoming: &Value, fallback: Option<&Value>, fallback_url: &str) -> Option<Value> {
+    let base = if incoming.is_object() && incoming.as_object().is_some_and(|m| !m.is_empty()) {
+        incoming
+    } else {
+        fallback?
+    };
+    let merged = merge_manga_fields(fallback, base, fallback_url);
+    let has_url = merged["url"].as_str().is_some_and(|u| !u.trim().is_empty());
+    has_url.then_some(merged)
+}
+
+/// Merges non-null, non-empty incoming fields over existing manga JSON so partial objects never wipe metadata.
+fn merge_manga_fields(existing: Option<&Value>, incoming: &Value, fallback_url: &str) -> Value {
+    let mut out = existing
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    if let Some(inc) = incoming.as_object() {
+        for (k, v) in inc {
+            let empty_str = v.as_str().is_some_and(|s| s.trim().is_empty());
+            if !v.is_null() && (!empty_str || !out.contains_key(k)) {
+                out.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    if out.get("url").and_then(Value::as_str).is_none_or(|u| u.trim().is_empty()) && !fallback_url.trim().is_empty() {
+        out.insert("url".into(), json!(fallback_url));
+    }
+    Value::Object(out)
+}
+
+fn trim_url_slash_and_frag(s: &str) -> &str {
+    let no_frag = s.split('#').next().unwrap_or(s);
+    let trimmed = no_frag.trim_end_matches('/');
+    if trimmed.is_empty() && no_frag.starts_with('/') { "/" } else { trimmed }
+}
+
+/// Matches a pasted URL against a stored series URL strictly (exact match or same source origin/path),
+/// rejecting short suffix collisions such as `"https://other.site/title/123"` matching `"/123"`.
+/// Compares scheme/host case-insensitively while preserving path/query case sensitivity.
+fn matches_series_url(query: &str, stored_url: &str, source_base_url: &str) -> bool {
+    let q = trim_url_slash_and_frag(query.trim());
+    let s = trim_url_slash_and_frag(stored_url.trim());
+    if q.is_empty() || s.is_empty() {
+        return false;
+    }
+    let eq_url = |a: &str, b: &str| -> bool {
+        fn split_origin(u: &str) -> (Option<&str>, &str) {
+            if let Some(scheme_end) = u.find("://") {
+                let after = scheme_end + 3;
+                if let Some(rel) = u[after..].find(['/', '?', '#']) {
+                    (Some(&u[..after + rel]), &u[after + rel..])
+                } else {
+                    (Some(u), "/")
+                }
+            } else {
+                (None, u)
+            }
+        }
+        let (oa, pa) = split_origin(a);
+        let (ob, pb) = split_origin(b);
+        match (oa, ob) {
+            (Some(ha), Some(hb)) => ha.eq_ignore_ascii_case(hb) && pa == pb,
+            (None, None) => a == b,
+            _ => false,
+        }
+    };
+    if eq_url(q, s) {
+        return true;
+    }
+    let norm_rel = |u: &str| -> Option<String> {
+        let raw = if is_http_candidate(u) {
+            strip_source_base(u, source_base_url)?
+        } else if u.starts_with('/') {
+            u
+        } else {
+            return None;
+        };
+        Some(trim_url_slash_and_frag(raw).to_string())
+    };
+    if let (Some(qa), Some(sb)) = (norm_rel(q), norm_rel(s)) {
+        return qa == sb;
+    }
+    false
+}
+
 /// Strips `base_url` only at an exact URL origin/path boundary (`/`, `?`, `#`, or end of string),
 /// preventing `https://mangadex.org` from matching `https://mangadex.org.evil.com/...`.
 fn strip_source_base<'a>(url: &'a str, base_url: &str) -> Option<&'a str> {
@@ -554,7 +800,30 @@ fn parse_ymd_year_month(date: &str) -> (&str, usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_ymd_year_month, strip_source_base};
+    use super::{is_http_candidate, matches_series_url, merge_manga_fields, parse_ymd_year_month, resolve_manga_payload, strip_source_base};
+    use serde_json::json;
+
+    #[test]
+    fn matches_series_url_rejects_short_suffix_collisions() {
+        assert!(matches_series_url("/manga/1", "/manga/1", ""));
+        assert!(matches_series_url("/manga/1/", "/manga/1", ""));
+        assert!(matches_series_url("https://mangadex.org/title/abc/", "https://mangadex.org/title/abc", ""));
+        assert!(matches_series_url("https://mangadex.org/title/abc#ch", "/title/abc/", "https://mangadex.org"));
+        assert!(matches_series_url("HTTPS://MANGADEX.ORG/title/abc", "https://mangadex.org/title/abc", "https://mangadex.org"));
+        assert!(!matches_series_url("https://mangadex.org/title/AbC", "/title/abc", "https://mangadex.org"));
+        assert!(!matches_series_url("https://other.site/title/123", "/123", "https://mangadex.org"));
+        assert!(!matches_series_url("volume 123", "/123", "https://mangadex.org"));
+        assert!(!matches_series_url("https://mangadex.org.evil.com/title/abc", "/title/abc", "https://mangadex.org"));
+        assert!(!is_http_candidate("http://"));
+        assert!(!is_http_candidate("https://"));
+        assert!(is_http_candidate("https://mangadex.org/x"));
+        assert!(resolve_manga_payload(&json!({}), None, "/x").is_none());
+        let existing = json!({"url": "/x", "title": "Saved", "thumbnailUrl": "https://img"});
+        let merged = merge_manga_fields(Some(&existing), &json!({"title": "", "status": 1}), "/x");
+        assert_eq!(merged["title"], "Saved");
+        assert_eq!(merged["thumbnailUrl"], "https://img");
+        assert_eq!(merged["status"], 1);
+    }
 
     #[test]
     fn strip_source_base_enforces_origin_and_path_boundaries() {

@@ -3164,8 +3164,8 @@ impl Render for MangaView {
                 visible.retain(|c| self.downloaded.contains(&crate::downloads::chapter_name(c)));
             }
             let eff_status = self.store.read(cx).effective_status(&self.source.id, self.url(), self.manga["status"].as_i64());
-            self.interval = crate::library::forecast::predict_with_status(eff_status, &visible,
-                crate::store::now_ms() / crate::library::forecast::DAY).map(|f| f.interval);
+            self.interval = crate::library::forecast::predict_local(eff_status, &visible,
+                crate::manga::local_day(crate::store::now_ms())).map(|f| f.interval);
             self.visible = Arc::new(visible);
             let saved = self.store.read(cx).get(&self.source.id, self.url());
             self.read = saved.map_or_else(|| vec![false; self.visible.len()], |s| s.read_flags(&self.visible));

@@ -4,7 +4,7 @@ mod options;
 mod panels;
 pub mod forecast;
 pub(crate) use options::fuzzy_title_hit;
-use options::{Filters, Group, autocomplete_library_query, matches_smart_query_ov, series_genres, tag_priority_score};
+use options::{Filters, Group, autocomplete_candidates, matches_smart_query_ov, series_genres, tag_priority_score};
 use crate::store::LibraryOptions;
 use crate::browse::OpenManga;
 use crate::covers::{CARD_H, CARD_W, Covers, Fetch, cover, cover_with_downloads, download_icon, grid};
@@ -437,6 +437,9 @@ pub struct Library {
     card_size: CardSize,
     search: Entity<TextInput>,
     query: String,
+    ac_matches: Vec<String>,
+    ac_index: usize,
+    ac_scroll: ScrollHandle,
     relayout: bool,
     shelves: Vec<crate::store::Category>,
     category: Option<i64>,
@@ -643,9 +646,24 @@ impl Library {
                 this.invalidate_downloads();
                 cx.notify();
             }),
-            cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify()),
+            cx.subscribe(&search, |this, input, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Blur) && !this.ac_matches.is_empty() {
+                    this.ac_matches.clear();
+                    this.ac_index = 0;
+                    input.update(cx, |i, _| i.clear_on_escape = true);
+                }
+                cx.notify();
+            }),
             cx.subscribe(&search, |this, input, _: &crate::input::TabComplete, cx| {
                 let raw = input.read(cx).text.clone();
+                if this.ac_matches.len() > 1 && this.ac_matches.get(this.ac_index).is_some_and(|m| m == &raw) {
+                    this.ac_index = (this.ac_index + 1) % this.ac_matches.len();
+                    let next = this.ac_matches[this.ac_index].clone();
+                    input.update(cx, |i, cx| i.set_text(next, cx));
+                    this.ac_scroll.scroll_to_item(this.ac_index);
+                    cx.notify();
+                    return;
+                }
                 let (sources, genres) = {
                     let mut srcs = Vec::new();
                     let mut gset = HashSet::new();
@@ -664,15 +682,47 @@ impl Library {
                     genres.sort_by(|a, b| crate::chapter_num::natural_cmp(a, b));
                     (srcs, genres)
                 };
-                if let Some(next) = autocomplete_library_query(&raw, &sources, &genres) {
-                    input.update(cx, |i, cx| i.set_text(next, cx));
+                let cands = autocomplete_candidates(&raw, &sources, &genres);
+                if cands.len() == 1 {
+                    let only = cands[0].clone();
+                    this.ac_matches.clear();
+                    this.ac_index = 0;
+                    input.update(cx, |i, cx| {
+                        i.clear_on_escape = true;
+                        if only != raw {
+                            i.set_text(only, cx);
+                        }
+                    });
+                } else if let Some(first) = cands.first().cloned() {
+                    this.ac_matches = cands;
+                    this.ac_index = 0;
+                    input.update(cx, |i, cx| {
+                        i.clear_on_escape = false;
+                        i.set_text(first, cx);
+                    });
+                    this.ac_scroll.scroll_to_item(0);
+                } else {
+                    this.ac_matches.clear();
+                    this.ac_index = 0;
+                    input.update(cx, |i, _| i.clear_on_escape = true);
                 }
+                cx.notify();
             }),
             cx.observe(&search, |this, input, cx| {
-                let q = input.read(cx).text.trim().to_string();
+                let raw = input.read(cx).text.clone();
+                let mut ac_cleared = false;
+                if !this.ac_matches.is_empty() && this.ac_matches.get(this.ac_index).is_some_and(|m| m != &raw) {
+                    this.ac_matches.clear();
+                    this.ac_index = 0;
+                    input.update(cx, |i, _| i.clear_on_escape = true);
+                    ac_cleared = true;
+                }
+                let q = raw.trim().to_string();
                 if q != this.query {
                     this.query = q;
                     this.relayout = true;
+                    cx.notify();
+                } else if ac_cleared {
                     cx.notify();
                 }
             }),
@@ -773,6 +823,9 @@ impl Library {
             card_size,
             search,
             query: String::new(),
+            ac_matches: vec![],
+            ac_index: 0,
+            ac_scroll: ScrollHandle::new(),
             relayout: false,
             sort_open: false,
             sort_closed: None,
@@ -1397,7 +1450,7 @@ impl Library {
         self.errors.begin(only.as_ref());
         self.errors_dirty = true;
         cx.notify();
-        let today = now_ms() / forecast::DAY;
+        let today = crate::manga::local_day(now_ms());
         let full = only.is_none();
         let targets: Vec<UpdateTarget> = {
             let registry = self.registry.read(cx);
@@ -1410,7 +1463,7 @@ impl Library {
                 .filter(|s| s.in_library && s.source != crate::local::SOURCE_ID)
                 .filter(|s| only.is_some() || (store.is_visible(crate::store::Area::Library, s, self.show_hidden_cats) && store.should_update_series(s)))
                 .filter(|s| !automatic || !store.prefs().smart_updates
-                    || forecast::predict_with_status(
+                    || forecast::predict_local(
                         store.effective_status(&s.source, s.url(), s.manga["status"].as_i64()),
                         &s.visible(),
                         today,
@@ -1626,6 +1679,12 @@ impl Library {
     }
 
     pub fn close_errors(&mut self, cx: &mut Context<Self>) -> bool {
+        let had_ac = !self.ac_matches.is_empty();
+        if had_ac {
+            self.ac_matches.clear();
+            self.ac_index = 0;
+            self.search.update(cx, |i, _| i.clear_on_escape = true);
+        }
         if self.smart_open {
             self.smart_open = false;
             self.smart_err.clear();
@@ -1650,6 +1709,10 @@ impl Library {
             self.filter_open = false;
             self.update_menu_open = false;
             self.bulk_cat_open = false;
+            cx.notify();
+            return true;
+        }
+        if had_ac && !self.panels.is_open() && !self.errors.open && !self.bulk_mode {
             cx.notify();
             return true;
         }
@@ -2185,7 +2248,78 @@ impl Library {
                     Some((done, total)) => format!("{series} series · checking {done}/{total}"),
                     None => format!("{series} series"),
                 };
-                let mut actions = vec![div().w(u(220.)).max_w_full().child(self.search.clone()).into_any_element()];
+                let search_box = {
+                    let r_ac = crate::design::resolved();
+                    let ac_open = !self.ac_matches.is_empty();
+                    let ac_items = self.ac_matches.clone();
+                    let ac_ix = self.ac_index;
+                    div()
+                        .relative()
+                        .w(u(220.))
+                        .max_w_full()
+                        .child(self.search.clone())
+                        .when(ac_open, |d| {
+                            let menu = crate::ui::apply_overlay_rim_stateful(
+                                div()
+                                    .id("lib-ac-menu")
+                                    .track_scroll(&self.ac_scroll)
+                                    .mt(u(4.))
+                                    .w(u(260.))
+                                    .max_h(u(220.))
+                                    .overflow_y_scroll()
+                                    .p(u(4.))
+                                    .rounded(u(r_ac.radii.ctrl))
+                                    .bg(rgb(theme::surface()))
+                                    .shadow_lg()
+                                    .occlude(),
+                                &r_ac,
+                            )
+                            .children(ac_items.into_iter().enumerate().map(|(ci, cand)| {
+                                let active = ci == ac_ix;
+                                let c_apply = cand.clone();
+                                div()
+                                    .id(("lib-ac-item", ci))
+                                    .px(u(8.))
+                                    .py(u(5.))
+                                    .rounded(u(r_ac.radii.btn))
+                                    .text_size(u(12.))
+                                    .font_family(crate::fonts::mono())
+                                    .cursor_pointer()
+                                    .when(active, |d| d.bg(theme::wash_rgba(theme::accent())).text_color(rgb(theme::accent_text())))
+                                    .when(!active, |d| d.text_color(rgb(theme::body())))
+                                    .hover(|d| d.bg(rgb(theme::hover())).text_color(rgb(theme::text())))
+                                    .truncate()
+                                    .child(cand)
+                                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        let next = c_apply.clone();
+                                        this.ac_matches.clear();
+                                        this.ac_index = 0;
+                                        this.search.update(cx, |i, cx| {
+                                            i.clear_on_escape = true;
+                                            i.set_text(next, cx);
+                                            i.focus(window, cx);
+                                        });
+                                        cx.notify();
+                                    }))
+                            }))
+                            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                                this.ac_matches.clear();
+                                this.ac_index = 0;
+                                this.search.update(cx, |i, _| i.clear_on_escape = true);
+                                cx.notify();
+                            }));
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .top(u(34.))
+                                    .child(gpui::deferred(gpui::anchored().anchor(gpui::Anchor::TopLeft).snap_to_window_with_margin(u(8.)).child(menu)).with_priority(2)),
+                            )
+                        })
+                        .into_any_element()
+                };
+                let mut actions = vec![search_box];
                 if !self.shown.is_empty() {
                     actions.push(
                         crate::ui::action_button("lib-random", "Random", crate::ui::ButtonTone::Secondary)

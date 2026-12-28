@@ -210,7 +210,8 @@ enum QTok {
     And,
     Or,
     Not,
-    Term(String),
+    /// `(folded_term, is_closed_quoted_phrase)`.
+    Term(String, bool),
 }
 
 /// Tokenizes boolean operators (`&&`, `||`, `AND`, `OR`, `!`, `(`, `)`), quoted phrases, and `-negated` terms.
@@ -244,17 +245,25 @@ fn tokenize_bool_query(input: &str) -> Vec<QTok> {
             i += 2;
             continue;
         }
-        if c == '!' && chars.get(i + 1).is_some_and(|n| !n.is_whitespace() && *n != '=') {
+        if c == '!' && chars.get(i + 1) != Some(&'=') {
             out.push(QTok::Not);
             i += 1;
             continue;
         }
         let mut neg = false;
         if c == '-' && chars.get(i + 1).is_some_and(|n| !n.is_whitespace()) {
+            let next = chars[i + 1];
+            if matches!(next, '(' | ')' | '!' | '&' | '|') {
+                out.push(QTok::Not);
+                i += 1;
+                continue;
+            }
             neg = true;
             i += 1;
         }
         let mut buf = String::new();
+        let mut saw_closed_quote = false;
+        let mut saw_unclosed_quote = false;
         while i < chars.len() && !chars[i].is_whitespace() && chars[i] != '(' && chars[i] != ')' {
             if chars[i] == '&' && chars.get(i + 1) == Some(&'&') {
                 break;
@@ -265,31 +274,97 @@ fn tokenize_bool_query(input: &str) -> Vec<QTok> {
             if chars[i] == '"' {
                 i += 1;
                 while i < chars.len() && chars[i] != '"' {
-                    buf.push(chars[i]);
-                    i += 1;
+                    if chars[i] == '\\' && let Some(&next @ ('"' | '\\')) = chars.get(i + 1) {
+                        buf.push(next);
+                        i += 2;
+                    } else {
+                        buf.push(chars[i]);
+                        i += 1;
+                    }
                 }
                 if i < chars.len() {
+                    saw_closed_quote = true;
                     i += 1;
+                } else {
+                    saw_unclosed_quote = true;
                 }
             } else {
                 buf.push(chars[i]);
                 i += 1;
             }
         }
-        if !buf.is_empty() {
+        if !buf.is_empty() || saw_closed_quote {
+            let quoted_exact = saw_closed_quote && !saw_unclosed_quote;
             if neg {
                 out.push(QTok::Not);
-                out.push(QTok::Term(crate::text_norm::fold_for_search(&buf)));
-            } else if buf.eq_ignore_ascii_case("AND") {
+                out.push(QTok::Term(crate::text_norm::fold_for_search(&buf), quoted_exact));
+            } else if !saw_closed_quote && !saw_unclosed_quote && buf.eq_ignore_ascii_case("AND") {
                 out.push(QTok::And);
-            } else if buf.eq_ignore_ascii_case("OR") {
+            } else if !saw_closed_quote && !saw_unclosed_quote && buf.eq_ignore_ascii_case("OR") {
                 out.push(QTok::Or);
             } else {
-                out.push(QTok::Term(crate::text_norm::fold_for_search(&buf)));
+                out.push(QTok::Term(crate::text_norm::fold_for_search(&buf), quoted_exact));
             }
         }
     }
     out
+}
+
+/// Validates syntax for saved smart queries (unclosed quotes, unbalanced parens, dangling operators).
+#[allow(dead_code)] // Reused directly in L6.1.3b-1 smart query modal UI validation.
+pub(super) fn validate_smart_query(input: &str) -> Result<(), String> {
+    let mut in_quote = false;
+    let mut esc = false;
+    let mut depth = 0isize;
+    for c in input.chars() {
+        if in_quote {
+            if esc {
+                esc = false;
+            } else if c == '\\' {
+                esc = true;
+            } else if c == '"' {
+                in_quote = false;
+            }
+            continue;
+        }
+        match c {
+            '"' => in_quote = true,
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth < 0 {
+                    return Err("Unmatched closing parenthesis ')'.".into());
+                }
+            }
+            _ => {}
+        }
+    }
+    if in_quote {
+        return Err("Unclosed quote '\"'.".into());
+    }
+    if depth != 0 {
+        return Err("Unclosed parenthesis '('.".into());
+    }
+    let toks = tokenize_bool_query(input);
+    if !input.trim().is_empty() && !toks.iter().any(|t| matches!(t, QTok::Term(s, _) if !s.is_empty())) {
+        return Err("Query contains no search terms.".into());
+    }
+    if toks.iter().any(|t| matches!(t, QTok::Term(s, _) if s.is_empty())) {
+        return Err("Empty quoted term is not allowed.".into());
+    }
+    if toks.windows(2).any(|w| matches!(w, [QTok::LParen, QTok::RParen])) {
+        return Err("Empty parentheses '()' are not allowed.".into());
+    }
+    if toks.windows(2).any(|w| matches!(w, [QTok::And | QTok::Or, QTok::And | QTok::Or | QTok::RParen] | [QTok::Not, QTok::And | QTok::Or | QTok::RParen] | [QTok::LParen, QTok::And | QTok::Or])) {
+        return Err("Query contains misplaced operator.".into());
+    }
+    if matches!(toks.first(), Some(QTok::And | QTok::Or)) {
+        return Err("Query cannot start with AND / OR.".into());
+    }
+    if matches!(toks.last(), Some(QTok::And | QTok::Or | QTok::Not)) {
+        return Err("Query ends with an incomplete operator.".into());
+    }
+    Ok(())
 }
 
 /// Bounded Levenshtein edit distance over character slices using caller-owned scratch buffers.
@@ -436,16 +511,39 @@ fn eval_term(s: &Series, ov: Option<&SeriesOverride>, tok: &str, allow_fuzzy: bo
         } else {
             let src_name = crate::text_norm::fold_for_search(&s.source_name);
             let src_id = crate::text_norm::fold_for_search(&s.source);
-            src_name.contains(&val_f) || src_id.contains(&val_f)
+            // Exact ID match prevents short queries like `src:1` from matching most 64-bit source IDs.
+            src_id == val_f || src_name.contains(&val_f)
         };
     }
     if let Some(val) = tok.strip_prefix("id:") {
-        return s.tracks.iter().any(|t| t.media_id.to_string() == val || t.library_id.to_string() == val);
+        if val.is_empty() {
+            return false;
+        }
+        return s.tracks.iter().any(|t| {
+            (t.media_id > 0 && t.media_id.to_string() == val)
+                || (t.library_id > 0 && t.library_id.to_string() == val)
+        });
     }
     if let Some(val) = tok.strip_prefix("tracked:") {
         let val_f = crate::text_norm::fold_for_search(val);
-        let has = !s.tracks.is_empty();
-        return if val_f == "no" || val_f == "false" { !has } else { has };
+        return match val_f.as_str() {
+            "yes" | "true" | "1" => !s.tracks.is_empty(),
+            "no" | "false" | "0" => s.tracks.is_empty(),
+            _ => false,
+        };
+    }
+    if let Some(val) = tok.strip_prefix("artist:") {
+        let val_f = crate::text_norm::fold_for_search(val);
+        if val_f.is_empty() {
+            return false;
+        }
+        let artist = crate::text_norm::fold_for_search(
+            ov.map(|o| o.artist.trim())
+                .filter(|t| !t.is_empty())
+                .or_else(|| s.manga["artist"].as_str())
+                .unwrap_or(""),
+        );
+        return artist.contains(&val_f);
     }
     if let Some(val) = tok.strip_prefix("author:") {
         let val_f = crate::text_norm::fold_for_search(val);
@@ -480,16 +578,16 @@ fn eval_term(s: &Series, ov: Option<&SeriesOverride>, tok: &str, allow_fuzzy: bo
             return false;
         }
         let st_num = s.effective_status(ov);
-        let st = match st_num {
-            Some(1) => "ongoing",
-            Some(2) => "completed",
-            Some(3) => "licensed",
-            Some(4) => "finished",
-            Some(5) => "cancelled",
-            Some(6) => "hiatus",
-            _ => "unknown",
+        let labels: &[&str] = match st_num {
+            Some(1) => &["ongoing"],
+            Some(2) => &["completed"],
+            Some(3) => &["licensed"],
+            Some(4) => &["publishing finished"],
+            Some(5) => &["cancelled", "canceled"],
+            Some(6) => &["hiatus"],
+            _ => &["unknown"],
         };
-        return st.contains(&val_f);
+        return labels.iter().any(|l| l.contains(&val_f));
     }
     let tok_f = crate::text_norm::fold_for_search(tok);
     if tok_f.is_empty() {
@@ -516,28 +614,31 @@ struct BoolParser<'a> {
 }
 
 impl BoolParser<'_> {
-    fn parse_or(&mut self) -> bool {
-        let mut v = self.parse_and();
+    fn parse_or(&mut self, allow_fuzzy: bool) -> Option<bool> {
+        let mut v = self.parse_and(allow_fuzzy);
         while self.toks.get(self.pos) == Some(&QTok::Or) {
             self.pos += 1;
-            let rhs = self.parse_and();
-            v = v || rhs;
+            if let Some(rhs) = self.parse_and(allow_fuzzy) {
+                v = Some(v.unwrap_or(false) || rhs);
+            }
         }
         v
     }
 
-    fn parse_and(&mut self) -> bool {
-        let mut v = self.parse_unary(true);
+    fn parse_and(&mut self, allow_fuzzy: bool) -> Option<bool> {
+        let mut v = self.parse_unary(allow_fuzzy);
         loop {
             match self.toks.get(self.pos) {
                 Some(QTok::And) => {
                     self.pos += 1;
-                    let rhs = self.parse_unary(true);
-                    v = v && rhs;
+                    if let Some(rhs) = self.parse_unary(allow_fuzzy) {
+                        v = Some(v.unwrap_or(true) && rhs);
+                    }
                 }
-                Some(QTok::Not | QTok::LParen | QTok::Term(_)) => {
-                    let rhs = self.parse_unary(true);
-                    v = v && rhs;
+                Some(QTok::Not | QTok::LParen | QTok::Term(_, _)) => {
+                    if let Some(rhs) = self.parse_unary(allow_fuzzy) {
+                        v = Some(v.unwrap_or(true) && rhs);
+                    }
                 }
                 _ => break,
             }
@@ -545,38 +646,54 @@ impl BoolParser<'_> {
         v
     }
 
-    fn parse_unary(&mut self, allow_fuzzy: bool) -> bool {
+    fn parse_unary(&mut self, allow_fuzzy: bool) -> Option<bool> {
         match self.toks.get(self.pos) {
             Some(QTok::Not) => {
                 self.pos += 1;
-                !self.parse_unary(false)
+                Some(!self.parse_unary(false).unwrap_or(true))
             }
             Some(QTok::LParen) => {
                 self.pos += 1;
-                let v = self.parse_or();
+                let v = self.parse_or(allow_fuzzy);
                 if self.toks.get(self.pos) == Some(&QTok::RParen) {
                     self.pos += 1;
                 }
                 v
             }
-            Some(QTok::Term(t)) => {
+            Some(QTok::Term(t, quoted)) => {
                 self.pos += 1;
-                eval_term(self.series, self.ov, t, allow_fuzzy)
+                Some(eval_term(self.series, self.ov, t, allow_fuzzy && !*quoted))
             }
-            _ => true,
+            _ => None,
         }
     }
 }
 
 /// Matches smart tokens, boolean operators (`&&`, `||`, `AND`, `OR`, `!`, `-`, `()`),
-/// `title:`, `src:`, `id:`, `author:`, `genre:`, `status:`, `tracked:`, `"phrase"`, and fuzzy typo/word-order search.
+/// `title:`, `src:`, `id:`, `author:`, `artist:`, `genre:`, `status:`, `tracked:`, `"phrase"`,
+/// and fuzzy typo/word-order search.
 pub(super) fn matches_smart_query_ov(s: &Series, ov: Option<&SeriesOverride>, raw_query: &str) -> bool {
-    let toks = tokenize_bool_query(raw_query);
-    if toks.is_empty() {
+    if raw_query.trim().is_empty() {
         return true;
     }
+    let toks = tokenize_bool_query(raw_query);
+    if toks.is_empty() {
+        return false;
+    }
     let mut parser = BoolParser { toks: &toks, pos: 0, series: s, ov };
-    parser.parse_or()
+    let mut acc: Option<bool> = None;
+    while parser.pos < parser.toks.len() {
+        if parser.toks[parser.pos] == QTok::RParen {
+            parser.pos += 1;
+            continue;
+        }
+        if let Some(next) = parser.parse_or(true) {
+            acc = Some(acc.unwrap_or(true) && next);
+        } else {
+            parser.pos += 1;
+        }
+    }
+    acc.unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -585,61 +702,146 @@ pub(super) fn matches_smart_query(s: &Series, override_genre: Option<&str>, raw_
     matches_smart_query_ov(s, ov.as_ref(), raw_query)
 }
 
-/// Tab autocomplete for the Library search box (prefixes and values for `src:`, `genre:`, `status:`, `tracked:`).
-pub(super) fn autocomplete_library_query(raw: &str, sources: &[String], genres: &[String]) -> Option<String> {
-    let (prefix_part, last) = match raw.char_indices().rfind(|&(_, c)| c.is_whitespace() || c == '(') {
-        Some((idx, c)) => {
-            let split = idx + c.len_utf8();
-            (&raw[..split], &raw[split..])
+/// Quote-aware split yielding `(prefix_before_last_token, last_token)` so quoted values with
+/// spaces (e.g. `src:"Manga D` or `genre:"Sci F`) stay intact during autocomplete.
+fn split_last_token(raw: &str) -> (&str, &str) {
+    let mut in_quote = false;
+    let mut esc = false;
+    let mut split = 0usize;
+    let mut chars = raw.char_indices().peekable();
+    while let Some((idx, c)) = chars.next() {
+        if in_quote {
+            if esc {
+                esc = false;
+            } else if c == '\\' {
+                esc = true;
+            } else if c == '"' {
+                in_quote = false;
+            }
+            continue;
         }
-        None => ("", raw),
-    };
-    let (neg, body) = if let Some(rest) = last.strip_prefix('-').or_else(|| last.strip_prefix('!')) {
-        (&last[..1], rest)
+        if c == '"' {
+            in_quote = true;
+        } else if c.is_whitespace() || c == '(' {
+            split = idx + c.len_utf8();
+        } else if matches!(c, '&' | '|') && chars.peek().is_some_and(|&(_, nc)| nc == c) {
+            chars.next();
+            split = idx + 2;
+        }
+    }
+    (&raw[..split], &raw[split..])
+}
+
+fn format_ac_value(prefix: &str, value: &str, force_quote: bool) -> String {
+    let needs_quote = force_quote
+        || value.chars().any(|c| c.is_whitespace() || matches!(c, '"' | '\\' | '(' | ')'))
+        || value.contains("&&")
+        || value.contains("||");
+    if needs_quote {
+        let mut escaped = String::with_capacity(value.len());
+        for c in value.chars() {
+            if matches!(c, '"' | '\\') {
+                escaped.push('\\');
+            }
+            escaped.push(c);
+        }
+        format!("{prefix}\"{escaped}\"")
     } else {
-        ("", last)
-    };
+        format!("{prefix}{value}")
+    }
+}
+
+/// True when `v` is already a closed quoted literal (`"..."` with unescaped closing quote).
+fn is_closed_quoted_value(v: &str) -> bool {
+    let Some(rest) = v.strip_prefix('"') else { return false };
+    let mut esc = false;
+    let mut last_idx = None;
+    for (i, c) in rest.char_indices() {
+        if esc {
+            esc = false;
+        } else if c == '\\' {
+            esc = true;
+        } else if c == '"' {
+            last_idx = Some(i);
+            break;
+        }
+    }
+    last_idx.is_some_and(|i| i + 1 == rest.len())
+}
+
+/// Returns up to 12 matching autocomplete suggestions for the Library search box (supporting
+/// quoted values with spaces, `artist:`, `"publishing finished"`, and multi-match Tab cycling).
+pub(super) fn autocomplete_candidates(raw: &str, sources: &[String], genres: &[String]) -> Vec<String> {
+    let (prefix_part, last) = split_last_token(raw);
+    let mut body = last;
+    while let Some(rest) = body.strip_prefix('-').or_else(|| body.strip_prefix('!')) {
+        body = rest;
+    }
+    let neg = &last[..last.len() - body.len()];
     if body.is_empty() {
-        return None;
+        return vec![];
     }
     let lower = crate::text_norm::fold_for_search(body);
-    let replacement = if let Some(val) = lower.strip_prefix("status:") {
-        ["ongoing", "completed", "licensed", "finished", "cancelled", "hiatus"]
+    fn strip_quotes(v: &str) -> (bool, &str) {
+        if let Some(rest) = v.strip_prefix('"') {
+            (true, rest)
+        } else {
+            (false, v)
+        }
+    }
+    let mut matches: Vec<String> = if let Some(raw_val) = lower.strip_prefix("status:") {
+        if is_closed_quoted_value(raw_val) { return vec![]; }
+        let (quoted, val) = strip_quotes(raw_val);
+        ["ongoing", "completed", "licensed", "publishing finished", "cancelled", "hiatus"]
             .into_iter()
-            .find(|st| st.starts_with(val) && *st != val)
-            .map(|st| format!("status:{st}"))
-    } else if let Some(val) = lower.strip_prefix("tracked:") {
+            .filter(|st| st.starts_with(val) && (val.is_empty() || *st != val))
+            .map(|st| format_ac_value("status:", st, quoted))
+            .collect()
+    } else if let Some(raw_val) = lower.strip_prefix("tracked:") {
+        if is_closed_quoted_value(raw_val) { return vec![]; }
+        let (quoted, val) = strip_quotes(raw_val);
         ["yes", "no"]
             .into_iter()
-            .find(|t| t.starts_with(val) && *t != val)
-            .map(|t| format!("tracked:{t}"))
-    } else if let Some(val) = lower.strip_prefix("src:") {
+            .filter(|t| t.starts_with(val) && (val.is_empty() || *t != val))
+            .map(|t| format_ac_value("tracked:", t, quoted))
+            .collect()
+    } else if let Some(raw_val) = lower.strip_prefix("src:") {
+        if is_closed_quoted_value(raw_val) { return vec![]; }
+        let (quoted, val) = strip_quotes(raw_val);
         std::iter::once("local")
-            .chain(sources.iter().map(String::as_str))
-            .find(|s| {
+            .chain(sources.iter().map(String::as_str).filter(|s| !s.eq_ignore_ascii_case("local")))
+            .filter(|s| {
                 let sf = crate::text_norm::fold_for_search(s);
-                sf.starts_with(val) && sf != val
+                sf.starts_with(val) && (val.is_empty() || sf != val)
             })
-            .map(|s| {
-                if s.contains(' ') { format!("src:\"{s}\"") } else { format!("src:{s}") }
-            })
-    } else if let Some(val) = lower.strip_prefix("genre:") {
+            .map(|s| format_ac_value("src:", s, quoted))
+            .collect()
+    } else if let Some(raw_val) = lower.strip_prefix("genre:") {
+        if is_closed_quoted_value(raw_val) { return vec![]; }
+        let (quoted, val) = strip_quotes(raw_val);
         genres
             .iter()
-            .find(|g| {
+            .filter(|g| {
                 let gf = crate::text_norm::fold_for_search(g);
-                gf.starts_with(val) && gf != val
+                gf.starts_with(val) && (val.is_empty() || gf != val)
             })
-            .map(|g| {
-                if g.contains(' ') { format!("genre:\"{g}\"") } else { format!("genre:{g}") }
-            })
+            .map(|g| format_ac_value("genre:", g, quoted))
+            .collect()
     } else {
-        ["title:", "src:", "genre:", "author:", "status:", "tracked:", "id:"]
+        ["title:", "src:", "genre:", "author:", "artist:", "status:", "tracked:", "id:"]
             .into_iter()
-            .find(|p| p.starts_with(&lower) && *p != lower)
+            .filter(|p| p.starts_with(&lower) && *p != lower)
             .map(str::to_owned)
-    }?;
-    Some(format!("{prefix_part}{neg}{replacement}"))
+            .collect()
+    };
+    matches.truncate(12);
+    matches.into_iter().map(|r| format!("{prefix_part}{neg}{r}")).collect()
+}
+
+/// First autocomplete completion for the Library search box (kept for direct unit tests).
+#[cfg(test)]
+pub(super) fn autocomplete_library_query(raw: &str, sources: &[String], genres: &[String]) -> Option<String> {
+    autocomplete_candidates(raw, sources, genres).into_iter().next()
 }
 
 #[test]
@@ -680,13 +882,102 @@ fn boolean_fuzzy_and_autocomplete_work() {
     assert!(matches_smart_query_ov(&s, None, "levling"));
     let ov = SeriesOverride { title: "Custom Horizon".into(), status: Some(2), artist: "Jin".into(), ..SeriesOverride::default() };
     assert!(matches_smart_query_ov(&s, Some(&ov), "title:horizon status:completed author:jin"));
+    assert!(matches_smart_query_ov(&s, Some(&ov), "artist:jin"));
+    assert!(!matches_smart_query_ov(&s, Some(&ov), "artist:daul"));
     assert_eq!(autocomplete_library_query("ge", &[], &[]), Some("genre:".into()));
+    assert_eq!(autocomplete_library_query("art", &[], &[]), Some("artist:".into()));
     assert_eq!(autocomplete_library_query("status:co", &[], &[]), Some("status:completed".into()));
     assert_eq!(autocomplete_library_query("genre:ac", &[], &["Action".into()]), Some("genre:Action".into()));
     assert_eq!(autocomplete_library_query("action src:lo", &[], &[]), Some("action src:local".into()));
     assert_eq!(autocomplete_library_query("action\u{3000}ge", &[], &[]), Some("action\u{3000}genre:".into()));
     assert_eq!(autocomplete_library_query("action\u{00A0}status:co", &[], &[]), Some("action\u{00A0}status:completed".into()));
     assert_eq!(autocomplete_library_query("漢字\u{3000}", &[], &[]), None);
+
+    // L6.1.3a parser edge-case regressions.
+    assert!(!matches_smart_query_ov(&s, None, "nonexistent ||"));
+    assert!(matches_smart_query_ov(&s, None, "solo ||"));
+    assert!(!matches_smart_query_ov(&s, None, "||"));
+    assert!(!matches_smart_query_ov(&s, None, "&&"));
+    assert!(!matches_smart_query_ov(&s, None, "!"));
+    assert!(!matches_smart_query_ov(&s, None, "()"));
+    assert!(!matches_smart_query_ov(&s, None, "\"\""));
+    assert!(!matches_smart_query_ov(&s, None, "\""));
+    assert!(matches_smart_query_ov(&s, None, "\"solo leveling"));
+    assert!(!matches_smart_query_ov(&s, None, "\"levling\""));
+    assert!(matches_smart_query_ov(&s, None, "title:\"solo leveling\""));
+    // `!(a || b)` must keep strict exact matching inside parens (no fuzzy re-enable).
+    assert!(matches_smart_query_ov(&s, None, "!(levling || naruto)"));
+    assert!(!matches_smart_query_ov(&s, None, "!(leveling || naruto)"));
+    // Empty prefixes and unknown `tracked:` values must not match all.
+    assert!(!matches_smart_query_ov(&s, None, "title:"));
+    assert!(!matches_smart_query_ov(&s, None, "src:"));
+    assert!(!matches_smart_query_ov(&s, None, "genre:"));
+    assert!(!matches_smart_query_ov(&s, None, "author:"));
+    assert!(!matches_smart_query_ov(&s, None, "artist:"));
+    assert!(!matches_smart_query_ov(&s, None, "status:"));
+    assert!(!matches_smart_query_ov(&s, None, "id:"));
+    assert!(!matches_smart_query_ov(&s, None, "tracked:"));
+    assert!(!matches_smart_query_ov(&s, None, "tracked:foo"));
+    // Status 4 matches both `publishing` and `finished`.
+    let pub_fin = Series::new("2499283573021220255".into(), "MangaDex".into(), json!({ "title": "X", "status": 4 }));
+    assert!(matches_smart_query_ov(&pub_fin, None, "status:publishing"));
+    assert!(matches_smart_query_ov(&pub_fin, None, "status:finished"));
+    assert!(matches_smart_query_ov(&pub_fin, None, "status:\"publishing finished\""));
+    // `src:` matches exact source ID or substring name, never partial numeric IDs.
+    assert!(matches_smart_query_ov(&pub_fin, None, "src:2499283573021220255"));
+    assert!(!matches_smart_query_ov(&pub_fin, None, "src:2499"));
+    assert!(matches_smart_query_ov(&pub_fin, None, "src:dex"));
+    // Quoted autocomplete & multi-match candidates.
+    assert_eq!(
+        autocomplete_library_query("genre:\"Sci F", &[], &["Sci Fi".into()]),
+        Some("genre:\"Sci Fi\"".into())
+    );
+    assert_eq!(
+        autocomplete_candidates("src:\"Man", &["MangaDex".into(), "Manga Plus".into()], &[]),
+        vec!["src:\"MangaDex\"".to_string(), "src:\"Manga Plus\"".to_string()]
+    );
+    assert_eq!(
+        autocomplete_candidates("status:p", &[], &[]),
+        vec!["status:\"publishing finished\"".to_string()]
+    );
+    assert_eq!(autocomplete_candidates("status:", &[], &[]).len(), 6);
+    assert!(validate_smart_query("genre:action && !status:completed").is_ok());
+    assert!(validate_smart_query("title:\"unclosed").is_err());
+    assert!(validate_smart_query("(genre:action").is_err());
+    assert!(validate_smart_query("genre:action ||").is_err());
+    assert!(validate_smart_query("()").is_err());
+
+    // L6.1.3a 2-auditor hardening regressions.
+    assert!(!matches_smart_query_ov(&s, None, "-(solo || naruto)"));
+    assert!(matches_smart_query_ov(&s, None, "-(naruto || bleach)"));
+    assert!(!matches_smart_query_ov(&s, None, "! solo"));
+    assert!(!matches_smart_query_ov(&s, None, "! && solo"));
+    assert!(!matches_smart_query_ov(&s, None, "! || nonexistent"));
+    assert!(matches_smart_query_ov(&s, None, "! || solo"));
+    assert!(validate_smart_query("! || solo").is_err());
+    assert!(!matches_smart_query_ov(&s, None, "solo && !()"));
+    assert!(!matches_smart_query_ov(&s, None, "solo ) nonexistent"));
+    assert!(!matches_smart_query_ov(&s, None, "nonexistent ) || solo"));
+    assert!(matches_smart_query_ov(&s, None, "!\"\" solo"));
+    assert!(!matches_smart_query_ov(&s, None, "!\"\" nonexistent"));
+    assert!(!matches_smart_query_ov(&s, None, "solo \"\""));
+    assert!(validate_smart_query("!\"\" solo").is_err());
+    assert!(validate_smart_query("! foo").is_ok());
+    assert!(matches_smart_query_ov(&s, None, "! naruto"));
+    assert!(validate_smart_query("!").is_err());
+    assert!(validate_smart_query("a && !").is_err());
+    assert!(validate_smart_query("\"a\\\\\" &&").is_err());
+    assert_eq!(tokenize_bool_query("title:\"a\\\\\" && bar").len(), 3);
+    let mut untracked_lib = s.clone();
+    untracked_lib.tracks.push(crate::store::Track { tracker: 1, media_id: 99, library_id: 0, ..Default::default() });
+    assert!(!matches_smart_query_ov(&untracked_lib, None, "id:0"));
+    assert!(matches_smart_query_ov(&untracked_lib, None, "id:99"));
+    assert!(!matches_smart_query_ov(&Series::new("s".into(), "S".into(), json!({"status": 5})), None, "status:\"d c\""));
+    assert!(matches_smart_query_ov(&Series::new("s".into(), "S".into(), json!({"status": 5})), None, "status:canceled"));
+    assert_eq!(autocomplete_candidates("genre:\"a b\"", &[], &["a b".into(), "a b c".into()]), Vec::<String>::new());
+    assert_eq!(format_ac_value("src:", "Scans \"A\"\\", false), "src:\"Scans \\\"A\\\"\\\\\"");
+    assert_eq!(autocomplete_candidates("solo&&ge", &[], &[]), vec!["solo&&genre:".to_string()]);
+    assert_eq!(autocomplete_candidates("src:lo", &["local".into(), "Localize".into()], &[]), vec!["src:local".to_string(), "src:Localize".to_string()]);
 }
 
 /// Extracts Unicode-folded genres from `SeriesOverride.genre` (when non-empty) or `s.manga["genre"]`.
