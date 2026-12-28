@@ -111,7 +111,7 @@ use super::history::{clear_all_progress, clear_progress_for, restore_progress_en
 
         let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/m" }));
         s.categories = vec![2]; // Plan's internal ID
-        store.data.series.push(s);
+        store.data.series.push(Arc::new(s));
 
         // The phone has Reading at 2 and a new Done at 3.
         store.take_categories(
@@ -228,7 +228,7 @@ use super::history::{clear_all_progress, clear_progress_for, restore_progress_en
         meta.sent.categories = vec![1, 2];
         meta.sent.category_orders = vec![1, 2];
         s.sync = Some(meta);
-        store.data.series.push(s);
+        store.data.series.push(Arc::new(s));
         store.data.prefs.nsfw_categories = vec![2];
         store.take_categories(vec![cat(0, "Reading", 1, 11, 1)], None);
         assert_eq!(store.data.categories.len(), 1);
@@ -277,7 +277,7 @@ use super::history::{clear_all_progress, clear_progress_for, restore_progress_en
         meta.sent.categories = vec![1];
         meta.sent.category_orders = vec![1];
         s.sync = Some(meta);
-        store.data.series.push(s);
+        store.data.series.push(Arc::new(s));
         store.take_categories(vec![cat(0, "Reading", 2, 11, 2), cat(0, "Done", 1, 22, 2)], None);
         let orders: Vec<_> = store.categories().into_iter().map(|c| (c.name, c.order, c.version)).collect();
         assert_eq!(orders, [("Done".to_string(), 1, 2), ("Reading".to_string(), 2, 2)]);
@@ -537,7 +537,7 @@ use super::history::{clear_all_progress, clear_progress_for, restore_progress_en
         assert!(s.kept() && s.progress.is_none());
         assert_eq!(s.resume_page("earlier"), 4);
         assert_eq!(s.resume_page("current"), 0);
-        let mut series = vec![s];
+        let mut series = vec![Arc::new(s)];
         restore_progress_entries(&mut series, vec![undo]);
         assert_eq!(series[0].resume_page("current"), 4);
     }
@@ -563,10 +563,10 @@ use super::history::{clear_all_progress, clear_progress_for, restore_progress_en
             at: 200,
         });
 
-        let mut series = vec![lib, transient];
+        let mut series = vec![Arc::new(lib), Arc::new(transient)];
         let single = clear_progress_for(&mut series, "1", "/b", 500).unwrap();
         assert!(matches!(single, HistoryEntry::Dropped(_)));
-        series.retain(Series::kept);
+        series.retain(|s| s.kept());
         assert_eq!(series.len(), 1);
         assert_eq!(series[0].url(), "/a");
 
@@ -579,14 +579,14 @@ use super::history::{clear_all_progress, clear_progress_for, restore_progress_en
         // Clear all produces Progress for library series and Dropped for transient ones.
         let snapshot = clear_all_progress(&mut series, 600);
         assert_eq!(snapshot.len(), 2);
-        series.retain(Series::kept);
+        series.retain(|s| s.kept());
         assert_eq!(series.len(), 1);
         assert!(series[0].in_library);
         assert!(series[0].progress.is_none());
         assert_eq!(series[0].history_cleared_at, 600);
 
         // Reading /a again before Undo must not be overwritten by Undo.
-        series[0].progress = Some(Progress {
+        Arc::make_mut(&mut series[0]).progress = Some(Progress {
             chapter_url: "/c9".into(),
             chapter_name: "Ch.9".into(),
             page: 0,
@@ -602,7 +602,7 @@ use super::history::{clear_all_progress, clear_progress_for, restore_progress_en
         // Sequential individual removals accumulate and restore together.
         let e1 = clear_progress_for(&mut series, "1", "/a", 800).unwrap();
         let e2 = clear_progress_for(&mut series, "1", "/b", 810).unwrap();
-        series.retain(Series::kept);
+        series.retain(|s| s.kept());
         assert_eq!(series.len(), 1);
         assert!(series[0].progress.is_none());
         restore_progress_entries(&mut series, vec![e1, e2]);
@@ -631,7 +631,7 @@ use super::history::{clear_all_progress, clear_progress_for, restore_progress_en
         assert_eq!(s.resume_page("/c1"), 0);
 
         s.set_progress(Progress { chapter_url: "/c2".into(), chapter_name: "Ch. 2".into(), page: 5, pages: 20, at: 200 });
-        let mut list = vec![s];
+        let mut list = vec![Arc::new(s)];
         clear_all_progress(&mut list, 300);
         assert!(list[0].chapter_progress.is_empty());
     }
@@ -661,7 +661,7 @@ fn the_old_json_library_moves_into_sqlite_once() {
     let mut s = Series::new("1".into(), "S".into(), serde_json::json!({ "url": "/m", "title": "T" }));
     s.in_library = true;
     s.chapters = Arc::new(vec![serde_json::json!({ "url": "/c1" })]);
-    let data = Data { series: vec![s], ..Default::default() };
+    let data = Data { series: vec![Arc::new(s)], ..Default::default() };
     std::fs::write(&json, serde_json::to_vec(&data).unwrap()).unwrap();
 
     let store = Store::load(json.clone());
@@ -690,7 +690,7 @@ fn sqlite_matches_json_on_a_real_library() {
     let t = Instant::now();
     let mut expected: Data = serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap();
     for s in &mut expected.series {
-        s.migrate_read_marks();
+        Arc::make_mut(s).migrate_read_marks();
     }
     println!("BENCH json_load_ms {:.1}", ms(t));
     let want = serde_json::to_value(&expected.series).unwrap();
@@ -715,7 +715,7 @@ fn sqlite_matches_json_on_a_real_library() {
     let mut db = db::Db::new(dir.join("library.db"));
     let mut data = db.load().unwrap().unwrap();
     let p = data.series.iter().position(|s| s.progress.is_some()).unwrap_or(0);
-    data.series[p].progress = Some(Progress { chapter_url: "/x".into(), chapter_name: "x".into(), page: 7, pages: 9, at: 1 });
+    Arc::make_mut(&mut data.series[p]).progress = Some(Progress { chapter_url: "/x".into(), chapter_name: "x".into(), page: 7, pages: 9, at: 1 });
     let t = Instant::now();
     let rows = db.save(data.clone()).unwrap();
     println!("BENCH sqlite_one_change_save_ms {:.2} rows {rows}", ms(t));
@@ -736,7 +736,7 @@ fn migrated(name: &str) -> (PathBuf, PathBuf) {
     let mut s = Series::new("1".into(), "S".into(), serde_json::json!({ "url": "/m", "title": "T" }));
     s.in_library = true;
     s.chapters = Arc::new(vec![serde_json::json!({ "url": "/c1" })]);
-    std::fs::write(&json, serde_json::to_vec(&Data { series: vec![s], ..Default::default() }).unwrap()).unwrap();
+    std::fs::write(&json, serde_json::to_vec(&Data { series: vec![Arc::new(s)], ..Default::default() }).unwrap()).unwrap();
     drop(Store::load(json.clone()));
     (dir, json)
 }
@@ -756,7 +756,7 @@ fn a_broken_database_comes_back_from_the_last_backup() {
     // Something done after the upgrade, then another backup, then the database breaks.
     let mut db = db::Db::new(dir.join("library.db"));
     let mut data = db.load().unwrap().unwrap();
-    data.series[0].added_at = 42;
+    Arc::make_mut(&mut data.series[0]).added_at = 42;
     db.save(data).unwrap();
     drop(db);
     db::backup(&dir.join("library.db"), &dir.join("library.db.bak")).unwrap();
@@ -833,7 +833,7 @@ fn kept_preserves_tracked_and_merged_non_library_series() {
     });
     let sec = Series::new("2".into(), "S2".into(), serde_json::json!({ "url": "/secondary" }));
     assert!(!sec.kept());
-    store.apply_series_edit(|list| list.push(sec));
+    store.apply_series_edit(|list| list.push(Arc::new(sec)));
     assert!(store.get("2", "/secondary").is_some(), "merged secondary must not be dropped by apply_series_edit");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -892,7 +892,9 @@ fn undoing_a_removal_brings_the_series_back_and_resends_it() {
     old.sync = Some(meta);
     let mut kept = vec![old.clone()];
     kept[0].in_library = false;
-    restore_removed(&mut kept, vec![old.clone()]);
+    let mut kept_arc: Vec<Arc<Series>> = kept.into_iter().map(Arc::new).collect();
+    restore_removed(&mut kept_arc, vec![old.clone()]);
+    let kept: Vec<Series> = kept_arc.into_iter().map(|a| (*a).clone()).collect();
     assert!(kept.len() == 1 && kept[0].in_library && kept[0].added_at == 42);
     let mut dropped = vec![];
     restore_removed(&mut dropped, vec![old]);
@@ -927,7 +929,7 @@ fn old_json_category_orders_are_migrated_to_ids() {
     });
 
     let data = Data {
-        series: vec![series],
+        series: vec![Arc::new(series)],
         categories: vec![
             Category {
                 id: 0,
@@ -1137,8 +1139,8 @@ fn is_visible_combines_nsfw_and_hidden_categories_consistently() {
     assert!(store.is_visible(Area::Updates, &nsfw_src, false));
     assert!(!store.is_visible(Area::Updates, &hidden_only, false));
 
-    store.data.series = vec![uncat, visible, hidden_only, dual, nsfw_cat, nsfw_src, not_in_lib];
-    store.library_urls = Default::default();
+    store.data.series = vec![uncat, visible, hidden_only, dual, nsfw_cat, nsfw_src, not_in_lib].into_iter().map(Arc::new).collect();
+    store.invalidate_indices();
     assert!(store.in_visible_library(Area::Library, "safe", "/vis"));
     assert!(store.in_visible_library(Area::Library, "safe", "/dual"));
     assert!(!store.in_visible_library(Area::Library, "safe", "/hid"));
@@ -1234,7 +1236,7 @@ fn db_actor_serializes_events_sessions_and_serves_ro_reads() {
     let mut data = Data::default();
     let mut s = Series::new("1".into(), "S".into(), serde_json::json!({ "url": "/a", "title": "A" }));
     s.chapters = Arc::new(vec![serde_json::json!({ "url": "/a/c1", "name": "Ch.1" })]);
-    data.series.push(s);
+    data.series.push(Arc::new(s));
     db.save(data).unwrap();
 
     let actor = actor::DbActor::spawn(db);
@@ -1288,7 +1290,7 @@ fn set_sync_account_purges_stale_pb_and_v1_cache() {
     s.in_library = true;
     s.sync = Some(crate::sync::Meta::default());
     s.sync1 = Some(crate::sync::Meta::default());
-    store.apply_series_edit(|list| list.push(s));
+    store.apply_series_edit(|list| list.push(Arc::new(s)));
     store.data.sync.host = "https://old.example".into();
     store.data.sync.key = "old-key".into();
     store.data.sync.cursor = 42;
@@ -1384,4 +1386,189 @@ fn category_undo_restores_memberships_prefs_and_clears_tombstone() {
     assert_eq!(store.prefs().auto_delete_excluded_cats, vec![7]);
     assert_eq!(store.prefs().start_on, "7");
     assert_eq!(store.prefs().library_options.categories.get(&7).map(|v| v.sort.as_str()), Some("title"));
+}
+
+#[test]
+fn secondary_indices_and_matching_add_stay_in_sync() {
+    let dir = std::env::temp_dir().join(format!("kuro-idx-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut store = Store::load(dir.join("library.json"));
+
+    let mut a = Series::new("srcA".into(), "SrcA".into(), json!({ "url": "/a", "title": "Solo Leveling" }));
+    a.in_library = true;
+    a.categories = vec![1, 2];
+    a.tracks.push(Track { tracker: 2, media_id: 9001, ..Default::default() });
+
+    let mut b = Series::new("srcB".into(), "SrcB".into(), json!({ "url": "/b", "title": "Other Name" }));
+    b.in_library = true;
+    b.categories = vec![2];
+    b.tracks.push(Track { tracker: 2, media_id: 9001, ..Default::default() });
+
+    let mut transient = Series::new("srcA".into(), "SrcA".into(), json!({ "url": "/t", "title": "Solo Leveling" }));
+    transient.in_library = false;
+
+    store.test_setup(vec![], vec![a, b, transient], |_| {});
+    store.overrides.insert(
+        ("srcB".into(), "/b".into()),
+        SeriesOverride { title: "Solo Leveling".into(), ..Default::default() },
+    );
+    store.invalidate_indices();
+
+    assert!(store.in_library("srcA", "/a"));
+    assert!(!store.in_library("srcA", "/t"));
+    assert_eq!(store.get("srcA", "/a").unwrap().title(), "Solo Leveling");
+    assert_eq!(store.by_category(1).len(), 1);
+    assert_eq!(store.by_category(2).len(), 2);
+    assert_eq!(store.by_source("srcA").len(), 2);
+    assert_eq!(store.by_source("srcB").len(), 1);
+    assert_eq!(store.by_title_key("sololeveling").len(), 3, "indexes raw and override title keys");
+    assert_eq!(store.by_track(2, 9001).len(), 2);
+
+    // matching_add deduplicates hits matching both title_key and track, skipping self and non-library rows.
+    let hits = store.matching_add(
+        "srcA",
+        "/a",
+        "sololeveling",
+        &[Track { tracker: 2, media_id: 9001, ..Default::default() }],
+    );
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].source, "srcB");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn view_model_and_override_cover_cache_avoid_render_stat() {
+    let dir = std::env::temp_dir().join(format!("kuro-vm-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let cover_file = dir.join("custom.png");
+    std::fs::write(&cover_file, b"png").unwrap();
+
+    let mut store = Store::load(dir.join("library.json"));
+    let mut s = Series::new("src".into(), "Src".into(), json!({
+        "url": "/m",
+        "title": "Raw Title",
+        "status": 1,
+        "author": "Raw Author",
+        "genre": ["Action", "Drama"],
+        "thumbnailUrl": "https://img/raw.jpg"
+    }));
+    s.in_library = true;
+    store.test_setup(vec![], vec![s], |p| p.update_skip_completed = true);
+    assert!(store.should_update_series(store.get("src", "/m").unwrap()));
+
+    let ov = SeriesOverride {
+        title: "Custom Title".into(),
+        status: Some(2),
+        author: "Custom Author".into(),
+        cover_path: cover_file.to_string_lossy().into_owned(),
+        notes: "Pinned note".into(),
+        ..Default::default()
+    };
+    store.update_override_cover_cache(&("src".into(), "/m".into()), &ov.cover_path);
+    store.overrides.insert(("src".into(), "/m".into()), ov);
+    store.invalidate_indices();
+    store.bump_overrides_gen();
+
+    let vm = store.view_model("src", "/m").unwrap();
+    assert_eq!(vm.raw_title, "Raw Title");
+    assert_eq!(vm.display_title, "Custom Title");
+    assert_eq!(vm.status, Some(2));
+    assert_eq!(vm.author, "Custom Author");
+    assert_eq!(vm.notes, "Pinned note");
+    assert_eq!(vm.override_cover.as_deref(), Some(cover_file.as_path()));
+    assert!(!store.should_update_series(store.get("src", "/m").unwrap()), "override Completed skips updates");
+
+    // Removing the file does NOT invalidate cached existence until refresh_override_covers runs.
+    std::fs::remove_file(&cover_file).unwrap();
+    assert_eq!(store.override_cover("src", "/m").as_deref(), Some(cover_file.as_path()));
+    let ov_before = store.overrides_gen();
+    store.refresh_override_covers();
+    assert_eq!(store.override_cover("src", "/m"), None);
+    assert_eq!(store.overrides_gen(), ov_before.wrapping_add(1));
+
+    for md in [false, true] {
+        let out = store.format_library_export(md);
+        assert!(out.contains("Custom Title"));
+        assert!(!out.contains("Raw Title"));
+        assert!(out.contains("Completed"));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn granular_revision_channels_isolate_changes() {
+    let dir = std::env::temp_dir().join(format!("kuro-gens-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = Store::load(dir.join("library.json"));
+    let (p0, l0, h0, pr0, o0, d0) = (
+        store.prefs_gen(),
+        store.library_gen(),
+        store.history_gen(),
+        store.progress_gen(),
+        store.overrides_gen(),
+        store.downloads_gen(),
+    );
+    store.record_session("src", "/m", 10, 2, 0);
+    assert_eq!(store.history_gen(), h0.wrapping_add(1));
+    assert_eq!(
+        (store.prefs_gen(), store.library_gen(), store.progress_gen(), store.overrides_gen(), store.downloads_gen()),
+        (p0, l0, pr0, o0, d0)
+    );
+    crate::downloads::bump_disk_gen();
+    assert!(store.downloads_gen() != d0);
+    let mut store = store;
+    let d1 = store.downloads_gen();
+    store.bump_downloads_gen();
+    assert_eq!(store.downloads_gen(), d1.wrapping_add(1));
+    store.bump_prefs_gen();
+    assert_eq!(store.prefs_gen(), p0.wrapping_add(1));
+    assert_eq!((store.library_gen(), store.progress_gen(), store.overrides_gen()), (l0, pr0, o0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn duplicate_source_url_suffix_keys_load_distinct_chapters_and_backups() {
+    let dir = std::env::temp_dir().join(format!("kuro-dupkeys-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let json_path = dir.join("library.json");
+    let db_path = json_path.with_extension("db");
+
+    let mut s1 = Series::new("src".into(), "Src".into(), json!({ "url": "/dup", "title": "First" }));
+    s1.chapters = Arc::new(vec![json!({ "url": "/c1", "name": "Ch. 1" })]);
+    s1.progress = Some(Progress { chapter_url: "/c1".into(), chapter_name: "Ch. 1".into(), page: 0, pages: 5, at: 100 });
+    let mut s2 = Series::new("src".into(), "Src".into(), json!({ "url": "/dup", "title": "Second" }));
+    s2.chapters = Arc::new(vec![json!({ "url": "/c2", "name": "Ch. 2" })]);
+    s2.progress = Some(Progress { chapter_url: "/c2".into(), chapter_name: "Ch. 2".into(), page: 0, pages: 5, at: 200 });
+
+    let mut db = db::Db::new(db_path);
+    db.save(Data { series: vec![Arc::new(s1), Arc::new(s2)], ..Default::default() }).unwrap();
+    db.checkpoint_and_close();
+    drop(db);
+
+    let mut store = Store::load(json_path);
+    assert_eq!(store.all_series().len(), 2);
+    assert!(!store.all_series()[0].chapters_loaded && !store.all_series()[1].chapters_loaded);
+    assert_eq!(store.db_key_at(0), "src\u{1}/dup");
+    assert_eq!(store.db_key_at(1), "src\u{1}/dup\u{1}2");
+
+    // RO chapters_of uses pointer identity + suffix keys.
+    assert_eq!(store.chapters_of(&store.all_series()[0])[0]["url"], "/c1");
+    assert_eq!(store.chapters_of(&store.all_series()[1])[0]["url"], "/c2");
+
+    // Backup snapshots load distinct chapter lists per duplicate row.
+    let (json_bytes, count) = store.backup_json().unwrap();
+    assert_eq!(count, 2);
+    let doc: serde_json::Value = serde_json::from_slice(&json_bytes).unwrap();
+    assert_eq!(doc["series"][0]["chapters"][0]["url"], "/c1");
+    assert_eq!(doc["series"][1]["chapters"][0]["url"], "/c2");
+
+    // ensure_chapters loads both duplicate rows with their own distinct chapters.
+    store.ensure_chapters("src", "/dup");
+    assert_eq!(store.all_series()[0].chapters[0]["url"], "/c1");
+    assert_eq!(store.all_series()[1].chapters[0]["url"], "/c2");
+    let _ = std::fs::remove_dir_all(&dir);
 }

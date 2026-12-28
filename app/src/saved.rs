@@ -156,7 +156,7 @@ impl Saved {
                         }
                         let Some(cu) = ch["url"].as_str() else { return false };
                         let p = store.prefs();
-                        if p.auto_delete_keep_bookmarked && s.bookmarks.contains(cu) {
+                        if p.auto_delete_keep_bookmarked && s.is_chapter_bookmarked(ch) {
                             return false;
                         }
                         if !p.auto_delete_excluded_cats.is_empty()
@@ -275,13 +275,27 @@ impl Saved {
 
     fn card(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         let row = &self.rows[i];
-        let how = row.source.installed.then(|| Fetch::Cover(row.source.clone()));
-        let url = row.manga["thumbnailUrl"].as_str().filter(|u| !u.is_empty()).map(str::to_string);
-        let title = row.manga["title"].as_str().unwrap_or_default().to_string();
+        let s_url = row.manga["url"].as_str().unwrap_or_default().to_string();
+        let raw_title = row.manga["title"].as_str().unwrap_or_default();
+        let (title, custom_cover) = {
+            let store = self.store.read(cx);
+            (
+                store.display_title(&row.source.id, &s_url, raw_title).to_string(),
+                store.override_cover(&row.source.id, &s_url),
+            )
+        };
         let count = row.chapters.len();
         let size = format_bytes(row.bytes);
         let field: fn(&mut Saved) -> &mut Covers = |s| &mut s.covers;
-        let image = self.covers.get_or_borrow(&self.cache, how, url.as_deref(), Some(&row.folder), field, cx);
+        let image = if let Some(path) = custom_cover {
+            let key = format!("ovcover:{}", path.display());
+            self.covers.get(&self.cache, Some(Fetch::File(path)), Some(&key), field, cx)
+        } else {
+            let row = &self.rows[i];
+            let how = row.source.installed.then(|| Fetch::Cover(row.source.clone()));
+            let url = row.manga["thumbnailUrl"].as_str().filter(|u| !u.is_empty()).map(str::to_string);
+            self.covers.get_or_borrow(&self.cache, how, url.as_deref(), Some(&row.folder), field, cx)
+        };
         let w = self.card_w;
         let r = crate::design::resolved();
         let framed = matches!(r.families.cards, crate::design::Variant::B | crate::design::Variant::D);
@@ -324,13 +338,22 @@ impl Render for Saved {
                 if !Self::row_visible(store, &row.source.id, row.manga["url"].as_str().unwrap_or_default()) {
                     return false;
                 }
+                let s_url = row.manga["url"].as_str().unwrap_or_default();
+                let raw_title = row.manga["title"].as_str().unwrap_or_default();
+                let disp_title = store.display_title(&row.source.id, s_url, raw_title);
                 q.is_empty()
-                    || row.manga["title"].as_str().unwrap_or_default().to_lowercase().contains(q)
+                    || disp_title.to_lowercase().contains(q)
+                    || raw_title.to_lowercase().contains(q)
                     || row.source.name.to_lowercase().contains(q)
             })
             .collect();
         match self.sort {
-            SortBy::Title => shown.sort_by_cached_key(|&i| self.rows[i].manga["title"].as_str().unwrap_or_default().to_lowercase()),
+            SortBy::Title => shown.sort_by_cached_key(|&i| {
+                let row = &self.rows[i];
+                let s_url = row.manga["url"].as_str().unwrap_or_default();
+                let raw_title = row.manga["title"].as_str().unwrap_or_default();
+                store.display_title(&row.source.id, s_url, raw_title).to_lowercase()
+            }),
             SortBy::Chapters => shown.sort_by_key(|&i| std::cmp::Reverse(self.rows[i].chapters.len())),
             SortBy::Size => shown.sort_by_key(|&i| std::cmp::Reverse(self.rows[i].bytes)),
         }

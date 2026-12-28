@@ -25,7 +25,7 @@ use std::collections::BTreeMap;
         a.in_library = true;
         a.progress = Some(Progress { chapter_url: "/a/c1".into(), chapter_name: "Ch.1".into(), page: 2, pages: 9, at: 100 });
         a.marks.insert("/a/c0".into(), true);
-        d.series = vec![a, series("/b", 3), series("", 0), series("", 2)];
+        d.series = vec![a, series("/b", 3), series("", 0), series("", 2)].into_iter().map(Arc::new).collect();
         d.zoom = Some(1.5);
         d
     }
@@ -69,7 +69,7 @@ use std::collections::BTreeMap;
             chapters_loaded: true,
         };
         Data {
-            series: vec![series],
+            series: vec![Arc::new(series)],
             languages: [("1".to_string(), vec!["en".to_string(), "ja".to_string()]), ("2".to_string(), vec![])].into(),
             sites: [("3".to_string(), vec!["a.example".to_string()]), ("4".to_string(), vec![])].into(),
             zoom: Some(1.25),
@@ -320,11 +320,11 @@ use std::collections::BTreeMap;
         assert_eq!(db.save(d.clone()).unwrap(), 0, "a loaded library saves nothing");
 
         // Reading on rewrites one small row and leaves the chapter list alone.
-        d.series[0].progress.as_mut().unwrap().page = 3;
+        Arc::make_mut(&mut d.series[0]).progress.as_mut().unwrap().page = 3;
         assert_eq!(db.save(d.clone()).unwrap(), 1);
 
         // A new chapter list writes that list, and the row only if the series itself changed.
-        d.series[1].chapters = Arc::new(vec![json!({ "url": "/b/c9" })]);
+        Arc::make_mut(&mut d.series[1]).chapters = Arc::new(vec![json!({ "url": "/b/c9" })]);
         assert_eq!(db.save(d.clone()).unwrap(), 1);
 
         // A setting is one row too.
@@ -381,6 +381,7 @@ use std::collections::BTreeMap;
         let back = db.load().expect("add an upgrade step to MIGRATIONS for the change to the tables").unwrap();
         let mut expected = full();
         for s in &mut expected.series {
+            let s = Arc::make_mut(s);
             if let Some(sync) = &mut s.sync {
                 // Migration 3 drops orphaned kind=1,2 category orders instead of shifting them into unrelated IDs.
                 sync.sent.categories.clear();
@@ -540,13 +541,13 @@ use std::collections::BTreeMap;
         expected.prefs.app_icon_shape.clear();
         expected.prefs.app_icon_glyph.clear();
         expected.prefs.app_icon_fixed_accent = false;
-        expected.series[0].reader = None;
+        Arc::make_mut(&mut expected.series[0]).reader = None;
         expected.categories[0].modified = 0;
         (expected.prefs.migrate_skip_chapters, expected.prefs.migrate_skip_categories, expected.prefs.migrate_delete_downloads) = (false, false, false);
         for l in expected.trackers.values_mut() {
             l.score_format.clear();
         }
-        let s = &mut expected.series[0];
+        let s = Arc::make_mut(&mut expected.series[0]);
         s.chapter_progress.clear();
         if let Some(p) = &s.progress {
             s.chapter_progress.insert(p.chapter_url.clone(), ChapterProgress { page: p.page, pages: p.pages });
@@ -754,7 +755,7 @@ use std::collections::BTreeMap;
         let mut loaded = db.load().unwrap().unwrap();
         loaded.categories.push(Category { id: 20, name: "SwapA".into(), order: 20, flags: 0, uid: 200, version: 1, modified: 0 });
         loaded.categories.push(Category { id: 21, name: "SwapB".into(), order: 21, flags: 0, uid: 201, version: 1, modified: 0 });
-        loaded.series[0].categories = vec![2, 20];
+        Arc::make_mut(&mut loaded.series[0]).categories = vec![2, 20];
         db.save(loaded.clone()).unwrap();
         loaded.categories.swap(0, 1);
         let (a_idx, b_idx) = (
@@ -911,7 +912,7 @@ use std::collections::BTreeMap;
         let expected_non_unread = non.stats().unread;
         let expected_non_ch = non.chapters.clone();
         let expected_lib_ch = lib.chapters.clone();
-        d.series = vec![lib, non];
+        d.series = vec![Arc::new(lib), Arc::new(non)];
 
         let mut db = Db::new(path.clone());
         db.save(d).unwrap();
@@ -954,15 +955,16 @@ use std::collections::BTreeMap;
         assert_eq!((lazy_data.series[0].chapter_count, lazy_data.series[0].unread_count), (5, expected_lib_unread));
         assert_eq!((lazy_data.series[1].chapter_count, lazy_data.series[1].unread_count), (2, expected_non_unread));
         assert_eq!(lazy_data.series[1].stats().unread, expected_non_unread);
-        lazy_data.series[1].added_at = 999;
+        Arc::make_mut(&mut lazy_data.series[1]).added_at = 999;
         lazy_db.save(lazy_data.clone()).unwrap();
         assert_eq!(lazy_db.open().unwrap().query_row("SELECT count(*) FROM chapters", [], |r| r.get::<_, i64>(0)).unwrap(), 7);
 
         // On-demand load_chapters_for reconstructs exact JSON (including scanlator: null, int chapterNumber, extra, dup/empty URLs) and caches Arc.
         let loaded_non = lazy_db.load_chapters_for("1\u{1}/non").unwrap();
         assert_eq!(*loaded_non, *expected_non_ch);
-        lazy_data.series[1].chapters = loaded_non;
-        lazy_data.series[1].chapters_loaded = true;
+        let s1 = Arc::make_mut(&mut lazy_data.series[1]);
+        s1.chapters = loaded_non;
+        s1.chapters_loaded = true;
         assert_eq!(lazy_db.save(lazy_data).unwrap(), 0, "newly loaded unchanged chapters do not rewrite");
 
         // LazyNonLibrary eagerly loads library chapters and lazily skips non-library chapters.
@@ -1105,7 +1107,7 @@ use std::collections::BTreeMap;
                 Category { id: 2, name: "Reading".into(), order: 1, flags: 0, uid: 10, version: 1, modified: 0 },
                 Category { id: 3, name: "Done".into(), order: 2, flags: 0, uid: 11, version: 1, modified: 0 },
             ],
-            series: vec![s],
+            series: vec![Arc::new(s)],
             ..Default::default()
         };
 
@@ -1119,33 +1121,34 @@ use std::collections::BTreeMap;
 
         // 1. Hot page flip updates only `series` + 1 `chapter_progress` row (not 6,000+ rows!).
         let c1 = db.open().unwrap().total_changes();
-        d.series[0].set_progress(Progress { chapter_url: "/big/c10".into(), chapter_name: "Ch.10".into(), page: 3, pages: 20, at: 1001 });
+        Arc::make_mut(&mut d.series[0]).set_progress(Progress { chapter_url: "/big/c10".into(), chapter_name: "Ch.10".into(), page: 3, pages: 20, at: 1001 });
         assert_eq!(db.save(d.clone()).unwrap(), 1);
         let flip_changes = db.open().unwrap().total_changes() - c1;
         assert_eq!(flip_changes, 2, "1 page flip must mutate only series + 1 chapter_progress row, got {flip_changes}");
 
         // 2. Single mark toggle updates only 1 `marks` row (+ 1 `unread_count` row if changed).
         let c2 = db.open().unwrap().total_changes();
-        d.series[0].marks.insert("/big/c999".into(), false);
+        Arc::make_mut(&mut d.series[0]).marks.insert("/big/c999".into(), false);
         assert_eq!(db.save(d.clone()).unwrap(), 1);
         let mark_changes = db.open().unwrap().total_changes() - c2;
         assert!(mark_changes <= 2, "1 mark toggle must mutate <=2 rows, got {mark_changes}");
 
         // 3. Updating sync snapshot touches only `marks(kind=1)` (1 row), never live or sync1!
         let c3 = db.open().unwrap().total_changes();
-        d.series[0].sync.as_mut().unwrap().sent.marks.insert("/big/c1000".into(), true);
+        Arc::make_mut(&mut d.series[0]).sync.as_mut().unwrap().sent.marks.insert("/big/c1000".into(), true);
         assert_eq!(db.save(d.clone()).unwrap(), 1);
         let sync_changes = db.open().unwrap().total_changes() - c3;
         assert_eq!(sync_changes, 1, "1 sync mark change must mutate only 1 row, got {sync_changes}");
 
         // 4. Deleting marks, bookmarks, categories, tracks, hidden_scanlators, reader_prefs, and sync1 round-trips identically.
-        d.series[0].marks.remove("/big/c0");
-        d.series[0].bookmarks.remove("/big/c5");
-        d.series[0].categories = vec![3];
-        d.series[0].tracks.clear();
-        d.series[0].hidden_scanlators.pop();
-        d.series[0].reader = None;
-        d.series[0].sync1 = None;
+        let s0 = Arc::make_mut(&mut d.series[0]);
+        s0.marks.remove("/big/c0");
+        s0.bookmarks.remove("/big/c5");
+        s0.categories = vec![3];
+        s0.tracks.clear();
+        s0.hidden_scanlators.pop();
+        s0.reader = None;
+        s0.sync1 = None;
         db.save(d.clone()).unwrap();
 
         let mut verify_db = Db::new(path);
@@ -1274,10 +1277,11 @@ use std::collections::BTreeMap;
         let path = dir("neg-ints").join("library.db");
         let mut db = Db::new(path.clone());
         let mut d = data();
-        d.series[0].progress = Some(Progress { chapter_url: "/a/1".into(), chapter_name: "Ch.1".into(), page: 1, pages: 10, at: 5 });
+        let s0 = Arc::make_mut(&mut d.series[0]);
+        s0.progress = Some(Progress { chapter_url: "/a/1".into(), chapter_name: "Ch.1".into(), page: 1, pages: 10, at: 5 });
         let mut m = Meta::default();
         m.sent.progress = Some(("/a/1".into(), 1, 5));
-        d.series[0].sync = Some(m);
+        s0.sync = Some(m);
         db.save(d).unwrap();
         {
             let conn = Connection::open(&path).unwrap();
@@ -1468,7 +1472,7 @@ use std::collections::BTreeMap;
                     .map(|c| json!({ "url": format!("/series/{i}/c{c}"), "name": format!("Ch. {c}"), "chapterNumber": c as f64 }))
                     .collect(),
             );
-            data.series.push(s);
+            data.series.push(Arc::new(s));
         }
 
         let mut db = Db::new(path.clone());
@@ -1484,7 +1488,7 @@ use std::collections::BTreeMap;
         let noop_ms = t1.elapsed().as_secs_f64() * 1000.0;
 
         let c1 = db.open().unwrap().total_changes();
-        let mut flipped = data.series[0].clone();
+        let mut flipped = (*data.series[0]).clone();
         flipped.set_progress(Progress {
             chapter_url: "/series/0/c2".into(),
             chapter_name: "Ch. 2".into(),
@@ -1493,7 +1497,7 @@ use std::collections::BTreeMap;
             at: 1_700_000_999_999,
         });
         let t2 = Instant::now();
-        let subset_writes = db.save_subset(None, vec![(0, flipped)]).unwrap();
+        let subset_writes = db.save_subset(None, vec![(0, Arc::new(flipped))]).unwrap();
         let subset_changes = db.open().unwrap().total_changes() - c1;
         let subset_ms = t2.elapsed().as_secs_f64() * 1000.0;
         drop(db);

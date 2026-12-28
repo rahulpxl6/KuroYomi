@@ -163,17 +163,16 @@ impl Store {
     }
 
     pub(super) fn existing_sync_keys(&self, mangas: &[Msg]) -> Vec<(String, String)> {
-        let index = series_index(self.all_series());
         mangas
             .iter()
             .map(|m| (decode_source_id(m.int(M_SOURCE)), m.str(M_URL)))
-            .filter(|k| index.contains_key(k))
+            .filter(|k| self.get(&k.0, &k.1).is_some())
             .collect()
     }
 
     pub(super) fn prepare_sync_outgoing(&self, full: bool) -> OutgoingPrep {
         OutgoingPrep {
-            series: self.all_series().to_vec(),
+            series: self.all_series().iter().map(|x| (**x).clone()).collect(),
             categories: self.categories(),
             deleted: self.deleted_category_uids(),
             categories_changed: self.categories_changed(),
@@ -190,7 +189,7 @@ impl Store {
     }
 
     pub(super) fn mark_synced_mem(&mut self, sent: Vec<Sent>, cx: &mut gpui::Context<Self>) {
-        self.edit_series(cx, |series| {
+        self.edit_series_vec(cx, |series| {
             let index = series_index(series);
             for x in sent {
                 if let Some(&ix) = index.get(&(x.source, x.url)) {
@@ -221,7 +220,7 @@ impl Store {
         self.ensure_chapters_for_keys(&keys);
         let mut taken = 0;
         let mut to_save = Vec::new();
-        self.edit_series(cx, |series| {
+        self.edit_series_vec(cx, |series| {
             let mut index = series_index(series);
             for (m, key) in reply.mangas.iter().zip(keys) {
                 let raw = if index.contains_key(&key) {

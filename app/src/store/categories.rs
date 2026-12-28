@@ -37,6 +37,7 @@ impl Store {
 
         // Convert the series' category references from orders to IDs.
         for series in &mut data.series {
+            let series = Arc::make_mut(series);
             series.categories = series
                 .categories
                 .iter()
@@ -165,10 +166,8 @@ impl Store {
     pub(crate) fn snapshot_and_drop_category(&mut self, id: i64) -> Option<CategoryUndo> {
         let category = self.data.categories.iter().find(|c| c.id == id)?.clone();
         let series_keys = self
-            .data
-            .series
-            .iter()
-            .filter(|s| s.categories.contains(&id))
+            .by_category(id)
+            .into_iter()
             .map(|s| (s.source.clone(), s.url().to_string()))
             .collect();
         let undo = CategoryUndo {
@@ -222,10 +221,10 @@ impl Store {
             c.order = i as i64;
         }
         for (src, url) in undo.series_keys {
-            if let Some(s) = self.data.series.iter_mut().find(|s| s.source == src && s.url() == url)
-                && !s.categories.contains(&target_id)
+            if let Some(ix) = self.index_position(&src, &url)
+                && !self.data.series[ix].categories.contains(&target_id)
             {
-                s.categories.push(target_id);
+                Arc::make_mut(&mut self.data.series[ix]).categories.push(target_id);
             }
         }
         if undo.was_nsfw && !self.data.prefs.nsfw_categories.contains(&target_id) {
@@ -247,6 +246,8 @@ impl Store {
             self.data.prefs.library_options.categories.entry(target_id).or_insert(view);
         }
         self.data.categories_changed = true;
+        self.invalidate_indices();
+        self.bump_library_gen();
         true
     }
 
@@ -267,6 +268,16 @@ impl Store {
     pub(super) fn forget_category(&mut self, id: i64, gone: bool) {
         self.data.categories.retain(|c| c.id != id);
         for s in &mut self.data.series {
+            let has_cat = s.categories.contains(&id);
+            let has_gone = gone
+                && [&s.sync, &s.sync1]
+                    .into_iter()
+                    .flatten()
+                    .any(|m| m.sent.categories.contains(&id));
+            if !has_cat && !has_gone {
+                continue;
+            }
+            let s = Arc::make_mut(s);
             s.categories.retain(|i| *i != id);
             if gone {
                 for m in [&mut s.sync, &mut s.sync1].into_iter().flatten() {
@@ -279,6 +290,8 @@ impl Store {
                 }
             }
         }
+        self.invalidate_indices();
+        self.bump_library_gen();
         // A new category can reuse the number, so forget it here too
         self.data.prefs.nsfw_categories.retain(|i| *i != id);
         self.data.prefs.hidden_categories.retain(|i| *i != id);
@@ -335,8 +348,11 @@ impl Store {
         // Renumbering isn't a change to send.
         let categories = &self.data.categories;
         for s in &mut self.data.series {
-            if let Some(m) = &mut s.sync {
-                m.sent.category_orders = m.sent.categories.iter().filter_map(|id| category_order_from_id(categories, *id)).collect();
+            if s.sync.is_some() {
+                let s = Arc::make_mut(s);
+                if let Some(m) = &mut s.sync {
+                    m.sent.category_orders = m.sent.categories.iter().filter_map(|id| category_order_from_id(categories, *id)).collect();
+                }
             }
         }
     }

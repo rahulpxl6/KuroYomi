@@ -2,7 +2,186 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::borrow::Cow;
+use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::Arc;
+
+pub const MERGED_KEY_PREFIX: &str = "\u{1}m:";
+
+pub(super) mod arc_series {
+    use super::Series;
+    use serde::{Deserialize, Deserializer, Serializer};
+    use std::sync::Arc;
+
+    pub fn serialize<S: Serializer>(v: &[Arc<Series>], s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        let mut seq = s.serialize_seq(Some(v.len()))?;
+        for item in v {
+            seq.serialize_element(item.as_ref())?;
+        }
+        seq.end()
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Arc<Series>>, D::Error> {
+        Vec::<Series>::deserialize(d).map(|list| list.into_iter().map(Arc::new).collect())
+    }
+}
+
+/// Precomputed immutable view model honoring `SeriesOverride` and cached cover existence.
+#[allow(dead_code)] // Full immutable VM snapshot fields exposed for L6.1d-q consumers
+#[derive(Clone, Debug)]
+pub struct SeriesViewModel {
+    pub source: String,
+    pub url: String,
+    pub source_name: String,
+    pub raw_title: String,
+    pub display_title: String,
+    pub title_key: String,
+    pub status: Option<i64>,
+    pub author: String,
+    pub artist: String,
+    pub genre: String,
+    pub description: String,
+    pub notes: String,
+    pub thumb_url: Option<String>,
+    pub override_cover: Option<PathBuf>,
+    pub in_library: bool,
+    pub added_at: i64,
+    pub categories: Arc<Vec<i64>>,
+    pub tracks_count: usize,
+    pub chapter_count: usize,
+    pub unread_count: usize,
+    pub has_progress: bool,
+    pub last_active: i64,
+}
+
+impl SeriesViewModel {
+    pub fn from_series(s: &Series, ov: Option<&SeriesOverride>, cover_exists: bool) -> Self {
+        let raw_title = s.title().to_string();
+        let display_title = ov
+            .map(|o| o.title.as_str())
+            .filter(|t| !t.is_empty())
+            .unwrap_or(&raw_title)
+            .to_string();
+        let status = ov.and_then(|o| o.status).or_else(|| s.manga["status"].as_i64());
+        let author = ov
+            .map(|o| o.author.as_str())
+            .filter(|t| !t.is_empty())
+            .or_else(|| s.manga["author"].as_str())
+            .unwrap_or_default()
+            .to_string();
+        let artist = ov
+            .map(|o| o.artist.as_str())
+            .filter(|t| !t.is_empty())
+            .or_else(|| s.manga["artist"].as_str())
+            .unwrap_or_default()
+            .to_string();
+        let genre = ov
+            .map(|o| o.genre.as_str())
+            .filter(|t| !t.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| match &s.manga["genre"] {
+                Value::Array(arr) => arr.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "),
+                Value::String(raw) => raw.clone(),
+                _ => String::new(),
+            });
+        let description = ov
+            .map(|o| o.description.as_str())
+            .filter(|t| !t.is_empty())
+            .or_else(|| s.manga["description"].as_str())
+            .unwrap_or_default()
+            .to_string();
+        let notes = ov.map(|o| o.notes.clone()).unwrap_or_default();
+        let thumb_url = s.manga["thumbnailUrl"]
+            .as_str()
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+            .map(str::to_string);
+        let override_cover = if cover_exists {
+            ov.map(|o| o.cover_path.trim())
+                .filter(|p| !p.is_empty())
+                .map(PathBuf::from)
+        } else {
+            None
+        };
+        let chapter_count = if s.chapters_loaded { s.chapters.len() } else { s.chapter_count };
+        let unread_count = if s.chapters_loaded { s.stats().unread } else { s.unread_count };
+        Self {
+            source: s.source.clone(),
+            url: s.url().to_string(),
+            source_name: s.source_name.clone(),
+            raw_title,
+            title_key: Series::title_key(&display_title),
+            display_title,
+            status,
+            author,
+            artist,
+            genre,
+            description,
+            notes,
+            thumb_url,
+            override_cover,
+            in_library: s.in_library,
+            added_at: s.added_at,
+            categories: Arc::new(s.categories.clone()),
+            tracks_count: s.tracks.len(),
+            chapter_count,
+            unread_count,
+            has_progress: s.progress.is_some(),
+            last_active: s.last_active(),
+        }
+    }
+}
+
+pub(crate) fn effective_chapter_source<'a>(primary_source: &'a str, ch: &'a Value) -> &'a str {
+    ch["_sourceId"].as_str().filter(|s| !s.is_empty()).unwrap_or(primary_source)
+}
+
+pub(crate) fn scoped_merged_key(source_id: &str, url: &str) -> String {
+    format!("{MERGED_KEY_PREFIX}{source_id}\u{1}{url}")
+}
+
+/// Returns chapter URLs that appear under more than one source within `chapters`.
+/// Fast-paths to `None` with zero allocations when no merged chapters exist.
+pub(crate) fn colliding_chapter_urls<'a>(primary_source: &'a str, chapters: &'a [Value]) -> Option<HashSet<&'a str>> {
+    let has_merged = chapters.iter().any(|c| {
+        c["_sourceId"].as_str().is_some_and(|id| !id.is_empty() && id != primary_source)
+    });
+    if !has_merged {
+        return None;
+    }
+    let mut first_src: std::collections::HashMap<&'a str, &'a str> = std::collections::HashMap::new();
+    let mut colliding: HashSet<&'a str> = HashSet::new();
+    for ch in chapters {
+        let Some(url) = ch["url"].as_str().filter(|u| !u.is_empty()) else { continue };
+        let src = effective_chapter_source(primary_source, ch);
+        match first_src.get(url) {
+            None => {
+                first_src.insert(url, src);
+            }
+            Some(&prev) if prev != src => {
+                colliding.insert(url);
+            }
+            Some(_) => {}
+        }
+    }
+    (!colliding.is_empty()).then_some(colliding)
+}
+
+pub(crate) fn chapter_state_key_with<'a>(
+    primary_source: &str,
+    ch: &'a Value,
+    colliding: Option<&HashSet<&str>>,
+) -> Cow<'a, str> {
+    let url = ch["url"].as_str().unwrap_or_default();
+    let src = effective_chapter_source(primary_source, ch);
+    if src != primary_source && colliding.is_some_and(|set| set.contains(url)) {
+        Cow::Owned(scoped_merged_key(src, url))
+    } else {
+        Cow::Borrowed(url)
+    }
+}
 
 mod arc_vec {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -363,6 +542,7 @@ impl Series {
         title.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect()
     }
 
+    #[cfg(test)]
     pub fn matches_add(&self, source: &str, url: &str, title_key: &str, tracks: &[Track]) -> bool {
         self.in_library && (self.source != source || self.url() != url)
             && ((!title_key.is_empty() && Self::title_key(self.title()) == title_key)
@@ -374,11 +554,73 @@ impl Series {
         self.manga["title"].as_str().unwrap_or("Untitled")
     }
 
+    pub fn effective_status(&self, ov: Option<&SeriesOverride>) -> Option<i64> {
+        ov.and_then(|o| o.status).or_else(|| self.manga["status"].as_i64())
+    }
+
+    /// Returns the state map key (`marks`/`bookmarks`/`chapter_progress`/`progress.chapter_url`)
+    /// for `ch`, scoping merged secondary chapters by `(source, url)` when sources collide.
+    pub fn chapter_key<'a>(&self, ch: &'a Value) -> Cow<'a, str> {
+        let colliding = colliding_chapter_urls(&self.source, &self.chapters);
+        chapter_state_key_with(&self.source, ch, colliding.as_ref())
+    }
+
+    pub fn chapter_key_for_list<'a>(&self, list: &'a [Value], ch: &'a Value) -> Cow<'a, str> {
+        let self_col = colliding_chapter_urls(&self.source, &self.chapters);
+        let list_col = colliding_chapter_urls(&self.source, list);
+        match (self_col, list_col) {
+            (None, None) => chapter_state_key_with(&self.source, ch, None),
+            (Some(a), None) => chapter_state_key_with(&self.source, ch, Some(&a)),
+            (None, Some(b)) => chapter_state_key_with(&self.source, ch, Some(&b)),
+            (Some(mut a), Some(b)) => {
+                a.extend(b);
+                chapter_state_key_with(&self.source, ch, Some(&a))
+            }
+        }
+    }
+
+    pub fn is_chapter_read(&self, ch: &Value) -> bool {
+        let key = self.chapter_key(ch);
+        self.marks.get(key.as_ref()) == Some(&true)
+    }
+
+    pub fn is_chapter_bookmarked(&self, ch: &Value) -> bool {
+        let key = self.chapter_key(ch);
+        self.bookmarks.contains(key.as_ref())
+    }
+
+    pub fn chapter_progress_for(&self, ch: &Value) -> Option<ChapterProgress> {
+        let key = self.chapter_key(ch);
+        self.chapter_progress.get(key.as_ref()).copied()
+    }
+
+    pub fn chapter_keys_in(&self, list: &[Value]) -> Vec<String> {
+        let mut colliding = colliding_chapter_urls(&self.source, &self.chapters);
+        if let Some(list_col) = colliding_chapter_urls(&self.source, list) {
+            match &mut colliding {
+                Some(a) => a.extend(list_col),
+                None => colliding = Some(list_col),
+            }
+        }
+        list.iter()
+            .map(|c| chapter_state_key_with(&self.source, c, colliding.as_ref()).into_owned())
+            .collect()
+    }
+
+    pub fn colliding_urls(&self) -> Option<HashSet<&str>> {
+        colliding_chapter_urls(&self.source, &self.chapters)
+    }
+
     pub fn visible(&self) -> Vec<Value> {
         if self.scanlators_chosen {
             visible_chapters(&self.chapters, &self.hidden_scanlators)
         } else {
-            default_visible(&self.chapters, self.progress.as_ref().map(|p| p.chapter_url.as_str()), &self.marks)
+            default_visible_for(
+                &self.source,
+                &self.chapters,
+                self.progress.as_ref().map(|p| p.chapter_url.as_str()),
+                &self.marks,
+            )
         }
     }
 
@@ -393,6 +635,7 @@ impl Series {
         let newest = visible.iter().max().copied();
         let flags = self.read_flags(&self.chapters);
         let reading = self.progress.as_ref().map(|p| p.chapter_url.as_str());
+        let colliding = self.colliding_urls();
 
         // Each group's rank for a number, where the lowest wins
         let mut ranks: std::collections::HashMap<(i64, &str), (bool, bool, bool, usize)> = Default::default();
@@ -402,7 +645,8 @@ impl Series {
             let rank = ranks.entry((n, scanlator(c))).or_insert((false, !shown(c), true, i));
             // One group can use a number twice, for parts
             rank.0 |= !flags[i];
-            rank.2 &= c["url"].as_str() != reading;
+            let k = chapter_state_key_with(&self.source, c, colliding.as_ref());
+            rank.2 &= Some(k.as_ref()) != reading;
         }
         type ChapterRank = (bool, bool, bool, usize);
         let mut best: std::collections::HashMap<i64, (&str, ChapterRank)> = Default::default();
@@ -421,7 +665,12 @@ impl Series {
 
     pub fn reading_index(&self) -> Option<usize> {
         let p = self.progress.as_ref()?;
-        self.visible().iter().position(|c| c["url"] == p.chapter_url.as_str())
+        let vis = self.visible();
+        let colliding = self.colliding_urls();
+        vis.iter().position(|c| {
+            chapter_state_key_with(&self.source, c, colliding.as_ref()) == p.chapter_url.as_str()
+                || (colliding.is_none() && c["url"] == p.chapter_url.as_str())
+        })
     }
 
     /// How far through the series you are, from 0 to 1. The current chapter counts by page. Kept to check `stats_of` against.
@@ -435,7 +684,8 @@ impl Series {
         }
         let flags = self.read_flags(&list);
         let read_count = flags.iter().filter(|r| **r).count() as f32;
-        let current_partial = match list.iter().position(|c| c["url"] == p.chapter_url.as_str()) {
+        let colliding = self.colliding_urls();
+        let current_partial = match list.iter().position(|c| chapter_state_key_with(&self.source, c, colliding.as_ref()) == p.chapter_url.as_str()) {
             Some(i) if !flags[i] && p.pages > 0 => ((p.page + 1) as f32 / p.pages as f32).min(1.),
             _ => 0.,
         };
@@ -444,8 +694,12 @@ impl Series {
 
     /// Whether each chapter in `list` (newest first) is read: older than the one being read, finished, or marked by hand.
     pub fn read_flags(&self, list: &[Value]) -> Vec<bool> {
+        let colliding = self.colliding_urls();
         list.iter()
-            .map(|c| self.marks.get(c["url"].as_str().unwrap_or_default()) == Some(&true))
+            .map(|c| {
+                let key = chapter_state_key_with(&self.source, c, colliding.as_ref());
+                self.marks.get(key.as_ref()) == Some(&true)
+            })
             .collect()
     }
     /// Whether each chapter counts as new: explicitly marked unread, or unread and newer than the latest read chapter.
@@ -453,11 +707,12 @@ impl Series {
     pub fn new_flags(&self, list: &[Value]) -> Vec<bool> {
         let flags = self.read_flags(list);
         let latest_read = flags.iter().position(|r| *r);
+        let colliding = self.colliding_urls();
         list.iter()
             .enumerate()
             .map(|(i, c)| {
-                let url = c["url"].as_str().unwrap_or_default();
-                self.marks.get(url) == Some(&false)
+                let key = chapter_state_key_with(&self.source, c, colliding.as_ref());
+                self.marks.get(key.as_ref()) == Some(&false)
                     || latest_read.is_some_and(|r| i < r && !flags[i])
             })
             .collect()
@@ -507,7 +762,11 @@ impl Series {
 
     /// Single-pass unread, caught-up, and progress fraction over an already-filtered slice.
     pub fn stats_of(&self, list: &[Value]) -> Stats {
-        let mark = |c: &Value| self.marks.get(c["url"].as_str().unwrap_or_default()).copied();
+        let colliding = self.colliding_urls();
+        let mark = |c: &Value| {
+            let key = chapter_state_key_with(&self.source, c, colliding.as_ref());
+            self.marks.get(key.as_ref()).copied()
+        };
         let latest_read = list.iter().position(|c| mark(c) == Some(true));
         let (mut read_count, mut unread) = (0usize, 0usize);
         for (i, c) in list.iter().enumerate() {
@@ -519,7 +778,7 @@ impl Series {
         }
         let caught_up = (self.progress.is_some() || !self.marks.is_empty()) && !list.is_empty() && read_count == list.len();
         let read_fraction = self.progress.as_ref().filter(|_| !list.is_empty()).map(|p| {
-            let partial = match list.iter().position(|c| c["url"] == p.chapter_url.as_str()) {
+            let partial = match list.iter().position(|c| chapter_state_key_with(&self.source, c, colliding.as_ref()) == p.chapter_url.as_str()) {
                 Some(i) if mark(&list[i]) != Some(true) && p.pages > 0 => ((p.page + 1) as f32 / p.pages as f32).min(1.),
                 _ => 0.,
             };
@@ -531,15 +790,22 @@ impl Series {
     /// Marks chapters read or unread by hand.
     pub fn mark_chapters(&mut self, urls: &[String], read: bool, duplicates: bool) {
         if read && duplicates {
-            let selected: std::collections::HashSet<_> = urls.iter().map(String::as_str).collect();
+            let selected: std::collections::HashSet<&str> = urls.iter().map(String::as_str).collect();
+            let colliding = colliding_chapter_urls(&self.source, &self.chapters);
+            let mut extra = Vec::new();
             for group in duplicate_chapters(&self.chapters) {
-                let url = |i: &usize| self.chapters[*i]["url"].as_str().unwrap_or_default();
-                if group.iter().any(|i| selected.contains(url(i))) {
-                    for i in &group {
-                        self.marks.insert(url(i).into(), true);
-                        self.chapter_progress.remove(url(i));
-                    }
+                let keys: Vec<String> = group
+                    .iter()
+                    .map(|i| chapter_state_key_with(&self.source, &self.chapters[*i], colliding.as_ref()).into_owned())
+                    .collect();
+                if keys.iter().any(|k| selected.contains(k.as_str())) {
+                    extra.extend(keys);
                 }
+            }
+            drop(colliding);
+            for k in extra {
+                self.marks.insert(k.clone(), true);
+                self.chapter_progress.remove(&k);
             }
         }
         self.mark(urls, read);
@@ -577,30 +843,38 @@ impl Series {
 
     /// Where Continue reading lands in `list`, which is newest first.
     pub fn resume_at(&self, list: &[Value]) -> Option<(usize, usize)> {
-        fn url(c: &Value) -> &str {
-            c["url"].as_str().unwrap_or_default()
-        }
+        let colliding = self.colliding_urls();
+        let src = self.source.as_str();
         let first_unread = || {
             list.iter()
                 .enumerate()
                 .rev()
-                .find(|(_, c)| self.marks.get(url(c)) != Some(&true))
+                .find(|(_, c)| {
+                    let k = chapter_state_key_with(src, c, colliding.as_ref());
+                    self.marks.get(k.as_ref()) != Some(&true)
+                })
                 .map(|(i, _)| (i, 0))
         };
         let Some(p) = &self.progress else { return first_unread() };
-        if let Some(i) = list.iter().position(|c| url(c) == p.chapter_url) {
+        if let Some(i) = list.iter().position(|c| chapter_state_key_with(src, c, colliding.as_ref()) == p.chapter_url.as_str()) {
             return Some((i, p.page));
         }
         // The saved chapter isn't listed, so go on to the next unread one after it and never back.
         // If it no longer exists in the chapter list at all, fall back to the first unread chapter.
-        let Some(at) = self.chapters.iter().position(|c| url(c) == p.chapter_url) else {
+        let Some(at) = self.chapters.iter().position(|c| chapter_state_key_with(src, c, colliding.as_ref()) == p.chapter_url.as_str()) else {
             return first_unread();
         };
         self.chapters[..at]
             .iter()
             .rev()
-            .filter(|c| self.marks.get(url(c)) != Some(&true))
-            .find_map(|c| list.iter().position(|l| url(l) == url(c)))
+            .filter(|c| {
+                let k = chapter_state_key_with(src, c, colliding.as_ref());
+                self.marks.get(k.as_ref()) != Some(&true)
+            })
+            .find_map(|c| {
+                let ck = chapter_state_key_with(src, c, colliding.as_ref());
+                list.iter().position(|l| chapter_state_key_with(src, l, colliding.as_ref()) == ck)
+            })
             .map(|i| (i, 0))
     }
 
@@ -622,23 +896,32 @@ impl Series {
         self.independent_chapters = true;
         let Some(p) = &self.progress else { return };
         let mut list = self.visible();
-        if !list.iter().any(|c| c["url"] == p.chapter_url.as_str()) {
+        let colliding = colliding_chapter_urls(&self.source, &self.chapters);
+        if !list.iter().any(|c| chapter_state_key_with(&self.source, c, colliding.as_ref()) == p.chapter_url.as_str()) {
             list = self.chapters.to_vec();
         }
-        let Some(r) = list.iter().position(|c| c["url"] == p.chapter_url.as_str()) else { return };
+        let Some(r) = list.iter().position(|c| chapter_state_key_with(&self.source, c, colliding.as_ref()) == p.chapter_url.as_str()) else { return };
         let finished = p.pages > 0 && p.page + 1 >= p.pages;
-        for (i, c) in list.iter().enumerate() {
-            if (i > r || (i == r && finished))
-                && let Some(url) = c["url"].as_str().filter(|u| !u.is_empty()) {
-                    self.marks.entry(url.to_string()).or_insert(true);
-                }
+        let keys: Vec<String> = list
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i > r || (*i == r && finished))
+            .filter_map(|(_, c)| {
+                let k = chapter_state_key_with(&self.source, c, colliding.as_ref());
+                (!k.is_empty()).then(|| k.into_owned())
+            })
+            .collect();
+        drop(colliding);
+        for key in keys {
+            self.marks.entry(key).or_insert(true);
         }
     }
 
     /// The highest chapter number read, which is what trackers count. Falls back to how many chapters are read.
     pub fn read_number(&self) -> f32 {
         let mut list = self.visible();
-        if self.progress.as_ref().is_some_and(|p| !list.iter().any(|c| c["url"] == p.chapter_url.as_str())) {
+        let colliding = self.colliding_urls();
+        if self.progress.as_ref().is_some_and(|p| !list.iter().any(|c| chapter_state_key_with(&self.source, c, colliding.as_ref()) == p.chapter_url.as_str())) {
             list = (*self.chapters).clone();
         }
         let flags = self.read_flags(&list);
@@ -716,11 +999,24 @@ pub fn duplicate_chapters(chapters: &[Value]) -> Vec<Vec<usize>> {
     }).collect()
 }
 
-/// Until the user picks, one main group with its gaps filled by others.
-pub fn default_visible(chapters: &[Value], reading: Option<&str>, marks: &std::collections::BTreeMap<String, bool>) -> Vec<Value> {
-    use std::collections::{HashMap, HashSet};
-    let is_read = |c: &Value| c["url"].as_str().is_some_and(|u| marks.get(u) == Some(&true));
-    let is_reading = |c: &Value| reading.is_some() && c["url"].as_str() == reading;
+/// Collision-aware variant of default chapter selection that resolves merged chapter state keys by `(source, url)` when sources collide.
+pub fn default_visible_for(
+    primary_source: &str,
+    chapters: &[Value],
+    reading: Option<&str>,
+    marks: &std::collections::BTreeMap<String, bool>,
+) -> Vec<Value> {
+    use std::collections::HashMap;
+    let colliding = (!primary_source.is_empty())
+        .then(|| colliding_chapter_urls(primary_source, chapters))
+        .flatten();
+    let is_read = |c: &Value| {
+        let k = chapter_state_key_with(primary_source, c, colliding.as_ref());
+        !k.is_empty() && marks.get(k.as_ref()) == Some(&true)
+    };
+    let is_reading = |c: &Value| {
+        reading.is_some() && Some(chapter_state_key_with(primary_source, c, colliding.as_ref()).as_ref()) == reading
+    };
     let groups = scanlator_counts(chapters);
     let mut history: HashMap<&str, (usize, bool)> = HashMap::new();
     for c in chapters {

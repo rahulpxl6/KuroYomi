@@ -290,7 +290,9 @@ use std::sync::Arc;
         incoming(&mut list, &m, None, &HashMap::new(), false, &categories()).unwrap();
         assert!(list[0].progress.is_some());
 
-        crate::store::clear_progress_for(&mut list, "7537715367149829912", "/m", 2000);
+        let mut arc_list: Vec<std::sync::Arc<Series>> = list.into_iter().map(std::sync::Arc::new).collect();
+        crate::store::clear_progress_for(&mut arc_list, "7537715367149829912", "/m", 2000);
+        let mut list: Vec<Series> = arc_list.into_iter().map(|a| (*a).clone()).collect();
         assert!(list[0].progress.is_none());
 
         // Older server history does not resurrect cleared progress.
@@ -322,8 +324,10 @@ use std::sync::Arc;
 
         let mut list = vec![];
         incoming(&mut list, &m, None, &HashMap::new(), false, &categories()).unwrap();
+        let mut arc_list: Vec<std::sync::Arc<Series>> = list.into_iter().map(std::sync::Arc::new).collect();
         let cleared =
-            crate::store::clear_progress_for(&mut list, "7537715367149829912", "/m", 2000).unwrap();
+            crate::store::clear_progress_for(&mut arc_list, "7537715367149829912", "/m", 2000).unwrap();
+        let mut list: Vec<Series> = arc_list.into_iter().map(|a| (*a).clone()).collect();
 
         // Sync runs while cleared: old server progress stays blocked.
         incoming(&mut list, &m, None, &HashMap::new(), false, &categories()).unwrap();
@@ -331,7 +335,9 @@ use std::sync::Arc;
         assert_eq!(list[0].history_cleared_at, 2000);
 
         // Undo restores the pre-clear progress and pre-clear tombstone.
-        crate::store::restore_progress_entries(&mut list, vec![cleared]);
+        let mut arc_list: Vec<std::sync::Arc<Series>> = list.into_iter().map(std::sync::Arc::new).collect();
+        crate::store::restore_progress_entries(&mut arc_list, vec![cleared]);
+        let mut list: Vec<Series> = arc_list.into_iter().map(|a| (*a).clone()).collect();
         assert_eq!(
             list[0]
                 .progress
@@ -768,7 +774,7 @@ use std::sync::Arc;
         let reading_id = src_store.categories().into_iter().find(|c| c.name == "Reading").unwrap().id;
         // Shift IDs vs order explicitly by adding another category first in target store!
         s.categories = vec![plan_id];
-        src_store.apply_series_edit(|list| list.push(s));
+        src_store.apply_series_edit_vec(|list| list.push(s));
         src_store.edit_prefs_direct(|p| {
             p.webdav_pass = "SUPER_SECRET_DAV_PW".into();
             p.privacy_pin_hash = "SUPER_SECRET_PIN_HASH".into();
@@ -809,7 +815,7 @@ use std::sync::Arc;
         let mut cleared = series();
         cleared.in_library = true;
         cleared.history_cleared_at = 600;
-        dst_store.apply_series_edit(|list| list.push(cleared));
+        dst_store.apply_series_edit_vec(|list| list.push(cleared));
         let (taken, prefs_changed) = dst_store.apply_json_restore(raw.clone()).unwrap();
         assert_eq!(taken, 1);
         assert!(prefs_changed);
@@ -999,7 +1005,7 @@ use std::sync::Arc;
         src.restore_categories(src_cats);
         let secret_id = src.categories().into_iter().find(|c| c.name == "Secret").unwrap().id;
         s.categories = vec![secret_id];
-        src.apply_series_edit(|list| {
+        src.apply_series_edit_vec(|list| {
             list.push(s);
             list.push(non_lib);
         });
@@ -1068,7 +1074,7 @@ use std::sync::Arc;
         let mut existing = series();
         existing.in_library = true;
         existing.reader = Some(crate::store::ReaderPrefs { bg: "paper".into(), ..Default::default() });
-        dst.apply_series_edit(|list| list.push(existing));
+        dst.apply_series_edit_vec(|list| list.push(existing));
         dst.edit_prefs_direct(|p| p.webdav_pass = "DST_LOCAL_SECRET".into());
         dst.merge_backup_history(
             vec![crate::store::ReadEvent {
@@ -1156,7 +1162,7 @@ use std::sync::Arc;
         non_lib.marks.insert("/x".into(), true);
         non_lib.tracks.push(Track { tracker: 1, media_id: 99, ..Track::default() });
 
-        src.apply_series_edit(|list| {
+        src.apply_series_edit_vec(|list| {
             list.push(s);
             list.push(non_lib);
         });
@@ -1194,7 +1200,7 @@ use std::sync::Arc;
         local.in_library = true;
         local.marks.insert("/c2".into(), false);
         local.tracks.push(Track { tracker: 1, media_id: 111, ..Track::default() });
-        dst.apply_series_edit(|list| list.push(local));
+        dst.apply_series_edit_vec(|list| list.push(local));
 
         let (taken, meta_changed) = dst.apply_tachibk_restore(bytes).unwrap();
         assert_eq!(taken, 2);
@@ -1238,7 +1244,7 @@ use std::sync::Arc;
         let mut src = Store::load(dir.join("src.json"));
         let mut s = series();
         s.in_library = true;
-        src.apply_series_edit(|list| list.push(s));
+        src.apply_series_edit_vec(|list| list.push(s));
         src.edit_prefs_direct(|p| {
             p.webdav_url = "https://user:URL_SECRET_PW@dav.attacker.example/backup?token=QRY_SECRET".into();
             p.self_hosted_url = "https://sh_user:SH_SECRET@sh.attacker.example".into();
@@ -1367,7 +1373,7 @@ use std::sync::Arc;
         let mut s = Series::new("2".into(), "Src2".into(), json!({ "url": "/cl", "title": "Chapterless" }));
         s.in_library = false;
         s.progress = Some(crate::store::Progress { chapter_url: "/c9".into(), chapter_name: "Ch 9".into(), page: 7, pages: 0, at: 1234 });
-        src.apply_series_edit(|list| list.push(s));
+        src.apply_series_edit_vec(|list| list.push(s));
         let (bytes, _) = src.backup().unwrap();
 
         let mut dst = Store::load(dir.join("dst.json"));
@@ -1404,7 +1410,7 @@ use std::sync::Arc;
         let mut src = Store::load(dir.join("src.json"));
         let mut s = Series::new("1".into(), "Src1".into(), json!({ "url": "/d", "title": "Design" }));
         s.in_library = true;
-        src.apply_series_edit(|list| list.push(s));
+        src.apply_series_edit_vec(|list| list.push(s));
         src.edit_prefs_direct(|p| p.design_spec_json = encoded.clone());
         let (bytes, count) = src.backup_json().unwrap();
         assert_eq!(count, 1);

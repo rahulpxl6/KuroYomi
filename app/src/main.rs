@@ -2170,7 +2170,7 @@ impl Render for Root {
                 String::new()
             }
         } else if let Some((r, _)) = self.reader.as_ref() {
-            r.read(cx).window_title()
+            r.read(cx).window_title(cx)
         } else {
             match self.tab {
                 Tab::Library | Tab::Updates => self.library.read(cx).breadcrumb_label(cx),

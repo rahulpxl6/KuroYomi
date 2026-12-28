@@ -38,6 +38,7 @@ pub struct Migrate {
     store: Entity<Store>,
     cache: Entity<ImageCache>,
     from: Series,
+    from_display_title: String,
     queue: Vec<Series>,
     done_count: usize,
     total_count: usize,
@@ -70,6 +71,7 @@ impl Migrate {
     pub fn mass(from: Series, queue: Vec<Series>, registry: &Entity<Registry>, store: Entity<Store>, cache: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
         let total_count = queue.len() + 1;
         let title = from.title().to_string();
+        let from_display_title = store.read(cx).display_title(&from.source, from.url(), &title).to_string();
         let query = cx.new(|cx| {
             let mut t = TextInput::new("Search for…", cx);
             t.text = title;
@@ -103,7 +105,7 @@ impl Migrate {
                 }));
             }),
         ];
-        let mut this = Migrate { scroll: Default::default(), registry: registry.clone(), store, cache, from, queue, done_count: 0, total_count, old, downloaded, targets, picked: None, query, covers: Covers::default(), shelves: vec![], slides: Default::default(), status: "".into(), busy: false, generation: 0, debounce_task: None, last_query, _subs: subs };
+        let mut this = Migrate { scroll: Default::default(), registry: registry.clone(), store, cache, from, from_display_title, queue, done_count: 0, total_count, old, downloaded, targets, picked: None, query, covers: Covers::default(), shelves: vec![], slides: Default::default(), status: "".into(), busy: false, generation: 0, debounce_task: None, last_query, _subs: subs };
         this.search(cx);
         this
     }
@@ -115,6 +117,7 @@ impl Migrate {
         let next = self.queue.remove(0);
         self.done_count += 1;
         let title = next.title().to_string();
+        self.from_display_title = self.store.read(cx).display_title(&next.source, next.url(), &title).to_string();
         self.targets = {
             let r = self.registry.read(cx);
             r.browsable(self.store.read(cx)).iter().filter(|s| s.id != next.source && s.id != crate::local::SOURCE_ID).filter_map(|s| r.source(&s.id)).map(|s| (s, Found::Searching)).collect()
@@ -498,7 +501,7 @@ impl Render for Migrate {
                     .child(ui::page_header_bar(
                         if self.total_count > 1 { "Mass migrate" } else { "Migrate" },
                         (self.total_count > 1).then(|| (format!("{}/{}", self.done_count + 1, self.total_count).into(), ui::StatusTone::Accent)),
-                        Some(format!("{} · from {}", self.from.title(), self.from.source_name).into()),
+                        Some(format!("{} · from {}", self.from_display_title, self.from.source_name).into()),
                         vec![div().w(u(320.)).max_w_full().child(self.query.clone()).into_any_element()],
                     )),
             )

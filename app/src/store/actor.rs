@@ -14,7 +14,7 @@ use std::thread::JoinHandle;
 pub(super) enum SaveJob {
     Full(Data),
     Groups(Data),
-    Subset(Option<Data>, Vec<(usize, Series)>),
+    Subset(Option<Data>, Vec<(usize, Arc<Series>)>),
 }
 
 enum DbCmd {

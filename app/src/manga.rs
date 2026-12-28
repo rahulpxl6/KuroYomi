@@ -6,7 +6,7 @@ use crate::u;
 use crate::covers::{Covers, Fetch, Folder, earliest_chapter, local_key};
 use crate::images::ImageCache;
 use crate::input::{InputEvent, TextInput, ime_hook};
-use crate::store::{ChapterProgress, Store, default_visible, now_ms, scanlator_counts, visible_chapters};
+use crate::store::{ChapterProgress, Store, now_ms, scanlator_counts, visible_chapters};
 use crate::{Source, pill, theme};
 use gpui::{
     Animation, AnimationExt, AnyElement, App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle, FontWeight, InteractiveElement,
@@ -564,6 +564,7 @@ impl MangaView {
     }
 
     fn open_edit_override(&mut self, cx: &mut Context<Self>) {
+        self.store.update(cx, |s, _| s.refresh_override_covers());
         let local_info = self.folder.as_ref().and_then(|f| crate::local::read_comic_info(&f.dir));
         let ov = self.store.read(cx).override_for(&self.source.id, self.url()).cloned().unwrap_or_default();
         let seed = |ov_val: String, xml_val: Option<&str>| {
@@ -726,8 +727,19 @@ impl MangaView {
         cx.notify();
     }
 
+    fn display_title(&self, cx: &App) -> String {
+        let raw = self.title();
+        self.store.read(cx).display_title(&self.source.id, self.url(), &raw).to_string()
+    }
+
+    fn state_key_of(&self, i: usize) -> String {
+        let ch = &self.visible[i];
+        let colliding = crate::store::colliding_chapter_urls(&self.source.id, &self.chapters);
+        crate::store::chapter_state_key_with(&self.source.id, ch, colliding.as_ref()).into_owned()
+    }
+
     fn share_link(&mut self, cx: &mut Context<Self>) {
-        let (source, manga, title) = (self.source.clone(), self.manga.clone(), self.title());
+        let (source, manga, title) = (self.source.clone(), self.manga.clone(), self.display_title(cx));
         let fallback_url = {
             let base = source.base_url.trim_end_matches('/');
             let rel = manga["url"].as_str().unwrap_or_default();
@@ -801,7 +813,7 @@ impl MangaView {
                 return cx.notify();
             }
             self.recs_loading = true;
-            let title = self.title();
+            let title = self.display_title(cx);
             cx.spawn(async move |this, cx| {
                 let res = cx.background_executor().spawn(async move { crate::recs::fetch_checked(&title, incognito, hidden) }).await;
                 let _ = this.update(cx, |this, cx| {
@@ -952,10 +964,14 @@ impl MangaView {
             let src_id = self.source.id.clone();
             let manga_url = self.url().to_string();
             let title = self.title();
+            let colliding = crate::store::colliding_chapter_urls(&src_id, &self.chapters);
             let jobs: Vec<_> = self
                 .visible
                 .iter()
-                .filter(|c| c["url"].as_str().is_some_and(|u| urls.iter().any(|k| k == u)))
+                .filter(|c| {
+                    let k = crate::store::chapter_state_key_with(&src_id, c, colliding.as_ref());
+                    urls.iter().any(|u| u == k.as_ref())
+                })
                 .filter(|c| {
                     let u = c["url"].as_str().unwrap_or_default();
                     self.store.read(cx).auto_delete_allowed(&src_id, &manga_url, u, true)
@@ -1270,9 +1286,12 @@ impl MangaView {
     /// Chapters that aren't on disk or in the queue, oldest first so they finish in reading order
     fn download_rows(&self, kind: DownloadSet, cx: &App) -> Vec<usize> {
         let states = &crate::downloads::get(cx).read(cx).states;
+        let colliding = crate::store::colliding_chapter_urls(&self.source.id, &self.chapters);
         kind.select(self.visible.len(), |i| {
-            let url = self.visible[i]["url"].as_str().unwrap_or_default();
-            (!states.contains_key(url) && !self.is_downloaded(i)).then(|| (self.read[i], self.bookmarks.contains(url)))
+            let ch = &self.visible[i];
+            let url = ch["url"].as_str().unwrap_or_default();
+            let key = crate::store::chapter_state_key_with(&self.source.id, ch, colliding.as_ref());
+            (!states.contains_key(url) && !self.is_downloaded(i)).then(|| (self.read[i], self.bookmarks.contains(key.as_ref())))
         })
     }
 
@@ -1303,7 +1322,7 @@ impl MangaView {
             let all = available.len();
             let unread = available.iter().filter(|&&i| !self.read[i]).count();
             let bookmarked = available.iter().filter(|&&i| {
-                self.visible[i]["url"].as_str().is_some_and(|u| self.bookmarks.contains(u))
+                self.bookmarks.contains(&self.state_key_of(i))
             }).count();
             let dl_read: Vec<usize> = (0..self.visible.len())
                 .filter(|&i| self.read.get(i).copied().unwrap_or(false) && self.is_downloaded(i))
@@ -1515,16 +1534,16 @@ impl MangaView {
 
     fn toggle_chapter_selected(&mut self, r: usize, shift: bool, cx: &mut Context<Self>) {
         let Some(&i) = self.rows.get(r) else { return };
-        let url = self.url_of(i);
+        let key = self.state_key_of(i);
         if shift && let Some(prev) = self.last_selected_row {
             let (lo, hi) = (prev.min(r), prev.max(r));
             for k in lo..=hi {
                 if let Some(&idx) = self.rows.get(k) {
-                    self.selected_urls.insert(self.url_of(idx));
+                    self.selected_urls.insert(self.state_key_of(idx));
                 }
             }
-        } else if !self.selected_urls.remove(&url) {
-            self.selected_urls.insert(url);
+        } else if !self.selected_urls.remove(&key) {
+            self.selected_urls.insert(key);
         }
         self.last_selected_row = Some(r);
         cx.notify();
@@ -1532,7 +1551,7 @@ impl MangaView {
 
     fn selected_indices(&self) -> Vec<usize> {
         (0..self.visible.len())
-            .filter(|&i| self.selected_urls.contains(&self.url_of(i)))
+            .filter(|&i| self.selected_urls.contains(&self.state_key_of(i)))
             .collect()
     }
 
@@ -1560,7 +1579,7 @@ impl MangaView {
                 .child(mono(div()).px(u(4.)).text_size(u(11.)).text_color(rgb(theme::accent_text())).child(format!("{n} selected")))
                 .child(crate::ui::action_button_compact("ch-sel-all", "All", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                     for &i in &this.rows {
-                        this.selected_urls.insert(this.url_of(i));
+                        this.selected_urls.insert(this.state_key_of(i));
                     }
                     cx.notify();
                 })))
@@ -1626,7 +1645,7 @@ impl MangaView {
     fn row_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (i, at) = self.row_menu?;
         let read = self.read.get(i).copied().unwrap_or(false);
-        let bookmarked = self.bookmarks.contains(&self.url_of(i));
+        let bookmarked = self.bookmarks.contains(&self.state_key_of(i));
         let older = self.visible.len().saturating_sub(i + 1);
         let r_menu = crate::design::resolved();
         let item_h = crate::ui::context_item_height(&r_menu);
@@ -1646,18 +1665,18 @@ impl MangaView {
         let menu = crate::ui::context_menu_shell("chapter-actions")
             .w(u(230.))
             .child(item("mark", if read { "Mark as unread".into() } else { "Mark as read".into() }).on_click(cx.listener(move |this, _, _, cx| {
-                let url = this.url_of(i);
-                this.mark(&[url], !read, cx);
+                let key = this.state_key_of(i);
+                this.mark(&[key], !read, cx);
             })))
             .when(older > 0, |d| {
                 d.child(item("mark-older", format!("Mark the {older} before it as read")).on_click(cx.listener(move |this, _, _, cx| {
-                    let urls: Vec<String> = (i + 1..this.visible.len()).map(|j| this.url_of(j)).collect();
-                    this.mark(&urls, true, cx);
+                    let keys: Vec<String> = (i + 1..this.visible.len()).map(|j| this.state_key_of(j)).collect();
+                    this.mark(&keys, true, cx);
                 })))
             })
             .child(item("bookmark", if bookmarked { "Remove bookmark".into() } else { "Bookmark".into() }).on_click(cx.listener(move |this, _, _, cx| {
-                let url = this.url_of(i);
-                this.edit(cx, |s| s.toggle_bookmark(&url));
+                let key = this.state_key_of(i);
+                this.edit(cx, |s| s.toggle_bookmark(&key));
             })))
             .map(|d| {
                 let url = self.url_of(i);
@@ -1769,17 +1788,18 @@ impl MangaView {
                 };
                 let read = self.read.get(i).copied().unwrap_or(false);
                 let partial = self.partial.get(i).copied().flatten().filter(|p| !read && p.partial());
-                let bookmarked = ch["url"].as_str().is_some_and(|u| self.bookmarks.contains(u));
+                let ch_key = self.state_key_of(i);
+                let bookmarked = self.bookmarks.contains(&ch_key);
                 let is_current = self
                     .store
                     .read(cx)
                     .get(&self.source.id, self.url())
                     .and_then(|s| s.progress.as_ref())
-                    .is_some_and(|p| p.chapter_url == ch_url);
+                    .is_some_and(|p| p.chapter_url == ch_key);
                 let can_dl = self.source.installed && !self.local && !self.is_downloaded(i) && !crate::downloads::get(cx).read(cx).states.contains_key(&ch_url);
                 let open = self.row_menu.is_some_and(|(m, _)| m == i);
                 let selecting = self.select_mode;
-                let picked = selecting && self.selected_urls.contains(&ch_url);
+                let picked = selecting && self.selected_urls.contains(&ch_key);
                 let accent = self.accent_color(cx);
                 let accent_text = self.accent_text_color(cx);
                 let selection = theme::mix(theme::panel_bg(), accent, 0.14);
@@ -1893,8 +1913,8 @@ impl MangaView {
                                             )
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 cx.stop_propagation();
-                                                let url = this.url_of(i);
-                                                this.mark(&[url], !read, cx);
+                                                let key = this.state_key_of(i);
+                                                this.mark(&[key], !read, cx);
                                             })),
                                         )
                                         .child(
@@ -1906,8 +1926,8 @@ impl MangaView {
                                             )
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 cx.stop_propagation();
-                                                let url = this.url_of(i);
-                                                this.edit(cx, |s| s.toggle_bookmark(&url));
+                                                let key = this.state_key_of(i);
+                                                this.edit(cx, |s| s.toggle_bookmark(&key));
                                             })),
                                         )
                                         .when(can_dl, |q| {
@@ -2396,9 +2416,7 @@ impl MangaView {
 
     fn hero(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let ov = self.store.read(cx).override_for(&self.source.id, self.url()).cloned().unwrap_or_default();
-        let custom_cover = (!ov.cover_path.trim().is_empty())
-            .then(|| std::path::PathBuf::from(ov.cover_path.trim()))
-            .filter(|p| p.is_file());
+        let custom_cover = self.store.read(cx).override_cover(&self.source.id, self.url());
         let cover = if let Some(path) = custom_cover {
             let key = format!("ovcover:{}:{}", path.display(), self.cover_rev);
             self.covers.get(&self.cache, Some(Fetch::File(path)), Some(&key), |m: &mut MangaView| &mut m.covers, cx)
@@ -3075,7 +3093,7 @@ impl Render for MangaView {
                 let saved = self.store.read(cx).get(&self.source.id, self.url());
                 let reading = saved.and_then(|s| s.progress.as_ref()).map(|p| p.chapter_url.as_str());
                 let none = Default::default();
-                let list = default_visible(&self.chapters, reading, saved.map_or(&none, |s| &s.marks));
+                let list = crate::store::default_visible_for(&self.source.id, &self.chapters, reading, saved.map_or(&none, |s| &s.marks));
                 // The menu ticks the groups that made the list
                 let shown: std::collections::HashSet<&str> = list.iter().map(crate::store::scanlator).collect();
                 self.hidden = self.groups.iter().map(|(g, _)| g).filter(|g| !shown.contains(g.as_str())).cloned().collect();
@@ -3084,23 +3102,28 @@ impl Render for MangaView {
             if self.local {
                 visible.retain(|c| self.downloaded.contains(&crate::downloads::chapter_name(c)));
             }
-            self.interval = crate::library::forecast::predict(&self.manga, &visible,
+            let eff_status = self.store.read(cx).effective_status(&self.source.id, self.url(), self.manga["status"].as_i64());
+            self.interval = crate::library::forecast::predict_with_status(eff_status, &visible,
                 crate::store::now_ms() / crate::library::forecast::DAY).map(|f| f.interval);
             self.visible = Arc::new(visible);
             let saved = self.store.read(cx).get(&self.source.id, self.url());
             self.read = saved.map_or_else(|| vec![false; self.visible.len()], |s| s.read_flags(&self.visible));
             self.partial = saved.map_or_else(
                 || vec![None; self.visible.len()],
-                |s| self.visible.iter().map(|c| s.chapter_progress.get(c["url"].as_str().unwrap_or_default()).copied()).collect(),
+                |s| self.visible.iter().map(|c| s.chapter_progress_for(c)).collect(),
             );
             self.bookmarks = saved.map(|s| s.bookmarks.clone()).unwrap_or_default();
+            let colliding_filter = crate::store::colliding_chapter_urls(&self.source.id, &self.chapters);
             self.rows = (0..self.visible.len())
                 .filter(|&i| self.query.is_empty() || self.visible[i]["name"].as_str().unwrap_or("").to_lowercase().contains(&self.query))
                 .filter(|&i| match self.ch_filter {
                     ChapterFilter::All => true,
                     ChapterFilter::Unread => !self.read.get(i).copied().unwrap_or(false),
                     ChapterFilter::Read => self.read.get(i).copied().unwrap_or(false),
-                    ChapterFilter::Bookmarked => self.visible[i]["url"].as_str().is_some_and(|u| self.bookmarks.contains(u)),
+                    ChapterFilter::Bookmarked => {
+                        let k = crate::store::chapter_state_key_with(&self.source.id, &self.visible[i], colliding_filter.as_ref());
+                        self.bookmarks.contains(k.as_ref())
+                    }
                     ChapterFilter::Downloaded => self.is_downloaded(i),
                 })
                 .collect();
@@ -3260,7 +3283,7 @@ impl Render for MangaView {
         });
         let merge_modal = self.merge_open.then(|| {
             let (ps, pu) = (self.source.id.clone(), self.url().to_string());
-            let my_key = crate::store::Series::title_key(&self.title());
+            let my_key = crate::store::Series::title_key(&self.display_title(cx));
             let my_tracks: std::collections::HashSet<(i64, i64)> = self.store.read(cx)
                 .get(&ps, &pu)
                 .map(|s| s.tracks.iter().filter(|t| t.tracker > 0 && t.media_id > 0).map(|t| (t.tracker, t.media_id)).collect())
@@ -3273,11 +3296,15 @@ impl Render for MangaView {
                     .into_iter()
                     .filter(|s| !(s.source == ps && s.url() == pu))
                     .filter(|s| store.is_visible(crate::store::Area::Library, s, false))
-                    .filter(|s| mq.is_empty() || s.title().to_lowercase().contains(&mq) || s.source_name.to_lowercase().contains(&mq))
+                    .filter(|s| {
+                        let disp = store.display_title(&s.source, s.url(), s.title());
+                        mq.is_empty() || disp.to_lowercase().contains(&mq) || s.title().to_lowercase().contains(&mq) || s.source_name.to_lowercase().contains(&mq)
+                    })
                     .map(|s| {
-                        let is_match = (!my_key.is_empty() && crate::store::Series::title_key(s.title()) == my_key)
+                        let disp = store.display_title(&s.source, s.url(), s.title());
+                        let is_match = (!my_key.is_empty() && (crate::store::Series::title_key(disp) == my_key || crate::store::Series::title_key(s.title()) == my_key))
                             || s.tracks.iter().any(|t| t.tracker > 0 && t.media_id > 0 && my_tracks.contains(&(t.tracker, t.media_id)));
-                        (is_match, s.source.clone(), s.url().to_string(), s.title().to_string(), s.source_name.clone(), s.chapters.len())
+                        (is_match, s.source.clone(), s.url().to_string(), disp.to_string(), s.source_name.clone(), s.chapters.len())
                     })
                     .collect()
             };

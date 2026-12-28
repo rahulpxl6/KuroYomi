@@ -56,9 +56,9 @@ impl Group {
         Self::ALL.into_iter().find(|g| g.label() == key).unwrap_or(Self::Categories)
     }
 
-    fn key(self, s: &Series) -> &str {
+    fn key_with_status(self, s: &Series, status: Option<i64>) -> &str {
         if self == Self::Sources { return &s.source }
-        match s.manga["status"].as_i64() {
+        match status {
             Some(1) => "Ongoing",
             Some(2) => "Completed",
             Some(3) => "Licensed",
@@ -69,8 +69,8 @@ impl Group {
         }
     }
 
-    pub(super) fn matches(self, selected: &str, s: &Series) -> bool {
-        selected.is_empty() || self.key(s) == selected
+    pub(super) fn matches_with_status(self, selected: &str, s: &Series, status: Option<i64>) -> bool {
+        selected.is_empty() || self.key_with_status(s, status) == selected
     }
 }
 
@@ -92,9 +92,11 @@ impl Library {
                 }))));
         if matches!(self.group, Group::Sources | Group::Status) {
             let mut counts = std::collections::BTreeMap::new();
+            let store = self.store.read(cx);
             for s in &self.series[..self.library_len] {
                 if self.is_hidden(s, cx) { continue }
-                let key = self.group.key(s);
+                let status = store.effective_status(&s.source, s.url(), s.manga["status"].as_i64());
+                let key = self.group.key_with_status(s, status);
                 let label = if self.group == Group::Sources { s.source_name.as_str() } else { key };
                 *counts.entry((label, key)).or_insert(0usize) += 1;
             }
@@ -380,7 +382,7 @@ fn eval_term(s: &Series, ov: Option<&SeriesOverride>, tok: &str, allow_fuzzy: bo
         return series_genres(s, ov_genre).iter().any(|g| g.contains(val));
     }
     if let Some(val) = tok.strip_prefix("status:") {
-        let st_num = ov.and_then(|o| o.status).or_else(|| s.manga["status"].as_i64());
+        let st_num = s.effective_status(ov);
         let st = match st_num {
             Some(1) => "ongoing",
             Some(2) => "completed",
@@ -704,9 +706,10 @@ fn multiple_filters_cycle_and_restore_legacy_keys() {
 #[test]
 fn grouping_uses_source_ids_and_distinguishes_series_status() {
     let s = Series::new("source-1".into(), "Example".into(), json!({"status": 6}));
-    assert!(Group::Status.matches("Hiatus", &s));
-    assert!(!Group::Status.matches("Ongoing", &s));
-    assert!(!Group::Sources.matches("Example", &s));
-    assert!(Group::Sources.matches("source-1", &s));
-    for group in Group::ALL { assert!(group.matches("", &s)); }
+    assert!(Group::Status.matches_with_status("Hiatus", &s, s.manga["status"].as_i64()));
+    assert!(!Group::Status.matches_with_status("Ongoing", &s, s.manga["status"].as_i64()));
+    assert!(Group::Status.matches_with_status("Ongoing", &s, Some(1)));
+    assert!(!Group::Sources.matches_with_status("Example", &s, s.manga["status"].as_i64()));
+    assert!(Group::Sources.matches_with_status("source-1", &s, s.manga["status"].as_i64()));
+    for group in Group::ALL { assert!(group.matches_with_status("", &s, s.manga["status"].as_i64())); }
 }

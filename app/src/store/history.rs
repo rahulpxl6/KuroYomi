@@ -41,7 +41,9 @@ impl Store {
         for series in &mut self.data.series {
             if series.progress.is_none() { continue }
             let key = (series.source.clone(), series.url().to_string());
-            if keys.contains(&key) && let Some(entry) = take_progress(series, at, timeline) {
+            if keys.contains(&key)
+                && let Some(entry) = take_progress(Arc::make_mut(series), at, timeline)
+            {
                 dropped |= !Self::keep_series(series, &merged_keys);
                 self.history_undo.push(entry);
                 self.dirty_series_keys.insert(key);
@@ -51,10 +53,14 @@ impl Store {
         if dropped {
             self.data.series.retain(|s| Self::keep_series(s, &merged_keys));
             self.series_dirty_all = true;
+            self.invalidate_indices();
+            self.bump_library_gen();
         }
         if removed_any {
+            self.bump_history_gen();
             if !keys.is_empty() {
-                self.save_soon(cx);
+                self.bump_progress_gen();
+                self.save_soon_quiet(cx);
             }
             self.schedule_undo_dismiss(cx);
         }
@@ -70,6 +76,7 @@ impl Store {
         let key = format!("{source}\u{1}{url}");
         // Routed strictly through the single-writer actor FIFO — zero detached thread races.
         self.db.record_session(day, key, seconds, pages, chapters);
+        self.bump_history_gen();
     }
 
     pub fn session_stats(&self, cx: &gpui::App) -> gpui::Task<Vec<SessionStat>> {
@@ -88,6 +95,7 @@ impl Store {
         let now = now_ms();
         let removed = self.edit_series(cx, |series| {
             let s = series.iter_mut().find(|s| s.source == source && s.url() == url && s.in_library)?;
+            let s = Arc::make_mut(s);
             let old = s.clone();
             s.in_library = false;
             s.added_at = now;
@@ -178,6 +186,7 @@ impl Store {
         self.history_undo.extend(cleared);
         self.history_events_undo.extend(events);
         if any {
+            self.bump_history_gen();
             self.schedule_undo_dismiss(cx);
         }
         true
@@ -189,14 +198,18 @@ impl Store {
             return;
         }
         let saved_events = std::mem::take(&mut self.history_events_undo);
-        if !saved_events.is_empty()
-            && let Err(e) = self.db.restore_read_events(saved_events.clone())
-        {
-            tracing::error!(target: "store", "could not restore read events on undo: {e}");
-            self.history_events_undo = saved_events;
+        if !saved_events.is_empty() {
+            match self.db.restore_read_events(saved_events.clone()) {
+                Ok(()) => self.bump_history_gen(),
+                Err(e) => {
+                    tracing::error!(target: "store", "could not restore read events on undo: {e}");
+                    self.history_events_undo = saved_events;
+                }
+            }
         }
         let saved = std::mem::take(&mut self.history_undo);
         if !saved.is_empty() {
+            self.bump_history_gen();
             self.edit_series(cx, |series| restore_progress_entries(series, saved));
         } else {
             cx.notify();
@@ -274,7 +287,7 @@ pub(super) fn take_progress(s: &mut Series, at: i64, timeline: bool) -> Option<H
 }
 
 pub(crate) fn clear_progress_for(
-    series: &mut [Series],
+    series: &mut [Arc<Series>],
     source: &str,
     url: &str,
     at: i64,
@@ -282,20 +295,22 @@ pub(crate) fn clear_progress_for(
     series
         .iter_mut()
         .find(|s| s.source == source && s.url() == url)
-        .and_then(|s| take_history_entry(s, at))
+        .and_then(|s| take_history_entry(Arc::make_mut(s), at))
 }
 
-pub(crate) fn clear_all_progress(series: &mut [Series], at: i64) -> Vec<HistoryEntry> {
+pub(crate) fn clear_all_progress(series: &mut [Arc<Series>], at: i64) -> Vec<HistoryEntry> {
     series
         .iter_mut()
-        .filter_map(|s| take_history_entry(s, at))
+        .filter(|s| s.progress.is_some())
+        .filter_map(|s| take_history_entry(Arc::make_mut(s), at))
         .collect()
 }
 
-pub(crate) fn restore_removed(series: &mut Vec<Series>, removed: Vec<Series>) {
+pub(crate) fn restore_removed(series: &mut Vec<Arc<Series>>, removed: Vec<Series>) {
     for mut old in removed {
         match series.iter_mut().find(|s| s.source == old.source && s.url() == old.url()) {
             Some(s) => {
+                let s = Arc::make_mut(s);
                 s.in_library = true;
                 s.added_at = old.added_at;
             }
@@ -304,13 +319,13 @@ pub(crate) fn restore_removed(series: &mut Vec<Series>, removed: Vec<Series>) {
                 for meta in [&mut old.sync, &mut old.sync1].into_iter().flatten() {
                     meta.sent.in_library = false;
                 }
-                series.push(old);
+                series.push(Arc::new(old));
             }
         }
     }
 }
 
-pub(crate) fn restore_progress_entries(series: &mut Vec<Series>, saved: Vec<HistoryEntry>) {
+pub(crate) fn restore_progress_entries(series: &mut Vec<Arc<Series>>, saved: Vec<HistoryEntry>) {
     for entry in saved {
         let (source, url, progress, chapter_progress, cleared_at, dropped) = match entry {
             HistoryEntry::Progress {
@@ -341,6 +356,7 @@ pub(crate) fn restore_progress_entries(series: &mut Vec<Series>, saved: Vec<Hist
             .find(|s| s.source == source && s.url() == url)
         {
             Some(s) if s.progress.is_none() => {
+                let s = Arc::make_mut(s);
                 s.progress = Some(progress);
                 s.chapter_progress = chapter_progress;
                 s.history_cleared_at = cleared_at;
@@ -351,7 +367,7 @@ pub(crate) fn restore_progress_entries(series: &mut Vec<Series>, saved: Vec<Hist
                     old.progress = Some(progress);
                     old.chapter_progress = chapter_progress;
                     old.history_cleared_at = cleared_at;
-                    series.push(*old);
+                    series.push(Arc::new(*old));
                 }
             }
         }

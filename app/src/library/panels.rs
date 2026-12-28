@@ -95,16 +95,17 @@ impl Library {
                     .read_with(cx, |this, cx| {
                         let store = this.store.read(cx);
                         store.all_series().iter().find_map(|s| {
+                            let disp = store.display_title(&s.source, s.url(), s.title());
                             let url_eq = s.url().eq_ignore_ascii_case(&q);
                             let full_url_eq = q.to_lowercase().ends_with(&s.url().to_lowercase()) && !s.url().is_empty() && s.url().len() > 3;
-                            let title_eq = s.title().to_lowercase() == ql;
+                            let title_eq = s.title().to_lowercase() == ql || disp.to_lowercase() == ql;
                             if !(url_eq || full_url_eq || title_eq) {
                                 return None;
                             }
                             if !store.is_visible(crate::store::Area::Library, s, this.show_hidden_cats) {
                                 Some(LocalHit::Hidden)
                             } else {
-                                Some(LocalHit::Visible(s.in_library, s.source.clone(), s.url().to_string(), s.title().to_string(), s.source_name.clone()))
+                                Some(LocalHit::Visible(s.in_library, s.source.clone(), s.url().to_string(), disp.to_string(), s.source_name.clone()))
                             }
                         })
                     })
@@ -122,7 +123,7 @@ impl Library {
                                 store.ensure_chapters(&src_id, &url);
                                 store.edit_series(cx, |all| {
                                     if let Some(s) = all.iter_mut().find(|s| s.source == src_id && s.url() == url) {
-                                        s.in_library = true;
+                                        std::sync::Arc::make_mut(s).in_library = true;
                                     }
                                 });
                             });
@@ -282,10 +283,12 @@ impl Library {
     pub(super) fn predict_releases(&mut self, cx: &App) {
         if !self.panels.calendar { return }
         let today = now_ms() / DAY;
+        let store = self.store.read(cx);
         let mut predictions = Vec::new();
         for (i, s) in self.series[..self.library_len].iter().enumerate() {
             if self.is_hidden(s, cx) || s.source == crate::local::SOURCE_ID { continue }
-            if let Some(f) = forecast::predict(&s.manga, &s.chapters, today) {
+            let status = store.effective_status(&s.source, s.url(), s.manga["status"].as_i64());
+            if let Some(f) = forecast::predict_with_status(status, &s.chapters, today) {
                 let day = f.due + ((today - f.due).max(0) + f.interval - 1) / f.interval * f.interval;
                 predictions.push((day, i));
             }
@@ -440,7 +443,10 @@ impl Library {
                 cx.processor(move |this, range: std::ops::Range<usize>, _, cx| range.map(|r| {
                     let (day, i) = entries[r];
                     let image = this.cover_of(i, cx);
-                    let title = this.series[i].title();
+                    let title = {
+                        let s = &this.series[i];
+                        this.store.read(cx).display_title(&s.source, s.url(), s.title()).to_owned()
+                    };
                     let source = this.series[i].source_name.clone();
                     let art = if image.is_none() {
                         div().w(u(34.)).h(u(50.)).rounded(u(crate::design::resolved().radii.badge)).bg(rgb(theme::panel_bg()))
@@ -460,7 +466,7 @@ impl Library {
                         .child(div().h(u(22.)).text_size(u(12.)).text_color(rgb(theme::accent_text())).child(heading))
                         .child(div().flex().items_center().gap(u(10.)).child(art)
                             .child(div().flex_1().min_w_0()
-                                .child(div().truncate().text_size(u(14.)).child(title.to_owned()))
+                                .child(div().truncate().text_size(u(14.)).child(title))
                                 .child(div().truncate().text_size(u(12.)).text_color(rgb(theme::muted())).child(source))))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.panels.close();

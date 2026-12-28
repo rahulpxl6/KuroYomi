@@ -159,15 +159,19 @@ impl Reader {
     }
 
     pub(super) fn toggle_bookmark_chapter(&mut self, cx: &mut Context<Self>) {
-        let Some(url) = self.chapters.get(self.chapter).and_then(|c| c["url"].as_str()).filter(|u| !u.is_empty()).map(str::to_string) else { return };
+        let Some(ch) = self.chapters.get(self.chapter).cloned() else { return };
+        if ch["url"].as_str().is_none_or(str::is_empty) {
+            return;
+        }
         let (source, manga, chapters) = (self.source.clone(), self.manga.clone(), self.chapters.clone());
         let added = self.store.update(cx, |store, cx| {
             store.update(&source.id, &source.name, &manga, cx, |s| {
                 if s.chapters.is_empty() {
                     s.chapters = chapters;
                 }
-                s.toggle_bookmark(&url);
-                s.bookmarks.contains(&url)
+                let k = s.chapter_key(&ch).into_owned();
+                s.toggle_bookmark(&k);
+                s.bookmarks.contains(&k)
             })
         });
         self.notice = Some(if added { "Bookmarked chapter" } else { "Bookmark removed" }.into());
@@ -175,11 +179,11 @@ impl Reader {
     }
 
     pub(super) fn current_bookmarked(&self, cx: &App) -> bool {
-        let Some(ch_url) = self.chapters.get(self.chapter).and_then(|c| c["url"].as_str()) else { return false };
+        let Some(ch) = self.chapters.get(self.chapter) else { return false };
         self.store
             .read(cx)
             .get(&self.source.id, self.manga["url"].as_str().unwrap_or_default())
-            .is_some_and(|s| s.bookmarks.contains(ch_url))
+            .is_some_and(|s| s.is_chapter_bookmarked(ch))
     }
 
     pub fn flush_session(&mut self, cx: &mut Context<Self>) {
@@ -386,12 +390,14 @@ impl Reader {
             return;
         };
         let title = self.manga["title"].as_str().unwrap_or_default().to_string();
-        let url = chapter["url"].as_str().unwrap_or_default();
+        let colliding = crate::store::colliding_chapter_urls(&self.source.id, &self.chapters);
+        let ch_key = crate::store::chapter_state_key_with(&self.source.id, &chapter, colliding.as_ref());
         let start = start_page(
             self.store.read(cx).get(&self.source.id, self.manga["url"].as_str().unwrap_or_default()),
-            url,
+            ch_key.as_ref(),
             start,
         );
+        drop(colliding);
         cx.spawn(async move |this, cx| {
             // Local source reads archives/folders directly; downloaded chapters read from disk.
             let result = if source.id == crate::local::SOURCE_ID {
@@ -461,8 +467,7 @@ impl Reader {
             .map(|s| s.hidden_scanlators.as_slice());
         let eligible = |&i: &usize| {
             let Some(ch) = self.chapters.get(i) else { return false };
-            let ch_url = ch["url"].as_str().unwrap_or_default();
-            let skip_read = prefs.reader_skip_read && saved.is_some_and(|s| s.marks.get(ch_url) == Some(&true));
+            let skip_read = prefs.reader_skip_read && saved.is_some_and(|s| s.is_chapter_read(ch));
             let skip_filtered = hidden_scanlators.is_some_and(|hidden| {
                 ch["scanlator"].as_str().is_some_and(|sc| !sc.is_empty() && hidden.iter().any(|h| h == sc))
             });
@@ -749,11 +754,15 @@ impl Reader {
         };
         let finished = seg.len > 0 && (last_local + 1) * 100 >= seg.len * mark_pct;
         if !incognito {
-            let title = self.manga["title"].as_str().unwrap_or(crate::ui::APP_NAME).to_string();
+            let raw_title = self.manga["title"].as_str().unwrap_or(crate::ui::APP_NAME);
+            let s_url = self.manga["url"].as_str().unwrap_or_default();
+            let title = self.store.read(cx).display_title(&self.source.id, s_url, raw_title).to_string();
             let ch_name = ch["name"].as_str().unwrap_or("Chapter").to_string();
             crate::discord::update(discord_on, &discord_id, &title, &ch_name);
         }
-        let ch_url = ch["url"].as_str().unwrap_or_default().to_string();
+        let colliding = crate::store::colliding_chapter_urls(&self.source.id, &self.chapters);
+        let ch_url = crate::store::chapter_state_key_with(&self.source.id, &ch, colliding.as_ref()).into_owned();
+        let ch_raw_url = ch["url"].as_str().unwrap_or_default().to_string();
         let progress = Progress {
             chapter_url: ch_url.clone(),
             chapter_name: ch["name"].as_str().unwrap_or("Chapter").to_string(),
@@ -768,7 +777,7 @@ impl Reader {
             let was_read = store
                 .get(&source.id, url)
                 .is_some_and(|s| s.marks.get(&ch_url) == Some(&true));
-            let can_del = store.auto_delete_allowed(&source.id, url, &ch_url, false);
+            let can_del = store.auto_delete_allowed(&source.id, url, &ch_raw_url, false);
             store.update(&source.id, &source.name, &manga, cx, |s| {
                 if s.chapters.is_empty() {
                     s.chapters = chapters;
@@ -823,33 +832,44 @@ impl Reader {
         if urls.is_empty() {
             return;
         }
+        let colliding = crate::store::colliding_chapter_urls(&self.source.id, &self.chapters);
+        let url_pairs: Vec<(String, String)> = urls
+            .iter()
+            .filter_map(|raw_u| {
+                let ch = self.chapters.iter().find(|c| c["url"].as_str() == Some(raw_u.as_str()))?;
+                let key = crate::store::chapter_state_key_with(&self.source.id, ch, colliding.as_ref()).into_owned();
+                Some((raw_u.clone(), key))
+            })
+            .collect();
+        drop(colliding);
         let series_url = self.manga["url"].as_str().unwrap_or_default().to_string();
-        let unmarked: Vec<String> = {
+        let unmarked: Vec<(String, String)> = {
             let store = self.store.read(cx);
             match store.get(&self.source.id, &series_url) {
-                Some(s) => urls.iter().filter(|u| s.marks.get(*u) != Some(&true)).cloned().collect(),
-                None => urls.clone(),
+                Some(s) => url_pairs.into_iter().filter(|(_, k)| s.marks.get(k) != Some(&true)).collect(),
+                None => url_pairs,
             }
         };
         self.marked_urls.extend(urls);
         if unmarked.is_empty() {
             return;
         }
+        let unmarked_keys: Vec<String> = unmarked.iter().map(|(_, k)| k.clone()).collect();
         let (source, manga, chapters) = (self.source.clone(), self.manga.clone(), self.chapters.clone());
         let to_delete: Vec<(crate::Source, Value)> = self.store.update(cx, |store, cx| {
             let duplicates = store.prefs().mark_duplicates_read;
             let url = manga["url"].as_str().unwrap_or_default();
             let del_list: Vec<(crate::Source, Value)> = unmarked
                 .iter()
-                .filter(|u| store.auto_delete_allowed(&source.id, url, u, false))
-                .filter_map(|u| chapters.iter().find(|c| c["url"].as_str() == Some(u.as_str())).cloned())
+                .filter(|(raw_u, _)| store.auto_delete_allowed(&source.id, url, raw_u, false))
+                .filter_map(|(raw_u, _)| chapters.iter().find(|c| c["url"].as_str() == Some(raw_u.as_str())).cloned())
                 .map(|c| (source.for_chapter(&c), c))
                 .collect();
             store.update(&source.id, &source.name, &manga, cx, |s| {
                 if s.chapters.is_empty() {
                     s.chapters = chapters;
                 }
-                s.mark_chapters(&unmarked, true, duplicates);
+                s.mark_chapters(&unmarked_keys, true, duplicates);
             });
             del_list
         });

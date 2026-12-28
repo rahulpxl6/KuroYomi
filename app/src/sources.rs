@@ -771,19 +771,26 @@ impl SourcesView {
     }
 
     fn render_migrate_entries(&mut self, src_id: String, src_name: String, cx: &mut Context<Self>) -> AnyElement {
-        let mut entries: Vec<Series> = {
+        let mut entries: Vec<(Series, String, Option<std::path::PathBuf>)> = {
             let store = self.store.read(cx);
             let q = &self.migrate_query;
             store
                 .library()
                 .into_iter()
                 .filter(|s| s.source == src_id && store.is_visible(Area::Library, s, false))
-                .filter(|s| q.is_empty() || s.title().to_lowercase().contains(q))
-                .cloned()
+                .filter(|s| {
+                    let disp = store.display_title(&s.source, s.url(), s.title());
+                    q.is_empty() || disp.to_lowercase().contains(q) || s.title().to_lowercase().contains(q)
+                })
+                .map(|s| {
+                    let disp = store.display_title(&s.source, s.url(), s.title()).to_string();
+                    let ov_cov = store.override_cover(&s.source, s.url());
+                    (s.clone(), disp, ov_cov)
+                })
                 .collect()
         };
-        entries.sort_by_cached_key(|s| s.title().to_lowercase());
-        let visible_urls: Vec<String> = entries.iter().map(|s| s.url().to_string()).collect();
+        entries.sort_by_cached_key(|(_, disp, _)| disp.to_lowercase());
+        let visible_urls: Vec<String> = entries.iter().map(|(s, _, _)| s.url().to_string()).collect();
         let all_selected = !visible_urls.is_empty() && visible_urls.iter().all(|u| self.migrate_selected.contains(u));
         let sel_count = self.migrate_selected.len();
         let total = entries.len();
@@ -799,10 +806,10 @@ impl SourcesView {
         let rows: Vec<AnyElement> = entries
             .iter()
             .enumerate()
-            .map(|(idx, s)| {
+            .map(|(idx, (s, disp_title, ov_cov))| {
                 let url = s.url().to_string();
                 let checked = self.migrate_selected.contains(&url);
-                let title = s.title().to_string();
+                let title = disp_title.clone();
                 let ch_total = s.chapters.len();
                 let unread = s.stats().unread;
                 let progress_note = s
@@ -813,14 +820,19 @@ impl SourcesView {
                 let meta = format!("{ch_total} ch · {unread} unread · {progress_note}");
                 let visible_for_click = visible_urls.clone();
                 let row_url = url.clone();
-                let img_src = s.manga["thumbnailUrl"].as_str().map(str::to_string);
-                let thumb = self.covers.get(
-                    &self.cache,
-                    self.registry.read(cx).source(&src_id).map(Fetch::Cover),
-                    img_src.as_deref(),
-                    |v: &mut SourcesView| &mut v.covers,
-                    cx,
-                );
+                let thumb = if let Some(path) = ov_cov.clone() {
+                    let key = format!("ovcover:{}", path.display());
+                    self.covers.get(&self.cache, Some(Fetch::File(path)), Some(&key), |v: &mut SourcesView| &mut v.covers, cx)
+                } else {
+                    let img_src = s.manga["thumbnailUrl"].as_str().map(str::to_string);
+                    self.covers.get(
+                        &self.cache,
+                        self.registry.read(cx).source(&src_id).map(Fetch::Cover),
+                        img_src.as_deref(),
+                        |v: &mut SourcesView| &mut v.covers,
+                        cx,
+                    )
+                };
                 let initial = title.chars().next().unwrap_or('?').to_uppercase().to_string();
                 let r_d = crate::design::resolved();
                 let title_tip: SharedString = title.clone().into();

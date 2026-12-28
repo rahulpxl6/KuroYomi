@@ -682,7 +682,7 @@ impl Store {
             || before.3 != *after.3
             || before.4 != after.4
         {
-            self.library_gen = self.library_gen.wrapping_add(1);
+            self.bump_library_gen();
         }
         self.apply_runtime_prefs();
         self.save_meta(cx);

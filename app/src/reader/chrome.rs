@@ -797,22 +797,24 @@ impl Reader {
     pub(super) fn chapter_list(&self, cx: &mut Context<Self>) -> AnyElement {
         let current = self.chapter;
         let filtered = self.filtered_chapters();
-        let (read_urls, bookmarks): (HashSet<String>, std::collections::BTreeSet<String>) = self
+        let (read_keys, bookmarks): (HashSet<String>, std::collections::BTreeSet<String>) = self
             .store
             .read(cx)
             .get(&self.source.id, self.manga["url"].as_str().unwrap_or_default())
             .map(|s| {
                 let flags = s.read_flags(&self.chapters);
-                let read = self
-                    .chapters
-                    .iter()
+                let keys = s.chapter_keys_in(&self.chapters);
+                let read = keys
+                    .into_iter()
                     .zip(flags)
                     .filter(|(_, r)| *r)
-                    .filter_map(|(c, _)| c["url"].as_str().map(str::to_string))
+                    .map(|(k, _)| k)
                     .collect();
                 (read, s.bookmarks.clone())
             })
             .unwrap_or_default();
+        let colliding = crate::store::colliding_chapter_urls(&self.source.id, &self.chapters)
+            .map(|set| set.into_iter().map(str::to_string).collect::<HashSet<_>>());
         let filtered_arc = Arc::new(filtered);
         let len = filtered_arc.len();
         let list = uniform_list(
@@ -825,9 +827,15 @@ impl Reader {
                         let ch = &this.chapters[i];
                         let name = ch["name"].as_str().unwrap_or("Chapter").to_string();
                         let ch_url = ch["url"].as_str().unwrap_or_default();
+                        let ch_src = crate::store::effective_chapter_source(&this.source.id, ch);
+                        let ch_key = if ch_src != this.source.id && colliding.as_ref().is_some_and(|set| set.contains(ch_url)) {
+                            crate::store::scoped_merged_key(ch_src, ch_url)
+                        } else {
+                            ch_url.to_string()
+                        };
                         let on = i == current;
-                        let is_read = read_urls.contains(ch_url);
-                        let is_bm = bookmarks.contains(ch_url);
+                        let is_read = read_keys.contains(&ch_key);
+                        let is_bm = bookmarks.contains(&ch_key);
                         let is_dl = this.downloaded.contains(&crate::downloads::chapter_name(ch));
                         let can_dl = this.source.installed && this.source.id != crate::local::SOURCE_ID && !is_dl;
                         div()
@@ -877,13 +885,16 @@ impl Reader {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.menu = None;
-                                let url = this.chapters[i]["url"].as_str().unwrap_or_default();
+                                let ch = &this.chapters[i];
                                 let preserve = this.store.read(cx).prefs().preserve_position_on_read;
                                 let page = this
                                     .store
                                     .read(cx)
                                     .get(&this.source.id, this.manga["url"].as_str().unwrap_or_default())
-                                    .map_or(0, |s| s.resume_page_with(url, preserve));
+                                    .map_or(0, |s| {
+                                        let key = s.chapter_key_for_list(&this.chapters, ch);
+                                        s.resume_page_with(key.as_ref(), preserve)
+                                    });
                                 this.open_chapter(i, page, cx);
                                 this.show_chrome(Duration::from_secs(3), cx);
                             }))

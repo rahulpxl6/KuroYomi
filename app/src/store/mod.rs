@@ -3,8 +3,10 @@
 use gpui::Context;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -31,8 +33,8 @@ pub use types::*;
 
 #[derive(Serialize, Deserialize, Default, Clone)]
 pub(super) struct Data {
-    #[serde(default)]
-    series: Vec<Series>,
+    #[serde(default, with = "arc_series")]
+    series: Vec<Arc<Series>>,
     #[serde(default)]
     languages: std::collections::HashMap<String, Vec<String>>,
     #[serde(default)]
@@ -97,8 +99,101 @@ pub fn drain_bg() {
     }
 }
 
+pub(super) struct StoreIndex {
+    pub(super) by_key: HashMap<(String, String), usize>,
+    pub(super) key_dupes: HashMap<(String, String), Vec<usize>>,
+    pub(super) by_category: HashMap<i64, Vec<usize>>,
+    #[allow(dead_code)] // Retained for unit tests & upcoming L6.1 consumers
+    pub(super) by_source: HashMap<String, Vec<usize>>,
+    pub(super) by_title_key: HashMap<String, Vec<usize>>,
+    pub(super) by_track: HashMap<(i64, i64), Vec<usize>>,
+    pub(super) db_keys: Vec<String>,
+    pub(super) in_library_urls: HashMap<String, HashSet<String>>,
+}
+
+impl StoreIndex {
+    pub(super) fn build(
+        series: &[Arc<Series>],
+        overrides: &HashMap<(String, String), SeriesOverride>,
+    ) -> Self {
+        let cap = series.len();
+        let mut by_key: HashMap<(String, String), usize> = HashMap::with_capacity(cap);
+        let mut key_dupes: HashMap<(String, String), Vec<usize>> = HashMap::new();
+        let mut by_category: HashMap<i64, Vec<usize>> = HashMap::new();
+        let mut by_source: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut by_title_key: HashMap<String, Vec<usize>> = HashMap::with_capacity(cap);
+        let mut by_track: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+        let mut in_library_urls: HashMap<String, HashSet<String>> = HashMap::new();
+        let db_keys = db::keys(series);
+
+        for (i, s) in series.iter().enumerate() {
+            let key = (s.source.clone(), s.url().to_string());
+            if let Some(&first) = by_key.get(&key) {
+                key_dupes.entry(key.clone()).or_insert_with(|| vec![first]).push(i);
+            } else {
+                by_key.insert(key.clone(), i);
+            }
+            if s.in_library {
+                in_library_urls
+                    .entry(s.source.clone())
+                    .or_default()
+                    .insert(s.url().to_string());
+            }
+            for &cid in &s.categories {
+                by_category.entry(cid).or_default().push(i);
+            }
+            by_source.entry(s.source.clone()).or_default().push(i);
+            let raw_tk = Series::title_key(s.title());
+            if !raw_tk.is_empty() {
+                by_title_key.entry(raw_tk.clone()).or_default().push(i);
+            }
+            if let Some(ov_title) = overrides
+                .get(&key)
+                .map(|o| o.title.as_str())
+                .filter(|t| !t.is_empty())
+            {
+                let ov_tk = Series::title_key(ov_title);
+                if !ov_tk.is_empty() && ov_tk != raw_tk {
+                    by_title_key.entry(ov_tk).or_default().push(i);
+                }
+            }
+            for t in &s.tracks {
+                if t.tracker > 0 && t.media_id > 0 {
+                    by_track.entry((t.tracker, t.media_id)).or_default().push(i);
+                }
+            }
+        }
+
+        Self {
+            by_key,
+            key_dupes,
+            by_category,
+            by_source,
+            by_title_key,
+            by_track,
+            db_keys,
+            in_library_urls,
+        }
+    }
+
+    pub(super) fn positions(&self, source: &str, url: &str) -> Vec<usize> {
+        let key = (source.to_string(), url.to_string());
+        if let Some(dups) = self.key_dupes.get(&key) {
+            dups.clone()
+        } else if let Some(&ix) = self.by_key.get(&key) {
+            vec![ix]
+        } else {
+            vec![]
+        }
+    }
+}
+
+pub(super) type ViewModelMap = HashMap<(String, String), Arc<SeriesViewModel>>;
+
 pub struct Store {
-    library_urls: std::cell::OnceCell<std::collections::HashMap<String, std::collections::HashSet<String>>>,
+    indices: RefCell<Option<StoreIndex>>,
+    view_models: RefCell<Option<Arc<ViewModelMap>>>,
+    override_cover_exists: HashMap<(String, String), bool>,
     path: PathBuf,
     db: actor::DbActor,
     history_undo_gen: u64,
@@ -110,8 +205,13 @@ pub struct Store {
     dirty: bool,
     meta_dirty: bool,
     series_dirty_all: bool,
-    dirty_series_keys: std::collections::HashSet<(String, String)>,
+    dirty_series_keys: HashSet<(String, String)>,
+    prefs_gen: u64,
     library_gen: u64,
+    history_gen: AtomicU64,
+    progress_gen: u64,
+    overrides_gen: u64,
+    downloads_gen: u64,
     pub sync_status: SyncStatus,
     /// Bumped whenever sync host/key changes so in-flight background sync runs cannot write stale state.
     sync_gen: u64,
@@ -146,6 +246,7 @@ impl Store {
         })?;
         Self::migrate_legacy_category_ids(&mut data);
         for s in &mut data.series {
+            let s = Arc::make_mut(s);
             s.migrate_read_marks();
             s.seed_chapter_progress();
         }
@@ -280,13 +381,14 @@ impl Store {
         if opened_ok && db_path.exists() {
             Self::keep_a_backup(&db_path);
         }
-        for s in &mut data.series {
-            if !s.chapters_loaded && !s.independent_chapters {
-                let key = format!("{}\u{1}{}", s.source, s.url());
-                if let Ok(ch) = db.load_chapters_for(&key) {
-                    s.chapters = ch;
-                    s.chapters_loaded = true;
-                }
+        let load_keys = db::keys(&data.series);
+        for (s, key) in data.series.iter_mut().zip(load_keys) {
+            let s = Arc::make_mut(s);
+            if !s.chapters_loaded && !s.independent_chapters
+                && let Ok(ch) = db.load_chapters_for(&key)
+            {
+                s.chapters = ch;
+                s.chapters_loaded = true;
             }
             s.migrate_read_marks();
             s.seed_chapter_progress();
@@ -295,6 +397,13 @@ impl Store {
             tracing::warn!(target: "store", "load_overrides: {e}");
             Default::default()
         });
+        let override_cover_exists = overrides
+            .iter()
+            .filter_map(|(k, ov)| {
+                let p = ov.cover_path.trim();
+                (!p.is_empty()).then(|| (k.clone(), Path::new(p).is_file()))
+            })
+            .collect();
         let saved_searches = db.load_saved_searches().unwrap_or_else(|e| {
             tracing::warn!(target: "store", "load_saved_searches: {e}");
             Default::default()
@@ -325,7 +434,9 @@ impl Store {
         }
         let preserved_keys = db.preserved_secret_keys();
         Store {
-            library_urls: Default::default(),
+            indices: RefCell::new(None),
+            view_models: RefCell::new(None),
+            override_cover_exists,
             history_undo_gen: 0,
             library_undo: vec![],
             library_undo_at: Instant::now(),
@@ -337,7 +448,12 @@ impl Store {
             meta_dirty: false,
             series_dirty_all: false,
             dirty_series_keys: Default::default(),
+            prefs_gen: 1,
             library_gen: 1,
+            history_gen: AtomicU64::new(1),
+            progress_gen: 1,
+            overrides_gen: 1,
+            downloads_gen: 0,
             sync_gen: 0,
             sync_again: false,
             sync_status: SyncStatus::Idle,
@@ -396,11 +512,12 @@ impl Store {
         f: impl FnOnce(&mut Series) -> T,
     ) -> T {
         let url = manga["url"].as_str().unwrap_or_default();
-        let existed = self.data.series.iter().position(|s| s.source == source && s.url() == url);
+        let existed = self.index_position(source, url);
         let ix = match existed {
             Some(ix) => ix,
             None => {
-                self.data.series.push(Series::new(source.into(), source_name.into(), manga.clone()));
+                self.data.series.push(Arc::new(Series::new(source.into(), source_name.into(), manga.clone())));
+                self.invalidate_indices();
                 self.data.series.len() - 1
             }
         };
@@ -411,12 +528,34 @@ impl Store {
         let has_tracks = !self.data.series[ix].tracks.is_empty();
         let before = if has_tracks { self.data.series[ix].read_number() } else { 0. };
         let before_progress = self.data.series[ix].progress.clone();
+        let before_marks_len = self.data.series[ix].marks.len();
+        let before_bookmarks_len = self.data.series[ix].bookmarks.len();
+        let before_cp_len = self.data.series[ix].chapter_progress.len();
+        let before_marks = self.data.series[ix].marks.clone();
+        let before_bookmarks = self.data.series[ix].bookmarks.clone();
+        let before_cp = self.data.series[ix].chapter_progress.clone();
+        let before_cats = self.data.series[ix].categories.clone();
+        let before_tracks = self.data.series[ix].tracks.clone();
+        let before_manga = self.data.series[ix].manga.clone();
+        let before_hidden = self.data.series[ix].hidden_scanlators.clone();
+        let before_chosen = self.data.series[ix].scanlators_chosen;
+        let before_indep = self.data.series[ix].independent_chapters;
+        let before_added = self.data.series[ix].added_at;
         let old_list = self.data.series[ix].chapters.clone();
-        let out = f(&mut self.data.series[ix]);
+        let out = f(Arc::make_mut(&mut self.data.series[ix]));
         let current = &self.data.series[ix];
-        if current.in_library && !current.chapters.is_empty()
-            && (!was_saved || !Arc::ptr_eq(&old_list, &current.chapters))
-        {
+        let chapters_changed = !Arc::ptr_eq(&old_list, &current.chapters);
+        let struct_changed = existed.is_none()
+            || was_saved != current.in_library
+            || chapters_changed
+            || current.categories != before_cats
+            || current.tracks != before_tracks
+            || current.manga != before_manga
+            || current.hidden_scanlators != before_hidden
+            || current.scanlators_chosen != before_chosen
+            || current.independent_chapters != before_indep
+            || current.added_at != before_added;
+        if current.in_library && !current.chapters.is_empty() && (!was_saved || chapters_changed) {
             let key = LibraryOptions::series_key(source, url);
             let times = self.data.prefs.library_options.times.entry(key).or_default();
             times.checked = now_ms();
@@ -430,15 +569,19 @@ impl Store {
             self.data.prefs.library_options.times.remove(&LibraryOptions::series_key(source, url));
             self.meta_dirty = true;
         }
-        let s = &mut self.data.series[ix];
-        if was_saved != s.in_library || (s.in_library && s.url() != url) {
-            self.library_urls.take();
-        }
+        let s = Arc::make_mut(&mut self.data.series[ix]);
         if s.progress.as_ref().map(|p| (&p.chapter_url, p.page, p.at)) != before_progress.as_ref().map(|p| (&p.chapter_url, p.page, p.at))
             && let Some(p) = s.progress.clone()
         {
             s.set_progress(p);
         }
+        let progress_changed = s.progress != before_progress
+            || s.marks.len() != before_marks_len
+            || s.bookmarks.len() != before_bookmarks_len
+            || s.chapter_progress.len() != before_cp_len
+            || s.marks != before_marks
+            || s.bookmarks != before_bookmarks
+            || s.chapter_progress != before_cp;
         let after_progress = s.progress.clone();
         let final_src = source.to_string();
         let final_url = s.url().to_string();
@@ -453,6 +596,13 @@ impl Store {
         } else {
             vec![]
         };
+        if struct_changed || final_url != url {
+            self.invalidate_indices();
+            self.bump_library_gen();
+        }
+        if progress_changed {
+            self.bump_progress_gen();
+        }
         let merged_keys = self.merged_target_keys();
         if !moved_tracks.is_empty() {
             let key = (final_src.clone(), final_url.clone());
@@ -463,6 +613,7 @@ impl Store {
         if after_progress.is_some() && after_progress != before_progress {
             self.history_undo.clear();
             self.history_events_undo.clear();
+            self.bump_history_gen();
             if !self.data.prefs.incognito && let Some(p) = &after_progress && !cfg!(test) {
                 let next_ev = ReadEvent {
                     id: 0,
@@ -494,9 +645,11 @@ impl Store {
             }
         }
         // Re-find index after push_track() because edit_series() may retain/reorder self.data.series.
-        if let Some(cur_ix) = self.data.series.iter().position(|s| s.source == final_src && s.url() == final_url) {
+        if let Some(cur_ix) = self.index_position(&final_src, &final_url) {
             if !Self::keep_series(&self.data.series[cur_ix], &merged_keys) {
                 self.data.series.remove(cur_ix);
+                self.invalidate_indices();
+                self.bump_library_gen();
                 if existed.is_some() {
                     self.series_dirty_all = true;
                 }
@@ -507,12 +660,12 @@ impl Store {
                 self.dirty_series_keys.insert((final_src, final_url));
             }
         }
-        self.save_soon(cx);
+        self.save_soon_quiet(cx);
         cx.notify();
         out
     }
 
-    fn merged_target_keys(&self) -> std::collections::HashSet<String> {
+    fn merged_target_keys(&self) -> HashSet<String> {
         self.data
             .prefs
             .library_options
@@ -523,15 +676,17 @@ impl Store {
             .collect()
     }
 
-    fn keep_series(s: &Series, merged_keys: &std::collections::HashSet<String>) -> bool {
+    fn keep_series(s: &Series, merged_keys: &HashSet<String>) -> bool {
         s.kept() || merged_keys.contains(&LibraryOptions::series_key(&s.source, s.url()))
     }
 
-    pub(crate) fn apply_series_edit<T>(&mut self, f: impl FnOnce(&mut Vec<Series>) -> T) -> T {
+    pub(crate) fn apply_series_edit<T>(&mut self, f: impl FnOnce(&mut Vec<Arc<Series>>) -> T) -> T {
         let out = f(&mut self.data.series);
         let merged_keys = self.merged_target_keys();
-        self.library_urls.take();
         self.data.series.retain(|s| Self::keep_series(s, &merged_keys));
+        self.invalidate_indices();
+        self.bump_library_gen();
+        self.bump_progress_gen();
         self.series_dirty_all = true;
         out
     }
@@ -600,8 +755,44 @@ impl Store {
             .unwrap_or_default()
     }
 
-    pub fn all_series(&self) -> &[Series] {
+    pub fn all_series(&self) -> &[Arc<Series>] {
         &self.data.series
+    }
+
+    pub(super) fn invalidate_indices(&self) {
+        self.indices.borrow_mut().take();
+        self.view_models.borrow_mut().take();
+    }
+
+    pub(super) fn ensure_indices(&self) -> std::cell::Ref<'_, StoreIndex> {
+        if self.indices.borrow().is_none() {
+            let built = StoreIndex::build(&self.data.series, &self.overrides);
+            *self.indices.borrow_mut() = Some(built);
+        }
+        std::cell::Ref::map(self.indices.borrow(), |opt| opt.as_ref().unwrap())
+    }
+
+    pub(super) fn index_position(&self, source: &str, url: &str) -> Option<usize> {
+        let key = (source.to_string(), url.to_string());
+        self.ensure_indices().by_key.get(&key).copied()
+    }
+
+    pub(crate) fn db_key_at(&self, ix: usize) -> String {
+        self.ensure_indices()
+            .db_keys
+            .get(ix)
+            .cloned()
+            .unwrap_or_else(|| {
+                self.data
+                    .series
+                    .get(ix)
+                    .map(|s| format!("{}\u{1}{}", s.source, s.url()))
+                    .unwrap_or_default()
+            })
+    }
+
+    pub(crate) fn db_keys_snapshot(&self) -> Vec<String> {
+        self.ensure_indices().db_keys.clone()
     }
 
     pub(crate) fn ensure_chapters_at(&mut self, ix: usize) {
@@ -609,14 +800,15 @@ impl Store {
         if s.chapters_loaded {
             return;
         }
-        let key = format!("{}\u{1}{}", s.source, s.url());
+        let key = self.db_key_at(ix);
         match self.db.load_chapters_writer(key) {
             Ok(ch) => {
-                let s = &mut self.data.series[ix];
+                let s = Arc::make_mut(&mut self.data.series[ix]);
                 s.chapters = ch;
                 s.chapters_loaded = true;
                 s.chapter_count = s.chapters.len();
                 s.unread_count = s.stats().unread;
+                self.view_models.borrow_mut().take();
             }
             Err(e) => {
                 tracing::warn!(target: "store", "ensure_chapters_at({}): {e}", s.url());
@@ -626,26 +818,32 @@ impl Store {
 
     /// Lazily loads normalized chapters for one series if it was skipped at startup.
     pub fn ensure_chapters(&mut self, source: &str, url: &str) {
-        if let Some(ix) = self.data.series.iter().position(|s| s.source == source && s.url() == url) {
+        let positions = self.ensure_indices().positions(source, url);
+        for ix in positions {
             self.ensure_chapters_at(ix);
         }
     }
 
-    /// Lazily loads normalized chapters for many `(source, url)` keys in O(K + S).
+    /// Lazily loads normalized chapters for many `(source, url)` keys in O(K) via the secondary index.
     pub(crate) fn ensure_chapters_for_keys(&mut self, keys: &[(String, String)]) {
-        if keys.is_empty() || self.data.series.iter().all(|s| s.chapters_loaded) {
+        if keys.is_empty() {
             return;
         }
-        let mut index: HashMap<(String, String), usize> = HashMap::with_capacity(self.data.series.len());
-        for (i, s) in self.data.series.iter().enumerate() {
-            if !s.chapters_loaded {
-                index.entry((s.source.clone(), s.url().to_string())).or_insert(i);
+        let mut to_load: Vec<usize> = Vec::new();
+        {
+            let idx = self.ensure_indices();
+            for (src, url) in keys {
+                for ix in idx.positions(src, url) {
+                    if self.data.series.get(ix).is_some_and(|s| !s.chapters_loaded) {
+                        to_load.push(ix);
+                    }
+                }
             }
         }
-        for key in keys {
-            if let Some(ix) = index.remove(key) {
-                self.ensure_chapters_at(ix);
-            }
+        to_load.sort_unstable();
+        to_load.dedup();
+        for ix in to_load {
+            self.ensure_chapters_at(ix);
         }
     }
 
@@ -732,8 +930,10 @@ impl Store {
             let db_key = format!("{source}\u{1}{url}");
             match self.db.set_override(db_key, merged.clone()) {
                 Ok(()) => {
+                    self.update_override_cover_cache(&key, &merged.cover_path);
                     self.overrides.insert(key, merged);
-                    self.library_gen = self.library_gen.wrapping_add(1);
+                    self.invalidate_indices();
+                    self.bump_overrides_gen();
                 }
                 Err(e) => tracing::warn!(target: "store", "merge_override_entry({source}, {url}): {e}"),
             }
@@ -757,15 +957,17 @@ impl Store {
     }
 
     pub(crate) fn merge_backup_history(&mut self, events: Vec<ReadEvent>, sessions: Vec<SessionStat>) {
-        if !events.is_empty()
-            && let Err(e) = self.db.merge_read_events(events)
-        {
-            tracing::warn!(target: "store", "merge_read_events: {e}");
+        if !events.is_empty() {
+            match self.db.merge_read_events(events) {
+                Ok(()) => self.bump_history_gen(),
+                Err(e) => tracing::warn!(target: "store", "merge_read_events: {e}"),
+            }
         }
-        if !sessions.is_empty()
-            && let Err(e) = self.db.merge_sessions(sessions)
-        {
-            tracing::warn!(target: "store", "merge_sessions: {e}");
+        if !sessions.is_empty() {
+            match self.db.merge_sessions(sessions) {
+                Ok(()) => self.bump_history_gen(),
+                Err(e) => tracing::warn!(target: "store", "merge_sessions: {e}"),
+            }
         }
     }
 
@@ -805,11 +1007,23 @@ impl Store {
     }
 
     /// Returns a series' chapters without mutating `Store`, loading from the RO connection on demand when lazy.
+    /// Uses pointer identity to match the exact suffixed SQLite key when duplicate `(source, url)` rows exist.
     pub fn chapters_of(&self, s: &Series) -> Arc<Vec<Value>> {
         if s.chapters_loaded {
             return s.chapters.clone();
         }
-        let key = format!("{}\u{1}{}", s.source, s.url());
+        let key = {
+            let idx = self.ensure_indices();
+            let positions = idx.positions(&s.source, s.url());
+            let matched_ix = positions
+                .iter()
+                .copied()
+                .find(|&ix| self.data.series.get(ix).is_some_and(|e| std::ptr::eq(e.as_ref(), s)))
+                .or_else(|| positions.first().copied());
+            matched_ix
+                .and_then(|ix| idx.db_keys.get(ix).cloned())
+                .unwrap_or_else(|| format!("{}\u{1}{}", s.source, s.url()))
+        };
         self.db
             .chapters_of_ro(&key)
             .unwrap_or_else(|e| {
@@ -821,9 +1035,40 @@ impl Store {
     pub fn edit_series<T>(
         &mut self,
         cx: &mut Context<Self>,
-        f: impl FnOnce(&mut Vec<Series>) -> T,
+        f: impl FnOnce(&mut Vec<Arc<Series>>) -> T,
     ) -> T {
         let out = self.apply_series_edit(f);
+        self.save_soon(cx);
+        cx.notify();
+        out
+    }
+
+    /// Adapts `apply_series_edit` for batch sync/restore routines that operate on `Vec<Series>`.
+    /// Unwraps uniquely-owned `Arc`s in place without cloning when no UI snapshot holds a reference.
+    pub(crate) fn apply_series_edit_vec<T>(&mut self, f: impl FnOnce(&mut Vec<Series>) -> T) -> T {
+        let mut owned: Vec<Series> = self
+            .data
+            .series
+            .drain(..)
+            .map(|arc| Arc::try_unwrap(arc).unwrap_or_else(|a| (*a).clone()))
+            .collect();
+        let out = f(&mut owned);
+        let merged_keys = self.merged_target_keys();
+        owned.retain(|s| Self::keep_series(s, &merged_keys));
+        self.data.series = owned.into_iter().map(Arc::new).collect();
+        self.invalidate_indices();
+        self.bump_library_gen();
+        self.bump_progress_gen();
+        self.series_dirty_all = true;
+        out
+    }
+
+    pub(crate) fn edit_series_vec<T>(
+        &mut self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut Vec<Series>) -> T,
+    ) -> T {
+        let out = self.apply_series_edit_vec(f);
         self.save_soon(cx);
         cx.notify();
         out
@@ -871,9 +1116,11 @@ impl Store {
         self.data.sync.v1_etag.clear();
         Self::purge_sync_cache(&self.dir().join("sync"));
         self.apply_series_edit(|series| {
-            series
-                .iter_mut()
-                .for_each(|s| (s.sync, s.sync1) = (None, None));
+            for s in series.iter_mut() {
+                let s = Arc::make_mut(s);
+                s.sync = None;
+                s.sync1 = None;
+            }
         });
         true
     }
@@ -944,15 +1191,64 @@ impl Store {
     }
 
 
+    #[allow(dead_code)] // Exposed as part of L6.1.1 granular revision channels for L6.1d-q
+    pub fn prefs_gen(&self) -> u64 {
+        self.prefs_gen
+    }
+
     pub fn library_gen(&self) -> u64 {
         self.library_gen
     }
 
+    pub fn history_gen(&self) -> u64 {
+        self.history_gen.load(Ordering::Relaxed)
+    }
+
+    pub fn progress_gen(&self) -> u64 {
+        self.progress_gen
+    }
+
+    pub fn overrides_gen(&self) -> u64 {
+        self.overrides_gen
+    }
+
+    pub fn downloads_gen(&self) -> u64 {
+        self.downloads_gen.wrapping_add(crate::downloads::disk_gen())
+    }
+
+    pub(crate) fn bump_prefs_gen(&mut self) {
+        self.prefs_gen = self.prefs_gen.wrapping_add(1);
+    }
+
+    pub(crate) fn bump_library_gen(&mut self) {
+        self.library_gen = self.library_gen.wrapping_add(1);
+        self.view_models.borrow_mut().take();
+    }
+
+    pub(crate) fn bump_history_gen(&self) {
+        self.history_gen.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn bump_progress_gen(&mut self) {
+        self.progress_gen = self.progress_gen.wrapping_add(1);
+        self.view_models.borrow_mut().take();
+    }
+
+    pub(crate) fn bump_overrides_gen(&mut self) {
+        self.overrides_gen = self.overrides_gen.wrapping_add(1);
+        self.view_models.borrow_mut().take();
+    }
+
+    #[allow(dead_code)] // Exposed for store-driven download invalidation in L6.1k
+    pub fn bump_downloads_gen(&mut self) {
+        self.downloads_gen = self.downloads_gen.wrapping_add(1);
+    }
 
     pub(crate) fn save_meta(&mut self, cx: &mut Context<Self>) {
         self.meta_dirty = true;
+        self.bump_prefs_gen();
         if self.data.categories_changed {
-            self.library_gen = self.library_gen.wrapping_add(1);
+            self.bump_library_gen();
         }
         self.save_soon(cx);
     }
@@ -1002,17 +1298,19 @@ impl Store {
             let mut unique = true;
             let mut missing = false;
             let mut subset = Vec::with_capacity(keys.len());
-            for (src, url) in &keys {
-                let mut matches = self.data.series.iter().enumerate().filter(|(_, x)| x.source == *src && x.url() == *url);
-                if let Some((pos, item)) = matches.next() {
-                    if matches.next().is_some() {
+            {
+                let idx = self.ensure_indices();
+                for key in &keys {
+                    if idx.key_dupes.contains_key(key) {
                         unique = false;
                         break;
                     }
-                    subset.push((pos, item.clone()));
-                } else {
-                    missing = true;
-                    break;
+                    if let Some(&pos) = idx.by_key.get(key) {
+                        subset.push((pos, self.data.series[pos].clone()));
+                    } else {
+                        missing = true;
+                        break;
+                    }
                 }
             }
             if unique && !missing && subset.len() <= 128 {
@@ -1043,6 +1341,7 @@ impl Store {
                 ev.pages,
                 ev.at,
             );
+            self.bump_history_gen();
         }
     }
 
@@ -1067,8 +1366,12 @@ impl Store {
 
     pub(crate) fn save_soon(&mut self, cx: &mut Context<Self>) {
         if self.series_dirty_all || !self.dirty_series_keys.is_empty() {
-            self.library_gen = self.library_gen.wrapping_add(1);
+            self.bump_library_gen();
         }
+        self.save_soon_quiet(cx);
+    }
+
+    pub(crate) fn save_soon_quiet(&mut self, cx: &mut Context<Self>) {
         self.dirty = true;
         if self.saving {
             return;

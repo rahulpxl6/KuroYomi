@@ -386,13 +386,24 @@ impl BackupSnapshot {
 impl Store {
     /// Captures a lightweight snapshot for building `.tachibk` backups on a background thread.
     pub fn backup_snapshot(&self) -> BackupSnapshot {
-        let series = self
-            .all_series()
-            .iter()
-            .filter(|s| has_backup_data(s))
-            .cloned()
-            .collect();
+        let db_keys = self.db_keys_snapshot();
+        let mut series = Vec::new();
+        let mut key_by_series: HashMap<(String, String, usize), String> = HashMap::new();
+        let mut dup_seen: HashMap<(String, String), usize> = HashMap::new();
+        for (i, s) in self.all_series().iter().enumerate() {
+            let pair = (s.source.clone(), s.url().to_string());
+            let occ = dup_seen.entry(pair.clone()).or_insert(0);
+            let cur_occ = *occ;
+            *occ += 1;
+            if has_backup_data(s) {
+                if let Some(k) = db_keys.get(i) {
+                    key_by_series.insert((pair.0, pair.1, cur_occ), k.clone());
+                }
+                series.push((**s).clone());
+            }
+        }
         let db = self.backup_db_reader();
+        let loader_seen = std::sync::Mutex::new(HashMap::<(String, String), usize>::new());
         BackupSnapshot {
             dir: self.sync_dir(),
             series,
@@ -403,10 +414,21 @@ impl Store {
             prefs: self.prefs().clone(),
             overrides: self.all_overrides().clone(),
             load_chapters: Box::new(move |s: &Series| {
+                let pair = (s.source.clone(), s.url().to_string());
+                let occ = {
+                    let mut g = loader_seen.lock().unwrap_or_else(|e| e.into_inner());
+                    let n = g.entry(pair.clone()).or_insert(0);
+                    let cur = *n;
+                    *n += 1;
+                    cur
+                };
                 if s.chapters_loaded {
                     return s.chapters.clone();
                 }
-                let key = format!("{}\u{1}{}", s.source, s.url());
+                let key = key_by_series
+                    .get(&(pair.0, pair.1, occ))
+                    .cloned()
+                    .unwrap_or_else(|| format!("{}\u{1}{}", s.source, s.url()));
                 db.chapters_of_ro(&key).unwrap_or_else(|e| {
                     tracing::warn!(target: "store", "chapters_of_ro({}): {e}", s.url());
                     s.chapters.clone()
@@ -463,7 +485,7 @@ impl Store {
             .collect();
         self.ensure_chapters_for_keys(&keys);
         let categories = self.categories();
-        let taken = self.apply_series_edit(|series| {
+        let taken = self.apply_series_edit_vec(|series| {
             restore_series(series, &reply.mangas, &reply.sources, &categories)
         });
         for (m, (src, url)) in reply.mangas.iter().zip(keys.iter()) {

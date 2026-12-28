@@ -64,6 +64,7 @@ impl Store {
                 .iter_mut()
                 .find(|s| s.source == key.0 && s.url() == key.1)
             {
+                let s = Arc::make_mut(s);
                 s.tracks.retain(|x| x.tracker != t.tracker);
                 if t.media_id != 0 {
                     s.tracks.push(t);

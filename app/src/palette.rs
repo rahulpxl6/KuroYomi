@@ -315,9 +315,12 @@ impl Root {
             .library()
             .into_iter()
             .filter(|s| store.is_visible(crate::store::Area::Library, s, false))
-            .filter(|s| hit(s.title()) || hit(&s.source_name))
+            .filter(|s| {
+                let disp = store.display_title(&s.source, s.url(), s.title());
+                hit(disp) || hit(s.title()) || hit(&s.source_name)
+            })
             .map(|s| {
-                let title = s.title().to_string();
+                let title = store.display_title(&s.source, s.url(), s.title()).to_string();
                 let subtitle = series_subtitle(latest_chapter_label(s), &s.source_name);
                 let hint = if variant == design::Variant::Current {
                     "Open".into()
@@ -335,12 +338,7 @@ impl Root {
                     hint,
                     cover: Some(SeriesCoverMeta {
                         source_id: s.source.clone(),
-                        override_cover: store
-                            .override_for(&s.source, s.url())
-                            .map(|o| o.cover_path.trim())
-                            .filter(|p| !p.is_empty())
-                            .map(std::path::PathBuf::from)
-                            .filter(|p| p.is_file()),
+                        override_cover: store.override_cover(&s.source, s.url()),
                         thumb_url: s.manga["thumbnailUrl"]
                             .as_str()
                             .filter(|u| !u.trim().is_empty())

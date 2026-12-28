@@ -9,8 +9,13 @@ pub struct Forecast {
     pub due: i64,
 }
 
+#[cfg(test)]
 pub fn predict(manga: &Value, chapters: &[Value], today: i64) -> Option<Forecast> {
-    if matches!(manga["status"].as_i64(), Some(2 | 4 | 5 | 6)) {
+    predict_with_status(manga["status"].as_i64(), chapters, today)
+}
+
+pub fn predict_with_status(status: Option<i64>, chapters: &[Value], today: i64) -> Option<Forecast> {
+    if matches!(status, Some(2 | 4 | 5 | 6)) {
         return None;
     }
     let mut dates: Vec<_> = chapters.iter().filter_map(|c| c["dateUpload"].as_i64())

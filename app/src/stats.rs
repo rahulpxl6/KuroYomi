@@ -13,18 +13,29 @@ pub struct StatsView {
     downloaded_info: Option<(usize, u64)>,
     dl_loading: bool,
     dl_gen: u64,
+    data_gen_seen: (u64, u64, u64, u64),
+    dl_gen_seen: (u64, u64),
     recap_copied: Option<std::time::Instant>,
     recap_task: Option<gpui::Task<()>>,
 }
 
 impl StatsView {
     pub fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
-        cx.observe(&store, |this, _, cx| {
-            this.snapshot = None;
-            this.loading = None;
-            this.downloaded_info = None;
-            this.dl_loading = false;
-            this.dl_gen = this.dl_gen.wrapping_add(1);
+        cx.observe(&store, |this, store, cx| {
+            let s = store.read(cx);
+            let data_g = (s.library_gen(), s.history_gen(), s.progress_gen(), s.overrides_gen());
+            let dl_g = (s.library_gen(), s.downloads_gen());
+            if data_g != this.data_gen_seen {
+                this.data_gen_seen = data_g;
+                this.snapshot = None;
+                this.loading = None;
+            }
+            if dl_g != this.dl_gen_seen {
+                this.dl_gen_seen = dl_g;
+                this.downloaded_info = None;
+                this.dl_loading = false;
+                this.dl_gen = this.dl_gen.wrapping_add(1);
+            }
             cx.notify();
         }).detach();
         StatsView {
@@ -34,6 +45,8 @@ impl StatsView {
             downloaded_info: None,
             dl_loading: false,
             dl_gen: 0,
+            data_gen_seen: (0, 0, 0, 0),
+            dl_gen_seen: (0, 0),
             recap_copied: None,
             recap_task: None,
             scroll: ScrollHandle::default(),
@@ -222,7 +235,7 @@ pub fn summarize(store: &Store, sessions: &[SessionStat], today_ms: i64) -> Summ
         for &cid in &s.categories {
             *cat_map.entry(cid).or_insert(0) += 1;
         }
-        match s.manga["status"].as_i64().unwrap_or(0) {
+        match store.effective_status(&s.source, s.url(), s.manga["status"].as_i64()).unwrap_or(0) {
             1 => status_map[0] += 1,
             2 => status_map[1] += 1,
             6 => status_map[2] += 1,

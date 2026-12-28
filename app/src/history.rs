@@ -15,7 +15,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, div, list, prelude::FluentBuilder, relative, rgb,
 };
 use std::sync::Arc;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use crate::{design, ui};
 use crate::ui::CONFIRM_FOR;
 use std::time::Instant;
@@ -120,6 +120,7 @@ pub struct History {
     confirm_task: Option<gpui::Task<()>>,
     load_task: Option<gpui::Task<()>>,
     data_gen: u64,
+    store_gen_seen: (u64, u64, u64, u64),
     built: Option<(u64, String, Filters)>,
     loaded: Option<u64>,
     loading: bool,
@@ -142,8 +143,13 @@ impl History {
         let layout = Segmented::icons(&["Grid", "Panorama", "List"], &["icons/grid.svg", "icons/panorama.svg", "icons/rows.svg"], layout_idx);
         let view_mode = Segmented::new(&["Series", "Timeline"], 0);
         let subs = vec![
-            cx.observe(&store, |this, _, cx| {
-                this.data_gen += 1;
+            cx.observe(&store, |this, store, cx| {
+                let s = store.read(cx);
+                let g = (s.library_gen(), s.history_gen(), s.progress_gen(), s.overrides_gen());
+                if g != this.store_gen_seen {
+                    this.store_gen_seen = g;
+                    this.data_gen += 1;
+                }
                 cx.notify();
             }),
             cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify()),
@@ -180,6 +186,7 @@ impl History {
             confirm_task: None,
             load_task: None,
             data_gen: 0,
+            store_gen_seen: (0, 0, 0, 0),
             built: None,
             loaded: None,
             loading: false,
@@ -301,10 +308,9 @@ impl History {
             }
         });
         let store = self.store.read(cx);
-        let index: HashMap<_, _> = store.all_series().iter().map(|s| ((s.source.as_str(), s.url()), s)).collect();
         let mut merged_events: Vec<_> = events
             .into_iter()
-            .filter(|e| match index.get(&(e.source.as_str(), e.url.as_str())) {
+            .filter(|e| match store.get(&e.source, &e.url) {
                 Some(s) => store.is_visible(crate::store::Area::History, s, false),
                 None => !store.hides(crate::store::Area::History, &e.source),
             })
@@ -425,9 +431,17 @@ impl History {
         if self.use_events {
             return self.line(i, now, cx);
         }
-        let source = self.registry.read(cx).source(&self.rows[i].source);
-        let url = self.rows[i].manga["thumbnailUrl"].as_str().map(str::to_string);
-        let image = self.covers.get(&self.cache, source.map(Fetch::Cover), url.as_deref(), |h: &mut History| &mut h.covers, cx);
+        let image = {
+            let s = &self.rows[i];
+            if let Some(path) = self.store.read(cx).override_cover(&s.source, s.url()) {
+                let key = format!("ovcover:{}", path.display());
+                self.covers.get(&self.cache, Some(Fetch::File(path)), Some(&key), |h: &mut History| &mut h.covers, cx)
+            } else {
+                let source = self.registry.read(cx).source(&s.source);
+                let url = s.manga["thumbnailUrl"].as_str().map(str::to_string);
+                self.covers.get(&self.cache, source.map(Fetch::Cover), url.as_deref(), |h: &mut History| &mut h.covers, cx)
+            }
+        };
         let s = &self.rows[i];
         let Some(p) = s.progress.clone() else { return div().into_any_element() };
         let w = self.card_w;
@@ -468,7 +482,7 @@ impl History {
                     .relative()
                     .rounded(u(if framed { r.radii.ctrl } else { r.radii.card }))
                     .overflow_hidden()
-                    .child(cover(image, s.title(), cover_w, cover_w * CARD_H / CARD_W, 0))
+                    .child(cover(image, &disp_title, cover_w, cover_w * CARD_H / CARD_W, 0))
                     .when(self.selecting, |d| {
                         let picked = self.selected.contains(&i);
                         d.child(selection_badge(picked, true).absolute().top(u(6.)).left(u(6.)))
@@ -542,8 +556,13 @@ impl History {
                 ),
                 None => (ev.url.clone(), ev.source.clone(), None, None),
             };
-            let source = self.registry.read(cx).source(&ev.source);
-            let image = self.covers.get(&self.cache, source.clone().map(Fetch::Cover), thumb.as_deref(), |h: &mut History| &mut h.covers, cx);
+            let image = if let Some(path) = self.store.read(cx).override_cover(&ev.source, &ev.url) {
+                let key = format!("ovcover:{}", path.display());
+                self.covers.get(&self.cache, Some(Fetch::File(path)), Some(&key), |h: &mut History| &mut h.covers, cx)
+            } else {
+                let source = self.registry.read(cx).source(&ev.source);
+                self.covers.get(&self.cache, source.clone().map(Fetch::Cover), thumb.as_deref(), |h: &mut History| &mut h.covers, cx)
+            };
             let pct = if ev.pages > 0 { ((ev.page + 1) as f32 / ev.pages as f32).min(1.) } else { 0. };
             let title_tip = title.clone();
             let chapter_tip = ev.chapter_name.clone();
@@ -654,9 +673,17 @@ impl History {
                 )
                 .into_any_element();
         }
-        let source = self.registry.read(cx).source(&self.rows[i].source);
-        let url = self.rows[i].manga["thumbnailUrl"].as_str().map(str::to_string);
-        let image = self.covers.get(&self.cache, source.map(Fetch::Cover), url.as_deref(), |h: &mut History| &mut h.covers, cx);
+        let image = {
+            let s = &self.rows[i];
+            if let Some(path) = self.store.read(cx).override_cover(&s.source, s.url()) {
+                let key = format!("ovcover:{}", path.display());
+                self.covers.get(&self.cache, Some(Fetch::File(path)), Some(&key), |h: &mut History| &mut h.covers, cx)
+            } else {
+                let source = self.registry.read(cx).source(&s.source);
+                let url = s.manga["thumbnailUrl"].as_str().map(str::to_string);
+                self.covers.get(&self.cache, source.map(Fetch::Cover), url.as_deref(), |h: &mut History| &mut h.covers, cx)
+            }
+        };
         let s = &self.rows[i];
         let Some(p) = s.progress.clone() else { return div().into_any_element() };
         let pct = if p.pages > 0 { ((p.page + 1) as f32 / p.pages as f32).min(1.) } else { 0. };
@@ -777,9 +804,17 @@ impl History {
     }
 
     fn panorama_card(&mut self, i: usize, now: i64, cx: &mut Context<Self>) -> AnyElement {
-        let source = self.registry.read(cx).source(&self.rows[i].source);
-        let url = self.rows[i].manga["thumbnailUrl"].as_str().map(str::to_string);
-        let image = self.covers.get(&self.cache, source.map(Fetch::Cover), url.as_deref(), |h: &mut History| &mut h.covers, cx);
+        let image = {
+            let s = &self.rows[i];
+            if let Some(path) = self.store.read(cx).override_cover(&s.source, s.url()) {
+                let key = format!("ovcover:{}", path.display());
+                self.covers.get(&self.cache, Some(Fetch::File(path)), Some(&key), |h: &mut History| &mut h.covers, cx)
+            } else {
+                let source = self.registry.read(cx).source(&s.source);
+                let url = s.manga["thumbnailUrl"].as_str().map(str::to_string);
+                self.covers.get(&self.cache, source.map(Fetch::Cover), url.as_deref(), |h: &mut History| &mut h.covers, cx)
+            }
+        };
         let s = &self.rows[i];
         let Some(p) = s.progress.clone() else { return div().into_any_element() };
         let w = self.card_w;
@@ -1008,15 +1043,14 @@ impl Render for History {
             self.use_events = self.view_mode.selected == 1;
             let q = &self.query;
             self.shown = if self.use_events {
-                let index: HashMap<_, _> = store.all_series().iter().map(|s| ((s.source.as_str(), s.url()), s)).collect();
                 (0..self.events.len())
                     .filter(|&i| {
                         let e = &self.events[i];
-                        let saved = index.get(&(e.source.as_str(), e.url.as_str())).copied();
+                        let saved = store.get(&e.source, &e.url);
                         let unfinished = !self.filters.manga || self.unfinished.contains(&(e.source.clone(), e.url.clone()));
                         if !self.filters.matches(saved, unfinished, e.page, e.pages) { return false }
                         if q.is_empty() { return true }
-                        let title = saved.map(|s| s.title()).unwrap_or(&e.url);
+                        let title = saved.map(|s| store.display_title(&s.source, s.url(), s.title())).unwrap_or(&e.url);
                         title.to_lowercase().contains(q) || e.chapter_name.to_lowercase().contains(q) || e.source.to_lowercase().contains(q)
                     })
                     .collect()
@@ -1029,7 +1063,8 @@ impl Render for History {
                         if !self.filters.matches(Some(s), unfinished, p.page, p.pages) { return false }
                         if q.is_empty() { return true }
                         let ch = s.progress.as_ref().map_or("", |p| p.chapter_name.as_str());
-                        s.title().to_lowercase().contains(q) || s.source_name.to_lowercase().contains(q) || ch.to_lowercase().contains(q)
+                        let disp = store.display_title(&s.source, s.url(), s.title());
+                        disp.to_lowercase().contains(q) || s.title().to_lowercase().contains(q) || s.source_name.to_lowercase().contains(q) || ch.to_lowercase().contains(q)
                     })
                     .collect()
             };

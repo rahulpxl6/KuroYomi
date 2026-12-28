@@ -77,7 +77,7 @@ pub struct Db {
 }
 
 /// A row key per series, counting repeats so two with the same source and url, or none, both survive.
-pub(super) fn keys(series: &[Series]) -> Vec<String> {
+pub(super) fn keys(series: &[Arc<Series>]) -> Vec<String> {
     let mut seen: HashMap<String, usize> = HashMap::new();
     series
         .iter()
@@ -416,7 +416,7 @@ impl Db {
                 s.manga = serde_json::from_str(&manga)?;
                 ids.push(id);
                 keys.push(key);
-                data.series.push(s);
+                data.series.push(Arc::new(s));
             }
         }
         let index: HashMap<i64, usize> = ids.iter().enumerate().map(|(i, &id)| (id, i)).collect();
@@ -450,7 +450,7 @@ impl Db {
                 }
                 for (sid, list) in grouped {
                     if let Some(&i) = index.get(&sid) {
-                        data.series[i].chapters = Arc::new(list);
+                        Arc::make_mut(&mut data.series[i]).chapters = Arc::new(list);
                     }
                 }
             }
@@ -458,7 +458,7 @@ impl Db {
         for row in conn.prepare("SELECT series_id, pos, name FROM hidden_scanlators ORDER BY series_id, pos")?.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(2)?)))? {
             let (sid, name) = row?;
             if let Some(&i) = index.get(&sid) {
-                data.series[i].hidden_scanlators.push(name);
+                Arc::make_mut(&mut data.series[i]).hidden_scanlators.push(name);
             }
         }
         for row in conn.prepare("SELECT series_id, kind, in_library, read_url, read_page, read_at FROM sent")?.query_map([], |r| {
@@ -470,7 +470,7 @@ impl Db {
         })? {
             let (sid, kind, snapshot) = row?;
             if let Some(&i) = index.get(&sid) {
-                let s = &mut data.series[i];
+                let s = Arc::make_mut(&mut data.series[i]);
                 match kind {
                     1 => s.sync = Some(Meta { sent: snapshot }),
                     2 => s.sync1 = Some(Meta { sent: snapshot }),
@@ -480,13 +480,13 @@ impl Db {
         }
         for row in conn.prepare("SELECT series_id, kind, chapter, read FROM marks")?.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, bool>(3)?)))? {
             let (sid, kind, chapter, read) = row?;
-            if let Some(p) = index.get(&sid).and_then(|&i| part(&mut data.series[i], kind)) {
+            if let Some(p) = index.get(&sid).and_then(|&i| part(Arc::make_mut(&mut data.series[i]), kind)) {
                 p.marks.insert(chapter, read);
             }
         }
         for row in conn.prepare("SELECT series_id, kind, chapter FROM bookmarks")?.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)))? {
             let (sid, kind, chapter) = row?;
-            if let Some(p) = index.get(&sid).and_then(|&i| part(&mut data.series[i], kind)) {
+            if let Some(p) = index.get(&sid).and_then(|&i| part(Arc::make_mut(&mut data.series[i]), kind)) {
                 p.bookmarks.insert(chapter);
             }
         }
@@ -495,18 +495,18 @@ impl Db {
         })? {
             let (sid, chapter, page, pages) = row?;
             if let Some(&i) = index.get(&sid) {
-                data.series[i].chapter_progress.insert(chapter, ChapterProgress { page: page.max(0) as usize, pages: pages.max(0) as usize });
+                Arc::make_mut(&mut data.series[i]).chapter_progress.insert(chapter, ChapterProgress { page: page.max(0) as usize, pages: pages.max(0) as usize });
             }
         }
         for row in conn.prepare("SELECT series_id, kind, category FROM series_categories ORDER BY series_id, kind, pos")?.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))? {
             let (sid, kind, category) = row?;
-            if let Some(p) = index.get(&sid).and_then(|&i| part(&mut data.series[i], kind)) {
+            if let Some(p) = index.get(&sid).and_then(|&i| part(Arc::make_mut(&mut data.series[i]), kind)) {
                 p.categories.push(category);
             }
         }
         for row in conn.prepare("SELECT series_id, kind, category FROM sent_categories ORDER BY series_id, kind, pos")?.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))? {
             let (sid, kind, category) = row?;
-            if let Some(p) = index.get(&sid).and_then(|&i| part(&mut data.series[i], kind)) {
+            if let Some(p) = index.get(&sid).and_then(|&i| part(Arc::make_mut(&mut data.series[i]), kind)) {
                 p.categories.push(category);
             }
         }
@@ -514,7 +514,7 @@ impl Db {
             let (sid, kind, category_order) = row?;
 
             if let Some(&i) = index.get(&sid) {
-                let s = &mut data.series[i];
+                let s = Arc::make_mut(&mut data.series[i]);
 
                 let snapshot = match kind {
                     1 => s.sync.as_mut().map(|m| &mut m.sent),
@@ -551,7 +551,7 @@ impl Db {
             })?
         {
             let (sid, kind, t) = row?;
-            if let Some(p) = index.get(&sid).and_then(|&i| part(&mut data.series[i], kind)) {
+            if let Some(p) = index.get(&sid).and_then(|&i| part(Arc::make_mut(&mut data.series[i]), kind)) {
                 p.tracks.push(t);
             }
         }
@@ -585,7 +585,7 @@ impl Db {
         {
             let (sid, rp) = row?;
             if let Some(&i) = index.get(&sid) {
-                data.series[i].reader = Some(rp);
+                Arc::make_mut(&mut data.series[i]).reader = Some(rp);
             }
         }
         let mut saved = HashMap::new();
@@ -660,7 +660,7 @@ impl Db {
     pub fn save(&mut self, mut data: Data) -> Res<usize> {
         let series = std::mem::take(&mut data.series);
         let keys = keys(&series);
-        let hashes: Vec<SeriesHashes> = series.iter().map(series_hashes).collect();
+        let hashes: Vec<SeriesHashes> = series.iter().map(|s| series_hashes(s)).collect();
         let groups = group_hashes(&data);
         let (old_series, old_groups) = (std::mem::take(&mut self.series), std::mem::take(&mut self.groups));
         match self.write(&data, &groups, &series, &keys, &hashes, &old_series, &old_groups) {
@@ -683,7 +683,7 @@ impl Db {
         &mut self,
         data: &Data,
         groups: &[(&'static str, u64); 4],
-        series: &[Series],
+        series: &[Arc<Series>],
         keys: &[String],
         hashes: &[SeriesHashes],
         old_series: &HashMap<String, Saved>,
@@ -773,9 +773,9 @@ impl Db {
     }
 
     /// Saves only changed metadata groups and a subset of uniquely keyed series rows.
-    pub fn save_subset(&mut self, meta: Option<&Data>, mut changed: Vec<(usize, Series)>) -> Res<usize> {
+    pub fn save_subset(&mut self, meta: Option<&Data>, mut changed: Vec<(usize, Arc<Series>)>) -> Res<usize> {
         let groups = meta.map(group_hashes);
-        let mut updates: Vec<(usize, String, SeriesHashes, Series)> = Vec::with_capacity(changed.len());
+        let mut updates: Vec<(usize, String, SeriesHashes, Arc<Series>)> = Vec::with_capacity(changed.len());
         for (pos, s) in changed.drain(..) {
             let key = format!("{}\u{1}{}", s.source, s.url());
             let new_h = series_hashes(&s);

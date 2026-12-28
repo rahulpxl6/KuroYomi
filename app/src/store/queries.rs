@@ -3,22 +3,108 @@
 use super::*;
 
 impl Store {
-    /// One lookup per discovery card, rebuilt only when the library changes.
+    /// One O(1) lookup per discovery card via the unified secondary index.
     pub fn in_library(&self, source: &str, url: &str) -> bool {
-        self.library_urls.get_or_init(|| {
-            let mut index = std::collections::HashMap::new();
-            for s in self.data.series.iter().filter(|s| s.in_library) {
-                index.entry(s.source.clone()).or_insert_with(std::collections::HashSet::new).insert(s.url().to_string());
-            }
-            index
-        }).get(source).is_some_and(|urls| urls.contains(url))
+        self.ensure_indices()
+            .in_library_urls
+            .get(source)
+            .is_some_and(|urls| urls.contains(url))
     }
 
     pub fn get(&self, source: &str, url: &str) -> Option<&Series> {
-        self.data
-            .series
-            .iter()
-            .find(|s| s.source == source && s.url() == url)
+        let ix = self.index_position(source, url)?;
+        self.data.series.get(ix).map(Arc::as_ref)
+    }
+
+    #[allow(dead_code)] // Public L6.1.1 indexed lookup for L6.1d-q
+    pub fn get_arc(&self, source: &str, url: &str) -> Option<Arc<Series>> {
+        let ix = self.index_position(source, url)?;
+        self.data.series.get(ix).cloned()
+    }
+
+    pub fn by_category(&self, cat_id: i64) -> Vec<Arc<Series>> {
+        let idx = self.ensure_indices();
+        idx.by_category
+            .get(&cat_id)
+            .into_iter()
+            .flatten()
+            .filter_map(|&i| self.data.series.get(i).cloned())
+            .collect()
+    }
+
+    #[allow(dead_code)] // Public L6.1.1 indexed lookup for L6.1d-q
+    pub fn by_source(&self, source: &str) -> Vec<Arc<Series>> {
+        let idx = self.ensure_indices();
+        idx.by_source
+            .get(source)
+            .into_iter()
+            .flatten()
+            .filter_map(|&i| self.data.series.get(i).cloned())
+            .collect()
+    }
+
+    #[allow(dead_code)] // Public L6.1.1 indexed lookup for L6.1d-q
+    pub fn by_title_key(&self, key: &str) -> Vec<Arc<Series>> {
+        if key.is_empty() {
+            return vec![];
+        }
+        let idx = self.ensure_indices();
+        idx.by_title_key
+            .get(key)
+            .into_iter()
+            .flatten()
+            .filter_map(|&i| self.data.series.get(i).cloned())
+            .collect()
+    }
+
+    #[allow(dead_code)] // Public L6.1.1 indexed lookup for L6.1d-q
+    pub fn by_track(&self, tracker: i64, media_id: i64) -> Vec<Arc<Series>> {
+        if tracker <= 0 || media_id <= 0 {
+            return vec![];
+        }
+        let idx = self.ensure_indices();
+        idx.by_track
+            .get(&(tracker, media_id))
+            .into_iter()
+            .flatten()
+            .filter_map(|&i| self.data.series.get(i).cloned())
+            .collect()
+    }
+
+    /// O(|matches|) duplicate-add lookup using `by_title_key` and `by_track` indices.
+    pub fn matching_add(&self, source: &str, url: &str, title_key: &str, tracks: &[Track]) -> Vec<Arc<Series>> {
+        let mut seen = HashSet::new();
+        let mut hits = Vec::new();
+        let idx = self.ensure_indices();
+        if !title_key.is_empty()
+            && let Some(list) = idx.by_title_key.get(title_key)
+        {
+            for &i in list {
+                if seen.insert(i)
+                    && let Some(s) = self.data.series.get(i)
+                    && s.in_library
+                    && (s.source != source || s.url() != url)
+                {
+                    hits.push(s.clone());
+                }
+            }
+        }
+        for t in tracks {
+            if t.tracker > 0 && t.media_id > 0
+                && let Some(list) = idx.by_track.get(&(t.tracker, t.media_id))
+            {
+                for &i in list {
+                    if seen.insert(i)
+                        && let Some(s) = self.data.series.get(i)
+                        && s.in_library
+                        && (s.source != source || s.url() != url)
+                    {
+                        hits.push(s.clone());
+                    }
+                }
+            }
+        }
+        hits
     }
 
     /// Whether series from this source stay out of `area`.
@@ -60,9 +146,10 @@ impl Store {
     #[cfg(test)]
     pub(crate) fn test_setup(&mut self, cats: Vec<Category>, series: Vec<Series>, f: impl FnOnce(&mut Prefs)) {
         self.data.categories = cats;
-        self.data.series = series;
+        self.data.series = series.into_iter().map(Arc::new).collect();
         f(&mut self.data.prefs);
-        self.library_urls = Default::default();
+        self.invalidate_indices();
+        self.bump_library_gen();
     }
 
     /// Whether the category's tab is left off the Library page.
@@ -72,27 +159,28 @@ impl Store {
     }
 
     pub fn library(&self) -> Vec<&Series> {
-        let mut list: Vec<_> = self.data.series.iter().filter(|s| s.in_library).collect();
+        let mut list: Vec<&Series> = self.data.series.iter().filter(|s| s.in_library).map(Arc::as_ref).collect();
         list.sort_by_key(|s| -s.last_active());
         list
     }
 
     pub fn history(&self) -> Vec<&Series> {
-        let mut list: Vec<_> = self
+        let mut list: Vec<&Series> = self
             .data
             .series
             .iter()
             .filter(|s| s.progress.is_some())
+            .map(Arc::as_ref)
             .collect();
         list.sort_by_key(|s| -s.progress.as_ref().map_or(0, |p| p.at));
         list
     }
 
 
-    /// Smart library update rules (Mihon/Komikku).
+    /// Smart library update rules (Mihon/Komikku), honoring `SeriesOverride.status`.
     pub fn should_update_series(&self, s: &Series) -> bool {
         let p = &self.data.prefs;
-        if p.update_skip_completed && s.manga["status"].as_i64() == Some(2) {
+        if p.update_skip_completed && self.effective_status(&s.source, s.url(), s.manga["status"].as_i64()) == Some(2) {
             return false;
         }
         if p.update_skip_with_unread && s.progress.is_some() && s.stats().not_read > 0 {
@@ -117,6 +205,68 @@ impl Store {
             .unwrap_or(fallback)
     }
 
+    pub fn effective_status(&self, source: &str, url: &str, fallback: Option<i64>) -> Option<i64> {
+        self.overrides
+            .get(&(source.to_string(), url.to_string()))
+            .and_then(|o| o.status)
+            .or(fallback)
+    }
+
+    /// Returns the validated custom cover path using the cached existence check (no `stat()` in render).
+    pub fn override_cover(&self, source: &str, url: &str) -> Option<PathBuf> {
+        let key = (source.to_string(), url.to_string());
+        if !self.override_cover_exists.get(&key).copied().unwrap_or(false) {
+            return None;
+        }
+        self.overrides
+            .get(&key)
+            .map(|o| o.cover_path.trim())
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from)
+    }
+
+    pub(super) fn update_override_cover_cache(&mut self, key: &(String, String), cover_path: &str) {
+        let trimmed = cover_path.trim();
+        if trimmed.is_empty() {
+            self.override_cover_exists.remove(key);
+        } else {
+            self.override_cover_exists.insert(key.clone(), Path::new(trimmed).is_file());
+        }
+    }
+
+    pub fn refresh_override_covers(&mut self) {
+        self.override_cover_exists = self
+            .overrides
+            .iter()
+            .filter_map(|(k, ov)| {
+                let p = ov.cover_path.trim();
+                (!p.is_empty()).then(|| (k.clone(), Path::new(p).is_file()))
+            })
+            .collect();
+        self.view_models.borrow_mut().take();
+        self.bump_overrides_gen();
+    }
+
+    pub fn view_models(&self) -> Arc<HashMap<(String, String), Arc<SeriesViewModel>>> {
+        if let Some(cached) = self.view_models.borrow().as_ref() {
+            return cached.clone();
+        }
+        let mut map = HashMap::with_capacity(self.data.series.len());
+        for s in &self.data.series {
+            let key = (s.source.clone(), s.url().to_string());
+            let ov = self.overrides.get(&key);
+            let exists = self.override_cover_exists.get(&key).copied().unwrap_or(false);
+            map.entry(key).or_insert_with(|| Arc::new(SeriesViewModel::from_series(s, ov, exists)));
+        }
+        let arc = Arc::new(map);
+        *self.view_models.borrow_mut() = Some(arc.clone());
+        arc
+    }
+
+    pub fn view_model(&self, source: &str, url: &str) -> Option<Arc<SeriesViewModel>> {
+        self.view_models().get(&(source.to_string(), url.to_string())).cloned()
+    }
+
     pub fn set_override(&mut self, source: &str, url: &str, ov: SeriesOverride, cx: &mut Context<Self>) {
         let key = (source.to_string(), url.to_string());
         let db_key = format!("{source}\u{1}{url}");
@@ -124,10 +274,13 @@ impl Store {
             Ok(()) => {
                 if ov.is_empty() {
                     self.overrides.remove(&key);
+                    self.override_cover_exists.remove(&key);
                 } else {
+                    self.update_override_cover_cache(&key, &ov.cover_path);
                     self.overrides.insert(key, ov);
                 }
-                self.library_gen = self.library_gen.wrapping_add(1);
+                self.invalidate_indices();
+                self.bump_overrides_gen();
                 cx.notify();
             }
             Err(e) => tracing::warn!(target: "store", "set_override({source}, {url}): {e}"),
@@ -184,7 +337,10 @@ impl Store {
             let db_key = format!("{}\u{1}{}", keep.0, keep.1);
             match self.db.set_override(db_key, merged.clone()) {
                 Ok(()) => {
+                    self.update_override_cover_cache(keep, &merged.cover_path);
                     self.overrides.insert(keep.clone(), merged);
+                    self.invalidate_indices();
+                    self.bump_overrides_gen();
                 }
                 Err(e) => tracing::warn!(target: "store", "merge_overrides({}, {}): {e}", keep.0, keep.1),
             }
@@ -222,6 +378,7 @@ impl Store {
                     .iter_mut()
                     .find(|s| s.source == *src && s.url() == *url && s.in_library)
                 {
+                    let d = Arc::make_mut(d);
                     let mut snap = d.clone();
                     snap.migrate_read_marks();
                     merged_donor_keys.push((src.clone(), url.clone()));
@@ -234,7 +391,7 @@ impl Store {
             if merged == 0 {
                 return 0;
             }
-            Self::merge_series_into(&mut series[keep_idx], donors);
+            Self::merge_series_into(Arc::make_mut(&mut series[keep_idx]), donors);
             merged
         });
         if merged > 0 {

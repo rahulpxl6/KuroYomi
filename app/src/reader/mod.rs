@@ -415,12 +415,14 @@ impl Reader {
     }
 
 
-    pub fn window_title(&self) -> String {
-        let manga = self.manga["title"].as_str().unwrap_or_default().trim();
+    pub fn window_title(&self, cx: &gpui::App) -> String {
+        let raw_title = self.manga["title"].as_str().unwrap_or_default().trim();
+        let url = self.manga["url"].as_str().unwrap_or_default();
+        let manga = self.store.read(cx).display_title(&self.source.id, url, raw_title).trim().to_string();
         let chapter = self.chapters.get(self.chapter).and_then(|c| c["name"].as_str()).unwrap_or_default().trim();
         match (manga.is_empty(), chapter.is_empty()) {
             (false, false) => format!("{manga} · {chapter}"),
-            (false, true) => manga.to_string(),
+            (false, true) => manga,
             (true, false) => chapter.to_string(),
             (true, true) => String::new(),
         }

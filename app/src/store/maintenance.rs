@@ -51,7 +51,8 @@ impl Store {
         });
         let removed = before.saturating_sub(self.data.series.len());
         if removed > 0 {
-            self.library_urls.take();
+            self.invalidate_indices();
+            self.bump_library_gen();
             self.series_dirty_all = true;
             self.save_soon(cx);
             cx.notify();
@@ -63,11 +64,14 @@ impl Store {
     pub fn reset_reader_overrides(&mut self, cx: &mut Context<Self>) -> usize {
         let mut count = 0;
         for s in &mut self.data.series {
-            if s.reader.take().is_some() {
+            if s.reader.is_some() {
+                Arc::make_mut(s).reader = None;
                 count += 1;
             }
         }
         if count > 0 {
+            self.invalidate_indices();
+            self.bump_library_gen();
             self.series_dirty_all = true;
             self.save_soon(cx);
             cx.notify();
@@ -134,8 +138,9 @@ impl Store {
             .series
             .iter()
             .filter(|s| s.in_library && self.is_visible(crate::store::Area::Library, s, false))
+            .map(Arc::as_ref)
             .collect();
-        items.sort_by_cached_key(|s| s.title().to_lowercase());
+        items.sort_by_cached_key(|s| self.display_title(&s.source, s.url(), s.title()).to_lowercase());
         let mut out = String::new();
         if markdown {
             out.push_str(&format!("# {} Library Export\n\n", crate::ui::APP_NAME));
@@ -154,7 +159,8 @@ impl Store {
                 .join("; ");
             let total = if s.chapters_loaded { s.chapters.len() } else { s.chapter_count };
             let read = total.saturating_sub(stats.not_read);
-            let status = status_name(s.manga["status"].as_i64());
+            let title = self.display_title(&s.source, s.url(), s.title());
+            let status = status_name(self.effective_status(&s.source, s.url(), s.manga["status"].as_i64()));
             let trackers = s
                 .tracks
                 .iter()
@@ -164,7 +170,7 @@ impl Store {
             if markdown {
                 out.push_str(&format!(
                     "| {} | {} | {} | {} | {} | {} | {} |\n",
-                    md_cell(s.title()),
+                    md_cell(title),
                     md_cell(&s.source_name),
                     status,
                     md_cell(&cats),
@@ -175,7 +181,7 @@ impl Store {
             } else {
                 out.push_str(&format!(
                     "{},{},{},{},{},{},{},{},{}\n",
-                    csv_cell(s.title()),
+                    csv_cell(title),
                     csv_cell(&s.source_name),
                     status,
                     csv_cell(&cats),
@@ -235,7 +241,7 @@ impl Store {
         primary_url: &str,
         secondaries: &[(String, String)],
     ) -> (usize, Vec<(String, String)>) {
-        let Some(p_ix) = self.data.series.iter().position(|s| s.source == primary_source && s.url() == primary_url) else {
+        let Some(p_ix) = self.index_position(primary_source, primary_url) else {
             return (0, Vec::new());
         };
         self.ensure_chapters_at(p_ix);
@@ -243,7 +249,7 @@ impl Store {
             if src == primary_source && url == primary_url {
                 continue;
             }
-            if let Some(s_ix) = self.data.series.iter().position(|s| s.source == *src && s.url() == *url) {
+            if let Some(s_ix) = self.index_position(src, url) {
                 self.ensure_chapters_at(s_ix);
             }
         }
@@ -253,32 +259,52 @@ impl Store {
             .iter()
             .filter_map(|c| {
                 let u = c["url"].as_str()?;
-                let src = c["_sourceId"].as_str().filter(|s| !s.is_empty()).unwrap_or(primary_source);
+                let src = effective_chapter_source(primary_source, c);
                 Some((src.to_owned(), u.to_owned()))
             })
             .collect();
+        let mut url_sources: HashMap<String, String> = HashMap::new();
+        let mut colliding_urls: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for ch in self.data.series[p_ix].chapters.iter() {
+            if let Some(u) = ch["url"].as_str().filter(|u| !u.is_empty()) {
+                let src = effective_chapter_source(primary_source, ch).to_owned();
+                match url_sources.get(u) {
+                    None => { url_sources.insert(u.to_owned(), src); }
+                    Some(prev) if prev != &src => { colliding_urls.insert(u.to_owned()); }
+                    Some(_) => {}
+                }
+            }
+        }
+        let prev_colliding = colliding_urls.clone();
+        struct PendingMergedChapter {
+            ch_src: String,
+            ch_url: String,
+            mark: Option<bool>,
+            bookmarked: bool,
+            progress: Option<ChapterProgress>,
+            tagged: Value,
+        }
+        let mut pending_sec_ch: Vec<PendingMergedChapter> = Vec::new();
         let primary_chapters_snap = self.data.series[p_ix].chapters.clone();
         let mut added_chapters = 0usize;
         let mut new_merged: Vec<MergedSource> = Vec::new();
         let mut merged_donor_keys: Vec<(String, String)> = Vec::new();
-        let mut extra_chapters: Vec<Value> = Vec::new();
         let mut donor_added_at: Vec<i64> = Vec::new();
         let mut donor_hidden: Vec<String> = Vec::new();
         let mut donor_cats: Vec<i64> = Vec::new();
         let mut donor_tracks: Vec<Track> = Vec::new();
         let mut donor_readers: Vec<Option<ReaderPrefs>> = Vec::new();
-        let mut donor_marks: Vec<(String, bool)> = Vec::new();
-        let mut donor_bookmarks: Vec<String> = Vec::new();
-        let mut donor_progress: Vec<(String, ChapterProgress)> = Vec::new();
-        let mut newest_progress: Option<Progress> = self.data.series[p_ix].progress.clone();
+        let mut pending_progress: Option<(Progress, String)> = None;
+        let mut newest_at: i64 = self.data.series[p_ix].progress.as_ref().map_or(i64::MIN, |p| p.at);
         for (src, url) in secondaries {
             if src == primary_source && url == primary_url {
                 continue;
             }
-            let Some(s_ix) = self.data.series.iter().position(|s| s.source == *src && s.url() == *url) else {
+            let Some(s_ix) = self.index_position(src, url) else {
                 continue;
             };
-            let sec = &mut self.data.series[s_ix];
+            let sec = Arc::make_mut(&mut self.data.series[s_ix]);
+            let sec_colliding = sec.colliding_urls();
             let meta = MergedSource {
                 source: sec.source.clone(),
                 source_name: sec.source_name.clone(),
@@ -294,32 +320,37 @@ impl Store {
             donor_tracks.extend(sec.tracks.iter().cloned());
             donor_readers.push(sec.reader.clone());
             if let Some(sp) = sec.progress.as_ref()
-                && newest_progress.as_ref().is_none_or(|np| sp.at > np.at)
+                && sp.at > newest_at
             {
-                let mut target_all = (*primary_chapters_snap).clone();
-                target_all.extend(extra_chapters.iter().cloned());
-                target_all.extend(sec.chapters.iter().cloned());
-                if let Some(mapped) = crate::migrate::map_progress(sp, &sec.chapters, &target_all) {
-                    newest_progress = Some(mapped);
-                } else {
-                    newest_progress = Some(sp.clone());
-                }
+                let sp_src = sec.chapters.iter()
+                    .find(|c| chapter_state_key_with(&sec.source, c, sec_colliding.as_ref()) == sp.chapter_url.as_str()
+                        || c["url"].as_str() == Some(sp.chapter_url.as_str()))
+                    .map(|c| effective_chapter_source(&meta.source, c).to_owned())
+                    .unwrap_or_else(|| meta.source.clone());
+                let raw_sp_url = sec.chapters.iter()
+                    .find(|c| chapter_state_key_with(&sec.source, c, sec_colliding.as_ref()) == sp.chapter_url.as_str())
+                    .and_then(|c| c["url"].as_str())
+                    .unwrap_or(&sp.chapter_url);
+                let mut sp_norm = sp.clone();
+                sp_norm.chapter_url = raw_sp_url.to_owned();
+                newest_at = sp.at;
+                pending_progress = Some((sp_norm, sp_src));
             }
             for ch in sec.chapters.iter() {
                 let Some(ch_url) = ch["url"].as_str() else { continue };
-                let ch_src = ch["_sourceId"].as_str().filter(|s| !s.is_empty()).unwrap_or(&meta.source);
-                if !existing_keys.insert((ch_src.to_owned(), ch_url.to_owned())) {
+                let ch_src = effective_chapter_source(&meta.source, ch).to_owned();
+                if !existing_keys.insert((ch_src.clone(), ch_url.to_owned())) {
                     continue;
                 }
-                if let Some(&m) = sec.marks.get(ch_url) {
-                    donor_marks.push((ch_url.to_owned(), m));
+                match url_sources.get(ch_url) {
+                    None => { url_sources.insert(ch_url.to_owned(), ch_src.clone()); }
+                    Some(prev) if prev != &ch_src => { colliding_urls.insert(ch_url.to_owned()); }
+                    Some(_) => {}
                 }
-                if sec.bookmarks.contains(ch_url) {
-                    donor_bookmarks.push(ch_url.to_owned());
-                }
-                if let Some(&cp) = sec.chapter_progress.get(ch_url) {
-                    donor_progress.push((ch_url.to_owned(), cp));
-                }
+                let sec_state_key = chapter_state_key_with(&sec.source, ch, sec_colliding.as_ref());
+                let m = sec.marks.get(sec_state_key.as_ref()).copied();
+                let bm = sec.bookmarks.contains(sec_state_key.as_ref());
+                let cp = sec.chapter_progress.get(sec_state_key.as_ref()).copied();
                 let mut tagged = ch.clone();
                 if let Some(obj) = tagged.as_object_mut()
                     && !obj.get("_sourceId").and_then(Value::as_str).is_some_and(|s| !s.is_empty())
@@ -329,7 +360,14 @@ impl Store {
                     obj.insert("_mangaUrl".into(), Value::String(meta.url.clone()));
                     obj.insert("_mangaTitle".into(), Value::String(meta.title.clone()));
                 }
-                extra_chapters.push(tagged);
+                pending_sec_ch.push(PendingMergedChapter {
+                    ch_src,
+                    ch_url: ch_url.to_owned(),
+                    mark: m,
+                    bookmarked: bm,
+                    progress: cp,
+                    tagged,
+                });
                 added_chapters += 1;
             }
             sec.in_library = false;
@@ -339,9 +377,53 @@ impl Store {
         if new_merged.is_empty() {
             return (0, Vec::new());
         }
-        let primary = &mut self.data.series[p_ix];
-        let mut list = (*primary.chapters).clone();
-        list.extend(extra_chapters);
+        let primary = Arc::make_mut(&mut self.data.series[p_ix]);
+        if colliding_urls.len() > prev_colliding.len() {
+            // Earlier merges may have stored a secondary's chapter bare before a later merge caused a collision.
+            for ch in primary_chapters_snap.iter() {
+                let Some(ch_url) = ch["url"].as_str().filter(|u| !u.is_empty()) else { continue };
+                if prev_colliding.contains(ch_url) || !colliding_urls.contains(ch_url) {
+                    continue;
+                }
+                let ch_src = effective_chapter_source(primary_source, ch);
+                if ch_src == primary_source {
+                    continue;
+                }
+                let scoped = scoped_merged_key(ch_src, ch_url);
+                if let Some(mark) = primary.marks.remove(ch_url) {
+                    primary.marks.entry(scoped.clone()).or_insert(mark);
+                }
+                if primary.bookmarks.remove(ch_url) {
+                    primary.bookmarks.insert(scoped.clone());
+                }
+                if let Some(cp) = primary.chapter_progress.remove(ch_url) {
+                    primary.chapter_progress.entry(scoped.clone()).or_insert(cp);
+                }
+                if let Some(p) = primary.progress.as_mut()
+                    && p.chapter_url == ch_url
+                {
+                    p.chapter_url = scoped;
+                }
+            }
+        }
+        let mut list = (*primary_chapters_snap).clone();
+        for item in pending_sec_ch {
+            let dst_key = if item.ch_src != primary_source && colliding_urls.contains(&item.ch_url) {
+                scoped_merged_key(&item.ch_src, &item.ch_url)
+            } else {
+                item.ch_url
+            };
+            if let Some(mark) = item.mark {
+                primary.marks.entry(dst_key.clone()).or_insert(mark);
+            }
+            if item.bookmarked {
+                primary.bookmarks.insert(dst_key.clone());
+            }
+            if let Some(progress) = item.progress {
+                primary.chapter_progress.entry(dst_key).or_insert(progress);
+            }
+            list.push(item.tagged);
+        }
         primary.chapters = Arc::new(list);
         for ts in donor_added_at {
             primary.added_at = if primary.added_at == 0 { ts } else { primary.added_at.min(ts) };
@@ -364,17 +446,13 @@ impl Store {
         for r in donor_readers {
             merge_reader_prefs_into(&mut primary.reader, &r);
         }
-        for (u, m) in donor_marks {
-            primary.marks.entry(u).or_insert(m);
-        }
-        primary.bookmarks.extend(donor_bookmarks);
-        for (u, cp) in donor_progress {
-            primary.chapter_progress.entry(u).or_insert(cp);
-        }
-        if let Some(np) = newest_progress
-            && primary.progress.as_ref().is_none_or(|p| np.at > p.at)
-        {
-            primary.set_progress(np);
+        if let Some((mut sp, sp_src)) = pending_progress {
+            if sp_src != primary_source && colliding_urls.contains(&sp.chapter_url) {
+                sp.chapter_url = scoped_merged_key(&sp_src, &sp.chapter_url);
+            }
+            if primary.progress.as_ref().is_none_or(|p| sp.at > p.at) {
+                primary.set_progress(sp);
+            }
         }
         let entry = self.data.prefs.library_options.merged_sources.entry(p_key).or_default();
         for m in new_merged {
@@ -382,7 +460,9 @@ impl Store {
                 entry.push(m);
             }
         }
-        self.library_urls.take();
+        self.invalidate_indices();
+        self.bump_library_gen();
+        self.bump_progress_gen();
         self.meta_dirty = true;
         self.series_dirty_all = true;
         (added_chapters, merged_donor_keys)
@@ -426,18 +506,29 @@ impl Store {
         }
         self.ensure_chapters(primary_source, primary_url);
         self.ensure_chapters(secondary_source, secondary_url);
-        if let Some(p) = self.data.series.iter_mut().find(|s| s.source == primary_source && s.url() == primary_url) {
+        if let Some(p_ix) = self.index_position(primary_source, primary_url) {
+            let p = Arc::make_mut(&mut self.data.series[p_ix]);
             let mut kept: Vec<Value> = Vec::with_capacity(p.chapters.len());
             let mut removed_urls: std::collections::HashSet<String> = std::collections::HashSet::new();
+            let mut removed_scoped: std::collections::HashSet<String> = std::collections::HashSet::new();
             for c in p.chapters.iter() {
                 if c["_sourceId"].as_str() == Some(secondary_source)
                     && c["_mangaUrl"].as_str() == Some(secondary_url)
                 {
                     if let Some(u) = c["url"].as_str() {
                         removed_urls.insert(u.to_owned());
+                        removed_scoped.insert(scoped_merged_key(secondary_source, u));
                     }
                 } else {
                     kept.push(c.clone());
+                }
+            }
+            if !removed_scoped.is_empty() {
+                p.marks.retain(|k, _| !removed_scoped.contains(k));
+                p.bookmarks.retain(|k| !removed_scoped.contains(k));
+                p.chapter_progress.retain(|k, _| !removed_scoped.contains(k));
+                if p.progress.as_ref().is_some_and(|pr| removed_scoped.contains(&pr.chapter_url)) {
+                    p.progress = None;
                 }
             }
             if !removed_urls.is_empty() {
@@ -456,12 +547,48 @@ impl Store {
                     }
                 }
             }
+            let old_colliding: std::collections::HashSet<String> = colliding_chapter_urls(primary_source, &p.chapters)
+                .map(|set| set.into_iter().map(str::to_owned).collect())
+                .unwrap_or_default();
+            let kept_colliding: std::collections::HashSet<String> = colliding_chapter_urls(primary_source, &kept)
+                .map(|set| set.into_iter().map(str::to_owned).collect())
+                .unwrap_or_default();
+            if old_colliding.len() > kept_colliding.len() {
+                // If removing this source leaves only one secondary on a URL, move its scoped key back to bare.
+                for ch in &kept {
+                    let Some(ch_url) = ch["url"].as_str().filter(|u| !u.is_empty()) else { continue };
+                    if !old_colliding.contains(ch_url) || kept_colliding.contains(ch_url) {
+                        continue;
+                    }
+                    let ch_src = effective_chapter_source(primary_source, ch);
+                    if ch_src == primary_source {
+                        continue;
+                    }
+                    let scoped = scoped_merged_key(ch_src, ch_url);
+                    if let Some(mark) = p.marks.remove(&scoped) {
+                        p.marks.entry(ch_url.to_owned()).or_insert(mark);
+                    }
+                    if p.bookmarks.remove(&scoped) {
+                        p.bookmarks.insert(ch_url.to_owned());
+                    }
+                    if let Some(cp) = p.chapter_progress.remove(&scoped) {
+                        p.chapter_progress.entry(ch_url.to_owned()).or_insert(cp);
+                    }
+                    if let Some(pr) = p.progress.as_mut()
+                        && pr.chapter_url == scoped
+                    {
+                        pr.chapter_url = ch_url.to_owned();
+                    }
+                }
+            }
             p.chapters = Arc::new(kept);
         }
-        if let Some(sec) = self.data.series.iter_mut().find(|s| s.source == secondary_source && s.url() == secondary_url) {
-            sec.in_library = removed_meta.was_in_library;
+        if let Some(s_ix) = self.index_position(secondary_source, secondary_url) {
+            Arc::make_mut(&mut self.data.series[s_ix]).in_library = removed_meta.was_in_library;
         }
-        self.library_urls.take();
+        self.invalidate_indices();
+        self.bump_library_gen();
+        self.bump_progress_gen();
         self.meta_dirty = true;
         self.series_dirty_all = true;
         true
@@ -494,17 +621,18 @@ impl Store {
         if !self.data.prefs.track_two_way_sync {
             return 0;
         }
-        let Some(ix) = self.data.series.iter().position(|s| s.source == source && s.url() == url) else {
+        let Some(ix) = self.index_position(source, url) else {
             return 0;
         };
         self.ensure_chapters_at(ix);
         let dups = self.data.prefs.mark_duplicates_read;
-        let marked = apply_track_progress_to_local(&mut self.data.series[ix], dups);
+        let marked = apply_track_progress_to_local(Arc::make_mut(&mut self.data.series[ix]), dups);
         if marked == 0 {
             return 0;
         }
+        self.bump_progress_gen();
         self.dirty_series_keys.insert((source.to_owned(), url.to_owned()));
-        self.save_soon(cx);
+        self.save_soon_quiet(cx);
         cx.notify();
         marked
     }
@@ -520,18 +648,20 @@ fn apply_track_progress_to_local(s: &mut Series, dups: bool) -> usize {
         return 0;
     }
     let visible = s.visible();
-    let visible_urls: std::collections::HashSet<&str> =
-        visible.iter().filter_map(|c| c["url"].as_str()).collect();
+    let colliding = s.colliding_urls();
+    let visible_keys: std::collections::HashSet<String> = visible
+        .iter()
+        .map(|c| chapter_state_key_with(&s.source, c, colliding.as_ref()).into_owned())
+        .collect();
     let mut to_mark: Vec<String> = visible
         .iter()
         .filter_map(|c| {
-            let u = c["url"].as_str()?;
-            // Respect both already-read (`true`) and explicitly marked-unread (`false`) chapters.
-            if s.marks.contains_key(u) {
+            let k = chapter_state_key_with(&s.source, c, colliding.as_ref());
+            if k.is_empty() || s.marks.contains_key(k.as_ref()) {
                 return None;
             }
             let n = crate::migrate::chapter_number(c)?;
-            (n <= max_remote).then(|| u.to_owned())
+            (n <= max_remote).then(|| k.into_owned())
         })
         .collect();
     if to_mark.is_empty() {
@@ -541,17 +671,20 @@ fn apply_track_progress_to_local(s: &mut Series, dups: bool) -> usize {
     if dups {
         let mut selected: std::collections::HashSet<String> = to_mark.iter().cloned().collect();
         for group in duplicate_chapters(&s.chapters) {
-            let url_at = |i: &usize| s.chapters[*i]["url"].as_str().unwrap_or_default();
-            if group.iter().any(|i| selected.contains(url_at(i))) {
-                for i in &group {
-                    let u = url_at(i);
-                    if !u.is_empty() && visible_urls.contains(u) && !s.marks.contains_key(u) && selected.insert(u.to_owned()) {
-                        to_mark.push(u.to_owned());
+            let keys: Vec<String> = group
+                .iter()
+                .map(|i| chapter_state_key_with(&s.source, &s.chapters[*i], colliding.as_ref()).into_owned())
+                .collect();
+            if keys.iter().any(|k| selected.contains(k.as_str())) {
+                for k in keys {
+                    if !k.is_empty() && visible_keys.contains(&k) && !s.marks.contains_key(&k) && selected.insert(k.clone()) {
+                        to_mark.push(k);
                     }
                 }
             }
         }
     }
+    drop(colliding);
     s.mark(&to_mark, true);
     to_mark.len()
 }
@@ -680,7 +813,7 @@ mod tests {
             serde_json::json!({ "url": "/s1-alt-only", "name": "Ch. 3", "chapterNumber": 3.0 }),
         ]);
 
-        store.data.series = vec![primary, sec_in, sec_out, sec_same_src];
+        store.data.series = vec![Arc::new(primary), Arc::new(sec_in), Arc::new(sec_out), Arc::new(sec_same_src)];
         store.overrides.insert(
             ("sec1".into(), "/s1".into()),
             SeriesOverride { author: "DonorAuthor".into(), notes: "note-1".into(), ..SeriesOverride::default() },
@@ -748,11 +881,11 @@ mod tests {
             s
         };
         store.data.series = vec![
-            mk("safe", "/ok", "VisibleTitle", vec![1]),
-            mk("safe", "/dual", "DualTitle", vec![1, 10]),
-            mk("safe", "/hid", "HiddenTitle", vec![10]),
-            mk("safe", "/ncat", "NsfwCatTitle", vec![20]),
-            mk("nsfw-src", "/nsrc", "NsfwSrcTitle", vec![1]),
+            Arc::new(mk("safe", "/ok", "VisibleTitle", vec![1])),
+            Arc::new(mk("safe", "/dual", "DualTitle", vec![1, 10])),
+            Arc::new(mk("safe", "/hid", "HiddenTitle", vec![10])),
+            Arc::new(mk("safe", "/ncat", "NsfwCatTitle", vec![20])),
+            Arc::new(mk("nsfw-src", "/nsrc", "NsfwSrcTitle", vec![1])),
         ];
         for md in [false, true] {
             let path = store.export_library_list(md).unwrap();
@@ -766,6 +899,138 @@ mod tests {
             assert!(!text.contains("NsfwCatTitle"));
             assert!(!text.contains("NsfwSrcTitle"));
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn merged_colliding_urls_scope_marks_bookmarks_progress_and_unmerge_cleanly() {
+        let dir = std::env::temp_dir().join(format!("kuro-merge-col-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut store = Store::load(dir.join("library.json"));
+
+        let mut primary = Series::new("pri".into(), "Primary".into(), serde_json::json!({ "url": "/p", "title": "Title" }));
+        primary.in_library = true;
+        primary.chapters = Arc::new(vec![
+            serde_json::json!({ "url": "/ch1", "name": "Ch. 1", "chapterNumber": 1.0 }),
+        ]);
+        primary.marks.insert("/ch1".into(), true);
+        primary.bookmarks.insert("/ch1".into());
+        primary.set_progress(Progress { chapter_url: "/ch1".into(), chapter_name: "Ch. 1".into(), page: 2, pages: 10, at: 100 });
+
+        let mut sec = Series::new("sec".into(), "Sec".into(), serde_json::json!({ "url": "/s", "title": "Title" }));
+        sec.in_library = true;
+        sec.chapters = Arc::new(vec![
+            serde_json::json!({ "url": "/ch1", "name": "Ch. 1", "chapterNumber": 1.0 }),
+            serde_json::json!({ "url": "/sec-only", "name": "Ch. 2", "chapterNumber": 2.0 }),
+        ]);
+        sec.marks.insert("/ch1".into(), false);
+        sec.marks.insert("/sec-only".into(), true);
+        sec.chapter_progress.insert("/ch1".into(), ChapterProgress { page: 7, pages: 12 });
+        sec.progress = Some(Progress { chapter_url: "/ch1".into(), chapter_name: "Ch. 1".into(), page: 7, pages: 12, at: 500 });
+
+        store.data.series = vec![Arc::new(primary), Arc::new(sec)];
+        store.invalidate_indices();
+
+        let (added, _) = store.apply_merge_series("pri", "/p", &[("sec".into(), "/s".into())]);
+        assert_eq!(added, 2);
+        let p = store.get("pri", "/p").unwrap();
+        let scoped = scoped_merged_key("sec", "/ch1");
+        assert_eq!(p.marks.get("/ch1"), Some(&true), "primary mark untouched");
+        assert!(p.bookmarks.contains("/ch1"), "primary bookmark untouched");
+        assert_eq!(p.marks.get(&scoped), Some(&false), "secondary colliding mark scoped");
+        assert_eq!(p.chapter_progress.get(&scoped).map(|c| c.page), Some(7));
+        assert_eq!(p.progress.as_ref().map(|pr| pr.chapter_url.as_str()), Some(scoped.as_str()));
+        assert_eq!(p.read_flags(&p.chapters), vec![true, false, true]);
+        assert_eq!(p.resume_at(&p.chapters), Some((1, 7)));
+
+        assert!(store.apply_unmerge_source("pri", "/p", "sec", "/s"));
+        let p_after = store.get("pri", "/p").unwrap();
+        assert_eq!(p_after.marks.get("/ch1"), Some(&true));
+        assert!(p_after.bookmarks.contains("/ch1"));
+        assert!(!p_after.marks.contains_key(&scoped));
+        assert!(!p_after.chapter_progress.contains_key(&scoped));
+        assert!(!p_after.marks.contains_key("/sec-only"));
+        assert!(p_after.progress.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_step_merge_collision_migrates_and_unmerges_symmetrically() {
+        let dir = std::env::temp_dir().join(format!("kuro-merge-2step-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut store = Store::load(dir.join("library.json"));
+
+        let mut primary = Series::new("pri".into(), "Primary".into(), serde_json::json!({ "url": "/p", "title": "Title" }));
+        primary.in_library = true;
+        primary.chapters = Arc::new(vec![
+            serde_json::json!({ "url": "/pri-only", "name": "Ch. 0", "chapterNumber": 0.0 }),
+        ]);
+
+        let mut sec1 = Series::new("sec1".into(), "Sec1".into(), serde_json::json!({ "url": "/s1", "title": "Title" }));
+        sec1.in_library = true;
+        sec1.chapters = Arc::new(vec![
+            serde_json::json!({ "url": "/chx", "name": "Ch. 1", "chapterNumber": 1.0 }),
+        ]);
+        sec1.marks.insert("/chx".into(), true);
+        sec1.bookmarks.insert("/chx".into());
+        sec1.chapter_progress.insert("/chx".into(), ChapterProgress { page: 4, pages: 10 });
+        sec1.progress = Some(Progress { chapter_url: "/chx".into(), chapter_name: "Ch. 1".into(), page: 4, pages: 10, at: 200 });
+
+        let mut sec2 = Series::new("sec2".into(), "Sec2".into(), serde_json::json!({ "url": "/s2", "title": "Title" }));
+        sec2.in_library = true;
+        sec2.chapters = Arc::new(vec![
+            serde_json::json!({ "url": "/chx", "name": "Ch. 1", "chapterNumber": 1.0 }),
+        ]);
+        sec2.marks.insert("/chx".into(), false);
+        sec2.chapter_progress.insert("/chx".into(), ChapterProgress { page: 9, pages: 12 });
+        sec2.progress = Some(Progress { chapter_url: "/chx".into(), chapter_name: "Ch. 1".into(), page: 9, pages: 12, at: 500 });
+
+        store.data.series = vec![Arc::new(primary), Arc::new(sec1), Arc::new(sec2)];
+        store.invalidate_indices();
+
+        // Step 1: sec1 merges with no collision, so /chx is stored bare.
+        assert_eq!(store.apply_merge_series("pri", "/p", &[("sec1".into(), "/s1".into())]).0, 1);
+        let p1 = store.get("pri", "/p").unwrap();
+        assert_eq!(p1.marks.get("/chx"), Some(&true));
+        assert!(p1.bookmarks.contains("/chx"));
+        assert_eq!(p1.chapter_progress.get("/chx").map(|c| c.page), Some(4));
+        assert_eq!(p1.progress.as_ref().map(|pr| pr.chapter_url.as_str()), Some("/chx"));
+
+        // Step 2: sec2 merges bringing /chx — sec1's bare state must migrate to scoped("sec1", "/chx").
+        assert_eq!(store.apply_merge_series("pri", "/p", &[("sec2".into(), "/s2".into())]).0, 1);
+        let p2 = store.get("pri", "/p").unwrap();
+        let k1 = scoped_merged_key("sec1", "/chx");
+        let k2 = scoped_merged_key("sec2", "/chx");
+        assert!(!p2.marks.contains_key("/chx"));
+        assert!(!p2.bookmarks.contains("/chx"));
+        assert!(!p2.chapter_progress.contains_key("/chx"));
+        assert_eq!(p2.marks.get(&k1), Some(&true));
+        assert!(p2.bookmarks.contains(&k1));
+        assert_eq!(p2.chapter_progress.get(&k1).map(|c| c.page), Some(4));
+        assert_eq!(p2.marks.get(&k2), Some(&false));
+        assert_eq!(p2.chapter_progress.get(&k2).map(|c| c.page), Some(9));
+        assert_eq!(p2.progress.as_ref().map(|pr| pr.chapter_url.as_str()), Some(k2.as_str()));
+
+        // Unmerging sec1 drops k1 and moves sole remaining sec2 cleanly back to bare /chx.
+        assert!(store.apply_unmerge_source("pri", "/p", "sec1", "/s1"));
+        let p3 = store.get("pri", "/p").unwrap();
+        assert!(!p3.marks.contains_key(&k1));
+        assert!(!p3.bookmarks.contains(&k1));
+        assert!(!p3.marks.contains_key(&k2));
+        assert_eq!(p3.marks.get("/chx"), Some(&false));
+        assert_eq!(p3.chapter_progress.get("/chx").map(|c| c.page), Some(9));
+        assert_eq!(p3.progress.as_ref().map(|pr| pr.chapter_url.as_str()), Some("/chx"));
+        assert_eq!(p3.resume_at(&p3.chapters), Some((1, 9)));
+        assert_eq!(p3.read_flags(&p3.chapters), vec![false, false]);
+
+        // Unmerging sec2 cleans up its bare /chx cleanly.
+        assert!(store.apply_unmerge_source("pri", "/p", "sec2", "/s2"));
+        let p4 = store.get("pri", "/p").unwrap();
+        assert!(!p4.marks.contains_key("/chx"));
+        assert!(!p4.chapter_progress.contains_key("/chx"));
+        assert!(p4.progress.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

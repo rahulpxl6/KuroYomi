@@ -180,17 +180,21 @@ impl SeriesMenu {
 
     fn check_add(&mut self, target: Target, detail: Option<Detail>, cx: &mut Context<Self>) {
         let store = self.store.read(cx);
-        let title = Series::title_key(target.manga["title"].as_str().unwrap_or_default());
+        let raw_title = target.manga["title"].as_str().unwrap_or_default();
+        let disp_title = store.display_title(&target.source.id, target.url(), raw_title);
+        let title_key = Series::title_key(disp_title);
         let tracks = store.get(&target.source.id, target.url()).map_or(&[][..], |s| s.tracks.as_slice());
-        let matches: Vec<_> = store.all_series().iter()
-            .filter(|s| s.matches_add(&target.source.id, target.url(), &title, tracks))
+        let matches: Vec<_> = store
+            .matching_add(&target.source.id, target.url(), &title_key, tracks)
+            .into_iter()
             .filter(|s| store.is_visible(crate::store::Area::Library, s, false))
             .map(|s| Duplicate {
                 source: s.source.clone(),
                 url: s.url().into(),
-                title: s.title().into(),
+                title: store.display_title(&s.source, s.url(), s.title()).into(),
                 description: format!("{} · {} chapters", s.source_name, s.chapters.len()),
-            }).collect();
+            })
+            .collect();
         if matches.is_empty() {
             self.add_confirmed(target, detail, cx);
         } else {
@@ -364,7 +368,7 @@ impl SeriesMenu {
         let store = self.store.read(cx);
         let message = match store.library_undo() {
             [] => return None,
-            [one] => format!("Removed {} from library.", one.title()),
+            [one] => format!("Removed {} from library.", store.display_title(&one.source, one.url(), one.title())),
             many => format!("Removed {} series from library.", many.len()),
         };
         // Stays clear of the update notice in the same corner

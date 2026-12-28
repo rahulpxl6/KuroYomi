@@ -129,7 +129,12 @@ pub(super) async fn v1_pass(store: &Entity<Store>, cfg: &mut Config, expected_ge
     cfg.v1_etag = tag.clone();
     let (local_series, categories, kept, v1_dir) = store.read_with(cx, |s, _| {
         let dir = s.sync_dir();
-        (s.all_series().to_vec(), s.categories(), dir.join("v1-before-upload.bin"), dir.join("v1"))
+        (
+            s.all_series().iter().map(|x| (**x).clone()).collect::<Vec<_>>(),
+            s.categories(),
+            dir.join("v1-before-upload.bin"),
+            dir.join("v1"),
+        )
     });
     let c = cfg.clone();
     let tag_put = tag.clone();
@@ -281,7 +286,7 @@ impl Store {
     }
 
     pub(super) fn mark_synced_v1_mem(&mut self, sent: Vec<Sent>, cx: &mut gpui::Context<Self>) {
-        self.edit_series(cx, |series| {
+        self.edit_series_vec(cx, |series| {
             let index = series_index(series);
             for x in sent {
                 if let Some(&ix) = index.get(&(x.source, x.url)) {
@@ -306,7 +311,7 @@ impl Store {
         let categories = self.categories();
         let mut taken = 0;
         let mut to_save = Vec::new();
-        self.edit_series(cx, |series| {
+        self.edit_series_vec(cx, |series| {
             let mut index = series_index(series);
             for (m, key) in reply.mangas.iter().zip(keys) {
                 let raw = preloaded.get(&key).cloned();
