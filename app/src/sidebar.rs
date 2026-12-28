@@ -316,16 +316,32 @@ impl Root {
         cx.notify();
     }
 
-    fn pin_menu(&self, pkg: String, at: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) -> AnyElement {
-        let text = if self.store.read(cx).prefs().pinned.contains(&pkg) { "Unpin" } else { "Pin to top" };
-        let toggle = ui::context_menu_item("pin-toggle", Some("icons/pin.svg"), text, None, false);
+    fn pin_menu(&self, source_id: String, pkg: String, at: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) -> AnyElement {
+        let (pinned, paused) = {
+            let p = self.store.read(cx).prefs();
+            (p.pinned.contains(&pkg), p.paused_sources.contains(&source_id))
+        };
+        let pin_text = if pinned { "Unpin" } else { "Pin to top" };
+        let pause_text = if paused { "Resume checks" } else { "Pause checks" };
+        let toggle = ui::context_menu_item("pin-toggle", Some("icons/pin.svg"), pin_text, None, false);
+        let pause_item = (source_id != crate::local::SOURCE_ID).then(|| {
+            ui::context_menu_item("pause-toggle", Some("icons/pause.svg"), pause_text, None, false)
+        });
         let menu = ui::context_menu_shell("pin-menu")
-            .w(u(154.))
+            .w(u(178.))
             .child(toggle.on_click(cx.listener(move |this, _, _, cx| {
                 this.pin_menu = None;
                 this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.toggle_pin(&pkg)));
                 cx.notify();
             })))
+            .when_some(pause_item, |d, item| {
+                let sid = source_id.clone();
+                d.child(item.on_click(cx.listener(move |this, _, _, cx| {
+                    this.pin_menu = None;
+                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| crate::store::flip(&mut p.paused_sources, sid.clone())));
+                    cx.notify();
+                })))
+            })
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.pin_menu = None;
                 cx.notify();
@@ -465,6 +481,7 @@ impl Root {
                 let (grab, target, ids) = (s.id.clone(), s.id.clone(), order.clone());
                 let (here, line) = (s.id.clone(), order.clone());
                 let (pin, pkg) = (pins.contains(&s.pkg), s.pkg.clone());
+                let menu_id = s.id.clone();
                 item(SharedString::from(format!("side-{}", s.id)), short, name.clone(), on, narrow)
                     .group("source-row")
                     .when(!narrow, |d| d.child(grip(0.35)))
@@ -496,7 +513,7 @@ impl Root {
                         this.open_source_view(&id, false, window, cx);
                     }))
                     .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
-                        this.pin_menu = Some((pkg.clone(), ev.position));
+                        this.pin_menu = Some((menu_id.clone(), pkg.clone(), ev.position));
                         cx.notify();
                     }))
                     .into_any_element()
@@ -513,7 +530,7 @@ impl Root {
             });
             source_rows.insert(pinned, self.side_moves.slide("", "", theme::panel_bg(), divider.into_any_element()));
         }
-        let pin_menu = self.pin_menu.clone().map(|(pkg, at)| self.pin_menu(pkg, at, cx));
+        let pin_menu = self.pin_menu.clone().map(|(id, pkg, at)| self.pin_menu(id, pkg, at, cx));
 
         let sync = match &self.store.read(cx).sync_status {
             SyncStatus::Idle => None,

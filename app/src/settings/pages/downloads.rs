@@ -14,13 +14,73 @@ impl Settings {
         let dl_conc = if prefs.download_concurrency == 0 { 2 } else { prefs.download_concurrency };
         let dl_page_conc = if prefs.download_page_concurrency == 0 { 2 } else { prefs.download_page_concurrency };
 
-        let downloads = self.toggle_row(
-            "auto-download-sw",
+        let now_mode = (prefs.auto_download, prefs.auto_download && prefs.auto_by_category);
+        let mode_btn = |id: &'static str, lbl: &'static str, val: (bool, bool)| {
+            let store = self.store.clone();
+            choice_item(id, lbl, now_mode == val)
+                .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| (p.auto_download, p.auto_by_category) = val)))
+                .into_any_element()
+        };
+        let downloads = row(
             "Download new chapters",
-            "Automatically save newly detected library chapters for offline reading.",
-            prefs.auto_download,
-            |p, v| p.auto_download = v,
+            "Automatically save newly detected library chapters. Set Always or Never per series from its download button.",
+            choice_group(vec![
+                mode_btn("auto-off", "Off", (false, false)),
+                mode_btn("auto-all", "All series", (true, false)),
+                mode_btn("auto-category", "By category", (true, true)),
+            ]),
         );
+        let auto_cats_row = {
+            let store_r = self.store.read(cx);
+            let library = store_r.library();
+            let chosen_n = library.iter().filter(|s| prefs.downloads(s)).count();
+            let always_n = library.iter().filter(|s| s.auto_download == Some(true)).count();
+            let never_n = library.iter().filter(|s| s.auto_download == Some(false)).count();
+            let paused_n = library.iter().filter(|s| prefs.downloads(s) && prefs.pauses(s)).count();
+            let summary = if library.is_empty() {
+                "No series in library yet.".to_string()
+            } else {
+                let mut msg = if chosen_n == library.len() {
+                    format!("All {} series download new chapters.", library.len())
+                } else {
+                    format!("{chosen_n} of {} series download new chapters.", library.len())
+                };
+                match (always_n, never_n) {
+                    (0, 0) => {}
+                    (a, 0) => msg += &format!(" {a} set to Always."),
+                    (0, n) => msg += &format!(" {n} set to Never."),
+                    (a, n) => msg += &format!(" {a} Always, {n} Never."),
+                }
+                if paused_n > 0 {
+                    msg += &format!(" {paused_n} paused.");
+                }
+                msg
+            };
+            let cats = store_r.categories();
+            let selected_cats = prefs.auto_categories.clone();
+            let chips = cats
+                .into_iter()
+                .map(|c| (c.id, c.name))
+                .chain([(crate::store::NO_CATEGORY, "No category".into())])
+                .map(|(id, name)| {
+                    let on = selected_cats.contains(&id);
+                    let count = library
+                        .iter()
+                        .filter(|s| if id == crate::store::NO_CATEGORY { s.categories.is_empty() } else { s.categories.contains(&id) })
+                        .count();
+                    let store = self.store.clone();
+                    ui::filter_chip_compact(SharedString::from(format!("auto-cat-{id}")), format!("{name} · {count}"), on)
+                        .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| crate::store::flip(&mut p.auto_categories, id))))
+                });
+            div()
+                .w_full()
+                .py(u(14.))
+                .flex()
+                .flex_col()
+                .gap(u(8.))
+                .child(label("Categories to auto-download", summary))
+                .when(now_mode.1, |d| d.child(div().flex().flex_wrap().gap(u(6.)).children(chips)))
+        };
         let ahead = row(
             "Auto download while reading",
             "Keep upcoming chapters cached offline as you read. Disabled in Incognito.",
@@ -191,6 +251,7 @@ impl Settings {
         vec![
             section("Automatic downloads", "", many(vec![
                 self.tracked_row(schema::ids::DL_AUTO_NEW, downloads),
+                self.tracked_row(schema::ids::DL_AUTO_CATS, auto_cats_row),
                 self.tracked_row(schema::ids::DL_AUTO_READING, ahead),
             ])),
             section("Location & format", "", many(vec![

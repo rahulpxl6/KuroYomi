@@ -380,6 +380,9 @@ pub(super) fn new_manga(s: &Series) -> Msg {
     for g in text("genre").split(',').map(str::trim).filter(|g| !g.is_empty()) {
         m.0.push((M_GENRE, Val::Bytes(g.as_bytes().to_vec())));
     }
+    if let Some(memo) = s.manga.get("memo").filter(|v| v.is_object() && v.as_object().is_some_and(|o| !o.is_empty())) {
+        m.set(M_MEMO, Val::Bytes(memo.to_string().into_bytes()));
+    }
     m.set_int(M_STATUS, s.manga["status"].as_i64().unwrap_or(0));
     m
 }

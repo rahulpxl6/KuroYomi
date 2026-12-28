@@ -121,6 +121,20 @@ pub struct Prefs {
     pub sidebar_collapsed: bool,
     #[serde(default)]
     pub auto_download: bool,
+    /// Restrict automatic new-chapter downloads to `auto_categories`.
+    #[serde(default)]
+    pub auto_by_category: bool,
+    #[serde(default)]
+    pub auto_categories: Vec<i64>,
+    /// Skip automatic update check on launch (manual Check still works).
+    #[serde(default)]
+    pub launch_check_off: bool,
+    /// Source IDs excluded from automatic and full-library chapter checks.
+    #[serde(default)]
+    pub paused_sources: Vec<String>,
+    /// Category IDs excluded from automatic and full-library chapter checks.
+    #[serde(default)]
+    pub paused_categories: Vec<i64>,
     #[serde(default)]
     pub fonts: std::collections::HashMap<String, String>,
     #[serde(default)]
@@ -570,6 +584,9 @@ impl Prefs {
         p.nsfw_categories.clear();
         p.nsfw_sources.clear();
         p.mixed_sources.clear();
+        p.paused_sources.clear();
+        p.paused_categories.clear();
+        p.auto_categories.clear();
         p
     }
 
@@ -578,6 +595,33 @@ impl Prefs {
             Some(i) => _ = self.pinned.remove(i),
             None => self.pinned.push(pkg.into()),
         }
+    }
+
+    /// Whether a series is excluded from new-chapter checks by source or category pause.
+    pub fn pauses(&self, s: &Series) -> bool {
+        self.paused_sources.contains(&s.source) || s.categories.iter().any(|c| self.paused_categories.contains(c))
+    }
+
+    /// Whether new chapters for a series auto-download, honoring per-series Always/Never overrides.
+    pub fn downloads(&self, s: &Series) -> bool {
+        s.auto_download.unwrap_or_else(|| self.auto_downloads(&s.categories))
+    }
+
+    /// Default auto-download decision before any per-series override.
+    pub fn auto_downloads(&self, categories: &[i64]) -> bool {
+        let categories = if categories.is_empty() { &[NO_CATEGORY] } else { categories };
+        self.auto_download && (!self.auto_by_category || categories.iter().any(|c| self.auto_categories.contains(c)))
+    }
+}
+
+/// Sentinel category ID representing uncategorized series in `auto_categories`.
+pub const NO_CATEGORY: i64 = 0;
+
+/// Toggles membership of `item` in `list`.
+pub fn flip<T: PartialEq>(list: &mut Vec<T>, item: T) {
+    match list.iter().position(|i| *i == item) {
+        Some(i) => _ = list.remove(i),
+        None => list.push(item),
     }
 }
 

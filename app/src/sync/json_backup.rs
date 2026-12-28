@@ -211,6 +211,7 @@ pub(super) fn restore_json_series(
                     }
                 }
                 cur.scanlators_chosen |= inc.scanlators_chosen;
+                cur.auto_download = cur.auto_download.or(inc.auto_download);
                 merge_reader_prefs_into(&mut cur.reader, &inc.reader);
                 taken += 1;
             }
@@ -317,7 +318,7 @@ impl Store {
         self.backup_json_snapshot().build_json()
     }
 
-    pub(super) fn apply_json_restore(&mut self, bytes: Vec<u8>) -> Result<(usize, bool), String> {
+    pub(crate) fn apply_json_restore(&mut self, bytes: Vec<u8>) -> Result<(usize, bool), String> {
         let doc: Value = serde_json::from_slice(&bytes)
             .map_err(|e| format!("That file isn't a valid JSON backup ({e})"))?;
         if !matches!(doc["format"].as_str(), Some("kuroyomi-backup" | "nanoyomi-plus-backup")) {
@@ -394,6 +395,8 @@ impl Store {
                 "hidden_categories",
                 "nsfw_categories",
                 "auto_delete_excluded_cats",
+                "paused_categories",
+                "auto_categories",
                 "start_on",
             ];
             let merge_list_keys = [
@@ -401,6 +404,7 @@ impl Store {
                 "pinned",
                 "nsfw_sources",
                 "mixed_sources",
+                "paused_sources",
                 "reader_hidden_buttons",
             ];
             let skip_keys = [
@@ -552,6 +556,7 @@ impl Store {
                         ("hidden_categories", &mut parsed.hidden_categories),
                         ("nsfw_categories", &mut parsed.nsfw_categories),
                         ("auto_delete_excluded_cats", &mut parsed.auto_delete_excluded_cats),
+                        ("paused_categories", &mut parsed.paused_categories),
                     ] {
                         if let Some(arr) = src_obj.get(key).and_then(|v| v.as_array()) {
                             for raw_id in arr.iter().filter_map(|v| v.as_i64()) {
@@ -563,11 +568,26 @@ impl Store {
                             }
                         }
                     }
+                    if let Some(arr) = src_obj.get("auto_categories").and_then(|v| v.as_array()) {
+                        for raw_id in arr.iter().filter_map(|v| v.as_i64()) {
+                            let target_id = if raw_id == crate::store::NO_CATEGORY {
+                                Some(crate::store::NO_CATEGORY)
+                            } else {
+                                remap_cat_id(raw_id, &cat_map, &categories)
+                            };
+                            if let Some(target_id) = target_id
+                                && !parsed.auto_categories.contains(&target_id)
+                            {
+                                parsed.auto_categories.push(target_id);
+                            }
+                        }
+                    }
                     for (key, dst_list) in [
                         ("source_order", &mut parsed.source_order),
                         ("pinned", &mut parsed.pinned),
                         ("nsfw_sources", &mut parsed.nsfw_sources),
                         ("mixed_sources", &mut parsed.mixed_sources),
+                        ("paused_sources", &mut parsed.paused_sources),
                         ("reader_hidden_buttons", &mut parsed.reader_hidden_buttons),
                     ] {
                         if let Some(arr) = src_obj.get(key).and_then(|v| v.as_array()) {

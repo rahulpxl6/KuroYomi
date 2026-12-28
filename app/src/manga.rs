@@ -217,7 +217,7 @@ impl MangaView {
         Self::build(source, cache, store, manga, Some(chapters), cx)
     }
 
-    fn build(source: Source, cache: Entity<ImageCache>, store: Entity<Store>, manga: Value, local: Option<Vec<Value>>, cx: &mut Context<Self>) -> Self {
+    fn build(source: Source, cache: Entity<ImageCache>, store: Entity<Store>, mut manga: Value, local: Option<Vec<Value>>, cx: &mut Context<Self>) -> Self {
         let is_local = local.is_some();
         // Saved series show their stored chapters straight away until the update below lands.
         let saved = if is_local {
@@ -229,6 +229,9 @@ impl MangaView {
                 s.get(&source.id, &url).cloned()
             })
         };
+        if let Some(s) = &saved {
+            manga["url"] = s.url().into();
+        }
         let search = cx.new(|cx| TextInput::new("Search chapters…", cx));
         let downloads = crate::downloads::get(cx);
         let (dl_completed_gen, had_active_downloads) = {
@@ -464,7 +467,10 @@ impl MangaView {
             return;
         }
         let saved = self.store.read(cx).get(&self.source.id, self.url()).map(|s| s.manga.clone());
-        let request = json!({ "manga": saved.as_ref().unwrap_or(&self.manga), "chapters": &*self.chapters });
+        let request = match saved.as_ref().and_then(|s| crate::store::with_found_id(s, &self.manga)) {
+            Some(manga) => json!({ "manga": manga, "chapters": [] }),
+            None => json!({ "manga": saved.as_ref().unwrap_or(&self.manga), "chapters": &*self.chapters }),
+        };
         let source = self.source.clone();
         self.updating = true;
         self.failed = false;
@@ -479,6 +485,10 @@ impl MangaView {
                         this.manga = v["manga"].clone();
                         this.desc_blocks = this.manga["description"].as_str().filter(|t| !t.trim().is_empty()).map(crate::rich::parse).unwrap_or_default();
                         let fresh = v["chapters"].as_array().cloned().unwrap_or_default();
+                        let (src_id, cur_url) = (this.source.id.clone(), this.url().to_string());
+                        if this.store.update(cx, |s, cx| s.follow_rename(&src_id, &cur_url, v["siteUrl"].as_str(), &fresh, cx)) {
+                            this.manga["siteUrl"] = v["siteUrl"].clone();
+                        }
                         this.chapters = Arc::new(crate::store::Store::merge_refreshed_chapters(&this.source.id, &this.chapters, fresh));
                         this.groups = scanlator_counts(&this.chapters);
                         this.changed(cx);
@@ -1517,12 +1527,57 @@ impl MangaView {
                 );
             }
             let nothing = choices.is_empty();
+            let auto_state = {
+                let store = self.store.read(cx);
+                store.get(&self.source.id, self.url()).filter(|s| s.in_library).map(|s| {
+                    (s.auto_download, store.prefs().auto_downloads(&s.categories))
+                })
+            };
+            let auto_section = auto_state.map(|(own, follows)| {
+                let r_auto = crate::design::resolved();
+                let options = [
+                    ("auto-follow", "Follow Settings", None),
+                    ("auto-always", "Always download", Some(true)),
+                    ("auto-never", "Never download", Some(false)),
+                ]
+                .map(|(id, label, value)| {
+                    let on = own == value;
+                    div()
+                        .id(id)
+                        .px(u(12.))
+                        .py(u(7.))
+                        .flex()
+                        .justify_between()
+                        .gap(u(12.))
+                        .rounded(u(r_auto.radii.btn))
+                        .text_size(u(13.))
+                        .cursor_pointer()
+                        .when(on, |d| d.bg(theme::wash_rgba(theme::accent())).text_color(rgb(theme::accent_text())))
+                        .hover(|s| s.bg(rgb(theme::hover())))
+                        .child(label)
+                        .when(value.is_none(), |d| {
+                            d.child(mono(div()).text_color(rgb(theme::faint())).child(if follows { "on" } else { "off" }))
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let (source, url) = (this.source.id.clone(), this.url().to_string());
+                            this.store.update(cx, |s, cx| s.set_auto_download(&source, &url, value, cx));
+                            cx.notify();
+                        }))
+                });
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(u(2.))
+                    .child(div().h(px(1.)).my(u(5.)).bg(rgb(theme::rule())))
+                    .child(div().px(u(12.)).pt(u(3.)).pb(u(2.)).text_size(u(11.5)).text_color(rgb(theme::muted())).child("When a new chapter comes out"))
+                    .children(options)
+            });
             let r_dc = crate::design::resolved();
             let panel = crate::ui::apply_overlay_rim_stateful(
                 div()
                     .id("download-choices")
                     .occlude()
-                    .w(u(230.))
+                    .w(u(240.))
                     .p(u(5.))
                     .rounded(u(r_dc.radii.ctrl))
                     .bg(rgb(theme::surface()))
@@ -1531,6 +1586,7 @@ impl MangaView {
             )
                 .children(choices)
                 .when(nothing, |d| d.child(div().px(u(12.)).py(u(7.)).text_size(u(13.)).text_color(rgb(theme::muted())).child("Nothing left to download")))
+                .children(auto_section)
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                     this.dl_menu = false;
                     this.dl_closed = Some(std::time::Instant::now());

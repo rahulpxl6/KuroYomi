@@ -43,6 +43,8 @@ pub(crate) mod ids {
     pub(crate) const LIB_FETCH_META: &str = "lib-fetch-meta";
     pub(crate) const LIB_FETCH_CH: &str = "lib-fetch-ch";
     pub(crate) const LIB_AUTO_REFRESH: &str = "lib-auto-refresh";
+    pub(crate) const LIB_LAUNCH_CHECK: &str = "lib-launch-check";
+    pub(crate) const LIB_PAUSED_CHECKS: &str = "lib-paused-checks";
     pub(crate) const LIB_SMART_UPDATE: &str = "lib-smart-update";
     pub(crate) const LIB_UPDATE_FILTERS: &str = "lib-update-filters";
 
@@ -92,6 +94,7 @@ pub(crate) mod ids {
 
     // Downloads
     pub(crate) const DL_AUTO_NEW: &str = "dl-auto-new";
+    pub(crate) const DL_AUTO_CATS: &str = "dl-auto-cats";
     pub(crate) const DL_AUTO_READING: &str = "dl-auto-reading";
     pub(crate) const DL_FOLDER: &str = "dl-folder";
     pub(crate) const DL_FORMAT: &str = "dl-format";
@@ -316,6 +319,8 @@ pub(crate) const SETTINGS_SCHEMA: &[SettingEntry] = &[
     SettingEntry { id: "lib-fetch-meta", anchor: ids::LIB_FETCH_META, page: SettingsPage::Library, section: "Global update", title: "Fetch metadata on add", keywords: "skip add library fast details", condition: SettingCondition::Always },
     SettingEntry { id: "lib-fetch-ch", anchor: ids::LIB_FETCH_CH, page: SettingsPage::Library, section: "Global update", title: "Fetch chapters on add", keywords: "skip add library fast chapters", condition: SettingCondition::Always },
     SettingEntry { id: "lib-auto-refresh", anchor: ids::LIB_AUTO_REFRESH, page: SettingsPage::Library, section: "Global update", title: "Automatic library refresh", keywords: "auto update schedule 12h daily 3 days", condition: SettingCondition::Always },
+    SettingEntry { id: "lib-launch-check", anchor: ids::LIB_LAUNCH_CHECK, page: SettingsPage::Library, section: "Global update", title: "Check for updates on startup", keywords: "startup launch open check new chapters", condition: SettingCondition::Always },
+    SettingEntry { id: "lib-paused-checks", anchor: ids::LIB_PAUSED_CHECKS, page: SettingsPage::Library, section: "Global update", title: "Paused sources & categories", keywords: "pause skip exclude source category chapter checks", condition: SettingCondition::Always },
     SettingEntry { id: "lib-smart-update", anchor: ids::LIB_SMART_UPDATE, page: SettingsPage::Library, section: "Global update", title: "Smart Update", keywords: "predict median skip schedule", condition: SettingCondition::Always },
     SettingEntry { id: "lib-update-filters", anchor: ids::LIB_UPDATE_FILTERS, page: SettingsPage::Library, section: "Global update", title: "Skip during global update", keywords: "smart update filters skip completed unread not started", condition: SettingCondition::Always },
 
@@ -364,7 +369,8 @@ pub(crate) const SETTINGS_SCHEMA: &[SettingEntry] = &[
     SettingEntry { id: "rdr-ocr-lang", anchor: ids::RDR_OCR_LANG, page: SettingsPage::Reader, section: "Behaviour, toolbar & OCR", title: "OCR language (Windows Media OCR)", keywords: "japanese korean chinese english yomitan jisho naver guided panels", condition: SettingCondition::Always },
 
     // Downloads
-    SettingEntry { id: "dl-auto-new", anchor: ids::DL_AUTO_NEW, page: SettingsPage::Downloads, section: "Automatic downloads", title: "Download new chapters", keywords: "auto download refresh library offline", condition: SettingCondition::Always },
+    SettingEntry { id: "dl-auto-new", anchor: ids::DL_AUTO_NEW, page: SettingsPage::Downloads, section: "Automatic downloads", title: "Download new chapters", keywords: "auto download refresh library offline category always never", condition: SettingCondition::Always },
+    SettingEntry { id: "dl-auto-cats", anchor: ids::DL_AUTO_CATS, page: SettingsPage::Downloads, section: "Automatic downloads", title: "Categories to auto-download", keywords: "auto download category uncategorized always never", condition: SettingCondition::Always },
     SettingEntry { id: "dl-auto-reading", anchor: ids::DL_AUTO_READING, page: SettingsPage::Downloads, section: "Automatic downloads", title: "Auto download while reading", keywords: "download ahead upcoming offline", condition: SettingCondition::Always },
     SettingEntry { id: "dl-folder", anchor: ids::DL_FOLDER, page: SettingsPage::Downloads, section: "Location & format", title: "Downloads folder", keywords: "path directory storage location", condition: SettingCondition::Always },
     SettingEntry { id: "dl-format", anchor: ids::DL_FORMAT, page: SettingsPage::Downloads, section: "Location & format", title: "Download format", keywords: "cbz folder archive pages", condition: SettingCondition::Always },
@@ -558,6 +564,8 @@ mod tests {
             ids::LIB_FETCH_META => "LIB_FETCH_META",
             ids::LIB_FETCH_CH => "LIB_FETCH_CH",
             ids::LIB_AUTO_REFRESH => "LIB_AUTO_REFRESH",
+            ids::LIB_LAUNCH_CHECK => "LIB_LAUNCH_CHECK",
+            ids::LIB_PAUSED_CHECKS => "LIB_PAUSED_CHECKS",
             ids::LIB_SMART_UPDATE => "LIB_SMART_UPDATE",
             ids::LIB_UPDATE_FILTERS => "LIB_UPDATE_FILTERS",
             ids::RDR_MODE => "RDR_MODE",
@@ -603,6 +611,7 @@ mod tests {
             ids::RDR_FULLSCREEN => "RDR_FULLSCREEN",
             ids::RDR_OCR_LANG => "RDR_OCR_LANG",
             ids::DL_AUTO_NEW => "DL_AUTO_NEW",
+            ids::DL_AUTO_CATS => "DL_AUTO_CATS",
             ids::DL_AUTO_READING => "DL_AUTO_READING",
             ids::DL_FOLDER => "DL_FOLDER",
             ids::DL_FORMAT => "DL_FORMAT",

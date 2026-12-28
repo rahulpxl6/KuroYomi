@@ -64,6 +64,7 @@ use std::collections::BTreeMap;
             history_cleared_at: 13,
             chapter_progress: [("/full/c1".to_string(), ChapterProgress { page: 4, pages: 20 })].into(),
             reader: Some(ReaderPrefs { mode: "rtl".into(), double_page: Some(true), shift_pages: Some(false), page_gap: Some(8), bg: "black".into(), scale: "width".into(), column_w: Some(1100), crop_borders: Some(true), split_wide: Some(true), side_padding: Some(10), warm_strength: Some(40), page_layout: "auto".into(), rotate_wide: Some(true), zoom: Some(1.5) }),
+            auto_download: Some(true),
             chapter_count: 1,
             unread_count: 0,
             chapters_loaded: true,
@@ -86,6 +87,11 @@ use std::collections::BTreeMap;
                 page_gap: 16,
                 sidebar_collapsed: true,
                 auto_download: true,
+                auto_by_category: true,
+                auto_categories: vec![2],
+                launch_check_off: true,
+                paused_sources: vec!["8".into()],
+                paused_categories: vec![2],
                 fonts: [("ui".to_string(), "Inter".to_string())].into(),
                 reader_fullscreen: true,
                 chapters_oldest_first: true,
@@ -412,6 +418,12 @@ use std::collections::BTreeMap;
         expected.prefs.library_display.clear();
         expected.prefs.library_card_size.clear();
         expected.prefs.library_count_mode.clear();
+        expected.prefs.auto_by_category = false;
+        expected.prefs.auto_categories.clear();
+        expected.prefs.launch_check_off = false;
+        expected.prefs.paused_sources.clear();
+        expected.prefs.paused_categories.clear();
+        Arc::make_mut(&mut expected.series[0]).auto_download = None;
         expected.prefs.category_tabs = false;
         expected.prefs.default_category = None;
         expected.prefs.hidden_categories.clear();

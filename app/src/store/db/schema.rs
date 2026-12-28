@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS series (
     key TEXT NOT NULL UNIQUE, pos INTEGER NOT NULL, source TEXT NOT NULL, source_name TEXT NOT NULL, manga TEXT NOT NULL,
     in_library INTEGER NOT NULL, added_at INTEGER NOT NULL, scanlators_chosen INTEGER NOT NULL, independent_chapters INTEGER NOT NULL,
     history_cleared_at INTEGER NOT NULL, read_url TEXT, read_name TEXT, read_page INTEGER, read_pages INTEGER, read_at INTEGER,
-    chapter_count INTEGER NOT NULL DEFAULT 0, unread_count INTEGER NOT NULL DEFAULT 0);
+    chapter_count INTEGER NOT NULL DEFAULT 0, unread_count INTEGER NOT NULL DEFAULT 0, auto_download INTEGER);
 CREATE INDEX IF NOT EXISTS series_pos ON series(pos);
 CREATE INDEX IF NOT EXISTS series_lib_source ON series(in_library, source);
 CREATE INDEX IF NOT EXISTS series_read_at ON series(read_at DESC);

@@ -300,6 +300,7 @@ pub(super) fn series_hashes(s: &Series) -> SeriesHashes {
     s.scanlators_chosen.hash(&mut core);
     s.independent_chapters.hash(&mut core);
     s.history_cleared_at.hash(&mut core);
+    s.auto_download.hash(&mut core);
     match &s.progress {
         None => 0u8.hash(&mut core),
         Some(p) => {
@@ -633,15 +634,16 @@ pub(super) fn write_series_delta(
         tx.prepare_cached(
             "INSERT INTO series(
                 key, pos, source, source_name, manga, in_library, added_at, scanlators_chosen, independent_chapters, history_cleared_at,
-                read_url, read_name, read_page, read_pages, read_at, chapter_count, unread_count
+                read_url, read_name, read_page, read_pages, read_at, chapter_count, unread_count, auto_download
              )
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?19)
              ON CONFLICT(key) DO UPDATE SET
                 pos = excluded.pos, source = excluded.source, source_name = excluded.source_name, manga = excluded.manga, in_library = excluded.in_library,
                 added_at = excluded.added_at, scanlators_chosen = excluded.scanlators_chosen, independent_chapters = excluded.independent_chapters, history_cleared_at = excluded.history_cleared_at,
                 read_url = excluded.read_url, read_name = excluded.read_name, read_page = excluded.read_page, read_pages = excluded.read_pages, read_at = excluded.read_at,
                 chapter_count = CASE WHEN ?18 THEN excluded.chapter_count ELSE series.chapter_count END,
-                unread_count = CASE WHEN ?18 THEN excluded.unread_count ELSE series.unread_count END
+                unread_count = CASE WHEN ?18 THEN excluded.unread_count ELSE series.unread_count END,
+                auto_download = excluded.auto_download
              RETURNING id",
         )?
         .query_row(params![
@@ -663,6 +665,7 @@ pub(super) fn write_series_delta(
             ch_count,
             unread_count,
             s.chapters_loaded,
+            s.auto_download,
         ], |r| r.get(0))?
     } else {
         let o = old.unwrap();

@@ -55,12 +55,12 @@ fn family_wiring_status(family: Family) -> WiringStatus {
         | Family::AppLock => WiringStatus::Live,
         Family::Sidebar
         | Family::Cards
+        | Family::Updates
         | Family::SeriesPanel
         | Family::Rows
         | Family::Stats
         | Family::Filters => WiringStatus::Partial,
-        Family::Updates
-        | Family::Extensions
+        Family::Extensions
         | Family::Trackers
         | Family::ReaderEmpty => WiringStatus::PreviewOnly,
     }
@@ -71,6 +71,7 @@ fn partial_live_note(family: Family) -> Option<&'static str> {
     match family {
         Family::Sidebar => Some("Changes active item style, soft counter badge in Auto mode, and row height. Collapsed rail width stays slim for now."),
         Family::Cards => Some("All card styles (including Overlay Title scrim) are live on Library. History and Saved currently switch framed/unframed."),
+        Family::Updates => Some("Controls sticky day headers, dense strip layout, and grouping across Updates views. Cards and Panorama toggle day headers."),
         Family::SeriesPanel => Some("Changes side-rail resize and expand behavior. Text-first compact mode arrives later."),
         Family::Rows => Some("Turns the left status edge on or off. Individual row cards arrive later."),
         Family::Stats => Some("Switches KPI layout between boxed, divider, and compact pill strip."),
@@ -173,12 +174,12 @@ fn variant_meta(family: Family, variant: Variant) -> (&'static str, &'static str
         (Family::Cards, Variant::C) => ("Overlay Title", "Title and metadata resting over a dark bottom gradient on Library."),
         (Family::Cards, Variant::D) => ("Framed + Badges", "Soft card frame with corner badges and progress bar."),
 
-        // 11 Updates (upcoming)
-        (Family::Updates, Variant::Current) => ("Flat Rows", "Planned: simple chapter rows without day headings."),
-        (Family::Updates, Variant::A) => ("Day Headers", "Planned: TODAY / YESTERDAY headers with quick actions."),
-        (Family::Updates, Variant::B) => ("Grouped Series", "Planned: expandable series rows summarizing new chapters."),
-        (Family::Updates, Variant::C) => ("Dense Strip", "Planned: ultra-compact single-line rows for large lists."),
-        (Family::Updates, Variant::D) => ("Grouped + Actions", "Planned: day headers, +N new groups, and inline actions."),
+        // 11 Updates
+        (Family::Updates, Variant::Current) => ("Flat Rows", "Simple rows without day headings."),
+        (Family::Updates, Variant::A) => ("Day Headers", "Sticky TODAY / YESTERDAY headers above rows and card grids."),
+        (Family::Updates, Variant::B) => ("Grouped Series", "Expandable +N new series accordions without day headers."),
+        (Family::Updates, Variant::C) => ("Dense Strip", "Ultra-compact single-line rows for large lists."),
+        (Family::Updates, Variant::D) => ("Grouped + Actions", "Sticky day headers, expandable +N new accordions, and inline Read/DL/Saved actions."),
 
         // 12 Series Panel
         (Family::SeriesPanel, Variant::Current) => ("Fixed Side Rail", "Classic side panel without resize or expand controls."),
@@ -3958,7 +3959,7 @@ mod tests {
             ]
         );
         assert!(!Family::ALL.into_iter().filter(|&f| f == Family::SeriesPanel).any(|f| family_wiring_status(f) == WiringStatus::Live));
-        assert_eq!(preview_only.len(), 4);
+        assert_eq!(preview_only.len(), 3);
     }
 
     #[test]

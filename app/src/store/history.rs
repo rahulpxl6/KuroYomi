@@ -116,10 +116,16 @@ impl Store {
         {
             let indices = self.ensure_indices();
             for (source, url) in keys {
-                if let Some(ix) = indices
+                let found = indices
                     .positions(source, url)
                     .into_iter()
                     .find(|&i| self.data.series[i].in_library)
+                    .or_else(|| {
+                        self.data.series.iter().position(|s| {
+                            s.in_library && s.source == *source && s.site_url() == Some(url.as_str())
+                        })
+                    });
+                if let Some(ix) = found
                     && seen_ix.insert(ix)
                 {
                     to_remove_idx.push(ix);

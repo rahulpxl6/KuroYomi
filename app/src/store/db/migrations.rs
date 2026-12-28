@@ -496,6 +496,15 @@ pub(super) fn prepare_current(conn: &mut Connection, db_path: Option<&Path>) -> 
     if !has_zoom {
         tx.execute_batch("ALTER TABLE reader_prefs ADD COLUMN zoom REAL;")?;
     }
+    let has_auto_dl: bool = tx
+        .prepare("PRAGMA table_info(series)")?
+        .query_map([], |r| r.get::<_, String>(1))?
+        .collect::<Result<Vec<_>, _>>()?
+        .iter()
+        .any(|c| c == "auto_download");
+    if !has_auto_dl {
+        tx.execute_batch("ALTER TABLE series ADD COLUMN auto_download INTEGER;")?;
+    }
     tx.pragma_update(None, "user_version", LATEST)?;
     tx.commit()?;
     if tables > 0 {

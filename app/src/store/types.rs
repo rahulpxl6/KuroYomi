@@ -310,6 +310,9 @@ pub struct Series {
     /// Per-series reader overrides (mode, layout, background, scaling, width).
     #[serde(default)]
     pub reader: Option<ReaderPrefs>,
+    /// Per-series auto-download override: `Some(true)` = Always, `Some(false)` = Never, `None` = follow Settings.
+    #[serde(default)]
+    pub auto_download: Option<bool>,
     /// Materialized chapter count from SQLite when chapters are lazily unloaded.
     #[serde(skip)]
     pub chapter_count: usize,
@@ -579,6 +582,7 @@ impl Series {
             history_cleared_at: 0,
             chapter_progress: Default::default(),
             reader: None,
+            auto_download: None,
             chapter_count: 0,
             unread_count: 0,
             chapters_loaded: true,
@@ -601,6 +605,11 @@ impl Series {
 
     pub fn url(&self) -> &str {
         self.manga["url"].as_str().unwrap_or_default()
+    }
+
+    /// Its new address, if the site moved/renamed the series.
+    pub fn site_url(&self) -> Option<&str> {
+        self.manga["siteUrl"].as_str().filter(|s| !s.is_empty())
     }
 
     pub fn title_key(title: &str) -> String {
@@ -1168,4 +1177,238 @@ pub fn ago(ms: i64, now: i64) -> String {
         2880..10080 => format!("{} days ago", mins / 1440),
         _ => crate::manga::ymd(ms),
     }
+}
+
+/// Whether the extension saved opaque site data (such as a stable numeric ID) on a manga or chapter.
+pub fn has_memo(memo: &Value) -> bool {
+    memo.as_object().is_some_and(|m| !m.is_empty())
+}
+
+/// Returns a copy of `saved` with `found["memo"]` attached when non-empty and different.
+pub fn with_found_id(saved: &Value, found: &Value) -> Option<Value> {
+    let memo = Some(&found["memo"]).filter(|m| has_memo(m) && **m != saved["memo"])?;
+    let mut manga = saved.clone();
+    manga["memo"] = memo.clone();
+    Some(manga)
+}
+
+/// Finds a series by its exact saved URL (preferring library/history entries) or by its recorded `siteUrl`.
+pub(crate) fn find_series_arc(series: &[Arc<Series>], source: &str, url: &str) -> Option<usize> {
+    let exact = series.iter().position(|s| s.source == source && s.url() == url);
+    if exact.is_some_and(|ix| series[ix].in_library || series[ix].progress.is_some()) {
+        return exact;
+    }
+    series
+        .iter()
+        .position(|s| s.source == source && s.site_url() == Some(url))
+        .or(exact)
+}
+
+fn ch_url(c: &Value) -> &str {
+    c["url"].as_str().unwrap_or_default()
+}
+
+fn url_tail(url: &str) -> &str {
+    url.trim_end_matches('/').rsplit('/').next().unwrap_or_default()
+}
+
+fn ch_release(c: &Value) -> Option<(i64, &str)> {
+    crate::migrate::chapter_number(c).map(|n| ((n * 1000.).round() as i64, scanlator(c)))
+}
+
+/// Compares chapter lists by release number, scanlator, and approximate upload date (>=3 known, >=90% match).
+pub(crate) fn same_chapters(old: &[Value], new: &[Value]) -> bool {
+    const MONTH: i64 = 31 * 24 * 3600 * 1000;
+    let mut dates: std::collections::HashMap<(i64, &str), Vec<i64>> = std::collections::HashMap::new();
+    for c in new {
+        if let Some(r) = ch_release(c) {
+            dates.entry(r).or_default().push(c["dateUpload"].as_i64().unwrap_or(0));
+        }
+    }
+    let known: Vec<_> = old
+        .iter()
+        .filter_map(|c| Some((ch_release(c)?, c["dateUpload"].as_i64().unwrap_or(0))))
+        .collect();
+    let near = |a: i64, b: i64| a <= 0 || b <= 0 || (a - b).abs() <= MONTH;
+    let found = known
+        .iter()
+        .filter(|(r, at)| dates.get(r).is_some_and(|d| d.iter().any(|&d| near(d, *at))))
+        .count();
+    known.len() >= 3 && found * 10 >= known.len() * 9
+}
+
+fn moved_chapters(s: &Series, new: &[Value]) -> std::collections::HashMap<String, String> {
+    const MONTH: i64 = 31 * 24 * 3600 * 1000;
+    let listed: std::collections::HashSet<&str> = new.iter().map(ch_url).collect();
+    let mut tails: std::collections::HashMap<&str, Vec<&str>> = Default::default();
+    let mut releases: std::collections::HashMap<(i64, &str), Vec<(i64, &str)>> = Default::default();
+    for c in new {
+        tails.entry(url_tail(ch_url(c))).or_default().push(ch_url(c));
+        if let Some(r) = ch_release(c) {
+            releases.entry(r).or_default().push((c["dateUpload"].as_i64().unwrap_or(0), ch_url(c)));
+        }
+    }
+    let saved: std::collections::HashMap<&str, &Value> = s.chapters.iter().map(|c| (ch_url(c), c)).collect();
+    let used = s
+        .marks
+        .keys()
+        .chain(&s.bookmarks)
+        .chain(s.chapter_progress.keys())
+        .chain(s.progress.as_ref().map(|p| &p.chapter_url));
+    let gone = saved
+        .keys()
+        .copied()
+        .chain(used.map(String::as_str))
+        .filter(|u| !u.is_empty() && !u.starts_with(MERGED_KEY_PREFIX) && !listed.contains(u));
+    gone.filter_map(|u| {
+        let by_tail = tails.get(url_tail(u)).filter(|l| l.len() == 1).map(|l| l[0]);
+        let to = by_tail.or_else(|| {
+            let old_ch = saved.get(u)?;
+            let r = ch_release(old_ch)?;
+            let list = releases.get(&r)?;
+            if list.len() == 1 {
+                return Some(list[0].1);
+            }
+            let at = old_ch["dateUpload"].as_i64().unwrap_or(0);
+            let near: Vec<&str> = list
+                .iter()
+                .filter(|(d, _)| at <= 0 || *d <= 0 || (*d - at).abs() <= MONTH)
+                .map(|(_, url)| *url)
+                .collect();
+            (near.len() == 1).then(|| near[0])
+        })?;
+        Some((u.to_string(), to.to_string()))
+    })
+    .collect()
+}
+
+fn move_chapters(s: &mut Series, new: &[Value]) {
+    let moved = moved_chapters(s, new);
+    if moved.is_empty() {
+        return;
+    }
+    for (from, to) in &moved {
+        if let Some(read) = s.marks.remove(from) {
+            s.marks.entry(to.clone()).and_modify(|r| *r |= read).or_insert(read);
+        }
+        if s.bookmarks.remove(from) {
+            s.bookmarks.insert(to.clone());
+        }
+        if let Some(p) = s.chapter_progress.remove(from) {
+            s.chapter_progress.entry(to.clone()).or_insert(p);
+        }
+    }
+    if let Some(p) = &mut s.progress
+        && let Some(to) = moved.get(&p.chapter_url)
+    {
+        p.chapter_url = to.clone();
+    }
+    if s.chapters.iter().any(|c| moved.contains_key(ch_url(c))) {
+        for c in Arc::make_mut(&mut s.chapters) {
+            if let Some(to) = moved.get(ch_url(c)) {
+                c["url"] = to.clone().into();
+            }
+        }
+    }
+}
+
+fn join_series(s: &mut Series, other: &Series, new: &[Value]) {
+    let mut other = other.clone();
+    move_chapters(&mut other, new);
+    s.history_cleared_at = s.history_cleared_at.max(other.history_cleared_at);
+    for (url, read) in other.marks {
+        s.marks.entry(url).and_modify(|r| *r |= read).or_insert(read);
+    }
+    s.bookmarks.extend(other.bookmarks);
+    for (url, p) in other.chapter_progress {
+        s.chapter_progress.entry(url).or_insert(p);
+    }
+    if let Some(p) = other
+        .progress
+        .filter(|p| p.at > s.history_cleared_at && s.progress.as_ref().is_none_or(|mine| p.at > mine.at))
+    {
+        s.progress = Some(p);
+    }
+    for t in other.tracks {
+        if !s.tracks.iter().any(|mine| mine.tracker == t.tracker) {
+            s.tracks.push(t);
+        }
+    }
+    for c in other.categories {
+        if !s.categories.contains(&c) {
+            s.categories.push(c);
+        }
+    }
+    for g in other.hidden_scanlators {
+        if !s.hidden_scanlators.contains(&g) {
+            s.hidden_scanlators.push(g);
+        }
+    }
+    s.scanlators_chosen |= other.scanlators_chosen;
+    s.independent_chapters |= other.independent_chapters;
+    if s.manga.get("memo").is_none()
+        && let Some(memo) = other.manga.get("memo").filter(|v| v.is_object() && v.as_object().is_some_and(|o| !o.is_empty()))
+    {
+        s.manga["memo"] = memo.clone();
+    }
+    merge_reader_prefs_into(&mut s.reader, &other.reader);
+    s.auto_download = s.auto_download.or(other.auto_download);
+    if other.in_library && !s.in_library {
+        (s.in_library, s.added_at) = (true, other.added_at);
+    }
+}
+
+/// Records a verified site URL move/rename on `series`, remapping chapter URLs and merging any split duplicate entry.
+pub(crate) fn follow_rename_slice(
+    series: &mut [Arc<Series>],
+    source: &str,
+    url: &str,
+    site: Option<&str>,
+    chapters: &[Value],
+) -> bool {
+    let Some(ix) = series.iter().position(|s| s.source == source && s.url() == url) else {
+        return false;
+    };
+    let Some(site) = site.filter(|site| !site.is_empty() && *site != url && same_chapters(&series[ix].chapters, chapters)) else {
+        if series[ix].site_url().is_some()
+            && let Some(m) = Arc::make_mut(&mut series[ix]).manga.as_object_mut()
+        {
+            m.remove("siteUrl");
+            return true;
+        }
+        return false;
+    };
+    let mut changed = series[ix].site_url() != Some(site);
+    let moved_any = !moved_chapters(&series[ix], chapters).is_empty();
+    if changed || moved_any {
+        let s = Arc::make_mut(&mut series[ix]);
+        if moved_any {
+            move_chapters(s, chapters);
+            changed = true;
+        }
+        s.manga["siteUrl"] = site.into();
+    }
+    let other = series
+        .iter()
+        .position(|s| s.source == source && s.url() == site && (s.in_library || s.progress.is_some()));
+    if let Some(other_ix) = other.filter(|&o| o != ix && same_chapters(&series[o].chapters, chapters)) {
+        let copy = {
+            let gone = Arc::make_mut(&mut series[other_ix]);
+            let copy = gone.clone();
+            // Keep a synced entry until the removal propagates through sync.
+            gone.in_library = false;
+            gone.progress = None;
+            if gone.sync.is_none() && gone.sync1.is_none() {
+                gone.marks.clear();
+                gone.bookmarks.clear();
+                gone.chapter_progress.clear();
+                gone.tracks.clear();
+                gone.reader = None;
+            }
+            copy
+        };
+        join_series(Arc::make_mut(&mut series[ix]), &copy, chapters);
+        changed = true;
+    }
+    changed
 }

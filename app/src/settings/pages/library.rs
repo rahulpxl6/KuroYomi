@@ -420,6 +420,90 @@ impl Settings {
                     .collect(),
             ),
         );
+        let launch_check = self.toggle_row(
+            "launch-check-sw",
+            "Check for updates on startup",
+            "Automatically look for new chapters once after extensions load when KuroYomi opens.",
+            !prefs.launch_check_off,
+            |p, v| p.launch_check_off = !v,
+        );
+        let paused_checks = {
+            let store_r = self.store.read(cx);
+            let library = store_r.library();
+            let mut sources: Vec<(String, String, usize)> = Vec::new();
+            for s in &library {
+                if store_r.hides(crate::store::Area::Sources, &s.source) {
+                    continue;
+                }
+                match sources.iter_mut().find(|(id, ..)| *id == s.source) {
+                    Some((_, _, n)) => *n += 1,
+                    None => sources.push((s.source.clone(), s.source_name.clone(), 1)),
+                }
+            }
+            for sid in &prefs.paused_sources {
+                if !store_r.hides(crate::store::Area::Sources, sid) && !sources.iter().any(|(id, ..)| id == sid) {
+                    sources.push((sid.clone(), sid.clone(), 0));
+                }
+            }
+            sources.sort_by(|a, b| crate::chapter_num::natural_cmp(&a.1, &b.1));
+            let source_chips: Vec<_> = sources
+                .into_iter()
+                .map(|(id, name, count)| {
+                    let on = prefs.paused_sources.contains(&id);
+                    let store = self.store.clone();
+                    ui::filter_chip_compact(SharedString::from(format!("pause-src-{id}")), format!("{name} · {count}"), on)
+                        .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| crate::store::flip(&mut p.paused_sources, id.clone()))))
+                })
+                .collect();
+            let cat_chips: Vec<_> = store_r
+                .categories()
+                .into_iter()
+                .map(|c| {
+                    let id = c.id;
+                    let on = prefs.paused_categories.contains(&id);
+                    let count = library.iter().filter(|s| s.categories.contains(&id)).count();
+                    let store = self.store.clone();
+                    ui::filter_chip_compact(SharedString::from(format!("pause-cat-{id}")), format!("{} · {count}", c.name), on)
+                        .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| crate::store::flip(&mut p.paused_categories, id))))
+                })
+                .collect();
+            let out_n = library.iter().filter(|s| prefs.pauses(s)).count();
+            let checked_n = library.len().saturating_sub(out_n);
+            let note = if library.is_empty() {
+                "Paused sources and categories are skipped during automatic, full-library, category, and bulk checks.".to_string()
+            } else if out_n == 0 {
+                format!("All {} series are included in checks. Click a source or category to pause it.", library.len())
+            } else {
+                format!("{checked_n} of {} series checked, {out_n} paused.", library.len())
+            };
+            div()
+                .w_full()
+                .py(u(14.))
+                .flex()
+                .flex_col()
+                .gap(u(10.))
+                .child(label("Paused sources & categories", note))
+                .when(!source_chips.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(u(6.))
+                            .child(div().font_family(fonts::mono()).text_size(u(10.5)).text_color(rgb(theme::faint())).child("SOURCES"))
+                            .child(div().flex().flex_wrap().gap(u(6.)).children(source_chips)),
+                    )
+                })
+                .when(!cat_chips.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(u(6.))
+                            .child(div().font_family(fonts::mono()).text_size(u(10.5)).text_color(rgb(theme::faint())).child("CATEGORIES"))
+                            .child(div().flex().flex_wrap().gap(u(6.)).children(cat_chips)),
+                    )
+                })
+        };
         let forecast = self.toggle_row(
             "smart-upd-sw",
             "Smart Update",
@@ -468,6 +552,8 @@ impl Settings {
                 self.tracked_row(schema::ids::LIB_FETCH_META, fetch_metadata),
                 self.tracked_row(schema::ids::LIB_FETCH_CH, fetch_chapters),
                 self.tracked_row(schema::ids::LIB_AUTO_REFRESH, auto_update_row),
+                self.tracked_row(schema::ids::LIB_LAUNCH_CHECK, launch_check),
+                self.tracked_row(schema::ids::LIB_PAUSED_CHECKS, paused_checks),
                 self.tracked_row(schema::ids::LIB_SMART_UPDATE, forecast),
                 self.tracked_row(schema::ids::LIB_UPDATE_FILTERS, smart_updates),
             ])),

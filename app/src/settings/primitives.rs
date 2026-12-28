@@ -42,7 +42,8 @@ pub(super) fn anchor_icon(anchor: &str) -> Option<&'static str> {
         ids::LIB_SRC_BADGE => Some("icons/circle.svg"),
         ids::LIB_EXTRA_BADGES | ids::LIB_CATEGORIES => Some("icons/bookmark.svg"),
         ids::LIB_MARK_DUPS => Some("icons/check.svg"),
-        ids::LIB_FETCH_META | ids::LIB_AUTO_REFRESH => Some("icons/refresh.svg"),
+        ids::LIB_FETCH_META | ids::LIB_AUTO_REFRESH | ids::LIB_LAUNCH_CHECK => Some("icons/refresh.svg"),
+        ids::LIB_PAUSED_CHECKS => Some("icons/pause.svg"),
         ids::LIB_FETCH_CH => Some("icons/download.svg"),
         ids::LIB_SMART_UPDATE => Some("icons/sparkle.svg"),
         ids::LIB_UPDATE_FILTERS => Some("icons/search.svg"),
@@ -87,7 +88,7 @@ pub(super) fn anchor_icon(anchor: &str) -> Option<&'static str> {
         ids::RDR_BOTTOM_BTNS => Some("icons/more.svg"),
 
         // Downloads
-        ids::DL_AUTO_NEW => Some("icons/download.svg"),
+        ids::DL_AUTO_NEW | ids::DL_AUTO_CATS => Some("icons/download.svg"),
         ids::DL_AUTO_READING | ids::DL_BADGE => Some("icons/downloaded.svg"),
         ids::DL_FOLDER => Some("icons/icon-folder.svg"),
         ids::DL_FORMAT => Some("icons/archive.svg"),

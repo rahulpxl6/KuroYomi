@@ -395,7 +395,7 @@ impl Db {
         {
             let mut stmt = conn.prepare(
                 "SELECT id, key, source, source_name, manga, in_library, added_at, scanlators_chosen, independent_chapters, history_cleared_at,
-                        read_url, read_name, read_page, read_pages, read_at, chapter_count, unread_count
+                        read_url, read_name, read_page, read_pages, read_at, chapter_count, unread_count, auto_download
                  FROM series ORDER BY pos",
             )?;
             let rows = stmt.query_map([], |r| {
@@ -416,6 +416,7 @@ impl Db {
                 }
                 s.chapter_count = r.get::<_, i64>(15)?.max(0) as usize;
                 s.unread_count = r.get::<_, i64>(16)?.max(0) as usize;
+                s.auto_download = r.get::<_, Option<bool>>(17)?;
                 s.chapters_loaded = match mode {
                     LoadMode::All => true,
                     LoadMode::LazyNonLibrary => s.in_library,

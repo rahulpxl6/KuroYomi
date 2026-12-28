@@ -136,12 +136,13 @@ pub const SLIDE: std::time::Duration = std::time::Duration::from_millis(240);
 
 struct Assets;
 
-const ICONS: [(&str, &[u8]); 51] = [
+const ICONS: [(&str, &[u8]); 52] = [
     ("icons/grid.svg", include_bytes!("../assets/icons/grid.svg")),
     ("icons/rows.svg", include_bytes!("../assets/icons/rows.svg")),
     ("icons/panorama.svg", include_bytes!("../assets/icons/panorama.svg")),
     ("icons/icon-folder.svg", include_bytes!("../assets/icons/icon-folder.svg")),
     ("icons/archive.svg", include_bytes!("../assets/icons/archive.svg")),
+    ("icons/pause.svg", include_bytes!("../assets/icons/pause.svg")),
     ("icons/upload.svg", include_bytes!("../assets/icons/upload.svg")),
     ("icons/eye.svg", include_bytes!("../assets/icons/eye.svg")),
     ("icons/eye-off.svg", include_bytes!("../assets/icons/eye-off.svg")),
@@ -358,6 +359,7 @@ pub async fn call(host: &Arc<Host>, cx: &mut AsyncApp, op: &str, params: Value) 
 
 /// Shown when a site wants a sign-in or its own check. Browse and the series page offer to open the site.
 pub const NEEDS_SITE: &str = "The site wants you signed in or checked first. Open it, finish there, then try again.";
+pub const RATE_LIMITED: &str = "The site is limiting requests right now. Wait a minute, then try again.";
 
 /// Host errors arrive as Java exceptions with a stack trace. Keep the message.
 fn readable(e: &str) -> String {
@@ -366,7 +368,7 @@ fn readable(e: &str) -> String {
         return NEEDS_SITE.into();
     }
     if line.contains("HTTP error 429") {
-        return "The site is limiting requests right now. Wait a minute, then try again.".into();
+        return RATE_LIMITED.into();
     }
     // The host joins every cause with arrows, and the first says enough.
     let line = line.split(" <- ").next().unwrap_or(line);
@@ -776,7 +778,7 @@ struct Root {
     panel_drag: Option<(f32, f32)>,
     sidebar_moves: usize,
     /// The extension whose sidebar row was right-clicked, and where
-    pin_menu: Option<(String, gpui::Point<gpui::Pixels>)>,
+    pin_menu: Option<(String, String, gpui::Point<gpui::Pixels>)>,
     side_moves: sidebar::Reflow,
     side_scroll: gpui::ScrollHandle,
     side_short: bool,
@@ -1111,8 +1113,7 @@ impl Root {
                             }).detach();
                         }
                         if up_h > 0 && up_elapsed.is_some_and(|d| d >= (up_h as i64) * 3_600_000) {
-                            store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.last_library_update = now));
-                            library.update(cx, |l, cx| l.refresh_all(cx));
+                            library.update(cx, |l, cx| l.refresh_scheduled(cx));
                         }
                         if wd_auto
                             && !wd_url.trim().is_empty()
@@ -1254,6 +1255,7 @@ impl Root {
             let p = store.read(cx).prefs();
             p.app_lock_enabled && can_lock_app(&p.privacy_pin_hash, p.app_lock_hello)
         };
+        library.update(cx, |l, cx| l.set_locked(start_locked, cx));
         let hello_auto = start_locked && store.read(cx).prefs().app_lock_hello;
         let mut root = Root {
             cache,
@@ -1363,6 +1365,7 @@ impl Root {
                         if idle_elapsed(this.last_activity) >= limit {
                             this.locked = true;
                             this.lock_err.clear();
+                            this.library.update(cx, |l, cx| l.set_locked(true, cx));
                             cx.notify();
                         }
                     }
@@ -1435,6 +1438,7 @@ impl Root {
                     this.lock_err.clear();
                     this.last_activity = std::time::Instant::now();
                     this.lock_pin.update(cx, |i, cx| i.clear(cx));
+                    this.library.update(cx, |l, cx| l.set_locked(false, cx));
                 } else {
                     this.lock_failures = this.lock_failures.saturating_add(1);
                     let wait = lock_backoff_secs(this.lock_failures);
@@ -1473,6 +1477,7 @@ impl Root {
                         this.lock_err.clear();
                         this.last_activity = std::time::Instant::now();
                         this.lock_pin.update(cx, |i, cx| i.clear(cx));
+                        this.library.update(cx, |l, cx| l.set_locked(false, cx));
                     }
                     security::HelloResult::Cancelled => this.lock_err.clear(),
                     security::HelloResult::Failed(e) => this.lock_err = e,
@@ -1586,7 +1591,7 @@ impl Root {
         self.menu.update(cx, |m, cx| m.close(cx));
         self.library.update(cx, |l, cx| {
             l.close_all_overlays(cx);
-            l.updates_page = effective == Tab::Updates;
+            l.set_updates_page(effective == Tab::Updates);
             // Recount on coming back, in case files changed outside KuroYomi
             l.invalidate_downloads();
             cx.notify();
@@ -1688,6 +1693,7 @@ impl Root {
         if can_lock_app(&p.privacy_pin_hash, p.app_lock_hello) {
             self.locked = true;
             self.lock_err.clear();
+            self.library.update(cx, |l, cx| l.set_locked(true, cx));
             cx.notify();
         }
     }

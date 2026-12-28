@@ -30,6 +30,92 @@ const GAP: f32 = 20.;
 /// Cap the combined feed after counting all releases today.
 const UPDATES: usize = 500;
 const CONTINUE_READING_SIZE: usize = 10;
+/// Consecutive non-404/410 failures before a check skips the rest of a source.
+const TRIES: usize = 3;
+/// Cap back-catalog auto-downloads per series per check so a broken source cannot flood the queue.
+const AUTO_DL_CAP: usize = 5;
+
+#[derive(Clone)]
+struct Failing {
+    id: String,
+    name: String,
+    run: usize,
+    error: String,
+    failed: Vec<String>,
+    left: Vec<String>,
+}
+
+impl Failing {
+    fn skips(all: &mut [Failing], source: &str, url: &str) -> bool {
+        let Some(f) = all.iter_mut().find(|f| f.id == source && f.run >= TRIES) else {
+            return false;
+        };
+        f.left.push(url.into());
+        true
+    }
+
+    fn note(all: &mut Vec<Failing>, id: &str, name: &str, url: &str, error: Option<&str>) {
+        let i = all.iter().position(|f| f.id == id).unwrap_or_else(|| {
+            all.push(Failing {
+                id: id.into(),
+                name: name.into(),
+                run: 0,
+                error: String::new(),
+                failed: vec![],
+                left: vec![],
+            });
+            all.len() - 1
+        });
+        match error {
+            // A removed series says nothing about the site's health.
+            Some(e) if !e.contains("HTTP error 404") && !e.contains("HTTP error 410") => {
+                all[i].run += 1;
+                all[i].error = e.into();
+                all[i].failed.push(url.into());
+            }
+            _ => {
+                all[i].run = 0;
+                all[i].failed.clear();
+            }
+        }
+    }
+}
+
+fn is_transient_rate_error(err: &str) -> bool {
+    err == crate::RATE_LIMITED
+        || err.contains("HTTP error 429")
+        || err.contains("HTTP error 503")
+        || err.contains("Too Many Requests")
+        || err.contains("Service Unavailable")
+}
+
+/// Picks the earliest unread chapter by `(chapterNumber, dateUpload)` (or newest overall if all read).
+fn drop_open_target(s: &Series, chapters: &[usize], read: &[bool]) -> Option<usize> {
+    let key = |ci: usize| {
+        let c = &s.chapters[ci];
+        let num = crate::migrate::chapter_number(c).unwrap_or(f64::MAX);
+        let at = c["dateUpload"].as_i64().unwrap_or(0);
+        (num, at, ci)
+    };
+    chapters
+        .iter()
+        .copied()
+        .filter(|&ci| !read.get(ci).copied().unwrap_or(false))
+        .min_by(|&a, &b| {
+            let (na, da, ia) = key(a);
+            let (nb, db, ib) = key(b);
+            na.total_cmp(&nb).then_with(|| da.cmp(&db)).then_with(|| ib.cmp(&ia))
+        })
+        .or_else(|| {
+            chapters.iter().copied().max_by(|&a, &b| {
+                let (na, da, ia) = key(a);
+                let (nb, db, ib) = key(b);
+                let na = if na == f64::MAX { -1. } else { na };
+                let nb = if nb == f64::MAX { -1. } else { nb };
+                da.cmp(&db).then_with(|| na.total_cmp(&nb)).then_with(|| ib.cmp(&ia))
+            })
+        })
+}
 
 pub struct Resume {
     pub source: Source,
@@ -58,6 +144,8 @@ enum Item {
     Drops(Vec<usize>),
     UpdateRow(usize),
     GroupedDrop(usize),
+    GroupedSubRow(usize, usize),
+    LoadMoreUpdates(usize),
 }
 
 const SCROLL_SETTLE: u8 = 2;
@@ -187,10 +275,10 @@ enum UpdatesView {
 impl UpdatesView {
     fn from_key(s: &str) -> Self {
         match s {
+            "compact" => UpdatesView::Compact,
             "cards" => UpdatesView::Cards,
-            "grouped" => UpdatesView::Grouped,
             "panorama" => UpdatesView::Panorama,
-            _ => UpdatesView::Compact,
+            _ => UpdatesView::Grouped,
         }
     }
 
@@ -399,8 +487,18 @@ struct Drop {
     chapters: Vec<usize>,
 }
 
-type UpdateTarget = (Source, Value, Arc<Vec<Value>>);
+type UpdateTarget = (Source, Value, Arc<Vec<Value>>, bool);
 type SeriesKey = (String, String);
+
+fn load_update_errors(path: &std::path::Path) -> HashMap<SeriesKey, String> {
+    let Ok(bytes) = std::fs::read(path) else {
+        return HashMap::new();
+    };
+    let Ok(entries) = serde_json::from_slice::<Vec<(String, String, String)>>(&bytes) else {
+        return HashMap::new();
+    };
+    entries.into_iter().map(|(s, u, m)| ((s, u), m)).collect()
+}
 
 #[derive(Default)]
 struct UpdateErrors {
@@ -443,15 +541,31 @@ pub struct Library {
     library_len: usize,
     updates: Vec<(usize, usize)>,
     drops: Vec<Drop>,
-    grouped_drops: Vec<(usize, Vec<usize>, i64)>,
+    grouped_drops: Vec<(usize, Vec<usize>, i64, String)>,
+    filtered_drop_chapters: HashMap<usize, Vec<usize>>,
+    day_stats: HashMap<String, (usize, usize, usize)>,
+    expanded_drops: HashSet<String>,
+    updates_limit: usize,
+    updates_total_available: usize,
     updates_filter: UpdatesFilter,
     updates_view: UpdatesView,
-    updates_switch: Segmented,
     updates_view_switch: Segmented,
     drop_w: f32,
     checking: Option<(usize, usize)>,
     cancel_update: Arc<std::sync::atomic::AtomicBool>,
     update_menu_open: bool,
+    locked: bool,
+    launch_checked: bool,
+    last_auto_attempt: Option<Instant>,
+    skipped: Vec<Failing>,
+    skipped_open: bool,
+    skipped_closed: Option<Instant>,
+    smart_skipped: usize,
+    errors_path: std::path::PathBuf,
+    errors_save_rev: Arc<std::sync::atomic::AtomicU64>,
+    errors_save_lock: Arc<std::sync::Mutex<()>>,
+    disk_refresh_all: bool,
+    preserve_updates_scroll: bool,
     filter: Filters,
     filter_or: bool,
     tracker_statuses: Vec<i64>,
@@ -550,6 +664,7 @@ struct ViewKey {
     smart_query_active: String,
     dynamic_cats_key: Vec<(i64, String)>,
     tag_sort_key: String,
+    updates_variant: crate::design::Variant,
 }
 
 impl Item {
@@ -574,7 +689,8 @@ impl Item {
                 .and_then(|&di| lib.drops.get(di))
                 .map(|d| Spot::Card(lib.key_of(d.series))),
             Item::UpdateRow(u_ix) => lib.updates.get(*u_ix).map(|&(si, _)| Spot::Card(lib.key_of(si))),
-            Item::GroupedDrop(gi) => lib.grouped_drops.get(*gi).map(|(si, _, _)| Spot::Card(lib.key_of(*si))),
+            Item::GroupedDrop(gi) => lib.grouped_drops.get(*gi).map(|(si, _, _, _)| Spot::Card(lib.key_of(*si))),
+            Item::GroupedSubRow(gi, _) => lib.grouped_drops.get(*gi).map(|(si, _, _, _)| Spot::Card(lib.key_of(*si))),
             _ => None,
         }
     }
@@ -596,7 +712,11 @@ impl Item {
                 Item::GroupedDrop(gi) => lib
                     .grouped_drops
                     .get(*gi)
-                    .is_some_and(|(si, _, _)| lib.key_of(*si) == *target),
+                    .is_some_and(|(si, _, _, _)| lib.key_of(*si) == *target),
+                Item::GroupedSubRow(gi, _) => lib
+                    .grouped_drops
+                    .get(*gi)
+                    .is_some_and(|(si, _, _, _)| lib.key_of(*si) == *target),
                 _ => false,
             },
         }
@@ -731,11 +851,14 @@ impl Library {
                 }
                 cx.notify();
             }),
-            cx.observe(&registry, |this, _, cx| {
+            cx.observe(&registry, |this, reg, cx| {
                 this.invalidate_downloads();
                 if this.filter.state(Filter::Orphaned) != 0 {
                     this.built_view = None;
                     this.relayout = true;
+                }
+                if reg.read(cx).ready {
+                    this.maybe_launch_check(cx);
                 }
                 cx.notify();
             }),
@@ -874,6 +997,8 @@ impl Library {
                 this.save_view_preset(cx);
             }
         }).detach();
+        let errors_path = store.read(cx).dir().join("update_errors.json");
+        let saved_errors = load_update_errors(&errors_path);
         Library {
             shelves: vec![],
             category: start_on,
@@ -923,16 +1048,32 @@ impl Library {
             updates: vec![],
             drops: vec![],
             grouped_drops: vec![],
+            filtered_drop_chapters: HashMap::new(),
+            day_stats: HashMap::new(),
+            expanded_drops: HashSet::new(),
+            updates_limit: UPDATES,
+            updates_total_available: 0,
             updates_filter: UpdatesFilter::All,
             updates_view,
-            updates_switch: Segmented::new(&["All", "Unread", "Started", "Downloaded", "Bookmarked"], 0),
             updates_view_switch: Segmented::new(&["Compact", "Cards", "Grouped", "Panorama"], updates_view.index()),
             drop_w: 0.,
             checking: None,
             cancel_update: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             update_menu_open: false,
+            locked: false,
+            launch_checked: false,
+            last_auto_attempt: None,
+            skipped: vec![],
+            skipped_open: false,
+            skipped_closed: None,
+            smart_skipped: 0,
+            errors_path,
+            errors_save_rev: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            errors_save_lock: Arc::new(std::sync::Mutex::new(())),
+            disk_refresh_all: false,
+            preserve_updates_scroll: false,
             panels: panels::Panels::default(),
-            errors: UpdateErrors::default(),
+            errors: UpdateErrors { messages: saved_errors, open: false },
             error_rows: Default::default(),
             errors_dirty: true,
             filter,
@@ -1112,7 +1253,7 @@ impl Library {
                 let src = reg.source_or_saved(&s.source, &s.source_name);
                 let title = s.title().to_string();
                 for ch in s.chapters.iter() {
-                    out.push((src.for_chapter(ch), title.clone(), ch.clone()));
+                    out.push((reg.source_for_chapter(&src, ch), title.clone(), ch.clone()));
                 }
             }
             out
@@ -1157,7 +1298,8 @@ impl Library {
                 let title = s.title().to_string();
                 for ch in s.visible().iter() {
                     if store.auto_delete_allowed(&s.source, s.url(), ch, true) {
-                        let src = reg.source_or_saved(&s.source, &s.source_name).for_chapter(ch);
+                        let base = reg.source_or_saved(&s.source, &s.source_name);
+                        let src = reg.source_for_chapter(&base, ch);
                         to_delete.push((src, title.clone(), ch.clone()));
                     }
                 }
@@ -1334,25 +1476,29 @@ impl Library {
             keys.iter()
                 .filter_map(|(src, url)| store.get(src, url))
                 .filter(|s| s.in_library && store.is_visible(crate::store::Area::Library, s, self.show_hidden_cats))
-                .filter_map(|s| {
-                    let source = registry.source(&s.source)?;
+                .flat_map(|s| {
+                    let base = registry.source_or_saved(&s.source, &s.source_name);
                     let list = s.visible();
                     let flags = s.read_flags(&list);
                     let title = s.title().to_string();
-                    Some(
-                        list.into_iter()
-                            .zip(flags)
-                            .filter(|(_, read)| !*read)
-                            .rev()
-                            .map(move |(chapter, _)| crate::downloads::Job {
-                                source: source.clone(),
+                    list.into_iter()
+                        .zip(flags)
+                        .filter(|(_, read)| !*read)
+                        .rev()
+                        .filter_map(move |(chapter, _)| {
+                            let source = registry.source_for_chapter(&base, &chapter);
+                            if !source.installed {
+                                return None;
+                            }
+                            Some(crate::downloads::Job {
+                                source,
                                 title: title.clone(),
                                 manga: s.manga.clone(),
                                 chapter,
-                            }),
-                    )
+                            })
+                        })
+                        .collect::<Vec<_>>()
                 })
-                .flatten()
                 .collect()
         };
         if !jobs.is_empty() {
@@ -1364,7 +1510,7 @@ impl Library {
     fn bulk_update(&mut self, cx: &mut Context<Self>) {
         let keys = self.selected.clone();
         self.clear_bulk(cx);
-        self.check_targets(Some(keys), cx);
+        self.run_check_inner(Some(keys), false, None, true, cx);
     }
 
     fn bulk_migrate(&mut self, cx: &mut Context<Self>) {
@@ -1431,7 +1577,35 @@ impl Library {
         self.save_view(cx);
     }
 
-    pub fn refresh_all(&mut self, cx: &mut Context<Self>) {
+    pub fn set_locked(&mut self, locked: bool, cx: &mut Context<Self>) {
+        self.locked = locked;
+        if !locked {
+            self.maybe_launch_check(cx);
+        }
+    }
+
+    pub fn set_updates_page(&mut self, on: bool) {
+        if self.updates_page && !on {
+            self.updates_limit = UPDATES;
+        }
+        self.updates_page = on;
+    }
+
+    fn maybe_launch_check(&mut self, cx: &mut Context<Self>) {
+        if self.locked || self.launch_checked || !self.registry.read(cx).ready {
+            return;
+        }
+        self.launch_checked = true;
+        if !self.store.read(cx).prefs().launch_check_off && crate::demo().is_none() {
+            self.refresh_scheduled(cx);
+        }
+    }
+
+    pub fn refresh_scheduled(&mut self, cx: &mut Context<Self>) {
+        if self.last_auto_attempt.is_some_and(|t| t.elapsed() < Duration::from_secs(15 * 60)) {
+            return;
+        }
+        self.last_auto_attempt = Some(Instant::now());
         self.run_check(None, true, cx);
     }
 
@@ -1456,7 +1630,7 @@ impl Library {
             .map(|s| (s.source.clone(), s.url().to_string()))
             .collect();
         if !keys.is_empty() {
-            self.check_targets(Some(keys), cx);
+            self.run_check_inner(Some(keys), false, None, true, cx);
         } else {
             cx.notify();
         }
@@ -1563,6 +1737,7 @@ impl Library {
                                 .text_color(rgb(if open { theme::accent_text() } else { theme::muted() })),
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
+                            this.skipped_open = false;
                             this.update_menu_open = !this.update_menu_open;
                             cx.notify();
                         })),
@@ -1583,37 +1758,116 @@ impl Library {
         self.run_check(only, false, cx);
     }
 
+    fn save_update_errors(&self) {
+        let path = self.errors_path.clone();
+        let rev = self.errors_save_rev.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        let rev_arc = self.errors_save_rev.clone();
+        let lock = self.errors_save_lock.clone();
+        let entries: Vec<(String, String, String)> = self
+            .errors
+            .messages
+            .iter()
+            .map(|((s, u), m)| (s.clone(), u.clone(), m.clone()))
+            .collect();
+        crate::store::spawn_bg("save-update-errors", move || {
+            let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            if rev != rev_arc.load(std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+            if entries.is_empty() {
+                let _ = std::fs::remove_file(&path);
+            } else if let Ok(bytes) = serde_json::to_vec(&entries) {
+                let _ = crate::fs_util::atomic_write(&path, &bytes);
+            }
+        });
+    }
+
     fn run_check(&mut self, only: Option<BTreeSet<SeriesKey>>, automatic: bool, cx: &mut Context<Self>) {
+        let respect_pauses = only.is_none();
+        self.run_check_inner(only, automatic, None, respect_pauses, cx);
+    }
+
+    fn retry_skipped(&mut self, failing: Failing, cx: &mut Context<Self>) {
+        let keys: BTreeSet<SeriesKey> = failing
+            .left
+            .iter()
+            .chain(&failing.failed)
+            .map(|u| (failing.id.clone(), u.clone()))
+            .collect();
+        self.run_check_inner(Some(keys), false, Some(failing), true, cx);
+    }
+
+    fn run_check_inner(
+        &mut self,
+        only: Option<BTreeSet<SeriesKey>>,
+        automatic: bool,
+        retry: Option<Failing>,
+        respect_pauses: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.checking.is_some() {
             return;
         }
-        self.errors.begin(only.as_ref());
-        self.errors_dirty = true;
-        cx.notify();
+        self.skipped_open = false;
+        self.update_menu_open = false;
         let today = crate::manga::local_day(now_ms());
         let full = only.is_none();
-        let targets: Vec<UpdateTarget> = {
+        let mut smart_skipped = 0usize;
+        let mut targets: Vec<UpdateTarget> = {
             let registry = self.registry.read(cx);
             let store = self.store.read(cx);
             let base: Vec<&Series> = match &only {
                 Some(keys) => keys.iter().filter_map(|(src, url)| store.get(src, url)).collect(),
                 None => store.all_series().iter().map(Arc::as_ref).collect(),
             };
-            base.into_iter()
-                .filter(|s| s.in_library && s.source != crate::local::SOURCE_ID)
-                .filter(|s| only.is_some() || (store.is_visible(crate::store::Area::Library, s, self.show_hidden_cats) && store.should_update_series(s)))
-                .filter(|s| !automatic || !store.prefs().smart_updates
-                    || forecast::predict_local(
+            let mut out = Vec::new();
+            for s in base {
+                if !s.in_library || s.source == crate::local::SOURCE_ID {
+                    continue;
+                }
+                if only.is_none()
+                    && (!store.is_visible(crate::store::Area::Library, s, self.show_hidden_cats)
+                        || !store.should_update_series(s))
+                {
+                    continue;
+                }
+                if respect_pauses && store.prefs().pauses(s) {
+                    continue;
+                }
+                if automatic
+                    && store.prefs().smart_updates
+                    && forecast::predict_local(
                         store.effective_status(&s.source, s.url(), s.manga["status"].as_i64()),
                         &s.visible(),
                         today,
-                    ).is_none_or(|f| f.due <= today))
-                .map(|s| (registry.source_or_saved(&s.source, &s.source_name), s.manga.clone(), s.chapters.clone()))
-                .collect()
+                    )
+                    .is_some_and(|f| f.due > today)
+                {
+                    smart_skipped += 1;
+                    continue;
+                }
+                let eff_status = store.effective_status(&s.source, s.url(), s.manga["status"].as_i64());
+                let details = !matches!(eff_status, Some(2 | 4 | 5)) && s.stats().caught_up;
+                out.push((registry.source_or_saved(&s.source, &s.source_name), s.manga.clone(), s.chapters.clone(), details));
+            }
+            out
         };
+        self.smart_skipped = if automatic { smart_skipped } else { 0 };
+        if let Some(ref r) = retry {
+            // Try the series that previously failed last so unreached healthy ones finish first.
+            let failed_set: HashSet<&str> = r.failed.iter().map(String::as_str).collect();
+            targets.sort_by_key(|(_, m, _, _)| failed_set.contains(m["url"].as_str().unwrap_or_default()));
+        }
         if targets.is_empty() {
+            if let Some(r) = retry {
+                self.skipped.retain(|f| f.id != r.id);
+            }
+            cx.notify();
             return;
         }
+        self.errors.begin(only.as_ref());
+        self.save_update_errors();
+        self.errors_dirty = true;
         let total = targets.len();
         self.cancel_update.store(false, std::sync::atomic::Ordering::Relaxed);
         let cancel_flag = self.cancel_update.clone();
@@ -1630,6 +1884,8 @@ impl Library {
         let queues: Arc<std::sync::Mutex<std::collections::VecDeque<Vec<UpdateTarget>>>> =
             Arc::new(std::sync::Mutex::new(batches.into()));
         let done_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let reached_any = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let failing_all: Arc<std::sync::Mutex<Vec<Failing>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
         let last_notify = Arc::new(std::sync::Mutex::new(Instant::now()));
         let checked = Arc::new(std::sync::Mutex::new(Vec::new()));
         let workers = queues.lock().unwrap_or_else(|e| e.into_inner()).len().clamp(1, 4);
@@ -1637,9 +1893,8 @@ impl Library {
             let mut tasks = Vec::with_capacity(workers);
             for _ in 0..workers {
                 let (this, queues, done_count, last_notify) = (this.clone(), queues.clone(), done_count.clone(), last_notify.clone());
+                let (reached_any, failing_all, checked, cancel_flag) = (reached_any.clone(), failing_all.clone(), checked.clone(), cancel_flag.clone());
                 let mut cx = cx.clone();
-                let checked = checked.clone();
-                let cancel_flag = cancel_flag.clone();
                 tasks.push(async move {
                     loop {
                         if cancel_flag.load(std::sync::atomic::Ordering::Relaxed) {
@@ -1647,23 +1902,87 @@ impl Library {
                         }
                         let batch = queues.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
                         let Some(batch) = batch else { break };
-                        for (idx_in_batch, (source, manga, existing_chapters)) in batch.into_iter().enumerate() {
+                        for (idx_in_batch, (source, manga, existing_chapters, details)) in batch.into_iter().enumerate() {
                             if cancel_flag.load(std::sync::atomic::Ordering::Relaxed) {
                                 break;
+                            }
+                            let url = manga["url"].as_str().unwrap_or_default().to_string();
+                            // Re-check pause state mid-run in case the user paused this source or category.
+                            let still_wanted = this
+                                .update(&mut cx, |this, cx| {
+                                    let store = this.store.read(cx);
+                                    store.get(&source.id, &url).is_some_and(|s| !respect_pauses || !store.prefs().pauses(s))
+                                })
+                                .unwrap_or(false);
+                            if !still_wanted {
+                                let done = done_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                                let _ = this.update(&mut cx, |this, _| this.checking = Some((done, total)));
+                                continue;
+                            }
+                            let skipped_now = {
+                                let mut f = failing_all.lock().unwrap_or_else(|e| e.into_inner());
+                                Failing::skips(&mut f, &source.id, &url)
+                            };
+                            if skipped_now {
+                                let done = done_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                                let _ = this.update(&mut cx, |this, _| this.checking = Some((done, total)));
+                                continue;
                             }
                             if idx_in_batch > 0 && source.id != crate::local::SOURCE_ID {
                                 cx.background_executor().timer(Duration::from_millis(200)).await;
                             }
+                            let existing_status = manga["status"].as_i64();
                             let result = if source.installed {
-                                source.call(&mut cx, "update", json!({
-                                    "manga": manga, "chapters": existing_chapters.as_slice(), "needsDetails": false
-                                })).await.and_then(|mut v| match v["chapters"].take() {
-                                    Value::Array(chapters) => Ok(chapters),
-                                    _ => Err("Source returned no chapter list".into()),
-                                })
+                                let mut attempt = 0u8;
+                                loop {
+                                    let call_res = source
+                                        .call(
+                                            &mut cx,
+                                            "update",
+                                            json!({
+                                                "manga": manga,
+                                                "chapters": existing_chapters.as_slice(),
+                                                "needsDetails": details
+                                            }),
+                                        )
+                                        .await
+                                        .and_then(|mut v| {
+                                            let site_url = v["siteUrl"].as_str().map(str::to_string);
+                                            let status = v["manga"]["status"]
+                                                .as_i64()
+                                                .filter(|&st| details && st > 0 && Some(st) != existing_status);
+                                            match v["chapters"].take() {
+                                                Value::Array(chapters) => Ok((chapters, site_url, status)),
+                                                _ => Err("Source returned no chapter list".into()),
+                                            }
+                                        });
+                                    match call_res {
+                                        Err(ref e) if attempt < 2 && is_transient_rate_error(e) => {
+                                            let delay_ms = if attempt == 0 { 600 } else { 1500 };
+                                            attempt += 1;
+                                            let mut waited = 0u64;
+                                            while waited < delay_ms {
+                                                if cancel_flag.load(std::sync::atomic::Ordering::Relaxed) {
+                                                    break;
+                                                }
+                                                cx.background_executor().timer(Duration::from_millis(100)).await;
+                                                waited += 100;
+                                            }
+                                            if cancel_flag.load(std::sync::atomic::Ordering::Relaxed) {
+                                                break call_res;
+                                            }
+                                        }
+                                        other => break other,
+                                    }
+                                }
                             } else {
                                 Err("Source unavailable. Install its extension or migrate this series.".into())
                             };
+                            let cancelled_now = cancel_flag.load(std::sync::atomic::Ordering::Relaxed);
+                            if !cancelled_now {
+                                let mut f = failing_all.lock().unwrap_or_else(|e| e.into_inner());
+                                Failing::note(&mut f, &source.id, &source.name, &url, result.as_ref().err().map(String::as_str));
+                            }
                             let done = done_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                             let should_notify = {
                                 let mut prev = last_notify.lock().unwrap_or_else(|e| e.into_inner());
@@ -1674,9 +1993,13 @@ impl Library {
                                     false
                                 }
                             };
-                            if let Ok(chapters) = result {
-                                checked.lock().unwrap_or_else(|e| e.into_inner()).push(LibraryOptions::series_key(&source.id, manga["url"].as_str().unwrap_or_default()));
-                                let unchanged = chapters.len() == existing_chapters.len()
+                            if let Ok((chapters, site_url, new_status)) = result {
+                                reached_any.store(true, std::sync::atomic::Ordering::Relaxed);
+                                checked.lock().unwrap_or_else(|e| e.into_inner()).push(LibraryOptions::series_key(&source.id, &url));
+                                let unchanged = new_status.is_none()
+                                    && site_url.is_none()
+                                    && (!details || manga.get("siteUrl").and_then(Value::as_str).is_none())
+                                    && chapters.len() == existing_chapters.len()
                                     && chapters.iter().zip(existing_chapters.iter()).all(|(a, b)| {
                                         a["url"] == b["url"] && a["name"] == b["name"] && a["dateUpload"] == b["dateUpload"]
                                     });
@@ -1687,29 +2010,36 @@ impl Library {
                                     }
                                     if !unchanged {
                                         let new = this.store.update(cx, |store, cx| {
-                                            if store.get(&source.id, manga["url"].as_str().unwrap_or_default()).is_none() {
+                                            if store.get(&source.id, &url).is_none() {
                                                 return vec![];
                                             }
-                                            let auto = store.prefs().auto_download;
+                                            let site_opt = if details {
+                                                site_url.as_deref()
+                                            } else {
+                                                site_url.as_deref().or_else(|| manga["siteUrl"].as_str())
+                                            };
+                                            store.follow_rename(&source.id, &url, site_opt, &chapters, cx);
+                                            let auto = store.get(&source.id, &url).is_some_and(|s| store.prefs().downloads(s));
                                             store.update(&source.id, &source.name, &manga, cx, |s| {
-                                                let known: HashSet<(String, String)> = s
+                                                if let Some(st) = new_status {
+                                                    s.manga["status"] = json!(st);
+                                                }
+                                                let known: HashSet<String> = s
                                                     .chapters
                                                     .iter()
-                                                    .filter_map(|c| {
-                                                        let u = c["url"].as_str()?;
-                                                        let src = c["_sourceId"].as_str().filter(|x| !x.is_empty()).unwrap_or(&source.id);
-                                                        Some((src.to_string(), u.to_string()))
+                                                    .filter(|c| {
+                                                        c["_sourceId"]
+                                                            .as_str()
+                                                            .is_none_or(|x| x.is_empty() || x == source.id)
                                                     })
+                                                    .filter_map(|c| c["url"].as_str().map(str::to_string))
                                                     .collect();
-                                                let fresh = if auto && s.in_library && !known.is_empty() {
+                                                let mut fresh: Vec<(usize, Value)> = if auto && s.in_library && !known.is_empty() {
                                                     chapters
                                                         .iter()
-                                                        .filter(|c| {
-                                                            c["url"].as_str().is_some_and(|u| {
-                                                                !known.contains(&(source.id.clone(), u.to_string()))
-                                                            })
-                                                        })
-                                                        .cloned()
+                                                        .enumerate()
+                                                        .filter(|(_, c)| c["url"].as_str().is_some_and(|u| !known.contains(u)))
+                                                        .map(|(ix, c)| (ix, c.clone()))
                                                         .collect()
                                                 } else {
                                                     vec![]
@@ -1719,32 +2049,60 @@ impl Library {
                                                 if fresh.is_empty() {
                                                     return vec![];
                                                 }
+                                                fresh.sort_by(|(ia, a), (ib, b)| {
+                                                    let da = a["dateUpload"].as_i64().unwrap_or(0);
+                                                    let db = b["dateUpload"].as_i64().unwrap_or(0);
+                                                    let na = crate::migrate::chapter_number(a).unwrap_or(-1.);
+                                                    let nb = crate::migrate::chapter_number(b).unwrap_or(-1.);
+                                                    db.cmp(&da)
+                                                        .then_with(|| nb.total_cmp(&na))
+                                                        .then_with(|| ia.cmp(ib))
+                                                });
                                                 let visible = s.visible();
-                                                fresh
+                                                let mut picked: Vec<Value> = fresh
                                                     .into_iter()
+                                                    .map(|(_, c)| c)
                                                     .filter(|c: &Value| {
+                                                        let c_scan = crate::store::scanlator(c);
                                                         visible.iter().any(|v| {
                                                             v["url"] == c["url"]
+                                                                && crate::store::scanlator(v) == c_scan
                                                                 && v["_sourceId"].as_str().filter(|x| !x.is_empty()).unwrap_or(&source.id) == source.id
                                                         })
                                                     })
-                                                    .rev()
-                                                    .collect::<Vec<Value>>()
+                                                    .take(AUTO_DL_CAP)
+                                                    .collect();
+                                                picked.reverse();
+                                                picked
                                             })
                                         });
                                         if !new.is_empty() {
                                             let title = manga["title"].as_str().unwrap_or_default().to_string();
-                                            let jobs = new.into_iter().map(|chapter| crate::downloads::Job { source: source.clone(), title: title.clone(), manga: manga.clone(), chapter }).collect();
-                                            crate::downloads::get(cx).update(cx, |d, cx| d.enqueue(jobs, cx));
+                                            let reg = this.registry.read(cx);
+                                            let jobs: Vec<_> = new
+                                                .into_iter()
+                                                .filter_map(|chapter| {
+                                                    let ch_src = reg.source_for_chapter(&source, &chapter);
+                                                    ch_src.installed.then(|| crate::downloads::Job {
+                                                        source: ch_src,
+                                                        title: title.clone(),
+                                                        manga: manga.clone(),
+                                                        chapter,
+                                                    })
+                                                })
+                                                .collect();
+                                            if !jobs.is_empty() {
+                                                crate::downloads::get(cx).update(cx, |d, cx| d.enqueue(jobs, cx));
+                                            }
                                         }
                                     }
                                 });
                             } else if let Err(message) = result {
                                 let _ = this.update(&mut cx, |this, cx| {
                                     this.checking = Some((done, total));
-                                    let url = manga["url"].as_str().unwrap_or_default();
-                                    if this.store.read(cx).in_library(&source.id, url) {
-                                        this.errors.messages.insert((source.id, url.into()), message.chars().take(512).collect());
+                                    if !cancelled_now && this.store.read(cx).in_library(&source.id, &url) {
+                                        this.errors.messages.insert((source.id, url), message.chars().take(512).collect());
+                                        this.save_update_errors();
                                         this.errors_dirty = true;
                                     }
                                     if should_notify {
@@ -1760,10 +2118,29 @@ impl Library {
             let _ = this.update(cx, |this, cx| {
                 let keys = std::mem::take(&mut *checked.lock().unwrap_or_else(|e| e.into_inner()));
                 let cancelled = cancel_flag.load(std::sync::atomic::Ordering::Relaxed);
+                let reached = reached_any.load(std::sync::atomic::Ordering::Relaxed);
+                let mut failing = std::mem::take(&mut *failing_all.lock().unwrap_or_else(|e| e.into_inner()));
+                failing.retain(|f| f.run >= TRIES);
+                match &retry {
+                    Some(r) => {
+                        this.skipped.retain(|f| f.id != r.id);
+                        if !cancelled && reached {
+                            this.skipped.extend(failing);
+                        }
+                    }
+                    // If nothing was reached at all, the device is offline rather than every source being broken.
+                    None if full && !cancelled => {
+                        this.skipped = if reached { failing } else { vec![] };
+                    }
+                    None => {}
+                }
                 let now = now_ms();
-                if !keys.is_empty() {
+                if !keys.is_empty() || (full && !cancelled && reached) {
                     this.store.update(cx, |store, cx| store.edit_prefs(cx, |p| {
-                        if full && !cancelled { p.library_options.updated_at = now }
+                        if full && !cancelled && reached {
+                            p.library_options.updated_at = now;
+                            p.last_library_update = now;
+                        }
                         for key in keys {
                             p.library_options.times.entry(key).or_default().checked = now;
                         }
@@ -1775,6 +2152,120 @@ impl Library {
             });
         })
         .detach();
+    }
+
+    fn skipped_note(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.checking.is_some() {
+            return None;
+        }
+        let store = self.store.read(cx);
+        let area = if self.updates_page { crate::store::Area::Updates } else { crate::store::Area::Library };
+        let shown: Vec<Failing> = self
+            .skipped
+            .iter()
+            .filter(|f| !store.prefs().paused_sources.contains(&f.id) && !store.hides(area, &f.id))
+            .cloned()
+            .collect();
+        if shown.is_empty() {
+            return None;
+        }
+        let open = self.skipped_open;
+        let lbl = if shown.len() == 1 {
+            "1 skipped".to_string()
+        } else {
+            format!("{} skipped", shown.len())
+        };
+        let rows: Vec<_> = shown
+            .into_iter()
+            .enumerate()
+            .map(|(i, f)| {
+                let (id, name, error, left) = (f.id.clone(), f.name.clone(), f.error.clone(), f.left.len());
+                let f_retry = f.clone();
+                let r_row = crate::design::resolved();
+                div()
+                    .px(u(14.))
+                    .py(u(12.))
+                    .when(i > 0, |d| d.border_t_1().border_color(rgb(theme::rule())))
+                    .flex()
+                    .flex_col()
+                    .gap(u(6.))
+                    .child(div().text_size(u(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).child(format!("{name} was skipped")))
+                    .child(div().text_size(u(12.)).text_color(rgb(theme::muted())).child(if left == 0 {
+                        "Failed 3 times in a row. Stopped checking this source.".to_string()
+                    } else {
+                        format!("Failed 3 times in a row. {left} series weren't checked.")
+                    }))
+                    .child(
+                        div()
+                            .px(u(8.))
+                            .py(u(6.))
+                            .rounded(u(r_row.radii.btn))
+                            .bg(rgb(theme::bg()))
+                            .font_family(crate::fonts::mono())
+                            .text_size(u(11.))
+                            .text_color(rgb(theme::danger_text()))
+                            .child(error),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(u(6.))
+                            .child(
+                                crate::ui::action_button_compact(("skip-retry", i), "Try again", crate::ui::ButtonTone::Primary)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.skipped_open = false;
+                                        this.retry_skipped(f_retry.clone(), cx);
+                                    })),
+                            )
+                            .child(
+                                crate::ui::action_button_compact(("skip-pause", i), format!("Pause {name}"), crate::ui::ButtonTone::Secondary)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.skipped_open = false;
+                                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| crate::store::flip(&mut p.paused_sources, id.clone())));
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+            })
+            .collect();
+        let panel = open.then(|| {
+            let r_sk = crate::design::resolved();
+            let box_el = crate::ui::apply_overlay_rim_stateful(
+                div()
+                    .id("skipped-menu")
+                    .w(u(320.))
+                    .max_h(u(380.))
+                    .overflow_y_scroll()
+                    .rounded(u(r_sk.radii.ctrl))
+                    .bg(rgb(theme::surface()))
+                    .shadow_lg()
+                    .occlude(),
+                &r_sk,
+            )
+            .children(rows)
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.skipped_open = false;
+                this.skipped_closed = Some(Instant::now());
+                cx.notify();
+            }));
+            gpui::deferred(gpui::anchored().anchor(gpui::Anchor::TopRight).snap_to_window_with_margin(u(8.)).child(box_el)).with_priority(3)
+        });
+        Some(
+            div()
+                .relative()
+                .child(
+                    crate::ui::action_button_compact("skipped-btn", lbl, crate::ui::ButtonTone::Danger)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let just_closed = this.skipped_closed.is_some_and(|t| t.elapsed() < Duration::from_millis(300));
+                            this.update_menu_open = false;
+                            this.skipped_open = !this.skipped_open && !just_closed;
+                            cx.notify();
+                        })),
+                )
+                .children(panel.map(|p| div().absolute().right_0().top(u(34.)).child(p)))
+                .into_any_element(),
+        )
     }
 
     fn resume(&mut self, ix: usize, chapter: Option<usize>, cx: &mut Context<Self>) {
@@ -1857,6 +2348,7 @@ impl Library {
         self.display_open = false;
         self.filter_open = false;
         self.update_menu_open = false;
+        self.skipped_open = false;
         self.bulk_cat_open = false;
         self.ac_matches.clear();
         self.ac_index = 0;
@@ -1899,11 +2391,12 @@ impl Library {
             cx.notify();
             return true;
         }
-        if self.sort_open || self.display_open || self.filter_open || self.update_menu_open || self.bulk_cat_open {
+        if self.sort_open || self.display_open || self.filter_open || self.update_menu_open || self.skipped_open || self.bulk_cat_open {
             self.sort_open = false;
             self.display_open = false;
             self.filter_open = false;
             self.update_menu_open = false;
+            self.skipped_open = false;
             self.bulk_cat_open = false;
             cx.notify();
             return true;
@@ -2354,6 +2847,7 @@ impl Library {
                 })))
                 .child(crate::ui::action_button_compact(("clear-update", i), "Clear", crate::ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
                     this.errors.messages.remove(&this.key_of(i));
+                    this.save_update_errors();
                     this.errors_dirty = true;
                     cx.notify();
                 }))))
@@ -2384,6 +2878,7 @@ impl Library {
                     })))
                 .child(crate::ui::action_button_compact("clear-errors", "Clear all", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                     this.errors.messages.clear();
+                    this.save_update_errors();
                     this.errors_dirty = true;
                     cx.notify();
                 })))))
@@ -2447,19 +2942,27 @@ impl Library {
                 if self.updates_page {
                     let note = match self.checking {
                         Some((done, total)) => format!("CHECKING {done}/{total}"),
+                        None if self.smart_skipped > 0 => {
+                            format!("{} NEW · {} UNREAD · {} smart-skipped", self.library_new_total, self.fresh_total, self.smart_skipped)
+                        }
                         None => format!("{} NEW · {} UNREAD", self.library_new_total, self.fresh_total),
                     };
                     let p = self.store.read(cx).prefs();
-                    let last = p.library_options.updated_at;
+                    let last = p.library_options.updated_at.max(p.last_library_update);
                     let count = self.today_count;
                     let when = if last > 0 { ago(last, now_ms()) } else { "never".into() };
                     let note = format!("{note} · Library last updated {when}");
                     let exclude = !p.show_excluded_updates;
                     let mut actions = vec![self.upcoming(cx).into_any_element()];
+                    if let Some(sk) = self.skipped_note(cx) {
+                        actions.push(sk);
+                    }
                     if !self.error_rows.is_empty() {
                         actions.push(
-                            crate::ui::action_button("update-errors", format!("Errors · {}", self.error_rows.len()), crate::ui::ButtonTone::Primary)
+                            crate::ui::action_button("update-errors", format!("Errors · {}", self.error_rows.len()), crate::ui::ButtonTone::Danger)
                                 .on_click(cx.listener(|this, _, _, cx| {
+                                    this.skipped_open = false;
+                                    this.update_menu_open = false;
                                     this.errors.open = true;
                                     cx.notify();
                                 }))
@@ -2467,6 +2970,10 @@ impl Library {
                         );
                     }
                     actions.push(self.update_picker(cx).into_any_element());
+                    let progress_bar = self.checking.map(|(done, total)| {
+                        let frac = if total == 0 { 0. } else { (done as f32 / total as f32).min(1.) };
+                        crate::ui::progress_bar(frac, theme::accent())
+                    });
                     return div()
                         .px(u(PAD))
                         .pt(u(crate::ui::TOP_PAD))
@@ -2480,6 +2987,7 @@ impl Library {
                             Some(note.into()),
                             actions,
                         ))
+                        .children(progress_bar)
                         .child(
                             div()
                                 .flex()
@@ -2507,9 +3015,8 @@ impl Library {
                                             (UpdatesFilter::Started, "Started"),
                                             (UpdatesFilter::Downloaded, "Downloaded"),
                                             (UpdatesFilter::Bookmarked, "Bookmarked"),
-                                        ].into_iter().enumerate().map(|(i, (f, label))| {
+                                        ].into_iter().map(|(f, label)| {
                                             crate::ui::filter_chip(SharedString::from(format!("upd-f-{label}")), label, self.updates_filter == f).on_click(cx.listener(move |this, _, _, cx| {
-                                                this.updates_switch.pick(i);
                                                 this.updates_filter = f;
                                                 this.relayout = true;
                                                 cx.notify();
@@ -2520,8 +3027,8 @@ impl Library {
                                 .child(
                                     crate::ui::toggle_switch("exclude-groups", exclude, Some("Filter excluded scanlators".into()))
                                         .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.preserve_updates_scroll = true;
                                             this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.show_excluded_updates = exclude));
-                                            this.relayout = true;
                                             cx.notify();
                                         })),
                                 ),
@@ -2648,10 +3155,15 @@ impl Library {
                         .into_any_element(),
                     );
                 }
+                if let Some(sk) = self.skipped_note(cx) {
+                    actions.push(sk);
+                }
                 if !self.error_rows.is_empty() {
                     actions.push(
                         crate::ui::action_button("lib-errors", format!("Errors · {}", self.error_rows.len()), crate::ui::ButtonTone::Danger)
                             .on_click(cx.listener(|this, _, _, cx| {
+                                this.skipped_open = false;
+                                this.update_menu_open = false;
                                 this.errors.open = true;
                                 cx.notify();
                             }))
@@ -2659,15 +3171,23 @@ impl Library {
                     );
                 }
                 actions.push(self.refresh_button("lib-refresh", cx).into_any_element());
+                let lib_progress = self.checking.map(|(done, total)| {
+                    let frac = if total == 0 { 0. } else { (done as f32 / total as f32).min(1.) };
+                    crate::ui::progress_bar(frac, theme::accent())
+                });
                 div()
                     .px(u(PAD))
                     .pt(u(crate::ui::TOP_PAD))
+                    .flex()
+                    .flex_col()
+                    .gap(u(8.))
                     .child(crate::ui::page_header_bar(
                         "Library",
                         (new > 0).then(|| (format!("{new} {badge_word}").into(), crate::ui::StatusTone::Accent)),
                         Some(note.into()),
                         actions,
                     ))
+                    .children(lib_progress)
                     .into_any_element()
             }
             Some(Item::Shelf) => self.shelf(cx),
@@ -2719,39 +3239,42 @@ impl Library {
                 div().h(self.tall).flex().gap(u(GAP)).px(u(PAD)).pt(u(pt)).children(cards).into_any_element()
             }
             Some(Item::Day(i)) => {
-                let day = crate::manga::local_day(self.drops[i].at);
-                let today = crate::manga::local_day(now_ms());
-                let label = if day == today {
-                    "TODAY".to_string()
-                } else if day == today - 1 {
-                    "YESTERDAY".to_string()
-                } else {
-                    day_label(self.drops[i].at)
-                };
-                div()
-                    .px(u(PAD))
-                    .pt(u(28.))
-                    .pb(u(10.))
-                    .font_family(crate::fonts::mono())
-                    .text_size(u(11.))
-                    .text_color(rgb(theme::faint()))
-                    .child(label)
-                    .into_any_element()
+                let d = &self.drops[i];
+                let (series_n, total_n, unread_n) = self.day_stats.get(&d.day).copied().unwrap_or((1, d.chapters.len(), d.chapters.len()));
+                self.updates_day_header(d.at, series_n, total_n, unread_n, false)
             }
             Some(Item::Drops(indices)) => {
                 let w = self.drop_w;
                 let pano = self.updates_view == UpdatesView::Panorama;
+                let row_h = if pano { (w * 0.56).clamp(130., 210.) + 56. } else { 158. };
                 let cards: Vec<AnyElement> = indices
                     .into_iter()
                     .map(|i| {
                         let card = if pano { self.panorama_drop_card(i, w, cx) } else { self.drop_card(i, cx) };
-                        div().w(u(w)).flex_none().child(card).into_any_element()
+                        div().w(u(w)).h(u(row_h)).flex_none().child(card).into_any_element()
                     })
                     .collect();
                 div().w_full().px(u(PAD)).pb(u(12.)).flex().gap(u(12.)).children(cards).into_any_element()
             }
             Some(Item::UpdateRow(u_ix)) => self.update_row(u_ix, cx),
             Some(Item::GroupedDrop(di)) => self.grouped_drop_row(di, cx),
+            Some(Item::GroupedSubRow(gi, ci)) => self.grouped_sub_row(gi, ci, cx),
+            Some(Item::LoadMoreUpdates(rem)) => div()
+                .w_full()
+                .px(u(PAD))
+                .py(u(18.))
+                .flex()
+                .justify_center()
+                .child(
+                    crate::ui::action_button("upd-load-more", format!("Load older updates ({rem} more)"), crate::ui::ButtonTone::Secondary)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.updates_limit = this.updates_limit.saturating_add(UPDATES);
+                            this.preserve_updates_scroll = true;
+                            this.built_data = None;
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
             None => div().into_any_element(),
         }
     }
@@ -3900,6 +4423,8 @@ impl Library {
     }
 
     fn line(&mut self, row: usize, cx: &mut Context<Self>) -> AnyElement {
+        // Keep the first row cover aligned vertically with the grid (upstream 3ffe2b3).
+        let above = if row == 0 { 16. } else { 0. };
         let i = self.shown[row];
         let image = self.cover_of(i, cx);
         let badge_on = self.store.read(cx).prefs().download_badge;
@@ -3998,7 +4523,7 @@ impl Library {
                     this.open(i, cx);
                 }
             }));
-        div().w_full().px(u(PAD)).child(row).into_any_element()
+        div().w_full().px(u(PAD)).pt(u(above)).child(row).into_any_element()
     }
 
     fn count_of(&self, i: usize, cx: &App) -> (usize, &'static str) {
@@ -4012,24 +4537,48 @@ impl Library {
     pub fn invalidate_downloads(&mut self) {
         self.disk_scan = None;
         self.disk_dirty = true;
+        self.disk_refresh_all = false;
         self.on_disk.clear();
         self.built_view = None;
+    }
+
+    fn refresh_downloads(&mut self) {
+        self.disk_scan = None;
+        self.disk_dirty = true;
+        self.disk_refresh_all = true;
     }
 
     fn scan_downloads(&mut self, cx: &mut Context<Self>) {
         if !self.disk_dirty || self.disk_scan.is_some() { return }
         let needed = if self.updates_page {
-            self.updates_filter == UpdatesFilter::Downloaded
+            true
         } else {
             self.dupes_open || self.filter.state(Filter::Downloaded) != 0 || self.store.read(cx).prefs().download_badge
         };
         if !needed { return }
         self.disk_dirty = false;
+        let full_rescan = std::mem::take(&mut self.disk_refresh_all);
         let registry = self.registry.read(cx);
-        let pending: Vec<_> = self.series[..self.library_len].iter().filter_map(|s| {
-            let key = (s.source.clone(), s.title().to_owned());
-            (!self.on_disk.contains_key(&key)).then(|| (key, registry.source_or_saved(&s.source, &s.source_name)))
-        }).collect();
+        let mut seen_keys: HashSet<(String, String)> = HashSet::new();
+        let mut pending: Vec<((String, String), Source)> = Vec::new();
+        for s in &self.series[..self.library_len] {
+            let title = s.title().to_owned();
+            let primary_key = (s.source.clone(), title.clone());
+            if seen_keys.insert(primary_key.clone()) && (full_rescan || !self.on_disk.contains_key(&primary_key)) {
+                pending.push((primary_key, registry.source_or_saved(&s.source, &s.source_name)));
+            }
+            if self.updates_page {
+                for ch in s.chapters.iter() {
+                    if let Some(src_id) = ch["_sourceId"].as_str().filter(|id| !id.is_empty() && *id != s.source) {
+                        let key = (src_id.to_owned(), title.clone());
+                        if seen_keys.insert(key.clone()) && (full_rescan || !self.on_disk.contains_key(&key)) {
+                            let src_name = ch["_sourceName"].as_str().unwrap_or(&s.source_name);
+                            pending.push((key, registry.source_or_saved(src_id, src_name)));
+                        }
+                    }
+                }
+            }
+        }
         if pending.is_empty() { return }
         self.disk_scan = Some(cx.spawn(async move |this, cx| {
             let entries = cx.background_executor().spawn(async move {
@@ -4039,10 +4588,25 @@ impl Library {
                 }).collect::<Vec<_>>()
             }).await;
             let _ = this.update(cx, |this, cx| {
-                this.on_disk.extend(entries);
+                if full_rescan {
+                    this.on_disk = entries.into_iter().collect();
+                } else {
+                    this.on_disk.extend(entries);
+                }
                 this.disk_scan = None;
-                this.built_view = None;
-                this.relayout = true;
+                let affects_filter = if this.updates_page {
+                    this.updates_filter == UpdatesFilter::Downloaded
+                } else {
+                    this.filter.state(Filter::Downloaded) != 0
+                };
+                if affects_filter {
+                    this.built_view = None;
+                    if this.updates_page {
+                        this.preserve_updates_scroll = true;
+                    } else {
+                        this.relayout = true;
+                    }
+                }
                 cx.notify();
             });
         }));
@@ -4054,8 +4618,10 @@ impl Library {
     }
 
     fn on_disk(&self, s: &Series, ci: usize) -> bool {
-        self.on_disk.get(&(s.source.clone(), s.title().into()))
-            .is_some_and(|files| files.contains(&crate::downloads::chapter_name(&s.chapters[ci])))
+        let ch = &s.chapters[ci];
+        let src_id = ch["_sourceId"].as_str().filter(|x| !x.is_empty()).unwrap_or(&s.source);
+        self.on_disk.get(&(src_id.to_owned(), s.title().into()))
+            .is_some_and(|files| files.contains(&crate::downloads::chapter_name(ch)))
     }
 
     fn source_badge(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -4417,10 +4983,50 @@ impl Library {
         });
     }
 
+    fn updates_day_header(&self, at: i64, series_n: usize, total_n: usize, unread_n: usize, sticky: bool) -> AnyElement {
+        let day = crate::manga::local_day(at);
+        let today = crate::manga::local_day(now_ms());
+        let label = if day == today {
+            "TODAY".to_string()
+        } else if day == today - 1 {
+            "YESTERDAY".to_string()
+        } else {
+            day_label(at)
+        };
+        let count_txt = if unread_n > 0 {
+            format!("{unread_n} new {}", if unread_n == 1 { "chapter" } else { "chapters" })
+        } else {
+            format!("{total_n} {}", if total_n == 1 { "chapter" } else { "chapters" })
+        };
+        div()
+            .w_full()
+            .px(u(PAD))
+            .when(!sticky, |d| d.pt(u(22.)).pb(u(8.)))
+            .when(sticky, |d| {
+                d.h(u(34.))
+                    .bg(rgb(theme::bg()))
+                    .border_b_1()
+                    .border_color(rgb(theme::rule()))
+                    .occlude()
+            })
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(u(10.))
+            .font_family(crate::fonts::mono())
+            .text_size(u(11.))
+            .child(div().min_w_0().truncate().text_color(rgb(theme::muted())).child(format!("{label} · {series_n} SERIES")))
+            .child(div().flex_none().text_color(rgb(theme::faint())).child(count_txt))
+            .into_any_element()
+    }
+
     fn update_row(&mut self, u_ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let (si, ci) = self.updates[u_ix];
-        let image = self.cover_of(si, cx);
+        let r = crate::design::resolved();
+        let dense = r.families.updates == crate::design::Variant::C && self.updates_view == UpdatesView::Compact;
+        let image = (!dense).then(|| self.cover_of(si, cx)).flatten();
         let s = &self.series[si];
+        let saved = self.on_disk(s, ci);
         let read = self.read_flags[&si][ci];
         let ch = &s.chapters[ci];
         let ch_name = ch["name"].as_str().unwrap_or("Chapter").to_string();
@@ -4428,9 +5034,42 @@ impl Library {
         let when = ch["dateUpload"].as_i64().filter(|d| *d > 0).map(|d| ago(d, now_ms())).unwrap_or_default();
         let title = self.store.read(cx).display_title(&s.source, s.url(), s.title()).to_string();
         let source_name = s.source_name.clone();
-        let source_installed = self.registry.read(cx).source(&s.source).is_some();
-        let r = crate::design::resolved();
-        let rail = if read { crate::ui::RowRail::None } else { crate::ui::RowRail::Unread };
+        let ch_installed = {
+            let reg = self.registry.read(cx);
+            let base = reg.source_or_saved(&s.source, &s.source_name);
+            reg.source_for_chapter(&base, ch).installed
+        };
+        let rail = if read {
+            crate::ui::RowRail::None
+        } else if saved {
+            crate::ui::RowRail::Saved
+        } else {
+            crate::ui::RowRail::Unread
+        };
+        let dl_or_saved = if saved {
+            crate::ui::status_pill("Saved", crate::ui::StatusTone::Ok).into_any_element()
+        } else if ch_installed {
+            crate::ui::action_button_compact(SharedString::from(format!("upd-dl-{u_ix}")), "DL", crate::ui::ButtonTone::Secondary)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    let s = &this.series[si];
+                    let ch = s.chapters[ci].clone();
+                    let source = {
+                        let reg = this.registry.read(cx);
+                        let base = reg.source_or_saved(&s.source, &s.source_name);
+                        reg.source_for_chapter(&base, &ch)
+                    };
+                    if !source.installed {
+                        return;
+                    }
+                    let job = crate::downloads::Job { source, title: s.title().to_string(), manga: s.manga.clone(), chapter: ch };
+                    crate::downloads::get(cx).update(cx, |d, cx| d.enqueue(vec![job], cx));
+                }))
+                .into_any_element()
+        } else {
+            div().into_any_element()
+        };
+        let row_h = if dense { r.row_height_px.max(30.) } else { 48. };
         div()
             .w_full()
             .px(u(PAD))
@@ -4438,11 +5077,11 @@ impl Library {
                 crate::ui::apply_row_rail(
                     div()
                         .id(("upd-row", u_ix))
-                        .h(u(48.))
+                        .h(u(row_h))
                         .px(u(10.))
                         .flex()
                         .items_center()
-                        .gap(u(12.))
+                        .gap(u(if dense { 10. } else { 12. }))
                         .border_b_1()
                         .border_color(rgb(theme::rule()))
                         .when(read, |d| d.opacity(0.55))
@@ -4452,12 +5091,12 @@ impl Library {
                     &r,
                 )
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(si, ev.position, cx)))
-                    .child(div().flex_none().size(u(6.)).rounded(u(r.radii.pill)).bg(rgb(if read { theme::line() } else { theme::accent() })))
-                    .child(div().flex_none().child(cover(image, "", 28., 40., 0)))
-                    .child(div().w(u(220.)).flex_none().truncate().text_size(u(13.5)).font_weight(FontWeight::SEMIBOLD).child(title))
-                    .child(div().flex_1().min_w_0().truncate().text_size(u(13.)).text_color(rgb(theme::body())).child(ch_name))
-                    .child(div().w(u(120.)).flex_none().truncate().text_size(u(12.)).text_color(rgb(theme::faint())).child(source_name))
-                    .child(div().w(u(84.)).flex_none().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child(when))
+                    .child(div().flex_none().size(u(6.)).rounded(u(r.radii.pill)).bg(rgb(if read { theme::line() } else if saved { theme::success() } else { theme::accent() })))
+                    .when(!dense, |d| d.child(div().flex_none().child(cover(image, "", 28., 40., 0))))
+                    .child(div().w(u(if dense { 200. } else { 220. })).flex_none().truncate().text_size(u(if dense { 12.5 } else { 13.5 })).font_weight(FontWeight::SEMIBOLD).child(title))
+                    .child(div().flex_1().min_w_0().truncate().text_size(u(if dense { 12. } else { 13. })).text_color(rgb(theme::body())).child(ch_name))
+                    .child(div().w(u(110.)).flex_none().truncate().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child(source_name))
+                    .child(div().w(u(78.)).flex_none().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child(when))
                     .when(!read, |d| {
                         let ch_val = ch_val.clone();
                         d.child(crate::ui::action_button_compact(SharedString::from(format!("upd-mk-{u_ix}")), "Read", crate::ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
@@ -4467,43 +5106,65 @@ impl Library {
                             this.mark_update(&src, &sname, &manga, std::slice::from_ref(&ch_val), cx);
                         })))
                     })
-                    .when(source_installed, |d| {
-                        d.child(crate::ui::action_button_compact(SharedString::from(format!("upd-dl-{u_ix}")), "↓", crate::ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            let s = &this.series[si];
-                            let Some(source) = this.registry.read(cx).source(&s.source) else { return };
-                            let job = crate::downloads::Job { source, title: s.title().to_string(), manga: s.manga.clone(), chapter: s.chapters[ci].clone() };
-                            crate::downloads::get(cx).update(cx, |d, cx| d.enqueue(vec![job], cx));
-                        })))
-                    })
+                    .child(dl_or_saved)
                     .on_click(cx.listener(move |this, _, _, cx| this.resume(si, Some(ci), cx))),
             )
             .into_any_element()
     }
 
     fn grouped_drop_row(&mut self, gi: usize, cx: &mut Context<Self>) -> AnyElement {
-        let (si, chapters, latest_at) = self.grouped_drops[gi].clone();
-        let image = self.cover_of(si, cx);
+        let (si, chapters, latest_at, day_key) = self.grouped_drops[gi].clone();
+        let r = crate::design::resolved();
+        let dense = r.families.updates == crate::design::Variant::C && self.updates_view == UpdatesView::Grouped;
+        let image = (!dense).then(|| self.cover_of(si, cx)).flatten();
         let s = &self.series[si];
         let read = &self.read_flags[&si];
         let fresh: Vec<usize> = chapters.iter().copied().filter(|&ci| !read[ci]).collect();
-        let latest = chapters.iter().copied().max_by_key(|&ci| s.chapters[ci]["dateUpload"].as_i64().unwrap_or(0));
-        let latest_name = latest.and_then(|ci| s.chapters[ci]["name"].as_str()).unwrap_or("Chapter").to_string();
+        let open_ci = drop_open_target(s, &chapters, read);
+        let subtitle_ch = open_ci
+            .and_then(|ci| s.chapters[ci]["name"].as_str())
+            .or_else(|| {
+                chapters
+                    .iter()
+                    .copied()
+                    .max_by_key(|&ci| s.chapters[ci]["dateUpload"].as_i64().unwrap_or(0))
+                    .and_then(|ci| s.chapters[ci]["name"].as_str())
+            })
+            .unwrap_or("Chapter")
+            .to_string();
         let title = self.store.read(cx).display_title(&s.source, s.url(), s.title()).to_string();
         let source_name = s.source_name.clone();
-        let date_str = if latest_at > 0 { day_label(latest_at) } else { String::new() };
-        let sub = if date_str.is_empty() {
-            format!("Latest: {latest_name} · {source_name}")
+        let when = if latest_at > 0 { ago(latest_at, now_ms()) } else { String::new() };
+        let sub = if when.is_empty() {
+            format!("{subtitle_ch} · {source_name}")
         } else {
-            format!("Latest: {latest_name} · {source_name} · {date_str}")
+            format!("{subtitle_ch} · {source_name} · {when}")
         };
         let total = chapters.len();
         let fresh_n = fresh.len();
+        let all_saved = !chapters.is_empty() && chapters.iter().all(|&ci| self.on_disk(s, ci));
+        let any_installable = {
+            let reg = self.registry.read(cx);
+            let base_src = reg.source_or_saved(&s.source, &s.source_name);
+            chapters.iter().any(|&ci| reg.source_for_chapter(&base_src, &s.chapters[ci]).installed)
+        };
+        let exp_key = if day_key.is_empty() {
+            format!("{}\u{1}{}", s.source, s.url())
+        } else {
+            format!("{}\u{1}{}\u{1}{day_key}", s.source, s.url())
+        };
+        let expanded = self.expanded_drops.contains(&exp_key);
         let dl_chapters = chapters.clone();
         let mark_chapters = fresh.clone();
-        let source_installed = self.registry.read(cx).source(&s.source).is_some();
-        let r = crate::design::resolved();
-        let rail = if fresh_n > 0 { crate::ui::RowRail::Unread } else { crate::ui::RowRail::None };
+        let rail = if fresh_n > 0 {
+            crate::ui::RowRail::Unread
+        } else if all_saved {
+            crate::ui::RowRail::Saved
+        } else {
+            crate::ui::RowRail::None
+        };
+        let dl_label = if total > 1 { "DL all" } else { "DL" };
+        let row_h = if dense { r.row_height_px.max(40.) } else { 62. };
         div()
             .w_full()
             .px(u(PAD))
@@ -4511,85 +5172,210 @@ impl Library {
                 crate::ui::apply_row_rail(
                     div()
                         .id(("gdrop", gi))
-                        .group("gdrop-row")
-                        .h(u(62.))
+                        .h(u(row_h))
                         .px(u(12.))
                         .flex()
                         .items_center()
-                        .gap(u(14.))
+                        .gap(u(if dense { 10. } else { 12. }))
                         .border_b_1()
                         .border_color(rgb(theme::rule()))
-                        .when(fresh_n == 0, |d| d.opacity(0.6))
+                        .when(fresh_n == 0, |d| d.opacity(0.65))
                         .cursor_pointer()
                         .hover(|d| d.bg(rgb(theme::surface()))),
                     rail,
                     &r,
                 )
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(si, ev.position, cx)))
-                    .child(div().flex_none().child(cover(image, "", 36., 50., 0)))
+                    .when(!dense, |d| d.child(div().flex_none().child(cover(image, "", 36., 50., 0))))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(title))
-                            .child(div().text_size(u(12.5)).text_color(rgb(theme::muted())).truncate().child(sub)),
+                            .child(div().font_weight(FontWeight::SEMIBOLD).text_size(u(if dense { 13. } else { 14. })).truncate().child(title))
+                            .child(div().text_size(u(if dense { 11.5 } else { 12.5 })).text_color(rgb(theme::muted())).truncate().child(sub)),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(u(6.))
-                            .invisible()
-                            .group_hover("gdrop-row", |s| s.visible())
-                            .when(!mark_chapters.is_empty(), |d| {
-                                d.child(crate::ui::action_button_compact(SharedString::from(format!("gd-mk-{gi}")), "Mark read", crate::ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
+                    .when(total > 1, |d| {
+                        let pill_txt = if expanded {
+                            "Hide".to_string()
+                        } else if fresh_n > 0 {
+                            format!("+{fresh_n} new")
+                        } else {
+                            format!("{total} ch")
+                        };
+                        let key_toggle = exp_key.clone();
+                        d.child(
+                            div()
+                                .id(("gd-exp", gi))
+                                .flex_none()
+                                .h(u(24.))
+                                .px(u(9.))
+                                .rounded(u(r.inline_count_pill_radius))
+                                .bg(if expanded { rgb(theme::hover()) } else { theme::wash_rgba(theme::accent()) })
+                                .hover(|st| st.bg(rgb(theme::hover())))
+                                .flex()
+                                .items_center()
+                                .gap(u(4.))
+                                .font_family(crate::fonts::mono())
+                                .text_size(u(11.))
+                                .text_color(rgb(if fresh_n > 0 && !expanded { theme::accent_text() } else { theme::muted() }))
+                                .cursor_pointer()
+                                .child(pill_txt)
+                                .child(
+                                    gpui::svg()
+                                        .path("icons/chevron.svg")
+                                        .size(u(10.))
+                                        .text_color(rgb(theme::muted()))
+                                        .when(expanded, |s| s.with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::PI)))),
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
-                                    let s = &this.series[si];
-                                    let chs: Vec<Value> = mark_chapters.iter().map(|&ci| s.chapters[ci].clone()).collect();
-                                    let (src, sname, manga) = (s.source.clone(), s.source_name.clone(), s.manga.clone());
-                                    this.mark_update(&src, &sname, &manga, &chs, cx);
-                                })))
-                            })
-                            .when(source_installed, |d| {
-                                d.child(crate::ui::action_button_compact(SharedString::from(format!("gd-dl-{gi}")), "Download all", crate::ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    let s = &this.series[si];
-                                    let Some(source) = this.registry.read(cx).source(&s.source) else { return };
-                                    let jobs = dl_chapters.iter().rev().map(|&ci| crate::downloads::Job { source: source.clone(), title: s.title().to_string(), manga: s.manga.clone(), chapter: s.chapters[ci].clone() }).collect();
+                                    if !this.expanded_drops.remove(&key_toggle) {
+                                        this.expanded_drops.insert(key_toggle.clone());
+                                    }
+                                    this.preserve_updates_scroll = true;
+                                    this.relayout = true;
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .when(!mark_chapters.is_empty(), |d| {
+                        d.child(crate::ui::action_button_compact(SharedString::from(format!("gd-mk-{gi}")), "Read", crate::ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let s = &this.series[si];
+                            let chs: Vec<Value> = mark_chapters.iter().map(|&ci| s.chapters[ci].clone()).collect();
+                            let (src, sname, manga) = (s.source.clone(), s.source_name.clone(), s.manga.clone());
+                            this.mark_update(&src, &sname, &manga, &chs, cx);
+                        })))
+                    })
+                    .child(if all_saved {
+                        crate::ui::status_pill("Saved", crate::ui::StatusTone::Ok).into_any_element()
+                    } else if any_installable {
+                        crate::ui::action_button_compact(SharedString::from(format!("gd-dl-{gi}")), dl_label, crate::ui::ButtonTone::Secondary)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                let s = &this.series[si];
+                                let reg = this.registry.read(cx);
+                                let base = reg.source_or_saved(&s.source, &s.source_name);
+                                let jobs: Vec<_> = dl_chapters
+                                    .iter()
+                                    .rev()
+                                    .filter_map(|&ci| {
+                                        let ch = s.chapters[ci].clone();
+                                        let source = reg.source_for_chapter(&base, &ch);
+                                        source.installed.then(|| crate::downloads::Job {
+                                            source,
+                                            title: s.title().to_string(),
+                                            manga: s.manga.clone(),
+                                            chapter: ch,
+                                        })
+                                    })
+                                    .collect();
+                                if !jobs.is_empty() {
                                     crate::downloads::get(cx).update(cx, |d, cx| d.enqueue(jobs, cx));
-                                })))
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .px(u(9.))
-                            .py(u(3.))
-                            .rounded(u(crate::design::resolved().inline_count_pill_radius))
-                            .bg(rgb(if fresh_n > 0 { theme::accent() } else { theme::hover() }))
-                            .font_family(crate::fonts::mono())
-                            .text_size(u(11.))
-                            .text_color(rgb(if fresh_n > 0 { theme::on(theme::accent()) } else { theme::muted() }))
-                            .child(if fresh_n > 0 { format!("{fresh_n}/{total} unread") } else { format!("{total} read") }),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| this.open(si, cx))),
+                                }
+                            }))
+                            .into_any_element()
+                    } else {
+                        div().into_any_element()
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| match open_ci {
+                        Some(ci) => this.resume(si, Some(ci), cx),
+                        None => this.open(si, cx),
+                    })),
             )
             .into_any_element()
     }
 
+    fn grouped_sub_row(&mut self, gi: usize, ci: usize, cx: &mut Context<Self>) -> AnyElement {
+        let si = self.grouped_drops[gi].0;
+        let s = &self.series[si];
+        let ch = &s.chapters[ci];
+        let ch_name = ch["name"].as_str().unwrap_or("Chapter").to_string();
+        let ch_val = ch.clone();
+        let when = ch["dateUpload"].as_i64().filter(|d| *d > 0).map(|d| ago(d, now_ms())).unwrap_or_default();
+        let read = self.read_flags[&si][ci];
+        let saved = self.on_disk(s, ci);
+        let ch_installed = {
+            let reg = self.registry.read(cx);
+            let base = reg.source_or_saved(&s.source, &s.source_name);
+            reg.source_for_chapter(&base, ch).installed
+        };
+        let r = crate::design::resolved();
+        let dense = r.families.updates == crate::design::Variant::C && self.updates_view == UpdatesView::Grouped;
+        let row = crate::ui::apply_row_rail(
+            div()
+                .id(SharedString::from(format!("gsub-{gi}-{ci}")))
+                .h(u(if dense { 34. } else { 40. }))
+                .pl(u(if dense { 28. } else { 60. }))
+                .pr(u(12.))
+                .flex()
+                .items_center()
+                .gap(u(10.))
+                .bg(theme::with_alpha(theme::surface(), 0x80))
+                .border_b_1()
+                .border_color(rgb(theme::rule()))
+                .when(read, |d| d.opacity(0.55))
+                .cursor_pointer()
+                .hover(|d| d.bg(rgb(theme::hover()))),
+            if read { crate::ui::RowRail::None } else if saved { crate::ui::RowRail::Saved } else { crate::ui::RowRail::Unread },
+            &r,
+        )
+            .child(div().flex_none().size(u(5.)).rounded(u(r.radii.pill)).bg(rgb(if read { theme::line() } else if saved { theme::success() } else { theme::accent() })))
+            .child(div().flex_1().min_w_0().truncate().text_size(u(12.5)).text_color(rgb(theme::body())).child(ch_name))
+            .child(div().w(u(76.)).flex_none().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child(when))
+            .when(!read, |d| {
+                d.child(crate::ui::action_button_compact(SharedString::from(format!("gsub-mk-{gi}-{ci}")), "Read", crate::ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    let s = &this.series[si];
+                    let (src, sname, manga) = (s.source.clone(), s.source_name.clone(), s.manga.clone());
+                    this.mark_update(&src, &sname, &manga, std::slice::from_ref(&ch_val), cx);
+                })))
+            })
+            .child(if saved {
+                crate::ui::status_pill("Saved", crate::ui::StatusTone::Ok).into_any_element()
+            } else if ch_installed {
+                crate::ui::action_button_compact(SharedString::from(format!("gsub-dl-{gi}-{ci}")), "DL", crate::ui::ButtonTone::Secondary)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        let s = &this.series[si];
+                        let ch = s.chapters[ci].clone();
+                        let source = {
+                            let reg = this.registry.read(cx);
+                            let base = reg.source_or_saved(&s.source, &s.source_name);
+                            reg.source_for_chapter(&base, &ch)
+                        };
+                        if !source.installed {
+                            return;
+                        }
+                        let job = crate::downloads::Job { source, title: s.title().to_string(), manga: s.manga.clone(), chapter: ch };
+                        crate::downloads::get(cx).update(cx, |d, cx| d.enqueue(vec![job], cx));
+                    }))
+                    .into_any_element()
+            } else {
+                div().into_any_element()
+            })
+            .on_click(cx.listener(move |this, _, _, cx| this.resume(si, Some(ci), cx)));
+        div().w_full().px(u(PAD)).child(row).into_any_element()
+    }
+
     fn panorama_drop_card(&mut self, i: usize, w: f32, cx: &mut Context<Self>) -> AnyElement {
         let si = self.drops[i].series;
-        let chapters = self.drops[i].chapters.clone();
+        let chapters = self.filtered_drop_chapters.get(&i).unwrap_or(&self.drops[i].chapters).clone();
         let image = self.cover_of(si, cx);
         let s = &self.series[si];
         let read = &self.read_flags[&si];
         let fresh: Vec<usize> = chapters.iter().copied().filter(|&ci| !read[ci]).collect();
-        let open = fresh.iter().max().or(chapters.iter().max()).copied();
+        let open = drop_open_target(s, &chapters, read);
         let latest_ch = open.map(|ci| s.chapters[ci]["name"].as_str().unwrap_or("Chapter").to_string()).unwrap_or_default();
         let extra = chapters.len().saturating_sub(1);
         let dl_chapters = chapters.clone();
         let mark_chapters = fresh.clone();
-        let source_installed = self.registry.read(cx).source(&s.source).is_some();
+        let all_saved = !chapters.is_empty() && chapters.iter().all(|&ci| self.on_disk(s, ci));
+        let any_installable = {
+            let reg = self.registry.read(cx);
+            let base_src = reg.source_or_saved(&s.source, &s.source_name);
+            chapters.iter().any(|&ci| reg.source_for_chapter(&base_src, &s.chapters[ci]).installed)
+        };
         let title = self.store.read(cx).display_title(&s.source, s.url(), s.title()).to_string();
         let src_name = s.source_name.clone();
         let banner_h = (w * 0.56).clamp(130., 210.);
@@ -4677,19 +5463,36 @@ impl Library {
                             this.mark_update(&src, &sn, &manga, &chs, cx);
                         })))
                     })
-                    .when(source_installed, |d| {
-                        d.child(crate::ui::action_button_compact(SharedString::from(format!("pdrop-dl-{i}")), "DL", crate::ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            let s = &this.series[si];
-                            let Some(source) = this.registry.read(cx).source(&s.source) else { return };
-                            let jobs = dl_chapters.iter().rev().map(|&ci| crate::downloads::Job {
-                                source: source.clone(),
-                                title: s.title().to_string(),
-                                manga: s.manga.clone(),
-                                chapter: s.chapters[ci].clone(),
-                            }).collect();
-                            crate::downloads::get(cx).update(cx, |d, cx| d.enqueue(jobs, cx));
-                        })))
+                    .child(if all_saved {
+                        crate::ui::status_pill("Saved", crate::ui::StatusTone::Ok).into_any_element()
+                    } else if any_installable {
+                        crate::ui::action_button_compact(SharedString::from(format!("pdrop-dl-{i}")), if chapters.len() > 1 { "DL all" } else { "DL" }, crate::ui::ButtonTone::Secondary)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                let s = &this.series[si];
+                                let reg = this.registry.read(cx);
+                                let base = reg.source_or_saved(&s.source, &s.source_name);
+                                let jobs: Vec<_> = dl_chapters
+                                    .iter()
+                                    .rev()
+                                    .filter_map(|&ci| {
+                                        let ch = s.chapters[ci].clone();
+                                        let source = reg.source_for_chapter(&base, &ch);
+                                        source.installed.then(|| crate::downloads::Job {
+                                            source,
+                                            title: s.title().to_string(),
+                                            manga: s.manga.clone(),
+                                            chapter: ch,
+                                        })
+                                    })
+                                    .collect();
+                                if !jobs.is_empty() {
+                                    crate::downloads::get(cx).update(cx, |d, cx| d.enqueue(jobs, cx));
+                                }
+                            }))
+                            .into_any_element()
+                    } else {
+                        div().into_any_element()
                     }),
             )
             .when_some(open, |d, ci| d.on_click(cx.listener(move |this, _, _, cx| this.resume(si, Some(ci), cx))))
@@ -4698,13 +5501,13 @@ impl Library {
 
     fn drop_card(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         let si = self.drops[i].series;
-        let chapters = self.drops[i].chapters.clone();
+        let chapters = self.filtered_drop_chapters.get(&i).unwrap_or(&self.drops[i].chapters).clone();
         let image = self.cover_of(si, cx);
         let s = &self.series[si];
         let read = &self.read_flags[&si];
         let is_new = |ci: usize| !read[ci];
         let fresh: Vec<usize> = chapters.iter().copied().filter(|&ci| is_new(ci)).collect();
-        let open = fresh.iter().max().or(chapters.iter().max()).copied();
+        let open = drop_open_target(s, &chapters, read);
         let shown = 3;
         let lines: Vec<AnyElement> = chapters
             .iter()
@@ -4740,7 +5543,12 @@ impl Library {
         };
         let dl_chapters = chapters.clone();
         let mark_chapters = fresh.clone();
-        let source_installed = self.registry.read(cx).source(&s.source).is_some();
+        let all_saved = !chapters.is_empty() && chapters.iter().all(|&ci| self.on_disk(s, ci));
+        let any_installable = {
+            let reg = self.registry.read(cx);
+            let base_src = reg.source_or_saved(&s.source, &s.source_name);
+            chapters.iter().any(|&ci| reg.source_for_chapter(&base_src, &s.chapters[ci]).installed)
+        };
         let r_dr = crate::design::resolved();
         let dr_pill = r_dr.radii.pill;
         let dr_border = crate::ui::control_border_color(&r_dr);
@@ -4769,6 +5577,7 @@ impl Library {
                 .gap(u(16.))
                 .p(u(12.))
                 .rounded(u(r_dr.radii.card))
+                .overflow_hidden()
                 .cursor_pointer()
                 .hover(|d| d.bg(rgb(theme::surface()))),
             &r_dr,
@@ -4815,24 +5624,37 @@ impl Library {
                                     this.mark_update(&src, &url, &manga, &chs, cx);
                                 })))
                             })
-                            .when(source_installed, |d| {
-                                d.child(action_btn(format!("drop-dl-{i}").into(), "icons/download.svg", "Download").on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    let s = &this.series[si];
-                                    let Some(source) = this.registry.read(cx).source(&s.source) else { return };
-                                    let title = s.title().to_string();
-                                    let jobs = dl_chapters
-                                        .iter()
-                                        .rev()
-                                        .map(|&ci| crate::downloads::Job {
-                                            source: source.clone(),
-                                            title: title.clone(),
-                                            manga: s.manga.clone(),
-                                            chapter: s.chapters[ci].clone(),
-                                        })
-                                        .collect();
-                                    crate::downloads::get(cx).update(cx, |d, cx| d.enqueue(jobs, cx));
-                                })))
+                            .child(if all_saved {
+                                crate::ui::status_pill("Saved", crate::ui::StatusTone::Ok).into_any_element()
+                            } else if any_installable {
+                                action_btn(format!("drop-dl-{i}").into(), "icons/download.svg", "Download")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        let s = &this.series[si];
+                                        let reg = this.registry.read(cx);
+                                        let base = reg.source_or_saved(&s.source, &s.source_name);
+                                        let title = s.title().to_string();
+                                        let jobs: Vec<_> = dl_chapters
+                                            .iter()
+                                            .rev()
+                                            .filter_map(|&ci| {
+                                                let ch = s.chapters[ci].clone();
+                                                let source = reg.source_for_chapter(&base, &ch);
+                                                source.installed.then(|| crate::downloads::Job {
+                                                    source,
+                                                    title: title.clone(),
+                                                    manga: s.manga.clone(),
+                                                    chapter: ch,
+                                                })
+                                            })
+                                            .collect();
+                                        if !jobs.is_empty() {
+                                            crate::downloads::get(cx).update(cx, |d, cx| d.enqueue(jobs, cx));
+                                        }
+                                    }))
+                                    .into_any_element()
+                            } else {
+                                div().into_any_element()
                             }),
                     ),
             )
@@ -4942,7 +5764,7 @@ impl Render for Library {
         let disk = self.store.read(cx).downloads_gen();
         if self.disk_seen != disk {
             self.disk_seen = disk;
-            self.invalidate_downloads();
+            self.refresh_downloads();
         }
         let needs_data_rebuild = self.built_data != Some(data_key);
         let data_rebuilt = needs_data_rebuild && self.built_data.is_some();
@@ -5025,17 +5847,18 @@ impl Render for Library {
                     .collect();
                 let today = crate::manga::local_day(now_ms());
                 self.today_count = updates.iter().filter(|u| crate::manga::local_day(u.2) == today).count();
-                if updates.len() > UPDATES {
-                    updates.select_nth_unstable_by_key(UPDATES, |u| (-u.2, u.0, u.1));
-                    updates.truncate(UPDATES);
+                self.fresh_total = updates
+                    .iter()
+                    .filter(|(si, ci, _)| !flags_cache.get(si).and_then(|f| f.get(*ci)).copied().unwrap_or(false))
+                    .count();
+                self.updates_total_available = updates.len();
+                let lim = self.updates_limit.max(UPDATES);
+                if updates.len() > lim {
+                    updates.select_nth_unstable_by_key(lim, |u| (-u.2, u.0, u.1));
+                    updates.truncate(lim);
                 }
                 updates.sort_by_key(|u| (-u.2, u.0, u.1));
                 self.updates = updates.iter().map(|&(s, c, _)| (s, c)).collect();
-                self.fresh_total = self
-                    .updates
-                    .iter()
-                    .filter(|(si, ci)| !flags_cache.get(si).and_then(|f| f.get(*ci)).copied().unwrap_or(false))
-                    .count();
                 self.read_flags = flags_cache;
                 let mut drops: Vec<Drop> = vec![];
                 for (si, ci, at) in updates {
@@ -5045,13 +5868,48 @@ impl Render for Library {
                         None => drops.push(Drop { at, day, series: si, chapters: vec![ci] }),
                     }
                 }
-                drops.iter_mut().for_each(|d| d.chapters.sort());
+                drops.iter_mut().for_each(|d| {
+                    let chs = &self.series[d.series].chapters;
+                    d.chapters.sort_by(|&a, &b| {
+                        let ca = &chs[a];
+                        let cb = &chs[b];
+                        let na = crate::migrate::chapter_number(ca).unwrap_or(-1.);
+                        let nb = crate::migrate::chapter_number(cb).unwrap_or(-1.);
+                        let da = ca["dateUpload"].as_i64().unwrap_or(0);
+                        let db = cb["dateUpload"].as_i64().unwrap_or(0);
+                        nb.total_cmp(&na).then_with(|| db.cmp(&da)).then_with(|| a.cmp(&b))
+                    });
+                });
                 self.drops = drops;
             } else {
                 self.read_flags.clear();
                 self.updates.clear();
                 self.drops.clear();
+                self.filtered_drop_chapters.clear();
+                self.day_stats.clear();
                 self.fresh_total = 0;
+                self.updates_total_available = 0;
+            }
+            if !self.errors.messages.is_empty() {
+                let before_len = self.errors.messages.len();
+                let store = self.store.read(cx);
+                self.errors.messages.retain(|(src, url), _| store.in_library(src, url));
+                if self.errors.messages.len() != before_len {
+                    self.save_update_errors();
+                }
+            }
+            if !self.expanded_drops.is_empty() {
+                let live_series: HashSet<String> = self.series[..self.library_len]
+                    .iter()
+                    .map(|s| format!("{}\u{1}{}", s.source, s.url()))
+                    .collect();
+                self.expanded_drops.retain(|k| {
+                    let mut parts = k.splitn(3, '\u{1}');
+                    match (parts.next(), parts.next()) {
+                        (Some(src), Some(url)) => live_series.contains(&format!("{src}\u{1}{url}")),
+                        _ => false,
+                    }
+                });
             }
             self.shelf_dirty = true;
             self.disk_dirty = true;
@@ -5137,6 +5995,7 @@ impl Render for Library {
             smart_query_active: smart_query_active.clone(),
             dynamic_cats_key,
             tag_sort_key,
+            updates_variant: crate::design::resolved().families.updates,
         };
         let same_view = self.built_view.as_ref() == Some(&view_key);
         if self.built_view.as_ref() != Some(&view_key) {
@@ -5253,76 +6112,168 @@ impl Render for Library {
         }
 
         let mut items = vec![Item::Heading];
+        let uv = crate::design::resolved().families.updates;
+        let use_dense = self.updates_page
+            && uv == crate::design::Variant::C
+            && matches!(self.updates_view, UpdatesView::Compact | UpdatesView::Grouped);
+        let use_accordion = self.updates_page && self.updates_view == UpdatesView::Grouped;
+        let use_day_headers = self.updates_page && matches!(uv, crate::design::Variant::A | crate::design::Variant::D);
+        let mut updates_tall_hint = 72.;
         if self.updates_page {
-            if self.updates_view == UpdatesView::Compact {
-                let matching: Vec<usize> = (0..self.updates.len())
-                    .filter(|&ui| {
-                        let (si, ci) = self.updates[ui];
-                        let s = &self.series[si];
-                        match self.updates_filter {
-                            UpdatesFilter::All => true,
-                            UpdatesFilter::Unread => !self.read_flags[&si][ci],
-                            UpdatesFilter::Started => s.progress.is_some() || s.marks.values().any(|&r| r),
-                            UpdatesFilter::Downloaded => self.on_disk(s, ci),
-                            UpdatesFilter::Bookmarked => self.store.read(cx).get(&s.source, s.url()).is_some_and(|full| full.is_chapter_bookmarked(&s.chapters[ci])),
-                        }
-                    })
-                    .collect();
+            self.day_stats.clear();
+            self.filtered_drop_chapters.clear();
+            let mut day_stats: HashMap<String, (usize, usize, usize)> = HashMap::new();
+            let mut filtered_drop_chapters: HashMap<usize, Vec<usize>> = HashMap::new();
+            let mut filtered_drop_indices: Vec<usize> = Vec::new();
+            let mut first_drop_by_day: HashMap<String, usize> = HashMap::new();
+            let matching_rows = {
+                let ch_matches = |si: usize, ci: usize| -> bool {
+                    let s = &self.series[si];
+                    match self.updates_filter {
+                        UpdatesFilter::All => true,
+                        UpdatesFilter::Unread => !self.read_flags[&si][ci],
+                        UpdatesFilter::Started => s.progress.is_some() || s.marks.values().any(|&r| r),
+                        UpdatesFilter::Downloaded => self.on_disk(s, ci),
+                        UpdatesFilter::Bookmarked => self
+                            .store
+                            .read(cx)
+                            .get(&s.source, s.url())
+                            .is_some_and(|full| full.is_chapter_bookmarked(&s.chapters[ci])),
+                    }
+                };
+                for i in 0..self.drops.len() {
+                    let drop = &self.drops[i];
+                    first_drop_by_day.entry(drop.day.clone()).or_insert(i);
+                    let matched: Vec<usize> = drop.chapters.iter().copied().filter(|&ci| ch_matches(drop.series, ci)).collect();
+                    if matched.is_empty() {
+                        continue;
+                    }
+                    let unread_n = matched.iter().filter(|&&ci| !self.read_flags[&drop.series][ci]).count();
+                    let entry = day_stats.entry(drop.day.clone()).or_insert((0, 0, 0));
+                    entry.0 += 1;
+                    entry.1 += matched.len();
+                    entry.2 += unread_n;
+                    filtered_drop_chapters.insert(i, matched);
+                    filtered_drop_indices.push(i);
+                }
+                if !use_accordion && !matches!(self.updates_view, UpdatesView::Cards | UpdatesView::Panorama) {
+                    (0..self.updates.len())
+                        .filter(|&ui| {
+                            let (si, ci) = self.updates[ui];
+                            ch_matches(si, ci)
+                        })
+                        .collect::<Vec<usize>>()
+                } else {
+                    vec![]
+                }
+            };
+            self.day_stats = day_stats;
+            self.filtered_drop_chapters = filtered_drop_chapters;
+            if !use_accordion && !matches!(self.updates_view, UpdatesView::Cards | UpdatesView::Panorama) {
+                let matching = matching_rows;
                 if matching.is_empty() {
                     items.push(Item::NoMatch);
+                } else if use_day_headers {
+                    let mut last_day = String::new();
+                    for ui in matching {
+                        let (si, ci) = self.updates[ui];
+                        let at = self.series[si].chapters[ci]["dateUpload"].as_i64().unwrap_or(0);
+                        let day = crate::manga::ymd(at);
+                        if day != last_day {
+                            last_day = day.clone();
+                            if let Some(&di) = first_drop_by_day.get(&day) {
+                                items.push(Item::Day(di));
+                            }
+                        }
+                        items.push(Item::UpdateRow(ui));
+                    }
                 } else {
                     items.extend(matching.into_iter().map(Item::UpdateRow));
                 }
-            } else {
-                let filtered_drop_indices: Vec<usize> = (0..self.drops.len())
-                    .filter(|&i| {
-                        let drop = &self.drops[i];
-                        let s = &self.series[drop.series];
-                        match self.updates_filter {
-                            UpdatesFilter::All => true,
-                            UpdatesFilter::Unread => {
-                                let flags = &self.read_flags[&drop.series];
-                                drop.chapters.iter().any(|&ci| !flags[ci])
+                updates_tall_hint = if use_dense {
+                    crate::design::resolved().row_height_px.max(30.)
+                } else {
+                    48.
+                };
+            } else if filtered_drop_indices.is_empty() {
+                items.push(Item::NoMatch);
+            } else if use_accordion {
+                self.grouped_drops.clear();
+                if use_day_headers {
+                    let mut pos = 0;
+                    while pos < filtered_drop_indices.len() {
+                        let first = filtered_drop_indices[pos];
+                        let day = self.drops[first].day.clone();
+                        let end = pos + filtered_drop_indices[pos..].iter().take_while(|&&di| self.drops[di].day == day).count();
+                        items.push(Item::Day(first));
+                        for &di in &filtered_drop_indices[pos..end] {
+                            let d = &self.drops[di];
+                            let chs = self.filtered_drop_chapters.get(&di).cloned().unwrap_or_default();
+                            let gi = self.grouped_drops.len();
+                            let s = &self.series[d.series];
+                            let exp_key = format!("{}\u{1}{}\u{1}{day}", s.source, s.url());
+                            self.grouped_drops.push((d.series, chs.clone(), d.at, day.clone()));
+                            items.push(Item::GroupedDrop(gi));
+                            if chs.len() > 1 && self.expanded_drops.contains(&exp_key) {
+                                for ci in chs {
+                                    items.push(Item::GroupedSubRow(gi, ci));
+                                }
                             }
-                            UpdatesFilter::Started => s.progress.is_some() || s.marks.values().any(|&r| r),
-                            UpdatesFilter::Downloaded => drop.chapters.iter().any(|&ci| self.on_disk(s, ci)),
-                            UpdatesFilter::Bookmarked => drop.chapters.iter().any(|&ci| {
-                                self.store.read(cx).get(&s.source, s.url()).is_some_and(|full| full.is_chapter_bookmarked(&s.chapters[ci]))
-                            }),
                         }
-                    })
-                    .collect();
-                if filtered_drop_indices.is_empty() {
-                    items.push(Item::NoMatch);
-                } else if self.updates_view == UpdatesView::Grouped {
-                    // Merge all matching drops for the same series so unread/total counts reflect every recent chapter.
-                    self.grouped_drops.clear();
+                        pos = end;
+                    }
+                } else {
                     let mut pos_by_series: HashMap<usize, usize> = HashMap::new();
                     for di in filtered_drop_indices {
                         let drop = &self.drops[di];
                         let entry_pos = *pos_by_series.entry(drop.series).or_insert_with(|| {
                             let idx = self.grouped_drops.len();
-                            self.grouped_drops.push((drop.series, vec![], drop.at));
+                            self.grouped_drops.push((drop.series, vec![], drop.at, String::new()));
                             idx
                         });
-                        let (_, ref mut chs, ref mut latest_at) = self.grouped_drops[entry_pos];
+                        let (_, ref mut chs, ref mut latest_at, _) = self.grouped_drops[entry_pos];
                         if drop.at > *latest_at {
                             *latest_at = drop.at;
                         }
-                        for &ci in &drop.chapters {
-                            if !chs.contains(&ci) {
-                                chs.push(ci);
+                        if let Some(matched) = self.filtered_drop_chapters.get(&di) {
+                            for &ci in matched {
+                                if !chs.contains(&ci) {
+                                    chs.push(ci);
+                                }
                             }
                         }
                     }
-                    self.grouped_drops.sort_by_key(|&(_, _, at)| std::cmp::Reverse(at));
+                    self.grouped_drops.sort_by_key(|&(_, _, at, _)| std::cmp::Reverse(at));
                     for gi in 0..self.grouped_drops.len() {
+                        let (si, ref mut chs, _, _) = self.grouped_drops[gi];
+                        let ch_arr = &self.series[si].chapters;
+                        chs.sort_by(|&a, &b| {
+                            let na = crate::migrate::chapter_number(&ch_arr[a]).unwrap_or(-1.);
+                            let nb = crate::migrate::chapter_number(&ch_arr[b]).unwrap_or(-1.);
+                            let da = ch_arr[a]["dateUpload"].as_i64().unwrap_or(0);
+                            let db = ch_arr[b]["dateUpload"].as_i64().unwrap_or(0);
+                            nb.total_cmp(&na).then_with(|| db.cmp(&da)).then_with(|| a.cmp(&b))
+                        });
+                        let s = &self.series[si];
+                        let exp_key = format!("{}\u{1}{}", s.source, s.url());
                         items.push(Item::GroupedDrop(gi));
+                        if chs.len() > 1 && self.expanded_drops.contains(&exp_key) {
+                            for &ci in chs.iter() {
+                                items.push(Item::GroupedSubRow(gi, ci));
+                            }
+                        }
                     }
+                }
+                updates_tall_hint = if use_dense {
+                    crate::design::resolved().row_height_px.max(40.)
                 } else {
-                    let avail = self.width / crate::zoom() - 2. * PAD;
-                    let cols = ((avail + 12.) / 380.).floor().max(1.) as usize;
-                    self.drop_w = (avail - 12. * (cols - 1) as f32) / cols as f32;
+                    62.
+                };
+            } else {
+                let avail = self.width / crate::zoom() - 2. * PAD;
+                let cols = ((avail + 12.) / 380.).floor().clamp(1., 3.) as usize;
+                self.drop_w = ((avail - 12. * (cols - 1) as f32) / cols as f32).max(200.);
+                if use_day_headers {
                     let mut pos = 0;
                     while pos < filtered_drop_indices.len() {
                         let first = filtered_drop_indices[pos];
@@ -5334,7 +6285,19 @@ impl Render for Library {
                         }
                         pos = end;
                     }
+                } else {
+                    for chunk in filtered_drop_indices.chunks(cols) {
+                        items.push(Item::Drops(chunk.to_vec()));
+                    }
                 }
+                updates_tall_hint = if self.updates_view == UpdatesView::Panorama {
+                    (self.drop_w * 0.56).clamp(130., 210.) + 68.
+                } else {
+                    170.
+                };
+            }
+            if self.updates_total_available > self.updates_limit {
+                items.push(Item::LoadMoreUpdates(self.updates_total_available - self.updates_limit));
             }
         } else {
             let density_key = (crate::design::resolved().density_pad_scale * 100.).round() as u32;
@@ -5363,7 +6326,7 @@ impl Render for Library {
         let r_tall = crate::design::resolved();
         let pad_y_list = (8. * r_tall.density_pad_scale).round();
         let tall = u(if self.updates_page {
-            72.
+            updates_tall_hint
         } else if self.display == Display::List {
             (list_cover_h(&r_tall) + 2. * pad_y_list).max(r_tall.row_height_px) + 1.
         } else {
@@ -5394,7 +6357,10 @@ impl Render for Library {
                 }
             }
             let top = self.list.logical_scroll_top();
-            let stay = data_rebuilt && same_view && !page_switched && !self.relayout && !tall_changed;
+            let stay = !page_switched
+                && !tall_changed
+                && ((data_rebuilt && same_view && !self.relayout) || self.preserve_updates_scroll);
+            self.preserve_updates_scroll = false;
             self.relayout = false;
             if tall_changed || keep != self.kept || keep > old {
                 self.list.reset_with_uniform_height(items.len(), tall);
@@ -5667,6 +6633,29 @@ impl Render for Library {
         let top_strip = crate::ui::is_bulk_dock_top_strip(&crate::design::resolved());
         let bulk_el = (!self.updates_page).then(|| self.bulk_bar(cx)).flatten();
         let (top_bulk, bot_bulk) = if top_strip { (bulk_el, None) } else { (None, bulk_el) };
+        let top_ix = self.list.logical_scroll_top().item_ix;
+        if top_ix > 0 && (self.skipped_open || self.update_menu_open) {
+            self.skipped_open = false;
+            self.update_menu_open = false;
+        }
+        let sticky_day = if self.updates_page && use_day_headers {
+            if top_ix > 0 && !matches!(self.items.get(top_ix), Some(Item::LoadMoreUpdates(_))) {
+                (0..top_ix.min(self.items.len()))
+                    .rev()
+                    .find_map(|ix| match self.items.get(ix) {
+                        Some(Item::Day(di)) => {
+                            let d = self.drops.get(*di)?;
+                            let (sn, total_n, unread_n) = self.day_stats.get(&d.day).copied().unwrap_or((1, d.chapters.len(), d.chapters.len()));
+                            Some(self.updates_day_header(d.at, sn, total_n, unread_n, true))
+                        }
+                        _ => None,
+                    })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         div()
             .relative()
             .size_full()
@@ -5680,6 +6669,7 @@ impl Render for Library {
                     .min_h_0()
                     .pb(u(if self.bulk_mode && !top_strip { 84. } else { 24. }))
                     .child(list(self.list.clone(), move |ix, _window, cx| this.update(cx, |this, cx| this.item(ix, cx))).size_full())
+                    .children(sticky_day.map(|bar| div().absolute().top_0().left_0().right_0().child(bar)))
                     .child(crate::scrollbar("library-list", self.list.clone()))
                     .children(bot_bulk),
             )
@@ -5862,6 +6852,7 @@ mod tests {
             history_cleared_at: 0,
             chapter_progress: Default::default(),
             reader: None,
+            auto_download: None,
             chapter_count: 0,
             unread_count: 0,
             chapters_loaded: true,
@@ -5912,5 +6903,44 @@ mod tests {
         assert_eq!(crate::ui::series_card_cover_w(200., &r), cover_d);
         r.density_pad_scale = 7. / 6.;
         assert_eq!(crate::ui::series_card_cover_w(200., &r), 184.);
+    }
+
+    #[test]
+    fn failing_skips_after_three_non_404_errors() {
+        let mut all = vec![];
+        Failing::note(&mut all, "s1", "One", "/a", Some("timeout"));
+        Failing::note(&mut all, "s1", "One", "/b", Some("HTTP error 404"));
+        assert!(!Failing::skips(&mut all, "s1", "/c"), "404 resets streak");
+        for u in ["/c", "/d", "/e"] {
+            Failing::note(&mut all, "s1", "One", u, Some("HTTP error 503"));
+        }
+        assert!(Failing::skips(&mut all, "s1", "/f"));
+        assert_eq!(all[0].failed, vec!["/c", "/d", "/e"]);
+        assert_eq!(all[0].left, vec!["/f"]);
+    }
+
+    #[test]
+    fn is_transient_rate_error_matches_rate_limit_not_numeric_ids() {
+        assert!(is_transient_rate_error(crate::RATE_LIMITED));
+        assert!(is_transient_rate_error("HTTP error 429"));
+        assert!(is_transient_rate_error("HTTP error 503"));
+        assert!(is_transient_rate_error("Too Many Requests"));
+        assert!(is_transient_rate_error("Service Unavailable"));
+        assert!(!is_transient_rate_error("Failed to fetch https://example.com/manga/429123"));
+        assert!(!is_transient_rate_error("Corrupt payload: 5030 bytes"));
+    }
+
+    #[test]
+    fn drop_open_target_picks_earliest_unread_by_number() {
+        let mut s = Series::new("1".into(), "S".into(), serde_json::json!({ "url": "/m" }));
+        s.chapters = Arc::new(vec![
+            serde_json::json!({ "url": "/c3", "chapterNumber": 3.0, "dateUpload": 300 }),
+            serde_json::json!({ "url": "/c2", "chapterNumber": 2.0, "dateUpload": 200 }),
+            serde_json::json!({ "url": "/c1", "chapterNumber": 1.0, "dateUpload": 100 }),
+        ]);
+        let read = [false, false, true];
+        assert_eq!(drop_open_target(&s, &[0, 1, 2], &read), Some(1), "Ch. 2 unread comes before Ch. 3");
+        let all_read = [true, true, true];
+        assert_eq!(drop_open_target(&s, &[0, 1, 2], &all_read), Some(0), "newest overall when all read");
     }
 }

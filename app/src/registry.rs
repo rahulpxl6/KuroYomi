@@ -218,6 +218,15 @@ impl Registry {
         self.source(id).unwrap_or_else(|| Source { host: self.host.clone(), id: id.into(), name: name.into(), lang: String::new(), base_url: String::new(), installed: false })
     }
 
+    /// Resolves a chapter's true source (and actual `installed` flag) when `_sourceId` is attached.
+    pub fn source_for_chapter(&self, base: &Source, ch: &serde_json::Value) -> Source {
+        let Some(id) = ch["_sourceId"].as_str().filter(|id| !id.is_empty() && *id != base.id) else {
+            return base.clone();
+        };
+        let name = ch["_sourceName"].as_str().unwrap_or(&base.name);
+        self.source_or_saved(id, name)
+    }
+
     pub fn languages(&self, pkg: &str) -> Vec<String> {
         let mut langs: Vec<String> = self.sources.iter().filter(|s| s.pkg == pkg).map(|s| s.lang.clone()).collect();
         langs.sort_by_key(|l| (l != "all", l.clone()));
@@ -577,5 +586,46 @@ mod tests {
         assert!(!r.orphaned(crate::local::SOURCE_ID), "local source is never orphaned");
         assert!(!r.orphaned("present"));
         assert!(r.orphaned("missing"));
+    }
+
+    #[test]
+    fn source_for_chapter_uses_secondary_installed_state() {
+        let (wv_tx, _wv_rx) = futures::channel::mpsc::unbounded();
+        let host = Host::dummy_for_test(wv_tx);
+        let r = Registry {
+            host: host.clone(),
+            data_dir: PathBuf::new(),
+            sources: vec![SourceInfo {
+                id: "primary".into(),
+                name: "Primary".into(),
+                lang: "en".into(),
+                pkg: "pkg.p".into(),
+                supports_latest: true,
+                base_url: String::new(),
+            }],
+            installed: HashSet::new(),
+            versions: Default::default(),
+            origins: Default::default(),
+            icons: Default::default(),
+            icon_lookup: Default::default(),
+            local_probe: std::cell::Cell::new(None),
+            ready: true,
+            busy: HashSet::new(),
+            errors: Default::default(),
+            index: None,
+            update_count: 0,
+            index_gen: 0,
+            status: "".into(),
+            index_errors: vec![],
+        };
+        let base = r.source("primary").unwrap();
+        assert!(base.installed);
+        let primary_ch = serde_json::json!({ "url": "/c1" });
+        assert!(r.source_for_chapter(&base, &primary_ch).installed);
+        let missing_secondary = serde_json::json!({ "url": "/c2", "_sourceId": "uninstalled", "_sourceName": "Gone" });
+        let sec = r.source_for_chapter(&base, &missing_secondary);
+        assert_eq!(sec.id, "uninstalled");
+        assert!(!sec.installed, "must not inherit primary installed=true");
+        assert_eq!(sec.name, "Gone");
     }
 }

@@ -76,6 +76,11 @@ pub(super) fn settings_inner(d: &Data, encrypt: bool, preserved: Option<&HashMap
             ("page_gap", int(p.page_gap as i64)),
             ("sidebar_collapsed", flag(p.sidebar_collapsed)),
             ("auto_download", flag(p.auto_download)),
+            ("auto_by_category", flag(p.auto_by_category)),
+            ("auto_categories", json_pref("json:auto_categories", serde_json::to_string(&p.auto_categories).expect("serializable categories"), "[]")),
+            ("launch_check_off", flag(p.launch_check_off)),
+            ("paused_sources", json_pref("json:paused_sources", serde_json::to_string(&p.paused_sources).expect("serializable sources"), "[]")),
+            ("paused_categories", json_pref("json:paused_categories", serde_json::to_string(&p.paused_categories).expect("serializable categories"), "[]")),
             ("reader_fullscreen", flag(p.reader_fullscreen)),
             ("chapters_oldest_first", flag(p.chapters_oldest_first)),
             ("hide_cover_hero", flag(p.hide_cover_hero)),
@@ -350,6 +355,11 @@ pub(super) fn apply_settings(
     p.page_gap = num("page_gap", p.page_gap as i64).max(0) as u32;
     p.sidebar_collapsed = on("sidebar_collapsed", p.sidebar_collapsed);
     p.auto_download = on("auto_download", p.auto_download);
+    p.auto_by_category = on("auto_by_category", p.auto_by_category);
+    p.auto_categories = parse_json_pref(&scalars, "auto_categories", preserved);
+    p.launch_check_off = on("launch_check_off", p.launch_check_off);
+    p.paused_sources = parse_json_pref(&scalars, "paused_sources", preserved);
+    p.paused_categories = parse_json_pref(&scalars, "paused_categories", preserved);
     p.reader_fullscreen = on("reader_fullscreen", p.reader_fullscreen);
     p.chapters_oldest_first = on("chapters_oldest_first", p.chapters_oldest_first);
     p.hide_cover_hero = on("hide_cover_hero", p.hide_cover_hero);

@@ -12,13 +12,13 @@ impl Store {
     }
 
     pub fn get(&self, source: &str, url: &str) -> Option<&Series> {
-        let ix = self.index_position(source, url)?;
+        let ix = self.index_position_live(source, url)?;
         self.data.series.get(ix).map(Arc::as_ref)
     }
 
     #[allow(dead_code)] // Public L6.1.1 indexed lookup for L6.1d-q
     pub fn get_arc(&self, source: &str, url: &str) -> Option<Arc<Series>> {
-        let ix = self.index_position(source, url)?;
+        let ix = self.index_position_live(source, url)?;
         self.data.series.get(ix).cloned()
     }
 
@@ -177,10 +177,13 @@ impl Store {
     }
 
 
-    /// Smart library update rules (Mihon/Komikku), honoring `SeriesOverride.status`.
+    /// Smart library update rules (Mihon/Komikku), honoring `SeriesOverride.status`
+    /// and skipping Completed (2), Publishing finished (4), and Cancelled (5).
     pub fn should_update_series(&self, s: &Series) -> bool {
         let p = &self.data.prefs;
-        if p.update_skip_completed && self.effective_status(&s.source, s.url(), s.manga["status"].as_i64()) == Some(2) {
+        if p.update_skip_completed
+            && matches!(self.effective_status(&s.source, s.url(), s.manga["status"].as_i64()), Some(2 | 4 | 5))
+        {
             return false;
         }
         if p.update_skip_with_unread && s.progress.is_some() && s.stats().not_read > 0 {

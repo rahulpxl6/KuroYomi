@@ -9,6 +9,8 @@ pub struct CategoryUndo {
     was_nsfw: bool,
     was_hidden: bool,
     was_auto_del_excluded: bool,
+    was_paused: bool,
+    was_auto_dl: bool,
     was_default: bool,
     was_start_on: bool,
     library_view: Option<CategoryView>,
@@ -177,6 +179,8 @@ impl Store {
             was_nsfw: self.data.prefs.nsfw_categories.contains(&id),
             was_hidden: self.data.prefs.hidden_categories.contains(&id),
             was_auto_del_excluded: self.data.prefs.auto_delete_excluded_cats.contains(&id),
+            was_paused: self.data.prefs.paused_categories.contains(&id),
+            was_auto_dl: self.data.prefs.auto_categories.contains(&id),
             was_default: self.data.prefs.default_category == Some(id),
             was_start_on: self.data.prefs.start_on == id.to_string(),
             library_view: self.data.prefs.library_options.categories.get(&id).cloned(),
@@ -239,6 +243,12 @@ impl Store {
         }
         if undo.was_auto_del_excluded && !self.data.prefs.auto_delete_excluded_cats.contains(&target_id) {
             self.data.prefs.auto_delete_excluded_cats.push(target_id);
+        }
+        if undo.was_paused && !self.data.prefs.paused_categories.contains(&target_id) {
+            self.data.prefs.paused_categories.push(target_id);
+        }
+        if undo.was_auto_dl && !self.data.prefs.auto_categories.contains(&target_id) {
+            self.data.prefs.auto_categories.push(target_id);
         }
         if undo.was_default && self.data.prefs.default_category.is_none() {
             self.data.prefs.default_category = Some(target_id);
@@ -311,6 +321,8 @@ impl Store {
         self.data.prefs.nsfw_categories.retain(|i| *i != id);
         self.data.prefs.hidden_categories.retain(|i| *i != id);
         self.data.prefs.auto_delete_excluded_cats.retain(|i| *i != id);
+        self.data.prefs.paused_categories.retain(|i| *i != id);
+        self.data.prefs.auto_categories.retain(|i| *i != id);
         self.data.prefs.library_options.categories.remove(&id);
         if self.data.prefs.default_category == Some(id) {
             self.data.prefs.default_category = None;

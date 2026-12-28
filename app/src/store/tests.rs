@@ -1607,3 +1607,211 @@ fn backup_snapshots_load_distinct_chapters_when_first_duplicate_filtered_or_load
     assert_eq!(doc["series"][0]["chapters"][0]["url"], "/c1", "filtered Row 0 must not shift Row 1's DB key");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn prefs_downloads_and_pauses_work() {
+    let mut p = Prefs::default();
+    let mut s = Series::new("s1".into(), "S1".into(), json!({ "url": "/m" }));
+    s.categories = vec![3];
+    assert!(!p.downloads(&s));
+    p.auto_download = true;
+    assert!(p.downloads(&s));
+    p.auto_by_category = true;
+    assert!(!p.downloads(&s), "no auto category selected yet");
+    p.auto_categories = vec![3];
+    assert!(p.downloads(&s));
+    s.auto_download = Some(false);
+    assert!(!p.downloads(&s), "Never wins");
+    s.auto_download = None;
+    s.categories.clear();
+    assert!(!p.downloads(&s));
+    p.auto_categories.push(NO_CATEGORY);
+    assert!(p.downloads(&s));
+    p.auto_download = false;
+    assert!(!p.downloads(&s));
+    s.auto_download = Some(true);
+    assert!(p.downloads(&s), "Always wins");
+
+    p.paused_sources = vec!["s1".into()];
+    assert!(p.pauses(&s));
+    p.paused_sources.clear();
+    s.categories = vec![7];
+    p.paused_categories = vec![7];
+    assert!(p.pauses(&s));
+}
+
+#[test]
+fn with_found_id_updates_memo_only_when_changed() {
+    let saved = json!({ "url": "/m", "title": "Saved", "memo": { "id": "wrong" } });
+    let found = |memo: Value| json!({ "url": "/m", "title": "Found", "memo": memo });
+    let fixed = with_found_id(&saved, &found(json!({ "id": "right" }))).unwrap();
+    assert_eq!(fixed, json!({ "url": "/m", "title": "Saved", "memo": { "id": "right" } }));
+    assert!(with_found_id(&fixed, &found(json!({ "id": "right" }))).is_none());
+    assert!(with_found_id(&saved, &found(json!({}))).is_none());
+    assert!(with_found_id(&json!({ "url": "/m" }), &found(json!({ "id": "right" }))).is_some());
+}
+
+#[test]
+fn follow_rename_merges_and_remaps_chapter_state() {
+    let listed = |title: &str, count: i64| -> Vec<Value> {
+        (1..=count)
+            .rev()
+            .flat_map(|n| {
+                [n * 10 + 1, n * 10].map(|id| {
+                    json!({
+                        "url": format!("title/x1-{title}/{id}-chapter-{n}"),
+                        "chapterNumber": n as f64,
+                        "scanlator": "Asura",
+                        "dateUpload": n * 1_000_000
+                    })
+                })
+            })
+            .collect()
+    };
+    let make = |title: &str| {
+        let mut s = Series::new("1".into(), "Comix".into(), json!({ "url": format!("/x1-{title}"), "title": title }));
+        s.chapters = Arc::new(listed(title, 5));
+        s
+    };
+    let (mut old, mut new_s) = (make("old"), make("new"));
+    old.in_library = true;
+    old.mark(&["title/x1-old/20-chapter-2".into()], true);
+    old.bookmarks.insert("title/x1-old/31-chapter-3".into());
+    old.progress = Some(Progress { chapter_url: "title/x1-old/40-chapter-4".into(), chapter_name: "".into(), page: 2, pages: 9, at: 10 });
+    new_s.mark(&["title/x1-new/50-chapter-5".into()], true);
+    new_s.progress = Some(Progress { chapter_url: "title/x1-new/50-chapter-5".into(), chapter_name: "".into(), page: 8, pages: 9, at: 20 });
+    new_s.auto_download = Some(false);
+    let mut series = vec![Arc::new(old), Arc::new(new_s)];
+    assert!(follow_rename_slice(&mut series, "1", "/x1-old", Some("/x1-new"), &listed("new", 6)));
+    series.retain(|s| s.kept());
+    assert_eq!(series.len(), 1);
+    let s = &series[0];
+    assert_eq!((s.url(), s.site_url(), s.in_library), ("/x1-old", Some("/x1-new"), true));
+    assert_eq!(s.auto_download, Some(false));
+    assert!(s.marks.contains_key("title/x1-new/20-chapter-2"));
+    assert!(s.marks.contains_key("title/x1-new/50-chapter-5"));
+    assert!(s.bookmarks.contains("title/x1-new/31-chapter-3"));
+    assert_eq!(s.progress.as_ref().map(|p| p.chapter_url.as_str()), Some("title/x1-new/50-chapter-5"));
+    assert_eq!(find_series_arc(&series, "1", "/x1-new"), Some(0));
+    assert!(!follow_rename_slice(&mut series, "1", "/x1-old", Some("/x1-new"), &listed("new", 6)), "unchanged rename must not dirty series");
+    assert!(follow_rename_slice(&mut series, "1", "/x1-old", None, &listed("old", 6)), "clearing stale siteUrl must report change");
+    assert!(!follow_rename_slice(&mut series, "1", "/x1-old", None, &listed("old", 6)), "second clear is a no-op");
+    assert_eq!(find_series_arc(&series, "1", "/x1-new"), None);
+}
+
+#[test]
+fn follow_rename_clears_unsynced_ghost_and_skips_merged_keys() {
+    let chs = |tag: &str| -> Vec<Value> {
+        (1..=4)
+            .map(|n| {
+                json!({
+                    "url": format!("t/{tag}/{n}"),
+                    "chapterNumber": n as f64,
+                    "scanlator": "G",
+                    "dateUpload": n * 1_000_000
+                })
+            })
+            .collect()
+    };
+    let mut old = Series::new("1".into(), "S".into(), json!({ "url": "/old", "title": "Old" }));
+    old.in_library = true;
+    old.chapters = Arc::new(chs("old"));
+    // Secondary merged key sharing tail "1" must not remap onto primary chapter "t/new/1".
+    old.marks.insert(format!("{MERGED_KEY_PREFIX}2\u{1}t/sec/1"), true);
+
+    let mut dup = Series::new("1".into(), "S".into(), json!({ "url": "/new", "title": "New" }));
+    dup.chapters = Arc::new(chs("new"));
+    dup.progress = Some(Progress { chapter_url: "t/new/2".into(), chapter_name: "".into(), page: 3, pages: 10, at: 50 });
+    dup.tracks.push(Track { tracker: 1, media_id: 99, ..Default::default() });
+    dup.chapter_progress.insert("t/new/2".into(), ChapterProgress { page: 3, pages: 10 });
+    dup.reader = Some(ReaderPrefs { mode: "vertical".into(), ..ReaderPrefs::default() });
+    dup.hidden_scanlators = vec!["BadScan".into()];
+    dup.scanlators_chosen = true;
+
+    let mut series = vec![Arc::new(old), Arc::new(dup)];
+    assert!(follow_rename_slice(&mut series, "1", "/old", Some("/new"), &chs("new")));
+    assert!(!series[1].kept(), "unsynced merged duplicate must not remain a ghost");
+    assert!(series[0].marks.contains_key(&format!("{MERGED_KEY_PREFIX}2\u{1}t/sec/1")));
+    assert!(!series[0].marks.contains_key("t/new/1"));
+    assert_eq!(series[0].tracks.len(), 1);
+    assert_eq!(series[0].hidden_scanlators, vec!["BadScan".to_string()]);
+    assert!(series[0].scanlators_chosen);
+}
+
+#[test]
+fn category_undo_restores_paused_and_auto_download_flags() {
+    let dir = std::env::temp_dir().join(format!("kuro-cat-undo-61e-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut store = Store::load(dir.join("library.json"));
+    store.test_setup(
+        vec![Category { id: 7, name: "Fav".into(), order: 0, flags: 0, uid: 0, version: 0, modified: 0 }],
+        vec![],
+        |p| {
+            p.paused_categories = vec![7];
+            p.auto_categories = vec![NO_CATEGORY, 7];
+        },
+    );
+    let undo = store.snapshot_and_drop_category(7).unwrap();
+    assert!(!store.prefs().paused_categories.contains(&7));
+    assert!(!store.prefs().auto_categories.contains(&7));
+    assert!(store.apply_restore_category(undo));
+    assert!(store.prefs().paused_categories.contains(&7));
+    assert!(store.prefs().auto_categories.contains(&NO_CATEGORY));
+    assert!(store.prefs().auto_categories.contains(&7));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn json_backup_restores_pauses_auto_cats_and_series_override() {
+    let dir_src = std::env::temp_dir().join(format!("kuro-jb-src-61e-{}", std::process::id()));
+    let dir_dst = std::env::temp_dir().join(format!("kuro-jb-dst-61e-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir_src);
+    let _ = std::fs::remove_dir_all(&dir_dst);
+    std::fs::create_dir_all(&dir_src).unwrap();
+    std::fs::create_dir_all(&dir_dst).unwrap();
+    let mut src = Store::load(dir_src.join("library.json"));
+    let mut s_src = Series::new("s1".into(), "One".into(), json!({ "url": "/m", "title": "M" }));
+    s_src.in_library = true;
+    s_src.auto_download = Some(true);
+    src.test_setup(
+        vec![Category { id: 3, name: "Reads".into(), order: 0, flags: 0, uid: 0, version: 0, modified: 0 }],
+        vec![s_src],
+        |p| {
+            p.paused_sources = vec!["s1".into()];
+            p.paused_categories = vec![3];
+            p.auto_categories = vec![NO_CATEGORY, 3];
+        },
+    );
+    let (bytes, _) = src.backup_json_snapshot().build_json().unwrap();
+    let mut dst = Store::load(dir_dst.join("library.json"));
+    let mut s_dst = Series::new("s1".into(), "One".into(), json!({ "url": "/m", "title": "M" }));
+    s_dst.in_library = true;
+    dst.test_setup(
+        vec![Category { id: 9, name: "Reads".into(), order: 0, flags: 0, uid: 0, version: 0, modified: 0 }],
+        vec![s_dst],
+        |_| {},
+    );
+    dst.apply_json_restore(bytes).unwrap();
+    assert_eq!(dst.prefs().paused_sources, vec!["s1".to_string()]);
+    assert_eq!(dst.prefs().paused_categories, vec![9]);
+    assert!(dst.prefs().auto_categories.contains(&NO_CATEGORY));
+    assert!(dst.prefs().auto_categories.contains(&9));
+    assert_eq!(dst.get("s1", "/m").unwrap().auto_download, Some(true));
+    let _ = std::fs::remove_dir_all(&dir_src);
+    let _ = std::fs::remove_dir_all(&dir_dst);
+}
+
+#[test]
+fn should_update_series_skips_status_2_4_and_5() {
+    let dir = std::env::temp_dir().join(format!("kuro-upd-st-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut store = Store::load(dir.join("library.json"));
+    store.edit_prefs_direct(|p| p.update_skip_completed = true);
+    for (status, expected) in [(1, true), (2, false), (4, false), (5, false), (6, true)] {
+        let s = Series::new("1".into(), "S".into(), json!({ "url": format!("/s{status}"), "status": status }));
+        assert_eq!(store.should_update_series(&s), expected, "status {status}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

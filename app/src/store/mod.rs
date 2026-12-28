@@ -101,6 +101,7 @@ pub fn drain_bg() {
 
 pub(super) struct StoreIndex {
     pub(super) by_key: HashMap<(String, String), usize>,
+    pub(super) by_site_key: HashMap<(String, String), usize>,
     pub(super) key_dupes: HashMap<(String, String), Vec<usize>>,
     pub(super) by_category: HashMap<i64, Vec<usize>>,
     #[allow(dead_code)] // Retained for unit tests & upcoming L6.1 consumers
@@ -118,6 +119,7 @@ impl StoreIndex {
     ) -> Self {
         let cap = series.len();
         let mut by_key: HashMap<(String, String), usize> = HashMap::with_capacity(cap);
+        let mut by_site_key: HashMap<(String, String), usize> = HashMap::new();
         let mut key_dupes: HashMap<(String, String), Vec<usize>> = HashMap::new();
         let mut by_category: HashMap<i64, Vec<usize>> = HashMap::new();
         let mut by_source: HashMap<String, Vec<usize>> = HashMap::new();
@@ -134,10 +136,24 @@ impl StoreIndex {
                 by_key.insert(key.clone(), i);
             }
             if s.in_library {
-                in_library_urls
-                    .entry(s.source.clone())
-                    .or_default()
-                    .insert(s.url().to_string());
+                let urls = in_library_urls.entry(s.source.clone()).or_default();
+                urls.insert(s.url().to_string());
+                if let Some(site) = s.site_url() {
+                    urls.insert(site.to_string());
+                }
+            }
+            if let Some(site) = s.site_url() {
+                let skey = (s.source.clone(), site.to_string());
+                let is_live = s.in_library || s.progress.is_some();
+                match by_site_key.get(&skey).copied() {
+                    None => {
+                        by_site_key.insert(skey, i);
+                    }
+                    Some(prev) if is_live && !(series[prev].in_library || series[prev].progress.is_some()) => {
+                        by_site_key.insert(skey, i);
+                    }
+                    _ => {}
+                }
             }
             for &cid in &s.categories {
                 by_category.entry(cid).or_default().push(i);
@@ -166,6 +182,7 @@ impl StoreIndex {
 
         Self {
             by_key,
+            by_site_key,
             key_dupes,
             by_category,
             by_source,
@@ -512,7 +529,7 @@ impl Store {
         f: impl FnOnce(&mut Series) -> T,
     ) -> T {
         let url = manga["url"].as_str().unwrap_or_default();
-        let existed = self.index_position(source, url);
+        let existed = self.index_position_live(source, url);
         let ix = match existed {
             Some(ix) => ix,
             None => {
@@ -543,6 +560,7 @@ impl Store {
         let before_chosen = self.data.series[ix].scanlators_chosen;
         let before_indep = self.data.series[ix].independent_chapters;
         let before_added = self.data.series[ix].added_at;
+        let before_auto_dl = self.data.series[ix].auto_download;
         let old_list = self.data.series[ix].chapters.clone();
         let out = f(Arc::make_mut(&mut self.data.series[ix]));
         let chapters_changed = !Arc::ptr_eq(&old_list, &self.data.series[ix].chapters);
@@ -562,7 +580,8 @@ impl Store {
             || current.hidden_scanlators != before_hidden
             || current.scanlators_chosen != before_chosen
             || current.independent_chapters != before_indep
-            || current.added_at != before_added;
+            || current.added_at != before_added
+            || current.auto_download != before_auto_dl;
         let final_src_now = current.source.clone();
         let final_url_now = current.url().to_string();
         let key_changed = final_src_now != source || final_url_now != url;
@@ -829,6 +848,27 @@ impl Store {
         self.ensure_indices().by_key.get(&key).copied()
     }
 
+    pub(super) fn index_position_live(&self, source: &str, url: &str) -> Option<usize> {
+        let key = (source.to_string(), url.to_string());
+        let (exact, by_site) = {
+            let idx = self.ensure_indices();
+            (idx.by_key.get(&key).copied(), idx.by_site_key.get(&key).copied())
+        };
+        let is_live = |ix: usize| {
+            self.data
+                .series
+                .get(ix)
+                .is_some_and(|s| s.in_library || s.progress.is_some())
+        };
+        if exact.is_some_and(is_live) {
+            return exact;
+        }
+        if by_site.is_some_and(is_live) {
+            return by_site;
+        }
+        exact.or(by_site)
+    }
+
     pub(crate) fn db_key_at(&self, ix: usize) -> String {
         self.ensure_indices()
             .db_keys
@@ -870,7 +910,12 @@ impl Store {
 
     /// Lazily loads normalized chapters for one series if it was skipped at startup.
     pub fn ensure_chapters(&mut self, source: &str, url: &str) {
-        let positions = self.ensure_indices().positions(source, url);
+        let mut positions = self.ensure_indices().positions(source, url);
+        if positions.is_empty()
+            && let Some(&ix) = self.ensure_indices().by_site_key.get(&(source.to_string(), url.to_string()))
+        {
+            positions.push(ix);
+        }
         for ix in positions {
             self.ensure_chapters_at(ix);
         }
@@ -1082,6 +1127,43 @@ impl Store {
                 tracing::warn!(target: "store", "chapters_of({}): {e}", s.url());
                 s.chapters.clone()
             })
+    }
+
+    /// Sets per-series auto-download override (`None` follows Settings).
+    pub fn set_auto_download(&mut self, source: &str, url: &str, choice: Option<bool>, cx: &mut Context<Self>) {
+        let Some(ix) = find_series_arc(&self.data.series, source, url) else { return };
+        if self.data.series[ix].auto_download == choice {
+            return;
+        }
+        Arc::make_mut(&mut self.data.series[ix]).auto_download = choice;
+        let s = &self.data.series[ix];
+        self.dirty_series_keys.insert((s.source.clone(), s.url().to_string()));
+        self.bump_library_gen();
+        self.save_soon(cx);
+        cx.notify();
+    }
+
+    /// Follows a verified site URL move/rename, remapping chapter state and joining split duplicates.
+    pub fn follow_rename(
+        &mut self,
+        source: &str,
+        url: &str,
+        site: Option<&str>,
+        chapters: &[Value],
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if site.is_none() && self.get(source, url).is_none_or(|s| s.site_url().is_none()) {
+            return false;
+        }
+        if let Some(site_url) = site.filter(|s| !s.is_empty() && *s != url) {
+            self.ensure_chapters(source, site_url);
+        }
+        let changed = self.apply_series_edit(|series| follow_rename_slice(series, source, url, site, chapters));
+        if changed {
+            self.save_soon(cx);
+            cx.notify();
+        }
+        changed
     }
 
     pub fn edit_series<T>(

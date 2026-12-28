@@ -589,7 +589,7 @@ impl Store {
         if !self.data.prefs.track_two_way_sync {
             return 0;
         }
-        let Some(ix) = self.index_position(source, url) else {
+        let Some(ix) = find_series_arc(&self.data.series, source, url) else {
             return 0;
         };
         self.ensure_chapters_at(ix);
@@ -599,7 +599,8 @@ impl Store {
             return 0;
         }
         self.bump_progress_gen();
-        self.dirty_series_keys.insert((source.to_owned(), url.to_owned()));
+        let s = &self.data.series[ix];
+        self.dirty_series_keys.insert((s.source.clone(), s.url().to_string()));
         self.save_soon_quiet(cx);
         cx.notify();
         marked
