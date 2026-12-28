@@ -451,13 +451,16 @@ impl SourcesView {
                 by_lang.entry(s.lang.clone()).or_default().push((s.pkg.clone(), s.name.clone(), s.lang.clone(), enabled));
             }
             for list in by_lang.values_mut() {
-                list.sort_by_cached_key(|(_, name, _, _)| name.to_lowercase());
+                list.sort_by(|a, b| crate::chapter_num::natural_cmp(&a.1, &b.1));
             }
             type LangSourceItem = (String, String, String, bool);
             let mut groups: Vec<(String, Vec<LangSourceItem>)> = by_lang.into_iter().collect();
-            groups.sort_by_key(|(lang, items)| {
-                let any_on = items.iter().any(|(_, _, _, on)| *on);
-                (lang != "en", lang != "all", !any_on, lang_label(lang))
+            groups.sort_by(|(la, ia), (lb, ib)| {
+                let any_a = ia.iter().any(|(_, _, _, on)| *on);
+                let any_b = ib.iter().any(|(_, _, _, on)| *on);
+                (la != "en", la != "all", !any_a)
+                    .cmp(&(lb != "en", lb != "all", !any_b))
+                    .then_with(|| crate::chapter_num::natural_cmp(&lang_label(la), &lang_label(lb)))
             });
             (groups, store.prefs().nsfw.get(Area::Sources))
         };
@@ -796,7 +799,7 @@ impl SourcesView {
                 })
                 .collect()
         };
-        entries.sort_by_cached_key(|(_, disp, _)| disp.to_lowercase());
+        entries.sort_by(|a, b| crate::chapter_num::natural_cmp(&a.1, &b.1));
         let visible_urls: Vec<String> = entries.iter().map(|(s, _, _)| s.url().to_string()).collect();
         let all_selected = !visible_urls.is_empty() && visible_urls.iter().all(|u| self.migrate_selected.contains(u));
         let sel_count = self.migrate_selected.len();
@@ -1082,12 +1085,13 @@ impl SourcesView {
                 })
                 .collect()
         };
-        groups.sort_by_cached_key(|g| {
-            (
-                !g.missing,
-                if self.sort_by_count { std::cmp::Reverse(g.series.len()) } else { std::cmp::Reverse(0) },
-                g.name.to_lowercase(),
-            )
+        groups.sort_by(|a, b| {
+            let ca = if self.sort_by_count { a.series.len() } else { 0 };
+            let cb = if self.sort_by_count { b.series.len() } else { 0 };
+            (!a.missing)
+                .cmp(&(!b.missing))
+                .then_with(|| cb.cmp(&ca))
+                .then_with(|| crate::chapter_num::natural_cmp(&a.name, &b.name))
         });
         let rows: Vec<AnyElement> = groups
             .into_iter()
@@ -1283,7 +1287,7 @@ impl Render for SourcesView {
             }
         }
         for list in by_lang.values_mut() {
-            list.sort_by_cached_key(|s| s.name.to_lowercase());
+            list.sort_by(|a, b| crate::chapter_num::natural_cmp(&a.name, &b.name));
         }
 
         let mut body = div().w_full().flex().flex_col().gap(u(2.));
@@ -1306,7 +1310,11 @@ impl Render for SourcesView {
             body = body.child(Self::grid_rows(src_cols, cards));
         }
         let mut lang_order: Vec<String> = by_lang.keys().cloned().collect();
-        lang_order.sort_by_key(|l| (l != "all", l != "en", l == "local", lang_label(l)));
+        lang_order.sort_by(|a, b| {
+            (a != "all", a != "en", a == "local")
+                .cmp(&(b != "all", b != "en", b == "local"))
+                .then_with(|| crate::chapter_num::natural_cmp(&lang_label(a), &lang_label(b)))
+        });
         for lg in lang_order {
             if let Some(list) = by_lang.remove(&lg) {
                 body = body.child(Self::section_header(lang_label(&lg), list.len()));

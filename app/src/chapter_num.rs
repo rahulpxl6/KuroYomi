@@ -899,45 +899,10 @@ fn tokenize_natural(norm: &str) -> Vec<NatToken<'_>> {
     tokens
 }
 
-fn fold_latin_char(c: char) -> &'static str {
-    match c {
-        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => "a",
-        'æ' => "ae",
-        'ç' | 'ć' | 'č' => "c",
-        'ď' | 'đ' => "d",
-        'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ė' | 'ę' | 'ě' => "e",
-        'ğ' => "g",
-        'ì' | 'í' | 'î' | 'ï' | 'ī' | 'į' => "i",
-        'ł' => "l",
-        'ñ' | 'ń' | 'ň' => "n",
-        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ő' => "o",
-        'œ' => "oe",
-        'ř' | 'ŕ' => "r",
-        'ś' | 'š' | 'ş' => "s",
-        'ß' => "ss",
-        'ť' => "t",
-        'ù' | 'ú' | 'û' | 'ü' | 'ū' | 'ů' | 'ű' | 'ų' => "u",
-        'ý' | 'ÿ' => "y",
-        'ź' | 'ż' | 'ž' => "z",
-        _ => "",
-    }
-}
-
 fn fallback_word_cmp(a: &str, b: &str) -> Ordering {
-    let fold = |s: &str| {
-        let low = s.to_lowercase();
-        let mut out = String::with_capacity(low.len());
-        for c in low.chars() {
-            let f = fold_latin_char(c);
-            if f.is_empty() {
-                out.push(c);
-            } else {
-                out.push_str(f);
-            }
-        }
-        out
-    };
-    fold(a).cmp(&fold(b)).then_with(|| a.to_lowercase().cmp(&b.to_lowercase()))
+    let fa = crate::text_norm::fold_for_search(a);
+    let fb = crate::text_norm::fold_for_search(b);
+    fa.cmp(&fb).then_with(|| a.to_lowercase().cmp(&b.to_lowercase()))
 }
 
 #[cfg(windows)]
@@ -977,8 +942,8 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
     if a == b {
         return Ordering::Equal;
     }
-    let na = normalize_fullwidth(a);
-    let nb = normalize_fullwidth(b);
+    let na = crate::text_norm::normalize_for_collation(a);
+    let nb = crate::text_norm::normalize_for_collation(b);
     let ta = tokenize_natural(&na);
     let tb = tokenize_natural(&nb);
 
@@ -1243,9 +1208,12 @@ mod tests {
         chs.sort_by(|a, b| natural_cmp(a, b));
         assert_eq!(chs, vec!["Ch 1", "Ch 2", "Ch 02", "Ch 10", "ch 20"]);
 
-        // Locale-aware diacritic ordering ("cafe" < "café" < "caff").
+        // Locale-aware diacritic ordering ("cafe" < "café" < "caff") plus Arabic-Indic digits & NFD/NFC.
         let mut words = vec!["caff", "café", "cafe"];
         words.sort_by(|a, b| natural_cmp(a, b));
         assert_eq!(words, vec!["cafe", "café", "caff"]);
+        assert_eq!(natural_cmp("فصل ٢", "فصل ١٠"), Ordering::Less);
+        assert_eq!(natural_cmp("فصل ۲", "فصل ۱۰"), Ordering::Less);
+        assert_eq!(natural_cmp("Cafe\u{0301} 2", "Café 10"), Ordering::Less);
     }
 }

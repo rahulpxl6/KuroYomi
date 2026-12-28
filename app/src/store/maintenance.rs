@@ -161,7 +161,11 @@ impl Store {
             .filter(|s| s.in_library && self.is_visible(crate::store::Area::Library, s, false))
             .map(Arc::as_ref)
             .collect();
-        items.sort_by_cached_key(|s| self.display_title(&s.source, s.url(), s.title()).to_lowercase());
+        items.sort_by(|a, b| {
+            let ta = self.display_title(&a.source, a.url(), a.title());
+            let tb = self.display_title(&b.source, b.url(), b.title());
+            crate::chapter_num::natural_cmp(ta, tb)
+        });
         let mut out = String::new();
         if markdown {
             out.push_str(&format!("# {} Library Export\n\n", crate::ui::APP_NAME));

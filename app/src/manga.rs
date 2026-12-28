@@ -2995,7 +2995,7 @@ impl MangaView {
                     .text_size(u(14.))
                     .line_height(relative(1.55))
                     .text_color(rgb(theme::body()))
-                    .child(crate::rich::render_blocks(effective_blocks))
+                    .child(crate::rich::render_blocks(cx.entity_id().as_u64(), effective_blocks))
                     .child(measure(self.desc_full.clone()));
                 if !long {
                     return d.child(text);
@@ -3366,7 +3366,7 @@ impl Render for MangaView {
                     })
                     .collect()
             };
-            candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.3.to_lowercase().cmp(&b.3.to_lowercase())));
+            candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| crate::chapter_num::natural_cmp(&a.3, &b.3)));
             crate::ui::modal_backdrop("merge-modal")
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.merge_open = false;
@@ -3507,7 +3507,27 @@ fn local_parts(ms: i64) -> (i64, i64, i64, i64, i64) {
     utc_parts(ms)
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+fn local_parts(ms: i64) -> (i64, i64, i64, i64, i64) {
+    let secs = ms.div_euclid(1000);
+    if let Ok(t) = libc::time_t::try_from(secs) {
+        let mut tm = std::mem::MaybeUninit::<libc::tm>::zeroed();
+        let ptr = unsafe { libc::localtime_r(&t, tm.as_mut_ptr()) };
+        if !ptr.is_null() {
+            let tm = unsafe { tm.assume_init() };
+            return (
+                tm.tm_year as i64 + 1900,
+                tm.tm_mon as i64 + 1,
+                tm.tm_mday as i64,
+                tm.tm_hour as i64,
+                tm.tm_min as i64,
+            );
+        }
+    }
+    utc_parts(ms)
+}
+
+#[cfg(not(any(windows, unix)))]
 fn local_parts(ms: i64) -> (i64, i64, i64, i64, i64) {
     utc_parts(ms)
 }

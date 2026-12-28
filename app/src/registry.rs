@@ -107,7 +107,7 @@ impl Registry {
                 for (pkg, version, icon, origin, result) in loaded {
                     apply_loaded(r, pkg, version, icon, origin, result);
                 }
-                r.sources.sort_by_cached_key(|s| s.name.to_lowercase());
+                r.sources.sort_by(|a, b| crate::chapter_num::natural_cmp(&a.name, &b.name));
                 r.rebuild_icon_lookup();
                 r.rebuild_update_count();
                 r.ready = true;
@@ -468,7 +468,7 @@ async fn load(this: &WeakEntity<Registry>, host: &Arc<Host>, cx: &mut AsyncApp, 
     let result = call(host, cx, "load", json!({ "jar": jar, "signingKey": key })).await;
     let _ = this.update(cx, |r, cx| {
         apply_loaded(r, pkg, version, icon, origin, result);
-        r.sources.sort_by_cached_key(|s| s.name.to_lowercase());
+        r.sources.sort_by(|a, b| crate::chapter_num::natural_cmp(&a.name, &b.name));
         r.rebuild_icon_lookup();
         r.rebuild_update_count();
         cx.notify();

@@ -28,6 +28,9 @@ flate2 = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp"] }
 # Already pulled in by `gpui`; used directly for grapheme-cluster text editing.
 unicode-segmentation = "1"
+# Already locked via `idna` / `url`; used directly for Unicode normalization & category folding.
+icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
+icu_properties = { version = "2.4", default-features = false, features = ["compiled_data"] }
 # Already pulled in by `image`; used directly for embedded ICC -> sRGB conversion.
 moxcms = "0.8"
 jxl-oxide = { version = "0.12", features = ["image"] }
@@ -58,6 +61,10 @@ gtk = "0.18"
 glib = "0.18"
 javascriptcore-rs = "1.1"
 webkit2gtk = { version = "=2.0.2", features = ["v2_38"] }
+
+# POSIX `localtime_r` for timezone- and DST-aware local dates on macOS and Linux.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [profile.release]
 lto = "thin"

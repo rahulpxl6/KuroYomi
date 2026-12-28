@@ -43,6 +43,7 @@ mod registry;
 mod rich;
 mod saved;
 mod scrollbar;
+mod text_norm;
 mod security;
 mod segmented;
 mod selfhosted;

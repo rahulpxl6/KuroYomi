@@ -1695,9 +1695,11 @@ impl Library {
             })
             .collect();
         out.sort_by(|a, b| {
-            let ta = store.display_title(&self.series[a.2[0]].source, self.series[a.2[0]].url(), self.series[a.2[0]].title()).to_lowercase();
-            let tb = store.display_title(&self.series[b.2[0]].source, self.series[b.2[0]].url(), self.series[b.2[0]].title()).to_lowercase();
-            b.2.len().cmp(&a.2.len()).then_with(|| ta.cmp(&tb))
+            let sa = &self.series[a.2[0]];
+            let sb = &self.series[b.2[0]];
+            let ta = store.display_title(&sa.source, sa.url(), sa.title());
+            let tb = store.display_title(&sb.source, sb.url(), sb.title());
+            b.2.len().cmp(&a.2.len()).then_with(|| crate::chapter_num::natural_cmp(ta, tb))
         });
         out
     }
@@ -4382,21 +4384,28 @@ impl Render for Library {
                     });
                 }
                 Sort::TagPriority => {
-                    let tags: Vec<String> = self
-                        .store
-                        .read(cx)
+                    let store = self.store.read(cx);
+                    let tags: Vec<String> = store
                         .prefs()
                         .tag_sort_tags
                         .split(',')
-                        .map(|t| t.trim().to_lowercase())
+                        .map(|t| crate::text_norm::fold_for_search(t.trim()))
                         .filter(|t| !t.is_empty())
                         .collect();
-                    shown.sort_by_cached_key(|&i| {
-                        let s = &self.series[i];
-                        let store = self.store.read(cx);
-                        let ov_genre = store.override_for(&s.source, s.url()).map(|o| o.genre.as_str());
-                        let score = tag_priority_score(s, ov_genre, &tags);
-                        (std::cmp::Reverse(score), store.display_title(&s.source, s.url(), s.title()).to_lowercase())
+                    let meta: HashMap<usize, (usize, String)> = shown
+                        .iter()
+                        .map(|&i| {
+                            let s = &self.series[i];
+                            let ov_genre = store.override_for(&s.source, s.url()).map(|o| o.genre.as_str());
+                            let score = tag_priority_score(s, ov_genre, &tags);
+                            let title = store.display_title(&s.source, s.url(), s.title()).to_string();
+                            (i, (score, title))
+                        })
+                        .collect();
+                    shown.sort_by(|a, b| {
+                        let (sa, ta) = &meta[a];
+                        let (sb, tb) = &meta[b];
+                        sb.cmp(sa).then_with(|| crate::chapter_num::natural_cmp(ta, tb))
                     });
                 }
                 Sort::Random => shown.sort_by_cached_key(|&i| {
@@ -4407,10 +4416,17 @@ impl Render for Library {
                 Sort::DateAdded => shown.sort_by_key(|&i| std::cmp::Reverse(self.series[i].added_at)),
                 Sort::MostNew => shown.sort_by_key(|&i| std::cmp::Reverse(self.stats[i].unread)),
                 Sort::Unread => shown.sort_by_key(|&i| std::cmp::Reverse(self.stats[i].not_read)),
-                Sort::Title => shown.sort_by_cached_key(|&i| {
-                    let s = &self.series[i];
-                    self.store.read(cx).display_title(&s.source, s.url(), s.title()).to_lowercase()
-                }),
+                Sort::Title => {
+                    let store = self.store.read(cx);
+                    let titles: HashMap<usize, String> = shown
+                        .iter()
+                        .map(|&i| {
+                            let s = &self.series[i];
+                            (i, store.display_title(&s.source, s.url(), s.title()).to_string())
+                        })
+                        .collect();
+                    shown.sort_by(|a, b| crate::chapter_num::natural_cmp(&titles[a], &titles[b]));
+                }
             }
             if self.reversed {
                 shown.reverse();

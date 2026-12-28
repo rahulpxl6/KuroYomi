@@ -39,7 +39,7 @@ pub struct Rec {
 }
 
 fn title_key(title: &str) -> String {
-    title.trim().to_ascii_lowercase()
+    crate::text_norm::title_key(title)
 }
 
 pub fn parse_response(text: &str) -> Result<Vec<Rec>, String> {
@@ -198,5 +198,13 @@ mod tests {
         assert!(fetch_checked("Solo Leveling", true, false).is_err());
         assert!(fetch_checked("Solo Leveling", false, true).is_err());
         assert!(check_privacy(false, false).is_ok());
+    }
+
+    #[test]
+    fn title_key_folds_unicode_scripts() {
+        assert_eq!(title_key("Café"), title_key("Cafe\u{0301}"));
+        assert_eq!(title_key("ナルト"), title_key("ﾅﾙﾄ"));
+        assert_eq!(title_key("한글"), title_key("\u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF}"));
+        assert_eq!(title_key("الفارس الأسود"), title_key("الفَارِسُ الاسود"));
     }
 }

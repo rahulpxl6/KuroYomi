@@ -239,7 +239,7 @@ pub fn fetch_index(repos: &[Repo], data_dir: &Path) -> (Vec<Ext>, Vec<String>) {
             }
         }
     }
-    list.sort_by_key(|e| e.name.to_lowercase());
+    list.sort_by(|a, b| crate::chapter_num::natural_cmp(&a.name, &b.name));
     (list, errors)
 }
 
@@ -314,7 +314,7 @@ fn legacy_file(data_dir: &Path, repo: &Repo) -> PathBuf {
 
 pub fn cached_index(repos: &[Repo], data_dir: &Path) -> Vec<Ext> {
     let mut list: Vec<Ext> = repos.iter().flat_map(|r| cached(r, data_dir)).collect();
-    list.sort_by_key(|e| e.name.to_lowercase());
+    list.sort_by(|a, b| crate::chapter_num::natural_cmp(&a.name, &b.name));
     list
 }
 
@@ -736,7 +736,7 @@ mod tests {
             ]}
         });
         let mut list = parse_index(&index.to_string(), OLD_KEY, "https://r.example/index.json").unwrap();
-        list.sort_by_key(|e| e.name.to_lowercase());
+        list.sort_by(|a, b| crate::chapter_num::natural_cmp(&a.name, &b.name));
         assert_eq!(list.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["Alpha", "Zeta"]);
         assert_eq!(list[0].langs, ["all"]);
         assert_eq!(list[1].langs, ["en", "es"]);

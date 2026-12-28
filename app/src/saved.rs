@@ -377,12 +377,18 @@ impl Render for Saved {
             })
             .collect();
         match self.sort {
-            SortBy::Title => shown.sort_by_cached_key(|&i| {
-                let row = &self.rows[i];
-                let s_url = row.manga["url"].as_str().unwrap_or_default();
-                let raw_title = row.manga["title"].as_str().unwrap_or_default();
-                store.display_title(&row.source.id, s_url, raw_title).to_lowercase()
-            }),
+            SortBy::Title => {
+                let titles: std::collections::HashMap<usize, String> = shown
+                    .iter()
+                    .map(|&i| {
+                        let row = &self.rows[i];
+                        let s_url = row.manga["url"].as_str().unwrap_or_default();
+                        let raw_title = row.manga["title"].as_str().unwrap_or_default();
+                        (i, store.display_title(&row.source.id, s_url, raw_title).to_string())
+                    })
+                    .collect();
+                shown.sort_by(|a, b| crate::chapter_num::natural_cmp(&titles[a], &titles[b]));
+            }
             SortBy::Chapters => shown.sort_by_key(|&i| std::cmp::Reverse(self.rows[i].chapters.len())),
             SortBy::Size => shown.sort_by_key(|&i| std::cmp::Reverse(self.rows[i].bytes)),
         }

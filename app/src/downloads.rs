@@ -428,7 +428,7 @@ pub fn scan() -> Vec<Found> {
             (!names.is_empty()).then(|| Found { dir: series.clone(), source_dir: name(&source), title: saved["manga"]["title"].as_str().map_or_else(|| name(&series), str::to_string), names, saved })
         })
         .collect();
-    found.sort_by_key(|f| f.title.to_lowercase());
+    found.sort_by(|a, b| crate::chapter_num::natural_cmp(&a.title, &b.title));
     found
 }
 

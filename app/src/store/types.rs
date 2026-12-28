@@ -602,7 +602,7 @@ impl Series {
     }
 
     pub fn title_key(title: &str) -> String {
-        title.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect()
+        crate::text_norm::title_key(title)
     }
 
     #[cfg(test)]
@@ -1025,7 +1025,7 @@ pub fn scanlator_counts(chapters: &[Value]) -> Vec<(String, usize)> {
             }
         }
     }
-    groups.sort_by_key(|(g, n)| (std::cmp::Reverse(*n), g.clone()));
+    groups.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| crate::chapter_num::natural_cmp(&a.0, &b.0)));
     groups
 }
 

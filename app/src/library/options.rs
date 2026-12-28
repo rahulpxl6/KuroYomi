@@ -289,10 +289,8 @@ fn tokenize_bool_query(input: &str) -> Vec<QTok> {
     out
 }
 
-/// Bounded Levenshtein edit distance; returns `true` if `a` and `b` are within `max_d`.
-fn edit_within(a: &str, b: &str, max_d: usize) -> bool {
-    let ac: Vec<char> = a.chars().collect();
-    let bc: Vec<char> = b.chars().collect();
+/// Bounded Levenshtein edit distance over character slices.
+fn edit_chars_within(ac: &[char], bc: &[char], max_d: usize) -> bool {
     if ac.len().abs_diff(bc.len()) > max_d {
         return false;
     }
@@ -315,16 +313,53 @@ fn edit_within(a: &str, b: &str, max_d: usize) -> bool {
     prev[bc.len()] <= max_d
 }
 
-/// Fuzzy word-order and typo-tolerant match against a title string.
-fn fuzzy_title_hit(title_lower: &str, needle: &str) -> bool {
-    if title_lower.contains(needle) {
+/// Checks whether any substring window of a CJK token matches `needle` within `max_d` edits.
+fn cjk_window_within(hay: &[char], needle: &[char], max_d: usize) -> bool {
+    if needle.is_empty() || max_d == 0 || hay.len() > 200 {
+        return false;
+    }
+    let max_w = (needle.len() + max_d).min(hay.len());
+    if hay.len() <= max_w {
+        return edit_chars_within(hay, needle, max_d);
+    }
+    let min_w = needle.len().saturating_sub(max_d).max(1);
+    for w in min_w..=max_w {
+        for start in 0..=hay.len() - w {
+            if edit_chars_within(&hay[start..start + w], needle, max_d) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Unicode-normalized, word-order, CJK-aware, and typo-tolerant match against a title string.
+fn fuzzy_title_hit(title: &str, needle: &str) -> bool {
+    let title_f = crate::text_norm::fold_for_search(title);
+    let needle_f = crate::text_norm::fold_for_search(needle);
+    if needle_f.is_empty() {
         return true;
     }
-    let words: Vec<&str> = title_lower
+    if title_f.contains(&needle_f) {
+        return true;
+    }
+    let t_key: String = title_f.chars().filter(|c| c.is_alphanumeric()).collect();
+    let n_key: String = needle_f.chars().filter(|c| c.is_alphanumeric()).collect();
+    let n_key_len = n_key.chars().count();
+    let n_key_cjk = n_key.chars().any(crate::text_norm::is_cjk_char);
+    if ((n_key_cjk && n_key_len >= 2) || n_key_len >= 3) && t_key.contains(&n_key) {
+        return true;
+    }
+    let words: Vec<Vec<char>> = title_f
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(|w| w.chars().collect())
+        .collect();
+    let word_strs: Vec<&str> = title_f
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
         .collect();
-    let query_words: Vec<&str> = needle
+    let query_words: Vec<&str> = needle_f
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
         .collect();
@@ -332,32 +367,48 @@ fn fuzzy_title_hit(title_lower: &str, needle: &str) -> bool {
         return false;
     }
     query_words.iter().all(|qw| {
-        let len = qw.chars().count();
-        let max_d = if len >= 7 { 2 } else if len >= 4 { 1 } else { 0 };
-        words.iter().any(|tw| tw.contains(qw) || (max_d > 0 && edit_within(tw, qw, max_d)))
+        let qc: Vec<char> = qw.chars().collect();
+        let len = qc.len();
+        let has_cjk = qc.iter().copied().any(crate::text_norm::is_cjk_char);
+        let max_d = if has_cjk {
+            if len >= 5 { 2 } else if len >= 3 { 1 } else { 0 }
+        } else if len >= 7 {
+            2
+        } else if len >= 4 {
+            1
+        } else {
+            0
+        };
+        word_strs.iter().zip(words.iter()).any(|(tw_s, tw_c)| {
+            tw_s.contains(qw)
+                || (max_d > 0 && edit_chars_within(tw_c, &qc, max_d))
+                || (has_cjk && max_d > 0 && cjk_window_within(tw_c, &qc, max_d))
+        })
     })
 }
 
 fn eval_term(s: &Series, ov: Option<&SeriesOverride>, tok: &str, allow_fuzzy: bool) -> bool {
-    let raw_title = s.title().to_lowercase();
-    let title = ov
-        .map(|o| o.title.trim())
-        .filter(|t| !t.is_empty())
-        .unwrap_or_else(|| s.title())
-        .to_lowercase();
-    let src_name = s.source_name.to_lowercase();
+    let raw_title = crate::text_norm::fold_for_search(s.title());
+    let title = crate::text_norm::fold_for_search(
+        ov.map(|o| o.title.trim())
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| s.title()),
+    );
+    let src_name = crate::text_norm::fold_for_search(&s.source_name);
     if let Some(val) = tok.strip_prefix("title:") {
+        let val_f = crate::text_norm::fold_for_search(val);
         return if allow_fuzzy {
-            fuzzy_title_hit(&title, val) || (raw_title != title && fuzzy_title_hit(&raw_title, val))
+            fuzzy_title_hit(&title, &val_f) || (raw_title != title && fuzzy_title_hit(&raw_title, &val_f))
         } else {
-            title.contains(val) || (raw_title != title && raw_title.contains(val))
+            title.contains(&val_f) || (raw_title != title && raw_title.contains(&val_f))
         };
     }
     if let Some(val) = tok.strip_prefix("src:") {
-        return if val == "local" {
+        let val_f = crate::text_norm::fold_for_search(val);
+        return if val_f == "local" {
             s.source == crate::local::SOURCE_ID
         } else {
-            src_name.contains(val) || s.source.to_lowercase().contains(val)
+            src_name.contains(&val_f) || s.source.to_lowercase().contains(val)
         };
     }
     if let Some(val) = tok.strip_prefix("id:") {
@@ -368,23 +419,25 @@ fn eval_term(s: &Series, ov: Option<&SeriesOverride>, tok: &str, allow_fuzzy: bo
         return if val == "no" || val == "false" { !has } else { has };
     }
     if let Some(val) = tok.strip_prefix("author:") {
-        let author = ov
-            .map(|o| o.author.trim())
-            .filter(|t| !t.is_empty())
-            .or_else(|| s.manga["author"].as_str())
-            .unwrap_or("")
-            .to_lowercase();
-        let artist = ov
-            .map(|o| o.artist.trim())
-            .filter(|t| !t.is_empty())
-            .or_else(|| s.manga["artist"].as_str())
-            .unwrap_or("")
-            .to_lowercase();
-        return author.contains(val) || artist.contains(val);
+        let val_f = crate::text_norm::fold_for_search(val);
+        let author = crate::text_norm::fold_for_search(
+            ov.map(|o| o.author.trim())
+                .filter(|t| !t.is_empty())
+                .or_else(|| s.manga["author"].as_str())
+                .unwrap_or(""),
+        );
+        let artist = crate::text_norm::fold_for_search(
+            ov.map(|o| o.artist.trim())
+                .filter(|t| !t.is_empty())
+                .or_else(|| s.manga["artist"].as_str())
+                .unwrap_or(""),
+        );
+        return author.contains(&val_f) || artist.contains(&val_f);
     }
     if let Some(val) = tok.strip_prefix("genre:") {
+        let val_f = crate::text_norm::fold_for_search(val);
         let ov_genre = ov.map(|o| o.genre.trim());
-        return series_genres(s, ov_genre).iter().any(|g| g.contains(val));
+        return series_genres(s, ov_genre).iter().any(|g| g.contains(&val_f));
     }
     if let Some(val) = tok.strip_prefix("status:") {
         let st_num = s.effective_status(ov);
@@ -399,14 +452,15 @@ fn eval_term(s: &Series, ov: Option<&SeriesOverride>, tok: &str, allow_fuzzy: bo
         };
         return st.contains(val);
     }
+    let tok_f = crate::text_norm::fold_for_search(tok);
     if allow_fuzzy {
-        fuzzy_title_hit(&title, tok)
-            || (raw_title != title && fuzzy_title_hit(&raw_title, tok))
-            || src_name.contains(tok)
+        fuzzy_title_hit(&title, &tok_f)
+            || (raw_title != title && fuzzy_title_hit(&raw_title, &tok_f))
+            || src_name.contains(&tok_f)
     } else {
-        title.contains(tok)
-            || (raw_title != title && raw_title.contains(tok))
-            || src_name.contains(tok)
+        title.contains(&tok_f)
+            || (raw_title != title && raw_title.contains(&tok_f))
+            || src_name.contains(&tok_f)
     }
 }
 
@@ -585,24 +639,24 @@ fn boolean_fuzzy_and_autocomplete_work() {
     assert_eq!(autocomplete_library_query("漢字\u{3000}", &[], &[]), None);
 }
 
-/// Extracts lowercase genres from `SeriesOverride.genre` (when non-empty) or `s.manga["genre"]`.
+/// Extracts Unicode-folded genres from `SeriesOverride.genre` (when non-empty) or `s.manga["genre"]`.
 pub(super) fn series_genres(s: &Series, override_genre: Option<&str>) -> Vec<String> {
     if let Some(raw) = override_genre.map(str::trim).filter(|g| !g.is_empty()) {
         return raw
             .split(',')
-            .map(|x| x.trim().to_lowercase())
+            .map(|x| crate::text_norm::fold_for_search(x.trim()))
             .filter(|x| !x.is_empty())
             .collect();
     }
     match &s.manga["genre"] {
         serde_json::Value::Array(arr) => arr
             .iter()
-            .filter_map(|g| g.as_str().map(|x| x.trim().to_lowercase()))
+            .filter_map(|g| g.as_str().map(|x| crate::text_norm::fold_for_search(x.trim())))
             .filter(|x| !x.is_empty())
             .collect(),
         serde_json::Value::String(raw) => raw
             .split(',')
-            .map(|x| x.trim().to_lowercase())
+            .map(|x| crate::text_norm::fold_for_search(x.trim()))
             .filter(|x| !x.is_empty())
             .collect(),
         _ => vec![],
@@ -733,4 +787,24 @@ fn smart_query_matches_both_override_and_raw_title() {
     assert!(matches_smart_query_ov(&s, Some(&ov), "title:renamed"));
     assert!(matches_smart_query_ov(&s, Some(&ov), "title:original"));
     assert!(matches_smart_query_ov(&s, Some(&ov), "raw name"));
+}
+
+#[test]
+fn fuzzy_title_hit_handles_cjk_and_unicode_folding() {
+    // CJK typos and window matching inside longer spaceless tokens.
+    assert!(fuzzy_title_hit("鬼滅の刃", "鬼滅刃"));
+    assert!(fuzzy_title_hit("鬼滅の刃 外伝", "鬼滅刃"));
+    assert!(fuzzy_title_hit("とある科学の超電磁砲T", "超電滋砲"));
+    assert!(fuzzy_title_hit("進撃の巨人", "進撃 巨人"));
+    assert!(!fuzzy_title_hit("鬼滅の刃", "あいう"));
+
+    // Kana, Hangul NFD/NFC, Arabic, full-width, and Latin diacritics.
+    assert!(fuzzy_title_hit("ナルト疾風伝", "ﾅﾙﾄ"));
+    assert!(fuzzy_title_hit("ドラゴンボール", "どらごん"));
+    assert!(fuzzy_title_hit("한글 만화", "\u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF}"));
+    assert!(fuzzy_title_hit("الفارس الأسود", "الفارس الاسود"));
+    assert!(fuzzy_title_hit("Café!", "cafe"));
+    assert!(fuzzy_title_hit("Ｓｏｌｏ　Ｌｅｖｅｌｉｎｇ", "sololeveling"));
+    assert!(fuzzy_title_hit("One Piece", "piece one"));
+    assert!(!fuzzy_title_hit("One Piece", "xyz"));
 }

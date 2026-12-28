@@ -492,7 +492,11 @@ impl Library {
             let missing = !self.registry.read(cx).source_or_saved(&s.source, &s.source_name).installed;
             (missing || !self.panels.missing).then_some((s.source_name.clone(), missing, indices))
         }).collect::<Vec<_>>();
-        rows.sort_by_cached_key(|(name, _, items)| (std::cmp::Reverse(if self.panels.by_count { items.len() } else { 0 }), name.to_lowercase()));
+        rows.sort_by(|a, b| {
+            let ca = if self.panels.by_count { a.2.len() } else { 0 };
+            let cb = if self.panels.by_count { b.2.len() } else { 0 };
+            cb.cmp(&ca).then_with(|| crate::chapter_num::natural_cmp(&a.0, &b.0))
+        });
         div().flex().flex_col().gap(u(12.)).min_h_0().child(div().flex().gap(u(8.))
             .child(crate::ui::filter_chip_compact("missing", "Missing only", self.panels.missing).on_click(cx.listener(|this, _, _, cx| {
                 this.panels.missing = !this.panels.missing;
