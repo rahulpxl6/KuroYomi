@@ -1,9 +1,8 @@
 //! Site checks and sign-ins in a web view inside the main window, with its cookies handed to the extension host.
 
-use crate::catalog::small_button;
 use crate::host::Host;
 use crate::store::Store;
-use crate::{theme, u};
+use crate::{theme, u, ui};
 use futures::channel::oneshot;
 use gpui::{
     App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Render, Size,
@@ -890,7 +889,7 @@ impl Render for Check {
                 .text_size(u(13.))
                 .text_color(rgb(theme::muted()))
                 .child(format!("Checking {}…", self.site))
-                .child(small_button("check-show", "Show now", false).on_click(cx.listener(|this, _, _, cx| {
+                .child(ui::action_button_compact("check-show", "Show now", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                     this.shown = true;
                     cx.notify();
                 })))
@@ -928,7 +927,7 @@ impl Render for Check {
                             .border_b_1()
                             .border_color(rgb(theme::rule()))
                             .child(div().flex_1().min_w_0().truncate().text_size(u(16.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).child(self.title))
-                            .child(small_button("check-close", "Close", false).on_click(cx.listener(|this, _, _, cx| this.close(cx)))),
+                            .child(ui::action_button_compact("check-close", "Close", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.close(cx)))),
                     ),
             )
             .into_any_element()

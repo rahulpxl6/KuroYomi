@@ -2008,9 +2008,9 @@ impl Library {
             .group(id)
             .flex_none()
             .size(u(34.))
-            .rounded(u(r_rb.radii.pill))
+            .rounded(u(crate::ui::button_radius(&r_rb, 34.)))
             .when(r_rb.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
-                d.border_1().border_color(rgb(theme::line()))
+                d.border_1().border_color(crate::ui::control_border_color(&r_rb))
             })
             .flex()
             .items_center()
@@ -2518,7 +2518,8 @@ impl Library {
     }
 
     fn controls(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let show_tabs = self.group == Group::Categories && !self.shelves.is_empty();
+        let use_dial = crate::design::resolved().overrides.use_dial_picker;
+        let show_tabs = self.group == Group::Categories && !self.shelves.is_empty() && !use_dial;
         let has_hidden = !self.store.read(cx).prefs().hidden_categories.is_empty();
         let top = if show_tabs { Some(self.category_tabs(cx)) } else { None };
         let picker = if show_tabs || self.group != Group::Categories {
@@ -2536,9 +2537,14 @@ impl Library {
             div().flex().items_center().gap(u(8.)).child(self.dial.clone()).children(hidden_btn).into_any_element()
         };
         let quick = [Filter::All, Filter::New, Filter::Done].map(|f| {
-            let on = self.filter.state(f) != 0;
-            crate::ui::filter_chip(SharedString::from(format!("qf-{}", f.key())), self.filter.label(f), on)
-                .on_click(cx.listener(move |this, _, _, cx| this.set_filter(f, cx)))
+            let state = self.filter.state(f);
+            let id = SharedString::from(format!("qf-{}", f.key()));
+            let chip = if f == Filter::All {
+                crate::ui::filter_chip(id, f.label(), state != 0)
+            } else {
+                crate::ui::filter_chip_tristate(id, f.label(), state)
+            };
+            chip.on_click(cx.listener(move |this, _, _, cx| this.set_filter(f, cx)))
         });
         let dupe_count = self.dupe_count;
         let dupe_chip = (dupe_count > 0 || self.show_dupes).then(|| {
@@ -2668,7 +2674,7 @@ impl Library {
             .id("lib-filter-btn")
             .h(u(crate::ui::CHIP_H))
             .px(u(12.))
-            .rounded(u(r_d.radii.pill))
+            .rounded(u(crate::ui::button_radius(&r_d, crate::ui::CHIP_H)))
             .when(extra_on, |d| {
                 d.bg(theme::wash_rgba(theme::accent()))
                     .when(r_d.allows_colored_outer_ring, |d| {
@@ -2679,7 +2685,7 @@ impl Library {
                     })
             })
             .when(!extra_on && r_d.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
-                d.border_1().border_color(rgb(theme::line()))
+                d.border_1().border_color(crate::ui::control_border_color(&r_d))
             })
             .flex()
             .items_center()
@@ -2705,22 +2711,50 @@ impl Library {
                 cx.notify();
             }));
         let current = self.filter;
+        let r_fm = crate::design::resolved();
+        let mf_rad = r_fm.radii.btn;
         let items = Filter::ALL.map(|f| {
-            let on = current.state(f) != 0;
+            let state = current.state(f);
+            let fg = if state > 0 {
+                theme::accent_text()
+            } else if state < 0 {
+                theme::danger_text()
+            } else {
+                theme::body()
+            };
+            let bg = if state > 0 {
+                theme::wash()
+            } else if state < 0 {
+                theme::danger_wash()
+            } else {
+                theme::hover()
+            };
+            let icon = if state > 0 && f != Filter::All {
+                Some("icons/check.svg")
+            } else if state < 0 {
+                Some("icons/close.svg")
+            } else {
+                None
+            };
             div()
                 .id(SharedString::from(format!("mf-{}", f.key())))
                 .px(u(12.))
                 .py(u(7.))
-                .rounded(u(7.))
+                .rounded(u(mf_rad))
+                .flex()
+                .items_center()
+                .gap(u(6.))
                 .text_size(u(13.))
                 .cursor_pointer()
-                .text_color(rgb(if on { theme::accent_text() } else { theme::body() }))
-                .when(on, |d| d.bg(rgb(theme::hover())))
-                .hover(|d| d.bg(rgb(theme::hover())).text_color(rgb(if on { theme::accent_text() } else { theme::text() })))
-                .child(current.label(f))
+                .text_color(rgb(fg))
+                .when(state != 0, |d| d.bg(rgb(bg)).font_weight(FontWeight::MEDIUM))
+                .hover(move |d| d.bg(rgb(if state != 0 { bg } else { theme::hover() })).text_color(rgb(if state != 0 { fg } else { theme::text() })))
+                .when_some(icon, |d, path| {
+                    d.child(gpui::svg().path(path).flex_none().size(u(11.)).text_color(rgb(fg)))
+                })
+                .child(div().min_w_0().truncate().child(f.label()))
                 .on_click(cx.listener(move |this, _, _, cx| this.set_filter(f, cx)))
         });
-        let r_fm = crate::design::resolved();
         let panel = crate::ui::apply_overlay_rim_stateful(
             div()
                 .id("lib-filter-menu")
@@ -2854,9 +2888,9 @@ impl Library {
             .h(u(crate::ui::CHIP_H))
             .px(u(12.))
             .flex_none()
-            .rounded(u(r.radii.pill))
+            .rounded(u(crate::ui::button_radius(&r, crate::ui::CHIP_H)))
             .when(r.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
-                d.border_1().border_color(rgb(theme::line()))
+                d.border_1().border_color(crate::ui::control_border_color(&r))
             })
             .flex()
             .items_center()
@@ -2881,9 +2915,9 @@ impl Library {
             .h(u(crate::ui::CHIP_H))
             .w(u(148.))
             .px(u(12.))
-            .rounded(u(r.radii.pill))
+            .rounded(u(crate::ui::button_radius(&r, crate::ui::CHIP_H)))
             .when(r.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
-                d.border_1().border_color(rgb(theme::line()))
+                d.border_1().border_color(crate::ui::control_border_color(&r))
             })
             .flex()
             .items_center()
@@ -2960,7 +2994,7 @@ impl Library {
                 .id("display-btn")
                 .h(u(crate::ui::CHIP_H))
                 .px(u(12.))
-                .rounded(u(r_db.radii.pill)),
+                .rounded(u(crate::ui::button_radius(&r_db, crate::ui::CHIP_H))),
             &r_db,
         )
             .flex()

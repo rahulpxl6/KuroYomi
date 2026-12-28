@@ -1,10 +1,10 @@
 //! An extension's own settings (content rating, image quality, mirrors...), drawn from what it declares.
 //! Values live in the host under `source_<id>`, where Mihon keeps them too.
 
-use crate::catalog::{chip, small_button};
+use crate::catalog::chip;
 use crate::input::{InputEvent, TextInput};
 use crate::store::Store;
-use crate::{Source, theme, u};
+use crate::{Source, theme, u, ui};
 use gpui::{
     AnyElement, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, ParentElement,
     Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, rgb,
@@ -146,11 +146,11 @@ impl ExtSettings {
                 div()
                     .flex()
                     .gap(u(6.))
-                    .child(small_button(("off", i), "Off", !on).on_click(cx.listener({
+                    .child(ui::action_button_compact(("off", i), "Off", if !on { ui::ButtonTone::AccentText } else { ui::ButtonTone::Secondary }).on_click(cx.listener({
                         let k = k.clone();
                         move |this, _, _, cx| this.set(&k, json!(false), cx)
                     })))
-                    .child(small_button(("on", i), "On", on).on_click(cx.listener(move |this, _, _, cx| this.set(&k, json!(true), cx))))
+                    .child(ui::action_button_compact(("on", i), "On", if on { ui::ButtonTone::AccentText } else { ui::ButtonTone::Secondary }).on_click(cx.listener(move |this, _, _, cx| this.set(&k, json!(true), cx))))
                     .into_any_element()
             }
             "list" | "multi" => {
@@ -250,25 +250,11 @@ impl Render for ExtSettings {
                     }
                 })))
         });
-        div()
-            .id("ext-settings")
-            .occlude()
+        ui::drawer_shell("ext-settings", 460.)
             .absolute()
             .top_0()
             .right_0()
             .bottom_0()
-            .w(u(460.))
-            .max_w_full()
-            .bg(rgb(theme::surface()))
-            .when(crate::design::resolved().edge_style != crate::design::EdgeStyle::SolidFill, |d| {
-                d.border_l_1().border_color(if crate::design::resolved().edge_style == crate::design::EdgeStyle::NeutralHairline {
-                    rgb(theme::line())
-                } else {
-                    theme::rim()
-                })
-            })
-            .flex()
-            .flex_col()
             .child(
                 div()
                     .px(u(24.))
@@ -277,7 +263,7 @@ impl Render for ExtSettings {
                     .flex()
                     .items_center()
                     .child(div().flex_1().min_w_0().truncate().text_size(u(17.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).child(format!("{name} settings")))
-                    .child(small_button("ext-settings-close", "Close", false).on_click(cx.listener(|_, _, _, cx| cx.emit(Close)))),
+                    .child(ui::action_button_compact("ext-settings-close", "Close", ui::ButtonTone::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(Close)))),
             )
             .child(
                 div()

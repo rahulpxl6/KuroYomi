@@ -1,6 +1,5 @@
 //! Browse hub directory: installed sources (Last used, Pinned, grouped by language) and Migrate source picker.
 
-use crate::catalog::small_button;
 use crate::covers::{Covers, Fetch};
 use crate::images::ImageCache;
 use crate::input::{InputEvent, TextInput};
@@ -289,7 +288,7 @@ impl SourcesView {
             .overflow_hidden()
             .bg(rgb(theme::bg()))
             .when(r_ic.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
-                d.border_1().border_color(rgb(theme::line()))
+                d.border_1().border_color(ui::control_border_color(&r_ic))
             })
             .flex()
             .items_center()
@@ -317,15 +316,21 @@ impl SourcesView {
         let supports_latest = s.supports_latest;
         let r_row = crate::design::resolved();
         let row_solid = r_row.edge_style == crate::design::EdgeStyle::SolidFill;
-        div()
-            .id(key.clone())
-            .h(u(56.))
-            .px(u(12.))
-            .rounded(u(r_row.radii.card))
-            .bg(rgb(theme::surface()))
-            .when(!row_solid, |d| {
-                d.border_1().border_color(rgb(theme::rule()))
-            })
+        let row_hover_border = if r_row.edge_style == crate::design::EdgeStyle::PureWash {
+            rgb(theme::line())
+        } else {
+            ui::control_border_color(&r_row)
+        };
+        ui::apply_surface_rim(
+            div()
+                .id(key.clone())
+                .h(u(56.))
+                .px(u(12.))
+                .rounded(u(r_row.radii.card))
+                .bg(rgb(theme::surface())),
+            &r_row,
+            r_row.radii.card,
+        )
             .flex()
             .items_center()
             .gap(u(12.))
@@ -333,7 +338,7 @@ impl SourcesView {
             .hover(move |st| {
                 let st = st.bg(rgb(theme::hover()));
                 if !row_solid {
-                    st.border_color(rgb(theme::line()))
+                    st.border_color(row_hover_border)
                 } else {
                     st
                 }
@@ -370,20 +375,7 @@ impl SourcesView {
             )
             .when(supports_latest, |d| {
                 d.child(
-                    div()
-                        .id(SharedString::from(format!("{key}-latest")))
-                        .px(u(12.))
-                        .h(u(ui::CHIP_H))
-                        .rounded(u(r_row.radii.pill))
-                        .flex()
-                        .items_center()
-                        .when(r_row.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
-                            d.border_1().border_color(rgb(theme::line()))
-                        })
-                        .text_size(u(12.))
-                        .text_color(rgb(theme::muted()))
-                        .hover(|st| st.bg(rgb(theme::hover())).text_color(rgb(theme::text())))
-                        .child("Latest")
+                    ui::action_button_compact(SharedString::from(format!("{key}-latest")), "Latest", ui::ButtonTone::Secondary)
                         .on_click(cx.listener(move |_, _, _, cx| {
                             cx.stop_propagation();
                             cx.emit(SelectSource { id: id_latest.clone(), latest: true });
@@ -395,7 +387,7 @@ impl SourcesView {
                     div()
                         .id(SharedString::from(format!("{key}-pin")))
                         .size(u(ui::BTN_H))
-                        .rounded(u(r_row.radii.pill))
+                        .rounded(u(ui::button_radius(&r_row, ui::BTN_H)))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -462,26 +454,7 @@ impl SourcesView {
             });
             (groups, store.prefs().nsfw.get(Area::Sources))
         };
-        let r_sf = crate::design::resolved();
-        let drawer = div()
-            .id("sources-filter-drawer")
-            .occlude()
-            .w(u(400.))
-            .max_w_full()
-            .h_full()
-            .bg(rgb(theme::surface()))
-            .when(r_sf.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
-                d.border_l_1().border_color(if r_sf.edge_style == crate::design::EdgeStyle::NeutralHairline {
-                    rgb(theme::line())
-                } else if r_sf.allows_colored_outer_ring {
-                    theme::with_alpha(theme::accent(), (r_sf.max_accent_border_alpha * 255.).round() as u8)
-                } else {
-                    theme::rim_strong()
-                })
-            })
-            .shadow_lg()
-            .flex()
-            .flex_col()
+        let drawer = ui::drawer_shell("sources-filter-drawer", 400.)
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(
                 div()
@@ -852,20 +825,21 @@ impl SourcesView {
                 let r_d = crate::design::resolved();
                 let title_tip: SharedString = title.clone().into();
                 let meta_tip: SharedString = meta.clone().into();
-                div()
-                    .id(SharedString::from(format!("mig-entry-{idx}")))
-                    .h(u(64.))
-                    .px(u(12.))
-                    .rounded(u(r_d.radii.card))
-                    .bg(if checked { theme::wash_rgba(theme::accent()) } else { rgb(theme::surface()) })
-                    .when(r_d.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
-                        d.border_1().border_color(if checked && r_d.allows_colored_outer_ring {
-                            theme::with_alpha(theme::accent(), (r_d.max_accent_border_alpha * 255.).round() as u8)
-                        } else if checked {
-                            theme::rim_strong()
-                        } else {
-                            rgb(theme::rule())
-                        })
+                ui::apply_surface_rim(
+                    div()
+                        .id(SharedString::from(format!("mig-entry-{idx}")))
+                        .h(u(64.))
+                        .px(u(12.))
+                        .rounded(u(r_d.radii.card))
+                        .bg(if checked { theme::wash_rgba(theme::accent()) } else { rgb(theme::surface()) }),
+                    &r_d,
+                    r_d.radii.card,
+                )
+                    .when(checked && r_d.allows_colored_outer_ring, |d| {
+                        d.border_1().border_color(theme::with_alpha(
+                            theme::accent(),
+                            (r_d.max_accent_border_alpha * 255.).round() as u8,
+                        ))
                     })
                     .flex()
                     .items_center()
@@ -883,11 +857,11 @@ impl SourcesView {
                             .flex_none()
                             .w(u(34.))
                             .h(u(46.))
-                            .rounded(u(crate::design::resolved().radii.badge))
+                            .rounded(u(r_d.radii.badge))
                             .overflow_hidden()
                             .bg(rgb(theme::bg()))
-                            .when(crate::design::resolved().edge_style != crate::design::EdgeStyle::SolidFill, |d| {
-                                d.border_1().border_color(rgb(theme::rule()))
+                            .when(r_d.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                                d.border_1().border_color(ui::control_border_color(&r_d))
                             })
                             .flex()
                             .items_center()
@@ -1106,23 +1080,30 @@ impl SourcesView {
                 let src_id = g.series[0].source.clone();
                 let src_name = g.name.clone();
                 let r_ms = crate::design::resolved();
-                div()
-                    .id(SharedString::from(format!("mig-src-{idx}")))
-                    .h(u(56.))
-                    .px(u(12.))
-                    .rounded(u(r_ms.radii.card))
-                    .bg(rgb(theme::surface()))
-                    .when(r_ms.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
-                        d.border_1().border_color(rgb(theme::rule()))
-                    })
+                let ms_solid = r_ms.edge_style == crate::design::EdgeStyle::SolidFill;
+                let ms_hover_border = if r_ms.edge_style == crate::design::EdgeStyle::PureWash {
+                    rgb(theme::line())
+                } else {
+                    ui::control_border_color(&r_ms)
+                };
+                ui::apply_surface_rim(
+                    div()
+                        .id(SharedString::from(format!("mig-src-{idx}")))
+                        .h(u(56.))
+                        .px(u(12.))
+                        .rounded(u(r_ms.radii.card))
+                        .bg(rgb(theme::surface())),
+                    &r_ms,
+                    r_ms.radii.card,
+                )
                     .flex()
                     .items_center()
                     .gap(u(12.))
                     .cursor_pointer()
                     .hover(move |st| {
                         let st = st.bg(rgb(theme::hover()));
-                        if r_ms.edge_style != crate::design::EdgeStyle::SolidFill {
-                            st.border_color(rgb(theme::line()))
+                        if !ms_solid {
+                            st.border_color(ms_hover_border)
                         } else {
                             st
                         }
@@ -1131,16 +1112,16 @@ impl SourcesView {
                         div()
                             .flex_none()
                             .size(u(36.))
-                            .rounded(u(crate::design::resolved().radii.ctrl))
+                            .rounded(u(r_ms.radii.ctrl))
                             .overflow_hidden()
                             .bg(rgb(theme::bg()))
-                            .when(crate::design::resolved().edge_style != crate::design::EdgeStyle::SolidFill, |d| {
-                                d.border_1().border_color(if g.missing && crate::design::resolved().allows_colored_outer_ring {
-                                    theme::with_alpha(theme::accent(), (crate::design::resolved().max_accent_border_alpha * 255.).round() as u8)
+                            .when(r_ms.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                                d.border_1().border_color(if g.missing && r_ms.allows_colored_outer_ring {
+                                    theme::with_alpha(theme::accent(), (r_ms.max_accent_border_alpha * 255.).round() as u8)
                                 } else if g.missing {
                                     theme::rim_strong()
                                 } else {
-                                    rgb(theme::line())
+                                    ui::control_border_color(&r_ms)
                                 })
                             })
                             .flex()
@@ -1335,7 +1316,7 @@ impl Render for SourcesView {
                     .items_center()
                     .gap(u(10.))
                     .child(div().flex_1().min_w(u(160.)).max_w_full().child(self.search.clone()))
-                    .child(small_button("src-filter-btn", "Sources filter", self.filter_open).on_click(cx.listener(|this, _, _, cx| {
+                    .child(ui::action_button("src-filter-btn", "Sources filter", if self.filter_open { ui::ButtonTone::AccentText } else { ui::ButtonTone::Secondary }).on_click(cx.listener(|this, _, _, cx| {
                         this.filter_open = true;
                         cx.notify();
                     }))),

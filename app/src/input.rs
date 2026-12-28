@@ -576,6 +576,8 @@ pub struct TextInput {
     pub lines_shown: usize,
     /// When true (default), unmodified Escape clears non-empty text before bubbling to parent handlers.
     pub clear_on_escape: bool,
+    /// Optional shortcut keycap shown on the trailing edge of single-line non-secret fields (e.g. `"Ctrl Shift F"`).
+    pub shortcut_hint: Option<SharedString>,
     /// Never drawn, so it has no cursor to blink.
     unseen: bool,
     /// O(1) UTF-8 byte offset of caret.
@@ -619,6 +621,7 @@ impl TextInput {
             multiline: false,
             lines_shown: 4,
             clear_on_escape: true,
+            shortcut_hint: None,
             unseen: false,
             cursor: 0,
             anchor: None,
@@ -2061,7 +2064,7 @@ impl Render for TextInput {
                                 theme::rim()
                             })
                         }),
-                    crate::design::Variant::Current | crate::design::Variant::A => d
+                    crate::design::Variant::Current => d
                         .when(r.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
                             d.border_1().border_color(rgb(if focused {
                                 theme::mix(theme::line(), theme::text(), 0.35)
@@ -2070,6 +2073,19 @@ impl Render for TextInput {
                             }))
                         })
                         .bg(rgb(theme::mix(theme::bg(), theme::surface(), 0.45))),
+                    crate::design::Variant::A => d
+                        .bg(rgb(if focused {
+                            theme::surface()
+                        } else {
+                            theme::mix(theme::bg(), theme::surface(), 0.55)
+                        }))
+                        .when(r.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                            d.border_1().border_color(if focused {
+                                rgb(theme::mix(theme::line(), theme::text(), 0.35))
+                            } else {
+                                crate::ui::control_border_color(&r)
+                            })
+                        }),
                 }
             })
             .flex()
@@ -2086,6 +2102,55 @@ impl Render for TextInput {
                     .overflow_hidden()
                     .child(TextFieldElement { input: cx.entity() }),
             )
+            .when(!self.multiline && !self.secret && !self.read_only && self.icon && !self.text.is_empty(), |d| {
+                let r = crate::design::resolved();
+                d.child(
+                    div()
+                        .id("input-clear")
+                        .flex_none()
+                        .size(u(20.))
+                        .rounded(u(r.radii.btn))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(theme::hover())))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.clear(cx);
+                            window.notify_text_input_changed(&this.focus);
+                        }))
+                        .child(
+                            gpui::svg()
+                                .path("icons/close.svg")
+                                .flex_none()
+                                .size(u(11.))
+                                .text_color(rgb(theme::muted())),
+                        ),
+                )
+            })
+            .when(!self.multiline && !self.secret, |d| {
+                let r = crate::design::resolved();
+                let rad = if r.radius_scale == 0.0 { 0.0 } else { (4.0 * r.radius_scale).clamp(2.0, 6.0) };
+                d.when_some(self.shortcut_hint.clone(), |d, hint| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .px(u(5.))
+                            .py(u(1.))
+                            .rounded(u(rad))
+                            .bg(rgb(theme::hover()))
+                            .when(r.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                                d.border_1().border_color(crate::ui::control_border_color(&r))
+                            })
+                            .font_family(crate::fonts::mono())
+                            .text_size(u(10.5))
+                            .text_color(rgb(theme::muted()))
+                            .child(hint),
+                    )
+                })
+            })
     }
 }
 

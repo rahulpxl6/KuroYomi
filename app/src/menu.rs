@@ -440,9 +440,32 @@ impl SeriesMenu {
                     }
                 })))
         });
+        let r_mod = crate::design::resolved();
         let panel = ui::modal_shell("duplicate-panel", 460.)
             .on_click(|_, _, cx| cx.stop_propagation())
-            .child(div().text_size(u(19.)).font_weight(gpui::FontWeight::SEMIBOLD).child("Possible duplicates"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(u(10.))
+                    .child(div().min_w_0().truncate().text_size(u(19.)).font_weight(gpui::FontWeight::SEMIBOLD).child("Possible duplicates"))
+                    .child(
+                        if ui::modal_uses_esc_cap(&r_mod) {
+                            div()
+                                .id("duplicate-esc")
+                                .flex_none()
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
+                                .child(ui::kbd("Esc"))
+                                .into_any_element()
+                        } else {
+                            ui::icon_button_compact("duplicate-close", "icons/close.svg", ui::ButtonTone::Ghost, ui::ControlState::Normal)
+                                .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
+                                .into_any_element()
+                        },
+                    ),
+            )
             .child(div().text_color(rgb(theme::muted())).line_clamp(2).child(format!("Adding {} from {}",
                 pending.target.manga["title"].as_str().unwrap_or("Untitled"), pending.target.source.name)))
             .child(
@@ -489,6 +512,7 @@ impl SeriesMenu {
             ui::context_menu_item(id, None, label, None, danger)
         };
         let rule = || div().my(u(4.)).h(px(1.)).bg(rgb(theme::rule()));
+        let r_menu = crate::design::resolved();
         let categories: Vec<AnyElement> = self
             .store
             .read(cx)
@@ -500,11 +524,11 @@ impl SeriesMenu {
                 div()
                     .id(("menu-category", id as usize))
                     .px(u(8.))
-                    .h(u(ui::CONTEXT_ITEM_H))
+                    .h(u(ui::context_item_height(&r_menu)))
                     .flex()
                     .items_center()
                     .gap(u(8.))
-                    .rounded(u(crate::design::resolved().radii.btn))
+                    .rounded(u(r_menu.radii.btn))
                     .text_size(u(12.5))
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(theme::hover())))

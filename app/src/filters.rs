@@ -222,7 +222,7 @@ fn tri_switcher(p: Path, name: &str, state: u64, cx: &mut Context<Browse>) -> gp
                 .when(active && val == 0, |d| {
                     d.bg(rgb(theme::panel_bg()))
                         .when(r.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
-                            d.border_1().border_color(theme::rim())
+                            d.border_1().border_color(crate::ui::control_border_color(&r))
                         })
                         .text_color(rgb(theme::text()))
                         .font_weight(FontWeight::MEDIUM)

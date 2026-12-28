@@ -1,14 +1,14 @@
 //! Migration, as in Mihon: move or copy a saved series to another source, keeping your place.
 
-use crate::catalog::{chip, small_button};
+use crate::catalog::chip;
 use crate::covers::{CARD_H, CARD_W, Covers, Fetch, cover};
 use crate::images::ImageCache;
 use crate::input::{InputEvent, TextInput};
 use crate::registry::Registry;
 use crate::store::{Progress, Series, Store};
-use crate::{Source, heading, theme, u};
+use crate::{Source, heading, theme, u, ui};
 use gpui::{
-    AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, SharedString,
+    AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder, rgb,
 };
 use serde_json::{Value, json};
@@ -545,18 +545,17 @@ impl Render for Migrate {
                     } else {
                         self.status.clone()
                     }))
-                    .child(small_button("migrate-cancel", "Cancel", false).on_click(cx.listener(|_, _, _, cx| cx.emit(MigrateEvent::Cancel))))
+                    .child(ui::action_button("migrate-cancel", "Cancel", ui::ButtonTone::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(MigrateEvent::Cancel))))
                     .when(!self.queue.is_empty(), |d| {
-                        d.child(small_button("migrate-skip", "Skip", false).on_click(cx.listener(|this, _, _, cx| {
+                        d.child(ui::action_button("migrate-skip", "Skip", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                             this.advance_queue(cx);
                         })))
                     })
-                    .child(small_button("migrate-copy", "Copy", false).when(can, |d| d.on_click(cx.listener(|this, _, _, cx| this.migrate(true, cx)))).when(!can, |d| d.opacity(0.4)))
+                    .child(ui::action_button("migrate-copy", "Copy", ui::ButtonTone::Secondary).when(can, |d| d.on_click(cx.listener(|this, _, _, cx| this.migrate(true, cx)))).when(!can, |d| d.opacity(0.4)))
                     .child(
-                        small_button("migrate-move", "Migrate", true)
+                        ui::action_button("migrate-move", "Migrate", ui::ButtonTone::Primary)
                             .when(can, |d| d.on_click(cx.listener(|this, _, _, cx| this.migrate(false, cx))))
-                            .when(!can, |d| d.opacity(0.4))
-                            .font_weight(FontWeight::SEMIBOLD),
+                            .when(!can, |d| d.opacity(0.4)),
                     ),
             )
     }

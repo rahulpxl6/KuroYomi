@@ -35,14 +35,6 @@ impl Filters {
         }
         self.active().map(|(f, yes)| format!("{}{}", if yes { "" } else { "-" }, f.key())).collect::<Vec<_>>().join(",")
     }
-
-    pub(super) fn label(self, f: Filter) -> String {
-        match self.state(f) {
-            -1 => format!("− {}", f.label()),
-            1 if f != Filter::All => format!("+ {}", f.label()),
-            _ => f.label().into(),
-        }
-    }
 }
 
 #[derive(Clone, Copy, PartialEq)]

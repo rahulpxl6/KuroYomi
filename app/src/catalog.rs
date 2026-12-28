@@ -326,25 +326,11 @@ impl Catalog {
             })
             .collect();
         Some(
-            div()
-                .id("local-drawer")
-                .occlude()
+            crate::ui::drawer_shell("local-drawer", 460.)
                 .absolute()
                 .top_0()
                 .right_0()
                 .bottom_0()
-                .w(u(460.))
-                .max_w_full()
-                .bg(rgb(theme::surface()))
-                .when(crate::design::resolved().edge_style != crate::design::EdgeStyle::SolidFill, |d| {
-                    d.border_l_1().border_color(if crate::design::resolved().edge_style == crate::design::EdgeStyle::NeutralHairline {
-                        rgb(theme::line())
-                    } else {
-                        theme::rim()
-                    })
-                })
-                .flex()
-                .flex_col()
                 .child(
                     div()
                         .px(u(24.))
@@ -411,7 +397,7 @@ impl Catalog {
                 .overflow_hidden()
                 .bg(rgb(theme::surface()))
                 .when(crate::design::resolved().edge_style != crate::design::EdgeStyle::SolidFill, |d| {
-                    d.border_1().border_color(rgb(theme::rule()))
+                    d.border_1().border_color(crate::ui::control_border_color(&crate::design::resolved()))
                 })
                 .flex()
                 .items_center()
@@ -787,7 +773,7 @@ impl Catalog {
             .id(SharedString::from(format!("pin-{}", row_key(&e))))
             .flex_none()
             .size(u(26.))
-            .rounded(u(r.radii.pill))
+            .rounded(u(crate::ui::button_radius(&r, 26.)))
             .flex()
             .items_center()
             .justify_center()
@@ -1047,11 +1033,6 @@ impl Catalog {
 
 pub fn chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, on: bool) -> gpui::Stateful<gpui::Div> {
     crate::ui::filter_chip(id, label, on)
-}
-
-pub fn small_button(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>, primary: bool) -> gpui::Stateful<gpui::Div> {
-    let tone = if primary { crate::ui::ButtonTone::AccentText } else { crate::ui::ButtonTone::Secondary };
-    crate::ui::action_button(id, label, tone)
 }
 
 fn row_key(e: &Ext) -> String {

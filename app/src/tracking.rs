@@ -473,7 +473,9 @@ impl Tracking {
                 .rounded(u(6.))
                 .cursor_pointer()
                 .hover(|s| s.bg(rgb(theme::hover())))
-                .child(div().flex_none().rounded(u(5.)).border_1().border_color(rgb(theme::line())).child(cover(image, "", 44., 64., 0)))
+                .child(div().flex_none().rounded(u(5.)).when(design::resolved().edge_style != design::EdgeStyle::SolidFill, |d| {
+                    d.border_1().border_color(ui::control_border_color(&design::resolved()))
+                }).child(cover(image, "", 44., 64., 0)))
                 .child(
                     div()
                         .flex_1()
@@ -546,10 +548,8 @@ impl Render for Tracking {
                     .into_any_element()
             })
             .collect();
-        let r = design::resolved();
-        div()
-            .id("tracking")
-            .occlude()
+        ui::drawer_shell("tracking", 440.)
+            .w_full()
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                 for tracker in this.chapters.keys().copied().collect::<Vec<_>>() {
                     this.commit_chapters(tracker, cx);
@@ -563,16 +563,6 @@ impl Render for Tracking {
             .right_0()
             .bottom_0()
             .left_0()
-            .bg(rgb(theme::surface()))
-            .when(r.edge_style != design::EdgeStyle::SolidFill, |d| {
-                d.border_l_1().border_color(if r.edge_style == design::EdgeStyle::NeutralHairline {
-                    rgb(theme::line())
-                } else {
-                    theme::rim()
-                })
-            })
-            .flex()
-            .flex_col()
             .child(
                 div()
                     .px(u(24.))

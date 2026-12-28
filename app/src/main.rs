@@ -2060,7 +2060,7 @@ impl Root {
                                 .id("browse-global-search")
                                 .h(u(ui::CTRL_H))
                                 .px(u(14.))
-                                .rounded(u(d_spec.radii.pill))
+                                .rounded(u(d_spec.radii.ctrl))
                                 .bg(rgb(theme::surface()))
                                 .flex()
                                 .items_center()
@@ -2071,6 +2071,7 @@ impl Root {
                                 .hover(|s| s.bg(rgb(theme::hover())).text_color(rgb(theme::text())))
                                 .child(search_icon())
                                 .child("Search all sources…")
+                                .child(ui::kbd(ui::shortcut_label(&[ui::ShortcutMod::CmdOrCtrl, ui::ShortcutMod::Shift], "F")))
                                 .on_click(cx.listener(|this, _, window, cx| this.show(Tab::Search, window, cx))),
                             &d_spec,
                         )

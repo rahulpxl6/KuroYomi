@@ -1,7 +1,7 @@
 //! One source's popular, latest or search results as a cover grid that only builds the rows on screen.
 
 use crate::u;
-use crate::catalog::small_button;
+use crate::ui;
 use crate::covers::{CARD_H, CARD_W, Covers, Fetch, cover, grid, mark_in_library};
 use crate::filters::{self, Path};
 use crate::images::ImageCache;
@@ -298,12 +298,8 @@ impl Browse {
     /// The way past a members only site. Loads again once its panel closes.
     fn open_site_button(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         self.source.as_ref().filter(|s| !s.base_url.is_empty())?;
-        let r = crate::design::resolved();
         Some(
-            segment("open-site", "Site", false)
-                .when(r.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
-                    d.border_1().border_color(rgb(theme::line()))
-                })
+            ui::action_button("open-site", "Site", ui::ButtonTone::Secondary)
                 .on_click(cx.listener(|this, _, _, cx| {
             let Some(source) = &this.source else { return };
             let closed = crate::challenge::browse(cx, source);
@@ -449,10 +445,10 @@ impl Browse {
                                 .top(u(8.))
                                 .right(u(8.))
                                 .size(u(26.))
-                                .rounded(u(crate::design::resolved().radii.pill))
+                                .rounded(u(ui::button_radius(&crate::design::resolved(), 26.)))
                                 .bg(theme::with_alpha(if in_lib { theme::accent() } else { theme::surface() }, 0xE8))
                                 .when(!in_lib && crate::design::resolved().edge_style != crate::design::EdgeStyle::SolidFill, |d| {
-                                    d.border_1().border_color(rgb(theme::line()))
+                                    d.border_1().border_color(ui::control_border_color(&crate::design::resolved()))
                                 })
                                 .flex()
                                 .items_center()
@@ -460,7 +456,15 @@ impl Browse {
                                 .text_size(u(14.))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(rgb(if in_lib { theme::on(theme::accent()) } else { theme::text() }))
-                                .child(if in_lib { "✓" } else { "+" })
+                                .child(if in_lib {
+                                    gpui::svg()
+                                        .path("icons/check.svg")
+                                        .size(u(13.))
+                                        .text_color(rgb(theme::on(theme::accent())))
+                                        .into_any_element()
+                                } else {
+                                    div().child("+").into_any_element()
+                                })
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     let (s, m) = (src.clone(), quick_manga.clone());
@@ -482,20 +486,8 @@ impl Browse {
 }
 
 pub(crate) fn segment(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, on: bool) -> gpui::Stateful<gpui::Div> {
-    let r = crate::design::resolved();
-    div()
-        .id(id)
-        .h(u(32.))
-        .px(u(14.))
-        .rounded(u(r.radii.pill))
-        .flex()
-        .items_center()
-        .flex_none()
-        .text_size(u(13.))
-        .cursor_pointer()
-        .when(on, |d| d.bg(rgb(theme::text())).text_color(rgb(theme::bg())).font_weight(FontWeight::SEMIBOLD))
-        .when(!on, |d| d.text_color(rgb(theme::muted())).hover(|s| s.bg(rgb(theme::hover()))))
-        .child(label.into())
+    let tone = if on { ui::ButtonTone::AccentText } else { ui::ButtonTone::Secondary };
+    ui::action_button(id, label, tone)
 }
 
 impl Render for Browse {
@@ -543,27 +535,13 @@ impl Render for Browse {
                 let _ = e_reset.update(cx, |this, cx| this.reset_filters(cx));
             });
             let body = filters::list(&self.filters, &self.filter_inputs, cx);
-            div()
-                .id("filters-panel")
-                .occlude()
+            ui::drawer_shell("filters-panel", 400.)
                 .absolute()
                 .top_0()
                 .right_0()
                 .bottom_0()
-                .w(u(400.))
-                .max_w_full()
-                .bg(rgb(theme::surface()))
-                .when(crate::design::resolved().edge_style != crate::design::EdgeStyle::SolidFill, |d| {
-                    d.border_l_1().border_color(if crate::design::resolved().edge_style == crate::design::EdgeStyle::NeutralHairline {
-                        rgb(theme::line())
-                    } else {
-                        theme::rim()
-                    })
-                })
-                .flex()
-                .flex_col()
                 .child(div().px(u(24.)).pt(u(24.)).pb(u(12.)).flex().items_center().gap(u(8.)).child(div().flex_1().min_w_0().truncate().text_size(u(17.)).font_weight(FontWeight::SEMIBOLD).child("Filters")).child(
-                    small_button("filters-close", "Close", false).on_click(cx.listener(|this, _, _, cx| {
+                    ui::action_button_compact("filters-close", "Close", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                         this.filters_open = false;
                         cx.notify();
                     })),
@@ -581,8 +559,8 @@ impl Render for Browse {
                         .flex_wrap()
                         .justify_end()
                         .gap(u(10.))
-                        .child(small_button("filters-reset", "Reset", false).on_click(cx.listener(|this, _, _, cx| this.reset_filters(cx))))
-                        .child(small_button("filters-apply", "Apply", true).on_click(cx.listener(|this, _, _, cx| this.apply_filters(cx)))),
+                        .child(ui::action_button_compact("filters-reset", "Reset", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.reset_filters(cx))))
+                        .child(ui::action_button_compact("filters-apply", "Apply", ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| this.apply_filters(cx)))),
                 )
         });
 
@@ -636,10 +614,7 @@ impl Render for Browse {
             .child(div().text_size(u(18.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).child("The shelf won't open"))
             .child(div().max_w(u(560.)).text_color(rgb(theme::accent_text())).child(self.status.clone()))
             .child(div().pt(u(12.)).flex().flex_wrap().justify_center().gap_2().child(
-                segment("retry", "Try again", false)
-                    .when(crate::design::resolved().edge_style != crate::design::EdgeStyle::SolidFill, |d| {
-                        d.border_1().border_color(rgb(theme::line()))
-                    })
+                ui::action_button("retry", "Try again", ui::ButtonTone::Secondary)
                     .on_click(cx.listener(|this, _, _, cx| {
                 this.failed = false;
                 this.load_next_page(cx);
@@ -688,37 +663,21 @@ impl Render for Browse {
                     }))).when(!self.filters.is_empty(), |d| {
                         let n = active_filters;
                         let label = if n > 0 { format!("Filters · {n}") } else { "Filters".into() };
-                        d.child(
-                            div()
-                                .p_1()
-                                .rounded(u(crate::design::resolved().radii.pill))
-                                .when(crate::design::resolved().edge_style != crate::design::EdgeStyle::SolidFill, |d| {
-                                    d.border_1().border_color(rgb(theme::line()))
-                                })
-                                .child(segment("filters", label, self.filters_open).on_click(cx.listener(|this, _, _, cx| {
-                                    this.filters_open = !this.filters_open;
-                                    if this.filters_open {
-                                        this.saved_open = false;
-                                    }
-                                    cx.notify();
-                                }))),
-                        )
+                        d.child(segment("filters", label, self.filters_open).on_click(cx.listener(|this, _, _, cx| {
+                            this.filters_open = !this.filters_open;
+                            if this.filters_open {
+                                this.saved_open = false;
+                            }
+                            cx.notify();
+                        })))
                     }).when(self.source.is_some(), |d| {
-                        d.child(
-                            div()
-                                .p_1()
-                                .rounded(u(crate::design::resolved().radii.pill))
-                                .when(crate::design::resolved().edge_style != crate::design::EdgeStyle::SolidFill, |d| {
-                                    d.border_1().border_color(rgb(theme::line()))
-                                })
-                                .child(segment("saved-searches", "Saved", self.saved_open).on_click(cx.listener(|this, _, _, cx| {
-                                    this.saved_open = !this.saved_open;
-                                    if this.saved_open {
-                                        this.filters_open = false;
-                                    }
-                                    cx.notify();
-                                }))),
-                        )
+                        d.child(segment("saved-searches", "Saved", self.saved_open).on_click(cx.listener(|this, _, _, cx| {
+                            this.saved_open = !this.saved_open;
+                            if this.saved_open {
+                                this.filters_open = false;
+                            }
+                            cx.notify();
+                        })))
                     }))
                     .child(div().flex_1().min_w(u(180.)).max_w(u(260.)).child(self.search.clone())),
             )
@@ -733,10 +692,7 @@ impl Render for Browse {
                         .gap_3()
                         .child(div().min_w_0().text_size(u(14.)).text_color(rgb(theme::accent_text())).child(self.status.clone()))
                         .child(
-                            segment("retry", "Try again", false)
-                                .when(crate::design::resolved().edge_style != crate::design::EdgeStyle::SolidFill, |d| {
-                                    d.border_1().border_color(rgb(theme::line()))
-                                })
+                            ui::action_button("retry", "Try again", ui::ButtonTone::Secondary)
                                 .on_click(cx.listener(|this, _, _, cx| {
                             this.failed = false;
                             this.load_next_page(cx);
@@ -775,26 +731,11 @@ impl Render for Browse {
             .children(self.saved_open.then(|| {
                 let src_id = self.source.as_ref().map(|s| s.id.clone()).unwrap_or_default();
                 let presets = self.store.read(cx).saved_searches(&src_id);
-                div()
-                    .id("saved-search-drawer")
-                    .occlude()
+                ui::drawer_shell("saved-search-drawer", 340.)
                     .absolute()
                     .top_0()
                     .bottom_0()
                     .right_0()
-                    .w(u(340.))
-                    .max_w_full()
-                    .bg(rgb(theme::surface()))
-                    .when(crate::design::resolved().edge_style != crate::design::EdgeStyle::SolidFill, |d| {
-                        d.border_l_1().border_color(if crate::design::resolved().edge_style == crate::design::EdgeStyle::NeutralHairline {
-                            rgb(theme::line())
-                        } else {
-                            theme::rim()
-                        })
-                    })
-                    .shadow_lg()
-                    .flex()
-                    .flex_col()
                     .child(
                         div()
                             .px(u(14.))
@@ -806,7 +747,7 @@ impl Render for Browse {
                             .justify_between()
                             .gap(u(8.))
                             .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child("Saved searches"))
-                            .child(small_button("ss-close", "Close", false).on_click(cx.listener(|this, _, _, cx| {
+                            .child(ui::action_button_compact("ss-close", "Close", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                                 this.saved_open = false;
                                 cx.notify();
                             }))),
@@ -821,7 +762,7 @@ impl Render for Browse {
                             .items_center()
                             .gap(u(6.))
                             .child(div().flex_1().min_w_0().child(self.save_name.clone()))
-                            .child(small_button("ss-save", "Save", true).on_click(cx.listener(|this, _, _, cx| {
+                            .child(ui::action_button_compact("ss-save", "Save", ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
                                 let Some(src) = this.source.as_ref().map(|s| s.id.clone()) else { return };
                                 this.sync_filter_texts(cx);
                                 let name = this.save_name.read(cx).text.trim().to_string();

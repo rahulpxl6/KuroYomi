@@ -2252,20 +2252,21 @@ impl MangaView {
                     .into_any_element(),
             );
         }
-        let panel = div()
-            .id("scanlator-list")
-            .track_scroll(&self.scan_scroll)
-            .w(u(280.))
-            .max_h(u(360.))
-            .overflow_y_scroll()
-            .py(u(6.))
-            .rounded(u(crate::design::resolved().radii.ctrl))
-            .bg(rgb(theme::surface()))
-            .when(crate::design::resolved().edge_style != crate::design::EdgeStyle::SolidFill, |d| {
-                d.border_1().border_color(rgb(theme::line()))
-            })
-            .shadow_lg()
-            .occlude()
+        let r_sl = crate::design::resolved();
+        let panel = crate::ui::apply_overlay_rim_stateful(
+            div()
+                .id("scanlator-list")
+                .track_scroll(&self.scan_scroll)
+                .w(u(280.))
+                .max_h(u(360.))
+                .overflow_y_scroll()
+                .py(u(6.))
+                .rounded(u(r_sl.radii.ctrl))
+                .bg(rgb(theme::surface()))
+                .shadow_lg()
+                .occlude(),
+            &r_sl,
+        )
             .children(items)
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.menu = false;

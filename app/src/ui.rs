@@ -226,7 +226,7 @@ pub fn apply_overlay_rim_stateful<E: Styled>(el: E, r: &ResolvedDesign) -> E {
 }
 
 /// Returns the structural control border color honoring `V2` neutral hairlines and `V5` capped accent rims.
-fn control_border_color(r: &ResolvedDesign) -> gpui::Rgba {
+pub(crate) fn control_border_color(r: &ResolvedDesign) -> gpui::Rgba {
     match r.edge_style {
         EdgeStyle::NeutralHairline => rgb(theme::line()),
         EdgeStyle::SoftGlowRim => theme::with_alpha(
@@ -236,6 +236,20 @@ fn control_border_color(r: &ResolvedDesign) -> gpui::Rgba {
         EdgeStyle::TopSpecular => theme::rim_strong(),
         _ => theme::rim(),
     }
+}
+
+/// Height of context menu rows (`#16`: `Current` 34px, `A/B` 30px, `C/D` 28px).
+pub fn context_item_height(r: &ResolvedDesign) -> f32 {
+    match r.families.modals {
+        Variant::Current => 34.,
+        Variant::A | Variant::B => 30.,
+        Variant::C | Variant::D => CONTEXT_ITEM_H,
+    }
+}
+
+/// Whether modal headers show the clickable `Esc` keycap (`#16 A/D`, matching PDF p.9).
+pub fn modal_uses_esc_cap(r: &ResolvedDesign) -> bool {
+    matches!(r.families.modals, Variant::A | Variant::D)
 }
 
 /// Applies `ControlState` modifiers for neutral row containers (sets hover/active wash fills).
@@ -268,7 +282,7 @@ fn apply_focus_rim<E: Styled>(el: E, r: &ResolvedDesign) -> E {
         })
 }
 
-fn button_radius(r: &ResolvedDesign, h: f32) -> f32 {
+pub(crate) fn button_radius(r: &ResolvedDesign, h: f32) -> f32 {
     match r.families.buttons {
         Variant::Current | Variant::A => {
             if r.radius_scale == 0.0 { 0.0 } else { h / 2. }
@@ -286,7 +300,7 @@ pub fn hover_solid(fill: u32, fg: u32) -> u32 {
     }
 }
 
-fn button_colors(tone: ButtonTone) -> (gpui::Rgba, gpui::Rgba, u32, FontWeight) {
+fn button_colors(tone: ButtonTone, r: &ResolvedDesign) -> (gpui::Rgba, gpui::Rgba, u32, FontWeight) {
     match tone {
         ButtonTone::Primary => {
             let fill = theme::accent();
@@ -311,6 +325,19 @@ fn button_colors(tone: ButtonTone) -> (gpui::Rgba, gpui::Rgba, u32, FontWeight) 
             theme::muted(),
             FontWeight::NORMAL,
         ),
+        ButtonTone::Danger if r.families.buttons == Variant::Current => (
+            // Legacy `#05 Current`: idle Danger stays neutral grey and hovers accent-tinted.
+            rgb(theme::surface()),
+            rgb(theme::wash()),
+            theme::body(),
+            FontWeight::NORMAL,
+        ),
+        ButtonTone::Danger if r.families.buttons == Variant::B => {
+            // `#05 B`: crisp 6px solid red Danger button (distinct from `D` wash Danger).
+            let fill = theme::danger();
+            let fg = theme::on(fill);
+            (rgb(fill), rgb(hover_solid(fill, fg)), fg, FontWeight::MEDIUM)
+        }
         ButtonTone::Danger => {
             let fill = theme::danger_wash();
             let fg = theme::danger_text();
@@ -914,7 +941,8 @@ fn button_sized(
 ) -> Stateful<Div> {
     let r = design::resolved();
     let rad = button_radius(&r, h);
-    let (bg, hover_bg, fg, weight) = button_colors(tone);
+    let legacy_danger = tone == ButtonTone::Danger && r.families.buttons == Variant::Current;
+    let (bg, hover_bg, fg, weight) = button_colors(tone, &r);
     let base = div()
         .id(id)
         .flex_none()
@@ -931,13 +959,15 @@ fn button_sized(
         .items_center()
         .justify_center()
         .gap(u(6.))
-        .when(tone == ButtonTone::Secondary && r.edge_style != EdgeStyle::SolidFill, |d| {
+        .when((tone == ButtonTone::Secondary || legacy_danger) && r.edge_style != EdgeStyle::SolidFill, |d| {
             d.border_1().border_color(control_border_color(&r))
         })
         .when(state != ControlState::Disabled, |d| {
             d.hover(move |s| {
                 let s = s.bg(hover_bg);
-                if matches!(tone, ButtonTone::Secondary | ButtonTone::Ghost) {
+                if legacy_danger {
+                    s.text_color(rgb(theme::accent_text()))
+                } else if matches!(tone, ButtonTone::Secondary | ButtonTone::Ghost) {
                     s.text_color(rgb(theme::text()))
                 } else {
                     s
@@ -978,7 +1008,8 @@ fn icon_button_sized(
 ) -> Stateful<Div> {
     let r = design::resolved();
     let rad = button_radius(&r, size_px);
-    let (bg, hover_bg, fg, _) = button_colors(tone);
+    let legacy_danger = tone == ButtonTone::Danger && r.families.buttons == Variant::Current;
+    let (bg, hover_bg, fg, _) = button_colors(tone, &r);
     let base = div()
         .id(id)
         .flex_none()
@@ -988,7 +1019,7 @@ fn icon_button_sized(
         .flex()
         .items_center()
         .justify_center()
-        .when(tone == ButtonTone::Secondary && r.edge_style != EdgeStyle::SolidFill, |d| {
+        .when((tone == ButtonTone::Secondary || legacy_danger) && r.edge_style != EdgeStyle::SolidFill, |d| {
             d.border_1().border_color(control_border_color(&r))
         })
         .when(state != ControlState::Disabled, |d| d.hover(move |s| s.bg(hover_bg)))
@@ -1010,6 +1041,55 @@ pub fn filter_chip(id: impl Into<ElementId>, label: impl Into<SharedString>, on:
 /// Compact filter chip (`26px`, used inside the 440px Series panel and popovers).
 pub fn filter_chip_compact(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool) -> Stateful<Div> {
     chip_sized(id, label, on, COMPACT_H, 10., 12.)
+}
+
+/// Tri-state quick filter chip (`#7 D`: `0` off, `1` wash + check, `-1` danger wash + close, NO strikethrough).
+pub fn filter_chip_tristate(id: impl Into<ElementId>, label: impl Into<SharedString>, state: i8) -> Stateful<Div> {
+    let r = design::resolved();
+    let rad = if r.radius_scale == 0.0 { 0.0 } else { CHIP_H / 2. };
+    let (icon, fg, bg) = if state > 0 {
+        (Some("icons/check.svg"), theme::accent_text(), theme::wash())
+    } else if state < 0 {
+        (Some("icons/close.svg"), theme::danger_text(), theme::danger_wash())
+    } else {
+        (None, theme::muted(), 0)
+    };
+    let ring_color = if state > 0 { theme::accent() } else { theme::danger() };
+    div()
+        .id(id)
+        .flex_none()
+        .max_w_full()
+        .h(u(CHIP_H))
+        .px(u(12.))
+        .rounded(u(rad))
+        .flex()
+        .items_center()
+        .gap(u(5.))
+        .font_family(fonts::sans())
+        .text_size(u(12.5))
+        .cursor_pointer()
+        .when(state != 0, |d| {
+            d.bg(rgb(bg))
+                .text_color(rgb(fg))
+                .font_weight(FontWeight::MEDIUM)
+                .when(r.allows_colored_outer_ring, |d| {
+                    d.border_1().border_color(theme::with_alpha(
+                        ring_color,
+                        (r.max_accent_border_alpha * 255.).round() as u8,
+                    ))
+                })
+        })
+        .when(state == 0, |d| {
+            d.text_color(rgb(fg))
+                .when(r.edge_style != EdgeStyle::SolidFill, |d| {
+                    d.border_1().border_color(control_border_color(&r))
+                })
+                .hover(|s| s.bg(rgb(theme::hover())).text_color(rgb(theme::text())))
+        })
+        .when_some(icon, |d, path| {
+            d.child(gpui::svg().path(path).flex_none().size(u(11.)).text_color(rgb(fg)))
+        })
+        .child(div().min_w_0().truncate().child(label.into()))
 }
 
 fn chip_sized(
@@ -1090,7 +1170,7 @@ fn scope_tab_inner(
         Variant::C => 0.,
         Variant::Current | Variant::B | Variant::D => r.radii.ctrl,
     };
-    let use_box = !matches!(r.families.navcontrols, Variant::C);
+    let use_box = matches!(r.families.navcontrols, Variant::Current | Variant::A | Variant::D);
     let bottom_bar = r.scope_tab_bottom_bar || r.families.navcontrols == Variant::C;
     div()
         .id(id)
@@ -1435,13 +1515,15 @@ pub fn tooltip_box(label: impl Into<SharedString>) -> Div {
     })
 }
 
-/// Dimmed full-window backdrop for modal dialogs (`#16 D`).
+/// Dimmed full-window backdrop for modal dialogs (`#16`: lighter scrim in `B` so the grid stays bright).
 pub fn modal_backdrop(id: impl Into<ElementId>) -> Stateful<Div> {
+    let r = design::resolved();
+    let alpha = if r.families.modals == Variant::B { 0x40 } else { 0x8C };
     div()
         .id(id)
         .absolute()
         .inset_0()
-        .bg(theme::scrim(0x8C))
+        .bg(theme::scrim(alpha))
         .flex()
         .items_center()
         .justify_center()
@@ -1449,9 +1531,14 @@ pub fn modal_backdrop(id: impl Into<ElementId>) -> Stateful<Div> {
         .occlude()
 }
 
-/// Cohesive `12px` neutral-rimmed modal container (`#16 D`).
+/// Cohesive modal container adapting cleanly across `#16 Current/A/B/C/D`.
 pub fn modal_shell(id: impl Into<ElementId>, width_px: f32) -> Stateful<Div> {
     let r = design::resolved();
+    let (rad, pad, gap) = match r.families.modals {
+        Variant::Current => (if r.radius_scale == 0.0 { 0.0 } else { 14. * r.radius_scale }, 22., 12.),
+        Variant::C => (r.radii.ctrl, 16., 10.),
+        Variant::A | Variant::B | Variant::D => (r.radii.card, 20., 12.),
+    };
     apply_overlay_rim_stateful(
         div()
             .id(id)
@@ -1459,25 +1546,27 @@ pub fn modal_shell(id: impl Into<ElementId>, width_px: f32) -> Stateful<Div> {
             .max_w_full()
             .max_h_full()
             .overflow_y_scroll()
-            .p(u(20.))
-            .rounded(u(r.radii.card))
+            .p(u(pad))
+            .rounded(u(rad))
             .bg(rgb(theme::surface()))
             .shadow_lg()
             .occlude()
             .flex()
             .flex_col()
-            .gap(u(12.)),
+            .gap(u(gap)),
         &r,
     )
 }
 
-/// Non-blocking right-anchored sheet drawer (`#16 D`).
+/// Non-blocking right-anchored sheet drawer (`#16`: narrower in `C`, full `V1`–`V6` rim grammar).
 pub fn drawer_shell(id: impl Into<ElementId>, width_px: f32) -> Stateful<Div> {
     let r = design::resolved();
+    let w = if r.families.modals == Variant::C { width_px.min(360.) } else { width_px };
     div()
         .id(id)
+        .relative()
         .h_full()
-        .w(u(width_px))
+        .w(u(w))
         .max_w_full()
         .bg(rgb(theme::panel_bg()))
         .when(r.edge_style != EdgeStyle::SolidFill, |d| {
@@ -1487,27 +1576,39 @@ pub fn drawer_shell(id: impl Into<ElementId>, width_px: f32) -> Stateful<Div> {
         .occlude()
         .flex()
         .flex_col()
+        .when(r.edge_style == EdgeStyle::TopSpecular, |d| {
+            d.child(top_specular_bar_inset(&r, theme::is_light(), 0.))
+        })
 }
 
-/// Compact `8px` context menu container (`#16 D`).
+/// Compact context menu container adapting across `#16 Current/A/B/C/D`.
 pub fn context_menu_shell(id: impl Into<ElementId>) -> Stateful<Div> {
     let r = design::resolved();
+    let (rad, pad) = match r.families.modals {
+        Variant::Current => (r.radii.card, 6.),
+        Variant::A | Variant::B => (r.radii.ctrl, 5.),
+        Variant::C | Variant::D => (r.radii.ctrl, 4.),
+    };
     apply_overlay_rim_stateful(
         div()
             .id(id)
-            .p(u(4.))
-            .rounded(u(r.radii.ctrl))
+            .relative()
+            .p(u(pad))
+            .rounded(u(rad))
             .bg(rgb(theme::surface()))
             .shadow_lg()
             .occlude()
             .flex()
             .flex_col()
-            .gap(u(1.)),
+            .gap(u(1.))
+            .when(r.edge_style == EdgeStyle::TopSpecular, |d| {
+                d.child(top_specular_bar_inset(&r, theme::is_light(), rad))
+            }),
         &r,
     )
 }
 
-/// Compact `28px` context menu item with optional leading SVG and trailing shortcut hint (`#16 D`).
+/// Context menu item (`#16`: `34px` in `Current`, `30px` in `A/B`, `28px` in `C/D`; hints shown outside `Current`).
 pub fn context_menu_item(
     id: impl Into<ElementId>,
     icon_path: Option<&'static str>,
@@ -1516,6 +1617,8 @@ pub fn context_menu_item(
     danger: bool,
 ) -> Stateful<Div> {
     let r = design::resolved();
+    let item_h = context_item_height(&r);
+    let show_hint = r.families.modals != Variant::Current;
     let fg = if danger { theme::danger_text() } else { theme::body() };
     let hover_bg = if danger { rgb(theme::danger_wash()) } else { rgb(theme::hover()) };
     let hover_fg = if danger { theme::danger_text() } else { theme::text() };
@@ -1523,7 +1626,7 @@ pub fn context_menu_item(
         .id(id)
         .w_full()
         .min_w_0()
-        .h(u(CONTEXT_ITEM_H))
+        .h(u(item_h))
         .px(u(8.))
         .rounded(u(r.radii.btn))
         .flex()
@@ -1538,7 +1641,7 @@ pub fn context_menu_item(
             d.child(gpui::svg().path(path).flex_none().size(u(14.)).text_color(rgb(fg)))
         })
         .child(div().flex_1().min_w_0().truncate().child(label.into()))
-        .when_some(hint, |d, h| {
+        .when_some(hint.filter(|_| show_hint), |d, h| {
             d.child(
                 div()
                     .flex_none()
@@ -1900,10 +2003,54 @@ mod tests {
         let seg_sq = segmented_style(&sq);
         assert_eq!((seg_sq.outer_radius, seg_sq.inner_radius), (0., 0.));
 
-        // V1 Danger fill vs DangerText contrast stays >= 4.5:1, and solid hover improves contrast across all 13 themes.
-        let (_, _, danger_fg, _) = button_colors(ButtonTone::Danger);
+        // V1 Danger fill vs DangerText contrast stays >= 4.5:1, and legacy `Current` Danger stays grey -> accent wash.
+        let cur_btn_spec = DesignSpec {
+            families: FamilyVariants {
+                buttons: Variant::Current,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .resolve();
+        let (_, _, cur_danger_fg, _) = button_colors(ButtonTone::Danger, &cur_btn_spec);
+        assert!(theme::contrast_ratio(cur_danger_fg, theme::surface()) >= 4.5);
+        assert!(theme::contrast_ratio(theme::accent_text(), theme::wash()) >= 4.5);
+        let b_btn_spec = DesignSpec {
+            families: FamilyVariants {
+                buttons: Variant::B,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .resolve();
+        let (_, _, b_danger_fg, _) = button_colors(ButtonTone::Danger, &b_btn_spec);
+        assert!(theme::contrast_ratio(b_danger_fg, theme::danger()) >= 4.5);
+        assert_eq!(context_item_height(&def), 28.);
+        assert_eq!(context_item_height(&cur_btn_spec), 28.); // modals is still D
+        let cur_modal_spec = DesignSpec {
+            families: FamilyVariants {
+                modals: Variant::Current,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .resolve();
+        assert_eq!(context_item_height(&cur_modal_spec), 34.);
+        assert!(!modal_uses_esc_cap(&cur_modal_spec));
+        assert!(modal_uses_esc_cap(&def));
+        let b_modal_spec = DesignSpec {
+            families: FamilyVariants {
+                modals: Variant::B,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .resolve();
+        assert_eq!(context_item_height(&b_modal_spec), 30.);
+        assert!(!modal_uses_esc_cap(&b_modal_spec));
+        let (_, _, danger_fg, _) = button_colors(ButtonTone::Danger, &def);
         assert!(theme::contrast_ratio(danger_fg, theme::danger_wash()) >= 4.5);
-        let (_, _, solid_fg, _) = button_colors(ButtonTone::DangerSolid);
+        let (_, _, solid_fg, _) = button_colors(ButtonTone::DangerSolid, &def);
         assert!(theme::contrast_ratio(solid_fg, theme::danger()) >= 4.5);
         for t in theme::THEMES {
             let p_fg = theme::on(t.accent);

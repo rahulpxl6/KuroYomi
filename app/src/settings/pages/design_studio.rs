@@ -42,16 +42,17 @@ enum WiringStatus {
 fn family_wiring_status(family: Family) -> WiringStatus {
     match family {
         Family::Toggles
+        | Family::Buttons
+        | Family::NavControls
+        | Family::Inputs
         | Family::Palette
         | Family::SettingsCard
         | Family::BulkUndo
+        | Family::Modals
         | Family::AppLock => WiringStatus::Live,
         Family::Chrome
         | Family::Sidebar
         | Family::Headers
-        | Family::Buttons
-        | Family::NavControls
-        | Family::Inputs
         | Family::Cards
         | Family::SeriesPanel
         | Family::Rows
@@ -59,7 +60,6 @@ fn family_wiring_status(family: Family) -> WiringStatus {
         | Family::Filters => WiringStatus::Partial,
         Family::Tokens
         | Family::Updates
-        | Family::Modals
         | Family::Extensions
         | Family::Trackers
         | Family::ReaderEmpty => WiringStatus::PreviewOnly,
@@ -72,9 +72,6 @@ fn partial_live_note(family: Family) -> Option<&'static str> {
         Family::Chrome => Some("Changes titlebar height, flush style, mini emblem, and scrollbar width & hover tint."),
         Family::Sidebar => Some("Changes active item style, soft counter badge in Auto mode, and row height. Collapsed rail width stays slim for now."),
         Family::Headers => Some("Applies to Feed and Stats full header bars, plus title/subtitle layout and section counts app-wide."),
-        Family::Buttons => Some("Changes button corner roundness across shared buttons. Danger actions always stay red."),
-        Family::NavControls => Some("Changes tab style and view switcher shape. Quick filter chips upgrade next."),
-        Family::Inputs => Some("Changes field corner shape and focus highlight. Inline clear button arrives next."),
         Family::Cards => Some("Switches between framed and unframed cards on Library, History, and Saved. Scrim overlay arrives later."),
         Family::SeriesPanel => Some("Changes side-rail resize and expand behavior. Text-first compact mode arrives later."),
         Family::Rows => Some("Turns the left status edge on or off. Individual row cards arrive later."),
@@ -137,11 +134,11 @@ fn variant_meta(family: Family, variant: Variant) -> (&'static str, &'static str
         (Family::Headers, Variant::D) => ("Balanced Header", "Stacked subtitle, inline actions, count badge, and rule."),
 
         // 05 Buttons
-        (Family::Buttons, Variant::Current) => ("Full Pill", "Fully rounded pill buttons across toolbars and dialogs."),
-        (Family::Buttons, Variant::A) => ("Full Pill (Unified)", "Fully rounded pill geometry with clear danger styling."),
-        (Family::Buttons, Variant::B) => ("Crisp (6px)", "Tight 6px corners across toolbars and dialogs."),
+        (Family::Buttons, Variant::Current) => ("Full Pill (Legacy Danger)", "Rounded pills; idle Delete stays neutral and shifts accent on hover."),
+        (Family::Buttons, Variant::A) => ("Full Pill + Red Danger", "Rounded pills with soft red Delete styling."),
+        (Family::Buttons, Variant::B) => ("Crisp (6px) + Solid Danger", "Tight 6px corners with solid red Delete buttons."),
         (Family::Buttons, Variant::C) => ("Rounded (8px)", "Soft 8px corners; main Resume button follows its setting."),
-        (Family::Buttons, Variant::D) => ("Crisp (6px) Default", "Crisp 6px corners everywhere with two-step red confirmation."),
+        (Family::Buttons, Variant::D) => ("Crisp (6px) Default", "Crisp 6px corners, soft red Delete, and solid two-step confirmation."),
 
         // 06 Toggles
         (Family::Toggles, Variant::Current) => ("Quiet 36x20 (Classic)", "Clean sliding switch with a plain 14px knob."),
@@ -213,12 +210,12 @@ fn variant_meta(family: Family, variant: Variant) -> (&'static str, &'static str
         (Family::BulkUndo, Variant::C) => ("Top Inline Bar", "Pinned full-width top strip while multi-select is active, with timer bar."),
         (Family::BulkUndo, Variant::D) => ("Dock + Timer Default", "Floating rounded dock with Undo countdown timer bar."),
 
-        // 16 Modals (upcoming)
-        (Family::Modals, Variant::Current) => ("Mixed Legacy", "Planned: original varied dialog and menu shapes."),
-        (Family::Modals, Variant::A) => ("Unified Modal", "Planned: consistent rounded shell with Esc shortcut."),
-        (Family::Modals, Variant::B) => ("Side Drawer", "Planned: non-blocking right-edge sheets for tools."),
-        (Family::Modals, Variant::C) => ("Compact Menu", "Planned: tighter context menus with shortcut hints."),
-        (Family::Modals, Variant::D) => ("Cohesive Overlays", "Planned: matching modals, side drawers, and menus."),
+        // 16 Modals
+        (Family::Modals, Variant::Current) => ("Classic Dialogs", "14px modals with close icon and taller 34px menu rows."),
+        (Family::Modals, Variant::A) => ("Unified Modal", "12px modals with clickable Esc keycap and 30px menu rows."),
+        (Family::Modals, Variant::B) => ("Lighter Backdrop", "Brighter backdrop behind dialogs and 30px menu rows."),
+        (Family::Modals, Variant::C) => ("Compact Overlays", "8px modals, narrower side drawers, and tight 28px menu rows."),
+        (Family::Modals, Variant::D) => ("Cohesive Overlays", "12px modals with Esc keycap, full side drawers, and 28px menu rows."),
 
         // 17 Stats
         (Family::Stats, Variant::Current) => ("Boxed Stats", "Individual surface boxes around each number."),
@@ -961,6 +958,11 @@ fn render_family_preview(
                 Variant::C => r.radii.ctrl,
                 Variant::B | Variant::D => r.radii.btn,
             };
+            let (del_bg, del_fg) = match variant {
+                Variant::Current => (pal.surface, pal.body),
+                Variant::B => (pal.danger, theme::on(pal.danger)),
+                _ => (pal.danger_wash, pal.danger_text),
+            };
             div()
                 .w_full()
                 .flex()
@@ -969,7 +971,7 @@ fn render_family_preview(
                 .justify_center()
                 .gap(u(3.))
                 .child(mini_pill("Update", pal.accent, theme::on(pal.accent), b_rad))
-                .child(mini_pill("Delete", pal.danger_wash, pal.danger_text, b_rad))
+                .child(mini_pill("Delete", del_bg, del_fg, b_rad))
                 .child(mini_pill("Confirm?", pal.danger, theme::on(pal.danger), b_rad))
         }
         Family::Toggles => {
@@ -1049,8 +1051,6 @@ fn render_family_preview(
                 Variant::Current | Variant::A => r.radii.pill,
                 Variant::B | Variant::C | Variant::D => r.radii.ctrl,
             };
-            let key_cap = ui::shortcut_label(&[ui::ShortcutMod::CmdOrCtrl], "K");
-            let kbd_rad = if r.radius_scale == 0.0 { 0. } else { 3. * r.radius_scale };
             div()
                 .relative()
                 .w_full()
@@ -1064,6 +1064,9 @@ fn render_family_preview(
                     } else {
                         pal.rim_strong()
                     })
+                })
+                .when(variant == Variant::Current && r.edge_style != EdgeStyle::SolidFill, |d| {
+                    d.border_1().border_color(rgb(pal.line))
                 })
                 .when(r.input_bottom_accent_line, |d| {
                     d.child(
@@ -1096,7 +1099,7 @@ fn render_family_preview(
                                 .child("Search..."),
                         ),
                 )
-                .child(mini_pill(key_cap, pal.hover, pal.body, kbd_rad))
+                .child(mini_svg("icons/close.svg", 8., pal.muted))
         }
         Family::Palette => {
             let enter_cap = ui::shortcut_enter();
@@ -3401,6 +3404,15 @@ impl Settings {
             def_ov.reader_filmstrip_default,
             |s, v| s.overrides.reader_filmstrip_default = v,
         );
+        add_toggle(
+            "use_dial_picker",
+            "ds-ov-dial",
+            "Category dial picker",
+            "Use the rotating category dial picker instead of horizontal category tabs.",
+            spec.overrides.use_dial_picker,
+            def_ov.use_dial_picker,
+            |s, v| s.overrides.use_dial_picker = v,
+        );
 
         if !ov_rows.is_empty() {
             matched_any = true;
@@ -3417,19 +3429,13 @@ impl Settings {
             .filter(|&f| family_wiring_status(f) == WiringStatus::PreviewOnly)
             .filter(|&f| q.is_empty() || family_matches_query(f, &q))
             .collect();
-        let upcoming_dial = override_matches_query(
-            "use_dial_picker",
-            "Category dial picker",
-            "rotating dial picker dropdown menu categories",
-            &q,
-        );
         let upcoming_gray = override_matches_query(
             "grayscale_text",
             "Grayscale text smoothing",
             "cleartype subpixel anti-aliasing oled dark text",
             &q,
         );
-        let upcoming_match_count = upcoming_families.len() + usize::from(upcoming_dial) + usize::from(upcoming_gray);
+        let upcoming_match_count = upcoming_families.len() + usize::from(upcoming_gray);
         if upcoming_match_count > 0 {
             if !q.is_empty() {
                 matched_any = true;
@@ -3499,23 +3505,6 @@ impl Settings {
                                     )
                                     .child(div().text_size(u(11.5)).text_color(rgb(theme::muted())).child(def_desc)),
                             ),
-                    );
-                }
-                if upcoming_dial {
-                    body_rows.push(
-                        div()
-                            .w_full()
-                            .py(u(10.))
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .justify_between()
-                            .gap(u(8.))
-                            .child(label(
-                                "Category dial picker",
-                                "Optional rotating category picker alongside the standard category tabs.",
-                            ))
-                            .child(ui::status_pill("Planned", ui::StatusTone::Neutral)),
                     );
                 }
                 if upcoming_gray {
@@ -3890,15 +3879,19 @@ mod tests {
         assert_eq!(
             live,
             vec![
+                Family::Buttons,
                 Family::Toggles,
+                Family::NavControls,
+                Family::Inputs,
                 Family::Palette,
                 Family::SettingsCard,
                 Family::BulkUndo,
+                Family::Modals,
                 Family::AppLock,
             ]
         );
         assert!(!Family::ALL.into_iter().filter(|&f| f == Family::SeriesPanel).any(|f| family_wiring_status(f) == WiringStatus::Live));
-        assert_eq!(preview_only.len(), 6);
+        assert_eq!(preview_only.len(), 5);
     }
 
     #[test]

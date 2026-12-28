@@ -304,22 +304,8 @@ impl Reader {
                                 })
                                 .when(failed, |d| {
                                     let retry_id = SharedString::from(format!("retry-{page_ix}-{n}"));
-                                    let r_rt = crate::design::resolved();
                                     d.child(
-                                        div()
-                                            .id(retry_id)
-                                            .h(crate::u(crate::ui::PILL_H))
-                                            .px(crate::u(20.))
-                                            .rounded(crate::u(r_rt.radii.pill))
-                                            .when(r_rt.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
-                                                d.border_1().border_color(rgb(theme::line()))
-                                            })
-                                            .text_color(rgb(theme::text()))
-                                            .flex()
-                                            .items_center()
-                                            .cursor_pointer()
-                                            .hover(|s| s.bg(rgb(theme::hover())))
-                                            .child("Retry")
+                                        crate::ui::action_button(retry_id, "Retry", crate::ui::ButtonTone::Secondary)
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 cx.stop_propagation();
                                                 this.retry_page(page_ix, cx)
@@ -1281,10 +1267,9 @@ impl Reader {
                 };
                 let has_crop = self.ocr_crop.is_some();
                 let ocr_bounds = self.ocr_bounds.clone();
+                let r_ocr = crate::design::resolved();
                 r.child(
-                    div()
-                        .id("ocr-panel")
-                        .occlude()
+                    crate::ui::drawer_shell("ocr-panel", 390.)
                         .child(
                             canvas(
                                 move |b, _, _| {
@@ -1300,15 +1285,13 @@ impl Reader {
                         .absolute()
                         .top(crate::u(20.))
                         .left(crate::u(20.))
-                        .w(crate::u(390.))
+                        .h_auto()
                         .max_h(self.viewport.height * 0.65)
                         .p(crate::u(14.))
-                        .rounded(crate::u(crate::design::resolved().radii.card))
+                        .rounded(crate::u(r_ocr.radii.card))
+                        .overflow_hidden()
                         .bg(theme::with_alpha(theme::surface(), 0xF2))
-                        .map(|d| crate::ui::apply_overlay_rim_stateful(d, &crate::design::resolved()))
-                        .shadow_lg()
-                        .flex()
-                        .flex_col()
+                        .map(|d| crate::ui::apply_overlay_rim_stateful(d, &r_ocr))
                         .gap(crate::u(10.))
                         .child(
                             div()
