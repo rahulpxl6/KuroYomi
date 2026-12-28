@@ -348,6 +348,7 @@ pub struct Settings {
     confirm_del_cat: Option<i64>,
     confirm_del_theme: Option<String>,
     confirm_design_reset: bool,
+    confirm_design_presets_reset: bool,
     confirm_secret: Option<String>,
     confirm_bucket: Option<storage::StorageBucket>,
     confirm_task: Option<Task<()>>,
@@ -825,6 +826,7 @@ impl Settings {
             confirm_del_cat: None,
             confirm_del_theme: None,
             confirm_design_reset: false,
+            confirm_design_presets_reset: false,
             confirm_secret: None,
             confirm_bucket: None,
             confirm_task: None,
@@ -1118,6 +1120,7 @@ impl Settings {
         self.confirm_del_cat = None;
         self.confirm_del_theme = None;
         self.confirm_design_reset = false;
+        self.confirm_design_presets_reset = false;
         self.confirm_design_preset_delete = None;
         self.confirm_secret = None;
         self.confirm_bucket = None;
@@ -1178,6 +1181,12 @@ impl Settings {
     pub fn set_maint_note(&mut self, msg: String, cx: &mut Context<Self>) {
         self.maint_note = msg;
         cx.notify();
+    }
+
+    pub fn is_design_studio_open(&self) -> bool {
+        self.design_studio_open
+            && self.page == SettingsPage::Appearance
+            && self.search_query.is_empty()
     }
 
     pub(in crate::settings) fn reset_design_studio_transient(&mut self, cx: &mut Context<Self>) {

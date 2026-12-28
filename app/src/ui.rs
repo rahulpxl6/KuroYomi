@@ -181,7 +181,16 @@ pub fn segmented_style(d: &ResolvedDesign) -> SegmentedStyle {
 
 /// Returns the crisp `1px` inset top specular catchlight used by `V6 TopSpecular` (zero layout shift).
 pub fn top_specular_bar(r: &ResolvedDesign, is_light: bool) -> Div {
-    let inset = if r.radius_scale == 0.0 { 0. } else { 8. };
+    top_specular_bar_inset(r, is_light, 8.)
+}
+
+/// Returns the `1px` inset top specular catchlight sized to stay inside `corner_radius` at `1.25x`/`1.5x`.
+pub fn top_specular_bar_inset(r: &ResolvedDesign, is_light: bool, corner_radius: f32) -> Div {
+    let inset = if r.radius_scale == 0.0 {
+        0.
+    } else {
+        corner_radius.max(8.)
+    };
     let color = theme::with_alpha(0xFFFFFF, if is_light { 0xCC } else { 0x32 });
     div()
         .absolute()
@@ -193,22 +202,25 @@ pub fn top_specular_bar(r: &ResolvedDesign, is_light: bool) -> Div {
 }
 
 /// Applies the edge-style hairline for neutral structural containers (never opaque colored curves in `V1`–`V4`).
+/// Applies `.shadow_sm()` under `V4 ElevatedDot`; floating overlays already carrying `.shadow_lg()`/`.shadow_md()`
+/// should call `apply_overlay_rim_stateful` so their stronger shadow is preserved.
 pub fn apply_surface_rim(d: Div, r: &ResolvedDesign) -> Div {
     let d = apply_overlay_rim_stateful(d, r);
-    if r.edge_style == EdgeStyle::TopSpecular {
-        d.relative().child(top_specular_bar(r, theme::is_light()))
-    } else {
-        d
+    match r.edge_style {
+        EdgeStyle::ElevatedDot => d.shadow_sm(),
+        EdgeStyle::TopSpecular => d.relative().child(top_specular_bar(r, theme::is_light())),
+        _ => d,
     }
 }
 
 /// Applies the edge-style hairline for stateful overlays (`modal_shell`, `drawer_shell`, `toast`, `tooltip_box`).
+/// Intentionally border-only under `V4 ElevatedDot` so callers' `.shadow_lg()`/`.shadow_md()` are not downgraded.
 pub fn apply_overlay_rim_stateful<E: Styled>(el: E, r: &ResolvedDesign) -> E {
     match r.edge_style {
         EdgeStyle::PureWash => el.border_1().border_color(theme::rim()),
         EdgeStyle::NeutralHairline => el.border_1().border_color(rgb(theme::line())),
         EdgeStyle::SolidFill => el,
-        EdgeStyle::ElevatedDot => el.border_1().border_color(theme::rim()).shadow_sm(),
+        EdgeStyle::ElevatedDot => el.border_1().border_color(theme::rim()),
         EdgeStyle::SoftGlowRim => el.border_1().border_color(theme::with_alpha(
             theme::accent(),
             (r.max_accent_border_alpha * 255.).round() as u8,
@@ -286,12 +298,12 @@ fn button_colors(tone: ButtonTone) -> (gpui::Rgba, gpui::Rgba, u32, FontWeight) 
             let fg = theme::on(fill);
             (rgb(fill), rgb(hover_solid(fill, fg)), fg, FontWeight::SEMIBOLD)
         }
-        ButtonTone::AccentText => (
-            theme::wash_rgba(theme::accent()),
-            rgb(theme::wash()),
-            theme::accent_text(),
-            FontWeight::MEDIUM,
-        ),
+        ButtonTone::AccentText => {
+            // Opaque wash avoids double-alpha stacking inside active tinted rows/cards.
+            let fill = theme::wash();
+            let fg = theme::accent_text();
+            (rgb(fill), rgb(hover_solid(fill, fg)), fg, FontWeight::MEDIUM)
+        }
         ButtonTone::Secondary => (
             rgb(theme::surface()),
             rgb(theme::hover()),
@@ -304,12 +316,11 @@ fn button_colors(tone: ButtonTone) -> (gpui::Rgba, gpui::Rgba, u32, FontWeight) 
             theme::muted(),
             FontWeight::NORMAL,
         ),
-        ButtonTone::Danger => (
-            theme::wash_rgba(theme::danger()),
-            rgb(theme::danger_wash()),
-            theme::danger_text(),
-            FontWeight::MEDIUM,
-        ),
+        ButtonTone::Danger => {
+            let fill = theme::danger_wash();
+            let fg = theme::danger_text();
+            (rgb(fill), rgb(hover_solid(fill, fg)), fg, FontWeight::MEDIUM)
+        }
         ButtonTone::DangerSolid => {
             let fill = theme::danger();
             let fg = theme::on(fill);
@@ -1543,12 +1554,12 @@ pub fn toast(
     dismiss: Option<AnyElement>,
 ) -> Stateful<Div> {
     let r = design::resolved();
-    let (bg, bar_color) = match tone {
-        ToastTone::Neutral => (theme::surface(), theme::accent()),
-        ToastTone::Ok => (theme::success_wash(), theme::success()),
-        ToastTone::Warn => (theme::warning_wash(), theme::warning()),
-        ToastTone::Error => (theme::danger_wash(), theme::danger()),
-        ToastTone::Info => (theme::info_wash(), theme::info()),
+    let (bg, bar_color, msg_color) = match tone {
+        ToastTone::Neutral => (theme::surface(), theme::accent(), theme::body()),
+        ToastTone::Ok => (theme::success_wash(), theme::success(), theme::body()),
+        ToastTone::Warn => (theme::warning_wash(), theme::warning(), theme::body()),
+        ToastTone::Error => (theme::danger_wash(), theme::danger(), theme::danger_text()),
+        ToastTone::Info => (theme::info_wash(), theme::info(), theme::body()),
     };
     let bar_radius = if r.radius_scale == 0.0 { 0.0 } else { 2.0 };
     apply_overlay_rim_stateful(
@@ -1573,7 +1584,7 @@ pub fn toast(
                             .flex_1()
                             .min_w_0()
                             .text_size(u(12.5))
-                            .text_color(rgb(theme::body()))
+                            .text_color(rgb(msg_color))
                             .child(message.into()),
                     )
                     .children(action)
@@ -1854,6 +1865,20 @@ mod tests {
         }
         let red_fg = theme::on(0xDC2626);
         assert!(theme::contrast_ratio(red_fg, hover_solid(0xDC2626, red_fg)) >= 4.5);
+        for t in theme::THEMES {
+            for pure_black in [false, true] {
+                let pal = theme::preview_snapshot(t.id, "", pure_black);
+                for (lbl, fill, fg) in [
+                    ("AccentText", pal.wash, pal.accent_text),
+                    ("Danger", pal.danger_wash, pal.danger_text),
+                ] {
+                    let idle = theme::contrast_ratio(fg, fill);
+                    let hov = theme::contrast_ratio(fg, hover_solid(fill, fg));
+                    assert!(idle >= 4.5, "{lbl} idle failed on {} (pb={pure_black}): {idle:.2}", t.id);
+                    assert!(hov >= 4.5, "{lbl} hover failed on {} (pb={pure_black}): {hov:.2}", t.id);
+                }
+            }
+        }
     }
 
     #[test]

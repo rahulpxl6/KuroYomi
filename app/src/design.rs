@@ -1041,9 +1041,26 @@ pub(crate) fn normalize_radius_scale(raw: f32) -> f32 {
     clamped
 }
 
+fn is_disallowed_preset_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{061C}'
+                | '\u{180E}'
+                | '\u{200B}'
+                | '\u{200E}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{2069}'
+                | '\u{FEFF}'
+                | '\u{2800}'
+                | '\u{3164}'
+        )
+}
+
 pub(crate) fn sanitize_preset_id(raw: &str) -> String {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > 64 || trimmed.chars().any(char::is_control) {
+    if trimmed.is_empty() || trimmed.len() > 64 || trimmed.chars().any(is_disallowed_preset_char) {
         return DEFAULT_PRESET_ID.to_string();
     }
     trimmed.to_string()
@@ -1100,7 +1117,7 @@ pub fn builtin_presets() -> Vec<DesignPreset> {
         make_builtin_preset(
             "crisp_editorial",
             "Crisp Editorial",
-            "Dense 6px geometry, hairline-only V2 rims, and monochrome Segmented controls.",
+            "Dense 0.75x (6px ctrl) geometry, hairline-only V2 rims, and monochrome Segmented controls.",
             DesignSpec {
                 edge_style: EdgeStyle::NeutralHairline,
                 families: FamilyVariants {
@@ -1379,8 +1396,8 @@ pub fn validate_custom_preset_name(name: &str) -> Result<String, String> {
     if trimmed.is_empty() {
         return Err("Enter a name for the preset.".to_string());
     }
-    if trimmed.chars().any(char::is_control) {
-        return Err("Preset name cannot contain control characters.".to_string());
+    if trimmed.chars().any(is_disallowed_preset_char) {
+        return Err("Preset name cannot contain control or invisible formatting characters.".to_string());
     }
     if trimmed.chars().count() > PRESET_NAME_MAX_CHARS {
         return Err(format!(
@@ -1525,13 +1542,19 @@ pub fn parse_custom_presets_lenient(json: &str) -> Result<(Vec<DesignPreset>, Ve
             warnings.push(format!("Skipped custom preset \"{name}\": missing spec."));
             continue;
         };
-        let spec_str = match serde_json::to_string(spec_val) {
-            Ok(s) => s,
-            Err(e) => {
-                seen_ids.remove(&id.to_ascii_lowercase());
-                seen_names.remove(&name.to_lowercase());
-                warnings.push(format!("Skipped custom preset \"{name}\": {e}"));
-                continue;
+        let spec_str = {
+            let mut spec_clone = spec_val.clone();
+            if let Some(m) = spec_clone.as_object_mut() {
+                m.remove("preset_id");
+            }
+            match serde_json::to_string(&spec_clone) {
+                Ok(s) => s,
+                Err(e) => {
+                    seen_ids.remove(&id.to_ascii_lowercase());
+                    seen_names.remove(&name.to_lowercase());
+                    warnings.push(format!("Skipped custom preset \"{name}\": {e}"));
+                    continue;
+                }
             }
         };
         let (mut spec, spec_warnings) = match from_json_lenient(&spec_str) {
@@ -1553,7 +1576,7 @@ pub fn parse_custom_presets_lenient(json: &str) -> Result<(Vec<DesignPreset>, Ve
             .get("description")
             .and_then(Value::as_str)
             .map(str::trim)
-            .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+            .filter(|s| !s.is_empty() && !s.chars().any(is_disallowed_preset_char))
             .map(|s| s.chars().take(120).collect::<String>())
             .unwrap_or_default();
         valid.push(DesignPreset {
@@ -2427,6 +2450,25 @@ mod tests {
         assert!(validate_custom_presets_json("{bad").is_err());
         assert!(validate_custom_presets_json(all_bad).is_err());
         assert!(validate_custom_presets_json(&encoded).is_ok());
+
+        // Invisible Unicode Cf / bidi spoof characters are rejected in names and stripped from descriptions.
+        assert!(validate_custom_preset_name("\u{200B}").is_err());
+        assert!(validate_custom_preset_name("Soft Pill\u{200B}").is_err());
+        assert!(validate_custom_preset_name("Look\u{202E}Spoof").is_err());
+        assert_eq!(sanitize_preset_id("custom\u{202E}x"), DEFAULT_PRESET_ID);
+        let spoof_json = serde_json::json!([
+            {
+                "id": "custom-clean",
+                "name": "Clean",
+                "description": "Bad\u{202E}desc",
+                "spec": { "version": 1, "preset_id": 123 }
+            }
+        ])
+        .to_string();
+        let (clean_list, clean_warns) = parse_custom_presets_lenient(&spoof_json).unwrap();
+        assert_eq!(clean_list.len(), 1);
+        assert!(clean_list[0].description.is_empty(), "bidi description should be dropped");
+        assert!(clean_warns.is_empty(), "inner non-string preset_id should not emit spurious warning: {clean_warns:?}");
 
         // Cap CUSTOM_PRESET_MAX enforced.
         let over_cap: Vec<DesignPreset> = (0..(CUSTOM_PRESET_MAX + 5))

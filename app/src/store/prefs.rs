@@ -516,6 +516,7 @@ impl Prefs {
         p.mangadex_access_token.clear();
         p.mangadex_token_expires_at = 0;
         p.privacy_pin_hash.clear();
+        p.design_presets_json.clear();
         p.webdav_url.clear();
         p.webdav_user.clear();
         p.webdav_last_etag.clear();
@@ -693,9 +694,15 @@ impl Store {
             crate::design::normalize_radius_scale(spec.overrides.radius_scale);
         spec.preset_id = crate::design::sanitize_preset_id(&spec.preset_id);
         let customized = spec.customized_count();
-        if customized == 0 {
+        let is_default_id = spec
+            .preset_id
+            .eq_ignore_ascii_case(crate::design::DEFAULT_PRESET_ID);
+        let is_custom_sentinel = spec.preset_id.eq_ignore_ascii_case("custom");
+        if customized == 0
+            && (!preserve_preset_id || spec.preset_id.is_empty() || is_default_id || is_custom_sentinel)
+        {
             spec.preset_id = crate::design::DEFAULT_PRESET_ID.to_string();
-        } else if !preserve_preset_id || spec.preset_id == crate::design::DEFAULT_PRESET_ID {
+        } else if customized > 0 && (!preserve_preset_id || is_default_id) {
             spec.preset_id = "custom".to_string();
         }
         let raw = if spec == crate::design::DesignSpec::default() {
@@ -709,17 +716,18 @@ impl Store {
         cx.notify();
     }
 
-    /// Validates, installs, and persists user-saved Design Studio presets (`design_presets_json`)
-    /// without re-running unrelated network/download/theme runtime configuration.
+    /// Validates, normalizes, installs, and persists user-saved Design Studio presets
+    /// (`design_presets_json`) without mutating global state on rejected input or re-running
+    /// unrelated network/download/theme runtime configuration.
     pub fn set_design_presets_json(
         &mut self,
         json: String,
         cx: &mut Context<Self>,
     ) -> Result<usize, String> {
-        // Validate before mutating global state so a rejected write never poisons `custom_presets_fatal()`.
-        crate::design::validate_custom_presets_json(&json)?;
-        let count = crate::design::set_custom_presets(&json)?;
-        self.data.prefs.design_presets_json = json;
+        let (list, _warnings) = crate::design::parse_custom_presets_lenient(&json)?;
+        let normalized = crate::design::encode_custom_presets(&list);
+        let count = crate::design::set_custom_presets(&normalized)?;
+        self.data.prefs.design_presets_json = normalized;
         self.save_meta(cx);
         cx.notify();
         Ok(count)

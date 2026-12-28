@@ -1734,6 +1734,42 @@ impl Root {
         .detach();
     }
 
+    fn render_toast(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let (note, is_err, seq) = self.toast.clone()?;
+        let studio_float = !self.locked
+            && self.reader.is_none()
+            && self.tab == Tab::Settings
+            && self
+                .settings
+                .as_ref()
+                .is_some_and(|s| s.read(cx).is_design_studio_open());
+        let checking = !self.locked && self.reader.is_none() && self.library.read(cx).checking().is_some();
+        let bottom_px = if studio_float {
+            if checking { 132. } else { 76. }
+        } else if checking {
+            76.
+        } else {
+            20.
+        };
+        let tone = if is_err { ui::ToastTone::Error } else { ui::ToastTone::Neutral };
+        let dismiss = ui::action_button_compact("app-toast-dismiss", "Dismiss", ui::ButtonTone::Secondary)
+            .h(u(24.))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.toast = None;
+                cx.notify();
+            }))
+            .into_any_element();
+        let toast_el = ui::toast(
+            "app-toast",
+            note,
+            tone,
+            Some((SharedString::from(format!("toast-cd-{seq}")), std::time::Duration::from_secs(5))),
+            None,
+            Some(dismiss),
+        );
+        Some(div().absolute().right(u(20.)).bottom(u(bottom_px)).child(toast_el))
+    }
+
     fn open_manga(&mut self, ev: &OpenManga, window: &mut Window, cx: &mut Context<Self>) {
         let (source, manga, cache, store) = (ev.source.clone(), ev.manga.clone(), self.cache.clone(), self.store.clone());
         let view = cx.new(|cx| MangaView::new(source, cache, store, manga, cx));
@@ -2220,7 +2256,8 @@ impl Root {
                 .children(self.shortcuts_modal(cx))
                 .children(self.check.clone())
                 .children(self.ext_check.as_ref().map(|c| c.1.clone()))
-                .children(self.lock_overlay(window, cx));
+                .children(self.lock_overlay(window, cx))
+                .children(self.render_toast(cx));
         }
         let screen: AnyElement = match self.tab {
             _ if self.migrate.is_some() => self.migrate.as_ref().unwrap().0.clone().into_any_element(),
@@ -2249,7 +2286,12 @@ impl Root {
             }
         }
         let vp_w = f32::from(titlebar::viewport(window).width) / zoom().max(0.5);
-        let sidebar_w = f32::from_bits(SIDEBAR.load(Ordering::Relaxed));
+        // Derive settled sidebar width directly so `SeriesPanel` never lags 1 frame behind preset switches.
+        let sidebar_w = if self.store.read(cx).prefs().sidebar_collapsed {
+            d_spec.sidebar_width_rail
+        } else {
+            d_spec.sidebar_width_wide
+        };
         let full_panel_w = (vp_w - sidebar_w).max(320.);
         let is_expanded = d_spec.series_panel_always_expanded
             || (self.panel_expanded && d_spec.series_panel_supports_expand);
@@ -2397,32 +2439,6 @@ impl Root {
                     &d_spec,
                 ))
             })
-            .when_some(self.toast.clone(), |d, (note, is_err, seq)| {
-                let bottom_px = if self.library.read(cx).checking().is_some() { 76. } else { 20. };
-                let tone = if is_err { ui::ToastTone::Error } else { ui::ToastTone::Neutral };
-                let dismiss = ui::action_button_compact("app-toast-dismiss", "Dismiss", ui::ButtonTone::Secondary)
-                    .h(u(24.))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.toast = None;
-                        cx.notify();
-                    }))
-                    .into_any_element();
-                let toast_el = ui::toast(
-                    "app-toast",
-                    note,
-                    tone,
-                    Some((SharedString::from(format!("toast-cd-{seq}")), std::time::Duration::from_secs(5))),
-                    None,
-                    Some(dismiss),
-                );
-                d.child(
-                    div()
-                        .absolute()
-                        .right(u(20.))
-                        .bottom(u(bottom_px))
-                        .child(toast_el),
-                )
-            })
             .when_some(self.library.read(cx).checking(), |d, (done, total)| {
                 let pct = if total > 0 { (done as f32 / total as f32).clamp(0., 1.) } else { 0. };
                 let d_spec = design::resolved();
@@ -2484,6 +2500,7 @@ impl Root {
                 ))
             })
             .children(self.lock_overlay(window, cx))
+            .children(self.render_toast(cx))
     }
 
     fn lock_overlay(&self, window: &Window, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
@@ -2692,12 +2709,12 @@ impl Root {
                                     ui::filter_chip_compact("lock-stealth", if stealth { "Stealth on" } else { "Stealth" }, stealth)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             if design::last_fatal() {
-                                                this.toast = Some((
+                                                this.show_toast(
                                                     "Design JSON has errors — fix or reset it in Settings → Design Studio first.".into(),
                                                     true,
-                                                    this.toast.as_ref().map_or(1, |t| t.2.wrapping_add(1)),
-                                                ));
-                                                return cx.notify();
+                                                    cx,
+                                                );
+                                                return;
                                             }
                                             let mut spec = (*design::current()).clone();
                                             if stealth {
@@ -2707,6 +2724,11 @@ impl Root {
                                                 }
                                             } else {
                                                 spec.overrides.app_lock_stealth = true;
+                                                if design::find_preset(&spec.preset_id, &design::custom_presets())
+                                                    .is_some_and(|p| p.spec.families.applock == design::Variant::C)
+                                                {
+                                                    spec.families.applock = design::Variant::C;
+                                                }
                                             }
                                             this.store.update(cx, |s, cx| s.set_design_spec(spec, true, cx));
                                             cx.refresh_windows();

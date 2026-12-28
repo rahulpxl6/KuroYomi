@@ -1097,7 +1097,7 @@ impl Settings {
         let (active_preset, preset_modified) = design::active_preset_summary(&design_spec, &custom_presets);
         let preset_pill_text = match (active_preset, preset_modified) {
             (Some(p), false) => p.name,
-            (Some(p), true) => format!("{} (modified)", p.name),
+            (Some(p), true) => format!("{} · Modified", p.name),
             (None, _) => "Custom".to_string(),
         };
         let design_custom = design_spec.customized_count();
