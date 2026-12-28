@@ -1980,7 +1980,7 @@ impl MangaView {
 
     fn bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let note = if self.visible.len() == self.chapters.len() {
-            format!("{}", self.chapters.len())
+            String::new()
         } else {
             format!("{} of {}", self.visible.len(), self.chapters.len())
         };

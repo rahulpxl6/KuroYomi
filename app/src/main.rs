@@ -1973,16 +1973,22 @@ impl Root {
                                 }),
                         )
                         .child(div().h(px(1.)).bg(rgb(theme::rule())))
-                        .children(rows.into_iter().map(|(label, key)| {
+                        .child(
                             div()
                                 .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(u(12.))
-                                .text_size(u(13.))
-                                .child(div().text_color(rgb(theme::body())).child(label))
-                                .child(ui::kbd(key))
-                        })),
+                                .flex_col()
+                                .gap(u(7.))
+                                .children(rows.into_iter().map(|(label, key)| {
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(u(12.))
+                                        .text_size(u(12.5))
+                                        .child(div().min_w_0().truncate().text_color(rgb(theme::body())).child(label))
+                                        .child(ui::kbd(key))
+                                })),
+                        ),
                 ),
         )
     }
@@ -2157,7 +2163,13 @@ impl Render for Root {
         set_scale_factor(window.scale_factor());
         app_icon::drain_dropped_images(window, cx);
         drain_pending_image_drops(window, cx);
-        let title = if let Some((r, _)) = self.reader.as_ref() {
+        let title = if self.locked {
+            if design::resolved().lock_show_brand {
+                "Locked".into()
+            } else {
+                String::new()
+            }
+        } else if let Some((r, _)) = self.reader.as_ref() {
             r.read(cx).window_title()
         } else {
             match self.tab {
@@ -2182,7 +2194,7 @@ impl Render for Root {
             }
         };
         let page = self.page(window, cx);
-        titlebar::wrap_with_title(page, Some(title.as_str()), window)
+        titlebar::wrap_with_title(page, (!title.is_empty()).then_some(title.as_str()), window)
     }
 }
 

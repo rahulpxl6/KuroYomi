@@ -2311,7 +2311,7 @@ impl Settings {
                     .flex_wrap()
                     .items_center()
                     .gap(u(6.))
-                    .child(div().flex_1().min_w(u(180.)).max_w_full().child(self.design_search.clone()))
+                    .child(div().flex_1().min_w(u(120.)).max_w_full().child(self.design_search.clone()))
                     .when(!q.is_empty(), |d| {
                         d.child(ui::status_pill("Searching all styles", ui::StatusTone::Info))
                             .child(
@@ -2393,7 +2393,7 @@ impl Settings {
                                 .id(SharedString::from(format!("ds-preset:{}", preset.id)))
                                 .relative()
                                 .flex_1()
-                                .min_w(u(200.))
+                                .min_w(u(168.))
                                 .max_w_full()
                                 .p(u(10.))
                                 .rounded(u(resolved.radii.card))
@@ -2544,7 +2544,7 @@ impl Settings {
                             .flex_wrap()
                             .items_center()
                             .gap(u(8.))
-                            .child(div().flex_1().min_w(u(180.)).max_w_full().child(self.design_preset_rename_input.clone()))
+                            .child(div().flex_1().min_w(u(120.)).max_w_full().child(self.design_preset_rename_input.clone()))
                             .child(
                                 ui::action_button_compact(
                                     SharedString::from(format!("ds-cpreset:ren-save:{}", preset.id)),
@@ -2571,7 +2571,7 @@ impl Settings {
                             .child(
                                 div()
                                     .flex_1()
-                                    .min_w(u(220.))
+                                    .min_w(u(140.))
                                     .max_w_full()
                                     .flex()
                                     .flex_wrap()
@@ -2724,14 +2724,19 @@ impl Settings {
                                 "Quick styles",
                                 "Switch the overall look in one click.",
                             ))
-                            .child(ui::status_pill(
-                                format!("Active: {}", active_preset_label),
-                                if active_preset_id == design::DEFAULT_PRESET_ID && !active_preset_modified {
-                                    ui::StatusTone::Neutral
-                                } else {
-                                    ui::StatusTone::Accent
-                                },
-                            )),
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .max_w_full()
+                                    .child(ui::status_pill(
+                                        format!("Active: {}", active_preset_label),
+                                        if active_preset_id == design::DEFAULT_PRESET_ID && !active_preset_modified {
+                                            ui::StatusTone::Neutral
+                                        } else {
+                                            ui::StatusTone::Accent
+                                        },
+                                    )),
+                            ),
                     )
                     .children(builtin_grid)
                     .child(div().w_full().h(gpui::px(1.)).bg(rgb(theme::rule())))
@@ -2770,7 +2775,7 @@ impl Settings {
                                     .items_center()
                                     .justify_between()
                                     .gap(u(8.))
-                                    .child(div().flex_1().min_w(u(200.)).max_w_full().child(warn_line(&warn_text)))
+                                    .child(div().flex_1().min_w(u(140.)).max_w_full().child(warn_line(&warn_text)))
                                     .child(
                                         ui::confirm_button_compact(
                                             "ds-presets-reset",
@@ -2797,7 +2802,7 @@ impl Settings {
                                 .flex_wrap()
                                 .items_center()
                                 .gap(u(8.))
-                                .child(div().flex_1().min_w(u(200.)).max_w_full().child(self.design_preset_name.clone()))
+                                .child(div().flex_1().min_w(u(140.)).max_w_full().child(self.design_preset_name.clone()))
                                 .child(
                                     ui::action_button_compact("ds-preset-save", "Save current", ButtonTone::Primary)
                                         .when(presets_fatal || presets_at_cap || design::last_fatal(), |d| {
@@ -2891,7 +2896,7 @@ impl Settings {
                                 .id(SharedString::from(format!("ds-edge-{}", style.code())))
                                 .relative()
                                 .flex_1()
-                                .min_w(u(220.))
+                                .min_w(u(168.))
                                 .max_w_full()
                                 .p(u(10.))
                                 .rounded(u(resolved.radii.card))
@@ -2957,7 +2962,7 @@ impl Settings {
             ));
         }
 
-        // Live & partial component styles (15). Unwired families live in collapsed `Coming soon` below.
+        // Live & partial component styles (18). Unwired families live in collapsed `Coming soon` below.
         let live_families: Vec<Family> = Family::ALL
             .into_iter()
             .filter(|&f| family_wiring_status(f) != WiringStatus::PreviewOnly)
@@ -3549,7 +3554,7 @@ impl Settings {
                             .child(
                                 div()
                                     .flex_1()
-                                    .min_w(u(180.))
+                                    .min_w(u(120.))
                                     .flex()
                                     .flex_col()
                                     .gap(u(3.))
@@ -3684,7 +3689,7 @@ impl Settings {
                             .flex_wrap()
                             .items_center()
                             .gap(u(8.))
-                            .child(div().flex_1().min_w(u(220.)).max_w_full().child(self.design_import.clone()))
+                            .child(div().flex_1().min_w(u(140.)).max_w_full().child(self.design_import.clone()))
                             .child(
                                 ui::action_button_compact("ds-import-apply", "Apply style", ButtonTone::Primary)
                                     .on_click(cx.listener(|this, _, _, cx| {

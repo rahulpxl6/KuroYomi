@@ -2098,17 +2098,21 @@ impl Render for Settings {
 
         let version_sub = version_subtitle();
         let q = self.search_query.clone();
+        let narrow = crate::content_width(window) / crate::zoom().max(0.5) < 780.;
+        let rail_w = if narrow { 164. } else { RAIL_W };
+        let pane_pl = if narrow { 14. } else { 28. };
+        let pane_pr = if narrow { 14. } else { PAD };
 
         // Left category rail (Komikku-aligned 11 categories with KuroYomi kanji + subtitle).
         let menu = div()
             .flex_none()
-            .w(u(RAIL_W))
+            .w(u(rail_w))
             .h_full()
             .flex()
             .flex_col()
             .border_r_1()
             .border_color(rgb(theme::rule()))
-            .pr(u(16.))
+            .pr(u(if narrow { 10. } else { 16. }))
             .pt(u(26.))
             .pb(u(20.))
             .gap(u(14.))
@@ -2455,7 +2459,7 @@ impl Render for Settings {
         div()
             .size_full()
             .flex()
-            .pl(u(PAD - 8.))
+            .pl(u(if narrow { 12. } else { PAD - 8. }))
             .child(menu)
             .child(
                 div()
@@ -2472,8 +2476,8 @@ impl Render for Settings {
                             .min_h_0()
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll)
-                            .pl(u(28.))
-                            .pr(u(PAD))
+                            .pl(u(pane_pl))
+                            .pr(u(pane_pr))
                             .pt(u(26.))
                             .pb(u(48.))
                             .children(health_banner)

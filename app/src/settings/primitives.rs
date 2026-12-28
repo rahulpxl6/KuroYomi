@@ -311,7 +311,7 @@ pub(super) fn labelled_row(text: gpui::Div, controls: gpui::Div) -> gpui::Div {
         .items_center()
         .justify_between()
         .gap_4()
-        .child(text.min_w(u(220.)))
+        .child(text.min_w(u(140.)).max_w_full())
         .child(controls)
 }
 
