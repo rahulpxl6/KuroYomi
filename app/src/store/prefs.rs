@@ -323,6 +323,9 @@ pub struct Prefs {
     /// Versioned JSON design system specification (`app/src/design.rs`).
     #[serde(default)]
     pub design_spec_json: String,
+    /// JSON array of user-saved Design Studio presets (`app/src/design.rs`).
+    #[serde(default)]
+    pub design_presets_json: String,
     #[serde(default)]
     pub pure_black: bool,
     #[serde(default)]
@@ -706,6 +709,22 @@ impl Store {
         cx.notify();
     }
 
+    /// Validates, installs, and persists user-saved Design Studio presets (`design_presets_json`)
+    /// without re-running unrelated network/download/theme runtime configuration.
+    pub fn set_design_presets_json(
+        &mut self,
+        json: String,
+        cx: &mut Context<Self>,
+    ) -> Result<usize, String> {
+        // Validate before mutating global state so a rejected write never poisons `custom_presets_fatal()`.
+        crate::design::validate_custom_presets_json(&json)?;
+        let count = crate::design::set_custom_presets(&json)?;
+        self.data.prefs.design_presets_json = json;
+        self.save_meta(cx);
+        cx.notify();
+        Ok(count)
+    }
+
     pub(crate) fn apply_runtime_prefs(&self) {
         crate::net::set_redact_logs(!self.data.prefs.allow_unredacted_logs);
         crate::net::configure(
@@ -731,6 +750,9 @@ impl Store {
         crate::theme::set_pure_black(self.data.prefs.pure_black);
         crate::theme::apply(&self.data.prefs.theme, &self.data.prefs.accent);
         if let Err(e) = crate::design::configure(&self.data.prefs.design_spec_json) {
+            tracing::warn!(target: "design", "{e}");
+        }
+        if let Err(e) = crate::design::set_custom_presets(&self.data.prefs.design_presets_json) {
             tracing::warn!(target: "design", "{e}");
         }
         crate::solver::set_url(&self.data.solver_url);

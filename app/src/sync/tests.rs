@@ -1468,5 +1468,52 @@ use std::sync::Arc;
             assert_eq!(dst.prefs().custom_themes_json, valid_theme_json, "local valid custom_themes_json preserved for {bad_theme}");
             assert_eq!(dst.prefs().page_gap, expected_gap, "sibling pref still restores when custom_themes_json is invalid: {bad_theme}");
         }
+
+        // Custom design presets JSON backup round-trip and corrupt-import preservation.
+        let presets = vec![crate::design::DesignPreset {
+            id: "custom-desk".into(),
+            name: "Desk Setup".into(),
+            description: "V2 · 0.75x · Compact".into(),
+            builtin: false,
+            spec: crate::design::DesignSpec {
+                preset_id: "custom-desk".into(),
+                edge_style: crate::design::EdgeStyle::NeutralHairline,
+                ..Default::default()
+            },
+        }];
+        let presets_json = crate::design::encode_custom_presets(&presets);
+        src.edit_prefs_direct(|p| p.design_presets_json = presets_json.clone());
+        let (pbytes, _) = src.backup_json().unwrap();
+        let mut pdst = Store::load(dir.join("pdst.json"));
+        pdst.apply_json_restore(pbytes).unwrap();
+        let (rt_presets, rt_warns) =
+            crate::design::parse_custom_presets_lenient(&pdst.prefs().design_presets_json).unwrap();
+        assert!(rt_warns.is_empty());
+        assert_eq!(rt_presets.len(), 1);
+        assert_eq!(rt_presets[0].id, "custom-desk");
+        assert_eq!(rt_presets[0].spec.edge_style, crate::design::EdgeStyle::NeutralHairline);
+
+        for (i, bad_preset) in [
+            json!("{broken"),
+            json!("{}"),
+            json!(r#"[{"id":"kuroyomi_default","name":"Fake","spec":{"version":1}}]"#),
+            json!(123),
+            json!(null),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let expected_gap = 90 + i as u32;
+            let bad_doc = json!({
+                "format": "kuroyomi-backup",
+                "version": 1,
+                "categories": [],
+                "prefs": { "design_presets_json": bad_preset, "page_gap": expected_gap },
+                "series": [s2.clone()],
+            });
+            pdst.apply_json_restore(serde_json::to_vec(&bad_doc).unwrap()).unwrap();
+            assert_eq!(pdst.prefs().design_presets_json, presets_json, "local valid design_presets_json preserved for {bad_preset}");
+            assert_eq!(pdst.prefs().page_gap, expected_gap, "sibling pref still restores when design_presets_json is invalid: {bad_preset}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }

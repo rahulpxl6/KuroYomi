@@ -319,6 +319,9 @@ impl Store {
         if let Err(e) = crate::design::configure(&data.prefs.design_spec_json) {
             tracing::warn!(target: "design", "{e}");
         }
+        if let Err(e) = crate::design::set_custom_presets(&data.prefs.design_presets_json) {
+            tracing::warn!(target: "design", "{e}");
+        }
         let preserved_keys = db.preserved_secret_keys();
         Store {
             library_urls: Default::default(),

@@ -405,6 +405,7 @@ impl Store {
             let skip_keys = [
                 "library_options",
                 "design_spec_json",
+                "design_presets_json",
                 "custom_themes_json",
                 "fonts",
                 "webdav_url",
@@ -487,6 +488,27 @@ impl Store {
                             None => {
                                 tracing::warn!(target: "sync", "keeping local design_spec_json (backup value is not a string)");
                                 parsed.design_spec_json = local.design_spec_json.clone();
+                            }
+                        }
+                    }
+                    if let Some(inc_presets) = src_obj.get("design_presets_json") {
+                        match inc_presets.as_str() {
+                            Some(s) if s.trim().is_empty() => parsed.design_presets_json.clear(),
+                            Some(s) => match crate::design::parse_custom_presets_lenient(s) {
+                                Ok((list, warnings)) => {
+                                    if !warnings.is_empty() {
+                                        tracing::warn!(target: "sync", "normalized imported design_presets_json ({})", warnings.join(" "));
+                                    }
+                                    parsed.design_presets_json = crate::design::encode_custom_presets(&list);
+                                }
+                                Err(e) => {
+                                    tracing::warn!(target: "sync", "keeping local design_presets_json (backup value invalid: {e})");
+                                    parsed.design_presets_json = local.design_presets_json.clone();
+                                }
+                            },
+                            None => {
+                                tracing::warn!(target: "sync", "keeping local design_presets_json (backup value is not a string)");
+                                parsed.design_presets_json = local.design_presets_json.clone();
                             }
                         }
                     }

@@ -574,6 +574,8 @@ pub struct TextInput {
     pub multiline: bool,
     /// Visible line count when `multiline` is true.
     pub lines_shown: usize,
+    /// When true (default), unmodified Escape clears non-empty text before bubbling to parent handlers.
+    pub clear_on_escape: bool,
     /// Never drawn, so it has no cursor to blink.
     unseen: bool,
     /// O(1) UTF-8 byte offset of caret.
@@ -616,6 +618,7 @@ impl TextInput {
             accept_tab: false,
             multiline: false,
             lines_shown: 4,
+            clear_on_escape: true,
             unseen: false,
             cursor: 0,
             anchor: None,
@@ -957,7 +960,7 @@ impl TextInput {
 
         match (k.key.as_str(), cmd, shift) {
             ("escape", false, _) => {
-                if !self.text.is_empty() && !self.read_only {
+                if self.clear_on_escape && !self.text.is_empty() && !self.read_only {
                     self.text.clear();
                     self.cursor = 0;
                     self.anchor = None;

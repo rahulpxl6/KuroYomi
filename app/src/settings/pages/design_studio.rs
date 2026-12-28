@@ -6,8 +6,8 @@
 //! overrides, JSON copy/paste import, per-item & full resets, and live conflict hints.
 
 use crate::design::{
-    self, BadgeShape, Density, DesignSpec, EdgeStyle, Family, FamilyGroup, HeroCtaShape,
-    ResolvedDesign, SidebarCounterStyle, Variant,
+    self, BadgeShape, Density, DesignPreset, DesignSpec, EdgeStyle, Family, FamilyGroup,
+    HeroCtaShape, ResolvedDesign, SidebarCounterStyle, Variant,
 };
 use crate::theme::ThemeSnapshot;
 use super::super::primitives::*;
@@ -337,6 +337,214 @@ fn override_matches_query(key: &str, title: &str, desc: &str, q: &str) -> bool {
     }
     let hay = format!("{key} {title} {desc}");
     token_matches(&hay, q)
+}
+
+fn format_radius_scale_chip(scale: f32) -> String {
+    if (scale - scale.round()).abs() <= 1e-4 {
+        format!("{:.0}x", scale)
+    } else if (scale * 10. - (scale * 10.).round()).abs() <= 1e-4 {
+        format!("{:.1}x", scale)
+    } else {
+        format!("{:.2}x", scale)
+    }
+}
+
+fn preset_matches_query(preset: &DesignPreset, q: &str) -> bool {
+    if q.is_empty() {
+        return true;
+    }
+    let r = preset.spec.resolve();
+    let scale_chip = format_radius_scale_chip(r.radius_scale);
+    let extra_tags = format!(
+        "{} {} {} {} {} {:.2}x {} {} {}",
+        if preset.builtin { "builtin built-in" } else { "custom saved" },
+        r.edge_style.code(),
+        r.edge_style.label(),
+        r.overrides.density.label(),
+        scale_chip,
+        r.radius_scale,
+        if (r.radius_scale - 1.0).abs() <= 1e-4 { "default" } else { "" },
+        if !r.lock_show_brand { "stealth" } else { "" },
+        if r.overrides.hero_cta_shape == HeroCtaShape::FullPill || r.overrides.badge_shape == BadgeShape::FullPill { "pill rounded" } else { "" },
+    );
+    let hay = format!("preset presets {} {} {} {}", preset.id, preset.name, preset.description, extra_tags);
+    token_matches(&hay, q)
+}
+
+fn preset_meta_chips(preset: &DesignPreset) -> (String, String) {
+    let r = preset.spec.resolve();
+    let edge = r.edge_style.code().to_string();
+    let mut parts = vec![format_radius_scale_chip(r.radius_scale)];
+    if r.overrides.density != Density::Comfortable {
+        parts.push(r.overrides.density.label().to_string());
+    }
+    if !r.lock_show_brand {
+        parts.push("Stealth".to_string());
+    } else if r.overrides.hero_cta_shape == HeroCtaShape::FullPill {
+        parts.push("Pill".to_string());
+    }
+    (edge, parts.join(" · "))
+}
+
+fn render_preset_swatch(preset: &DesignPreset, pal: &ThemeSnapshot) -> gpui::Div {
+    let r = preset.spec.resolve();
+    let frame = preview_box_rim(
+        div()
+            .w_full()
+            .h(u(46.))
+            .p(u(5.))
+            .rounded(u(r.radii.ctrl.min(10.)))
+            .bg(rgb(pal.bg))
+            .overflow_hidden()
+            .flex()
+            .items_stretch()
+            .gap(u(5.)),
+        &r,
+        pal,
+    );
+    let rail_w = match r.families.sidebar {
+        Variant::C => 22.,
+        Variant::Current => 24.,
+        _ => 28.,
+    };
+    let show_tick = matches!(r.families.sidebar, Variant::A | Variant::D);
+    let active_row = div()
+        .relative()
+        .w_full()
+        .h(u(10.))
+        .rounded(u(r.radii.btn.min(6.)))
+        .when(show_tick, |d| d.bg(pal_wash_rgba(pal, pal.accent)))
+        .when(r.families.sidebar == Variant::B, |d| {
+            d.bg(rgb(pal.surface)).when(r.edge_style != EdgeStyle::SolidFill, |d| {
+                d.border_1().border_color(if r.allows_colored_outer_ring {
+                    theme::with_alpha(pal.accent, (r.max_accent_border_alpha * 255.).round() as u8)
+                } else {
+                    rgb(pal.line)
+                })
+            })
+        })
+        .when(matches!(r.families.sidebar, Variant::Current | Variant::C), |d| {
+            d.bg(rgb(pal.surface))
+        })
+        .when(show_tick, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top(u(2.))
+                    .bottom(u(2.))
+                    .w(u(2.))
+                    .bg(rgb(pal.accent)),
+            )
+        });
+    let rail = div()
+        .flex_none()
+        .w(u(rail_w))
+        .h_full()
+        .p(u(3.))
+        .rounded(u(r.radii.badge.min(6.)))
+        .bg(rgb(pal.panel_bg))
+        .flex()
+        .flex_col()
+        .justify_between()
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(u(2.5))
+                .child(active_row)
+                .child(div().h(u(4.)).w(u(14.)).rounded(u(r.radii.badge.min(3.))).bg(rgb(pal.line))),
+        )
+        .child(match r.overrides.sidebar_counter_style {
+            SidebarCounterStyle::Dot => div().size(u(5.)).rounded(u(r.radii.pill)).bg(rgb(pal.accent)),
+            SidebarCounterStyle::QuietWash => div().h(u(4.)).w(u(12.)).rounded(u(r.inline_count_pill_radius)).bg(pal_wash_rgba(pal, pal.accent)),
+            SidebarCounterStyle::SolidPill => div().h(u(4.)).w(u(12.)).rounded(u(r.inline_count_pill_radius)).bg(rgb(pal.accent)),
+        });
+
+    let seg_style_bg = if r.families.navcontrols == Variant::C { pal.text } else { pal.accent };
+    let seg_r = match r.families.navcontrols {
+        Variant::Current | Variant::A => r.radii.pill,
+        _ => r.radii.ctrl.min(8.),
+    };
+    let main = div()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .flex()
+        .flex_col()
+        .justify_between()
+        .gap(u(4.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(u(4.))
+                .child(
+                    div()
+                        .min_w_0()
+                        .h(u(8.))
+                        .px(u(4.))
+                        .rounded(u(r.status_badge_radius))
+                        .bg(rgb(if r.lock_show_brand { pal.wash } else { pal.surface }))
+                        .font_family(fonts::mono())
+                        .text_size(u(6.5))
+                        .text_color(rgb(if r.lock_show_brand { pal.accent_text } else { pal.muted }))
+                        .flex()
+                        .items_center()
+                        .child(div().min_w_0().truncate().child(if r.lock_show_brand { r.edge_style.code() } else { "STEALTH" })),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .h(u(9.))
+                        .w(u(26.))
+                        .p(u(1.5))
+                        .rounded(u(seg_r))
+                        .bg(rgb(pal.surface))
+                        .flex()
+                        .gap(u(1.5))
+                        .child(div().flex_1().h_full().rounded(u((seg_r - 1.).max(0.))).bg(rgb(seg_style_bg)))
+                        .child(div().flex_1().h_full().rounded(u((seg_r - 1.).max(0.))).bg(rgb(pal.hover))),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(u(4.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h(u(16.))
+                        .px(u(4.))
+                        .rounded(u(r.radii.badge.min(6.)))
+                        .bg(rgb(pal.surface))
+                        .flex()
+                        .items_center()
+                        .gap(u(4.))
+                        .child(div().flex_none().size(u(6.)).rounded(u(r.radii.pill)).bg(rgb(if r.edge_style == EdgeStyle::ElevatedDot { pal.success } else { pal.accent })))
+                        .child(div().flex_1().min_w_0().h(u(4.)).rounded(u(r.radii.pill)).bg(rgb(pal.line))),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .h(u(16.))
+                        .px(u(7.))
+                        .rounded(u(r.hero_cta_radius))
+                        .bg(rgb(pal.accent))
+                        .flex()
+                        .items_center()
+                        .text_size(u(7.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(theme::on(pal.accent)))
+                        .child("Read"),
+                ),
+        );
+
+    frame.child(rail).child(main)
 }
 
 fn preview_box_rim(d: gpui::Div, r: &ResolvedDesign, pal: &ThemeSnapshot) -> gpui::Div {
@@ -1442,6 +1650,7 @@ impl Settings {
     }
 
     fn reset_design_to_default(&mut self, cx: &mut Context<Self>) {
+        self.design_preset_rename_id = None;
         self.design_note_tone = DesignNoteTone::Info;
         self.design_note_is_import = false;
         self.design_note = "Reset all settings to KuroYomi Default (V1 Pure Tinted Wash).".into();
@@ -1450,6 +1659,235 @@ impl Settings {
             message: "Design reset to KuroYomi Default.".into(),
             is_error: false,
         });
+    }
+
+    fn apply_design_preset(&mut self, preset: &DesignPreset, cx: &mut Context<Self>) {
+        self.design_preset_rename_id = None;
+        self.design_note_tone = DesignNoteTone::Info;
+        self.design_note_is_import = false;
+        self.design_note = format!("Applied preset \"{}\".", preset.name);
+        let mut spec = preset.spec.clone();
+        spec.version = design::SCHEMA_VERSION;
+        spec.preset_id = preset.id.clone();
+        self.apply_design_spec(spec, true, cx);
+        cx.emit(SettingsEvent::Toast {
+            message: format!("Applied preset \"{}\".", preset.name),
+            is_error: false,
+        });
+    }
+
+    fn design_preset_error(&mut self, msg: String, cx: &mut Context<Self>) {
+        self.design_note_is_import = false;
+        self.design_note_tone = DesignNoteTone::Error;
+        self.design_note = msg.clone();
+        cx.emit(SettingsEvent::Toast {
+            message: msg,
+            is_error: true,
+        });
+        cx.notify();
+    }
+
+    pub(in crate::settings) fn save_current_design_preset(&mut self, cx: &mut Context<Self>) {
+        self.clear_confirms();
+        if design::custom_presets_fatal() {
+            return self.design_preset_error("Custom presets JSON is invalid — fix or restore backup before saving.".into(), cx);
+        }
+        if design::last_fatal() {
+            return self.design_preset_error("Active design JSON has errors — fix or reset it before saving a preset.".into(), cx);
+        }
+        let raw_name = self.design_preset_name.read(cx).text.clone();
+        let name = match design::validate_custom_preset_name(&raw_name) {
+            Ok(n) => n,
+            Err(e) => return self.design_preset_error(e, cx),
+        };
+        if design::is_builtin_preset_name(&name) {
+            return self.design_preset_error(format!("\"{name}\" is reserved by a built-in preset."), cx);
+        }
+        let mut list = design::custom_presets();
+        if list.len() >= design::CUSTOM_PRESET_MAX {
+            return self.design_preset_error(format!("You can save up to {} custom presets.", design::CUSTOM_PRESET_MAX), cx);
+        }
+        let name_low = name.to_lowercase();
+        if list.iter().any(|p| p.name.to_lowercase() == name_low) {
+            return self.design_preset_error(format!("A custom preset named \"{name}\" already exists."), cx);
+        }
+        let id = design::make_unique_preset_id(&name, &list);
+        let mut spec = (*design::current()).clone();
+        spec.version = design::SCHEMA_VERSION;
+        spec.preset_id = id.clone();
+        let is_default_copy = spec.customized_count() == 0;
+        let desc = format!(
+            "{} · {} · {}",
+            spec.edge_style.code(),
+            format_radius_scale_chip(spec.overrides.radius_scale),
+            spec.overrides.density.label()
+        );
+        list.push(DesignPreset {
+            id,
+            name: name.clone(),
+            description: desc,
+            builtin: false,
+            spec: spec.clone(),
+        });
+        let json = design::encode_custom_presets(&list);
+        let saved = self.store.update(cx, |s, cx| s.set_design_presets_json(json, cx));
+        if let Err(e) = saved {
+            return self.design_preset_error(e, cx);
+        }
+        self.design_preset_name.update(cx, |i, cx| i.clear(cx));
+        self.design_note_is_import = false;
+        self.design_note_tone = DesignNoteTone::Info;
+        self.design_note = if is_default_copy {
+            format!("Saved preset \"{name}\" (matches KuroYomi Default).")
+        } else {
+            format!("Saved preset \"{name}\".")
+        };
+        if !is_default_copy {
+            self.store.update(cx, |s, cx| s.set_design_spec(spec, true, cx));
+        }
+        cx.emit(SettingsEvent::Toast {
+            message: format!("Saved preset \"{name}\"."),
+            is_error: false,
+        });
+        cx.refresh_windows();
+    }
+
+    fn duplicate_design_preset(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.clear_confirms();
+        self.design_preset_rename_id = None;
+        if design::custom_presets_fatal() {
+            return self.design_preset_error("Custom presets JSON is invalid — fix or restore backup before duplicating.".into(), cx);
+        }
+        let mut list = design::custom_presets();
+        if list.len() >= design::CUSTOM_PRESET_MAX {
+            return self.design_preset_error(format!("You can save up to {} custom presets.", design::CUSTOM_PRESET_MAX), cx);
+        }
+        let Some(src) = list.iter().find(|p| p.id == id).cloned() else {
+            return;
+        };
+        let new_name = design::make_unique_preset_name(&src.name, &list);
+        let new_id = design::make_unique_preset_id(&new_name, &list);
+        let mut spec = src.spec;
+        spec.version = design::SCHEMA_VERSION;
+        spec.preset_id = new_id.clone();
+        list.push(DesignPreset {
+            id: new_id,
+            name: new_name.clone(),
+            description: src.description,
+            builtin: false,
+            spec,
+        });
+        let json = design::encode_custom_presets(&list);
+        if let Err(e) = self.store.update(cx, |s, cx| s.set_design_presets_json(json, cx)) {
+            return self.design_preset_error(e, cx);
+        }
+        self.design_note_is_import = false;
+        self.design_note_tone = DesignNoteTone::Info;
+        self.design_note = format!("Duplicated as \"{new_name}\".");
+        cx.emit(SettingsEvent::Toast {
+            message: format!("Duplicated preset as \"{new_name}\"."),
+            is_error: false,
+        });
+        cx.notify();
+    }
+
+    fn begin_rename_design_preset(&mut self, id: String, current_name: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_confirms();
+        self.design_preset_rename_id = Some(id);
+        self.design_preset_rename_input.update(cx, |i, cx| {
+            i.set_text(current_name, cx);
+            i.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn cancel_rename_design_preset(&mut self, cx: &mut Context<Self>) {
+        self.design_preset_rename_id = None;
+        self.design_preset_rename_input.update(cx, |i, cx| i.clear(cx));
+        cx.notify();
+    }
+
+    pub(in crate::settings) fn commit_rename_design_preset(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.design_preset_rename_id.clone() else {
+            return;
+        };
+        self.clear_confirms();
+        if design::custom_presets_fatal() {
+            return self.design_preset_error("Custom presets JSON is invalid — fix or restore backup before renaming.".into(), cx);
+        }
+        let raw_name = self.design_preset_rename_input.read(cx).text.clone();
+        let name = match design::validate_custom_preset_name(&raw_name) {
+            Ok(n) => n,
+            Err(e) => return self.design_preset_error(e, cx),
+        };
+        if design::is_builtin_preset_name(&name) {
+            return self.design_preset_error(format!("\"{name}\" is reserved by a built-in preset."), cx);
+        }
+        let mut list = design::custom_presets();
+        let name_low = name.to_lowercase();
+        if list.iter().any(|p| p.id != id && p.name.to_lowercase() == name_low) {
+            return self.design_preset_error(format!("A custom preset named \"{name}\" already exists."), cx);
+        }
+        let Some(entry) = list.iter_mut().find(|p| p.id == id) else {
+            self.design_preset_rename_id = None;
+            return cx.notify();
+        };
+        if entry.name == name {
+            self.design_preset_rename_id = None;
+            self.design_preset_rename_input.update(cx, |i, cx| i.clear(cx));
+            return cx.notify();
+        }
+        entry.name = name.clone();
+        let json = design::encode_custom_presets(&list);
+        if let Err(e) = self.store.update(cx, |s, cx| s.set_design_presets_json(json, cx)) {
+            return self.design_preset_error(e, cx);
+        }
+        self.design_preset_rename_id = None;
+        self.design_preset_rename_input.update(cx, |i, cx| i.clear(cx));
+        self.design_note_is_import = false;
+        self.design_note_tone = DesignNoteTone::Info;
+        self.design_note = format!("Renamed preset to \"{name}\".");
+        cx.emit(SettingsEvent::Toast {
+            message: format!("Renamed preset to \"{name}\"."),
+            is_error: false,
+        });
+        cx.refresh_windows();
+    }
+
+    fn delete_design_preset(&mut self, id: &str, cx: &mut Context<Self>) {
+        if design::custom_presets_fatal() {
+            self.clear_confirms();
+            return self.design_preset_error("Custom presets JSON is invalid — fix or restore backup before deleting.".into(), cx);
+        }
+        let mut list = design::custom_presets();
+        let Some(pos) = list.iter().position(|p| p.id == id) else {
+            self.clear_confirms();
+            return cx.notify();
+        };
+        let removed = list.remove(pos);
+        let json = design::encode_custom_presets(&list);
+        if let Err(e) = self.store.update(cx, |s, cx| s.set_design_presets_json(json, cx)) {
+            self.clear_confirms();
+            return self.design_preset_error(e, cx);
+        }
+        self.clear_confirms();
+        if self.design_preset_rename_id.as_deref() == Some(id) {
+            self.design_preset_rename_id = None;
+            self.design_preset_rename_input.update(cx, |i, cx| i.clear(cx));
+        }
+        if design::current().preset_id.eq_ignore_ascii_case(id) && !design::last_fatal() {
+            let mut spec = (*design::current()).clone();
+            spec.preset_id = "custom".to_string();
+            self.store.update(cx, |s, cx| s.set_design_spec(spec, false, cx));
+        }
+        self.design_note_is_import = false;
+        self.design_note_tone = DesignNoteTone::Info;
+        self.design_note = format!("Deleted preset \"{}\".", removed.name);
+        cx.emit(SettingsEvent::Toast {
+            message: format!("Deleted preset \"{}\".", removed.name),
+            is_error: false,
+        });
+        cx.refresh_windows();
     }
 
     fn copy_design_json(&mut self, cx: &mut Context<Self>) {
@@ -1571,6 +2009,16 @@ impl Settings {
         let resolved = design::resolved();
         let pal = self.preview_palette_snapshot(cx);
         let q = self.design_search_query.clone();
+        let builtins = design::builtin_presets();
+        let custom_presets = design::custom_presets();
+        let (active_preset, active_preset_modified) =
+            design::active_preset_summary(&spec, &custom_presets);
+        let active_preset_id = active_preset.as_ref().map(|p| p.id.as_str()).unwrap_or("");
+        let active_preset_label = match (&active_preset, active_preset_modified) {
+            (Some(p), false) => p.name.clone(),
+            (Some(p), true) => format!("{} · Modified", p.name),
+            (None, _) => "Custom".to_string(),
+        };
         let custom_n = spec.customized_count();
         let can_reset_all = custom_n > 0 || design::last_error().is_some();
         let status_label = if custom_n == 0 {
@@ -1630,6 +2078,14 @@ impl Settings {
                             .child(ui::status_pill(
                                 status_label,
                                 if custom_n == 0 { ui::StatusTone::Neutral } else { ui::StatusTone::Accent },
+                            ))
+                            .child(ui::status_pill(
+                                active_preset_label.clone(),
+                                if active_preset_id == design::DEFAULT_PRESET_ID && !active_preset_modified {
+                                    ui::StatusTone::Neutral
+                                } else {
+                                    ui::StatusTone::Accent
+                                },
                             ))
                             .child(ui::status_pill(
                                 format!("{} {}", spec.edge_style.code(), spec.edge_style.label()),
@@ -1773,6 +2229,424 @@ impl Settings {
             })
             .children(resolved.notes.iter().map(|note| warn_line(note)));
         out.push(section("Conflict resolution", "", one(conflict_card)));
+
+        // Built-in (6) & Custom Presets Library (`L5.2.3`).
+        let visible_builtins: Vec<DesignPreset> = builtins
+            .into_iter()
+            .filter(|p| preset_matches_query(p, &q))
+            .collect();
+        let visible_custom: Vec<DesignPreset> = custom_presets
+            .iter()
+            .filter(|p| preset_matches_query(p, &q))
+            .cloned()
+            .collect();
+        let show_presets_section =
+            q.is_empty() || !visible_builtins.is_empty() || !visible_custom.is_empty() || design::custom_presets_error().is_some();
+        if show_presets_section {
+            let presets_fatal = design::custom_presets_fatal();
+            let presets_at_cap = custom_presets.len() >= design::CUSTOM_PRESET_MAX;
+            let builtin_grid = (!visible_builtins.is_empty()).then(|| {
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .gap(u(10.))
+                    .children(visible_builtins.into_iter().map(|preset| {
+                        let is_active = active_preset_id.eq_ignore_ascii_case(&preset.id);
+                        let is_mod = is_active && active_preset_modified;
+                        let (edge_chip, meta_chip) = preset_meta_chips(&preset);
+                        let preset_click = preset.clone();
+                        let tip: SharedString = format!("{} — {}", preset.name, preset.description).into();
+                        div()
+                            .id(SharedString::from(format!("ds-preset-{}", preset.id)))
+                            .relative()
+                            .flex_1()
+                            .min_w(u(220.))
+                            .max_w_full()
+                            .p(u(10.))
+                            .rounded(u(resolved.radii.card))
+                            .bg(if is_active { theme::wash_rgba(theme::accent()) } else { rgb(theme::bg()) })
+                            .when(resolved.edge_style == EdgeStyle::ElevatedDot, |d| d.shadow_sm())
+                            .when(resolved.edge_style != EdgeStyle::SolidFill, |d| {
+                                d.border_1().border_color(if is_active && resolved.allows_colored_outer_ring {
+                                    theme::with_alpha(theme::accent(), (resolved.max_accent_border_alpha * 255.).round() as u8)
+                                } else if is_active || resolved.edge_style == EdgeStyle::TopSpecular {
+                                    theme::rim_strong()
+                                } else {
+                                    rgb(theme::line())
+                                })
+                            })
+                            .when(resolved.edge_style == EdgeStyle::TopSpecular, |d| {
+                                d.child(ui::top_specular_bar(&resolved, theme::is_light()))
+                            })
+                            .flex()
+                            .flex_col()
+                            .gap(u(8.))
+                            .cursor_pointer()
+                            .when(resolved.edge_style != EdgeStyle::SolidFill, |d| {
+                                d.hover(|s| s.border_color(theme::rim_strong()))
+                            })
+                            .when(resolved.edge_style == EdgeStyle::SolidFill, |d| {
+                                d.hover(|s| s.bg(rgb(theme::hover())))
+                            })
+                            .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.apply_design_preset(&preset_click, cx);
+                            }))
+                            .child(render_preset_swatch(&preset, &pal))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(u(6.))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(u(6.))
+                                            .min_w_0()
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_size(u(12.5))
+                                                    .font_weight(if is_active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                                                    .text_color(rgb(theme::text()))
+                                                    .child(preset.name),
+                                            )
+                                            .when(is_active, |d| {
+                                                d.child(ui::status_pill(
+                                                    if is_mod { "Modified" } else { "Active" },
+                                                    if is_mod { ui::StatusTone::Warn } else { ui::StatusTone::Accent },
+                                                ))
+                                            }),
+                                    )
+                                    .when(is_active && !is_mod, |d| {
+                                        d.child(mini_svg("icons/check.svg", 11., theme::accent_text()))
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(u(5.))
+                                    .child(ui::status_pill(edge_chip, ui::StatusTone::Info))
+                                    .child(
+                                        div()
+                                            .font_family(fonts::mono())
+                                            .text_size(u(10.5))
+                                            // `body()` ensures >= 4.5:1 even under V3 SolidFill hover (`hover()`).
+                                            .text_color(rgb(theme::body()))
+                                            .child(meta_chip),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(u(11.5))
+                                    .text_color(rgb(theme::body()))
+                                    .child(preset.description),
+                            )
+                    }))
+            });
+
+            let custom_rows: Vec<Stateful<gpui::Div>> = visible_custom
+                .into_iter()
+                .map(|preset| {
+                    let is_active = active_preset_id.eq_ignore_ascii_case(&preset.id);
+                    let is_mod = is_active && active_preset_modified;
+                    let is_renaming = self.design_preset_rename_id.as_deref() == Some(preset.id.as_str());
+                    let is_del_armed = self.confirm_design_preset_delete.as_deref() == Some(preset.id.as_str());
+                    let (edge_chip, meta_chip) = preset_meta_chips(&preset);
+                    let diff_n = preset.spec.customized_count();
+                    let p_apply = preset.clone();
+                    let p_dup_id = preset.id.clone();
+                    let p_ren_id = preset.id.clone();
+                    let p_ren_name = preset.name.clone();
+                    let p_del_id = preset.id.clone();
+                    let p_del_arm_id = preset.id.clone();
+                    let name_tip: SharedString = preset.name.clone().into();
+                    let row_card = div()
+                        .id(SharedString::from(format!("ds-cpreset-{}", preset.id)))
+                        .relative()
+                        .w_full()
+                        .p(u(10.))
+                        .rounded(u(resolved.radii.ctrl))
+                        .bg(if is_active { theme::wash_rgba(theme::accent()) } else { rgb(theme::surface()) })
+                        .when(resolved.edge_style == EdgeStyle::ElevatedDot, |d| d.shadow_sm())
+                        .when(resolved.edge_style != EdgeStyle::SolidFill, |d| {
+                            d.border_1().border_color(if is_active && resolved.allows_colored_outer_ring {
+                                theme::with_alpha(theme::accent(), (resolved.max_accent_border_alpha * 255.).round() as u8)
+                            } else if is_active || resolved.edge_style == EdgeStyle::TopSpecular {
+                                theme::rim_strong()
+                            } else {
+                                rgb(theme::border())
+                            })
+                        })
+                        .when(resolved.edge_style == EdgeStyle::TopSpecular, |d| {
+                            d.child(ui::top_specular_bar(&resolved, theme::is_light()))
+                        });
+                    if is_renaming {
+                        row_card
+                            .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
+                                if ev.keystroke.key == "escape"
+                                    && !ev.keystroke.modifiers.modified()
+                                    && !this.design_preset_rename_input.read(cx).is_composing()
+                                {
+                                    cx.stop_propagation();
+                                    this.cancel_rename_design_preset(cx);
+                                }
+                            }))
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(u(8.))
+                            .child(div().flex_1().min_w(u(180.)).max_w_full().child(self.design_preset_rename_input.clone()))
+                            .child(
+                                ui::action_button_compact(
+                                    SharedString::from(format!("ds-cpreset-ren-save-{}", preset.id)),
+                                    "Save",
+                                    ButtonTone::Primary,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| this.commit_rename_design_preset(cx))),
+                            )
+                            .child(
+                                ui::action_button_compact(
+                                    SharedString::from(format!("ds-cpreset-ren-cancel-{}", preset.id)),
+                                    "Cancel",
+                                    ButtonTone::Secondary,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| this.cancel_rename_design_preset(cx))),
+                            )
+                    } else {
+                        row_card
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap(u(10.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(u(220.))
+                                    .flex()
+                                    .items_center()
+                                    .gap(u(10.))
+                                    .child(div().flex_none().w(u(132.)).child(render_preset_swatch(&preset, &pal)))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(u(4.))
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_wrap()
+                                                    .items_center()
+                                                    .gap(u(6.))
+                                                    .child(
+                                                        div()
+                                                            .id(SharedString::from(format!("ds-cpreset-name-{}", preset.id)))
+                                                            .min_w_0()
+                                                            .max_w(u(240.))
+                                                            .truncate()
+                                                            .text_size(u(13.))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(rgb(theme::text()))
+                                                            .tooltip(move |_, cx| cx.new(|_| crate::Tip(name_tip.clone())).into())
+                                                            .child(preset.name),
+                                                    )
+                                                    .when(is_active, |d| {
+                                                        d.child(ui::status_pill(
+                                                            if is_mod { "Modified" } else { "Active" },
+                                                            if is_mod { ui::StatusTone::Warn } else { ui::StatusTone::Accent },
+                                                        ))
+                                                    }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_wrap()
+                                                    .items_center()
+                                                    .gap(u(5.))
+                                                    .child(ui::status_pill(edge_chip, ui::StatusTone::Info))
+                                                    .child(
+                                                        div()
+                                                            .font_family(fonts::mono())
+                                                            .text_size(u(10.5))
+                                                            .text_color(rgb(if is_active { theme::body() } else { theme::muted() }))
+                                                            .child(format!("{meta_chip} · {diff_n} diff")),
+                                                    ),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(u(6.))
+                                    .child(
+                                        ui::action_button_compact(
+                                            SharedString::from(format!("ds-cpreset-apply-{}", preset.id)),
+                                            if is_active && !is_mod { "Applied" } else { "Apply" },
+                                            if is_active && !is_mod { ButtonTone::AccentText } else { ButtonTone::Primary },
+                                        )
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.apply_design_preset(&p_apply, cx);
+                                        })),
+                                    )
+                                    .child(
+                                        ui::action_button_compact(
+                                            SharedString::from(format!("ds-cpreset-dup-{}", preset.id)),
+                                            "Duplicate",
+                                            ButtonTone::Secondary,
+                                        )
+                                        .when(presets_fatal || presets_at_cap, |d| d.opacity(0.45).cursor_default())
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if presets_fatal || presets_at_cap {
+                                                return;
+                                            }
+                                            this.duplicate_design_preset(&p_dup_id, cx);
+                                        })),
+                                    )
+                                    .child(
+                                        ui::action_button_compact(
+                                            SharedString::from(format!("ds-cpreset-ren-{}", preset.id)),
+                                            "Rename",
+                                            ButtonTone::Secondary,
+                                        )
+                                        .when(presets_fatal, |d| d.opacity(0.45).cursor_default())
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            if presets_fatal {
+                                                return;
+                                            }
+                                            this.begin_rename_design_preset(p_ren_id.clone(), p_ren_name.clone(), window, cx);
+                                        })),
+                                    )
+                                    .child(
+                                        ui::confirm_button_compact(
+                                            SharedString::from(format!("ds-cpreset-del-{}", preset.id)),
+                                            "Delete",
+                                            "Confirm delete?",
+                                            is_del_armed,
+                                        )
+                                        .when(presets_fatal, |d| d.opacity(0.45).cursor_default())
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if presets_fatal {
+                                                return;
+                                            }
+                                            if this.confirm_design_preset_delete.as_deref() != Some(p_del_arm_id.as_str()) {
+                                                this.clear_confirms();
+                                                this.confirm_design_preset_delete = Some(p_del_arm_id.clone());
+                                                this.arm_confirm_timer(cx);
+                                                return cx.notify();
+                                            }
+                                            this.delete_design_preset(&p_del_id, cx);
+                                        })),
+                                    ),
+                            )
+                    }
+                })
+                .collect();
+
+            let presets_body = div()
+                .w_full()
+                .py(u(14.))
+                .flex()
+                .flex_col()
+                .gap(u(14.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(u(8.))
+                        .child(label(
+                            "Built-in presets (6)",
+                            "Click any preset to switch edge rules, all 22 families, and overrides immediately.",
+                        ))
+                        .child(ui::status_pill(
+                            format!("Active: {}", active_preset_label),
+                            if active_preset_id == design::DEFAULT_PRESET_ID && !active_preset_modified {
+                                ui::StatusTone::Neutral
+                            } else {
+                                ui::StatusTone::Accent
+                            },
+                        )),
+                )
+                .children(builtin_grid)
+                .child(div().w_full().h(gpui::px(1.)).bg(rgb(theme::rule())))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(u(10.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .justify_between()
+                                .gap(u(8.))
+                                .child(label(
+                                    "Custom presets",
+                                    "Save your current design locally (synced in JSON backups, zero secrets).",
+                                ))
+                                .child(ui::status_pill(
+                                    format!("{} / {}", custom_presets.len(), design::CUSTOM_PRESET_MAX),
+                                    ui::StatusTone::Neutral,
+                                )),
+                        )
+                        .when_some(design::custom_presets_error(), |d, msg| d.child(warn_line(&msg)))
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(u(8.))
+                                .child(div().flex_1().min_w(u(200.)).max_w_full().child(self.design_preset_name.clone()))
+                                .child(
+                                    ui::action_button_compact("ds-preset-save", "Save current", ButtonTone::Primary)
+                                        .when(presets_fatal || presets_at_cap || design::last_fatal(), |d| {
+                                            d.opacity(0.45).cursor_default()
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if presets_fatal || presets_at_cap || design::last_fatal() {
+                                                return;
+                                            }
+                                            this.save_current_design_preset(cx);
+                                        })),
+                                ),
+                        )
+                        .when(custom_rows.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .text_size(u(12.))
+                                    .text_color(rgb(theme::muted()))
+                                    .child(if q.is_empty() {
+                                        "No custom presets saved yet. Adjust any edge, family, or override and click Save current."
+                                    } else {
+                                        "No saved custom presets match your search."
+                                    }),
+                            )
+                        })
+                        .when(!custom_rows.is_empty(), |d| {
+                            d.child(div().w_full().flex().flex_col().gap(u(8.)).children(custom_rows))
+                        }),
+                );
+            out.push(section(
+                "Presets",
+                "Six curated one-click looks plus your own saved presets with duplicate, rename, and delete.",
+                one(self.tracked_row(schema::ids::APP_DESIGN_PRESETS, presets_body)),
+            ));
+        }
 
         // V1–V6 Edge & Surface Picker.
         let visible_edges: Vec<EdgeStyle> = EdgeStyle::ALL
@@ -2432,7 +3306,7 @@ impl Settings {
                         .py(u(14.))
                         .text_size(u(12.5))
                         .text_color(rgb(theme::muted()))
-                        .child(format!("No edges, families, or overrides match \"{q}\".")),
+                        .child(format!("No presets, edges, families, or overrides match \"{q}\".")),
                 ),
             ));
         }
@@ -2505,6 +3379,68 @@ mod tests {
 
         assert!(override_matches_query("grayscale_text", "Grayscale text anti-aliasing", "cleartype", "cleartype"));
         assert!(!override_matches_query("density", "Layout density", "compact", "nonexistent"));
+
+        let builtins = design::builtin_presets();
+        let forbidden = ['✓', '✕', '★', '⋮', '⌘', '⇧', '⏎', '→', '−', '⋯', '⧉', '✗', '▾', '▶', '▼'];
+        for p in &builtins {
+            for ch in forbidden {
+                assert!(
+                    !p.name.contains(ch) && !p.description.contains(ch),
+                    "forbidden glyph {ch:?} in preset {}: {} / {}",
+                    p.id,
+                    p.name,
+                    p.description
+                );
+            }
+        }
+        assert!(preset_matches_query(design::find_builtin_preset("stealth_minimal").as_ref().unwrap(), "stealth"));
+        assert!(preset_matches_query(design::find_builtin_preset("soft_pill").as_ref().unwrap(), "pill"));
+        assert!(!preset_matches_query(design::find_builtin_preset("compact_power").as_ref().unwrap(), "e"));
+        let half_preset = DesignPreset {
+            id: "custom-half".into(),
+            name: "Half".into(),
+            description: String::new(),
+            builtin: false,
+            spec: DesignSpec {
+                overrides: design::DesignOverrides {
+                    radius_scale: 0.5,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        };
+        let zero_preset = DesignPreset {
+            id: "custom-zero".into(),
+            name: "Zero".into(),
+            description: String::new(),
+            builtin: false,
+            spec: DesignSpec {
+                overrides: design::DesignOverrides {
+                    radius_scale: 0.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        };
+        let round_preset = DesignPreset {
+            id: "custom-round".into(),
+            name: "Round".into(),
+            description: String::new(),
+            builtin: false,
+            spec: DesignSpec {
+                overrides: design::DesignOverrides {
+                    radius_scale: 1.5,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        };
+        assert!(preset_matches_query(&zero_preset, "0x"));
+        assert!(preset_matches_query(&half_preset, "0.5x"));
+        assert!(preset_matches_query(&round_preset, "1.5x"));
+        let (edge_c, meta_c) = preset_meta_chips(design::find_builtin_preset("stealth_minimal").as_ref().unwrap());
+        assert_eq!(edge_c, "V3");
+        assert!(meta_c.contains("Compact") && meta_c.contains("Stealth"));
     }
 
     #[test]

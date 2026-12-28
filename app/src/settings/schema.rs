@@ -13,6 +13,7 @@ pub(crate) mod ids {
     pub(crate) const APP_ACCENT: &str = "app-accent";
     pub(crate) const APP_CUSTOM_THEME: &str = "app-custom-theme";
     pub(crate) const APP_DESIGN_STUDIO: &str = "app-design-studio";
+    pub(crate) const APP_DESIGN_PRESETS: &str = "app-design-presets";
     pub(crate) const APP_DESIGN_EDGE: &str = "app-design-edge";
     pub(crate) const APP_DESIGN_FAMILIES: &str = "app-design-families";
     pub(crate) const APP_DESIGN_OVERRIDES: &str = "app-design-overrides";
@@ -283,6 +284,7 @@ pub(crate) const SETTINGS_SCHEMA: &[SettingEntry] = &[
     SettingEntry { id: "app-accent", anchor: ids::APP_ACCENT, page: SettingsPage::Appearance, section: "Theme & colours", title: "Accent colour", keywords: "highlight preset swatch color", condition: SettingCondition::Always },
     SettingEntry { id: "app-custom-theme", anchor: ids::APP_CUSTOM_THEME, page: SettingsPage::Appearance, section: "Theme & colours", title: "Custom theme creator", keywords: "json import export colors hex", condition: SettingCondition::Always },
     SettingEntry { id: "app-design-studio", anchor: ids::APP_DESIGN_STUDIO, page: SettingsPage::Appearance, section: "Design Studio", title: "Design Studio", keywords: "customize layout studio live preview variants 22 families json import export copy paste conflict reset", condition: SettingCondition::Always },
+    SettingEntry { id: "app-design-presets", anchor: ids::APP_DESIGN_PRESETS, page: SettingsPage::Appearance, section: "Design Studio", title: "Design presets", keywords: "preset presets builtin custom save duplicate rename delete kuroyomi default crisp editorial soft pill compact power elevated calm stealth minimal", condition: SettingCondition::Always },
     SettingEntry { id: "app-design-edge", anchor: ids::APP_DESIGN_EDGE, page: SettingsPage::Appearance, section: "Design Studio", title: "Edge & surface style", keywords: "v1 v2 v3 v4 v5 v6 pure tinted wash neutral hairline solid fill elevated dot soft glow rim top specular border reset", condition: SettingCondition::Always },
     SettingEntry { id: "app-design-families", anchor: ids::APP_DESIGN_FAMILIES, page: SettingsPage::Appearance, section: "Design Studio", title: "Component family variants", keywords: "tokens chrome sidebar headers buttons toggles navcontrols inputs palette cards updates series panel rows settings bulk undo modals stats reader filters extensions trackers app lock variant downloads queue heatmap empty customize reset", condition: SettingCondition::Always },
     SettingEntry { id: "app-design-overrides", anchor: ids::APP_DESIGN_OVERRIDES, page: SettingsPage::Appearance, section: "Design Studio", title: "Design overrides & ClearType", keywords: "radius scale square corner hero cta crisp pill badge shape sidebar counter density compact comfortable spacious stealth filter summary genre strikethrough exclude dial picker filmstrip grayscale cleartype anti-aliasing aa reset", condition: SettingCondition::Always },
@@ -524,6 +526,7 @@ mod tests {
             ids::APP_ACCENT => "APP_ACCENT",
             ids::APP_CUSTOM_THEME => "APP_CUSTOM_THEME",
             ids::APP_DESIGN_STUDIO => "APP_DESIGN_STUDIO",
+            ids::APP_DESIGN_PRESETS => "APP_DESIGN_PRESETS",
             ids::APP_DESIGN_EDGE => "APP_DESIGN_EDGE",
             ids::APP_DESIGN_FAMILIES => "APP_DESIGN_FAMILIES",
             ids::APP_DESIGN_OVERRIDES => "APP_DESIGN_OVERRIDES",

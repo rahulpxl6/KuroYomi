@@ -13,6 +13,8 @@ use std::sync::{Arc, LazyLock, RwLock};
 
 pub const SCHEMA_VERSION: u32 = 1;
 pub const DEFAULT_PRESET_ID: &str = "kuroyomi_default";
+pub const CUSTOM_PRESET_MAX: usize = 64;
+pub const PRESET_NAME_MAX_CHARS: usize = 48;
 
 /// Unified 5-tier base radii (§4D Conflict Resolution Rule 1).
 pub const R_BADGE_BASE: f32 = 4.0;
@@ -602,6 +604,24 @@ impl DesignSpec {
         edge_diff + self.families.customized_count() + self.overrides.customized_count()
     }
 
+    /// Compares visual styling only (ignoring `version` and `preset_id`, with float tolerance on `radius_scale`).
+    pub fn same_style(&self, other: &DesignSpec) -> bool {
+        self.edge_style == other.edge_style
+            && self.families == other.families
+            && (self.overrides.radius_scale - other.overrides.radius_scale).abs() <= 1e-4
+            && self.overrides.hero_cta_shape == other.overrides.hero_cta_shape
+            && self.overrides.badge_shape == other.overrides.badge_shape
+            && self.overrides.sidebar_counter_style == other.overrides.sidebar_counter_style
+            && self.overrides.genre_exclude_strikethrough
+                == other.overrides.genre_exclude_strikethrough
+            && self.overrides.use_dial_picker == other.overrides.use_dial_picker
+            && self.overrides.density == other.overrides.density
+            && self.overrides.app_lock_stealth == other.overrides.app_lock_stealth
+            && self.overrides.show_filter_summary == other.overrides.show_filter_summary
+            && self.overrides.reader_filmstrip_default == other.overrides.reader_filmstrip_default
+            && self.overrides.grayscale_text == other.overrides.grayscale_text
+    }
+
     /// Resolves this specification into concrete, conflict-free rendering parameters implementing
     /// all 9 §4D Conflict Resolution Rules.
     pub fn resolve(&self) -> ResolvedDesign {
@@ -1029,6 +1049,627 @@ pub(crate) fn sanitize_preset_id(raw: &str) -> String {
     trimmed.to_string()
 }
 
+/// A named built-in or user-saved Design Studio preset (`L5.2.3`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DesignPreset {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub builtin: bool,
+    pub spec: DesignSpec,
+}
+
+const BUILTIN_PRESET_IDS: &[&str] = &[
+    DEFAULT_PRESET_ID,
+    "crisp_editorial",
+    "soft_pill",
+    "compact_power",
+    "elevated_calm",
+    "stealth_minimal",
+];
+
+fn make_builtin_preset(
+    id: &str,
+    name: &str,
+    description: &str,
+    mut spec: DesignSpec,
+) -> DesignPreset {
+    spec.version = SCHEMA_VERSION;
+    spec.preset_id = id.to_string();
+    spec.overrides.radius_scale = normalize_radius_scale(spec.overrides.radius_scale);
+    DesignPreset {
+        id: id.to_string(),
+        name: name.to_string(),
+        description: description.to_string(),
+        builtin: true,
+        spec,
+    }
+}
+
+/// Returns the 6 locked built-in Design Studio presets (`L5.2.3`).
+pub fn builtin_presets() -> Vec<DesignPreset> {
+    vec![
+        make_builtin_preset(
+            DEFAULT_PRESET_ID,
+            "KuroYomi Default",
+            "Locked §4D spec: V1 Pure Tinted Wash, neutral outlined rail, crisp 5-tier radii.",
+            DesignSpec::default(),
+        ),
+        make_builtin_preset(
+            "crisp_editorial",
+            "Crisp Editorial",
+            "Dense 6px geometry, hairline-only V2 rims, and monochrome Segmented controls.",
+            DesignSpec {
+                edge_style: EdgeStyle::NeutralHairline,
+                families: FamilyVariants {
+                    tokens: Variant::B,
+                    chrome: Variant::C,
+                    sidebar: Variant::B,
+                    headers: Variant::A,
+                    buttons: Variant::B,
+                    toggles: Variant::A,
+                    navcontrols: Variant::C,
+                    inputs: Variant::D,
+                    palette: Variant::A,
+                    cards: Variant::B,
+                    updates: Variant::A,
+                    series_panel: Variant::A,
+                    rows: Variant::D,
+                    settings_card: Variant::A,
+                    bulk_undo: Variant::D,
+                    modals: Variant::A,
+                    stats: Variant::B,
+                    reader_empty: Variant::B,
+                    filters: Variant::A,
+                    extensions: Variant::A,
+                    trackers: Variant::A,
+                    applock: Variant::A,
+                },
+                overrides: DesignOverrides {
+                    radius_scale: 0.75,
+                    hero_cta_shape: HeroCtaShape::Crisp6px,
+                    badge_shape: BadgeShape::Crisp4px,
+                    sidebar_counter_style: SidebarCounterStyle::QuietWash,
+                    density: Density::Compact,
+                    ..DesignOverrides::default()
+                },
+                ..DesignSpec::default()
+            },
+        ),
+        make_builtin_preset(
+            "soft_pill",
+            "Soft Pill",
+            "Classic rounded 12/999px Nano-style pills across buttons, inputs, and badges.",
+            DesignSpec {
+                edge_style: EdgeStyle::PureWash,
+                families: FamilyVariants {
+                    tokens: Variant::A,
+                    chrome: Variant::A,
+                    sidebar: Variant::D,
+                    headers: Variant::B,
+                    buttons: Variant::A,
+                    toggles: Variant::B,
+                    navcontrols: Variant::A,
+                    inputs: Variant::A,
+                    palette: Variant::D,
+                    cards: Variant::A,
+                    updates: Variant::D,
+                    series_panel: Variant::D,
+                    rows: Variant::A,
+                    settings_card: Variant::C,
+                    bulk_undo: Variant::A,
+                    modals: Variant::D,
+                    stats: Variant::A,
+                    reader_empty: Variant::A,
+                    filters: Variant::B,
+                    extensions: Variant::D,
+                    trackers: Variant::B,
+                    applock: Variant::B,
+                },
+                overrides: DesignOverrides {
+                    radius_scale: 1.0,
+                    hero_cta_shape: HeroCtaShape::FullPill,
+                    badge_shape: BadgeShape::FullPill,
+                    sidebar_counter_style: SidebarCounterStyle::SolidPill,
+                    density: Density::Comfortable,
+                    ..DesignOverrides::default()
+                },
+                ..DesignSpec::default()
+            },
+        ),
+        make_builtin_preset(
+            "compact_power",
+            "Compact Power",
+            "Tight 28px sidebar & titlebar, dense spreadsheet updates, and compact rows.",
+            DesignSpec {
+                edge_style: EdgeStyle::NeutralHairline,
+                families: FamilyVariants {
+                    tokens: Variant::B,
+                    chrome: Variant::C,
+                    sidebar: Variant::C,
+                    headers: Variant::C,
+                    buttons: Variant::B,
+                    toggles: Variant::C,
+                    navcontrols: Variant::D,
+                    inputs: Variant::D,
+                    palette: Variant::C,
+                    cards: Variant::B,
+                    updates: Variant::C,
+                    series_panel: Variant::A,
+                    rows: Variant::D,
+                    settings_card: Variant::D,
+                    bulk_undo: Variant::C,
+                    modals: Variant::C,
+                    stats: Variant::C,
+                    reader_empty: Variant::B,
+                    filters: Variant::D,
+                    extensions: Variant::C,
+                    trackers: Variant::A,
+                    applock: Variant::A,
+                },
+                overrides: DesignOverrides {
+                    radius_scale: 0.75,
+                    hero_cta_shape: HeroCtaShape::Crisp6px,
+                    badge_shape: BadgeShape::Crisp4px,
+                    sidebar_counter_style: SidebarCounterStyle::Dot,
+                    density: Density::Compact,
+                    ..DesignOverrides::default()
+                },
+                ..DesignSpec::default()
+            },
+        ),
+        make_builtin_preset(
+            "elevated_calm",
+            "Elevated Calm",
+            "Raised V4 neutral cards with subtle shadows, semantic dots, and spacious padding.",
+            DesignSpec {
+                edge_style: EdgeStyle::ElevatedDot,
+                families: FamilyVariants {
+                    tokens: Variant::D,
+                    chrome: Variant::B,
+                    sidebar: Variant::B,
+                    headers: Variant::B,
+                    buttons: Variant::D,
+                    toggles: Variant::B,
+                    navcontrols: Variant::D,
+                    inputs: Variant::D,
+                    palette: Variant::D,
+                    cards: Variant::D,
+                    updates: Variant::B,
+                    series_panel: Variant::D,
+                    rows: Variant::B,
+                    settings_card: Variant::D,
+                    bulk_undo: Variant::D,
+                    modals: Variant::D,
+                    stats: Variant::A,
+                    reader_empty: Variant::D,
+                    filters: Variant::D,
+                    extensions: Variant::B,
+                    trackers: Variant::D,
+                    applock: Variant::D,
+                },
+                overrides: DesignOverrides {
+                    radius_scale: 1.0,
+                    hero_cta_shape: HeroCtaShape::Crisp6px,
+                    badge_shape: BadgeShape::Crisp4px,
+                    sidebar_counter_style: SidebarCounterStyle::QuietWash,
+                    density: Density::Spacious,
+                    ..DesignOverrides::default()
+                },
+                ..DesignSpec::default()
+            },
+        ),
+        make_builtin_preset(
+            "stealth_minimal",
+            "Stealth Minimal",
+            "Discreet unbranded App Lock (#22 C), borderless V3 surfaces, and minimal chrome.",
+            DesignSpec {
+                edge_style: EdgeStyle::SolidFill,
+                families: FamilyVariants {
+                    tokens: Variant::D,
+                    chrome: Variant::C,
+                    sidebar: Variant::Current,
+                    headers: Variant::C,
+                    buttons: Variant::D,
+                    toggles: Variant::A,
+                    navcontrols: Variant::C,
+                    inputs: Variant::D,
+                    palette: Variant::C,
+                    cards: Variant::Current,
+                    updates: Variant::C,
+                    series_panel: Variant::C,
+                    rows: Variant::A,
+                    settings_card: Variant::B,
+                    bulk_undo: Variant::D,
+                    modals: Variant::C,
+                    stats: Variant::B,
+                    reader_empty: Variant::B,
+                    filters: Variant::C,
+                    extensions: Variant::C,
+                    trackers: Variant::A,
+                    applock: Variant::C,
+                },
+                overrides: DesignOverrides {
+                    radius_scale: 0.75,
+                    hero_cta_shape: HeroCtaShape::Crisp6px,
+                    badge_shape: BadgeShape::Crisp4px,
+                    sidebar_counter_style: SidebarCounterStyle::Dot,
+                    genre_exclude_strikethrough: false,
+                    density: Density::Compact,
+                    app_lock_stealth: true,
+                    show_filter_summary: false,
+                    ..DesignOverrides::default()
+                },
+                ..DesignSpec::default()
+            },
+        ),
+    ]
+}
+
+pub fn find_builtin_preset(id: &str) -> Option<DesignPreset> {
+    builtin_presets()
+        .into_iter()
+        .find(|p| p.id.eq_ignore_ascii_case(id.trim()))
+}
+
+pub fn find_preset(id: &str, custom: &[DesignPreset]) -> Option<DesignPreset> {
+    find_builtin_preset(id).or_else(|| {
+        custom
+            .iter()
+            .find(|p| p.id.eq_ignore_ascii_case(id.trim()))
+            .cloned()
+    })
+}
+
+/// Identifies which preset (built-in or custom) matches `spec`, and whether `spec` was modified from it.
+pub fn active_preset_summary(spec: &DesignSpec, custom: &[DesignPreset]) -> (Option<DesignPreset>, bool) {
+    if let Some(p) = find_preset(&spec.preset_id, custom) {
+        let modified = !spec.same_style(&p.spec);
+        return (Some(p), modified);
+    }
+    for p in builtin_presets().into_iter().chain(custom.iter().cloned()) {
+        if p.spec.same_style(spec) {
+            return (Some(p), false);
+        }
+    }
+    (None, true)
+}
+
+/// Returns true when `id` is empty, generic (`"custom"` / `"default"` / `"nano"`), or reserved by a built-in preset.
+pub fn is_reserved_preset_id(id: &str) -> bool {
+    let key = id.trim().to_ascii_lowercase();
+    key.is_empty()
+        || matches!(key.as_str(), "custom" | "default" | "nano")
+        || BUILTIN_PRESET_IDS.iter().any(|b| b.eq_ignore_ascii_case(&key))
+}
+
+/// Returns true when `name` matches a built-in preset name (case-insensitive).
+pub fn is_builtin_preset_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    builtin_presets()
+        .iter()
+        .any(|p| p.name.eq_ignore_ascii_case(trimmed))
+}
+
+/// Collapses a preset name into a lowercase ASCII slug matching `[a-z0-9-]`.
+pub fn slugify_preset_id(name: &str) -> String {
+    let mut slug = String::new();
+    let mut prev_dash = true;
+    for c in name.to_lowercase().chars() {
+        if c.is_ascii_alphanumeric() {
+            slug.push(c);
+            prev_dash = false;
+        } else if !prev_dash {
+            slug.push('-');
+            prev_dash = true;
+        }
+    }
+    slug.trim_matches('-')
+        .chars()
+        .take(48)
+        .collect::<String>()
+        .trim_matches('-')
+        .to_string()
+}
+
+pub fn validate_custom_preset_name(name: &str) -> Result<String, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("Enter a name for the preset.".to_string());
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err("Preset name cannot contain control characters.".to_string());
+    }
+    if trimmed.chars().count() > PRESET_NAME_MAX_CHARS {
+        return Err(format!(
+            "Preset name must be {PRESET_NAME_MAX_CHARS} characters or fewer."
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn validate_custom_preset_id(id: &str) -> Result<String, String> {
+    let trimmed = id.trim();
+    if trimmed.is_empty() {
+        return Err("Preset ID must not be empty.".to_string());
+    }
+    if trimmed.len() > 64 {
+        return Err("Preset ID must be 64 characters or fewer.".to_string());
+    }
+    if trimmed.starts_with('-')
+        || trimmed.ends_with('-')
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(
+            "Preset ID may only contain ASCII letters, digits, '-' or '_'.".to_string(),
+        );
+    }
+    if is_reserved_preset_id(trimmed) {
+        return Err(format!("Preset ID \"{trimmed}\" is reserved."));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Generates a non-reserved, unique ID (`custom-<slug>`, with `-2`, `-3`, ... suffix on collisions).
+pub fn make_unique_preset_id(name: &str, existing: &[DesignPreset]) -> String {
+    let raw_slug = slugify_preset_id(name);
+    let base_slug = if raw_slug.is_empty() { "preset" } else { &raw_slug };
+    let base = format!("custom-{base_slug}");
+    if !is_reserved_preset_id(&base) && !existing.iter().any(|p| p.id.eq_ignore_ascii_case(&base)) {
+        return base;
+    }
+    for n in 2..=10_000 {
+        let suffix = format!("-{n}");
+        let max_base = 64usize.saturating_sub(suffix.len());
+        let stem = base[..base.len().min(max_base)].trim_end_matches('-');
+        let cand = format!("{stem}{suffix}");
+        if !is_reserved_preset_id(&cand)
+            && !existing.iter().any(|p| p.id.eq_ignore_ascii_case(&cand))
+        {
+            return cand;
+        }
+    }
+    format!("custom-{}", std::process::id())
+}
+
+/// Generates a unique copy name within `PRESET_NAME_MAX_CHARS` (e.g. `"My Look copy"`, `"My Look copy 2"`).
+pub fn make_unique_preset_name(base: &str, existing: &[DesignPreset]) -> String {
+    let cleaned = base.trim();
+    let base_name = if cleaned.is_empty() { "Preset" } else { cleaned };
+    let taken = |cand: &str| {
+        let cand_low = cand.to_lowercase();
+        is_builtin_preset_name(cand)
+            || existing.iter().any(|p| p.name.to_lowercase() == cand_low)
+    };
+    for n in 1..=1000 {
+        let suffix = if n == 1 {
+            " copy".to_string()
+        } else {
+            format!(" copy {n}")
+        };
+        let max_stem = PRESET_NAME_MAX_CHARS.saturating_sub(suffix.chars().count());
+        let stem: String = base_name.chars().take(max_stem).collect();
+        let cand = format!("{}{}", stem.trim_end(), suffix);
+        if !taken(&cand) {
+            return cand;
+        }
+    }
+    "Preset copy".to_string()
+}
+
+/// Parses a JSON array of custom design presets leniently while skipping invalid/duplicate entries.
+/// Rejects corrupt JSON, non-arrays, and arrays where every entry failed validation.
+pub fn parse_custom_presets_lenient(json: &str) -> Result<(Vec<DesignPreset>, Vec<String>), String> {
+    let trimmed = json.trim();
+    if trimmed.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let val: Value = serde_json::from_str(trimmed)
+        .map_err(|e| format!("Could not parse custom design presets JSON: {e}"))?;
+    let Some(arr) = val.as_array() else {
+        return Err("Custom design presets JSON must be an array.".to_string());
+    };
+    let mut seen_ids = std::collections::HashSet::new();
+    let mut seen_names = std::collections::HashSet::new();
+    let mut valid = Vec::with_capacity(arr.len().min(CUSTOM_PRESET_MAX));
+    let mut warnings = Vec::new();
+    for (idx, item) in arr.iter().enumerate() {
+        if valid.len() >= CUSTOM_PRESET_MAX {
+            warnings.push(format!(
+                "Ignored extra custom presets beyond limit of {CUSTOM_PRESET_MAX}."
+            ));
+            break;
+        }
+        let Some(obj) = item.as_object() else {
+            warnings.push(format!("Skipped custom preset #{idx}: expected object."));
+            continue;
+        };
+        let raw_name = obj.get("name").and_then(Value::as_str).unwrap_or("");
+        let name = match validate_custom_preset_name(raw_name) {
+            Ok(n) => n,
+            Err(e) => {
+                warnings.push(format!("Skipped custom preset #{idx}: {e}"));
+                continue;
+            }
+        };
+        if is_builtin_preset_name(&name) {
+            warnings.push(format!(
+                "Skipped custom preset \"{name}\": name is reserved by a built-in preset."
+            ));
+            continue;
+        }
+        let raw_id = obj.get("id").and_then(Value::as_str).unwrap_or("");
+        let id = match validate_custom_preset_id(raw_id) {
+            Ok(id) => id,
+            Err(e) => {
+                warnings.push(format!("Skipped custom preset \"{name}\": {e}"));
+                continue;
+            }
+        };
+        if !seen_ids.insert(id.to_ascii_lowercase()) {
+            warnings.push(format!("Skipped duplicate custom preset ID \"{id}\"."));
+            continue;
+        }
+        if !seen_names.insert(name.to_lowercase()) {
+            seen_ids.remove(&id.to_ascii_lowercase());
+            warnings.push(format!("Skipped duplicate custom preset name \"{name}\"."));
+            continue;
+        }
+        let Some(spec_val) = obj.get("spec") else {
+            seen_ids.remove(&id.to_ascii_lowercase());
+            seen_names.remove(&name.to_lowercase());
+            warnings.push(format!("Skipped custom preset \"{name}\": missing spec."));
+            continue;
+        };
+        let spec_str = match serde_json::to_string(spec_val) {
+            Ok(s) => s,
+            Err(e) => {
+                seen_ids.remove(&id.to_ascii_lowercase());
+                seen_names.remove(&name.to_lowercase());
+                warnings.push(format!("Skipped custom preset \"{name}\": {e}"));
+                continue;
+            }
+        };
+        let (mut spec, spec_warnings) = match from_json_lenient(&spec_str) {
+            Ok(res) => res,
+            Err(e) => {
+                seen_ids.remove(&id.to_ascii_lowercase());
+                seen_names.remove(&name.to_lowercase());
+                warnings.push(format!("Skipped custom preset \"{name}\": {e}"));
+                continue;
+            }
+        };
+        for w in spec_warnings {
+            warnings.push(format!("Preset \"{name}\": {w}"));
+        }
+        spec.version = SCHEMA_VERSION;
+        spec.preset_id = id.clone();
+        spec.overrides.radius_scale = normalize_radius_scale(spec.overrides.radius_scale);
+        let desc = obj
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+            .map(|s| s.chars().take(120).collect::<String>())
+            .unwrap_or_default();
+        valid.push(DesignPreset {
+            id,
+            name,
+            description: desc,
+            builtin: false,
+            spec,
+        });
+    }
+    if valid.is_empty() && !warnings.is_empty() {
+        return Err(warnings.join(" "));
+    }
+    Ok((valid, warnings))
+}
+
+pub fn encode_custom_presets(list: &[DesignPreset]) -> String {
+    if list.is_empty() {
+        return String::new();
+    }
+    let normalized: Vec<DesignPreset> = list
+        .iter()
+        .map(|p| {
+            let mut c = p.clone();
+            c.builtin = false;
+            c.spec.version = SCHEMA_VERSION;
+            c.spec.preset_id = c.id.clone();
+            c.spec.overrides.radius_scale = normalize_radius_scale(c.spec.overrides.radius_scale);
+            c
+        })
+        .collect();
+    serde_json::to_string(&normalized).unwrap_or_default()
+}
+
+pub fn validate_custom_presets_json(json: &str) -> Result<(), String> {
+    parse_custom_presets_lenient(json).map(|_| ())
+}
+
+#[derive(Clone, Debug, Default)]
+struct CustomPresetsState {
+    list: Vec<DesignPreset>,
+    last_raw: Option<String>,
+    last_error: Option<String>,
+    last_fatal: bool,
+}
+
+static CUSTOM_PRESETS: LazyLock<RwLock<CustomPresetsState>> =
+    LazyLock::new(|| RwLock::new(CustomPresetsState::default()));
+
+fn set_custom_presets_on(state: &mut CustomPresetsState, json: &str) -> Result<usize, String> {
+    let trimmed = json.trim();
+    if trimmed.is_empty() {
+        state.list.clear();
+        state.last_raw = Some(String::new());
+        state.last_error = None;
+        state.last_fatal = false;
+        return Ok(0);
+    }
+    if state.last_raw.as_deref() == Some(trimmed) && !state.last_fatal {
+        return Ok(state.list.len());
+    }
+    match parse_custom_presets_lenient(trimmed) {
+        Ok((list, warnings)) => {
+            let count = list.len();
+            state.list = list;
+            state.last_raw = Some(trimmed.to_string());
+            state.last_fatal = false;
+            state.last_error = if warnings.is_empty() {
+                None
+            } else {
+                let msg = warnings.join(" ");
+                tracing::warn!(target: "design", "{msg}");
+                Some(msg)
+            };
+            Ok(count)
+        }
+        Err(msg) => {
+            tracing::warn!(target: "design", "{msg}");
+            state.last_raw = None;
+            state.last_fatal = true;
+            state.last_error = Some(msg.clone());
+            Err(msg)
+        }
+    }
+}
+
+/// Parses and installs custom design presets with raw-string caching so repeated `apply_runtime_prefs()`
+/// calls skip re-parsing. On corrupt JSON or all-rejected array, preserves the previous valid list.
+pub fn set_custom_presets(json: &str) -> Result<usize, String> {
+    let mut state = CUSTOM_PRESETS.write().unwrap_or_else(|e| e.into_inner());
+    set_custom_presets_on(&mut state, json)
+}
+
+pub fn custom_presets() -> Vec<DesignPreset> {
+    CUSTOM_PRESETS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .list
+        .clone()
+}
+
+pub fn custom_presets_error() -> Option<String> {
+    CUSTOM_PRESETS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .last_error
+        .clone()
+}
+
+pub fn custom_presets_fatal() -> bool {
+    CUSTOM_PRESETS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .last_fatal
+}
+
 fn parse_enum_field<T: serde::de::DeserializeOwned>(
     obj: &Map<String, Value>,
     key: &str,
@@ -1276,6 +1917,7 @@ pub fn from_json_lenient(json: &str) -> Result<(DesignSpec, Vec<String>), String
         }
     }
 
+    spec.overrides.radius_scale = normalize_radius_scale(spec.overrides.radius_scale);
     Ok((spec, warnings))
 }
 
@@ -1620,5 +2262,225 @@ mod tests {
         assert_eq!(s9.resolve().scrollbar_idle_px, 4.0);
         s9.families.series_panel = Variant::A;
         assert!(s9.resolve().series_panel_supports_resize);
+    }
+
+    #[test]
+    fn builtin_presets_are_complete_unique_clean_and_conflict_free() {
+        let builtins = builtin_presets();
+        assert_eq!(builtins.len(), 6);
+        let mut ids = std::collections::HashSet::new();
+        let mut names = std::collections::HashSet::new();
+        for p in &builtins {
+            assert!(p.builtin);
+            assert!(ids.insert(p.id.to_ascii_lowercase()), "duplicate preset id {}", p.id);
+            assert!(names.insert(p.name.to_ascii_lowercase()), "duplicate preset name {}", p.name);
+            assert!(!p.description.trim().is_empty());
+            assert_eq!(p.spec.preset_id, p.id);
+            assert_eq!(p.spec.version, SCHEMA_VERSION);
+            let r = p.spec.resolve();
+            assert!(r.notes.is_empty(), "preset {} emitted unexpected notes: {:?}", p.id, r.notes);
+            let encoded = to_json(&p.spec);
+            let (decoded, warnings) = from_json_lenient(&encoded).unwrap();
+            assert!(warnings.is_empty(), "preset {} warnings: {:?}", p.id, warnings);
+            assert!(decoded.same_style(&p.spec));
+        }
+
+        let def = find_builtin_preset(DEFAULT_PRESET_ID).unwrap();
+        assert!(def.spec.same_style(&DesignSpec::default()));
+        let mut other_id = def.spec.clone();
+        other_id.preset_id = "renamed".into();
+        assert!(def.spec.same_style(&other_id));
+
+        let crisp = find_builtin_preset("crisp_editorial").unwrap();
+        assert_eq!(crisp.spec.edge_style, EdgeStyle::NeutralHairline);
+        assert_eq!(crisp.spec.families.navcontrols, Variant::C);
+        assert_eq!(crisp.spec.overrides.density, Density::Compact);
+        assert_eq!(crisp.spec.overrides.radius_scale, 0.75);
+
+        let soft = find_builtin_preset("soft_pill").unwrap();
+        assert_eq!(soft.spec.overrides.radius_scale, 1.0);
+        assert_eq!(soft.spec.overrides.hero_cta_shape, HeroCtaShape::FullPill);
+        assert_eq!(soft.spec.overrides.badge_shape, BadgeShape::FullPill);
+        let soft_r = soft.spec.resolve();
+        assert_eq!(soft_r.radii.card, 12.0);
+        assert_eq!(soft_r.radii.pill, 999.0);
+
+        let compact = find_builtin_preset("compact_power").unwrap();
+        assert_eq!(compact.spec.families.sidebar, Variant::C);
+        assert_eq!(compact.spec.families.updates, Variant::C);
+        assert_eq!(compact.spec.resolve().sidebar_row_height_px, 28.0);
+        assert_eq!(compact.spec.overrides.density, Density::Compact);
+
+        let calm = find_builtin_preset("elevated_calm").unwrap();
+        assert_eq!(calm.spec.edge_style, EdgeStyle::ElevatedDot);
+        assert_eq!(calm.spec.overrides.density, Density::Spacious);
+
+        let stealth = find_builtin_preset("stealth_minimal").unwrap();
+        assert_eq!(stealth.spec.edge_style, EdgeStyle::SolidFill);
+        assert_eq!(stealth.spec.families.applock, Variant::C);
+        assert!(stealth.spec.overrides.app_lock_stealth);
+        assert!(!stealth.spec.resolve().lock_show_brand);
+        assert!(!stealth.spec.resolve().lock_show_counts);
+    }
+
+    #[test]
+    fn custom_presets_codec_validation_uniqueness_and_fatal_safety() {
+        // Test via pure parser + isolated CustomPresetsState so parallel tests never race the global RwLock.
+        assert!(validate_custom_preset_name("   ").is_err());
+        assert!(validate_custom_preset_name("Bad\nName").is_err());
+        assert!(validate_custom_preset_name(&"a".repeat(PRESET_NAME_MAX_CHARS + 1)).is_err());
+        assert!(is_reserved_preset_id("kuroyomi_default"));
+        assert!(is_reserved_preset_id("custom"));
+        assert!(is_reserved_preset_id("Stealth_Minimal"));
+        assert!(is_builtin_preset_name("Soft Pill"));
+        assert!(!is_reserved_preset_id("custom-late-night"));
+
+        let mut list = vec![DesignPreset {
+            id: "custom-late-night".into(),
+            name: "Late Night".into(),
+            description: "V4 · 1x · Spacious".into(),
+            builtin: false,
+            spec: DesignSpec {
+                preset_id: "custom-late-night".into(),
+                edge_style: EdgeStyle::ElevatedDot,
+                overrides: DesignOverrides {
+                    radius_scale: 1.25,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        }];
+        let dup_name = make_unique_preset_name("Late Night", &list);
+        assert_eq!(dup_name, "Late Night copy");
+        let dup_id = make_unique_preset_id(&dup_name, &list);
+        assert_eq!(dup_id, "custom-late-night-copy");
+        list.push(DesignPreset {
+            id: dup_id.clone(),
+            name: dup_name,
+            description: String::new(),
+            builtin: false,
+            spec: DesignSpec {
+                preset_id: dup_id,
+                ..Default::default()
+            },
+        });
+        assert_eq!(make_unique_preset_name("Late Night", &list), "Late Night copy 2");
+
+        let long_name = "X".repeat(PRESET_NAME_MAX_CHARS);
+        let long_copy = make_unique_preset_name(&long_name, &[]);
+        assert!(long_copy.chars().count() <= PRESET_NAME_MAX_CHARS);
+        assert!(long_copy.ends_with(" copy"));
+
+        let encoded = encode_custom_presets(&list);
+        let (decoded, warnings) = parse_custom_presets_lenient(&encoded).unwrap();
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+        assert_eq!(decoded.len(), 2);
+        assert_eq!(decoded[0].spec.edge_style, EdgeStyle::ElevatedDot);
+        assert_eq!(decoded[0].spec.overrides.radius_scale, 1.25);
+
+        // Partial corruption skips bad entries without losing valid siblings.
+        let mixed = serde_json::json!([
+            { "id": "kuroyomi_default", "name": "Spoof", "spec": { "version": 1 } },
+            { "id": "custom-bad-name", "name": "Soft Pill", "spec": { "version": 1 } },
+            { "id": "custom-good", "name": "Good Look", "spec": { "version": 1, "edge_style": "V2" } },
+            { "id": "custom-good", "name": "Dup ID", "spec": { "version": 1 } },
+            { "id": "custom-dup-name", "name": "good look", "spec": { "version": 1 } },
+            "not-an-object"
+        ])
+        .to_string();
+        let (partial, pwarn) = parse_custom_presets_lenient(&mixed).unwrap();
+        assert_eq!(partial.len(), 1);
+        assert_eq!(partial[0].id, "custom-good");
+        assert_eq!(partial[0].spec.edge_style, EdgeStyle::NeutralHairline);
+        assert!(pwarn.len() >= 4);
+
+        // State preserves valid list when fatal JSON/non-array/all-invalid arrives.
+        let all_bad = r#"[{"id":"kuroyomi_default","name":"Bad","spec":{"version":1}}]"#;
+        let mut st = CustomPresetsState::default();
+        assert!(set_custom_presets_on(&mut st, &encoded).is_ok());
+        assert_eq!(st.list.len(), 2);
+        for bad in ["{broken", "{}", all_bad] {
+            assert!(set_custom_presets_on(&mut st, bad).is_err());
+            assert!(st.last_fatal);
+            assert_eq!(st.list.len(), 2, "previous valid presets kept for {bad}");
+        }
+        assert_eq!(set_custom_presets_on(&mut st, "").unwrap(), 0);
+        assert!(!st.last_fatal);
+        assert!(st.list.is_empty());
+
+        // Unicode case-insensitive duplicate name rejection & radius_scale normalization in from_json_lenient.
+        let unicode_dup = serde_json::json!([
+            { "id": "custom-cafe-1", "name": "CAFÉ", "spec": { "version": 1 } },
+            { "id": "custom-cafe-2", "name": "café", "spec": { "version": 1 } }
+        ])
+        .to_string();
+        let (uparsed, uwarns) = parse_custom_presets_lenient(&unicode_dup).unwrap();
+        assert_eq!(uparsed.len(), 1);
+        assert!(uwarns.iter().any(|w| w.contains("duplicate")));
+        assert_eq!(make_unique_preset_name("café", &uparsed), "café copy");
+
+        let (norm_a, _) = from_json_lenient(r#"{"overrides":{"radius_scale":0.75009}}"#).unwrap();
+        let (norm_b, _) = from_json_lenient(r#"{"overrides":{"radius_scale":0.74991}}"#).unwrap();
+        assert!(norm_a.same_style(&norm_b));
+
+        // validate_custom_presets_json rejects invalid payloads without touching global state.
+        assert!(validate_custom_presets_json("{bad").is_err());
+        assert!(validate_custom_presets_json(all_bad).is_err());
+        assert!(validate_custom_presets_json(&encoded).is_ok());
+
+        // Cap CUSTOM_PRESET_MAX enforced.
+        let over_cap: Vec<DesignPreset> = (0..(CUSTOM_PRESET_MAX + 5))
+            .map(|i| DesignPreset {
+                id: format!("custom-p{i}"),
+                name: format!("Preset {i}"),
+                description: String::new(),
+                builtin: false,
+                spec: DesignSpec::default(),
+            })
+            .collect();
+        let (capped, cap_warns) = parse_custom_presets_lenient(&encode_custom_presets(&over_cap)).unwrap();
+        assert_eq!(capped.len(), CUSTOM_PRESET_MAX);
+        assert!(!cap_warns.is_empty());
+    }
+
+    #[test]
+    fn active_preset_summary_tracks_exact_modified_and_custom_specs() {
+        let custom = vec![DesignPreset {
+            id: "custom-midnight".into(),
+            name: "Midnight".into(),
+            description: String::new(),
+            builtin: false,
+            spec: DesignSpec {
+                preset_id: "custom-midnight".into(),
+                edge_style: EdgeStyle::SoftGlowRim,
+                ..Default::default()
+            },
+        }];
+
+        let (m, is_mod) = active_preset_summary(&custom[0].spec, &custom);
+        assert_eq!(m.unwrap().id, "custom-midnight");
+        assert!(!is_mod);
+
+        let mut drifted = custom[0].spec.clone();
+        drifted.overrides.app_lock_stealth = true;
+        let (m2, is_mod2) = active_preset_summary(&drifted, &custom);
+        assert_eq!(m2.unwrap().id, "custom-midnight");
+        assert!(is_mod2);
+
+        let mut unnamed_match = custom[0].spec.clone();
+        unnamed_match.preset_id = "custom".into();
+        let (m3, is_mod3) = active_preset_summary(&unnamed_match, &custom);
+        assert_eq!(m3.unwrap().id, "custom-midnight");
+        assert!(!is_mod3);
+
+        let mut purely_custom = DesignSpec {
+            preset_id: "custom".into(),
+            edge_style: EdgeStyle::TopSpecular,
+            ..Default::default()
+        };
+        purely_custom.overrides.radius_scale = 1.5;
+        let (m4, is_mod4) = active_preset_summary(&purely_custom, &custom);
+        assert!(m4.is_none());
+        assert!(is_mod4);
     }
 }

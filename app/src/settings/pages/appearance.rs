@@ -1093,6 +1093,13 @@ impl Settings {
         );
 
         let design_spec = design::current();
+        let custom_presets = design::custom_presets();
+        let (active_preset, preset_modified) = design::active_preset_summary(&design_spec, &custom_presets);
+        let preset_pill_text = match (active_preset, preset_modified) {
+            (Some(p), false) => p.name,
+            (Some(p), true) => format!("{} (modified)", p.name),
+            (None, _) => "Custom".to_string(),
+        };
         let design_custom = design_spec.customized_count();
         let design_pill_text = if design_custom == 0 {
             "22/22 set · Default".to_string()
@@ -1132,6 +1139,10 @@ impl Settings {
                                             .child("Design Studio"),
                                     )
                                     .child(ui::status_pill(
+                                        preset_pill_text,
+                                        if design_custom == 0 { ui::StatusTone::Neutral } else { ui::StatusTone::Accent },
+                                    ))
+                                    .child(ui::status_pill(
                                         design_pill_text,
                                         if design_custom == 0 { ui::StatusTone::Neutral } else { ui::StatusTone::Accent },
                                     ))
@@ -1144,7 +1155,7 @@ impl Settings {
                                 div()
                                     .text_size(u(12.5))
                                     .text_color(rgb(theme::muted()))
-                                    .child("Customize V1–V6 edges, 22 families (preview/partial where noted), and 11 fine overrides with JSON import/export."),
+                                    .child("Switch 6 built-in presets, save custom presets, or customize V1–V6 edges, 22 families, and 11 fine overrides."),
                             ),
                     )
                     .child(

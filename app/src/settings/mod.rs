@@ -393,6 +393,10 @@ pub struct Settings {
     design_search_query: String,
     design_import_open: bool,
     design_import: Entity<TextInput>,
+    design_preset_name: Entity<TextInput>,
+    design_preset_rename_id: Option<String>,
+    design_preset_rename_input: Entity<TextInput>,
+    confirm_design_preset_delete: Option<String>,
     design_note: String,
     design_note_tone: DesignNoteTone,
     design_note_is_import: bool,
@@ -641,7 +645,7 @@ impl Settings {
         }).detach();
 
         let design_search = cx.new(|cx| {
-            let mut t = TextInput::new("Search 22 families, edges, or overrides…", cx);
+            let mut t = TextInput::new("Search presets, 22 families, edges, or overrides…", cx);
             t.compact = true;
             t
         });
@@ -658,6 +662,25 @@ impl Settings {
             if matches!(ev, InputEvent::Submit) {
                 let raw = this.design_import.read(cx).text.clone();
                 this.import_design_json(&raw, cx);
+            }
+        })
+        .detach();
+        let design_preset_name = plain("Preset name (e.g. Late Night)…", "", cx);
+        design_preset_name.update(cx, |i, _| i.compact = true);
+        cx.subscribe(&design_preset_name, |this, _, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Submit) {
+                this.save_current_design_preset(cx);
+            }
+        })
+        .detach();
+        let design_preset_rename_input = plain("Rename preset…", "", cx);
+        design_preset_rename_input.update(cx, |i, _| {
+            i.compact = true;
+            i.clear_on_escape = false;
+        });
+        cx.subscribe(&design_preset_rename_input, |this, _, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Submit) {
+                this.commit_rename_design_preset(cx);
             }
         })
         .detach();
@@ -847,6 +870,10 @@ impl Settings {
             design_search_query: String::new(),
             design_import_open: false,
             design_import,
+            design_preset_name,
+            design_preset_rename_id: None,
+            design_preset_rename_input,
+            confirm_design_preset_delete: None,
             design_note: String::new(),
             design_note_tone: DesignNoteTone::Info,
             design_note_is_import: false,
@@ -1091,6 +1118,7 @@ impl Settings {
         self.confirm_del_cat = None;
         self.confirm_del_theme = None;
         self.confirm_design_reset = false;
+        self.confirm_design_preset_delete = None;
         self.confirm_secret = None;
         self.confirm_bucket = None;
         self.revoke_armed = None;
@@ -1158,6 +1186,10 @@ impl Settings {
         self.design_note_is_import = false;
         self.design_import_open = false;
         self.design_preview_palette = "";
+        self.design_preset_rename_id = None;
+        self.confirm_design_preset_delete = None;
+        self.design_preset_name.update(cx, |i, cx| i.clear(cx));
+        self.design_preset_rename_input.update(cx, |i, cx| i.clear(cx));
         if !self.design_search_query.is_empty() {
             self.design_search_query.clear();
             self.design_search.update(cx, |i, cx| i.clear(cx));
@@ -1219,7 +1251,8 @@ impl Settings {
         self.page = entry.page;
         self.design_studio_open = matches!(
             target,
-            schema::ids::APP_DESIGN_EDGE
+            schema::ids::APP_DESIGN_PRESETS
+                | schema::ids::APP_DESIGN_EDGE
                 | schema::ids::APP_DESIGN_FAMILIES
                 | schema::ids::APP_DESIGN_OVERRIDES
         );
