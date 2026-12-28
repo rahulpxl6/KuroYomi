@@ -1826,38 +1826,16 @@ impl Library {
         }
 
         Some(
-            div()
-                .id("dupes-modal")
-                .absolute()
-                .inset_0()
-                .bg(theme::scrim(0x90))
-                .flex()
-                .items_center()
-                .justify_center()
-                .occlude()
+            crate::ui::modal_backdrop("dupes-modal")
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.dupes_open = false;
                     this.dupes_note.clear();
                     cx.notify();
                 }))
-                .child({
-                    let r_dp = crate::design::resolved();
-                    crate::ui::apply_overlay_rim_stateful(
-                        div()
-                            .id("dupes-panel")
-                            .w_full()
-                            .max_w(u(780.))
-                            .max_h(u(680.))
-                            .mx(u(24.))
-                            .p(u(20.))
-                            .rounded(u(r_dp.radii.card))
-                            .bg(rgb(theme::bg()))
-                            .shadow_lg(),
-                        &r_dp,
-                    )
-                        .flex()
-                        .flex_col()
-                        .gap(u(12.))
+                .child(
+                    crate::ui::modal_shell("dupes-panel", 780.)
+                        .max_h(u(680.))
+                        .bg(rgb(theme::bg()))
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .child(
                             div()
@@ -1935,7 +1913,7 @@ impl Library {
                                 })
                                 .children(cards),
                         )
-                })
+                )
                 .into_any_element(),
         )
     }
@@ -3926,6 +3904,7 @@ impl Library {
         let source_installed = self.registry.read(cx).source(&s.source).is_some();
         let r_dr = crate::design::resolved();
         let dr_pill = r_dr.radii.pill;
+        let dr_border = crate::ui::control_border_color(&r_dr);
         let dr_solid = r_dr.edge_style == crate::design::EdgeStyle::SolidFill;
         let action_btn = move |id: SharedString, icon: &'static str, tip: &'static str| {
             div()
@@ -3933,7 +3912,7 @@ impl Library {
                 .size(u(26.))
                 .rounded(u(dr_pill))
                 .when(!dr_solid, |d| {
-                    d.border_1().border_color(rgb(theme::line()))
+                    d.border_1().border_color(dr_border)
                 })
                 .flex()
                 .items_center()
@@ -4492,35 +4471,14 @@ impl Render for Library {
         self.items = items;
 
         let pin_modal = self.pin_open.then(|| {
-            div()
-                .id("pin-modal")
-                .absolute()
-                .inset_0()
-                .bg(theme::scrim(0x88))
-                .flex()
-                .items_center()
-                .justify_center()
-                .occlude()
+            crate::ui::modal_backdrop("pin-modal")
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.pin_open = false;
                     this.pin_err.clear();
                     cx.notify();
                 }))
-                .child({
-                    let r_pd = crate::design::resolved();
-                    crate::ui::apply_overlay_rim_stateful(
-                        div()
-                            .id("pin-dialog")
-                            .w(u(340.))
-                            .p(u(20.))
-                            .rounded(u(r_pd.radii.card))
-                            .bg(rgb(theme::surface()))
-                            .shadow_lg(),
-                        &r_pd,
-                    )
-                        .flex()
-                        .flex_col()
-                        .gap(u(12.))
+                .child(
+                    crate::ui::modal_shell("pin-dialog", 340.)
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .child(div().text_size(u(16.)).font_weight(FontWeight::SEMIBOLD).child("Unlock hidden categories"))
                         .child(self.pin_input.clone())
@@ -4544,38 +4502,17 @@ impl Render for Library {
                                 })))
                                 .child(crate::ui::action_button_compact("pin-unlock", "Unlock", crate::ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| this.submit_pin(cx)))),
                         )
-                })
+                )
         });
         let smart_modal = self.smart_open.then(|| {
             let existing = self.store.read(cx).prefs().library_options.dynamic_categories.clone();
-            div()
-                .id("smart-modal")
-                .absolute()
-                .inset_0()
-                .bg(theme::scrim(0x88))
-                .flex()
-                .items_center()
-                .justify_center()
-                .occlude()
+            crate::ui::modal_backdrop("smart-modal")
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.smart_open = false;
                     cx.notify();
                 }))
-                .child({
-                    let r_sd = crate::design::resolved();
-                    crate::ui::apply_overlay_rim_stateful(
-                        div()
-                            .id("smart-dialog")
-                            .w(u(420.))
-                            .p(u(20.))
-                            .rounded(u(r_sd.radii.card))
-                            .bg(rgb(theme::surface()))
-                            .shadow_lg(),
-                        &r_sd,
-                    )
-                        .flex()
-                        .flex_col()
-                        .gap(u(10.))
+                .child(
+                    crate::ui::modal_shell("smart-dialog", 420.)
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .child(div().text_size(u(16.)).font_weight(FontWeight::SEMIBOLD).child("Dynamic smart categories"))
                         .child(div().text_size(u(12.)).text_color(rgb(theme::muted())).child("Auto-populated shelves using Library query syntax (&&, ||, !, genre:, status:, src:, tracked:, author:)."))
@@ -4668,7 +4605,7 @@ impl Render for Library {
                                     cx.notify();
                                 }))),
                         )
-                })
+                )
         });
         let this = cx.entity();
         let top_strip = crate::ui::is_bulk_dock_top_strip(&crate::design::resolved());

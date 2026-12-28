@@ -374,7 +374,7 @@ impl Settings {
                                             .rounded(u(if r_design.radius_scale == 0.0 { 0. } else { 2.5 * r_design.radius_scale }))
                                             .bg(rgb(c))
                                             .when(r_design.edge_style != design::EdgeStyle::SolidFill, |d| {
-                                                d.border_1().border_color(rgb(theme::line()))
+                                                d.border_1().border_color(ui::control_border_color(&r_design))
                                             }),
                                     )
                                 })
@@ -571,7 +571,7 @@ impl Settings {
                                 .p(u(6.))
                                 .rounded(u(r_design.radii.ctrl))
                                 .when(r_design.edge_style != design::EdgeStyle::SolidFill, |d| {
-                                    d.border_1().border_color(rgb(theme::line()))
+                                    d.border_1().border_color(ui::control_border_color(&r_design))
                                 })
                                 .child(rows)
                                 .child(crate::scrollbar("settings-fonts", self.font_scroll.clone())),
@@ -698,7 +698,7 @@ impl Settings {
             .rounded(u(r_design.radii.card))
             .bg(rgb(theme::bg()))
             .when(r_design.edge_style != design::EdgeStyle::SolidFill, |d| {
-                d.border_1().border_color(rgb(theme::line()))
+                d.border_1().border_color(ui::control_border_color(&r_design))
             })
             .flex()
             .flex_wrap()
@@ -718,7 +718,7 @@ impl Settings {
                             .rounded(u(if r_design.radius_scale == 0.0 { 0. } else { 20. * r_design.radius_scale }))
                             .bg(rgb(theme::surface()))
                             .when(r_design.edge_style != design::EdgeStyle::SolidFill, |d| {
-                                d.border_1().border_color(rgb(theme::rule()))
+                                d.border_1().border_color(ui::control_border_color(&r_design))
                             })
                             .flex()
                             .items_center()
@@ -770,7 +770,7 @@ impl Settings {
                                             .rounded(u(r_design.radii.ctrl))
                                             .bg(rgb(theme::surface()))
                                             .when(r_design.edge_style != design::EdgeStyle::SolidFill, |d| {
-                                                d.border_1().border_color(rgb(theme::rule()))
+                                                d.border_1().border_color(ui::control_border_color(&r_design))
                                             })
                                             .flex()
                                             .items_center()
@@ -786,7 +786,7 @@ impl Settings {
                                             .rounded(u(r_design.radii.ctrl))
                                             .bg(rgb(theme::surface()))
                                             .when(r_design.edge_style != design::EdgeStyle::SolidFill, |d| {
-                                                d.border_1().border_color(rgb(theme::rule()))
+                                                d.border_1().border_color(ui::control_border_color(&r_design))
                                             })
                                             .flex()
                                             .items_center()
@@ -913,7 +913,7 @@ impl Settings {
                         .size(u(76.))
                         .rounded(u(if r_design.radius_scale == 0.0 { 0. } else { 16. * r_design.radius_scale }))
                         .when(r_design.edge_style != design::EdgeStyle::SolidFill, |d| {
-                            d.border_1().border_color(rgb(theme::line()))
+                            d.border_1().border_color(ui::control_border_color(&r_design))
                         })
                         .bg(rgb(theme::surface()))
                         .flex()

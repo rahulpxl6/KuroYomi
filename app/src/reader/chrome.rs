@@ -618,7 +618,7 @@ impl Reader {
                 .rounded(crate::u(r_opt.radii.badge))
                 .overflow_hidden()
                 .when(r_opt.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
-                    d.border_1().border_color(rgb(theme::line()))
+                    d.border_1().border_color(crate::ui::control_border_color(&r_opt))
                 })
                 .children(active_rects.into_iter().map(|z| {
                     let (lbl, col) = match z.action {

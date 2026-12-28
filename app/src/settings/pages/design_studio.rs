@@ -935,38 +935,66 @@ fn render_family_preview(
         }
         Family::Headers => {
             let title_sz = if variant == Variant::C { 11.5 } else { 14. };
+            let stacked = matches!(variant, Variant::B | Variant::D);
+            let show_rule = matches!(variant, Variant::A | Variant::D);
+            let show_pill = matches!(variant, Variant::A | Variant::D);
+            let title_el = div()
+                .flex_none()
+                .font_family(fonts::display())
+                .font_weight(FontWeight::EXTRA_BOLD)
+                .text_size(u(title_sz))
+                .text_color(rgb(pal.text))
+                .child("LIBRARY");
+            let sub_el = div()
+                .min_w_0()
+                .truncate()
+                .font_family(fonts::mono())
+                .text_size(u(7.5))
+                .text_color(rgb(if stacked || variant == Variant::A { pal.muted } else { pal.faint }))
+                .child("213 series");
+            let left = if stacked {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(u(1.))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(u(4.))
+                            .child(title_el)
+                            .when(show_pill, |d| {
+                                d.child(mini_pill("14", pal.wash, pal.accent_text, r.inline_count_pill_radius))
+                            }),
+                    )
+                    .child(sub_el)
+            } else {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_end()
+                    .gap(u(4.))
+                    .child(title_el)
+                    .when(show_pill, |d| {
+                        d.child(mini_pill("14", pal.wash, pal.accent_text, r.inline_count_pill_radius))
+                    })
+                    .child(sub_el)
+            };
             div()
                 .w_full()
                 .pb(u(4.))
-                .when(matches!(variant, Variant::A | Variant::D), |d| {
+                .when(show_rule, |d| {
                     d.border_b_1().border_color(rgb(pal.rule))
                 })
                 .flex()
                 .items_center()
                 .justify_between()
                 .gap(u(4.))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(u(1.))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .flex()
-                                .items_center()
-                                .gap(u(4.))
-                                .child(div().min_w_0().truncate().font_family(fonts::display()).font_weight(FontWeight::EXTRA_BOLD).text_size(u(title_sz)).text_color(rgb(pal.text)).child("LIBRARY"))
-                                .when(matches!(variant, Variant::A | Variant::D), |d| {
-                                    d.child(mini_pill("14", pal.wash, pal.accent_text, r.inline_count_pill_radius))
-                                }),
-                        )
-                        .when(matches!(variant, Variant::B | Variant::D), |d| {
-                            d.child(div().min_w_0().truncate().font_family(fonts::mono()).text_size(u(8.)).text_color(rgb(pal.muted)).child("213 series"))
-                        }),
-                )
+                .child(left)
                 .when(matches!(variant, Variant::C | Variant::D), |d| {
                     d.child(mini_pill("Update", pal.accent, theme::on(pal.accent), r.radii.btn))
                 })

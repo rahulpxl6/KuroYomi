@@ -1992,7 +1992,7 @@ impl Render for TextInput {
                 let r = crate::design::resolved();
                 let rad = match r.families.inputs {
                     crate::design::Variant::Current | crate::design::Variant::A => {
-                        if r.radius_scale == 0.0 { 0.0 } else { 10. }
+                        if r.radius_scale == 0.0 { 0.0 } else { 10. * r.radius_scale }
                     }
                     _ => r.radii.ctrl,
                 };
