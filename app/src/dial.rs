@@ -396,7 +396,7 @@ impl Dial {
             .with_animation(("dial-turn", self.moves), Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()), move |d, t| {
                 let at = from + (to - from) * t;
                 let start = first_row(at, n, max_rows);
-                let band = div().absolute().left(u(6.)).right(u(6.)).top(u((at - start) * ROW)).h(u(ROW)).rounded(u(8.)).bg(rgb(theme::hover()));
+                let band = div().absolute().left(u(6.)).right(u(6.)).top(u((at - start) * ROW)).h(u(ROW)).rounded(u(crate::design::resolved().radii.ctrl)).bg(rgb(theme::hover()));
                 d.when(n > 0, |d| d.child(band)).children(rows.iter().enumerate().filter(|(r, _)| *r as f32 > start - 1. && (*r as f32) < start + visible_rows as f32).map(|(r, (i, label))| {
                     let (top, size, alpha) = place(r as f32, at, n, max_rows);
                     let pick = pick.clone();
@@ -431,7 +431,7 @@ impl Dial {
                                 .gap(u(8.))
                                 .child(div().min_w_0().truncate().child(label.clone()))
                                 .when(*i == selected, |d| {
-                                    d.child(div().flex_none().size(u(5.)).rounded_full().bg(rgb(theme::accent())))
+                                    d.child(div().flex_none().size(u(5.)).rounded(u(crate::design::resolved().radii.pill)).bg(rgb(theme::accent())))
                                 }),
                         )
                 }))
@@ -443,7 +443,7 @@ impl Dial {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(u(6.))
+                .rounded(u(crate::design::resolved().radii.btn))
                 .when(enabled && interactive, |d| d.cursor_pointer().hover(|d| d.bg(rgb(theme::hover()))))
                 .child(
                     gpui::svg()

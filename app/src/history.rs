@@ -8,7 +8,7 @@ use crate::library::Resume;
 use crate::registry::Registry;
 use crate::segmented::Segmented;
 use crate::store::{Series, Store, ago, now_ms};
-use crate::{heading, theme, u};
+use crate::{theme, u};
 use gpui::{
     AnyElement, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement,
     ListAlignment, ListState, MouseButton, MouseDownEvent, ParentElement, Render,
@@ -69,7 +69,7 @@ fn selection_badge(picked: bool, overlay: bool) -> gpui::Div {
     div()
         .flex_none()
         .size(u(24.))
-        .rounded(u(12.))
+        .rounded(u(crate::design::resolved().radii.pill))
         .bg(if picked {
             rgb(theme::accent())
         } else if overlay {
@@ -1099,6 +1099,88 @@ impl Render for History {
         };
         let confirming = self.confirm_clear.is_some();
         let this = cx.entity();
+        let mut actions: Vec<AnyElement> = Vec::new();
+        if total > 0 {
+            actions.push(div().w(u(220.)).max_w_full().child(self.search.clone()).into_any_element());
+            actions.push(
+                self.view_mode
+                    .render("history-view-mode", cx.listener(|this, i: &usize, _, cx| {
+                        this.view_mode.pick(*i);
+                        this.selecting = false;
+                        this.use_events = *i == 1;
+                        this.built = None;
+                        this.list_layout = None;
+                        this.list.reset_with_uniform_height(0, u(80.));
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+            if !self.use_events {
+                actions.push(
+                    self.layout
+                        .render("history-layout", cx.listener(|this, i: &usize, _, cx| {
+                            this.layout.pick(*i);
+                            let (list_mode, pano_mode) = (*i == 2, *i == 1);
+                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| {
+                                p.history_list = list_mode;
+                                p.history_panorama = pano_mode;
+                            }));
+                            this.list_layout = None;
+                            this.list.reset_with_uniform_height(0, u(80.));
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                );
+            }
+            actions.push(
+                ui::action_button(
+                    "hist-select",
+                    if self.selecting { "Done" } else { "Select" },
+                    if self.selecting { ui::ButtonTone::AccentText } else { ui::ButtonTone::Secondary },
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.selected.clear();
+                    this.confirm_clear = None;
+                    this.selecting = !this.selecting;
+                    cx.notify();
+                }))
+                .into_any_element(),
+            );
+            if !self.selecting || !self.selected.is_empty() {
+                actions.push(
+                    crate::ui::confirm_button(
+                        "clear-history",
+                        if self.selecting { "Delete selected" } else { "Clear all" },
+                        "Click again",
+                        confirming,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if this.confirm_clear.take().is_some_and(|t| t.elapsed() <= CONFIRM_FOR) {
+                            if this.selecting { return this.delete_selection(cx) }
+                            if !this.store.update(cx, |s, cx| s.clear_history(cx)) {
+                                this.delete_error = true;
+                                cx.notify();
+                            }
+                        } else {
+                            let armed = Instant::now();
+                            this.confirm_clear = Some(armed);
+                            this.confirm_task = Some(cx.spawn(async move |this, cx| {
+                                cx.background_executor().timer(CONFIRM_FOR).await;
+                                let _ = this.update(cx, |this, cx| {
+                                    if this.confirm_clear == Some(armed) {
+                                        this.confirm_clear = None;
+                                        this.confirm_task = None;
+                                        cx.notify();
+                                    }
+                                });
+                            }));
+                            cx.notify();
+                        }
+                    }))
+                    .into_any_element(),
+                );
+            }
+        }
         div()
             .size_full()
             .flex()
@@ -1107,75 +1189,8 @@ impl Render for History {
                 div()
                     .px(u(PAD))
                     .pt(u(28.))
-                    .pb(u(12.))
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(u(10.))
-                    .child(div().flex_1().min_w(u(180.)).child(heading("History", note)))
-                    .when(total > 0, |d| {
-                        d.child(div().w(u(220.)).max_w_full().child(self.search.clone()))
-                            .child(self.view_mode.render("history-view-mode", cx.listener(|this, i: &usize, _, cx| {
-                                this.view_mode.pick(*i);
-                                this.selecting = false;
-                                this.use_events = *i == 1;
-                                this.built = None;
-                                this.list_layout = None;
-                                this.list.reset_with_uniform_height(0, u(80.));
-                                cx.notify();
-                            })))
-                            .when(!self.use_events, |d| {
-                                d.child(self.layout.render("history-layout", cx.listener(|this, i: &usize, _, cx| {
-                                    this.layout.pick(*i);
-                                    let (list_mode, pano_mode) = (*i == 2, *i == 1);
-                                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| {
-                                        p.history_list = list_mode;
-                                        p.history_panorama = pano_mode;
-                                    }));
-                                    this.list_layout = None;
-                                    this.list.reset_with_uniform_height(0, u(80.));
-                                    cx.notify();
-                                })))
-                            })
-                            .child(ui::action_button("hist-select", if self.selecting { "Done" } else { "Select" }, if self.selecting { ui::ButtonTone::AccentText } else { ui::ButtonTone::Secondary })
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.selected.clear();
-                                    this.confirm_clear = None;
-                                    this.selecting = !this.selecting;
-                                    cx.notify();
-                                })))
-                            .when(!self.selecting || !self.selected.is_empty(), |d| d.child(
-                                crate::ui::confirm_button(
-                                    "clear-history",
-                                    if self.selecting { "Delete selected" } else { "Clear all" },
-                                    "Click again",
-                                    confirming,
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if this.confirm_clear.take().is_some_and(|t| t.elapsed() <= CONFIRM_FOR) {
-                                        if this.selecting { return this.delete_selection(cx) }
-                                        if !this.store.update(cx, |s, cx| s.clear_history(cx)) {
-                                            this.delete_error = true;
-                                            cx.notify();
-                                        }
-                                    } else {
-                                        let armed = Instant::now();
-                                        this.confirm_clear = Some(armed);
-                                        this.confirm_task = Some(cx.spawn(async move |this, cx| {
-                                            cx.background_executor().timer(CONFIRM_FOR).await;
-                                            let _ = this.update(cx, |this, cx| {
-                                                if this.confirm_clear == Some(armed) {
-                                                    this.confirm_clear = None;
-                                                    this.confirm_task = None;
-                                                    cx.notify();
-                                                }
-                                            });
-                                        }));
-                                        cx.notify();
-                                    }
-                                })),
-                            ))
-                    }),
+                    .pb(u(10.))
+                    .child(ui::page_header_bar("History", None, Some(note.into()), actions)),
             )
             .when(total > 0, |d| d.child(self.tools(cx)))
             .when(undo_count > 0, |d| {

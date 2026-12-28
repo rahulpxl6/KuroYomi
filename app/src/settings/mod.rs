@@ -2,7 +2,7 @@ use crate::input::{InputEvent, TextInput};
 use crate::sidebar::{grip, ja};
 use crate::store::{Store, SyncStatus};
 use crate::ui::{self, ButtonTone};
-use crate::{fonts, heading, theme, u};
+use crate::{fonts, theme, u};
 use gpui::{
     Animation, AnimationExt, AnyElement, AppContext, Context, DragMoveEvent, Entity, EventEmitter,
     FontWeight, InteractiveElement, IntoElement, ParentElement, Render, SharedString, Stateful,
@@ -1228,6 +1228,14 @@ impl Settings {
         }
     }
 
+    pub fn breadcrumb_label(&self) -> String {
+        if self.page == SettingsPage::Appearance && self.design_studio_open {
+            "Settings · Design Studio".into()
+        } else {
+            format!("Settings · {}", self.page.title())
+        }
+    }
+
     pub fn open_page(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
         self.go_to(page, cx);
     }
@@ -2110,7 +2118,7 @@ impl Render for Settings {
                     .flex()
                     .flex_col()
                     .gap(u(12.))
-                    .child(heading("Settings", ""))
+                    .child(ui::page_header_bar("Settings", None, None, vec![]))
                     .child(
                         div()
                             .flex()
@@ -2336,60 +2344,42 @@ impl Render for Settings {
                 .flex()
                 .flex_col()
                 .gap(u(20.))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(u(4.))
-                        .child(ui::page_header(
-                            "Search results",
-                            if hit_count == 1 { "1 match".to_string() } else { format!("{hit_count} matches") },
-                        ))
-                        .child(div().text_size(u(13.5)).text_color(rgb(theme::muted())).child("Click any match to scroll straight to it, or use a mode pill to switch & jump.")),
-                )
+                .child(ui::page_header_bar(
+                    "Search results",
+                    Some((
+                        if hit_count == 1 { "1 match".into() } else { format!("{hit_count} matches").into() },
+                        ui::StatusTone::Accent,
+                    )),
+                    Some("Click any match to scroll straight to it, or use a mode pill to switch & jump.".into()),
+                    vec![],
+                ))
                 .child(body)
         } else if self.page == SettingsPage::Appearance && self.design_studio_open {
             let sections = self.page_design_studio(window, cx);
+            let back = ui::action_button_compact("design-back-appearance", "Back to Appearance", ButtonTone::Secondary)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.design_studio_open = false;
+                    this.reset_design_studio_transient(cx);
+                    this.highlight_row = None;
+                    this.highlight_task = None;
+                    this.pending_scroll.set(None);
+                    this.clear_confirms();
+                    this.scroll = Default::default();
+                    cx.notify();
+                }))
+                .into_any_element();
             div()
                 .w_full()
                 .max_w(u(980.))
                 .flex()
                 .flex_col()
                 .gap(u(22.))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(u(6.))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .justify_between()
-                                .gap(u(10.))
-                                .child(ui::page_header("Design Studio", "設計"))
-                                .child(
-                                    ui::action_button_compact("design-back-appearance", "Back to Appearance", ButtonTone::Secondary)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.design_studio_open = false;
-                                            this.reset_design_studio_transient(cx);
-                                            this.highlight_row = None;
-                                            this.highlight_task = None;
-                                            this.pending_scroll.set(None);
-                                            this.clear_confirms();
-                                            this.scroll = Default::default();
-                                            cx.notify();
-                                        })),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_size(u(13.5))
-                                .text_color(rgb(theme::muted()))
-                                .child("Pick a ready-made look or fine-tune live surfaces across KuroYomi — changes apply immediately."),
-                        ),
-                )
+                .child(ui::page_header_bar(
+                    "Design Studio",
+                    Some(("設計".into(), ui::StatusTone::Neutral)),
+                    Some("Pick a ready-made look or fine-tune live surfaces across KuroYomi — changes apply immediately.".into()),
+                    vec![back],
+                ))
                 .children(sections)
         } else {
             let pg = self.page;
@@ -2412,14 +2402,12 @@ impl Render for Settings {
                 .flex()
                 .flex_col()
                 .gap(u(26.))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(u(4.))
-                        .child(ui::page_header(pg.title(), pg.kanji()))
-                        .child(div().text_size(u(13.5)).text_color(rgb(theme::muted())).child(pg.description())),
-                )
+                .child(ui::page_header_bar(
+                    pg.title(),
+                    Some((pg.kanji().into(), ui::StatusTone::Neutral)),
+                    Some(pg.description().into()),
+                    vec![],
+                ))
                 .children(sections)
         };
 

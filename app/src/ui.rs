@@ -358,33 +358,57 @@ fn button_colors(tone: ButtonTone, r: &ResolvedDesign) -> (gpui::Rgba, gpui::Rgb
     }
 }
 
-/// Standard screen header: `BigShouldersDisplay` ALL-CAPS title with baseline-aligned mono note.
-pub fn page_header(title: &str, note: impl Into<SharedString>) -> Div {
-    let r = design::resolved();
-    let note = note.into();
-    if matches!(r.families.headers, Variant::B | Variant::D) {
-        return div()
+/// Full-width `#4` header bar honoring all 5 `Headers` variants:
+/// - `Current`: 28px ALL-CAPS + inline mono note (no bottom rule)
+/// - `A`: 28px + bottom rule + inline note & count pill
+/// - `B`: 28px + stacked subtitle (no bottom rule)
+/// - `C`: 22px compact inline header (no bottom rule)
+/// - `D`: 28px + stacked subtitle + inline right actions + count pill + bottom rule
+pub fn page_header_bar(
+    title: &str,
+    pill_badge: Option<(SharedString, StatusTone)>,
+    subtitle: Option<SharedString>,
+    actions: Vec<AnyElement>,
+) -> Div {
+    page_header_bar_with(&design::resolved(), title, pill_badge, subtitle, actions)
+}
+
+pub fn page_header_bar_with(
+    r: &ResolvedDesign,
+    title: &str,
+    pill_badge: Option<(SharedString, StatusTone)>,
+    subtitle: Option<SharedString>,
+    actions: Vec<AnyElement>,
+) -> Div {
+    let v = r.families.headers;
+    let show_rule = matches!(v, Variant::A | Variant::D);
+    let stacked = matches!(v, Variant::B | Variant::D);
+    let compact = v == Variant::C;
+    let sub = subtitle.filter(|s| !s.is_empty());
+    let title_el = div()
+        .flex_none()
+        .font_family(fonts::display())
+        .font_weight(FontWeight::EXTRA_BOLD)
+        .text_size(u(if compact { 22. } else { 28. }))
+        .line_height(u(if compact { 24. } else { 30. }))
+        .child(title.to_uppercase());
+    let left = if stacked {
+        div()
+            .flex_1()
+            .min_w(u(120.))
             .flex()
             .flex_col()
-            .gap(u(2.))
-            .min_w_0()
+            .gap(u(3.))
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(u(10.))
-                    .min_w_0()
-                    .child(
-                        div()
-                            .flex_none()
-                            .font_family(fonts::display())
-                            .font_weight(FontWeight::EXTRA_BOLD)
-                            .text_size(u(28.))
-                            .line_height(u(30.))
-                            .child(title.to_uppercase()),
-                    ),
+                    .child(title_el)
+                    .when_some(pill_badge, |d, (label, tone)| d.child(status_pill(label, tone))),
             )
-            .when(!note.is_empty(), |d| {
+            .when_some(sub, |d, s| {
                 d.child(
                     div()
                         .min_w_0()
@@ -392,90 +416,45 @@ pub fn page_header(title: &str, note: impl Into<SharedString>) -> Div {
                         .font_family(fonts::mono())
                         .text_size(u(12.))
                         .text_color(rgb(theme::muted()))
-                        .child(note),
+                        .child(s),
                 )
-            });
-    }
-    div()
-        .flex()
-        .items_end()
-        .gap_4()
-        .min_w_0()
-        .child(
-            div()
-                .flex_none()
-                .font_family(fonts::display())
-                .font_weight(FontWeight::EXTRA_BOLD)
-                .text_size(u(28.))
-                .child(title.to_uppercase()),
-        )
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .pb(u(5.))
-                .font_family(fonts::mono())
-                .text_size(u(13.))
-                .text_color(rgb(theme::faint()))
-                .child(note),
-        )
-}
-
-/// Full-width `#4 D` header bar with optional accent-wash count pill, stacked subtitle, right actions, and hairline.
-pub fn page_header_bar(
-    title: &str,
-    pill_badge: Option<(SharedString, StatusTone)>,
-    subtitle: Option<SharedString>,
-    actions: Vec<AnyElement>,
-) -> Div {
-    let r = design::resolved();
-    let show_rule = matches!(r.families.headers, Variant::A | Variant::D);
+            })
+    } else {
+        div()
+            .flex_1()
+            .min_w(u(120.))
+            .flex()
+            .flex_wrap()
+            .items_end()
+            .gap(u(if compact { 8. } else { 12. }))
+            .child(title_el)
+            .when_some(pill_badge, |d, (label, tone)| {
+                d.child(div().pb(u(if compact { 1. } else { 4. })).child(status_pill(label, tone)))
+            })
+            .when_some(sub, |d, s| {
+                d.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .pb(u(if compact { 1. } else { 5. }))
+                        .font_family(fonts::mono())
+                        .text_size(u(if compact { 11.5 } else { 12.5 }))
+                        .text_color(rgb(if v == Variant::A { theme::muted() } else { theme::faint() }))
+                        .child(s),
+                )
+            })
+    };
     div()
         .w_full()
         .min_w_0()
-        .pb(u(if show_rule { 12. } else { 4. }))
+        .pb(u(if show_rule { 12. } else if compact { 2. } else { 4. }))
         .when(show_rule, |d| d.border_b_1().border_color(rgb(theme::rule())))
         .flex()
         .flex_wrap()
         .items_center()
         .justify_between()
-        .gap(u(12.))
-        .child(
-            div()
-                .flex_1()
-                .min_w(u(180.))
-                .flex()
-                .flex_col()
-                .gap(u(3.))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(u(10.))
-                        .child(
-                            div()
-                                .flex_none()
-                                .font_family(fonts::display())
-                                .font_weight(FontWeight::EXTRA_BOLD)
-                                .text_size(u(if r.families.headers == Variant::C { 22. } else { 28. }))
-                                .line_height(u(if r.families.headers == Variant::C { 24. } else { 30. }))
-                                .child(title.to_uppercase()),
-                        )
-                        .when_some(pill_badge, |d, (label, tone)| d.child(status_pill(label, tone))),
-                )
-                .when_some(subtitle.filter(|s| !s.is_empty()), |d, sub| {
-                    d.child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .font_family(fonts::mono())
-                            .text_size(u(12.))
-                            .text_color(rgb(theme::muted()))
-                            .child(sub),
-                    )
-                }),
-        )
+        .gap(u(if compact { 8. } else { 12. }))
+        .child(left)
         .when(!actions.is_empty(), |d| {
             d.child(
                 div()
@@ -2183,6 +2162,13 @@ mod tests {
 
         // Smoke-build every composite helper (also verifies `NaN` safety on `progress_bar` & all KPI variants).
         let _ = page_header_bar("Library", Some(("12 unread".into(), StatusTone::Accent)), Some("213 series".into()), vec![]);
+        for v in Variant::ALL {
+            let mut sp = DesignSpec::default();
+            sp.families.headers = v;
+            let res = sp.resolve();
+            let _ = page_header_bar_with(&res, "Updates", Some(("Today 3".into(), StatusTone::Accent)), Some("3 new".into()), vec![]);
+        }
+        let _ = section_label("Section", Some(4));
         let _ = progress_bar(f32::NAN, theme::accent());
         let _ = progress_bar(f32::INFINITY, theme::accent());
         let _ = apply_row_rail(div().id("t-rail"), RowRail::Failed, &def);

@@ -7,7 +7,7 @@ use crate::covers::{Covers, Fetch, Folder, earliest_chapter, local_key};
 use crate::images::ImageCache;
 use crate::input::{InputEvent, TextInput, ime_hook};
 use crate::store::{ChapterProgress, Store, default_visible, now_ms, scanlator_counts, visible_chapters};
-use crate::{Source, heading, pill, theme};
+use crate::{Source, pill, theme};
 use gpui::{
     Animation, AnimationExt, AnyElement, App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle, FontWeight, InteractiveElement,
     IntoElement, KeyDownEvent, ListAlignment, ListState, ObjectFit, ParentElement, Point, Render, ScrollHandle, SharedString,
@@ -1160,7 +1160,7 @@ impl MangaView {
                     img(plain).size(u(28.)).rounded(u(r_tr.radii.ctrl)).into_any_element()
                 })
                 .child(colour)
-                .when(linked, |d| d.child(div().absolute().bottom(u(-3.)).right(u(-3.)).size(u(10.)).rounded(u(5.)).border_2().border_color(rgb(theme::panel_bg())).bg(rgb(self.accent_color(cx)))))
+                .when(linked, |d| d.child(div().absolute().bottom(u(-3.)).right(u(-3.)).size(u(10.)).rounded(u(r_tr.radii.pill)).border_2().border_color(rgb(theme::panel_bg())).bg(rgb(self.accent_color(cx)))))
                 .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone().into())).into())
                 .on_click(move |_, _, cx| cx.open_url(&url))
         }))
@@ -1207,7 +1207,7 @@ impl MangaView {
                 .flex()
                 .items_center()
                 .gap(u(10.))
-                .rounded(u(6.))
+                .rounded(u(r_cat.radii.btn))
                 .cursor_pointer()
                 .hover(|s| s.bg(rgb(theme::hover())))
                 .child(crate::ui::checkbox(on, crate::ui::ControlState::Normal))
@@ -1315,7 +1315,7 @@ impl MangaView {
                     .flex()
                     .justify_between()
                     .gap(u(12.))
-                    .rounded(u(6.))
+                    .rounded(u(crate::design::resolved().radii.btn))
                     .text_size(u(13.))
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(theme::hover())))
@@ -1416,7 +1416,7 @@ impl MangaView {
                         .flex()
                         .justify_between()
                         .gap(u(12.))
-                        .rounded(u(6.))
+                        .rounded(u(crate::design::resolved().radii.btn))
                         .text_size(u(13.))
                         .when(armed, |d| {
                             d.bg(rgb(danger_fill))
@@ -1628,7 +1628,7 @@ impl MangaView {
         let bookmarked = self.bookmarks.contains(&self.url_of(i));
         let older = self.visible.len().saturating_sub(i + 1);
         let item = |id: &'static str, label: String| {
-            div().id(id).px(u(12.)).py(u(7.)).rounded(u(6.)).text_size(u(13.)).cursor_pointer().hover(|s| s.bg(rgb(theme::hover()))).child(label)
+            div().id(id).px(u(12.)).py(u(7.)).rounded(u(crate::design::resolved().radii.btn)).text_size(u(13.)).cursor_pointer().hover(|s| s.bg(rgb(theme::hover()))).child(label)
         };
         let menu = div()
             .id("chapter-actions")
@@ -1783,7 +1783,7 @@ impl MangaView {
                     div()
                         .id(id)
                         .size(u(24.))
-                        .rounded(u(6.))
+                        .rounded(u(crate::design::resolved().radii.btn))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -1842,7 +1842,7 @@ impl MangaView {
                                             .flex()
                                             .items_center()
                                             .gap(u(6.))
-                                            .when(!read, |d| d.child(div().flex_none().size(u(6.)).rounded_full().bg(rgb(accent))))
+                                            .when(!read, |d| d.child(div().flex_none().size(u(6.)).rounded(u(r_design.radii.pill)).bg(rgb(accent))))
                                             .when(bookmarked, |d| d.child(gpui::svg().path("icons/bookmark.svg").flex_none().size(u(12.)).text_color(rgb(accent))))
                                             .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).text_color(rgb(if dl_failed { theme::danger_text() } else if read { theme::faint() } else { theme::text() })).child(name)),
                                     )
@@ -1925,7 +1925,7 @@ impl MangaView {
                                     .flex_none()
                                     .w(u(24.))
                                     .h(u(24.))
-                                    .rounded(u(6.))
+                                    .rounded(u(r_design.radii.btn))
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -2112,13 +2112,22 @@ impl MangaView {
                     .flex_col()
                     .gap(u(10.))
                     .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .child(div().flex_1().min_w_0().child(heading("Chapters", note)))
-                            .child(div().flex().items_center().gap(u(6.)).children(download).children(select_btn).child(sort)),
+                        crate::ui::page_header_bar(
+                            "Chapters",
+                            Some((self.visible.len().to_string().into(), crate::ui::StatusTone::Neutral)),
+                            Some(note.into()).filter(|s: &SharedString| !s.is_empty()),
+                            {
+                                let mut actions = Vec::new();
+                                if let Some(el) = download {
+                                    actions.push(el.into_any_element());
+                                }
+                                if let Some(el) = select_btn {
+                                    actions.push(el.into_any_element());
+                                }
+                                actions.push(sort.into_any_element());
+                                actions
+                            },
+                        ),
                     )
                     .child(div().w_full().flex().items_center().gap(u(8.)).child(div().flex_1().min_w_0().child(self.search.clone())).children(picker))
                     .child(filter_chips),
@@ -2221,7 +2230,7 @@ impl MangaView {
                         .id("sc-clear")
                         .px(u(6.))
                         .py(u(2.))
-                        .rounded(u(5.))
+                        .rounded(u(crate::design::resolved().radii.btn))
                         .text_size(u(11.))
                         .text_color(rgb(theme::accent_text()))
                         .cursor_pointer()
@@ -2375,7 +2384,7 @@ impl MangaView {
                         .top(px(y))
                         .w(px(cw))
                         .h(px(ch))
-                        .child(img(image.clone()).size_full().rounded(px(lerp(4., 10., open))).object_fit(ObjectFit::Cover)),
+                        .child(img(image.clone()).size_full().rounded(px(lerp(4., 10., open) * crate::design::resolved().radius_scale)).object_fit(ObjectFit::Cover)),
                 )
             });
         Some(gpui::deferred(gpui::anchored().position(point(px(0.), px(0.))).child(overlay)).with_priority(4).into_any_element())
@@ -3029,7 +3038,7 @@ fn ink(logo: &'static str, fill: f32) -> impl IntoElement {
         let side = SIZE - 2. * depth;
         [(0., 0., SIZE, depth), (0., SIZE - depth, SIZE, depth), (0., depth, depth, side), (SIZE - depth, depth, depth, side)].map(|(x, y, w, h)| {
             // Each strip is a window onto the whole logo, so the strips line up
-            div().absolute().left(u(x)).top(u(y)).w(u(w)).h(u(h.max(0.))).overflow_hidden().opacity(strength).child(img(logo).absolute().left(u(-x)).top(u(-y)).size(u(SIZE)).rounded(u(8.)))
+            div().absolute().left(u(x)).top(u(y)).w(u(w)).h(u(h.max(0.))).overflow_hidden().opacity(strength).child(img(logo).absolute().left(u(-x)).top(u(-y)).size(u(SIZE)).rounded(u(crate::design::resolved().radii.ctrl)))
         })
     };
     let depth = fill * SIZE / 2.;
@@ -3381,8 +3390,8 @@ impl Render for MangaView {
                                             .child(div().text_size(u(13.)).font_weight(FontWeight::MEDIUM).truncate().child(ttl))
                                             .child(mono(div()).text_size(u(11.)).text_color(rgb(theme::faint())).child(format!("{src_name} · {ch_n} ch"))),
                                     )
-                                    .when(is_match && !armed, |d| d.child(crate::ui::badge_count("Match", true)))
-                                    .when(armed, |d| d.child(crate::ui::badge_count("Click to merge", true)))
+                                    .when(is_match && !armed, |d| d.child(crate::ui::status_pill("Match", crate::ui::StatusTone::Accent)))
+                                    .when(armed, |d| d.child(crate::ui::status_pill("Click to merge", crate::ui::StatusTone::Accent)))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if this.merge_confirm.as_ref() != Some(&key) {
                                             this.arm_merge_confirm(key.clone(), cx);
@@ -3416,11 +3425,11 @@ impl Render for MangaView {
                     .min_h_0()
                     .pb(u(if self.select_mode && !top_strip { 76. } else { 24. }))
                     .child(list(self.list.clone(), move |ix, _, cx| this.update(cx, |this, cx| this.item(ix, cx))).size_full())
-                    .child(crate::scrollbar::tinted("manga-chapters", self.list.clone(), if self.store.read(cx).prefs().adaptive_accent {
-                        self.accent_color(cx)
+                    .child(if self.store.read(cx).prefs().adaptive_accent {
+                        crate::scrollbar::tinted("manga-chapters", self.list.clone(), self.accent_color(cx)).into_any_element()
                     } else {
-                        theme::faint()
-                    }))
+                        crate::scrollbar::scrollbar("manga-chapters", self.list.clone()).into_any_element()
+                    })
                     .children(bot_bulk),
             )
             .children(menu)

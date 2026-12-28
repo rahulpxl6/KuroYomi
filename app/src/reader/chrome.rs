@@ -105,7 +105,7 @@ impl Reader {
             0.
         };
         let dot_at = |frac: f32, size: f32, color: u32| {
-            let d = div().absolute().size(crate::u(size)).rounded_full().bg(rgb(color));
+            let d = div().absolute().size(crate::u(size)).rounded(crate::u(crate::design::resolved().radii.pill)).bg(rgb(color));
             let half = crate::u(-size / 2.);
             if vertical { d.top(at_frac(frac)).mt(half).left(relative(0.5)).ml(half) } else { d.left(at_frac(frac)).ml(half).top(relative(0.5)).mt(half) }
         };
@@ -852,7 +852,7 @@ impl Reader {
                                         .id(("reader-ch-dl", i))
                                         .flex_none()
                                         .size(crate::u(24.))
-                                        .rounded_full()
+                                        .rounded(crate::u(crate::design::resolved().radii.pill))
                                         .flex()
                                         .items_center()
                                         .justify_center()

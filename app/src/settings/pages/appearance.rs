@@ -91,10 +91,10 @@ impl Settings {
                                         .flex()
                                         .flex_col()
                                         .gap(u(6.))
-                                        .child(div().h(u(5.)).w(u(12.)).rounded(u(2.5)).bg(rgb(t.accent)))
-                                        .child(div().h(u(4.)).w_full().rounded(u(2.)).bg(rgb(t.line)))
-                                        .child(div().h(u(4.)).w(u(13.)).rounded(u(2.)).bg(rgb(t.border)))
-                                        .child(div().h(u(4.)).w(u(11.)).rounded(u(2.)).bg(rgb(t.border))),
+                                        .child(div().h(u(5.)).w(u(12.)).rounded(u(if r_design.radius_scale == 0.0 { 0. } else { 2.5 * r_design.radius_scale })).bg(rgb(t.accent)))
+                                        .child(div().h(u(4.)).w_full().rounded(u(if r_design.radius_scale == 0.0 { 0. } else { 2. * r_design.radius_scale })).bg(rgb(t.line)))
+                                        .child(div().h(u(4.)).w(u(13.)).rounded(u(if r_design.radius_scale == 0.0 { 0. } else { 2. * r_design.radius_scale })).bg(rgb(t.border)))
+                                        .child(div().h(u(4.)).w(u(11.)).rounded(u(if r_design.radius_scale == 0.0 { 0. } else { 2. * r_design.radius_scale })).bg(rgb(t.border))),
                                 )
                                 .child(
                                     div()
@@ -110,17 +110,17 @@ impl Settings {
                                                 .items_center()
                                                 .justify_between()
                                                 .gap(u(6.))
-                                                .child(div().h(u(6.)).w(u(48.)).rounded(u(3.)).bg(rgb(t.accent)))
-                                                .child(div().h(u(5.)).w(u(22.)).rounded(u(2.5)).bg(rgb(t.line))),
+                                                .child(div().h(u(6.)).w(u(48.)).rounded(u(if r_design.radius_scale == 0.0 { 0. } else { 3. * r_design.radius_scale })).bg(rgb(t.accent)))
+                                                .child(div().h(u(5.)).w(u(22.)).rounded(u(if r_design.radius_scale == 0.0 { 0. } else { 2.5 * r_design.radius_scale })).bg(rgb(t.line))),
                                         )
                                         .child(
                                             div()
                                                 .flex_1()
                                                 .flex()
                                                 .gap(u(5.))
-                                                .child(div().h_full().flex_1().rounded(u(4.)).bg(rgb(t.surface)).border_1().border_color(rgb(t.border)))
-                                                .child(div().h_full().flex_1().rounded(u(4.)).bg(rgb(t.surface)).border_1().border_color(rgb(t.border)))
-                                                .child(div().h_full().flex_1().rounded(u(4.)).bg(rgb(t.surface)).border_1().border_color(rgb(t.border))),
+                                                .child(div().h_full().flex_1().rounded(u(if r_design.radius_scale == 0.0 { 0. } else { 4. * r_design.radius_scale })).bg(rgb(t.surface)).border_1().border_color(rgb(t.border)))
+                                                .child(div().h_full().flex_1().rounded(u(if r_design.radius_scale == 0.0 { 0. } else { 4. * r_design.radius_scale })).bg(rgb(t.surface)).border_1().border_color(rgb(t.border)))
+                                                .child(div().h_full().flex_1().rounded(u(if r_design.radius_scale == 0.0 { 0. } else { 4. * r_design.radius_scale })).bg(rgb(t.surface)).border_1().border_color(rgb(t.border))),
                                         ),
                                 ),
                         )
@@ -182,7 +182,7 @@ impl Settings {
                     .cursor_pointer()
                     .tooltip(move |_, cx| cx.new(|_| crate::Tip(name_tip.clone())).into())
                     .on_click(cx.listener(move |this, _, _, cx| this.apply_theme(&id, &cur_accent, cx)))
-                    .child(div().size(u(10.)).rounded_full().bg(rgb(t.accent)))
+                    .child(div().size(u(10.)).rounded(u(r_design.radii.pill)).bg(rgb(t.accent)))
                     .child(div().min_w_0().max_w(u(180.)).truncate().text_size(u(12.5)).text_color(rgb(t.text)).child(t.name))
                     .child(
                         div()
@@ -293,7 +293,7 @@ impl Settings {
                 .h(u(30.))
                 .px(u(11.))
                 .gap(u(7.))
-                .child(div().size(u(10.)).rounded_full().bg(rgb(swatch)))
+                .child(div().size(u(10.)).rounded(u(r_design.radii.pill)).bg(rgb(swatch)))
                 .child(name)
                 .on_click(cx.listener(move |this, _, _, cx| this.apply_theme(&cur_theme, id, cx)))
             }))

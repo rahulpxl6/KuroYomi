@@ -222,10 +222,6 @@ fn load_fonts(cx: &App) {
     }
 }
 
-pub fn heading(title: &str, note: impl Into<SharedString>) -> impl IntoElement {
-    ui::page_header(title, note)
-}
-
 pub fn pill(id: &'static str, label: impl Into<SharedString>, primary: bool) -> gpui::Stateful<gpui::Div> {
     ui::pill(id, label, primary)
 }
@@ -254,7 +250,7 @@ pub(crate) fn remove_history_button(
         .justify_center()
         .cursor_pointer()
         // Over a cover it needs its own backing to show on bright art
-        .when(overlay, |d| d.absolute().top(u(6.)).right(u(6.)).size(u(26.)).rounded(u(13.)).bg(theme::with_alpha(theme::bg(), 0xC8)).hover(|s| s.bg(rgb(theme::bg()))))
+        .when(overlay, |d| d.absolute().top(u(6.)).right(u(6.)).size(u(26.)).rounded(u(design::resolved().radii.pill)).bg(theme::with_alpha(theme::bg(), 0xC8)).hover(|s| s.bg(rgb(theme::bg()))))
         .invisible()
         .group_hover(group, |s| s.visible())
         .tooltip(|_, cx| cx.new(|_| Tip("Remove from history".into())).into())
@@ -2025,6 +2021,61 @@ impl Root {
             BrowseSub::Sources | BrowseSub::Migrate => self.sources_view.clone().into_any_element(),
             BrowseSub::Extensions => self.catalog.clone().map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element()),
         };
+        let mut actions = vec![
+            self.browse_tabs
+                .render("browse-hub-tabs", cx.listener(|this, i: &usize, window, cx| {
+                    this.browse_tabs.pick(*i);
+                    this.browse_in_source = false;
+                    let sub = [BrowseSub::Sources, BrowseSub::Extensions, BrowseSub::Migrate][*i];
+                    this.browse_sub = sub;
+                    this.sources_view.update(cx, |s, cx| s.set_migrate_mode(sub == BrowseSub::Migrate, cx));
+                    if sub == BrowseSub::Extensions {
+                        this.show(Tab::Extensions, window, cx);
+                    } else {
+                        cx.notify();
+                    }
+                }))
+                .into_any_element(),
+        ];
+        if ext_updates > 0 && self.browse_sub != BrowseSub::Extensions {
+            actions.push(
+                div()
+                    .id("browse-ext-updates")
+                    .cursor_pointer()
+                    .tooltip(|_, cx| cx.new(|_| Tip("Open Extensions to update".into())).into())
+                    .child(ui::status_pill(
+                        format!("{ext_updates} ext {}", if ext_updates == 1 { "update" } else { "updates" }),
+                        ui::StatusTone::Accent,
+                    ))
+                    .on_click(cx.listener(|this, _, window, cx| this.show(Tab::Extensions, window, cx)))
+                    .into_any_element(),
+            );
+        }
+        let d_spec = design::resolved();
+        actions.push(
+            ui::apply_overlay_rim_stateful(
+                div()
+                    .id("browse-global-search")
+                    .max_w_full()
+                    .h(u(ui::CTRL_H))
+                    .px(u(14.))
+                    .rounded(u(d_spec.radii.ctrl))
+                    .bg(rgb(theme::surface()))
+                    .flex()
+                    .items_center()
+                    .gap(u(8.))
+                    .cursor_pointer()
+                    .text_size(u(13.))
+                    .text_color(rgb(theme::muted()))
+                    .hover(|s| s.bg(rgb(theme::hover())).text_color(rgb(theme::text())))
+                    .child(search_icon())
+                    .child(div().min_w_0().truncate().child("Search all sources…"))
+                    .child(ui::kbd(ui::shortcut_label(&[ui::ShortcutMod::CmdOrCtrl, ui::ShortcutMod::Shift], "F")))
+                    .on_click(cx.listener(|this, _, window, cx| this.show(Tab::Search, window, cx))),
+                &d_spec,
+            )
+            .into_any_element(),
+        );
         div()
             .size_full()
             .flex()
@@ -2034,65 +2085,7 @@ impl Root {
                     .flex_none()
                     .px(u(ui::PAGE_PAD))
                     .pt(u(ui::TOP_PAD))
-                    .pb(u(12.))
-                    .border_b_1()
-                    .border_color(rgb(theme::rule()))
-                    .flex()
-                    .flex_wrap()
-                    .items_end()
-                    .gap(u(14.))
-                    .child(div().flex_1().min_w(u(180.)).child(heading("Browse", note)))
-                    .child(
-                        self.browse_tabs.render("browse-hub-tabs", cx.listener(|this, i: &usize, window, cx| {
-                            this.browse_tabs.pick(*i);
-                            this.browse_in_source = false;
-                            let sub = [BrowseSub::Sources, BrowseSub::Extensions, BrowseSub::Migrate][*i];
-                            this.browse_sub = sub;
-                            this.sources_view.update(cx, |s, cx| s.set_migrate_mode(sub == BrowseSub::Migrate, cx));
-                            if sub == BrowseSub::Extensions {
-                                this.show(Tab::Extensions, window, cx);
-                            } else {
-                                cx.notify();
-                            }
-                        })),
-                    )
-                    .when(ext_updates > 0 && self.browse_sub != BrowseSub::Extensions, |d| {
-                        d.child(
-                            div()
-                                .id("browse-ext-updates")
-                                .cursor_pointer()
-                                .tooltip(|_, cx| cx.new(|_| Tip("Open Extensions to update".into())).into())
-                                .child(ui::status_pill(
-                                    format!("{ext_updates} ext {}", if ext_updates == 1 { "update" } else { "updates" }),
-                                    ui::StatusTone::Accent,
-                                ))
-                                .on_click(cx.listener(|this, _, window, cx| this.show(Tab::Extensions, window, cx))),
-                        )
-                    })
-                    .child({
-                        let d_spec = design::resolved();
-                        ui::apply_overlay_rim_stateful(
-                            div()
-                                .id("browse-global-search")
-                                .max_w_full()
-                                .h(u(ui::CTRL_H))
-                                .px(u(14.))
-                                .rounded(u(d_spec.radii.ctrl))
-                                .bg(rgb(theme::surface()))
-                                .flex()
-                                .items_center()
-                                .gap(u(8.))
-                                .cursor_pointer()
-                                .text_size(u(13.))
-                                .text_color(rgb(theme::muted()))
-                                .hover(|s| s.bg(rgb(theme::hover())).text_color(rgb(theme::text())))
-                                .child(search_icon())
-                                .child(div().min_w_0().truncate().child("Search all sources…"))
-                                .child(ui::kbd(ui::shortcut_label(&[ui::ShortcutMod::CmdOrCtrl, ui::ShortcutMod::Shift], "F")))
-                                .on_click(cx.listener(|this, _, window, cx| this.show(Tab::Search, window, cx))),
-                            &d_spec,
-                        )
-                    }),
+                    .child(ui::page_header_bar("Browse", None, Some(note.into()), actions)),
             )
             .child(div().flex_1().min_h_0().child(body))
             .into_any_element()
@@ -2110,6 +2103,13 @@ impl Root {
             DownloadsSub::Queue => downloads::get(cx).into_any_element(),
             DownloadsSub::Downloaded => self.saved.clone().map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element()),
         };
+        let tabs = self
+            .downloads_tabs
+            .render("downloads-hub-tabs", cx.listener(|this, i: &usize, window, cx| {
+                this.downloads_tabs.pick(*i);
+                this.show(if *i == 0 { Tab::Downloads } else { Tab::Saved }, window, cx);
+            }))
+            .into_any_element();
         div()
             .size_full()
             .flex()
@@ -2119,20 +2119,12 @@ impl Root {
                     .flex_none()
                     .px(u(ui::PAGE_PAD))
                     .pt(u(ui::TOP_PAD))
-                    .pb(u(12.))
-                    .border_b_1()
-                    .border_color(rgb(theme::rule()))
-                    .flex()
-                    .flex_wrap()
-                    .items_end()
-                    .gap(u(14.))
-                    .child(div().flex_1().min_w(u(180.)).child(heading("Downloads", note)))
-                    .child(
-                        self.downloads_tabs.render("downloads-hub-tabs", cx.listener(|this, i: &usize, window, cx| {
-                            this.downloads_tabs.pick(*i);
-                            this.show(if *i == 0 { Tab::Downloads } else { Tab::Saved }, window, cx);
-                        })),
-                    ),
+                    .child(ui::page_header_bar(
+                        "Downloads",
+                        (failed > 0).then(|| (format!("{failed} failed").into(), ui::StatusTone::Danger)),
+                        Some(note.into()),
+                        vec![tabs],
+                    )),
             )
             .child(div().flex_1().min_h_0().child(body))
             .into_any_element()
@@ -2165,13 +2157,32 @@ impl Render for Root {
         set_scale_factor(window.scale_factor());
         app_icon::drain_dropped_images(window, cx);
         drain_pending_image_drops(window, cx);
-        let title = self
-            .reader
-            .as_ref()
-            .map(|(r, _)| r.read(cx).window_title())
-            .or_else(|| Some(self.tab.label().to_string()));
+        let title = if let Some((r, _)) = self.reader.as_ref() {
+            r.read(cx).window_title()
+        } else {
+            match self.tab {
+                Tab::Library | Tab::Updates => self.library.read(cx).breadcrumb_label(cx),
+                Tab::Downloads => "Downloads · Queue".into(),
+                Tab::Saved => "Downloads · Offline".into(),
+                Tab::Browse if self.browse_in_source => self
+                    .browse
+                    .read(cx)
+                    .source_name()
+                    .map(|n| format!("Browse · {n}"))
+                    .unwrap_or_else(|| "Browse · Sources".into()),
+                Tab::Browse if self.browse_sub == BrowseSub::Migrate => "Browse · Migrate".into(),
+                Tab::Browse => "Browse · Sources".into(),
+                Tab::Extensions => "Browse · Extensions".into(),
+                Tab::Settings => self
+                    .settings
+                    .as_ref()
+                    .map(|s| s.read(cx).breadcrumb_label())
+                    .unwrap_or_else(|| "Settings".into()),
+                other => other.label().to_string(),
+            }
+        };
         let page = self.page(window, cx);
-        titlebar::wrap_with_title(page, title.as_deref(), window)
+        titlebar::wrap_with_title(page, Some(title.as_str()), window)
     }
 }
 

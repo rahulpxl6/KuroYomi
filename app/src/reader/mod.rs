@@ -419,7 +419,7 @@ impl Reader {
         let manga = self.manga["title"].as_str().unwrap_or_default().trim();
         let chapter = self.chapters.get(self.chapter).and_then(|c| c["name"].as_str()).unwrap_or_default().trim();
         match (manga.is_empty(), chapter.is_empty()) {
-            (false, false) => format!("{manga} — {chapter}"),
+            (false, false) => format!("{manga} · {chapter}"),
             (false, true) => manga.to_string(),
             (true, false) => chapter.to_string(),
             (true, true) => String::new(),

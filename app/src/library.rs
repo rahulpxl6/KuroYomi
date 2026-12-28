@@ -12,7 +12,7 @@ use crate::input::{InputEvent, TextInput};
 use crate::registry::Registry;
 use crate::segmented::Segmented;
 use crate::store::{Series, Store, ago, now_ms};
-use crate::{heading, pill, theme, u};
+use crate::{pill, theme, u};
 use gpui::{
     Animation, AnimationExt, AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, EventEmitter,
     FontWeight, InteractiveElement, IntoElement, ListAlignment, ListState, MouseButton, MouseDownEvent,
@@ -571,7 +571,7 @@ pub(crate) fn shelf_arrow(
             div()
                 .id(id)
                 .size(u(28.))
-                .rounded_full()
+                .rounded(u(crate::design::resolved().radii.pill))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -788,6 +788,40 @@ impl Library {
 
     pub fn new_total(&self) -> usize {
         self.library_new_total
+    }
+
+    /// Contextual breadcrumb for the window titlebar (`#02 D`).
+    pub fn breadcrumb_label(&self, cx: &App) -> String {
+        if self.updates_page {
+            return if self.today_count > 0 {
+                format!("Updates · {} today", self.today_count)
+            } else {
+                "Updates".into()
+            };
+        }
+        if let Some(cid) = self.category
+            && let Some(cat) = self.shelves.iter().find(|c| c.id == cid)
+        {
+            return format!("Library · {}", cat.name);
+        }
+        if let Some(did) = self.dynamic_cat
+            && let Some(cat) = self.store.read(cx).prefs().library_options.dynamic_categories.iter().find(|c| c.id == did)
+        {
+            return format!("Library · {}", cat.name);
+        }
+        if !self.group_key.is_empty() {
+            let label = if self.group == Group::Sources {
+                self.series[..self.library_len]
+                    .iter()
+                    .find(|s| s.source == self.group_key)
+                    .map(|s| s.source_name.as_str())
+                    .unwrap_or(self.group_key.as_str())
+            } else {
+                self.group_key.as_str()
+            };
+            return format!("Library · {label}");
+        }
+        "Library · All".into()
     }
 
     fn key_of(&self, i: usize) -> (String, String) {
@@ -1251,7 +1285,7 @@ impl Library {
                         .id("upd-full")
                         .px(u(10.))
                         .py(u(8.))
-                        .rounded(u(6.))
+                        .rounded(u(r_m.radii.btn))
                         .cursor_pointer()
                         .flex()
                         .items_center()
@@ -1272,7 +1306,7 @@ impl Library {
                         .id(("upd-cat", id as usize))
                         .px(u(10.))
                         .py(u(7.))
-                        .rounded(u(6.))
+                        .rounded(u(r_m.radii.btn))
                         .cursor_pointer()
                         .flex()
                         .items_center()
@@ -1740,8 +1774,8 @@ impl Library {
                                         .items_center()
                                         .gap(u(6.))
                                         .child(div().text_size(u(13.)).font_weight(FontWeight::MEDIUM).text_color(rgb(theme::text())).truncate().child(s.source_name.clone()))
-                                        .when(is_best, |d| d.child(crate::ui::badge_count("Best", true)))
-                                        .when(!is_installed, |d| d.child(crate::ui::badge_count("Uninstalled", false))),
+                                        .when(is_best, |d| d.child(crate::ui::status_pill("Best", crate::ui::StatusTone::Accent)))
+                                        .when(!is_installed, |d| d.child(crate::ui::status_pill("Uninstalled", crate::ui::StatusTone::Neutral))),
                                 )
                                 .child(div().text_size(u(12.)).text_color(rgb(theme::muted())).truncate().child(s.title().to_string()))
                                 .child(div().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).truncate().child(stats_line)),
@@ -1774,7 +1808,7 @@ impl Library {
                             .items_center()
                             .gap(u(8.))
                             .child(div().flex_1().min_w_0().text_size(u(14.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).truncate().child(group_title))
-                            .child(crate::ui::badge_count(reason.clone(), false))
+                            .child(crate::ui::status_pill(reason.clone(), crate::ui::StatusTone::Neutral))
                             .child(crate::ui::badge_count(format!("{} entries", entries.len()), false))
                             .child(
                                 crate::ui::action_button_compact(SharedString::from(format!("dupe-merge-{gi}")), "Merge & keep", crate::ui::ButtonTone::Primary)
@@ -2043,6 +2077,18 @@ impl Library {
                     let when = if last > 0 { ago(last, now_ms()) } else { "never".into() };
                     let note = format!("{note} · Library last updated {when}");
                     let exclude = !p.show_excluded_updates;
+                    let mut actions = vec![self.upcoming(cx).into_any_element()];
+                    if !self.error_rows.is_empty() {
+                        actions.push(
+                            crate::ui::action_button("update-errors", format!("Errors · {}", self.error_rows.len()), crate::ui::ButtonTone::Primary)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.errors.open = true;
+                                    cx.notify();
+                                }))
+                                .into_any_element(),
+                        );
+                    }
+                    actions.push(self.update_picker(cx).into_any_element());
                     return div()
                         .px(u(PAD))
                         .pt(u(crate::ui::TOP_PAD))
@@ -2050,24 +2096,12 @@ impl Library {
                         .flex()
                         .flex_col()
                         .gap(u(12.))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap(u(10.))
-                                .child(div().flex_1().min_w(u(200.)).child(heading("Updates", note)))
-                                .child(crate::ui::badge_count(format!("Today {count}"), count > 0))
-                                .child(self.upcoming(cx))
-                                .when(!self.error_rows.is_empty(), |d| d.child(
-                                    crate::ui::action_button("update-errors", format!("Errors · {}", self.error_rows.len()), crate::ui::ButtonTone::Primary)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.errors.open = true;
-                                            cx.notify();
-                                        }))
-                                ))
-                                .child(self.update_picker(cx)),
-                        )
+                        .child(crate::ui::page_header_bar(
+                            "Updates",
+                            Some((format!("Today {count}").into(), if count > 0 { crate::ui::StatusTone::Accent } else { crate::ui::StatusTone::Neutral })),
+                            Some(note.into()),
+                            actions,
+                        ))
                         .child(
                             div()
                                 .flex()
@@ -2124,41 +2158,45 @@ impl Library {
                     })
                     .fold((0, 0), |(series, new), i| (series + 1, new + self.stats[i].unread));
                 let note = match self.checking {
-                    Some((done, total)) => format!("{series} SERIES · CHECKING {done}/{total}"),
-                    None => format!("{series} SERIES · {new} NEW"),
+                    Some((done, total)) => format!("{series} series · checking {done}/{total}"),
+                    None => format!("{series} series"),
                 };
+                let mut actions = vec![div().w(u(220.)).max_w_full().child(self.search.clone()).into_any_element()];
+                if !self.shown.is_empty() {
+                    actions.push(
+                        crate::ui::action_button("lib-random", "Random", crate::ui::ButtonTone::Secondary)
+                            .on_click(cx.listener(|this, _, _, cx| this.open_random(cx)))
+                            .into_any_element(),
+                    );
+                }
+                if self.library_len > 0 {
+                    actions.push(
+                        crate::ui::action_button(
+                            "lib-select",
+                            if self.bulk_mode { "Done" } else { "Select" },
+                            if self.bulk_mode { crate::ui::ButtonTone::AccentText } else { crate::ui::ButtonTone::Secondary },
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if this.bulk_mode {
+                                this.clear_bulk(cx);
+                            } else {
+                                this.bulk_mode = true;
+                                cx.notify();
+                            }
+                        }))
+                        .into_any_element(),
+                    );
+                }
+                actions.push(self.refresh_button("lib-refresh", cx).into_any_element());
                 div()
                     .px(u(PAD))
                     .pt(u(crate::ui::TOP_PAD))
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(u(12.))
-                    .child(div().flex_1().min_w(u(200.)).child(heading("Library", note)))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(u(8.))
-                            .child(div().w(u(220.)).max_w_full().child(self.search.clone()))
-                            .when(!self.shown.is_empty(), |d| {
-                                d.child(crate::ui::action_button("lib-random", "Random", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.open_random(cx))))
-                            })
-                            .when(self.library_len > 0, |d| {
-                                d.child(
-                                    crate::ui::action_button("lib-select", if self.bulk_mode { "Done" } else { "Select" }, if self.bulk_mode { crate::ui::ButtonTone::AccentText } else { crate::ui::ButtonTone::Secondary })
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            if this.bulk_mode {
-                                                this.clear_bulk(cx);
-                                            } else {
-                                                this.bulk_mode = true;
-                                                cx.notify();
-                                            }
-                                        })),
-                                )
-                            })
-                            .child(self.refresh_button("lib-refresh", cx)),
-                    )
+                    .child(crate::ui::page_header_bar(
+                        "Library",
+                        (new > 0).then(|| (format!("{new} new").into(), crate::ui::StatusTone::Accent)),
+                        Some(note.into()),
+                        actions,
+                    ))
                     .into_any_element()
             }
             Some(Item::Shelf) => self.shelf(cx),
@@ -2245,7 +2283,7 @@ impl Library {
     }
 
     fn section_title(text: &'static str) -> impl IntoElement {
-        div().font_family(crate::fonts::mono()).text_size(u(13.)).font_weight(FontWeight::MEDIUM).text_color(rgb(theme::muted())).child(text)
+        crate::ui::section_label(text, None)
     }
 
     fn page_continue_read(&mut self, dir: i32, cx: &mut Context<Self>) {
@@ -2800,7 +2838,7 @@ impl Library {
                             .id("flt-reset")
                             .px(u(6.))
                             .py(u(3.))
-                            .rounded(u(5.))
+                            .rounded(u(r_fm.radii.btn))
                             .text_size(u(11.))
                             .text_color(rgb(theme::accent_text()))
                             .cursor_pointer()
@@ -2947,7 +2985,7 @@ impl Library {
                 .id(sort.label())
                 .px(u(12.))
                 .py(u(7.))
-                .rounded(u(7.))
+                .rounded(u(r.radii.btn))
                 .text_size(u(13.))
                 .cursor_pointer()
                 .text_color(rgb(if on { theme::accent_text() } else { theme::body() }))
@@ -3130,7 +3168,7 @@ impl Library {
                     .id(("bulk-cat", id as usize))
                     .px(u(12.))
                     .py(u(7.))
-                    .rounded(u(6.))
+                    .rounded(u(crate::design::resolved().radii.btn))
                     .text_size(u(13.))
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(theme::hover())))
@@ -3493,7 +3531,7 @@ impl Library {
             })
             .when(self.cards.resume_button && !bulk && !s.chapters.is_empty(), |d| {
                 d.child(div().absolute().right(u(6.)).bottom(u(if display == Display::Compact { 52. } else { 8. }))
-                    .child(div().id(("resume-cover", i)).size(u(30.)).rounded_full().flex().items_center().justify_center()
+                    .child(div().id(("resume-cover", i)).size(u(30.)).rounded(u(r.radii.pill)).flex().items_center().justify_center()
                         .bg(rgb(theme::accent())).child(
                             gpui::svg()
                                 .path("icons/play.svg")
@@ -3596,7 +3634,7 @@ impl Library {
                     &r,
                 )
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(si, ev.position, cx)))
-                    .child(div().flex_none().size(u(6.)).rounded(u(3.)).bg(rgb(if read { theme::line() } else { theme::accent() })))
+                    .child(div().flex_none().size(u(6.)).rounded(u(r.radii.pill)).bg(rgb(if read { theme::line() } else { theme::accent() })))
                     .child(div().flex_none().child(cover(image, "", 28., 40., 0)))
                     .child(div().w(u(220.)).flex_none().truncate().text_size(u(13.5)).font_weight(FontWeight::SEMIBOLD).child(title))
                     .child(div().flex_1().min_w_0().truncate().text_size(u(13.)).text_color(rgb(theme::body())).child(ch_name))
@@ -3771,7 +3809,7 @@ impl Library {
                             .right(u(8.))
                             .h(u(22.))
                             .px(u(9.))
-                            .rounded(u(11.))
+                            .rounded(u(r_pd.corner_unread_radius))
                             .flex()
                             .items_center()
                             .bg(rgb(if fresh.is_empty() { theme::surface() } else { theme::accent() }))
@@ -3862,7 +3900,7 @@ impl Library {
                     .gap(u(8.))
                     .text_size(u(13.5))
                     .text_color(rgb(if new { theme::body() } else { theme::faint() }))
-                    .child(div().flex_none().size(u(5.)).rounded(u(3.)).bg(rgb(if new { theme::accent() } else { theme::line() })))
+                    .child(div().flex_none().size(u(5.)).rounded(u(crate::design::resolved().radii.pill)).bg(rgb(if new { theme::accent() } else { theme::line() })))
                     .child(div().min_w_0().truncate().child(s.chapters[ci]["name"].as_str().unwrap_or("Chapter").to_string()))
                     .into_any_element()
             })
@@ -3874,7 +3912,7 @@ impl Library {
             div()
                 .h(u(22.))
                 .px(u(9.))
-                .rounded(u(11.))
+                .rounded(u(crate::design::resolved().corner_unread_radius))
                 .flex()
                 .items_center()
                 .bg(rgb(theme::accent()))

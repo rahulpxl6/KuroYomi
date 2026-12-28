@@ -176,7 +176,7 @@ impl Library {
                 .child(div().flex().justify_between().items_center()
                     .child(div().text_size(u(12.)).child("Items per row"))
                     .child(crate::ui::filter_chip_compact("auto-cols", "Auto", count == 0).on_click(cx.listener(|this, _, _, cx| this.columns(0, cx)))))
-                .child(div().flex().rounded(u(6.)).overflow_hidden().bg(rgb(theme::hover()))
+                .child(div().flex().rounded(u(crate::design::resolved().radii.btn)).overflow_hidden().bg(rgb(theme::hover()))
                     .children((1..=10).map(|n| div().id(("columns", n)).flex_1().h(u(26.)).cursor_pointer()
                         .flex().justify_center().items_center().text_size(u(11.))
                         .when(n <= count, |d| d.bg(rgb(theme::accent())).text_color(rgb(theme::on(theme::accent()))))

@@ -85,9 +85,24 @@ fn bar(subtitle: Option<&str>, window: &Window) -> Stateful<Div> {
     let linux = !cfg!(windows);
     let maximized = window.is_maximized();
     let r = design::resolved();
-    let show_mark = matches!(r.families.chrome, design::Variant::A | design::Variant::C | design::Variant::D);
+    let show_mark = matches!(
+        r.families.chrome,
+        design::Variant::A | design::Variant::B | design::Variant::C | design::Variant::D
+    );
     let flush = r.families.chrome == design::Variant::B;
+    let center_title = r.families.chrome == design::Variant::C;
+    let center_crumb = r.families.chrome == design::Variant::D;
+    let crumb = subtitle.filter(|s| !s.is_empty());
     let height = bar_height_px();
+    let mark = || {
+        div()
+            .flex_none()
+            .font_family(fonts::cjk())
+            .font_weight(FontWeight::BOLD)
+            .text_size(crate::u(12.))
+            .text_color(rgb(theme::accent_text()))
+            .child("玄")
+    };
     let mut drag = div()
         .id("titlebar-drag")
         .flex_1()
@@ -104,23 +119,58 @@ fn bar(subtitle: Option<&str>, window: &Window) -> Stateful<Div> {
             d
         })
         .text_size(crate::u(11.5))
-        .text_color(rgb(theme::muted()))
-        .when(show_mark, |d| {
-            d.child(
+        .text_color(rgb(theme::muted()));
+    if center_title {
+        drag = drag
+            .child(div().flex_1().min_w(crate::u(20.)).flex().items_center().child(mark()))
+            .child(
+                div()
+                    .min_w_0()
+                    .max_w(crate::u(260.))
+                    .truncate()
+                    .text_color(rgb(theme::muted()))
+                    .child(crate::ui::APP_NAME),
+            )
+            .child(div().flex_1().min_w_0());
+    } else if center_crumb {
+        drag = drag
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(crate::u(88.))
+                    .flex()
+                    .items_center()
+                    .gap(crate::u(7.))
+                    .child(mark())
+                    .child(div().flex_none().child(crate::ui::APP_NAME)),
+            )
+            .when_some(crumb, |d, sub| {
+                d.child(
+                    div()
+                        .min_w_0()
+                        .max_w(crate::u(420.))
+                        .truncate()
+                        .text_color(rgb(theme::body()))
+                        .child(sub.to_string()),
+                )
+            })
+            .child(div().flex_1().min_w_0());
+    } else {
+        drag = drag
+            .when(show_mark, |d| d.child(mark()))
+            .child(
                 div()
                     .flex_none()
-                    .font_family(fonts::cjk())
-                    .font_weight(FontWeight::BOLD)
-                    .text_size(crate::u(12.))
-                    .text_color(rgb(theme::accent_text()))
-                    .child("玄"),
+                    .when(flush, |d| d.font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::body())))
+                    .child(if flush { crate::ui::APP_NAME_UPPER } else { crate::ui::APP_NAME }),
             )
-        })
-        .child(div().flex_none().child(crate::ui::APP_NAME))
-        .when_some(subtitle.filter(|s| !s.is_empty()), |d, sub| {
-            d.child(div().flex_none().text_color(rgb(theme::faint())).child("/"))
-                .child(div().min_w_0().truncate().text_color(rgb(theme::body())).child(sub.to_string()))
-        });
+            .when(!flush, |d| {
+                d.when_some(crumb, |d, sub| {
+                    d.child(div().flex_none().text_color(rgb(theme::faint())).child("/"))
+                        .child(div().min_w_0().truncate().text_color(rgb(theme::body())).child(sub.to_string()))
+                })
+            });
+    }
     if linux {
         drag = drag
             .on_mouse_down(MouseButton::Left, |e, window, _| {

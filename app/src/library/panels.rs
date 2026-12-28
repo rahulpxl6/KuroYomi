@@ -443,7 +443,7 @@ impl Library {
                     let title = this.series[i].title();
                     let source = this.series[i].source_name.clone();
                     let art = if image.is_none() {
-                        div().w(u(34.)).h(u(50.)).rounded(u(5.)).bg(rgb(theme::panel_bg()))
+                        div().w(u(34.)).h(u(50.)).rounded(u(crate::design::resolved().radii.badge)).bg(rgb(theme::panel_bg()))
                             .flex().items_center().justify_center().text_color(rgb(theme::muted()))
                             .child(title.chars().next().unwrap_or('?').to_string()).into_any_element()
                     } else {
@@ -455,7 +455,7 @@ impl Library {
                         };
                         format!("{month} {} · {when} [{}]", day - start + 1, counts[&day])
                     };
-                    div().id(("release", i)).h(u(84.)).cursor_pointer().rounded(u(8.)).px(u(8.))
+                    div().id(("release", i)).h(u(84.)).cursor_pointer().rounded(u(crate::design::resolved().radii.ctrl)).px(u(8.))
                         .hover(|d| d.bg(rgb(theme::hover())))
                         .child(div().h(u(22.)).text_size(u(12.)).text_color(rgb(theme::accent_text())).child(heading))
                         .child(div().flex().items_center().gap(u(10.)).child(art)

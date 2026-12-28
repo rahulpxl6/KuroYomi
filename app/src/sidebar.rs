@@ -109,9 +109,9 @@ pub(crate) fn item_with_badge(id: impl Into<gpui::ElementId>, short: AnyElement,
         .when_some(badge, |d, (count, bg)| {
             if narrow || counter_style == design::SidebarCounterStyle::Dot {
                 if narrow && r.sidebar_collapsed_uses_dot {
-                    d.child(div().absolute().top(u(3.)).right(u(4.)).size(u(8.)).rounded_full().bg(rgb(bg)).border_1().border_color(rgb(theme::panel_bg())))
+                    d.child(div().absolute().top(u(3.)).right(u(4.)).size(u(8.)).rounded(u(r.radii.pill)).bg(rgb(bg)).border_1().border_color(rgb(theme::panel_bg())))
                 } else {
-                    d.child(div().flex_none().size(u(7.)).rounded_full().bg(rgb(bg)))
+                    d.child(div().flex_none().size(u(7.)).rounded(u(r.radii.pill)).bg(rgb(bg)))
                 }
             } else {
                 let (pill_bg, pill_fg) = if counter_style == design::SidebarCounterStyle::QuietWash {
@@ -374,7 +374,7 @@ impl Root {
             .enumerate().map(|(i, s)| {
                 let id = s.id.clone();
                 let on = browsing && current.as_ref() == Some(&id);
-                item(("last-source", i), div().size(u(6.)).rounded_full().bg(rgb(theme::accent())).into_any_element(),
+                item(("last-source", i), div().size(u(6.)).rounded(u(design::resolved().radii.pill)).bg(rgb(theme::accent())).into_any_element(),
                     s.name.clone().into(), on, false)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_source_view(&id, false, window, cx);

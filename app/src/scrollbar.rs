@@ -152,7 +152,11 @@ fn tinted_inner(id: &'static str, scroll: impl Scrolls, explicit_color: Option<u
             let hot = drag_key() == Some(drag_id) || hit.is_hovered(window);
             let width = u(if hot { r.scrollbar_hover_px } else { r.scrollbar_idle_px });
             let accent_hover = matches!(r.families.chrome, design::Variant::A | design::Variant::D);
-            let raw_color = explicit_color.unwrap_or(if hot && accent_hover { theme::accent() } else { theme::faint() });
+            let raw_color = if hot && accent_hover {
+                explicit_color.unwrap_or_else(theme::accent)
+            } else {
+                theme::faint()
+            };
             let colour: Hsla = rgb(raw_color).into();
             let mut bar = fill(
                 Bounds::new(point(view.right() - width - u(2.), top), size(width, len)),

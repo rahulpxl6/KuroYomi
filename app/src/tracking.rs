@@ -470,10 +470,10 @@ impl Tracking {
                 .gap(u(12.))
                 .py(u(9.))
                 .px(u(10.))
-                .rounded(u(6.))
+                .rounded(u(design::resolved().radii.btn))
                 .cursor_pointer()
                 .hover(|s| s.bg(rgb(theme::hover())))
-                .child(div().flex_none().rounded(u(5.)).when(design::resolved().edge_style != design::EdgeStyle::SolidFill, |d| {
+                .child(div().flex_none().rounded(u(design::resolved().radii.badge)).when(design::resolved().edge_style != design::EdgeStyle::SolidFill, |d| {
                     d.border_1().border_color(ui::control_border_color(&design::resolved()))
                 }).child(cover(image, "", 44., 64., 0)))
                 .child(

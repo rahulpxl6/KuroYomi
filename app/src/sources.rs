@@ -705,7 +705,7 @@ impl SourcesView {
                                     .id(SharedString::from(format!("sf-{lg}-{idx}-{pkg}")))
                                     .px(u(10.))
                                     .py(u(7.))
-                                    .rounded(u(7.))
+                                    .rounded(u(crate::design::resolved().radii.btn))
                                     .flex()
                                     .items_center()
                                     .gap(u(10.))

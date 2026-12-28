@@ -41,7 +41,10 @@ enum WiringStatus {
 /// Only families whose live rendering matches every listed variant may be `Live`.
 fn family_wiring_status(family: Family) -> WiringStatus {
     match family {
-        Family::Toggles
+        Family::Tokens
+        | Family::Chrome
+        | Family::Headers
+        | Family::Toggles
         | Family::Buttons
         | Family::NavControls
         | Family::Inputs
@@ -50,16 +53,13 @@ fn family_wiring_status(family: Family) -> WiringStatus {
         | Family::BulkUndo
         | Family::Modals
         | Family::AppLock => WiringStatus::Live,
-        Family::Chrome
-        | Family::Sidebar
-        | Family::Headers
+        Family::Sidebar
         | Family::Cards
         | Family::SeriesPanel
         | Family::Rows
         | Family::Stats
         | Family::Filters => WiringStatus::Partial,
-        Family::Tokens
-        | Family::Updates
+        Family::Updates
         | Family::Extensions
         | Family::Trackers
         | Family::ReaderEmpty => WiringStatus::PreviewOnly,
@@ -69,9 +69,7 @@ fn family_wiring_status(family: Family) -> WiringStatus {
 /// Calm 1-line note explaining exactly what changes right now for `Partial` families.
 fn partial_live_note(family: Family) -> Option<&'static str> {
     match family {
-        Family::Chrome => Some("Changes titlebar height, flush style, mini emblem, and scrollbar width & hover tint."),
         Family::Sidebar => Some("Changes active item style, soft counter badge in Auto mode, and row height. Collapsed rail width stays slim for now."),
-        Family::Headers => Some("Applies to Feed and Stats full header bars, plus title/subtitle layout and section counts app-wide."),
         Family::Cards => Some("Switches between framed and unframed cards on Library, History, and Saved. Scrim overlay arrives later."),
         Family::SeriesPanel => Some("Changes side-rail resize and expand behavior. Text-first compact mode arrives later."),
         Family::Rows => Some("Turns the left status edge on or off. Individual row cards arrive later."),
@@ -105,19 +103,19 @@ fn edge_keywords(style: EdgeStyle) -> &'static str {
 
 fn variant_meta(family: Family, variant: Variant) -> (&'static str, &'static str) {
     match (family, variant) {
-        // 01 Design Tokens (upcoming — corner roundness is live under Fine-tune options)
-        (Family::Tokens, Variant::Current) => ("Rounded Soft", "Planned preset: rounded pill tokens across controls and badges."),
-        (Family::Tokens, Variant::A) => ("All Pill", "Planned preset: full-pill badges and rounded corners."),
-        (Family::Tokens, Variant::B) => ("Crisp Tight", "Planned preset: tighter corners and crisp status badges."),
-        (Family::Tokens, Variant::C) => ("Hybrid", "Planned preset: soft cards, balanced controls, pill badges."),
-        (Family::Tokens, Variant::D) => ("Balanced Crisp", "Planned preset: balanced cards, crisp buttons, 4px badges."),
+        // 01 Design Tokens
+        (Family::Tokens, Variant::Current) => ("Rounded Soft", "12px cards, 10px controls, and full-pill buttons and badges."),
+        (Family::Tokens, Variant::A) => ("All Pill", "14px cards, 10px controls, and full-pill buttons and badges."),
+        (Family::Tokens, Variant::B) => ("Crisp Tight", "Tighter 8px cards, 6px controls/buttons, and 4px status badges."),
+        (Family::Tokens, Variant::C) => ("Hybrid", "12px cards, 8px controls/buttons, and full-pill badges."),
+        (Family::Tokens, Variant::D) => ("Balanced Crisp", "12px cards, 8px controls, 6px buttons, and 4px status badges."),
 
         // 02 Chrome
-        (Family::Chrome, Variant::Current) => ("Standard 32px", "Classic 32px titlebar with 5px scrollbar."),
-        (Family::Chrome, Variant::A) => ("Mark + Slim Scroll", "32px bar with mini emblem and slim hover scrollbar."),
-        (Family::Chrome, Variant::B) => ("Flush Seamless", "36px bar blending softly into the side rail."),
-        (Family::Chrome, Variant::C) => ("Compact 28px", "Slim 28px height with mini emblem to save vertical space."),
-        (Family::Chrome, Variant::D) => ("Slim + Mark", "Slim 28px height with mini emblem and slim scrollbar."),
+        (Family::Chrome, Variant::Current) => ("Standard 32px", "32px bar without mini emblem, inline breadcrumb, and 5px scrollbar."),
+        (Family::Chrome, Variant::A) => ("Mark + Breadcrumb", "32px bar with mini emblem, inline breadcrumb, and slim hover scrollbar."),
+        (Family::Chrome, Variant::B) => ("Flush Seamless", "36px bar blending into the side rail with mini emblem and uppercase title."),
+        (Family::Chrome, Variant::C) => ("Compact 28px", "Slim 28px bar with mini emblem and centered app title."),
+        (Family::Chrome, Variant::D) => ("Slim + Live Crumb", "Slim 28px bar with mini emblem, centered breadcrumb, and slim hover scrollbar."),
 
         // 03 Sidebar
         (Family::Sidebar, Variant::Current) => ("Clean Surface", "32px rows with a quiet tinted active fill."),
@@ -748,16 +746,8 @@ fn render_family_preview(
 
     let body = match family {
         Family::Tokens => {
-            let b_rad = match variant {
-                Variant::Current | Variant::A => r.radii.pill,
-                Variant::B | Variant::D => r.status_badge_radius,
-                Variant::C => r.radii.ctrl,
-            };
-            let btn_rad = match variant {
-                Variant::Current | Variant::A => r.radii.pill,
-                Variant::B => r.radii.btn,
-                Variant::C | Variant::D => r.radii.ctrl,
-            };
+            let b_rad = r.status_badge_radius;
+            let btn_rad = r.radii.btn;
             let lbl_badge = b_rad.min(99.);
             div()
                 .w_full()
@@ -796,35 +786,64 @@ fn render_family_preview(
         }
         Family::Chrome => {
             let h = (r.titlebar_height_px * 0.62).round().clamp(16., 24.);
+            let show_mark = matches!(variant, Variant::A | Variant::B | Variant::C | Variant::D);
+            let flush = variant == Variant::B;
+            let mark = div()
+                .flex_none()
+                .text_size(u(9.))
+                .font_weight(FontWeight::BOLD)
+                .text_color(rgb(pal.accent_text))
+                .child("玄");
+            let left_content = if variant == Variant::C {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .child(mark)
+                    .child(div().flex_1().flex().justify_center().min_w_0().child(
+                        div().truncate().font_family(fonts::mono()).text_size(u(8.)).text_color(rgb(pal.muted)).child("KuroYomi"),
+                    ))
+            } else if variant == Variant::D {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(u(4.))
+                    .child(mark)
+                    .child(div().flex_none().font_family(fonts::mono()).text_size(u(7.5)).text_color(rgb(pal.muted)).child("KuroYomi"))
+                    .child(div().flex_1().flex().justify_center().min_w_0().child(
+                        div().truncate().font_family(fonts::mono()).text_size(u(7.5)).text_color(rgb(pal.body)).child("Updates · Ch. 42"),
+                    ))
+            } else {
+                div()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(u(4.))
+                    .when(show_mark, |d| d.child(mark))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(fonts::mono())
+                            .text_size(u(8.))
+                            .text_color(rgb(pal.muted))
+                            .child(if flush { "KUROYOMI" } else { "KuroYomi / Updates" }),
+                    )
+            };
             let bar = div()
                 .w_full()
                 .h(u(h))
                 .px(u(6.))
-                .bg(rgb(if variant == Variant::B { pal.panel_bg } else { pal.surface }))
-                .when(variant != Variant::B, |d| d.border_b_1().border_color(rgb(pal.rule)))
+                .bg(rgb(if flush { pal.panel_bg } else { pal.surface }))
+                .when(!flush, |d| d.border_b_1().border_color(rgb(pal.rule)))
                 .flex()
                 .items_center()
                 .justify_between()
                 .gap(u(4.))
-                .child(
-                    div()
-                        .min_w_0()
-                        .flex()
-                        .items_center()
-                        .gap(u(4.))
-                        .when(matches!(variant, Variant::A | Variant::C | Variant::D), |d| {
-                            d.child(div().flex_none().text_size(u(9.)).font_weight(FontWeight::BOLD).text_color(rgb(pal.accent_text)).child("玄"))
-                        })
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .font_family(fonts::mono())
-                                .text_size(u(8.))
-                                .text_color(rgb(pal.muted))
-                                .child("KuroYomi / Updates"),
-                        ),
-                )
+                .child(left_content)
                 .child(div().flex_none().w(u(16.)).h(u(3.)).rounded(u(r.radii.pill)).bg(rgb(pal.line)));
             div()
                 .w_full()
@@ -3891,6 +3910,9 @@ mod tests {
         assert_eq!(
             live,
             vec![
+                Family::Tokens,
+                Family::Chrome,
+                Family::Headers,
                 Family::Buttons,
                 Family::Toggles,
                 Family::NavControls,
@@ -3903,7 +3925,7 @@ mod tests {
             ]
         );
         assert!(!Family::ALL.into_iter().filter(|&f| f == Family::SeriesPanel).any(|f| family_wiring_status(f) == WiringStatus::Live));
-        assert_eq!(preview_only.len(), 5);
+        assert_eq!(preview_only.len(), 4);
     }
 
     #[test]

@@ -642,11 +642,30 @@ impl DesignSpec {
             1.0
         };
 
+        // Base 5-tier radius preset driven by `families.tokens` (PDF p.1), multiplied by `radius_scale`.
+        // `Current`/`A` keep pill buttons/badges (A uses 14px cards); `B` tightens to 4/6/6/8;
+        // `C` is hybrid 999/8/8/12; `D` locks the default 4/6/8/12/999 rhythm.
+        let (b_badge, b_btn, b_ctrl, b_card) = match self.families.tokens {
+            Variant::Current => (R_PILL_BASE, R_PILL_BASE, 10.0, 12.0),
+            Variant::A => (R_PILL_BASE, R_PILL_BASE, 10.0, 14.0),
+            Variant::B => (R_BADGE_BASE, R_BTN_BASE, 6.0, 8.0),
+            Variant::C => (R_PILL_BASE, 8.0, 8.0, 12.0),
+            Variant::D => (R_BADGE_BASE, R_BTN_BASE, R_CTRL_BASE, R_CARD_BASE),
+        };
+        let scale_or_pill = |base: f32| {
+            if radius_scale == 0.0 {
+                0.0
+            } else if base >= R_PILL_BASE {
+                R_PILL_BASE
+            } else {
+                base * radius_scale
+            }
+        };
         let radii = Radii {
-            badge: R_BADGE_BASE * radius_scale,
-            btn: R_BTN_BASE * radius_scale,
-            ctrl: R_CTRL_BASE * radius_scale,
-            card: R_CARD_BASE * radius_scale,
+            badge: scale_or_pill(b_badge),
+            btn: scale_or_pill(b_btn),
+            ctrl: scale_or_pill(b_ctrl),
+            card: scale_or_pill(b_card),
             pill: if radius_scale == 0.0 { 0.0 } else { R_PILL_BASE },
         };
 
@@ -2308,6 +2327,28 @@ mod tests {
         s9.families.series_panel = Variant::A;
         assert!(s9.resolve().series_panel_supports_resize);
 
+        // `families.tokens` drives distinct base radius presets scaled cleanly by `radius_scale`.
+        let mut s_tok = DesignSpec::default();
+        s_tok.families.tokens = Variant::Current;
+        let rc = s_tok.resolve();
+        assert_eq!((rc.radii.badge, rc.radii.btn, rc.radii.ctrl, rc.radii.card), (999.0, 999.0, 10.0, 12.0));
+        s_tok.families.tokens = Variant::A;
+        let ra = s_tok.resolve();
+        assert_eq!((ra.radii.badge, ra.radii.btn, ra.radii.ctrl, ra.radii.card), (999.0, 999.0, 10.0, 14.0));
+        s_tok.families.tokens = Variant::B;
+        let rb = s_tok.resolve();
+        assert_eq!((rb.radii.badge, rb.radii.btn, rb.radii.ctrl, rb.radii.card), (4.0, 6.0, 6.0, 8.0));
+        s_tok.families.tokens = Variant::C;
+        let r_hyb = s_tok.resolve();
+        assert_eq!((r_hyb.radii.badge, r_hyb.radii.btn, r_hyb.radii.ctrl, r_hyb.radii.card), (999.0, 8.0, 8.0, 12.0));
+        s_tok.overrides.radius_scale = 0.0;
+        let r0 = s_tok.resolve();
+        assert_eq!((r0.radii.badge, r0.radii.btn, r0.radii.ctrl, r0.radii.card, r0.radii.pill), (0.0, 0.0, 0.0, 0.0, 0.0));
+        s_tok.families.tokens = Variant::B;
+        s_tok.overrides.radius_scale = 1.5;
+        let r15 = s_tok.resolve();
+        assert_eq!((r15.radii.badge, r15.radii.btn, r15.radii.ctrl, r15.radii.card), (6.0, 9.0, 9.0, 12.0));
+
         // `SidebarCounterStyle::Auto` gives soft wash badges on Sidebar D and solid pills elsewhere.
         let mut s_sb = DesignSpec::default();
         assert_eq!(s_sb.resolve().effective_sidebar_counter_style, SidebarCounterStyle::SolidPill);
@@ -2355,7 +2396,7 @@ mod tests {
         assert_eq!(soft.spec.overrides.hero_cta_shape, HeroCtaShape::FullPill);
         assert_eq!(soft.spec.overrides.badge_shape, BadgeShape::FullPill);
         let soft_r = soft.spec.resolve();
-        assert_eq!(soft_r.radii.card, 12.0);
+        assert_eq!(soft_r.radii.card, 14.0);
         assert_eq!(soft_r.radii.pill, 999.0);
 
         let compact = find_builtin_preset("compact_power").unwrap();

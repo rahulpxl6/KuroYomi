@@ -437,7 +437,7 @@ pub(super) fn status(id: impl Into<gpui::ElementId>, text: impl Into<SharedStrin
             .max_w(u(320.))
             .h(u(24.))
             .px(u(10.))
-            .rounded(u(d.radii.pill))
+            .rounded(u(d.status_badge_radius))
             .flex()
             .items_center()
             .gap(u(6.))

@@ -1153,8 +1153,8 @@ impl gpui::Render for Downloads {
                         .items_center()
                         .gap(u(8.))
                         .border_b_1()
-                        .border_color(rgb(theme::line()))
-                        .child(div().font_family(crate::fonts::mono()).text_size(u(11.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(theme::muted())).child(format!("{} · {}", sname.to_uppercase(), idxs.len())))
+                        .border_color(rgb(theme::rule()))
+                        .child(ui::section_label(sname, Some(idxs.len())))
                         .into_any_element(),
                 );
                 for i in idxs {

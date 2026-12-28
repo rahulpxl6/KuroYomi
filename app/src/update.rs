@@ -489,7 +489,7 @@ impl Render for Banner {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded_full()
+                    .rounded(u(crate::design::resolved().radii.pill))
                     .text_color(rgb(theme::faint()))
                     .cursor_pointer()
                     .hover(|s| s.text_color(rgb(theme::text())))

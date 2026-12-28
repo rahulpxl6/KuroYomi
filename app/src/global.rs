@@ -6,7 +6,7 @@ use crate::images::ImageCache;
 use crate::input::{InputEvent, TextInput};
 use crate::registry::Registry;
 use crate::store::Store;
-use crate::{Source, heading, theme, u, ui};
+use crate::{Source, theme, u, ui};
 use gpui::{
     ScrollHandle,
     AnyElement, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, ParentElement,
@@ -378,7 +378,7 @@ impl Render for GlobalSearch {
                             .id(("gs-src-opt", si))
                             .px(u(10.))
                             .py(u(6.))
-                            .rounded(u(6.))
+                            .rounded(u(r_gs.radii.btn))
                             .text_size(u(12.5))
                             .cursor_pointer()
                             .text_color(rgb(if on { theme::accent_text() } else { theme::body() }))
@@ -443,22 +443,22 @@ impl Render for GlobalSearch {
             .px(u(PAD))
             .pt(u(28.))
             .pb(u(40.))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_end()
-                    .gap_4()
-                    .child(div().flex_1().min_w_0().child(heading("Global search", note)))
-                    .child(scope_chips)
-                    .child(crate::catalog::chip("gs-has-results", "Has results", self.has_results)
+            .child(ui::page_header_bar(
+                "Global search",
+                None,
+                Some(SharedString::from(note)).filter(|s| !s.is_empty()),
+                vec![
+                    scope_chips.into_any_element(),
+                    crate::catalog::chip("gs-has-results", "Has results", self.has_results)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.has_results = !this.has_results;
                             this.scroll.set_offset(Default::default());
                             cx.notify();
-                        })))
-                    .child(div().w(u(360.)).max_w_full().child(self.input.clone())),
-            )
+                        }))
+                        .into_any_element(),
+                    div().w(u(320.)).max_w_full().child(self.input.clone()).into_any_element(),
+                ],
+            ))
             .when(!recent.is_empty() && !self.query.is_empty(), |d| {
                 d.child(
                     div()

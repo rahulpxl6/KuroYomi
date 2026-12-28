@@ -9,7 +9,7 @@ use crate::input::{InputEvent, TextInput};
 use crate::segmented::Segmented;
 use crate::registry::Registry;
 use crate::store::Store;
-use crate::{Source, heading, theme};
+use crate::{Source, theme};
 use gpui::{
     UniformListScrollHandle,
     Animation, AnimationExt, AppContext,
@@ -167,6 +167,10 @@ impl Browse {
 
     pub fn source_id(&self) -> Option<&str> {
         self.source.as_ref().map(|s| s.id.as_str())
+    }
+
+    pub fn source_name(&self) -> Option<&str> {
+        self.source.as_ref().map(|s| s.name.as_str())
     }
 
     /// A search belongs to the source it was typed into
@@ -642,6 +646,63 @@ impl Render for Browse {
             .when(self.has_next, |d| d.child(segment("more-hidden", "Load more", false)
                 .on_click(cx.listener(|this, _, _, cx| this.load_next_page(cx)))));
 
+        let mut actions: Vec<gpui::AnyElement> = Vec::new();
+        if let Some(el) = refresh {
+            actions.push(el.into_any_element());
+        }
+        if let Some(el) = self.open_site_button(cx) {
+            actions.push(el.into_any_element());
+        }
+        actions.push(
+            crate::catalog::chip("browse-hide", "Hide in library", hide)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.grid = UniformListScrollHandle::new();
+                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.hide_library_browse = !p.hide_library_browse));
+                }))
+                .into_any_element(),
+        );
+        actions.push(
+            self.listing_switch
+                .render("listing", cx.listener(|this, i: &usize, _, cx| {
+                    this.listing_switch.pick(*i);
+                    if let Some(&listing) = this.listings.get(*i)
+                        && listing != Listing::Search
+                    {
+                        this.show(listing, cx);
+                    }
+                }))
+                .into_any_element(),
+        );
+        if !self.filters.is_empty() {
+            let n = active_filters;
+            let label = if n > 0 { format!("Filters · {n}") } else { "Filters".into() };
+            actions.push(
+                segment("filters", label, self.filters_open)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.filters_open = !this.filters_open;
+                        if this.filters_open {
+                            this.saved_open = false;
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
+        if self.source.is_some() {
+            actions.push(
+                segment("saved-searches", "Saved", self.saved_open)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.saved_open = !this.saved_open;
+                        if this.saved_open {
+                            this.filters_open = false;
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
+        actions.push(div().w(u(220.)).max_w_full().child(self.search.clone()).into_any_element());
+        let note_opt = Some(note).filter(|s| !s.is_empty());
         div()
             .size_full()
             .relative()
@@ -651,43 +712,8 @@ impl Render for Browse {
                 div()
                     .px(u(PAD))
                     .pt(u(10.))
-                    .pb(u(12.))
-                    .flex()
-                    .flex_wrap()
-                    .items_end()
-                    .gap_4()
-                    .child(div().flex_none().max_w_full().child(heading(&title, note)))
-                    .child(div().ml_auto().flex().flex_wrap().gap_2().children(refresh).children(self.open_site_button(cx))
-                        .child(crate::catalog::chip("browse-hide", "Hide in library", hide).on_click(cx.listener(|this, _, _, cx| {
-                            this.grid = UniformListScrollHandle::new();
-                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.hide_library_browse = !p.hide_library_browse));
-                        }))).child(self.listing_switch.render("listing", cx.listener(|this, i: &usize, _, cx| {
-                        this.listing_switch.pick(*i);
-                        if let Some(&listing) = this.listings.get(*i)
-                            && listing != Listing::Search
-                        {
-                            this.show(listing, cx);
-                        }
-                    }))).when(!self.filters.is_empty(), |d| {
-                        let n = active_filters;
-                        let label = if n > 0 { format!("Filters · {n}") } else { "Filters".into() };
-                        d.child(segment("filters", label, self.filters_open).on_click(cx.listener(|this, _, _, cx| {
-                            this.filters_open = !this.filters_open;
-                            if this.filters_open {
-                                this.saved_open = false;
-                            }
-                            cx.notify();
-                        })))
-                    }).when(self.source.is_some(), |d| {
-                        d.child(segment("saved-searches", "Saved", self.saved_open).on_click(cx.listener(|this, _, _, cx| {
-                            this.saved_open = !this.saved_open;
-                            if this.saved_open {
-                                this.filters_open = false;
-                            }
-                            cx.notify();
-                        })))
-                    }))
-                    .child(div().flex_1().min_w(u(180.)).max_w(u(260.)).child(self.search.clone())),
+                    .pb(u(8.))
+                    .child(ui::page_header_bar(&title, None, note_opt, actions)),
             )
             .when(self.failed && !broken, |d| {
                 d.child(
@@ -814,7 +840,7 @@ impl Render for Browse {
                                             .id(("ss-row", pid as usize))
                                             .px(u(10.))
                                             .py(u(6.))
-                                            .rounded(u(6.))
+                                            .rounded(u(crate::design::resolved().radii.btn))
                                             .flex()
                                             .items_center()
                                             .gap(u(8.))
@@ -834,7 +860,7 @@ impl Render for Browse {
                                                     .id(("ss-del", pid as usize))
                                                     .flex_none()
                                                     .size(u(26.))
-                                                    .rounded(u(6.))
+                                                    .rounded(u(crate::design::resolved().radii.btn))
                                                     .flex()
                                                     .items_center()
                                                     .justify_center()

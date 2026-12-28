@@ -300,7 +300,7 @@ impl Catalog {
                         div()
                             .size(u(44.))
                             .flex_none()
-                            .rounded(u(11.))
+                            .rounded(u(if crate::design::resolved().radius_scale == 0.0 { 0. } else { 11. * crate::design::resolved().radius_scale }))
                             .bg(rgb(theme::bg()))
                             .flex()
                             .items_center()
@@ -689,7 +689,7 @@ impl Catalog {
         div()
             .size(u(size))
             .flex_none()
-            .rounded(u(size / 4.))
+            .rounded(u(if crate::design::resolved().radius_scale == 0.0 { 0. } else { (size / 4.) * crate::design::resolved().radius_scale }))
             .overflow_hidden()
             .bg(rgb(theme::surface()))
             .flex()
@@ -991,7 +991,7 @@ impl Catalog {
                                     .text_color(rgb(theme::faint()))
                                     .when(!open, |d| d.with_transformation(gpui::Transformation::rotate(gpui::radians(-std::f32::consts::FRAC_PI_2)))),
                             )
-                            .child(div().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child(format!("{name} · {count}")))
+                            .child(crate::ui::section_label(name, Some(count)))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 match section {
                                     Section::Updates => this.updates_open = !this.updates_open,

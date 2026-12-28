@@ -416,10 +416,10 @@ fn bar_section(title: &'static str, items: Vec<(String, usize)>, color: u32) -> 
                     div()
                         .w_full()
                         .h(u(6.))
-                        .rounded(u(3.))
+                        .rounded(u(r.radii.pill))
                         .bg(rgb(theme::hover()))
                         .overflow_hidden()
-                        .child(div().h_full().w(gpui::relative(pct)).rounded(u(3.)).bg(rgb(color))),
+                        .child(div().h_full().w(gpui::relative(pct)).rounded(u(r.radii.pill)).bg(rgb(color))),
                 ),
         );
     }
@@ -565,7 +565,8 @@ impl Render for StatsView {
             for dow in 0..7i64 {
                 let days_ago = mon_offset - dow;
                 if days_ago < 0 {
-                    col = col.child(div().size(u(16.)).rounded(u(3.)));
+                    let r_hm = crate::design::resolved();
+                    col = col.child(div().size(u(16.)).rounded(u(if r_hm.radius_scale == 0.0 { 0. } else { 3. * r_hm.radius_scale })));
                     continue;
                 }
                 let key = day_from_offset(now, days_ago);
@@ -585,7 +586,10 @@ impl Render for StatsView {
                     div()
                         .id(("hm", w * 7 + dow as usize))
                         .size(u(16.))
-                        .rounded(u(3.))
+                        .rounded(u({
+                            let r_hm = crate::design::resolved();
+                            if r_hm.radius_scale == 0.0 { 0. } else { 3. * r_hm.radius_scale }
+                        }))
                         .bg(bg)
                         .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone().into())).into()),
                 );

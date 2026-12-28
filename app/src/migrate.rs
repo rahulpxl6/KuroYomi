@@ -6,7 +6,7 @@ use crate::images::ImageCache;
 use crate::input::{InputEvent, TextInput};
 use crate::registry::Registry;
 use crate::store::{Progress, Series, Store};
-use crate::{Source, heading, theme, u, ui};
+use crate::{Source, theme, u, ui};
 use gpui::{
     AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder, rgb,
@@ -495,15 +495,12 @@ impl Render for Migrate {
                     .flex()
                     .items_end()
                     .gap_4()
-                    .child(div().flex_1().min_w_0().child(heading(
+                    .child(ui::page_header_bar(
                         if self.total_count > 1 { "Mass migrate" } else { "Migrate" },
-                        if self.total_count > 1 {
-                            format!("{}/{} · {} · from {}", self.done_count + 1, self.total_count, self.from.title(), self.from.source_name)
-                        } else {
-                            format!("{} · from {}", self.from.title(), self.from.source_name)
-                        },
-                    )))
-                    .child(div().w(u(320.)).child(self.query.clone())),
+                        (self.total_count > 1).then(|| (format!("{}/{}", self.done_count + 1, self.total_count).into(), ui::StatusTone::Accent)),
+                        Some(format!("{} · from {}", self.from.title(), self.from.source_name).into()),
+                        vec![div().w(u(320.)).max_w_full().child(self.query.clone()).into_any_element()],
+                    )),
             )
             .child(
                 div()
