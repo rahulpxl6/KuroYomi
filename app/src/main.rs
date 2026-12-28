@@ -273,12 +273,16 @@ pub(crate) fn history_undo_banner(
     id_prefix: &'static str,
     store: Entity<Store>,
     count: usize,
+    seq: u64,
 ) -> gpui::AnyElement {
     let message = if count == 1 {
         "Removed 1 series from history.".into()
     } else {
         format!("Cleared {count} series from history.")
     };
+    let r = design::resolved();
+    let show_cd = matches!(r.families.bulk_undo, design::Variant::B | design::Variant::C | design::Variant::D);
+    let countdown = show_cd.then(|| (SharedString::from(format!("{id_prefix}-undo-cd-{seq}")), store::UNDO_FOR));
     let undo_store = store.clone();
     let undo_btn = ui::action_button_compact(
         format!("{id_prefix}-undo"),
@@ -295,11 +299,12 @@ pub(crate) fn history_undo_banner(
         ui::ButtonTone::Ghost,
         ui::ControlState::Normal,
     )
+    .tooltip(|_, cx| cx.new(|_| Tip("Dismiss".into())).into())
     .on_click(move |_, _, cx| {
         store.update(cx, |s, cx| s.dismiss_history_undo(cx));
     })
     .into_any_element();
-    ui::undo_banner(id_prefix, message, None, undo_btn, dismiss_btn).into_any_element()
+    ui::undo_banner(id_prefix, message, countdown, undo_btn, dismiss_btn).into_any_element()
 }
 
 #[derive(Clone)]
@@ -780,6 +785,7 @@ struct Root {
     side_short: bool,
     /// Extension icons shown in the sidebar.
     icons: covers::Covers,
+    palette_covers: covers::Covers,
     /// App Lock state (launch + optional idle auto-lock with PIN / Windows Hello).
     locked: bool,
     last_activity: std::time::Instant,
@@ -1287,6 +1293,7 @@ impl Root {
             side_scroll: Default::default(),
             side_short: false,
             icons: Default::default(),
+            palette_covers: Default::default(),
             locked: start_locked,
             last_activity: std::time::Instant::now(),
             lock_pin,
@@ -2505,13 +2512,32 @@ impl Root {
             return None;
         }
         let d = design::resolved();
+        let variant = d.families.applock;
         let show_brand = d.lock_show_brand;
+        let show_counts = d.lock_show_counts;
         let stealth = !show_brand;
-        let hello_on = self.store.read(cx).prefs().app_lock_hello;
-        let has_pin = !self.store.read(cx).prefs().privacy_pin_hash.is_empty();
+        let (hello_on, has_pin, series_count) = {
+            let store = self.store.read(cx);
+            let p = store.prefs();
+            let count = if show_counts {
+                store
+                    .library()
+                    .into_iter()
+                    .filter(|s| store.is_visible(store::Area::Library, s, false))
+                    .count()
+            } else {
+                0
+            };
+            (p.app_lock_hello, !p.privacy_pin_hash.is_empty(), count)
+        };
         let pin_hidden = self.lock_pin.read(cx).secret;
         let pin_len = self.lock_pin.read(cx).text.chars().count();
         let dot_slots = pin_len.clamp(4, 10);
+        let pin_focus_variant = variant == design::Variant::B;
+        let hello_primary = hello_on && (!has_pin || !matches!(variant, design::Variant::Current | design::Variant::B));
+        let show_dots = has_pin && pin_hidden && variant != design::Variant::A;
+        let dot_size = if pin_focus_variant { 12. } else { 9. };
+        let dot_gap = if pin_focus_variant { 10. } else { 8. };
         let subtitle = if stealth {
             "Enter credentials to unlock."
         } else {
@@ -2522,7 +2548,76 @@ impl Root {
                 (false, false) => "App is locked.",
             }
         };
+        let count_line = show_counts.then(|| {
+            if series_count == 1 {
+                "Locked · 1 series".to_string()
+            } else {
+                format!("Locked · {series_count} series")
+            }
+        });
         let status_dot = if self.lock_busy { theme::warning() } else { theme::danger() };
+        let pin_row = has_pin.then(|| {
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(u(8.))
+                .child(div().flex_1().min_w_0().child(self.lock_pin.clone()))
+                .child(
+                    ui::icon_button(
+                        "lock-pin-eye",
+                        if pin_hidden { "icons/eye.svg" } else { "icons/eye-off.svg" },
+                        ui::ButtonTone::Secondary,
+                        ui::ControlState::Normal,
+                    )
+                    .size(u(ui::CTRL_H))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.lock_pin.update(cx, |i, cx| {
+                            i.set_secret(!i.secret);
+                            cx.notify();
+                        });
+                    })),
+                )
+        });
+        let hello_btn = hello_on.then(|| {
+            ui::action_button(
+                "lock-hello",
+                if self.lock_busy {
+                    "Waiting for Windows Hello…"
+                } else if has_pin && !hello_primary {
+                    "Use Windows Hello"
+                } else {
+                    "Unlock with Windows Hello"
+                },
+                if hello_primary { ui::ButtonTone::Primary } else { ui::ButtonTone::Secondary },
+            )
+            .w_full()
+            .h(u(38.))
+            .on_click(cx.listener(|this, _, window, cx| {
+                let hwnd = security::window_hwnd(window);
+                this.unlock_with_hello(hwnd, cx);
+            }))
+        });
+        let pin_btn = has_pin.then(|| {
+            ui::action_button(
+                "lock-unlock",
+                if hello_primary { "Unlock with PIN" } else { "Unlock" },
+                if hello_primary { ui::ButtonTone::Secondary } else { ui::ButtonTone::Primary },
+            )
+            .w_full()
+            .h(u(38.))
+            .on_click(cx.listener(|this, _, _, cx| this.unlock_with_pin(cx)))
+        });
+        let or_divider = (hello_on && has_pin).then(|| {
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(u(10.))
+                .child(div().flex_1().h(u(1.)).bg(rgb(theme::rule())))
+                .child(div().font_family(fonts::mono()).text_size(u(10.5)).text_color(rgb(theme::faint())).child("OR"))
+                .child(div().flex_1().h(u(1.)).bg(rgb(theme::rule())))
+        });
         Some(
             div()
                 .id("app-lock-overlay")
@@ -2536,7 +2631,7 @@ impl Root {
                 .p(u(24.))
                 .child(
                     ui::app_lock_card(&d)
-                        // Emblem + title + status badge (hidden in stealth mode).
+                        // Emblem + title + status badge + optional count (hidden in stealth mode).
                         .child(
                             div()
                                 .flex()
@@ -2567,6 +2662,15 @@ impl Root {
                                         )
                                         .when(show_brand, |row| row.child(ui::status_pill("LOCKED", ui::StatusTone::Neutral))),
                                 )
+                                .when_some(count_line, |col, txt| {
+                                    col.child(
+                                        div()
+                                            .font_family(fonts::mono())
+                                            .text_size(u(11.))
+                                            .text_color(rgb(theme::faint()))
+                                            .child(txt),
+                                    )
+                                })
                                 .child(
                                     div()
                                         .max_w(u(320.))
@@ -2575,17 +2679,17 @@ impl Root {
                                         .text_color(rgb(theme::muted()))
                                         .child(subtitle),
                                 )
-                                .when(has_pin && pin_hidden, |col| {
+                                .when(show_dots, |col| {
                                     col.child(
                                         div()
                                             .flex()
                                             .items_center()
-                                            .gap(u(8.))
+                                            .gap(u(dot_gap))
                                             .pt(u(2.))
                                             .children((0..dot_slots).map(|i| {
                                                 let filled = i < pin_len;
                                                 div()
-                                                    .size(u(9.))
+                                                    .size(u(dot_size))
                                                     .rounded(u(d.radii.pill))
                                                     .bg(rgb(if filled { theme::accent() } else { theme::surface() }))
                                                     .when(!filled && d.edge_style != design::EdgeStyle::SolidFill, |dot| dot.border_1().border_color(theme::rim_strong()))
@@ -2593,32 +2697,6 @@ impl Root {
                                     )
                                 }),
                         )
-                        // PIN input + show/hide toggle.
-                        .when(has_pin, |box_| {
-                            box_.child(
-                                div()
-                                    .w_full()
-                                    .flex()
-                                    .items_center()
-                                    .gap(u(8.))
-                                    .child(div().flex_1().min_w_0().child(self.lock_pin.clone()))
-                                    .child(
-                                        ui::icon_button(
-                                            "lock-pin-eye",
-                                            if pin_hidden { "icons/eye.svg" } else { "icons/eye-off.svg" },
-                                            ui::ButtonTone::Secondary,
-                                            ui::ControlState::Normal,
-                                        )
-                                        .size(u(ui::CTRL_H))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.lock_pin.update(cx, |i, cx| {
-                                                i.set_secret(!i.secret);
-                                                cx.notify();
-                                            });
-                                        })),
-                                    ),
-                            )
-                        })
                         // Compact status / backoff feedback pill.
                         .when(!self.lock_err.is_empty(), |box_| {
                             box_.child(
@@ -2642,49 +2720,23 @@ impl Root {
                                     .child(div().flex_1().min_w_0().text_center().child(self.lock_err.clone())),
                             )
                         })
-                        // Actions: primary Unlock (+ divider + Windows Hello when both enabled).
-                        .child(
-                            div()
-                                .w_full()
-                                .flex()
-                                .flex_col()
-                                .gap(u(10.))
-                                .when(has_pin, |col| {
-                                    col.child(
-                                        ui::action_button("lock-unlock", "Unlock", ui::ButtonTone::Primary)
-                                            .w_full()
-                                            .h(u(38.))
-                                            .on_click(cx.listener(|this, _, _, cx| this.unlock_with_pin(cx))),
-                                    )
-                                })
-                                .when(hello_on && has_pin, |col| {
-                                    col.child(
-                                        div()
-                                            .w_full()
-                                            .flex()
-                                            .items_center()
-                                            .gap(u(10.))
-                                            .child(div().flex_1().h(u(1.)).bg(rgb(theme::rule())))
-                                            .child(div().font_family(fonts::mono()).text_size(u(10.5)).text_color(rgb(theme::faint())).child("OR"))
-                                            .child(div().flex_1().h(u(1.)).bg(rgb(theme::rule()))),
-                                    )
-                                })
-                                .when(hello_on, |col| {
-                                    col.child(
-                                        ui::action_button(
-                                            "lock-hello",
-                                            if self.lock_busy { "Waiting for Windows Hello…" } else if has_pin { "Use Windows Hello" } else { "Unlock with Windows Hello" },
-                                            if has_pin { ui::ButtonTone::Secondary } else { ui::ButtonTone::Primary },
-                                        )
-                                        .w_full()
-                                        .h(u(38.))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            let hwnd = security::window_hwnd(window);
-                                            this.unlock_with_hello(hwnd, cx);
-                                        })),
-                                    )
-                                }),
-                        )
+                        // Actions: Hello Primary first in `#22 A/D`, PIN first in `Current/B`.
+                        .child({
+                            let actions = div().w_full().flex().flex_col().gap(u(10.));
+                            if hello_primary {
+                                actions
+                                    .children(hello_btn)
+                                    .children(or_divider)
+                                    .children(pin_row)
+                                    .children(pin_btn)
+                            } else {
+                                actions
+                                    .children(pin_row)
+                                    .children(pin_btn)
+                                    .children(or_divider)
+                                    .children(hello_btn)
+                            }
+                        })
                         // Footer hint + stealth mode toggle.
                         .child(
                             div()
@@ -2702,8 +2754,13 @@ impl Root {
                                         .text_color(rgb(theme::faint()))
                                         .child(if has_pin { "Enter to unlock" } else { "Biometric or Windows PIN" }),
                                 )
-                                .child(
-                                    ui::filter_chip_compact("lock-stealth", if stealth { "Stealth on" } else { "Stealth" }, stealth)
+                                .when(stealth || variant != design::Variant::Current, |row| {
+                                    row.child(
+                                        ui::filter_chip_compact(
+                                            "lock-stealth",
+                                            if stealth { "Stealth on" } else if variant == design::Variant::D { "Stealth optional" } else { "Stealth" },
+                                            stealth,
+                                        )
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             if design::last_fatal() {
                                                 this.show_toast(
@@ -2727,7 +2784,8 @@ impl Root {
                                             this.store.update(cx, |s, cx| s.set_design_spec(spec, true, cx));
                                             cx.refresh_windows();
                                         })),
-                                ),
+                                    )
+                                }),
                         ),
                 ),
         )

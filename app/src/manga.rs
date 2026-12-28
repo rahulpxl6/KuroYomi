@@ -1186,7 +1186,8 @@ impl MangaView {
             .h(u(34.))
             .px(u(10.))
             .text_size(u(12.))
-            .max_w(u(114.))
+            .min_w_0()
+            .max_w(u(170.))
             .truncate()
             .on_click(cx.listener(|this, _, window, cx| {
             let just_closed = this.cat_closed.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(300));
@@ -1546,14 +1547,16 @@ impl MangaView {
             return None;
         }
         let n = self.selected_urls.len();
-        Some(
-            crate::ui::bulk_dock("chapter-bulk-bar")
-                .absolute()
-                .bottom(u(14.))
-                .left(u(14.))
-                .right(u(14.))
+        let top_strip = crate::ui::is_bulk_dock_top_strip(&crate::design::resolved());
+        let dock = crate::ui::bulk_dock("chapter-bulk-bar")
+                .when(!top_strip, |d| {
+                    d.absolute()
+                        .bottom(u(14.))
+                        .left(u(14.))
+                        .right(u(14.))
+                })
                 .gap(u(6.))
-                .child(mono(div()).px(u(4.)).text_size(u(11.)).text_color(rgb(theme::text())).child(format!("{n}")))
+                .child(mono(div()).px(u(4.)).text_size(u(11.)).text_color(rgb(theme::accent_text())).child(format!("{n} selected")))
                 .child(crate::ui::action_button_compact("ch-sel-all", "All", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                     for &i in &this.rows {
                         this.selected_urls.insert(this.url_of(i));
@@ -1615,9 +1618,8 @@ impl MangaView {
                         }).detach();
                     })))
                 })
-                .child(crate::ui::action_button_compact("ch-sel-done", "Done", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.clear_chapter_selection(cx))))
-                .into_any_element(),
-        )
+                .child(crate::ui::action_button_compact("ch-sel-done", "Done", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.clear_chapter_selection(cx))));
+        Some(dock.into_any_element())
     }
 
     fn row_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -3398,18 +3400,29 @@ impl Render for MangaView {
                         ),
                 )
         });
+        let top_strip = crate::ui::is_bulk_dock_top_strip(&crate::design::resolved());
+        let (top_bulk, bot_bulk) = if top_strip { (bulk_bar, None) } else { (None, bulk_bar) };
         div()
             .relative()
             .size_full()
-            .pb(u(if self.select_mode { 76. } else { 24. }))
-            .child(list(self.list.clone(), move |ix, _, cx| this.update(cx, |this, cx| this.item(ix, cx))).size_full())
-            .child(crate::scrollbar::tinted("manga-chapters", self.list.clone(), if self.store.read(cx).prefs().adaptive_accent {
-                self.accent_color(cx)
-            } else {
-                theme::faint()
-            }))
+            .flex()
+            .flex_col()
+            .children(top_bulk)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .pb(u(if self.select_mode && !top_strip { 76. } else { 24. }))
+                    .child(list(self.list.clone(), move |ix, _, cx| this.update(cx, |this, cx| this.item(ix, cx))).size_full())
+                    .child(crate::scrollbar::tinted("manga-chapters", self.list.clone(), if self.store.read(cx).prefs().adaptive_accent {
+                        self.accent_color(cx)
+                    } else {
+                        theme::faint()
+                    }))
+                    .children(bot_bulk),
+            )
             .children(menu)
-            .children(bulk_bar)
             .children(self.tracking.clone())
             .children(edit_modal)
             .children(merge_modal)

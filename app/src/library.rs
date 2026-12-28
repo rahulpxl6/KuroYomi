@@ -2414,7 +2414,10 @@ impl Library {
                         }),
                 )
             })
-            .when(undo_count > 0, |d| d.child(crate::history_undo_banner("lib", self.store.clone(), undo_count)))
+            .when(undo_count > 0, |d| {
+                let seq = self.store.read(cx).history_undo_gen();
+                d.child(crate::history_undo_banner("lib", self.store.clone(), undo_count, seq))
+            })
             .into_any_element()
     }
 
@@ -3084,6 +3087,7 @@ impl Library {
             return None;
         }
         let n = self.selected.len();
+        let top_strip = crate::ui::is_bulk_dock_top_strip(&crate::design::resolved());
         let all_cats = self.store.read(cx).categories();
         let cat_menu = self.bulk_cat_open.then(|| {
             let rows = all_cats.into_iter().map(|c| {
@@ -3105,9 +3109,11 @@ impl Library {
                     .id("bulk-cat-panel")
                     .occlude()
                     .absolute()
-                    .bottom(u(54.))
-                    .left(u(160.))
+                    .when(top_strip, |d| d.top(relative(1.0)).mt(u(4.)))
+                    .when(!top_strip, |d| d.bottom(relative(1.0)).mb(u(6.)))
+                    .left(u(12.))
                     .w(u(220.))
+                    .max_w_full()
                     .max_h(u(280.))
                     .overflow_y_scroll()
                     .p(u(5.))
@@ -3121,19 +3127,11 @@ impl Library {
                     this.bulk_cat_open = false;
                     cx.notify();
                 }))
-        });
+        })
+        .map(|menu| gpui::deferred(menu).with_priority(2));
         let has_sel = n > 0;
         let has_cats = !self.store.read(cx).categories().is_empty();
-        Some(
-            div()
-                .absolute()
-                .bottom(u(22.))
-                .left_0()
-                .right_0()
-                .flex()
-                .justify_center()
-                .child(
-                    crate::ui::bulk_dock("bulk-bar")
+        let dock = crate::ui::bulk_dock("bulk-bar")
                         .child(div().px(u(6.)).font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(theme::accent_text())).child(format!("{n} selected")))
                         .child(crate::ui::action_button_compact("bulk-all", "Select all", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                             for i in this.shown.clone() {
@@ -3212,8 +3210,19 @@ impl Library {
                                 })
                         })
                         .child(crate::ui::action_button_compact("bulk-cancel", "Done", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.clear_bulk(cx))))
-                        .children(cat_menu),
-                )
+                        .children(cat_menu);
+        if top_strip {
+            return Some(dock.into_any_element());
+        }
+        Some(
+            div()
+                .absolute()
+                .bottom(u(22.))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(dock)
                 .into_any_element(),
         )
     }
@@ -4590,13 +4599,25 @@ impl Render for Library {
                 })
         });
         let this = cx.entity();
+        let top_strip = crate::ui::is_bulk_dock_top_strip(&crate::design::resolved());
+        let bulk_el = (!self.updates_page).then(|| self.bulk_bar(cx)).flatten();
+        let (top_bulk, bot_bulk) = if top_strip { (bulk_el, None) } else { (None, bulk_el) };
         div()
             .relative()
             .size_full()
-            .pb(u(if self.bulk_mode { 84. } else { 24. }))
-            .child(list(self.list.clone(), move |ix, _window, cx| this.update(cx, |this, cx| this.item(ix, cx))).size_full())
-            .child(crate::scrollbar("library-list", self.list.clone()))
-            .children((!self.updates_page).then(|| self.bulk_bar(cx)).flatten())
+            .flex()
+            .flex_col()
+            .children(top_bulk)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .pb(u(if self.bulk_mode && !top_strip { 84. } else { 24. }))
+                    .child(list(self.list.clone(), move |ix, _window, cx| this.update(cx, |this, cx| this.item(ix, cx))).size_full())
+                    .child(crate::scrollbar("library-list", self.list.clone()))
+                    .children(bot_bulk),
+            )
             .children(pin_modal)
             .children(smart_modal)
             .children(self.dupes_modal(cx))

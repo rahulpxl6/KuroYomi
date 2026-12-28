@@ -16,8 +16,144 @@ pub(super) fn insecure_http_url(raw: &str) -> bool {
     crate::net::is_insecure_remote_http(raw)
 }
 
-/// Wraps a settings row with a schema anchor, deferred exact-depth scroll probe,
-/// and a WCAG-safe animated accent rail + outline pulse when jumped to from search.
+/// Bundled SVG icon shown in the `32px` leading tile for each Settings row (`#14 C/D`).
+/// Returns `None` for hero banners, studio container blocks, card wrappers, and rows
+/// that already render their own inline icon tile.
+pub(super) fn anchor_icon(anchor: &str) -> Option<&'static str> {
+    use super::schema::ids;
+    match anchor {
+        // Appearance
+        ids::APP_THEME | ids::APP_ACCENT | ids::APP_LOGO_COLOR | ids::APP_ADAPTIVE_ACCENT => {
+            Some("icons/sparkle.svg")
+        }
+        ids::APP_PURE_BLACK => Some("icons/eye-off.svg"),
+        ids::APP_CUSTOM_THEME => Some("icons/copy.svg"),
+        ids::APP_DESIGN_STUDIO => Some("icons/layout.svg"),
+        ids::APP_LOGO_MODE => Some("icons/grid.svg"),
+        ids::APP_COVER_BACKDROP => Some("icons/panorama.svg"),
+        ids::APP_SIDEBAR_ITEMS => Some("icons/sidebar.svg"),
+        ids::APP_REL_TS => Some("icons/refresh.svg"),
+        ids::APP_DATE_FMT | ids::APP_TIME_FMT => Some("icons/rows.svg"),
+
+        // Library
+        ids::LIB_START_ON => Some("icons/play.svg"),
+        ids::LIB_EMPTY_CATS => Some("icons/grid.svg"),
+        ids::LIB_TAG_SORT | ids::LIB_SCANLATOR => Some("icons/rows.svg"),
+        ids::LIB_SRC_BADGE => Some("icons/circle.svg"),
+        ids::LIB_EXTRA_BADGES | ids::LIB_CATEGORIES => Some("icons/bookmark.svg"),
+        ids::LIB_MARK_DUPS => Some("icons/check.svg"),
+        ids::LIB_FETCH_META | ids::LIB_AUTO_REFRESH => Some("icons/refresh.svg"),
+        ids::LIB_FETCH_CH => Some("icons/download.svg"),
+        ids::LIB_SMART_UPDATE => Some("icons/sparkle.svg"),
+        ids::LIB_UPDATE_FILTERS => Some("icons/search.svg"),
+
+        // Reader
+        ids::RDR_MODE
+        | ids::RDR_PAGE_OFFSET
+        | ids::RDR_CENTER_MARGIN
+        | ids::RDR_CROP_BORDERS
+        | ids::RDR_TAP_SMALLER
+        | ids::RDR_HUD => Some("icons/layout.svg"),
+        ids::RDR_AUTO_WEBTOON | ids::RDR_WEBTOON_WIDTH | ids::RDR_FULLSCREEN => {
+            Some("icons/panorama.svg")
+        }
+        ids::RDR_PAGE_LAYOUT | ids::RDR_SPLIT_WIDE | ids::RDR_TAP_ZONES => {
+            Some("icons/grid.svg")
+        }
+        ids::RDR_INVERT_DOUBLE | ids::RDR_ROTATE_WIDE | ids::RDR_TAP_INVERT => {
+            Some("icons/refresh.svg")
+        }
+        ids::RDR_PAGE_SPACING
+        | ids::RDR_SPLIT_TALL
+        | ids::RDR_VTAP_ZONES
+        | ids::RDR_FORCE_HSEEK => Some("icons/rows.svg"),
+        ids::RDR_BG | ids::RDR_BRIGHTNESS | ids::RDR_TAP_OVERLAY | ids::RDR_ALWAYS_TRANS => {
+            Some("icons/eye.svg")
+        }
+        ids::RDR_SCALE | ids::RDR_ZOOM_START | ids::RDR_OCR_LANG => Some("icons/search.svg"),
+        ids::RDR_SMART_SCALE | ids::RDR_TINT | ids::RDR_WARM_STRENGTH => {
+            Some("icons/sparkle.svg")
+        }
+        ids::RDR_SIDE_PAD => Some("icons/sidebar.svg"),
+        ids::RDR_KEEP_ZOOM => Some("icons/pin.svg"),
+        ids::RDR_DIS_ZOOM_IN | ids::RDR_DIS_ZOOM_OUT | ids::RDR_DIS_VZOOM => {
+            Some("icons/eye-off.svg")
+        }
+        ids::RDR_AUTO_SCROLL => Some("icons/play.svg"),
+        ids::RDR_PRELOAD | ids::RDR_AGGRESSIVE => Some("icons/download.svg"),
+        ids::RDR_MARK_READ_PCT | ids::RDR_SKIP_DUPS => Some("icons/check.svg"),
+        ids::RDR_SKIP_CHAPTERS => Some("icons/chevron.svg"),
+        ids::RDR_PRESERVE_POS => Some("icons/bookmark.svg"),
+        ids::RDR_BOTTOM_BTNS => Some("icons/more.svg"),
+
+        // Downloads
+        ids::DL_AUTO_NEW => Some("icons/download.svg"),
+        ids::DL_AUTO_READING | ids::DL_BADGE => Some("icons/downloaded.svg"),
+        ids::DL_FOLDER => Some("icons/icon-folder.svg"),
+        ids::DL_FORMAT => Some("icons/archive.svg"),
+        ids::DL_CBZ_PW => Some("icons/eye-off.svg"),
+        ids::DL_CONC_CH => Some("icons/rows.svg"),
+        ids::DL_CONC_PG => Some("icons/grid.svg"),
+        ids::DL_SKIP_QUEUE => Some("icons/refresh.svg"),
+        ids::DL_GROUP_SOURCE | ids::DL_ADEL_BOOKMARK => Some("icons/bookmark.svg"),
+        ids::DL_ADEL_READ | ids::DL_ADEL_MANUAL => Some("icons/check.svg"),
+        ids::DL_ADEL_REMOVE => Some("icons/close.svg"),
+        ids::DL_ADEL_EXCL_CATS => Some("icons/pin.svg"),
+
+        // Tracking
+        ids::TRK_AUTO_LINK => Some("icons/pin.svg"),
+        ids::TRK_MARK_READ => Some("icons/check.svg"),
+        ids::TRK_TWO_WAY | ids::TRK_MANGADEX_RT => Some("icons/refresh.svg"),
+        ids::TRK_SELF_HOSTED => Some("icons/archive.svg"),
+
+        // Connections
+        ids::CON_DISCORD_RPC => Some("icons/play.svg"),
+        ids::CON_DISCORD_ID => Some("icons/copy.svg"),
+
+        // Browse
+        ids::BRW_LOCAL_DIR => Some("icons/icon-folder.svg"),
+        ids::BRW_EXT_MEM => Some("icons/archive.svg"),
+        ids::BRW_TRUSTED => Some("icons/check.svg"),
+        ids::BRW_NSFW => Some("icons/eye-off.svg"),
+        ids::BRW_NSFW_CATS => Some("icons/bookmark.svg"),
+
+        // Data & storage
+        ids::DATA_STORAGE_DIAG => Some("icons/archive.svg"),
+        ids::DATA_COVERS => Some("icons/grid.svg"),
+        ids::DATA_PAGES => Some("icons/rows.svg"),
+        ids::DATA_AUTO_BACKUP => Some("icons/refresh.svg"),
+        ids::DATA_WEBDAV | ids::DATA_GDRIVE => Some("icons/upload.svg"),
+        ids::DATA_EXPORT_LIST => Some("icons/copy.svg"),
+
+        // Security & privacy
+        ids::SEC_LOCK | ids::SEC_INCOGNITO | ids::SEC_REDACT_LOGS => Some("icons/eye-off.svg"),
+        ids::SEC_CBZ_ENC => Some("icons/archive.svg"),
+        ids::SEC_COOKIES => Some("icons/close.svg"),
+
+        // Advanced
+        ids::ADV_SOLVER | ids::ADV_PROXY | ids::ADV_MAINT => Some("icons/refresh.svg"),
+        ids::ADV_UA => Some("icons/copy.svg"),
+        ids::ADV_DOH => Some("icons/search.svg"),
+        ids::ADV_NATIVE_CERTS => Some("icons/check.svg"),
+        ids::ADV_ALLOW_HTTP => Some("icons/eye.svg"),
+        ids::ADV_DATA_SAVER => Some("icons/download.svg"),
+        ids::ADV_LOG_DIAG => Some("icons/rows.svg"),
+        ids::ADV_FOLDERS => Some("icons/icon-folder.svg"),
+
+        // About
+        ids::ABOUT_SHORTCUTS => Some("icons/copy.svg"),
+
+        // Hero / container / card-wrapper / already-tiled rows
+        _ => None,
+    }
+}
+
+pub(super) fn show_settings_row_tiles(r: &crate::design::ResolvedDesign) -> bool {
+    matches!(r.families.settings_card, crate::design::Variant::C | crate::design::Variant::D)
+}
+
+/// Wraps a settings row with a schema anchor, optional `32px` leading icon tile (`#14 C/D`),
+/// deferred exact-depth scroll probe, and a WCAG-safe animated accent rail + outline pulse when jumped to from search.
 pub(super) fn tracked_row(
     anchor: &'static str,
     highlight: Option<(&'static str, u64)>,
@@ -27,7 +163,23 @@ pub(super) fn tracked_row(
 ) -> gpui::Div {
     let pulse_seq = highlight.and_then(|(id, seq)| (id == anchor).then_some(seq));
     let is_pending = pending_scroll.get().is_some_and(|(id, _)| id == anchor);
-    let outline_r = crate::design::resolved().radii.ctrl;
+    let r_design = crate::design::resolved();
+    let outline_r = r_design.radii.ctrl;
+    let body = if show_settings_row_tiles(&r_design) {
+        if let Some(icon_path) = anchor_icon(anchor) {
+            div()
+                .w_full()
+                .flex()
+                .items_start()
+                .gap(u(12.))
+                .child(tile(icon_path, 16.).mt(u(14.)))
+                .child(div().flex_1().min_w_0().child(inner))
+        } else {
+            inner
+        }
+    } else {
+        inner
+    };
     let scroll_probe = is_pending.then(|| {
         let pending_for_probe = pending_scroll.clone();
         canvas(
@@ -68,7 +220,6 @@ pub(super) fn tracked_row(
         .absolute()
         .size_full()
     });
-    let r_design = crate::design::resolved();
     let show_rail = r_design.settings_jump_bar;
     div()
         .relative()
@@ -114,7 +265,7 @@ pub(super) fn tracked_row(
             })
         })
         .children(scroll_probe)
-        .child(inner)
+        .child(body)
 }
 
 pub(super) fn label(title: impl Into<SharedString>, note: impl Into<SharedString>) -> gpui::Div {
@@ -212,24 +363,22 @@ pub(super) fn choice_item(id: impl Into<gpui::ElementId>, label: impl Into<Share
         .child(div().min_w_0().truncate().child(label.into()))
 }
 
-/// A bordered rounded card with hairlines between rows.
+/// A bordered rounded card (or open-canvas divider list in `#14 B`) with hairlines between rows.
 pub(super) fn card(rows: Vec<AnyElement>) -> gpui::Div {
     let d = crate::design::resolved();
-    ui::apply_surface_rim(
+    let open_canvas = d.families.settings_card == crate::design::Variant::B;
+    let body = div().w_full().children(rows.into_iter().enumerate().map(|(i, r)| {
         div()
             .w_full()
-            .rounded(u(d.radii.card))
-            .bg(rgb(theme::panel_bg()))
-            .children(rows.into_iter().enumerate().map(|(i, r)| {
-                div()
-                    .w_full()
-                    .px(u(16.))
-                    .when(i > 0, |el| el.border_t_1().border_color(rgb(theme::border())))
-                    .child(r)
-            })),
-        &d,
-        d.radii.card,
-    )
+            .when(!open_canvas, |el| el.px(u(16.)))
+            .when(i > 0, |el| el.border_t_1().border_color(rgb(theme::border())))
+            .child(r)
+    }));
+    if open_canvas {
+        body
+    } else {
+        ui::apply_surface_rim(body.rounded(u(d.radii.card)).bg(rgb(theme::panel_bg())), &d, d.radii.card)
+    }
 }
 
 pub(super) fn one(r: gpui::Div) -> gpui::Div {
@@ -267,7 +416,7 @@ pub(super) fn tile(icon: &'static str, size: f32) -> gpui::Div {
     let icon = gpui::svg().path(icon).size(u(size)).text_color(rgb(theme::muted()));
     div()
         .flex_none()
-        .size(u(34.))
+        .size(u(32.))
         .rounded(u(d.radii.ctrl))
         .bg(rgb(theme::surface()))
         .flex()

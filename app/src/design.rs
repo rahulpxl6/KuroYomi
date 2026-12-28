@@ -465,11 +465,12 @@ impl BadgeShape {
     }
 }
 
-/// Style for expanded sidebar count indicators (`#3 B` `SolidPill` default).
+/// Style for expanded sidebar count indicators (`#3 B` `SolidPill`, `#3 D` `QuietWash`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum SidebarCounterStyle {
     #[default]
+    Auto,
     SolidPill,
     QuietWash,
     Dot,
@@ -478,6 +479,7 @@ pub enum SidebarCounterStyle {
 impl SidebarCounterStyle {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Auto => "Auto",
             Self::SolidPill => "Solid Pill",
             Self::QuietWash => "Quiet Wash",
             Self::Dot => "Dot Only",
@@ -540,7 +542,7 @@ impl Default for DesignOverrides {
             radius_scale: 1.0,
             hero_cta_shape: HeroCtaShape::Crisp6px,
             badge_shape: BadgeShape::Crisp4px,
-            sidebar_counter_style: SidebarCounterStyle::SolidPill,
+            sidebar_counter_style: SidebarCounterStyle::Auto,
             genre_exclude_strikethrough: true,
             use_dial_picker: false,
             density: Density::Comfortable,
@@ -752,6 +754,17 @@ impl DesignSpec {
             _ => 32.0,
         };
 
+        let effective_sidebar_counter_style = match self.overrides.sidebar_counter_style {
+            SidebarCounterStyle::Auto => {
+                if self.families.sidebar == Variant::D {
+                    SidebarCounterStyle::QuietWash
+                } else {
+                    SidebarCounterStyle::SolidPill
+                }
+            }
+            explicit => explicit,
+        };
+
         let titlebar_height_px = match self.families.chrome {
             Variant::B => 36.0,
             Variant::C | Variant::D => 28.0,
@@ -773,6 +786,7 @@ impl DesignSpec {
             max_accent_border_alpha,
             overlay_uses_neutral_rim,
             sidebar_active_border,
+            effective_sidebar_counter_style,
             sidebar_collapsed_uses_dot: true,
             hero_cta_radius,
             status_badge_radius,
@@ -829,6 +843,7 @@ pub struct ResolvedDesign {
     pub max_accent_border_alpha: f32,
     pub overlay_uses_neutral_rim: bool,
     pub sidebar_active_border: SidebarActiveBorder,
+    pub effective_sidebar_counter_style: SidebarCounterStyle,
     pub sidebar_collapsed_uses_dot: bool,
     pub hero_cta_radius: f32,
     pub status_badge_radius: f32,
@@ -1195,7 +1210,7 @@ pub fn builtin_presets() -> Vec<DesignPreset> {
                     radius_scale: 1.0,
                     hero_cta_shape: HeroCtaShape::FullPill,
                     badge_shape: BadgeShape::FullPill,
-                    sidebar_counter_style: SidebarCounterStyle::SolidPill,
+                    sidebar_counter_style: SidebarCounterStyle::Auto,
                     density: Density::Comfortable,
                     ..DesignOverrides::default()
                 },
@@ -2292,6 +2307,14 @@ mod tests {
         assert_eq!(s9.resolve().scrollbar_idle_px, 4.0);
         s9.families.series_panel = Variant::A;
         assert!(s9.resolve().series_panel_supports_resize);
+
+        // `SidebarCounterStyle::Auto` gives soft wash badges on Sidebar D and solid pills elsewhere.
+        let mut s_sb = DesignSpec::default();
+        assert_eq!(s_sb.resolve().effective_sidebar_counter_style, SidebarCounterStyle::SolidPill);
+        s_sb.families.sidebar = Variant::D;
+        assert_eq!(s_sb.resolve().effective_sidebar_counter_style, SidebarCounterStyle::QuietWash);
+        s_sb.overrides.sidebar_counter_style = SidebarCounterStyle::SolidPill;
+        assert_eq!(s_sb.resolve().effective_sidebar_counter_style, SidebarCounterStyle::SolidPill);
     }
 
     #[test]

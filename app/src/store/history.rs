@@ -3,7 +3,7 @@
 use super::*;
 
 /// How long a removal can be undone
-const UNDO_FOR: Duration = Duration::from_secs(8);
+pub(crate) const UNDO_FOR: Duration = Duration::from_secs(8);
 
 impl Store {
     pub fn read_events(&self, limit: usize, cx: &gpui::App) -> gpui::Task<Vec<ReadEvent>> {
@@ -144,6 +144,10 @@ impl Store {
         } else {
             self.history_events_undo.len()
         }
+    }
+
+    pub fn history_undo_gen(&self) -> u64 {
+        self.history_undo_gen
     }
 
     pub fn remove_from_history(&mut self, source: &str, url: &str, cx: &mut Context<Self>) {

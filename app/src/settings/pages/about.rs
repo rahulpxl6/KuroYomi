@@ -62,6 +62,20 @@ impl Settings {
                     .child(ui::action_button("about-github", "GitHub", ButtonTone::Secondary).on_click(|_, _, cx| cx.open_url("https://github.com/rahulpxl6/KuroYomi"))),
             );
 
+        let show_tiles = show_settings_row_tiles(&crate::design::resolved());
+        let with_tile = |icon: &'static str, inner: gpui::Div| {
+            if show_tiles {
+                div()
+                    .w_full()
+                    .flex()
+                    .items_start()
+                    .gap(u(12.))
+                    .child(tile(icon, 16.).mt(u(14.)))
+                    .child(div().flex_1().min_w_0().child(inner))
+            } else {
+                inner
+            }
+        };
         let update_body = if release_build.is_some() {
             let have = release_build.map(|v| v.to_string()).unwrap_or_default();
             let status_txt = match &found {
@@ -71,95 +85,104 @@ impl Settings {
             };
             let store = self.store.clone();
             many(vec![
-                self.toggle_row(
-                    "updates-sw",
-                    "Check for updates",
-                    format!("Look for a new {} release at startup (at most once a day).", ui::APP_NAME),
-                    !updates_off,
-                    |p, v| p.updates_off = !v,
+                with_tile(
+                    "icons/refresh.svg",
+                    self.toggle_row(
+                        "updates-sw",
+                        "Check for updates",
+                        format!("Look for a new {} release at startup (at most once a day).", ui::APP_NAME),
+                        !updates_off,
+                        |p, v| p.updates_off = !v,
+                    ),
                 ),
-                div()
-                    .w_full()
-                    .py(u(14.))
-                    .flex()
-                    .flex_col()
-                    .gap(u(8.))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .justify_between()
-                            .gap(u(10.))
-                            .child(div().font_family(fonts::mono()).text_size(u(13.)).child(status_txt))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .gap(u(6.))
-                                    .children(found.clone().map(|upd_info| {
-                                        let u_install = upd_info.clone();
-                                        let u_url = upd_info.url.clone();
-                                        div()
-                                            .flex()
-                                            .gap(u(6.))
-                                            .when(u_install.asset_url.is_some(), |d| {
-                                                d.child(
-                                                    ui::action_button_compact(
-                                                        "update-install",
-                                                        if self.update_installing { "Downloading…" } else { "Install update" },
-                                                        ButtonTone::Primary,
+                with_tile(
+                    "icons/download.svg",
+                    div()
+                        .w_full()
+                        .py(u(14.))
+                        .flex()
+                        .flex_col()
+                        .gap(u(8.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .justify_between()
+                                .gap(u(10.))
+                                .child(div().font_family(fonts::mono()).text_size(u(13.)).child(status_txt))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .gap(u(6.))
+                                        .children(found.clone().map(|upd_info| {
+                                            let u_install = upd_info.clone();
+                                            let u_url = upd_info.url.clone();
+                                            div()
+                                                .flex()
+                                                .gap(u(6.))
+                                                .when(u_install.asset_url.is_some(), |d| {
+                                                    d.child(
+                                                        ui::action_button_compact(
+                                                            "update-install",
+                                                            if self.update_installing { "Downloading…" } else { "Install update" },
+                                                            ButtonTone::Primary,
+                                                        )
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            if this.update_installing {
+                                                                return;
+                                                            }
+                                                            this.update_installing = true;
+                                                            this.update_install_note = "Downloading and verifying release…".into();
+                                                            cx.notify();
+                                                            let upd = u_install.clone();
+                                                            this.update_task = Some(cx.spawn(async move |this, cx| {
+                                                                let res = cx.background_executor().spawn(async move {
+                                                                    crate::update::install_update(&upd)
+                                                                }).await;
+                                                                let _ = this.update(cx, |this, cx| {
+                                                                    this.update_task = None;
+                                                                    this.update_installing = false;
+                                                                    match res {
+                                                                        Ok(crate::update::InstallOutcome::StagedRestart(msg)) => {
+                                                                            crate::diag::record(2, "update", &msg);
+                                                                            this.update_install_note = msg;
+                                                                            cx.notify();
+                                                                            cx.quit();
+                                                                        }
+                                                                        Ok(crate::update::InstallOutcome::DownloadedOnly(msg)) => {
+                                                                            crate::diag::record(2, "update", &msg);
+                                                                            this.update_install_note = msg;
+                                                                            cx.notify();
+                                                                        }
+                                                                        Err(e) => {
+                                                                            crate::diag::record(0, "update", &e);
+                                                                            this.update_install_note = e;
+                                                                            cx.notify();
+                                                                        }
+                                                                    }
+                                                                });
+                                                            }));
+                                                        })),
                                                     )
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        if this.update_installing {
-                                                            return;
-                                                        }
-                                                        this.update_installing = true;
-                                                        this.update_install_note = "Downloading and verifying release…".into();
-                                                        cx.notify();
-                                                        let upd = u_install.clone();
-                                                        this.update_task = Some(cx.spawn(async move |this, cx| {
-                                                            let res = cx.background_executor().spawn(async move {
-                                                                crate::update::install_update(&upd)
-                                                            }).await;
-                                                            let _ = this.update(cx, |this, cx| {
-                                                                this.update_task = None;
-                                                                this.update_installing = false;
-                                                                match res {
-                                                                    Ok(crate::update::InstallOutcome::StagedRestart(msg)) => {
-                                                                        crate::diag::record(2, "update", &msg);
-                                                                        this.update_install_note = msg;
-                                                                        cx.notify();
-                                                                        cx.quit();
-                                                                    }
-                                                                    Ok(crate::update::InstallOutcome::DownloadedOnly(msg)) => {
-                                                                        crate::diag::record(2, "update", &msg);
-                                                                        this.update_install_note = msg;
-                                                                        cx.notify();
-                                                                    }
-                                                                    Err(e) => {
-                                                                        crate::diag::record(0, "update", &e);
-                                                                        this.update_install_note = e;
-                                                                        cx.notify();
-                                                                    }
-                                                                }
-                                                            });
-                                                        }));
-                                                    })),
-                                                )
-                                            })
-                                            .child(ui::action_button_compact("update-download", "Release page", ButtonTone::Secondary).on_click(move |_, _, cx| cx.open_url(&u_url)))
-                                    }))
-                                    .child(ui::action_button_compact("update-check", "Check now", ButtonTone::Secondary).on_click(move |_, _, cx| crate::update::check(store.clone(), true, cx))),
-                            ),
-                    )
-                    .when(!self.update_install_note.is_empty(), |d| d.child(note_line(&self.update_install_note))),
+                                                })
+                                                .child(ui::action_button_compact("update-download", "Release page", ButtonTone::Secondary).on_click(move |_, _, cx| cx.open_url(&u_url)))
+                                        }))
+                                        .child(ui::action_button_compact("update-check", "Check now", ButtonTone::Secondary).on_click(move |_, _, cx| crate::update::check(store.clone(), true, cx))),
+                                ),
+                        )
+                        .when(!self.update_install_note.is_empty(), |d| d.child(note_line(&self.update_install_note))),
+                ),
             ])
         } else {
-            one(row(
-                "Development build",
-                format!("Running v{} — automatic release checks and in-app installer activate in tagged release builds.", env!("CARGO_PKG_VERSION")),
-                div().child(ui::action_button_compact("about-releases", "Releases", ButtonTone::Secondary).on_click(|_, _, cx| cx.open_url("https://github.com/rahulpxl6/KuroYomi/releases"))),
+            one(with_tile(
+                "icons/refresh.svg",
+                row(
+                    "Development build",
+                    format!("Running v{} — automatic release checks and in-app installer activate in tagged release builds.", env!("CARGO_PKG_VERSION")),
+                    div().child(ui::action_button_compact("about-releases", "Releases", ButtonTone::Secondary).on_click(|_, _, cx| cx.open_url("https://github.com/rahulpxl6/KuroYomi/releases"))),
+                ),
             ))
         };
 

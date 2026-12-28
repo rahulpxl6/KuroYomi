@@ -23,6 +23,7 @@ mod tests;
 pub use categories::CategoryUndo;
 pub use db::{PreservedKind, preserved_label};
 pub use history::HistoryEntry;
+pub(crate) use history::UNDO_FOR;
 #[cfg(test)]
 pub(crate) use history::{clear_progress_for, restore_progress_entries};
 pub use prefs::*;

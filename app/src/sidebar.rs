@@ -59,7 +59,7 @@ pub(crate) fn item_with_badge(id: impl Into<gpui::ElementId>, short: AnyElement,
     let tip = label.clone();
     let r = design::resolved();
     let use_tick = matches!(r.families.sidebar, design::Variant::A | design::Variant::D);
-    let counter_style = r.overrides.sidebar_counter_style;
+    let counter_style = r.effective_sidebar_counter_style;
     let bordered_active = on && matches!(r.sidebar_active_border, design::SidebarActiveBorder::NeutralLine | design::SidebarActiveBorder::SoftAccentRim);
     div()
         .id(id)
@@ -103,7 +103,7 @@ pub(crate) fn item_with_badge(id: impl Into<gpui::ElementId>, short: AnyElement,
                     .bg(rgb(theme::accent())),
             )
         })
-        .hover(|s| s.bg(rgb(theme::hover())))
+        .when(!on, |d| d.hover(|s| s.bg(rgb(theme::hover()))))
         .child(short)
         .when(!narrow, |d| d.child(div().flex_1().min_w_0().truncate().child(label)))
         .when_some(badge, |d, (count, bg)| {
@@ -197,7 +197,7 @@ impl Reflow {
         let moving = div()
             .flex_none()
             .relative()
-            .rounded(u(7.))
+            .rounded(u(design::resolved().radii.ctrl))
             .when(lifted, |d| d.bg(rgb(bg)))
             .child(row)
             .with_animation(SharedString::from(format!("move-{key}-{}", self.moves)), Animation::new(MOVE).with_easing(gpui::ease_in_out), move |d, t| d.top(u(dy * (1. - t))));
@@ -206,7 +206,10 @@ impl Reflow {
 }
 
 pub(crate) fn grip(rest: f32) -> impl IntoElement {
-    let dots = || div().flex().flex_col().gap(u(2.)).children((0..3).map(|_| div().size(u(2.)).rounded(u(1.)).bg(rgb(theme::faint()))));
+    let dots = || {
+        let dot_r = design::resolved().radii.pill;
+        div().flex().flex_col().gap(u(2.)).children((0..3).map(move |_| div().size(u(2.)).rounded(u(dot_r)).bg(rgb(theme::faint()))))
+    };
     div()
         .flex_none()
         .flex()
@@ -275,7 +278,7 @@ fn incognito(on: bool, narrow: bool) -> gpui::Stateful<gpui::Div> {
             .top(gpui::relative((1. - tall) / 2.))
             .w(gpui::relative(spread))
             .h(gpui::relative(tall))
-            .rounded(u(22. - 15. * spread))
+            .rounded(u((22. - 15. * spread) * design::resolved().radius_scale.clamp(0., 1.5)))
             .bg(rgb(theme::wash()));
         let caption = div().h(u(13.)).overflow_hidden().font_family(crate::fonts::mono()).text_size(u(10.5)).line_height(u(13.)).text_color(tint(theme::faint(), theme::body())).child(
             div().relative().top(u(-13. * t)).child(div().h(u(13.)).child("saving history")).child(div().h(u(13.)).child("history paused")),
@@ -296,7 +299,7 @@ fn incognito(on: bool, narrow: bool) -> gpui::Stateful<gpui::Div> {
         .overflow_hidden()
         .cursor_pointer()
         .bg(rgb(theme::surface()))
-        .hover(|s| s.bg(rgb(theme::hover())))
+        .when(!on, |d| d.hover(|s| s.bg(rgb(theme::hover()))))
         .child(content)
         .when(narrow, |d| d.tooltip(|_, cx| cx.new(|_| Tip("Incognito".into())).into()))
 }
@@ -765,7 +768,7 @@ impl Root {
                     .when_some(tip, |d, tip| {
                         d.tooltip(move |_, cx| cx.new(|_| Tip(tip.clone().into())).into())
                     })
-                    .child(div().flex_none().size(u(6.)).rounded(u(3.)).bg(rgb(color)))
+                    .child(div().flex_none().size(u(6.)).rounded(u(design::resolved().radii.pill)).bg(rgb(color)))
                     .when(!narrow, |d| d.child(div().min_w_0().truncate().child(text)))
             }))
             .children(pin_menu)

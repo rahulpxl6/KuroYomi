@@ -486,7 +486,7 @@ impl Settings {
             .flex_wrap()
             .items_center()
             .gap(u(12.))
-            .child(tile("icons/archive.svg", 18.))
+            .when(show_settings_row_tiles(&crate::design::resolved()), |d| d.child(tile("icons/archive.svg", 16.)))
             .child(
                 label("Manual backup", "Mihon .tachibk or versioned KuroYomi JSON (excludes secrets). Import auto-detects both.")
                     .when(!self.backup_note.is_empty(), |d| d.child(note_line(&self.backup_note))),

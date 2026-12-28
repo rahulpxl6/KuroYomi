@@ -72,7 +72,7 @@ impl Settings {
                     .flex_wrap()
                     .items_center()
                     .gap(u(12.))
-                    .child(tile("icons/refresh.svg", 18.))
+                    .when(show_settings_row_tiles(&crate::design::resolved()), |d| d.child(tile("icons/refresh.svg", 16.)))
                     .child(label("SyncYomi", "Syncs library, categories and reading progress across devices."))
                     .child(status("sync-status", sync_label, sync_dot)),
             )

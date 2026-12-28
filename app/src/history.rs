@@ -1179,10 +1179,12 @@ impl Render for History {
             )
             .when(total > 0, |d| d.child(self.tools(cx)))
             .when(undo_count > 0, |d| {
+                let seq = self.store.read(cx).history_undo_gen();
                 d.child(div().px(u(PAD)).mb(u(8.)).child(crate::history_undo_banner(
                     "hist",
                     self.store.clone(),
                     undo_count,
+                    seq,
                 )))
             })
             .children((count == 0).then(|| {

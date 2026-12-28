@@ -41,7 +41,11 @@ enum WiringStatus {
 /// Only families whose live rendering matches every listed variant may be `Live`.
 fn family_wiring_status(family: Family) -> WiringStatus {
     match family {
-        Family::Toggles => WiringStatus::Live,
+        Family::Toggles
+        | Family::Palette
+        | Family::SettingsCard
+        | Family::BulkUndo
+        | Family::AppLock => WiringStatus::Live,
         Family::Chrome
         | Family::Sidebar
         | Family::Headers
@@ -51,13 +55,9 @@ fn family_wiring_status(family: Family) -> WiringStatus {
         | Family::Cards
         | Family::SeriesPanel
         | Family::Rows
-        | Family::SettingsCard
-        | Family::BulkUndo
         | Family::Stats
-        | Family::Filters
-        | Family::AppLock => WiringStatus::Partial,
+        | Family::Filters => WiringStatus::Partial,
         Family::Tokens
-        | Family::Palette
         | Family::Updates
         | Family::Modals
         | Family::Extensions
@@ -70,7 +70,7 @@ fn family_wiring_status(family: Family) -> WiringStatus {
 fn partial_live_note(family: Family) -> Option<&'static str> {
     match family {
         Family::Chrome => Some("Changes titlebar height, flush style, mini emblem, and scrollbar width & hover tint."),
-        Family::Sidebar => Some("Changes active item style and row height. Collapsed rail width stays slim for now."),
+        Family::Sidebar => Some("Changes active item style, soft counter badge in Auto mode, and row height. Collapsed rail width stays slim for now."),
         Family::Headers => Some("Applies to Feed and Stats full header bars, plus title/subtitle layout and section counts app-wide."),
         Family::Buttons => Some("Changes button corner roundness across shared buttons. Danger actions always stay red."),
         Family::NavControls => Some("Changes tab style and view switcher shape. Quick filter chips upgrade next."),
@@ -78,11 +78,8 @@ fn partial_live_note(family: Family) -> Option<&'static str> {
         Family::Cards => Some("Switches between framed and unframed cards on Library, History, and Saved. Scrim overlay arrives later."),
         Family::SeriesPanel => Some("Changes side-rail resize and expand behavior. Text-first compact mode arrives later."),
         Family::Rows => Some("Turns the left status edge on or off. Individual row cards arrive later."),
-        Family::SettingsCard => Some("Turns the search-jump highlight edge on or off. Open layout and row icon tiles arrive next."),
-        Family::BulkUndo => Some("Switches the bulk action dock between rounded card and pill. Top strip and History timer bar arrive next."),
         Family::Stats => Some("Switches KPI layout between boxed, divider, and compact pill strip."),
         Family::Filters => Some("Switches included genre chips between solid fill and soft wash."),
-        Family::AppLock => Some("Privacy mode hides KuroYomi branding on the lock screen. Card and Hello layout stay consistent."),
         _ => None,
     }
 }
@@ -130,7 +127,7 @@ fn variant_meta(family: Family, variant: Variant) -> (&'static str, &'static str
         (Family::Sidebar, Variant::A) => ("Wash + Left Tick", "Soft accent wash with a crisp side marker."),
         (Family::Sidebar, Variant::B) => ("Outlined Active Pill", "Tinted active row with a subtle neutral border."),
         (Family::Sidebar, Variant::C) => ("Compact 28px", "Tighter rows so more pinned sources fit without scrolling."),
-        (Family::Sidebar, Variant::D) => ("30px Wash + Tick", "Compact 30px rows with soft wash and side marker."),
+        (Family::Sidebar, Variant::D) => ("30px Wash + Soft Badge", "Compact 30px rows with soft wash, side marker, and soft counter pills in Auto mode."),
 
         // 04 Headers
         (Family::Headers, Variant::Current) => ("Caps + Inline Note", "Large uppercase title with an inline note."),
@@ -167,12 +164,12 @@ fn variant_meta(family: Family, variant: Variant) -> (&'static str, &'static str
         (Family::Inputs, Variant::C) => ("Bottom Line", "8px field with a bottom accent line while typing (hidden on Pure Tinted Wash)."),
         (Family::Inputs, Variant::D) => ("Soft 8px Wash", "Clean 8px field with a soft wash and subtle focus highlight."),
 
-        // 09 Palette (upcoming)
-        (Family::Palette, Variant::Current) => ("Flat List", "Planned: simple command list without section headings."),
-        (Family::Palette, Variant::A) => ("Grouped + Keys", "Planned: section headings with native shortcut keys."),
-        (Family::Palette, Variant::B) => ("Mini Covers", "Planned: small mini covers beside series results."),
-        (Family::Palette, Variant::C) => ("Compact Strip", "Planned: narrower launcher with a single shortcut hint."),
-        (Family::Palette, Variant::D) => ("Grouped + Covers", "Planned: headings, mini covers, and native shortcut keys."),
+        // 09 Palette
+        (Family::Palette, Variant::Current) => ("Flat List", "Simple command list without section headings or mini covers."),
+        (Family::Palette, Variant::A) => ("Grouped + Keys", "Section headings (SERIES, ACTIONS, PAGES) with native shortcut keys."),
+        (Family::Palette, Variant::B) => ("Mini Covers", "Small cover thumbnails and chapter subtitles without section headings."),
+        (Family::Palette, Variant::C) => ("Compact Strip", "Narrower launcher with tight rows and a concise shortcut footer."),
+        (Family::Palette, Variant::D) => ("Grouped + Covers", "Headings, mini covers, chapter subtitles, tinted selection, and native keys."),
 
         // 10 Cards
         (Family::Cards, Variant::Current) => ("Clean Poster", "Unframed cover art with corner badges."),
@@ -203,18 +200,18 @@ fn variant_meta(family: Family, variant: Variant) -> (&'static str, &'static str
         (Family::Rows, Variant::D) => ("Dividers + Edge", "Clean dividers with a colored left status edge and status badges."),
 
         // 14 Settings Card
-        (Family::SettingsCard, Variant::Current) => ("Plain Card", "Grouped card without the search-jump side highlight."),
+        (Family::SettingsCard, Variant::Current) => ("Plain Card", "Grouped card with clean rows and no jump highlight edge."),
         (Family::SettingsCard, Variant::A) => ("Card + Highlight", "Grouped card with a bright left edge on search jump."),
-        (Family::SettingsCard, Variant::B) => ("Open Canvas", "Planned: borderless rows directly on the page background."),
-        (Family::SettingsCard, Variant::C) => ("Row Icon Tiles", "Planned: rounded leading icon tile beside each setting."),
-        (Family::SettingsCard, Variant::D) => ("Card + Jump Pulse", "Grouped card with live left accent highlight on search jump."),
+        (Family::SettingsCard, Variant::B) => ("Open Canvas", "Borderless rows directly on the page background with dividers."),
+        (Family::SettingsCard, Variant::C) => ("Row Icon Tiles", "Grouped card with 32px neutral leading icon tiles beside each row."),
+        (Family::SettingsCard, Variant::D) => ("Card + Icons + Pulse", "Grouped card with 32px icon tiles and left accent highlight on search jump."),
 
         // 15 Bulk & Undo
-        (Family::BulkUndo, Variant::Current) => ("Card Dock", "Floating rounded card dock for bulk actions."),
-        (Family::BulkUndo, Variant::A) => ("Pill Dock", "Floating pill-shaped dock for bulk actions."),
-        (Family::BulkUndo, Variant::B) => ("Card + Timer (Planned)", "Card dock (History timer bar arrives in a later update)."),
-        (Family::BulkUndo, Variant::C) => ("Top Inline Bar", "Planned: pinned full-width strip across the top."),
-        (Family::BulkUndo, Variant::D) => ("Card Dock Default", "Floating rounded dock with clean status banners."),
+        (Family::BulkUndo, Variant::Current) => ("Card Dock", "Floating rounded card dock with plain Undo banners."),
+        (Family::BulkUndo, Variant::A) => ("Pill Dock", "Floating pill-shaped dock with plain Undo banners."),
+        (Family::BulkUndo, Variant::B) => ("Card + Timer", "Floating card dock paired with tinted Undo banners and timer bar."),
+        (Family::BulkUndo, Variant::C) => ("Top Inline Bar", "Pinned full-width top strip while multi-select is active, with timer bar."),
+        (Family::BulkUndo, Variant::D) => ("Dock + Timer Default", "Floating rounded dock with tinted Undo banners and live countdown bar."),
 
         // 16 Modals (upcoming)
         (Family::Modals, Variant::Current) => ("Mixed Legacy", "Planned: original varied dialog and menu shapes."),
@@ -259,11 +256,11 @@ fn variant_meta(family: Family, variant: Variant) -> (&'static str, &'static str
         (Family::Trackers, Variant::D) => ("Strip + Stepper", "Planned: metric cells, decimal stepper, and expandable notes."),
 
         // 22 App Lock
-        (Family::AppLock, Variant::Current) => ("Centered Card", "Centered lock card with emblem, PIN dots, and Hello button."),
-        (Family::AppLock, Variant::A) => ("Card + Hello", "Centered lock card with emblem, PIN dots, and Hello button."),
-        (Family::AppLock, Variant::B) => ("PIN Pad Focus", "Centered lock card showing tactile PIN dots and Hello."),
-        (Family::AppLock, Variant::C) => ("Privacy Mode", "Hides KuroYomi branding on the lock screen for privacy."),
-        (Family::AppLock, Variant::D) => ("Branded Card", "Centered card with emblem, PIN dots, Hello, and optional privacy mode."),
+        (Family::AppLock, Variant::Current) => ("Classic Card", "Centered card with PIN Unlock first, compact dots, and secondary Hello."),
+        (Family::AppLock, Variant::A) => ("Hello Primary", "Centered card highlighting Windows Hello first with PIN fallback."),
+        (Family::AppLock, Variant::B) => ("PIN Pad Focus", "Larger tactile PIN dots with PIN Unlock highlighted first."),
+        (Family::AppLock, Variant::C) => ("Privacy Mode", "Hides KuroYomi branding and library count on the lock screen."),
+        (Family::AppLock, Variant::D) => ("Branded + Hello", "Emblem, library count, PIN dots, Hello primary, and optional privacy toggle."),
     }
 }
 
@@ -539,10 +536,10 @@ fn render_preset_swatch(preset: &DesignPreset, pal: &ThemeSnapshot) -> gpui::Div
                 .child(active_row)
                 .child(div().h(u(4.)).w(u(14.)).rounded(u(r.radii.badge.min(3.))).bg(rgb(pal.line))),
         )
-        .child(match r.overrides.sidebar_counter_style {
+        .child(match r.effective_sidebar_counter_style {
             SidebarCounterStyle::Dot => div().size(u(5.)).rounded(u(r.radii.pill)).bg(rgb(pal.accent)),
             SidebarCounterStyle::QuietWash => div().h(u(4.)).w(u(12.)).rounded(u(r.inline_count_pill_radius)).bg(pal_wash_rgba(pal, pal.accent)),
-            SidebarCounterStyle::SolidPill => div().h(u(4.)).w(u(12.)).rounded(u(r.inline_count_pill_radius)).bg(rgb(pal.accent)),
+            SidebarCounterStyle::Auto | SidebarCounterStyle::SolidPill => div().h(u(4.)).w(u(12.)).rounded(u(r.inline_count_pill_radius)).bg(rgb(pal.accent)),
         });
 
     let seg_style_bg = if r.families.navcontrols == Variant::C { pal.text } else { pal.accent };
@@ -892,10 +889,10 @@ fn render_family_preview(
                         .child(div().flex_none().text_size(u(8.5)).text_color(rgb(pal.accent_text)).child("書"))
                         .child(div().min_w_0().truncate().text_size(u(8.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(pal.text)).child("Library")),
                 )
-                .child(match r.overrides.sidebar_counter_style {
+                .child(match r.effective_sidebar_counter_style {
                     SidebarCounterStyle::Dot => div().flex_none().size(u(6.)).rounded(u(r.radii.pill)).bg(rgb(pal.accent)),
                     SidebarCounterStyle::QuietWash => mini_pill("99+", pal.wash, pal.accent_text, r.inline_count_pill_radius),
-                    SidebarCounterStyle::SolidPill => mini_pill("99+", pal.accent, theme::on(pal.accent), r.inline_count_pill_radius),
+                    SidebarCounterStyle::Auto | SidebarCounterStyle::SolidPill => mini_pill("99+", pal.accent, theme::on(pal.accent), r.inline_count_pill_radius),
                 });
             let idle = div()
                 .w_full()
@@ -1091,6 +1088,7 @@ fn render_family_preview(
         }
         Family::Palette => {
             let enter_cap = ui::shortcut_enter();
+            let show_covers = matches!(variant, Variant::B | Variant::D);
             let width_el = preview_box_rim(
                 div()
                     .when(variant == Variant::C, |d| d.w(u(108.)))
@@ -1115,7 +1113,11 @@ fn render_family_preview(
                         .px(u(5.))
                         .py(u(3.))
                         .rounded(u(r.radii.btn))
-                        .bg(pal_wash_rgba(pal, pal.accent))
+                        .bg(if variant == Variant::Current {
+                            rgb(pal.hover)
+                        } else {
+                            pal_wash_rgba(pal, pal.accent)
+                        })
                         .flex()
                         .items_center()
                         .justify_between()
@@ -1126,10 +1128,19 @@ fn render_family_preview(
                                 .flex()
                                 .items_center()
                                 .gap(u(4.))
-                                .when(matches!(variant, Variant::B | Variant::D), |d| {
-                                    d.child(div().flex_none().w(u(8.)).h(u(11.)).rounded(u(if r.radius_scale == 0.0 { 0. } else { 2. })).bg(rgb(pal.accent)))
+                                .when(show_covers, |d| {
+                                    d.child(div().flex_none().w(u(8.)).h(u(12.)).rounded(u(if r.radius_scale == 0.0 { 0. } else { 2. })).bg(rgb(pal.accent)))
                                 })
-                                .child(div().min_w_0().truncate().text_size(u(8.5)).text_color(rgb(pal.text)).child("Solo Leveling")),
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .child(div().min_w_0().truncate().text_size(u(8.5)).text_color(rgb(pal.text)).child("Solo Leveling"))
+                                        .when(show_covers, |col| {
+                                            col.child(div().min_w_0().truncate().font_family(fonts::mono()).text_size(u(7.)).text_color(rgb(pal.muted)).child("Ch. 142 · Asura"))
+                                        }),
+                                ),
                         )
                         .child(div().flex_none().font_family(fonts::mono()).text_size(u(8.)).text_color(rgb(pal.muted)).child(if variant == Variant::Current { "Open" } else { enter_cap })),
                 )
@@ -1315,13 +1326,17 @@ fn render_family_preview(
                     .child(mini_pill("Retry", pal.danger_wash, pal.danger_text, r.status_badge_radius)),
             ),
         Family::SettingsCard => {
+            let show_tile = matches!(variant, Variant::C | Variant::D);
             let box_el = div()
                 .relative()
                 .w_full()
-                .px(u(7.))
+                .px(u(if variant == Variant::B { 2. } else { 7. }))
                 .py(u(5.))
                 .when(variant != Variant::B, |d| {
                     preview_box_rim(d.rounded(u(r.radii.btn)).bg(rgb(pal.panel_bg)), &r, pal, r.radii.btn)
+                })
+                .when(variant == Variant::B, |d| {
+                    d.border_b_1().border_color(rgb(pal.border))
                 })
                 .when(r.settings_jump_bar, |d| {
                     d.child(
@@ -1339,6 +1354,19 @@ fn render_family_preview(
                 .items_center()
                 .gap(u(6.));
             box_el
+                .when(show_tile, |d| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .size(u(14.))
+                            .rounded(u(r.radii.badge.min(4.)))
+                            .bg(rgb(pal.surface))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(mini_svg("icons/layout.svg", 8., pal.muted)),
+                    )
+                })
                 .child(div().flex_1().min_w_0().truncate().text_size(u(8.5)).text_color(rgb(pal.text)).child("Appearance"))
                 .child(div().flex_none().w(u(16.)).h(u(9.)).rounded(u(r.radii.pill)).bg(rgb(pal.accent)))
         }
@@ -1348,11 +1376,13 @@ fn render_family_preview(
                 Variant::C => 0.,
                 _ => r.radii.btn,
             };
+            let show_cd = matches!(variant, Variant::B | Variant::C | Variant::D);
+            let tinted_undo = matches!(variant, Variant::B | Variant::D);
             div()
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap(u(4.))
+                .gap(u(3.))
                 .child(
                     if variant == Variant::C {
                         div()
@@ -1388,6 +1418,34 @@ fn render_family_preview(
                             dock_r,
                         )
                     },
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .rounded(u(r.radii.badge.min(4.)))
+                        .bg(rgb(if tinted_undo { pal.warning_wash } else { pal.surface }))
+                        .overflow_hidden()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .px(u(5.))
+                                .py(u(2.))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(div().text_size(u(7.5)).text_color(rgb(pal.body)).child("Cleared 3"))
+                                .child(div().font_family(fonts::mono()).text_size(u(7.5)).text_color(rgb(pal.accent_text)).child("Undo")),
+                        )
+                        .when(show_cd, |d| {
+                            d.child(
+                                div()
+                                    .w_full()
+                                    .h(u(2.))
+                                    .bg(theme::with_alpha(pal.text, 0x14))
+                                    .child(div().w(gpui::relative(0.62)).h_full().bg(rgb(if tinted_undo { pal.warning } else { pal.accent }))),
+                            )
+                        }),
                 )
         }
         Family::Modals => {
@@ -1621,43 +1679,53 @@ fn render_family_preview(
             .when(matches!(variant, Variant::A | Variant::C | Variant::D), |d| {
                 d.child(mini_pill(if variant == Variant::C { "Note" } else { "Unlink" }, pal.danger_wash, pal.danger_text, r.radii.btn))
             }),
-        Family::AppLock => preview_box_rim(
-            div()
-                .w_full()
-                .px(u(7.))
-                .py(u(5.))
-                .rounded(u(r.radii.btn))
-                .bg(rgb(pal.panel_bg))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(u(4.))
-                .child(
-                    div()
-                        .min_w_0()
-                        .flex()
-                        .items_center()
-                        .gap(u(5.))
-                        .when(r.lock_show_brand, |d| {
-                            d.child(div().flex_none().text_size(u(10.)).font_weight(FontWeight::BOLD).text_color(rgb(pal.accent_text)).child("玄"))
-                        })
-                        .when(!r.lock_show_brand, |d| {
-                            d.child(mini_svg("icons/eye-off.svg", 10., pal.muted))
-                        })
-                        .child(
-                            div()
-                                .flex()
-                                .gap(u(3.))
-                                .children((0..4).map(|i| {
-                                    div().size(u(5.)).rounded(u(r.radii.pill)).bg(rgb(if i < 2 { pal.accent } else { pal.line }))
-                                })),
-                        ),
-                )
-                .child(mini_pill("Hello", pal.surface, pal.body, r.radii.btn)),
-            &r,
-            pal,
-            r.radii.btn,
-        ),
+        Family::AppLock => {
+            let hello_primary = matches!(variant, Variant::A | Variant::D);
+            let dot_sz = if variant == Variant::B { 7. } else { 5. };
+            preview_box_rim(
+                div()
+                    .w_full()
+                    .px(u(7.))
+                    .py(u(5.))
+                    .rounded(u(r.radii.btn))
+                    .bg(rgb(pal.panel_bg))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(u(4.))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(u(5.))
+                            .when(r.lock_show_brand, |d| {
+                                d.child(div().flex_none().text_size(u(10.)).font_weight(FontWeight::BOLD).text_color(rgb(pal.accent_text)).child("玄"))
+                            })
+                            .when(!r.lock_show_brand, |d| {
+                                d.child(mini_svg("icons/eye-off.svg", 10., pal.muted))
+                            })
+                            .when(variant != Variant::A, |d| {
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .gap(u(3.))
+                                        .children((0..4).map(|i| {
+                                            div().size(u(dot_sz)).rounded(u(r.radii.pill)).bg(rgb(if i < 2 { pal.accent } else { pal.line }))
+                                        })),
+                                )
+                            }),
+                    )
+                    .child(if hello_primary {
+                        mini_pill("Hello", pal.accent, theme::on(pal.accent), r.radii.btn)
+                    } else {
+                        mini_pill("PIN", pal.accent, theme::on(pal.accent), r.radii.btn)
+                    }),
+                &r,
+                pal,
+                r.radii.btn,
+            )
+        }
     };
 
     frame.child(body)
@@ -3201,18 +3269,18 @@ impl Settings {
             ));
         }
 
-        if override_matches_query("sidebar_counter_style", "Sidebar counter style", "solid pill quiet wash dot only updates badge", &q) {
+        if override_matches_query("sidebar_counter_style", "Sidebar counter style", "auto solid pill quiet wash dot only updates badge", &q) {
             let is_c = spec.overrides.sidebar_counter_style != def_ov.sidebar_counter_style;
             let reset_s = { let mut s = spec.clone(); s.overrides.sidebar_counter_style = def_ov.sidebar_counter_style; s };
             ov_rows.push(labelled_row(
-                label("Sidebar counter style", "Expanded rail counter style for Updates and unread counts."),
+                label("Sidebar counter style", "Expanded rail counter style. Auto uses soft wash pills on 30px Wash + Soft Badge and solid pills otherwise."),
                 div()
                     .flex()
                     .flex_wrap()
                     .items_center()
                     .gap(u(6.))
                     .child(choice_group(
-                        [SidebarCounterStyle::SolidPill, SidebarCounterStyle::QuietWash, SidebarCounterStyle::Dot]
+                        [SidebarCounterStyle::Auto, SidebarCounterStyle::SolidPill, SidebarCounterStyle::QuietWash, SidebarCounterStyle::Dot]
                             .into_iter()
                             .enumerate()
                             .map(|(i, v)| {
@@ -3808,9 +3876,18 @@ mod tests {
         // Only families whose variants match live rendering are marked `Live`.
         let live: Vec<Family> = Family::ALL.into_iter().filter(|&f| family_wiring_status(f) == WiringStatus::Live).collect();
         let preview_only: Vec<Family> = Family::ALL.into_iter().filter(|&f| family_wiring_status(f) == WiringStatus::PreviewOnly).collect();
-        assert_eq!(live, vec![Family::Toggles]);
+        assert_eq!(
+            live,
+            vec![
+                Family::Toggles,
+                Family::Palette,
+                Family::SettingsCard,
+                Family::BulkUndo,
+                Family::AppLock,
+            ]
+        );
         assert!(!Family::ALL.into_iter().filter(|&f| f == Family::SeriesPanel).any(|f| family_wiring_status(f) == WiringStatus::Live));
-        assert_eq!(preview_only.len(), 7);
+        assert_eq!(preview_only.len(), 6);
     }
 
     #[test]

@@ -1617,22 +1617,31 @@ pub fn toast(
     )
 }
 
-/// Undo banner matching `#15 D` (clean `6px` `Undo` wash button, `icons/close.svg`, optional countdown bar).
-pub fn undo_banner(
+/// Status-coded Undo banner matching `#15 D` (`Current`/`A` plain surface, `B`/`D` subtle status tint, optional countdown bar).
+pub fn undo_banner_toned(
     id_prefix: &'static str,
     message: impl Into<SharedString>,
+    tone: ToastTone,
     countdown: Option<(SharedString, Duration)>,
     undo_btn: AnyElement,
     dismiss_btn: AnyElement,
 ) -> Stateful<Div> {
     let r = design::resolved();
     let rad = r.radii.ctrl;
+    let (bg, bar_color, msg_color) = match tone {
+        ToastTone::Neutral => (theme::surface(), theme::accent(), theme::body()),
+        ToastTone::Ok => (theme::success_wash(), theme::success(), theme::body()),
+        ToastTone::Warn => (theme::warning_wash(), theme::warning(), theme::body()),
+        ToastTone::Error => (theme::danger_wash(), theme::danger(), theme::danger_text()),
+        ToastTone::Info => (theme::info_wash(), theme::info(), theme::body()),
+    };
+    let bar_radius = if r.radius_scale == 0.0 { 0.0 } else { 2.0 };
     apply_overlay_rim_stateful(
         div()
             .id(SharedString::from(format!("{id_prefix}-undo-banner")))
             .w_full()
             .rounded(u(rad))
-            .bg(rgb(theme::surface()))
+            .bg(rgb(bg))
             .overflow_hidden()
             .flex()
             .flex_col()
@@ -1648,7 +1657,7 @@ pub fn undo_banner(
                             .flex_1()
                             .min_w_0()
                             .text_size(u(13.))
-                            .text_color(rgb(theme::body()))
+                            .text_color(rgb(msg_color))
                             .child(message.into()),
                     )
                     .child(undo_btn)
@@ -1663,7 +1672,8 @@ pub fn undo_banner(
                         .child(
                             div()
                                 .h_full()
-                                .bg(rgb(theme::accent()))
+                                .rounded(u(bar_radius))
+                                .bg(rgb(bar_color))
                                 .with_animation(anim_id, Animation::new(dur), |bar, t| {
                                     bar.w(gpui::relative((1. - t).clamp(0., 1.)))
                                 }),
@@ -1674,17 +1684,57 @@ pub fn undo_banner(
     )
 }
 
+/// Undo banner matching `#15 D` (clean `6px` `Undo` wash button, `icons/close.svg`, optional countdown bar).
+pub fn undo_banner(
+    id_prefix: &'static str,
+    message: impl Into<SharedString>,
+    countdown: Option<(SharedString, Duration)>,
+    undo_btn: AnyElement,
+    dismiss_btn: AnyElement,
+) -> Stateful<Div> {
+    let r = design::resolved();
+    let tone = if matches!(r.families.bulk_undo, Variant::B | Variant::D) {
+        ToastTone::Warn
+    } else {
+        ToastTone::Neutral
+    };
+    undo_banner_toned(id_prefix, message, tone, countdown, undo_btn, dismiss_btn)
+}
+
+/// Whether `bulk_undo` uses the pinned top inline full-width strip (`#15 C`).
+pub fn is_bulk_dock_top_strip(r: &ResolvedDesign) -> bool {
+    r.families.bulk_undo == Variant::C
+}
+
 /// Corner radius shared by the floating bulk action dock and undo pill (`#15 D`).
 pub fn bulk_dock_radius(r: &ResolvedDesign) -> f32 {
     match r.families.bulk_undo {
         Variant::A => r.radii.pill,
+        Variant::C => 0.,
         _ => r.radii.card,
     }
 }
 
-/// Floating `12px` neutral-shadow bulk action dock (`#15 D`).
+/// Floating `12px` neutral-shadow bulk action dock (or pinned top inline strip in `#15 C`).
 pub fn bulk_dock(id: impl Into<ElementId>) -> Stateful<Div> {
     let r = design::resolved();
+    if is_bulk_dock_top_strip(&r) {
+        return div()
+            .id(id)
+            .relative()
+            .occlude()
+            .w_full()
+            .flex_none()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(u(8.))
+            .px(u(14.))
+            .py(u(8.))
+            .bg(rgb(theme::panel_bg()))
+            .border_b_1()
+            .border_color(rgb(theme::rule()));
+    }
     let rad = bulk_dock_radius(&r);
     apply_overlay_rim_stateful(
         div()
@@ -1913,6 +1963,30 @@ mod tests {
                         "danger hover failed on {}+{acc_id} (pb={pure_black})",
                         t.id
                     );
+                    let wash_alpha = if pal.is_light { 0x24 as f32 / 255.0 } else { 0x29 as f32 / 255.0 };
+                    let mix_ch = |fg: u32, bg: u32, s: u32| {
+                        let a = ((fg >> s) & 0xFF) as f32 * wash_alpha + ((bg >> s) & 0xFF) as f32 * (1.0 - wash_alpha);
+                        a.round().clamp(0.0, 255.0) as u32
+                    };
+                    let pal_active_bg = (mix_ch(pal.accent, pal.surface, 16) << 16)
+                        | (mix_ch(pal.accent, pal.surface, 8) << 8)
+                        | mix_ch(pal.accent, pal.surface, 0);
+                    assert!(
+                        theme::contrast_ratio(pal.text, pal_active_bg) >= 4.5,
+                        "palette active text on accent wash failed on {}+{acc_id} (pb={pure_black})",
+                        t.id
+                    );
+                    for (lbl, bg) in [
+                        ("success_wash", pal.success_wash),
+                        ("warning_wash", pal.warning_wash),
+                        ("info_wash", pal.info_wash),
+                    ] {
+                        assert!(
+                            theme::contrast_ratio(pal.body, bg) >= 4.5,
+                            "body on {lbl} failed on {}+{acc_id} (pb={pure_black})",
+                            t.id
+                        );
+                    }
                 }
             }
         }

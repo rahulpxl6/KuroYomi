@@ -2143,21 +2143,38 @@ impl Render for Settings {
                             pg.subtitle().into()
                         };
                         let rail_tip: SharedString = format!("{} — {}", pg.title(), sub).into();
+                        let r_rail = crate::design::resolved();
+                        let use_tick = matches!(r_rail.families.sidebar, crate::design::Variant::A | crate::design::Variant::D);
                         div()
                             .id(("settings-page", pg.key()))
                             .relative()
                             .flex_none()
+                            .h(u(r_rail.sidebar_row_height_px.max(44.)))
                             .px(u(10.))
-                            .py(u(8.))
-                            .rounded(u(crate::design::resolved().radii.ctrl))
+                            .py(u(6.))
+                            .rounded(u(r_rail.radii.ctrl))
                             .flex()
                             .items_center()
                             .gap(u(10.))
                             .cursor_pointer()
-                            .when(on, |d| d.bg(rgb(theme::surface())))
-                            .hover(|s| s.bg(rgb(theme::hover())))
-                            .tooltip(move |_, cx| cx.new(|_| crate::Tip(rail_tip.clone())).into())
                             .when(on, |d| {
+                                let d = d.bg(if use_tick {
+                                    theme::wash_rgba(theme::accent())
+                                } else {
+                                    rgb(theme::surface())
+                                });
+                                match r_rail.sidebar_active_border {
+                                    crate::design::SidebarActiveBorder::NeutralLine => d.border_1().border_color(rgb(theme::line())),
+                                    crate::design::SidebarActiveBorder::SoftAccentRim => d.border_1().border_color(theme::with_alpha(
+                                        theme::accent(),
+                                        (r_rail.max_accent_border_alpha * 255.).round() as u8,
+                                    )),
+                                    crate::design::SidebarActiveBorder::None => d,
+                                }
+                            })
+                            .when(!on, |d| d.hover(|s| s.bg(rgb(theme::hover()))))
+                            .tooltip(move |_, cx| cx.new(|_| crate::Tip(rail_tip.clone())).into())
+                            .when(on && use_tick, |d| {
                                 d.child(
                                     div()
                                         .absolute()
@@ -2165,7 +2182,7 @@ impl Render for Settings {
                                         .top(u(10.))
                                         .bottom(u(10.))
                                         .w(u(3.))
-                                        .when(crate::design::resolved().radius_scale > 0.0, |d| d.rounded_full())
+                                        .when(r_rail.radius_scale > 0.0, |d| d.rounded_full())
                                         .bg(rgb(theme::accent())),
                                 )
                             })

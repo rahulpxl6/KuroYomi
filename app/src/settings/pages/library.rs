@@ -327,12 +327,16 @@ impl Settings {
                     .child(ui::action_button("add-category", "Add category", ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.add_category(cx)))),
             )
             .when_some(self.cat_undo.as_ref().map(|u| (self.cat_undo_seq, u.category.name.clone())), |d, (seq, name)| {
+                let show_cd = matches!(
+                    crate::design::resolved().families.bulk_undo,
+                    crate::design::Variant::B | crate::design::Variant::C | crate::design::Variant::D
+                );
                 d.child(
                     div().pt(u(10.)).child(
                         ui::undo_banner(
                             "settings-cat-undo",
                             format!("Deleted category \"{name}\""),
-                            Some((SharedString::from(format!("cat-undo-cd-{seq}")), CAT_UNDO_FOR)),
+                            show_cd.then(|| (SharedString::from(format!("cat-undo-cd-{seq}")), CAT_UNDO_FOR)),
                             ui::action_button_compact("cat-undo-btn", "Undo", ButtonTone::AccentText)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.cat_undo_task = None;
