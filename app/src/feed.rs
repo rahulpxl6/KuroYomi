@@ -104,11 +104,21 @@ impl Feed {
             t.compact = true;
             t
         });
+        let mut reg_seen = {
+            let r = registry.read(cx);
+            (r.ready, r.sources.len())
+        };
         let subs = vec![
-            cx.observe(&registry, |this, reg, cx| {
-                if reg.read(cx).ready && !this.loaded_once {
+            cx.observe(&registry, move |this, reg, cx| {
+                let cur = {
+                    let r = reg.read(cx);
+                    (r.ready, r.sources.len())
+                };
+                if cur.0 && !this.loaded_once {
+                    reg_seen = cur;
                     this.refresh(cx);
-                } else {
+                } else if cur != reg_seen {
+                    reg_seen = cur;
                     cx.notify();
                 }
             }),
@@ -193,6 +203,8 @@ impl Feed {
         self.manage_cat = Some(chosen.clone());
         self.rename_input.update(cx, |i, cx| i.set_text(chosen, cx));
         self.cat_input.update(cx, |i, cx| i.clear(cx));
+        self.confirm_del_cat = None;
+        self.confirm_del_task = None;
         self.cat_note = if existed { "Category already exists.".into() } else { String::new() };
         cx.notify();
     }
@@ -395,7 +407,6 @@ impl Feed {
             }
             _ => return,
         };
-        let _ = source_id;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let res = source.call(cx, op, json!({ "page": next_page })).await;
@@ -403,12 +414,15 @@ impl Feed {
                 if this.generation != generation || i >= this.rows.len() {
                     return;
                 }
-                if let ShelfState::Loaded(data) = &mut this.rows[i].1 {
-                    data.loading_more = false;
-                    match res {
-                        Ok(v) => {
-                            let fresh = v["mangas"].as_array().cloned().unwrap_or_default();
-                            let mut existing: HashSet<String> = data
+                let prev_visible_total = match this.rows.get(i) {
+                    Some((_, ShelfState::Loaded(d))) => this.filtered_count(&source_id, &d.items, cx),
+                    _ => 0,
+                };
+                let unique_to_add = match &res {
+                    Ok(v) => {
+                        let fresh = v["mangas"].as_array().cloned().unwrap_or_default();
+                        let mut existing: HashSet<String> = match &this.rows[i].1 {
+                            ShelfState::Loaded(d) => d
                                 .items
                                 .iter()
                                 .filter_map(|m| {
@@ -419,20 +433,35 @@ impl Feed {
                                         m["title"].as_str().map(|t| format!("\u{0}{}", t.trim()))
                                     }
                                 })
-                                .collect();
-                            let unique = dedup_manga_items(&mut existing, fresh);
+                                .collect(),
+                            _ => HashSet::new(),
+                        };
+                        Some((dedup_manga_items(&mut existing, fresh), v["hasNextPage"].as_bool()))
+                    }
+                    Err(_) => None,
+                };
+                if let ShelfState::Loaded(data) = &mut this.rows[i].1 {
+                    data.loading_more = false;
+                    match (unique_to_add, res) {
+                        (Some((unique, server_has_more)), _) => {
                             let added = unique.len();
+                            let new_total_cap = data.items.len().saturating_add(added);
                             data.items.extend(unique);
                             data.page = next_page;
                             if added > 0 {
-                                data.shown += SHELF_BATCH;
+                                data.shown = data.shown.saturating_add(SHELF_BATCH).min(new_total_cap.max(prev_visible_total + added));
+                                data.load_more_error = None;
+                            } else if server_has_more == Some(true) {
+                                data.load_more_error = Some("No new releases returned on this page.".into());
+                            } else {
+                                data.load_more_error = None;
                             }
-                            data.has_more = v["hasNextPage"].as_bool().unwrap_or(added > 0);
-                            data.load_more_error = None;
+                            data.has_more = server_has_more.unwrap_or(added > 0);
                         }
-                        Err(e) => {
+                        (None, Err(e)) => {
                             data.load_more_error = Some(e);
                         }
+                        (None, Ok(_)) => {}
                     }
                     cx.notify();
                 }
@@ -668,17 +697,20 @@ impl Feed {
                         } else {
                             "Load more"
                         };
-                        let d_border_v = if r.families.cards == design::Variant::D && r.edge_style != design::EdgeStyle::SolidFill { 2. } else { 0. };
-                        let more_tile = ui::apply_overlay_rim_stateful(
-                            div()
+                        let more_tile = {
+                            let tile = div()
                                 .id(SharedString::from(format!("feed-more-{i}")))
                                 .w(u(CARD))
-                                .h(u(cover_h + if framed { (6. * r.density_pad_scale).round() * 2. } else { 0. } + d_border_v))
+                                .h(u(cover_h + if framed { (6. * r.density_pad_scale).round() * 2. } else { 0. }))
                                 .flex_none()
-                                .rounded(u(r.radii.ctrl))
-                                .bg(rgb(theme::surface())),
-                            &r,
-                        )
+                                .rounded(u(if divider_card { r.radii.ctrl } else { r.radii.card }))
+                                .bg(rgb(theme::surface()));
+                            if framed {
+                                ui::apply_surface_rim(tile, &r, r.radii.card)
+                            } else {
+                                ui::apply_overlay_rim_stateful(tile, &r)
+                            }
+                        }
                         .flex()
                         .flex_col()
                         .items_center()
@@ -793,7 +825,7 @@ impl Feed {
             .collect();
         cat_names.sort_by(|a, b| crate::chapter_num::natural_cmp(a, b));
         let managing = self.manage_cat.clone().filter(|m| cat_names.contains(m));
-        let (browsable, known_ids): (Vec<(String, String)>, HashSet<String>) = {
+        let (browsable, known_ids, reg_ready): (Vec<(String, String)>, HashSet<String>, bool) = {
             let reg = self.registry.read(cx);
             let b: Vec<(String, String)> = reg
                 .browsable(self.store.read(cx))
@@ -803,17 +835,22 @@ impl Feed {
                 .collect();
             let mut k: HashSet<String> = reg.sources.iter().map(|s| s.id.clone()).collect();
             k.insert(crate::local::SOURCE_ID.to_string());
-            (b, k)
+            (b, k, reg.ready)
         };
         let assigned: Vec<String> = managing
             .as_ref()
             .and_then(|m| self.store.read(cx).prefs().library_options.source_categories.get(m).cloned())
             .unwrap_or_default();
-        let orphans: Vec<String> = assigned
-            .iter()
-            .filter(|id| !known_ids.contains(*id))
-            .cloned()
-            .collect();
+        // Wait until extensions finish loading before labeling source IDs unavailable.
+        let orphans: Vec<String> = if reg_ready {
+            assigned
+                .iter()
+                .filter(|id| !known_ids.contains(*id))
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
         ui::apply_surface_rim(
             div()
                 .mt(u(10.))
@@ -1000,11 +1037,18 @@ impl Render for Feed {
         {
             self.filter_source = None;
         }
-        let source_chips: Vec<(String, String)> = live_indices
-            .iter()
-            .filter(|&&i| cat_filter.is_none_or(|ids| ids.contains(&self.rows[i].0.id)))
-            .map(|&i| (self.rows[i].0.id.clone(), self.rows[i].0.name.clone()))
-            .collect();
+        let source_chips: Vec<(String, String)> = {
+            let reg = self.registry.read(cx);
+            live_indices
+                .iter()
+                .filter(|&&i| cat_filter.is_none_or(|ids| ids.contains(&self.rows[i].0.id)))
+                .map(|&i| {
+                    let s = &self.rows[i].0;
+                    let name = reg.source(&s.id).map_or_else(|| s.name.clone(), |live| live.name);
+                    (s.id.clone(), name)
+                })
+                .collect()
+        };
         let mut order: Vec<usize> = live_indices
             .iter()
             .copied()
@@ -1035,22 +1079,28 @@ impl Render for Feed {
         let scroll_y = (-f32::from(self.scroll.offset().y) / crate::zoom()).max(0.);
         let r_est = design::resolved();
         let cover_h_est = ui::series_card_cover_w(CARD, &r_est) * CARD_H / CARD_W;
-        let full_row_h = (cover_h_est + if r_est.families.cards == design::Variant::C { 72. } else { 112. }).max(180.);
+        let full_row_h = (cover_h_est + if r_est.families.cards == design::Variant::C { 56. } else { 98. }).max(180.);
         let hide_lib = self.store.read(cx).prefs().hide_library_feed;
-        let header_offset = if self.edit_cats { 320. } else { 110. };
+        let header_offset = if self.edit_cats {
+            let chip_rows = ((source_chips.len().max(1) + cat_names.len()) as f32 / 5.).ceil();
+            let manage_h = if self.manage_cat.is_some() { 160. + chip_rows * 28. } else { 0. };
+            160. + manage_h + (cat_names.len() as f32 / 5.).ceil() * 28.
+        } else {
+            110. + ((source_chips.len() + cat_names.len()) as f32 / 7.).floor() * 28.
+        };
         let mut row_ranges: Vec<(f32, f32)> = Vec::with_capacity(order.len());
         let mut y_acc = header_offset;
         for &i in &order {
             let h = match &self.rows[i].1 {
                 ShelfState::Loaded(d) if !d.items.is_empty() && hide_lib && self.filtered_count(&self.rows[i].0.id, &d.items, cx) == 0 => 92.,
-                ShelfState::Loaded(d) if d.items.is_empty() => 84.,
+                ShelfState::Loaded(d) if d.items.is_empty() && !d.has_more => 84.,
                 ShelfState::Failed(_) => 84.,
                 _ => full_row_h,
             };
             row_ranges.push((y_acc, y_acc + h));
             y_acc += h;
         }
-        let v_margin = full_row_h;
+        let v_margin = full_row_h.max(460.);
         let v_lo = (scroll_y - v_margin).max(0.);
         let v_hi = scroll_y + view_h + v_margin;
         let band_idx = (

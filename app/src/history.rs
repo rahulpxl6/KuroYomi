@@ -58,7 +58,7 @@ fn row_height_estimate(effective_list: bool, pano: bool, card_w: f32, r: &design
         let pad = if framed { (6. * r.density_pad_scale).round() } else { 0. };
         let cover_w = ui::series_card_cover_w(card_w, r);
         let footer = if scrim {
-            2. * pad + 18.
+            2. * pad
         } else if framed {
             2. * pad + 78.
         } else {
@@ -95,7 +95,7 @@ fn selection_checkbox(picked: bool, overlay: bool) -> gpui::Div {
 
 pub struct History {
     list: ListState,
-    list_layout: Option<(usize, bool, bool, usize, u64)>,
+    list_layout: Option<(usize, bool, bool, usize, i32, u32, u64)>,
     list_card_w: f32,
     had_load_more: bool,
     pending_load_more_splice: bool,
@@ -124,7 +124,7 @@ pub struct History {
     confirm_task: Option<gpui::Task<()>>,
     load_task: Option<gpui::Task<()>>,
     data_gen: u64,
-    store_gen_seen: (u64, u64, u64, u64, u64),
+    store_gen_seen: (u64, u64, u64, u64, u64, u64),
     built: Option<(u64, String, Filters, bool)>,
     loaded: Option<u64>,
     loading: bool,
@@ -148,12 +148,12 @@ impl History {
         let view_mode = Segmented::new(&["Series", "Timeline"], 0);
         let store_gen_seen = {
             let s = store.read(cx);
-            (s.library_gen(), s.history_gen(), s.progress_gen(), s.overrides_gen(), s.prefs_gen())
+            (s.library_gen(), s.history_gen(), s.progress_gen(), s.overrides_gen(), s.prefs_gen(), s.history_undo_gen())
         };
         let subs = vec![
             cx.observe(&store, |this, store, cx| {
                 let s = store.read(cx);
-                let g = (s.library_gen(), s.history_gen(), s.progress_gen(), s.overrides_gen(), s.prefs_gen());
+                let g = (s.library_gen(), s.history_gen(), s.progress_gen(), s.overrides_gen(), s.prefs_gen(), s.history_undo_gen());
                 if g != this.store_gen_seen {
                     let data_changed = (g.0, g.1, g.2, g.3) != (this.store_gen_seen.0, this.store_gen_seen.1, this.store_gen_seen.2, this.store_gen_seen.3);
                     this.store_gen_seen = g;
@@ -218,6 +218,7 @@ impl History {
 
     fn toggle(&mut self, i: usize, cx: &mut Context<Self>) {
         self.confirm_clear = None;
+        self.confirm_task = None;
         if !self.selected.insert(i) { self.selected.remove(&i); }
         cx.notify();
     }
@@ -295,6 +296,7 @@ impl History {
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.selected = this.shown.iter().copied().collect();
                             this.confirm_clear = None;
+                            this.confirm_task = None;
                             cx.notify();
                         })))
                     .child(crate::ui::action_button_compact("hist-invert", "Invert", crate::ui::ButtonTone::Secondary)
@@ -306,6 +308,7 @@ impl History {
                                 }
                             }
                             this.confirm_clear = None;
+                            this.confirm_task = None;
                             cx.notify();
                         })))
             })
@@ -313,9 +316,10 @@ impl History {
             .into_any_element()
     }
 
-    fn refresh(&mut self, events: Vec<crate::store::ReadEvent>, cx: &mut Context<Self>) {
-        // Capture raw DB count before visibility filtering / synthetic imports so Load More stays accurate.
-        self.has_more_events = events.len() >= self.timeline_limit;
+    fn refresh(&mut self, mut events: Vec<crate::store::ReadEvent>, cx: &mut Context<Self>) {
+        // Fetched `timeline_limit + 1` rows so exact multiples never show a spurious Load More button.
+        self.has_more_events = events.len() > self.timeline_limit;
+        events.truncate(self.timeline_limit);
         // Ensure lazily unloaded history and ReadEvent-only series have chapters before computing Resume/caught-up state.
         let ev_keys: Vec<(String, String)> = events.iter().map(|e| (e.source.clone(), e.url.clone())).collect();
         self.store.update(cx, |store, _| {
@@ -401,6 +405,8 @@ impl History {
         self.events = merged_events;
         self.unfinished = unfinished;
         self.loaded = Some(self.data_gen);
+        // Force `shown` and `items` rebuild after Load More / refresh so newly loaded entries render immediately.
+        self.built = None;
     }
 
     fn day_of(&self, ix: usize) -> &str {
@@ -582,10 +588,9 @@ impl History {
         });
         let title_tip_below = disp_title.clone();
         let card_el = ui::series_card_frame(("history", i), &r)
-            .when(picked_card, |d| {
-                d.rounded(u(r.radii.card))
-                    .when(!framed, |d| d.p(u(4.)))
-                    .bg(theme::wash_rgba(theme::accent()))
+            .relative()
+            .when(picked_card && framed, |d| {
+                d.bg(theme::wash_rgba(theme::accent()))
                     .when(r.edge_style != design::EdgeStyle::SolidFill, |d| {
                         d.border_1().border_color(if r.allows_colored_outer_ring {
                             theme::with_alpha(theme::accent(), (r.max_accent_border_alpha * 255.).round() as u8)
@@ -610,6 +615,23 @@ impl History {
                     .overflow_hidden()
                     .child(cover(image, &disp_title, cover_w, cover_h, 0))
                     .children(scrim_el)
+                    .when(picked_card && !framed, |d| {
+                        // Absolute overlay avoids adding layout padding/border width that overflows full-width art.
+                        d.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .rounded(u(art_rad))
+                                .bg(theme::with_alpha(theme::accent(), if r.edge_style == design::EdgeStyle::SolidFill { 0x36 } else { 0x22 }))
+                                .when(r.edge_style != design::EdgeStyle::SolidFill, |d| {
+                                    d.border_2().border_color(if r.allows_colored_outer_ring {
+                                        theme::with_alpha(theme::accent(), (r.max_accent_border_alpha * 255.).round() as u8)
+                                    } else {
+                                        theme::rim_strong()
+                                    })
+                                }),
+                        )
+                    })
                     .when(self.selecting, |d| {
                         let picked = self.selected.contains(&i);
                         d.child(selection_checkbox(picked, true).absolute().top(u(6.)).left(u(6.)))
@@ -621,6 +643,7 @@ impl History {
                                     cx.stop_propagation();
                                     this.confirm_clear = None;
                                     this.confirm_task = None;
+                                    this.delete_error = false;
                                     let (source, url) = {
                                         let s = &this.rows[i];
                                         (s.source.clone(), s.url().to_string())
@@ -711,7 +734,14 @@ impl History {
                 .relative()
                 .when(self.selecting, |d| {
                     let picked = self.selected.contains(&i);
-                    d.bg(if picked { theme::wash_rgba(theme::accent()) } else { rgb(theme::panel_bg()) }).child(selection_checkbox(picked, false))
+                    d.bg(if picked {
+                        theme::wash_rgba(theme::accent())
+                    } else if card_row {
+                        rgb(theme::surface())
+                    } else {
+                        rgb(theme::panel_bg())
+                    })
+                    .child(selection_checkbox(picked, false))
                 })
                 .group("history-line")
                 .overflow_hidden()
@@ -729,7 +759,7 @@ impl History {
                 .cursor_pointer()
                 .hover(|d| d.bg(rgb(if card_row { theme::hover() } else { theme::surface() })));
             let row_el = if card_row {
-                ui::apply_surface_rim(row_base, &r, r.radii.card)
+                ui::apply_surface_rim(ui::apply_row_rail(row_base, rail, &r), &r, r.radii.card)
             } else {
                 ui::apply_row_rail(row_base, rail, &r)
             };
@@ -843,7 +873,14 @@ impl History {
             .relative()
             .when(self.selecting, |d| {
                 let picked = self.selected.contains(&i);
-                d.bg(if picked { theme::wash_rgba(theme::accent()) } else { rgb(theme::panel_bg()) }).child(selection_checkbox(picked, false))
+                d.bg(if picked {
+                    theme::wash_rgba(theme::accent())
+                } else if card_row {
+                    rgb(theme::surface())
+                } else {
+                    rgb(theme::panel_bg())
+                })
+                .child(selection_checkbox(picked, false))
             })
             .group("history-line")
             .overflow_hidden()
@@ -861,7 +898,7 @@ impl History {
             .cursor_pointer()
             .hover(|d| d.bg(rgb(if card_row { theme::hover() } else { theme::surface() })));
         let row_el = if card_row {
-            ui::apply_surface_rim(row_base, &r, r.radii.card)
+            ui::apply_surface_rim(ui::apply_row_rail(row_base, rail, &r), &r, r.radii.card)
         } else {
             ui::apply_row_rail(row_base, rail, &r)
         };
@@ -942,6 +979,7 @@ impl History {
                                 cx.stop_propagation();
                                 this.confirm_clear = None;
                                 this.confirm_task = None;
+                                this.delete_error = false;
                                 let (source, url) = {
                                     let s = &this.rows[i];
                                     (s.source.clone(), s.url().to_string())
@@ -1024,6 +1062,7 @@ impl History {
                                     cx.stop_propagation();
                                     this.confirm_clear = None;
                                     this.confirm_task = None;
+                                    this.delete_error = false;
                                     let (source, url) = {
                                         let s = &this.rows[i];
                                         (s.source.clone(), s.url().to_string())
@@ -1140,9 +1179,8 @@ impl History {
                     }
                     this.timeline_limit += 300;
                     this.loading = true;
-                    this.pending_load_more_splice = true;
                     let generation = this.data_gen;
-                    let limit = this.timeline_limit;
+                    let limit = this.timeline_limit.saturating_add(1);
                     let events = this.store.read(cx).read_events(limit, cx);
                     this.load_task = Some(cx.spawn(async move |this, cx| {
                         let events = events.await;
@@ -1150,7 +1188,10 @@ impl History {
                             this.loading = false;
                             this.load_task = None;
                             if generation == this.data_gen {
+                                this.pending_load_more_splice = true;
                                 this.refresh(events, cx);
+                            } else {
+                                this.pending_load_more_splice = false;
                             }
                             cx.notify();
                         });
@@ -1173,7 +1214,9 @@ impl Render for History {
             self.confirm_clear = None;
             self.confirm_task = None;
         }
-        let undo_count = self.store.read(cx).history_undo_count();
+        let (undo_series, undo_events) = self.store.read(cx).history_undo_counts();
+        let undo_count = undo_series.max(undo_events);
+        let undo_is_entries = undo_events > 0;
         let (as_list, as_pano) = {
             let p = self.store.read(cx).prefs();
             (p.history_list, p.history_panorama)
@@ -1185,14 +1228,17 @@ impl Render for History {
             if !self.loading {
                 self.loading = true;
                 let generation = self.data_gen;
-                let limit = self.timeline_limit;
+                let limit = self.timeline_limit.saturating_add(1);
                 let events = self.store.read(cx).read_events(limit, cx);
                 self.load_task = Some(cx.spawn(async move |this, cx| {
                     let events = events.await;
                     let _ = this.update(cx, |this, cx| {
                         this.loading = false;
                         this.load_task = None;
-                        if generation == this.data_gen { this.refresh(events, cx) }
+                        if generation == this.data_gen {
+                            this.pending_load_more_splice = false;
+                            this.refresh(events, cx);
+                        }
                         cx.notify();
                     });
                 }));
@@ -1274,17 +1320,16 @@ impl Render for History {
             r_design.row_card_style.hash(&mut h);
             h.finish()
         };
-        let layout_key = (items.len(), effective_list, pano, self.cols, design_sig);
+        let layout_key = (items.len(), effective_list, pano, self.cols, self.card_w.round() as i32, crate::zoom().to_bits(), design_sig);
+        let allow_splice = std::mem::take(&mut self.pending_load_more_splice);
         if self.list_layout != Some(layout_key) || items.len() != self.list.item_count() {
-            let allow_splice = self.pending_load_more_splice;
-            if allow_splice {
-                self.pending_load_more_splice = false;
-            }
             if allow_splice
-                && let Some((old_len, old_list, old_pano, old_cols, old_dsig)) = self.list_layout
+                && let Some((old_len, old_list, old_pano, old_cols, old_cw, old_z, old_dsig)) = self.list_layout
                 && old_list == effective_list
                 && old_pano == pano
                 && old_cols == self.cols
+                && old_cw == self.card_w.round() as i32
+                && old_z == crate::zoom().to_bits()
                 && old_dsig == design_sig
                 && effective_list
                 && self.use_events
@@ -1299,7 +1344,7 @@ impl Render for History {
                 self.list.splice(prev_end..prev_end, added);
             } else {
                 let prev_top = self.list.logical_scroll_top();
-                let keep_scroll = self.list_layout.is_some_and(|(_, ol, op, oc, od)| {
+                let keep_scroll = self.list_layout.is_some_and(|(_, ol, op, oc, _, _, od)| {
                     ol == effective_list && op == pano && oc == self.cols && od == design_sig
                 });
                 let h = u(row_height_estimate(effective_list, pano, self.card_w, &r_design));
@@ -1442,6 +1487,7 @@ impl Render for History {
                     "hist",
                     self.store.clone(),
                     undo_count,
+                    undo_is_entries,
                     seq,
                 )))
             })

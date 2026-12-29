@@ -1366,8 +1366,12 @@ pub fn checkbox(on: bool, state: ControlState) -> Div {
             )
         })
         .when(!on, |d| {
-            d.bg(rgb(if r.edge_style == EdgeStyle::SolidFill { theme::hover() } else { theme::surface() }))
-                .when(r.edge_style != EdgeStyle::SolidFill, |d| {
+            d.bg(if r.edge_style == EdgeStyle::SolidFill {
+                theme::with_alpha(theme::text(), 0x22)
+            } else {
+                rgb(theme::surface())
+            })
+            .when(r.edge_style != EdgeStyle::SolidFill, |d| {
                     d.border_1().border_color(if r.edge_style == EdgeStyle::NeutralHairline {
                         rgb(theme::line())
                     } else if r.allows_colored_outer_ring {
@@ -1402,8 +1406,12 @@ pub fn radio(on: bool, state: ControlState) -> Div {
                 .child(div().size(u(8.)).rounded(u(r.radii.pill)).bg(rgb(theme::accent())))
         })
         .when(!on, |d| {
-            d.bg(rgb(if r.edge_style == EdgeStyle::SolidFill { theme::hover() } else { theme::surface() }))
-                .when(r.edge_style != EdgeStyle::SolidFill, |d| {
+            d.bg(if r.edge_style == EdgeStyle::SolidFill {
+                theme::with_alpha(theme::text(), 0x22)
+            } else {
+                rgb(theme::surface())
+            })
+            .when(r.edge_style != EdgeStyle::SolidFill, |d| {
                     d.border_1().border_color(if r.edge_style == EdgeStyle::NeutralHairline {
                         rgb(theme::line())
                     } else if r.allows_colored_outer_ring {

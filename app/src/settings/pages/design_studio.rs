@@ -1599,33 +1599,47 @@ fn render_family_preview(
                 let val_sz = if variant == Variant::D { 13. } else { 14.5 };
                 let kpi_lbl = div().font_family(fonts::mono()).text_size(u(8.)).text_color(rgb(pal.muted)).child("SERIES");
                 let kpi_val = div().font_family(fonts::display()).text_size(u(val_sz)).font_weight(FontWeight::BOLD).text_color(rgb(pal.text)).child("213");
+                let inner_cell = div()
+                    .flex_1()
+                    .min_w_0()
+                    .when(matches!(variant, Variant::Current | Variant::A), |d| {
+                        d.px(u(6.)).py(u(3.)).rounded(u(r.radii.btn)).bg(rgb(pal.surface))
+                    })
+                    .when(matches!(variant, Variant::B | Variant::D), |d| {
+                        d.pr(u(6.)).border_r_1().border_color(rgb(pal.rule))
+                    })
+                    .flex()
+                    .flex_col()
+                    .map(|d| {
+                        if lbl_top {
+                            d.child(kpi_lbl).child(kpi_val)
+                        } else {
+                            d.child(kpi_val).child(kpi_lbl)
+                        }
+                    });
+                let kpi_box = if variant == Variant::D {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .px(u(6.))
+                        .py(u(3.))
+                        .rounded(u(r.radii.btn))
+                        .bg(rgb(pal.surface))
+                        .border_1()
+                        .border_color(rgb(pal.rule))
+                        .overflow_hidden()
+                        .child(inner_cell)
+                        .into_any_element()
+                } else {
+                    inner_cell.into_any_element()
+                };
                 div()
                     .w_full()
                     .flex()
                     .items_center()
                     .justify_between()
                     .gap(u(6.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .when(matches!(variant, Variant::Current | Variant::A), |d| {
-                                d.px(u(6.)).py(u(3.)).rounded(u(r.radii.btn)).bg(rgb(pal.surface))
-                            })
-                            .when(variant == Variant::B, |d| d.pr(u(6.)).border_r_1().border_color(rgb(pal.rule)))
-                            .when(variant == Variant::D, |d| {
-                                d.px(u(6.)).py(u(3.)).rounded(u(r.radii.btn)).bg(rgb(pal.surface)).border_r_1().border_color(rgb(pal.rule))
-                            })
-                            .flex()
-                            .flex_col()
-                            .map(|d| {
-                                if lbl_top {
-                                    d.child(kpi_lbl).child(kpi_val)
-                                } else {
-                                    d.child(kpi_val).child(kpi_lbl)
-                                }
-                            }),
-                    )
+                    .child(kpi_box)
                     .child(
                         div()
                             .flex_none()

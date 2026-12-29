@@ -49,6 +49,23 @@ impl StatsView {
                 cx.notify();
             }
         }).detach();
+        let mut reg_seen = {
+            let r = registry.read(cx);
+            (r.ready, r.sources.len())
+        };
+        cx.observe(&registry, move |this, reg, cx| {
+            let cur = {
+                let r = reg.read(cx);
+                (r.ready, r.sources.len())
+            };
+            if cur != reg_seen {
+                reg_seen = cur;
+                this.downloaded_info = None;
+                this.dl_loading = false;
+                this.dl_gen = this.dl_gen.wrapping_add(1);
+                cx.notify();
+            }
+        }).detach();
         cx.observe(&store, |this, store, cx| {
             let s = store.read(cx);
             let data_g = (s.library_gen(), s.history_gen(), s.progress_gen(), s.overrides_gen(), s.prefs_gen());
@@ -295,12 +312,13 @@ pub fn summarize(store: &Store, sessions: &[SessionStat], today_ms: i64) -> Summ
     let mut sources: HashMap<String, (String, usize)> = HashMap::new();
 
     for s in &lib {
-        let (read_n, total_ch) = if !s.chapters_loaded && s.chapter_count > 0 {
-            (s.chapter_count.saturating_sub(s.unread_count), s.chapter_count)
+        let (read_n, total_ch, loaded) = if !s.chapters_loaded {
+            // `unread_count` tracks `new_flags`, not total unread (`not_read`), so never infer read count when unloaded.
+            (0usize, s.chapter_count, false)
         } else {
             let counted = s.counted();
             let read_n = s.read_flags(&counted).into_iter().filter(|&r| r).count();
-            (read_n, counted.len())
+            (read_n, counted.len(), true)
         };
         total_chapters_read += read_n;
         total_chapters += total_ch;
@@ -308,10 +326,10 @@ pub fn summarize(store: &Store, sessions: &[SessionStat], today_ms: i64) -> Summ
             scores += score;
             rated += 1;
         }
-        if total_ch > 0 && read_n >= total_ch {
+        if loaded && total_ch > 0 && read_n >= total_ch {
             completed_series += 1;
         }
-        if read_n == 0 && s.progress.is_none() {
+        if loaded && read_n == 0 && s.progress.is_none() {
             unstarted_series += 1;
         }
         if !s.tracks.is_empty() {
@@ -418,13 +436,28 @@ pub fn summarize(store: &Store, sessions: &[SessionStat], today_ms: i64) -> Summ
     let year_day_vec: Vec<String> = year_days_set.into_iter().collect();
     let (_, year_longest_streak) = compute_streaks(&year_day_vec, &today);
 
-    let max_day = daily_activity.values().copied().max().unwrap_or(1).max(1);
     let today_dow = weekday_mon0(&today).unwrap_or(0);
     let weeks = 32usize;
+    let oldest_offset = ((weeks - 1) as i64) * 7 + today_dow;
+    let oldest_key = day_key_from_local(today_day, oldest_offset);
+    // Scale heatmap levels against the visible 32-week window so an old spike doesn't flatten recent weeks.
+    let max_day = daily_activity
+        .range(oldest_key..=today)
+        .map(|(_, &v)| v)
+        .max()
+        .unwrap_or(1)
+        .max(1);
     let mut heatmap_weeks = Vec::with_capacity(weeks);
     let mut last_month = "";
     for w in (0..weeks).rev() {
         let mon_offset = (w as i64) * 7 + today_dow;
+        let next_mon_starts_month = w > 0 && {
+            let next_mon_offset = ((w - 1) as i64) * 7 + today_dow;
+            (0..7i64).any(|d| {
+                let off = next_mon_offset - d;
+                off >= 0 && day_key_from_local(today_day, off).ends_with("-01")
+            })
+        };
         let mut week_month = "";
         let mut cells = Vec::with_capacity(7);
         for dow in 0..7i64 {
@@ -434,7 +467,7 @@ pub fn summarize(store: &Store, sessions: &[SessionStat], today_ms: i64) -> Summ
                 continue;
             }
             let key = day_key_from_local(today_day, days_ago);
-            if week_month.is_empty() && (dow == 0 || key.ends_with("-01")) {
+            if week_month.is_empty() && ((dow == 0 && !next_mon_starts_month) || key.ends_with("-01")) {
                 let m = month_abbr(&key);
                 if m != last_month {
                     week_month = m;
@@ -641,39 +674,51 @@ impl Render for StatsView {
         if self.downloaded_info.is_none() && !self.dl_loading {
             self.dl_loading = true;
             let generation = self.dl_gen;
-            let (hidden_pairs, hidden_src_dirs): (std::collections::HashSet<(String, String)>, std::collections::HashSet<String>) = {
+            let (hidden_pairs, hidden_src_dirs, safe_src_dirs, hidden_bare_prefixes) = {
                 let store = self.store.read(cx);
                 let reg = self.registry.read(cx);
+                // Match `downloads::source_dir()` verbatim (sanitize the combined `"Name (LANG)"` string).
                 let dir_key = |name: &str, lang: &str| {
-                    let base = crate::downloads::valid_name(name, 240);
-                    if lang.is_empty() { base } else { format!("{base} ({})", lang.to_uppercase()) }
+                    crate::downloads::valid_name(&format!("{} ({})", name, lang.to_uppercase()), 240).to_lowercase()
                 };
                 let mut pairs = std::collections::HashSet::new();
-                let mut src_dirs = std::collections::HashSet::new();
+                let mut hidden_dirs = std::collections::HashSet::new();
+                let mut safe_dirs = std::collections::HashSet::new();
+                let mut bare_prefixes = std::collections::HashSet::new();
                 let mut lang_by_id: HashMap<String, String> = HashMap::new();
                 for info in &reg.sources {
                     lang_by_id.insert(info.id.clone(), info.lang.clone());
+                    let key = dir_key(&info.name, &info.lang);
                     if store.hides(crate::store::Area::Downloaded, &info.id) {
-                        src_dirs.insert(dir_key(&info.name, &info.lang));
+                        hidden_dirs.insert(key);
+                    } else {
+                        safe_dirs.insert(key);
                     }
                 }
                 for s in store.all_series() {
                     let lang = lang_by_id.get(&s.source).map(String::as_str).unwrap_or("");
-                    let sdir = dir_key(&s.source_name, lang);
+                    let sdir = if !lang.is_empty() {
+                        Some(dir_key(&s.source_name, lang))
+                    } else {
+                        None
+                    };
                     if store.hides(crate::store::Area::Downloaded, &s.source) {
-                        src_dirs.insert(sdir.clone());
-                        if lang.is_empty() {
-                            src_dirs.insert(format!("{} (", crate::downloads::valid_name(&s.source_name, 240)));
+                        if let Some(ref d) = sdir {
+                            hidden_dirs.insert(d.clone());
+                        } else {
+                            bare_prefixes.insert(format!("{} (", crate::downloads::valid_name(&s.source_name, 240).to_lowercase()));
                         }
                     }
                     if !store.is_visible(crate::store::Area::Downloaded, s, false) {
-                        pairs.insert((sdir, crate::downloads::valid_name(s.title(), 240)));
-                        if lang.is_empty() {
-                            pairs.insert((crate::downloads::valid_name(&s.source_name, 240), crate::downloads::valid_name(s.title(), 240)));
+                        let t_key = crate::downloads::valid_name(s.title(), 240).to_lowercase();
+                        if let Some(d) = sdir {
+                            pairs.insert((d, t_key));
+                        } else {
+                            pairs.insert((crate::downloads::valid_name(&s.source_name, 240).to_lowercase(), t_key));
                         }
                     }
                 }
-                (pairs, src_dirs)
+                (pairs, hidden_dirs, safe_dirs, bare_prefixes.into_iter().collect::<Vec<_>>())
             };
             cx.spawn(async move |this, cx| {
                 let info = cx
@@ -682,15 +727,20 @@ impl Render for StatsView {
                         let mut chs = 0usize;
                         let mut bytes = 0u64;
                         for f in crate::downloads::scan() {
-                            if hidden_src_dirs.contains(&f.source_dir)
-                                || hidden_src_dirs.iter().any(|p| p.ends_with(" (") && f.source_dir.starts_with(p))
+                            let sdir_low = f.source_dir.to_lowercase();
+                            if hidden_src_dirs.contains(&sdir_low) {
+                                continue;
+                            }
+                            if !safe_src_dirs.contains(&sdir_low)
+                                && hidden_bare_prefixes.iter().any(|p| sdir_low.starts_with(p))
                             {
                                 continue;
                             }
-                            let title_key = crate::downloads::valid_name(&f.title, 240);
+                            let title_key = crate::downloads::valid_name(&f.title, 240).to_lowercase();
                             let bare_src = f.source_dir.rsplit_once(" (").map_or(f.source_dir.as_str(), |(n, _)| n);
-                            if hidden_pairs.contains(&(f.source_dir.clone(), title_key.clone()))
-                                || hidden_pairs.contains(&(crate::downloads::valid_name(bare_src, 240), title_key))
+                            if hidden_pairs.contains(&(sdir_low.clone(), title_key.clone()))
+                                || (!safe_src_dirs.contains(&sdir_low)
+                                    && hidden_pairs.contains(&(crate::downloads::valid_name(bare_src, 240).to_lowercase(), title_key)))
                             {
                                 continue;
                             }

@@ -100,12 +100,21 @@ impl LibraryOptions {
         format!("{source}\u{1}{url}")
     }
 
-    /// Trims, strips control chars, and clamps source category names to 64 chars.
+    /// Trims, strips control/bidi/zero-width format chars, and clamps source category names to 64 chars.
     pub(crate) fn clean_source_cat_name(raw: &str) -> Option<String> {
         let cleaned: String = raw
             .trim()
             .chars()
-            .filter(|c| !c.is_control())
+            .filter(|c| {
+                !c.is_control()
+                    && !matches!(
+                        *c,
+                        '\u{200B}'..='\u{200F}'
+                            | '\u{202A}'..='\u{202E}'
+                            | '\u{2060}'..='\u{206F}'
+                            | '\u{FEFF}'
+                    )
+            })
             .take(64)
             .collect();
         let trimmed = cleaned.trim();

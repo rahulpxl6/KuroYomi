@@ -208,13 +208,14 @@ impl Browse {
             return;
         };
         self.forget_search(cx);
-        let supports_latest = self
-            .registry
-            .read(cx)
-            .sources
-            .iter()
-            .find(|s| s.id == id)
-            .is_none_or(|s| s.supports_latest);
+        let supports_latest = id != crate::local::SOURCE_ID
+            && self
+                .registry
+                .read(cx)
+                .sources
+                .iter()
+                .find(|s| s.id == id)
+                .is_none_or(|s| s.supports_latest);
         self.source = Some(next);
         self.remember_source(id, cx);
         self.load_filters(cx);

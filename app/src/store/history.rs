@@ -244,6 +244,11 @@ impl Store {
         self.history_undo.len().max(self.history_events_undo.len())
     }
 
+    /// Returns `(series_count, timeline_events_count)` for accurate Undo banner wording.
+    pub fn history_undo_counts(&self) -> (usize, usize) {
+        (self.history_undo.len(), self.history_events_undo.len())
+    }
+
     pub fn history_undo_gen(&self) -> u64 {
         self.history_undo_gen
     }
@@ -331,7 +336,8 @@ impl Store {
         if !self.history_undo.is_empty() || !self.history_events_undo.is_empty() {
             self.history_undo.clear();
             self.history_events_undo.clear();
-            self.bump_history_gen();
+            // Bump only `history_undo_gen` so `History` hides the banner without wiping active selection or re-querying Stats.
+            self.history_undo_gen = self.history_undo_gen.wrapping_add(1);
             cx.notify();
         }
     }

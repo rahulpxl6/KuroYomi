@@ -3511,7 +3511,7 @@ impl Library {
             })
             .when(undo_count > 0, |d| {
                 let seq = self.store.read(cx).history_undo_gen();
-                d.child(crate::history_undo_banner("lib", self.store.clone(), undo_count, seq))
+                d.child(crate::history_undo_banner("lib", self.store.clone(), undo_count, false, seq))
             })
             .into_any_element()
     }

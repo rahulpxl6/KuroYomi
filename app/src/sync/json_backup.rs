@@ -641,9 +641,19 @@ impl Store {
                             }
                         }
                         for (name, srcs) in opts.source_categories {
-                            let entry = parsed.library_options.source_categories.entry(name).or_default();
+                            let Some(clean) = crate::store::LibraryOptions::clean_source_cat_name(&name) else {
+                                continue;
+                            };
+                            let key = parsed
+                                .library_options
+                                .source_categories
+                                .keys()
+                                .find(|k| k.eq_ignore_ascii_case(&clean))
+                                .cloned()
+                                .unwrap_or(clean);
+                            let entry = parsed.library_options.source_categories.entry(key).or_default();
                             for src in srcs {
-                                if !entry.contains(&src) {
+                                if !src.trim().is_empty() && !entry.contains(&src) {
                                     entry.push(src);
                                 }
                             }
