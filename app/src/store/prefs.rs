@@ -100,6 +100,18 @@ impl LibraryOptions {
         format!("{source}\u{1}{url}")
     }
 
+    /// Trims, strips control chars, and clamps source category names to 64 chars.
+    pub(crate) fn clean_source_cat_name(raw: &str) -> Option<String> {
+        let cleaned: String = raw
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(64)
+            .collect();
+        let trimmed = cleaned.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    }
+
     /// Returns `(sort_mode, oldest_first, has_series_override)`.
     pub fn effective_chapter_sort(&self, global_sort: u8, global_asc: bool, source: &str, url: &str) -> (u8, bool, bool) {
         let key = Self::series_key(source, url);
@@ -595,6 +607,7 @@ impl Prefs {
         p.library_options.presets.clear();
         p.library_options.series_chapter_sorts.clear();
         p.library_options.series_scan_include.clear();
+        p.library_options.source_categories.clear();
         p.hidden_categories.clear();
         p.nsfw_categories.clear();
         p.nsfw_sources.clear();

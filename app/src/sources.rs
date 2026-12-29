@@ -170,17 +170,28 @@ impl SourcesView {
                 if !matches!(ev, InputEvent::Submit) {
                     return;
                 }
-                let name = input.read(cx).text.trim().to_string();
-                if !name.is_empty() {
-                    this.store.update(cx, |s, cx| {
-                        s.edit_prefs(cx, |p| {
-                            p.library_options.source_categories.entry(name.clone()).or_default();
-                        });
+                let Some(name) = crate::store::LibraryOptions::clean_source_cat_name(&input.read(cx).text) else {
+                    return;
+                };
+                let mut chosen = name.clone();
+                this.store.update(cx, |s, cx| {
+                    s.edit_prefs(cx, |p| {
+                        let existing = p
+                            .library_options
+                            .source_categories
+                            .keys()
+                            .find(|k| k.eq_ignore_ascii_case(&name))
+                            .cloned();
+                        if let Some(k) = existing {
+                            chosen = k;
+                        } else {
+                            p.library_options.source_categories.insert(name.clone(), Vec::new());
+                        }
                     });
-                    this.manage_cat = Some(name);
-                    input.update(cx, |i, cx| i.clear(cx));
-                    cx.notify();
-                }
+                });
+                this.manage_cat = Some(chosen);
+                input.update(cx, |i, cx| i.clear(cx));
+                cx.notify();
             }),
             cx.observe(&migrate_search, |this, input, cx| {
                 let next = input.read(cx).text.trim().to_lowercase();
@@ -575,17 +586,28 @@ impl SourcesView {
                                                     .gap(u(6.))
                                                     .child(div().flex_1().min_w_0().child(self.source_cat_input.clone()))
                                                     .child(ui::action_button_compact("sf-cat-add", "Add", ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
-                                                        let name = this.source_cat_input.read(cx).text.trim().to_string();
-                                                        if !name.is_empty() {
-                                                            this.store.update(cx, |s, cx| {
-                                                                s.edit_prefs(cx, |p| {
-                                                                    p.library_options.source_categories.entry(name.clone()).or_default();
-                                                                });
+                                                        let Some(name) = crate::store::LibraryOptions::clean_source_cat_name(&this.source_cat_input.read(cx).text) else {
+                                                            return;
+                                                        };
+                                                        let mut chosen = name.clone();
+                                                        this.store.update(cx, |s, cx| {
+                                                            s.edit_prefs(cx, |p| {
+                                                                let existing = p
+                                                                    .library_options
+                                                                    .source_categories
+                                                                    .keys()
+                                                                    .find(|k| k.eq_ignore_ascii_case(&name))
+                                                                    .cloned();
+                                                                if let Some(k) = existing {
+                                                                    chosen = k;
+                                                                } else {
+                                                                    p.library_options.source_categories.insert(name.clone(), Vec::new());
+                                                                }
                                                             });
-                                                            this.manage_cat = Some(name);
-                                                            this.source_cat_input.update(cx, |i, cx| i.clear(cx));
-                                                            cx.notify();
-                                                        }
+                                                        });
+                                                        this.manage_cat = Some(chosen);
+                                                        this.source_cat_input.update(cx, |i, cx| i.clear(cx));
+                                                        cx.notify();
                                                     }))),
                                             )
                                             .when(!cat_names.is_empty(), |d| {
@@ -649,8 +671,8 @@ impl SourcesView {
                                                                     this.store.update(cx, |s, cx| {
                                                                         s.edit_prefs(cx, |p| {
                                                                             let entry = p.library_options.source_categories.entry(m_tg).or_default();
-                                                                            if let Some(pos) = entry.iter().position(|x| x == &sid) {
-                                                                                entry.remove(pos);
+                                                                            if entry.iter().any(|x| x == &sid) {
+                                                                                entry.retain(|x| x != &sid);
                                                                             } else {
                                                                                 entry.push(sid);
                                                                                 entry.sort();
@@ -1274,6 +1296,11 @@ impl Render for SourcesView {
             )
         };
         let source_cats = self.store.read(cx).prefs().library_options.source_categories.clone();
+        if let Some(c) = &self.active_source_cat
+            && !source_cats.contains_key(c)
+        {
+            self.active_source_cat = None;
+        }
         let active_cat_srcs: Option<Vec<String>> = self.active_source_cat.as_ref().and_then(|c| source_cats.get(c).cloned());
         let lib_counts = self.lib_counts.clone();
         let q = self.query.clone();

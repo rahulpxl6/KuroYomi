@@ -737,16 +737,6 @@ impl Series {
         self.chapters.iter().zip(&numbers).filter(counts).map(|(c, _)| c.clone()).collect()
     }
 
-    pub fn reading_index(&self) -> Option<usize> {
-        let p = self.progress.as_ref()?;
-        let vis = self.visible();
-        let colliding = self.colliding_urls();
-        vis.iter().position(|c| {
-            chapter_state_key_with(&self.source, c, colliding.as_ref()) == p.chapter_url.as_str()
-                || (colliding.is_none() && c["url"] == p.chapter_url.as_str())
-        })
-    }
-
     /// How far through the series you are, from 0 to 1. The current chapter counts by page. Kept to check `stats_of` against.
     #[cfg(test)]
     pub fn read_fraction(&self) -> Option<f32> {
@@ -792,7 +782,6 @@ impl Series {
             .collect()
     }
 
-    #[cfg(test)]
     pub fn caught_up(&self) -> bool {
         let list = self.counted();
         (self.progress.is_some() || !self.marks.is_empty()) && !list.is_empty() && self.read_flags(&list).iter().all(|r| *r)

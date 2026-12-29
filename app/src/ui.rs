@@ -713,69 +713,75 @@ fn kpi_cell_with(
         return apply_surface_rim(cell, r, r.radii.pill);
     }
     let editorial = matches!(r.families.stats, Variant::B | Variant::D);
+    let label_above = r.families.stats == Variant::A;
+    let show_delta_pill = matches!(r.families.stats, Variant::A | Variant::D);
+    let val_sz = if r.families.stats == Variant::D { 24. } else { 28. };
+    let val_lh = if r.families.stats == Variant::D { 26. } else { 30. };
+    let lbl_el = div()
+        .id(SharedString::from(format!("kpi-lbl-{label}")))
+        .min_w_0()
+        .max_w_full()
+        .truncate()
+        .font_family(fonts::mono())
+        .text_size(u(10.5))
+        .text_color(rgb(theme::muted()))
+        .tooltip(move |_, cx| cx.new(|_| crate::Tip(label.into())).into())
+        .child(label);
+    let val_row = div()
+        .min_w_0()
+        .max_w_full()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(u(6.))
+        .child(
+            div()
+                .id(SharedString::from(format!("kpi-val-{label}")))
+                .min_w_0()
+                .max_w_full()
+                .truncate()
+                .font_family(fonts::display())
+                .text_size(u(val_sz))
+                .font_weight(FontWeight::SEMIBOLD)
+                .line_height(u(val_lh))
+                .text_color(rgb(if accent_value { theme::accent_text() } else { theme::text() }))
+                .tooltip({
+                    let t = val_text.clone();
+                    move |_, cx| cx.new(|_| crate::Tip(t.clone())).into()
+                })
+                .child(val_text),
+        )
+        .when_some(delta.filter(|_| show_delta_pill), |d, (tag, tone)| {
+            d.child(status_pill(tag, tone))
+        });
     let base = div()
         .flex_1()
-        .min_w(u(140.))
+        .min_w(u(124.))
         .max_w_full()
         .flex()
         .flex_col()
-        .gap(u(4.));
-    let inner = base
-        .child(
-            div()
-                .min_w_0()
-                .max_w_full()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(u(6.))
-                .child(
-                    div()
-                        .id(SharedString::from(format!("kpi-val-{label}")))
-                        .min_w_0()
-                        .max_w_full()
-                        .truncate()
-                        .font_family(fonts::display())
-                        .text_size(u(28.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .line_height(u(30.))
-                        .text_color(rgb(if accent_value { theme::accent_text() } else { theme::text() }))
-                        .tooltip({
-                            let t = val_text.clone();
-                            move |_, cx| cx.new(|_| crate::Tip(t.clone())).into()
-                        })
-                        .child(val_text),
-                )
-                .when_some(delta, |d, (tag, tone)| d.child(status_pill(tag, tone))),
-        )
-        .child(
-            div()
-                .id(SharedString::from(format!("kpi-lbl-{label}")))
-                .min_w_0()
-                .max_w_full()
-                .truncate()
-                .font_family(fonts::mono())
-                .text_size(u(10.5))
-                .text_color(rgb(theme::muted()))
-                .tooltip(move |_, cx| cx.new(|_| crate::Tip(label.into())).into())
-                .child(label),
-        )
-        .child(
-            div()
-                .id(SharedString::from(format!("kpi-sub-{label}")))
-                .min_w_0()
-                .max_w_full()
-                .truncate()
-                .text_size(u(11.5))
-                .text_color(rgb(theme::faint()))
-                .tooltip({
-                    let t = sub_text.clone();
-                    move |_, cx| cx.new(|_| crate::Tip(t.clone())).into()
-                })
-                .child(sub_text),
-        );
+        .gap(u(3.));
+    let inner = if label_above {
+        base.child(lbl_el).child(val_row)
+    } else {
+        base.child(val_row).child(lbl_el)
+    }
+    .child(
+        div()
+            .id(SharedString::from(format!("kpi-sub-{label}")))
+            .min_w_0()
+            .max_w_full()
+            .truncate()
+            .text_size(u(11.5))
+            .text_color(rgb(theme::faint()))
+            .tooltip({
+                let t = sub_text.clone();
+                move |_, cx| cx.new(|_| crate::Tip(t.clone())).into()
+            })
+            .child(sub_text),
+    );
     if editorial {
-        inner.px(u(14.)).py(u(6.))
+        inner.px(u(12.)).py(u(if r.families.stats == Variant::D { 4. } else { 8. }))
     } else {
         apply_surface_rim(
             inner.p(u(14.)).rounded(u(r.radii.card)).bg(rgb(theme::surface())),
@@ -810,9 +816,8 @@ fn kpi_strip_with(r: &ResolvedDesign, cells: Vec<Div>) -> Div {
         );
     }
     if matches!(r.families.stats, Variant::B | Variant::D) {
-        // Clip the rightmost `1px` cell border on every wrapped row so wraps never show a dangling hairline.
+        // Negative right margin (without an explicit `w_full()`) lets the clipped container hide the trailing `1px` cell border.
         let row = div()
-            .w_full()
             .mr(gpui::px(-1.))
             .flex()
             .flex_wrap()
@@ -821,16 +826,17 @@ fn kpi_strip_with(r: &ResolvedDesign, cells: Vec<Div>) -> Div {
             .children(cells.into_iter().map(|cell| {
                 cell.border_r_1().border_color(rgb(theme::rule()))
             }));
-        return apply_surface_rim(
-            div()
-                .w_full()
-                .p(u(10.))
-                .rounded(u(r.radii.card))
-                .bg(rgb(theme::surface()))
-                .child(div().w_full().overflow_hidden().child(row)),
-            r,
-            r.radii.card,
-        );
+        let card = div()
+            .w_full()
+            .p(u(if r.families.stats == Variant::D { 8. } else { 10. }))
+            .rounded(u(r.radii.card))
+            .bg(rgb(theme::surface()))
+            .child(div().w_full().overflow_hidden().child(row));
+        return if r.families.stats == Variant::D {
+            apply_surface_rim(card, r, r.radii.card)
+        } else {
+            card
+        };
     }
     div().w_full().flex().flex_wrap().gap(u(12.)).children(cells)
 }
@@ -1360,7 +1366,7 @@ pub fn checkbox(on: bool, state: ControlState) -> Div {
             )
         })
         .when(!on, |d| {
-            d.bg(rgb(theme::surface()))
+            d.bg(rgb(if r.edge_style == EdgeStyle::SolidFill { theme::hover() } else { theme::surface() }))
                 .when(r.edge_style != EdgeStyle::SolidFill, |d| {
                     d.border_1().border_color(if r.edge_style == EdgeStyle::NeutralHairline {
                         rgb(theme::line())
@@ -1396,7 +1402,7 @@ pub fn radio(on: bool, state: ControlState) -> Div {
                 .child(div().size(u(8.)).rounded(u(r.radii.pill)).bg(rgb(theme::accent())))
         })
         .when(!on, |d| {
-            d.bg(rgb(theme::surface()))
+            d.bg(rgb(if r.edge_style == EdgeStyle::SolidFill { theme::hover() } else { theme::surface() }))
                 .when(r.edge_style != EdgeStyle::SolidFill, |d| {
                     d.border_1().border_color(if r.edge_style == EdgeStyle::NeutralHairline {
                         rgb(theme::line())

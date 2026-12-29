@@ -241,11 +241,7 @@ impl Store {
     }
 
     pub fn history_undo_count(&self) -> usize {
-        if !self.history_undo.is_empty() {
-            self.history_undo.len()
-        } else {
-            self.history_events_undo.len()
-        }
+        self.history_undo.len().max(self.history_events_undo.len())
     }
 
     pub fn history_undo_gen(&self) -> u64 {
@@ -335,6 +331,7 @@ impl Store {
         if !self.history_undo.is_empty() || !self.history_events_undo.is_empty() {
             self.history_undo.clear();
             self.history_events_undo.clear();
+            self.bump_history_gen();
             cx.notify();
         }
     }

@@ -7,59 +7,98 @@ use std::collections::{BTreeMap, HashMap};
 
 pub struct StatsView {
     store: Entity<Store>,
+    registry: Entity<crate::registry::Registry>,
     scroll: ScrollHandle,
     snapshot: Option<(Summary, bool, i64)>,
+    snapshot_gen: u64,
+    load_gen: u64,
     loading: Option<gpui::Task<()>>,
     downloaded_info: Option<(usize, u64)>,
     dl_loading: bool,
     dl_gen: u64,
-    data_gen_seen: (u64, u64, u64, u64),
+    dl_completed_gen: u64,
+    data_gen_seen: (u64, u64, u64, u64, u64),
     dl_gen_seen: (u64, u64),
     recap_copied: Option<std::time::Instant>,
     recap_task: Option<gpui::Task<()>>,
 }
 
 impl StatsView {
-    pub fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
+    pub fn new(store: Entity<Store>, registry: Entity<crate::registry::Registry>, cx: &mut Context<Self>) -> Self {
         let downloads = crate::downloads::get(cx);
-        cx.observe(&downloads, |this, _, cx| {
-            this.downloaded_info = None;
-            this.dl_loading = false;
-            this.dl_gen = this.dl_gen.wrapping_add(1);
-            this.dl_gen_seen = (this.store.read(cx).library_gen(), this.store.read(cx).downloads_gen());
-            cx.notify();
+        let dl_completed_gen = downloads.read(cx).completed_gen;
+        let (data_gen_seen, dl_gen_seen) = {
+            let s = store.read(cx);
+            (
+                (s.library_gen(), s.history_gen(), s.progress_gen(), s.overrides_gen(), s.prefs_gen()),
+                (s.library_gen(), s.downloads_gen()),
+            )
+        };
+        cx.observe(&downloads, |this, dl, cx| {
+            let cg = dl.read(cx).completed_gen;
+            let dl_g = {
+                let s = this.store.read(cx);
+                (s.library_gen(), s.downloads_gen())
+            };
+            if cg != this.dl_completed_gen || dl_g != this.dl_gen_seen {
+                this.dl_completed_gen = cg;
+                this.dl_gen_seen = dl_g;
+                this.downloaded_info = None;
+                this.dl_loading = false;
+                this.dl_gen = this.dl_gen.wrapping_add(1);
+                cx.notify();
+            }
         }).detach();
         cx.observe(&store, |this, store, cx| {
             let s = store.read(cx);
-            let data_g = (s.library_gen(), s.history_gen(), s.progress_gen(), s.overrides_gen());
+            let data_g = (s.library_gen(), s.history_gen(), s.progress_gen(), s.overrides_gen(), s.prefs_gen());
             let dl_g = (s.library_gen(), s.downloads_gen());
+            let mut changed = false;
             if data_g != this.data_gen_seen {
+                let data_changed = (data_g.0, data_g.1, data_g.2, data_g.3) != (this.data_gen_seen.0, this.data_gen_seen.1, this.data_gen_seen.2, this.data_gen_seen.3);
                 this.data_gen_seen = data_g;
-                this.snapshot = None;
-                this.loading = None;
+                if data_changed {
+                    this.load_gen = this.load_gen.wrapping_add(1);
+                    this.loading = None;
+                }
+                changed = true;
             }
             if dl_g != this.dl_gen_seen {
                 this.dl_gen_seen = dl_g;
                 this.downloaded_info = None;
                 this.dl_loading = false;
                 this.dl_gen = this.dl_gen.wrapping_add(1);
+                changed = true;
             }
-            cx.notify();
+            if changed {
+                cx.notify();
+            }
         }).detach();
         StatsView {
             store,
+            registry,
             snapshot: None,
+            snapshot_gen: u64::MAX,
+            load_gen: 0,
             loading: None,
             downloaded_info: None,
             dl_loading: false,
             dl_gen: 0,
-            data_gen_seen: (0, 0, 0, 0),
-            dl_gen_seen: (0, 0),
+            dl_completed_gen,
+            data_gen_seen,
+            dl_gen_seen,
             recap_copied: None,
             recap_task: None,
             scroll: ScrollHandle::default(),
         }
     }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
+pub struct HeatmapWeek {
+    pub month_label: &'static str,
+    /// 7 slots (Mon..Sun): `None` for future days beyond today.
+    pub cells: Vec<Option<(usize, String, usize)>>,
 }
 
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
@@ -75,16 +114,46 @@ pub struct Summary {
     pub total_seconds: u64,
     pub current_streak: usize,
     pub longest_streak: usize,
+    pub year_longest_streak: usize,
     pub status_counts: Vec<(&'static str, usize)>,
     pub category_counts: Vec<(String, usize)>,
     pub top_genres: Vec<(String, usize)>,
     pub top_sources: Vec<(String, usize)>,
+    pub year_top_genre: Option<String>,
+    pub year_top_source: Option<String>,
     pub daily_activity: BTreeMap<String, u64>,
+    pub heatmap_weeks: Vec<HeatmapWeek>,
     pub year_pages: u64,
     pub year_chapters: u64,
     pub year_seconds: u64,
     pub year_days: usize,
     pub year_label: String,
+}
+
+fn heatmap_level(val: u64, max_day: u64) -> usize {
+    if val == 0 || max_day == 0 {
+        return 0;
+    }
+    let ratio = val as f64 / max_day as f64;
+    if ratio <= 0.25 {
+        1
+    } else if ratio <= 0.50 {
+        2
+    } else if ratio <= 0.75 {
+        3
+    } else {
+        4
+    }
+}
+
+fn heatmap_color(level: usize) -> gpui::Rgba {
+    match level {
+        0 => rgb(theme::hover()),
+        1 => theme::with_alpha(theme::accent(), 0x55),
+        2 => theme::with_alpha(theme::accent(), 0x8C),
+        3 => theme::with_alpha(theme::accent(), 0xC4),
+        _ => theme::with_alpha(theme::accent(), 0xFF),
+    }
 }
 
 fn fmt_num(n: u64) -> String {
@@ -167,6 +236,9 @@ pub fn parse_day_number(ymd: &str) -> Option<i64> {
     let y: i64 = it.next()?.parse().ok()?;
     let m: i64 = it.next()?.parse().ok()?;
     let d: i64 = it.next()?.parse().ok()?;
+    if it.next().is_some() || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
     let y = y - i64::from(m <= 2);
     let era = y.div_euclid(400);
     let yoe = (y - era * 400) as u64;
@@ -175,8 +247,8 @@ pub fn parse_day_number(ymd: &str) -> Option<i64> {
     Some(era * 146097 + doe as i64 - 719468)
 }
 
-fn day_from_offset(now: i64, days_ago: i64) -> String {
-    crate::manga::ymd_utc((crate::manga::local_day(now) - days_ago) * 86_400_000)
+fn day_key_from_local(today_day: i64, days_ago: i64) -> String {
+    crate::manga::ymd_utc((today_day - days_ago) * 86_400_000)
 }
 
 // Give each rated series one vote, even when linked to multiple trackers.
@@ -219,13 +291,18 @@ pub fn summarize(store: &Store, sessions: &[SessionStat], today_ms: i64) -> Summ
     let mut unstarted_series = 0usize;
     let mut tracked_series = 0usize;
     let mut status_map: [usize; 5] = [0; 5]; // Ongoing, Completed, Hiatus, Cancelled, Other
-    let mut genres: HashMap<String, usize> = HashMap::new();
-    let mut sources: HashMap<String, usize> = HashMap::new();
+    let mut genres: HashMap<String, (String, usize)> = HashMap::new();
+    let mut sources: HashMap<String, (String, usize)> = HashMap::new();
 
     for s in &lib {
-        let read_n = s.marks.values().filter(|&&r| r).count();
+        let (read_n, total_ch) = if !s.chapters_loaded && s.chapter_count > 0 {
+            (s.chapter_count.saturating_sub(s.unread_count), s.chapter_count)
+        } else {
+            let counted = s.counted();
+            let read_n = s.read_flags(&counted).into_iter().filter(|&r| r).count();
+            (read_n, counted.len())
+        };
         total_chapters_read += read_n;
-        let total_ch = s.chapters.len();
         total_chapters += total_ch;
         if let Some(score) = rating(&s.tracks) {
             scores += score;
@@ -245,7 +322,7 @@ pub fn summarize(store: &Store, sessions: &[SessionStat], today_ms: i64) -> Summ
         }
         match store.effective_status(&s.source, s.url(), s.manga["status"].as_i64()).unwrap_or(0) {
             1 => status_map[0] += 1,
-            2 => status_map[1] += 1,
+            2 | 4 => status_map[1] += 1,
             6 => status_map[2] += 1,
             5 => status_map[3] += 1,
             _ => status_map[4] += 1,
@@ -261,9 +338,11 @@ pub fn summarize(store: &Store, sessions: &[SessionStat], today_ms: i64) -> Summ
             }
         };
         for g in genre_list {
-            *genres.entry(g).or_insert(0) += 1;
+            let entry = genres.entry(g.to_lowercase()).or_insert_with(|| (g, 0));
+            entry.1 += 1;
         }
-        *sources.entry(s.source_name.clone()).or_insert(0) += 1;
+        let src_entry = sources.entry(s.source.clone()).or_insert_with(|| (s.source_name.clone(), 0));
+        src_entry.1 += 1;
     }
 
     let mut category_counts: Vec<(String, usize)> = cats
@@ -276,7 +355,9 @@ pub fn summarize(store: &Store, sessions: &[SessionStat], today_ms: i64) -> Summ
     category_counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| crate::chapter_num::natural_cmp(&a.0, &b.0)));
     category_counts.truncate(8);
 
-    let year_label = crate::manga::ymd(today_ms).get(0..4).unwrap_or("2026").to_string();
+    let today_day = crate::manga::local_day(today_ms);
+    let today = crate::manga::ymd_utc(today_day * 86_400_000);
+    let year_label = today.get(0..4).unwrap_or("2026").to_string();
     let year_prefix = format!("{year_label}-");
     let mut total_pages_read = 0u64;
     let mut total_seconds = 0u64;
@@ -284,31 +365,112 @@ pub fn summarize(store: &Store, sessions: &[SessionStat], today_ms: i64) -> Summ
     let mut year_chapters = 0u64;
     let mut year_seconds = 0u64;
     let mut year_days_set = std::collections::HashSet::new();
+    let mut year_genres: HashMap<String, (String, u64)> = HashMap::new();
+    let mut year_sources: HashMap<String, (String, u64)> = HashMap::new();
     let mut daily_activity: BTreeMap<String, u64> = BTreeMap::new();
     for st in sessions {
-        total_pages_read += st.pages;
-        total_seconds += st.seconds;
-        if st.day.starts_with(&year_prefix) {
-            year_pages += st.pages;
-            year_chapters += st.chapters;
-            year_seconds += st.seconds;
-            year_days_set.insert(st.day.clone());
+        let Some((src, url)) = st.series_key.split_once('\u{1}') else {
+            continue;
+        };
+        let series = store.get(src, url);
+        let visible = match series {
+            Some(s) => store.is_visible(crate::store::Area::Library, s, false),
+            None => !store.hides(crate::store::Area::Library, src),
+        };
+        if !visible {
+            continue;
         }
-        *daily_activity.entry(st.day.clone()).or_insert(0) += st.pages.max(st.chapters * 10).max(1);
+        total_pages_read = total_pages_read.saturating_add(st.pages);
+        total_seconds = total_seconds.saturating_add(st.seconds);
+        if st.day.starts_with(&year_prefix) {
+            year_pages = year_pages.saturating_add(st.pages);
+            year_chapters = year_chapters.saturating_add(st.chapters);
+            year_seconds = year_seconds.saturating_add(st.seconds);
+            year_days_set.insert(st.day.clone());
+            let weight = st.chapters.max(1);
+            if let Some(s) = series {
+                let s_entry = year_sources.entry(s.source.clone()).or_insert_with(|| (s.source_name.clone(), 0));
+                s_entry.1 = s_entry.1.saturating_add(weight);
+                let ov_g = store.override_for(&s.source, s.url()).map(|o| o.genre.trim()).filter(|g| !g.is_empty());
+                let g_list: Vec<String> = if let Some(raw) = ov_g {
+                    raw.split(',').map(str::trim).filter(|g| !g.is_empty()).map(str::to_string).collect()
+                } else {
+                    match &s.manga["genre"] {
+                        serde_json::Value::Array(arr) => arr.iter().filter_map(|v| v.as_str()).map(str::trim).filter(|g| !g.is_empty()).map(str::to_string).collect(),
+                        serde_json::Value::String(raw) => raw.split(',').map(str::trim).filter(|g| !g.is_empty()).map(str::to_string).collect(),
+                        _ => vec![],
+                    }
+                };
+                for g in g_list {
+                    let g_entry = year_genres.entry(g.to_lowercase()).or_insert_with(|| (g, 0));
+                    g_entry.1 = g_entry.1.saturating_add(weight);
+                }
+            }
+        }
+        let act = st.pages.max(st.chapters.saturating_mul(10)).max(1);
+        let entry = daily_activity.entry(st.day.clone()).or_insert(0);
+        *entry = entry.saturating_add(act);
     }
     let year_days = year_days_set.len();
 
     let days: Vec<String> = daily_activity.keys().cloned().collect();
-    let today = crate::manga::ymd(today_ms);
     let (current_streak, longest_streak) = compute_streaks(&days, &today);
+    let year_day_vec: Vec<String> = year_days_set.into_iter().collect();
+    let (_, year_longest_streak) = compute_streaks(&year_day_vec, &today);
 
-    let mut top_genres: Vec<(String, usize)> = genres.into_iter().collect();
+    let max_day = daily_activity.values().copied().max().unwrap_or(1).max(1);
+    let today_dow = weekday_mon0(&today).unwrap_or(0);
+    let weeks = 32usize;
+    let mut heatmap_weeks = Vec::with_capacity(weeks);
+    let mut last_month = "";
+    for w in (0..weeks).rev() {
+        let mon_offset = (w as i64) * 7 + today_dow;
+        let mut week_month = "";
+        let mut cells = Vec::with_capacity(7);
+        for dow in 0..7i64 {
+            let days_ago = mon_offset - dow;
+            if days_ago < 0 {
+                cells.push(None);
+                continue;
+            }
+            let key = day_key_from_local(today_day, days_ago);
+            if week_month.is_empty() && (dow == 0 || key.ends_with("-01")) {
+                let m = month_abbr(&key);
+                if m != last_month {
+                    week_month = m;
+                }
+            }
+            let val = daily_activity.get(&key).copied().unwrap_or(0);
+            let level = heatmap_level(val, max_day);
+            let tip = if val == 0 {
+                format!("{key} · no activity")
+            } else {
+                format!("{key} · {} activity", fmt_num(val))
+            };
+            cells.push(Some((w * 7 + dow as usize, tip, level)));
+        }
+        if !week_month.is_empty() {
+            last_month = week_month;
+        }
+        heatmap_weeks.push(HeatmapWeek { month_label: week_month, cells });
+    }
+
+    let mut top_genres: Vec<(String, usize)> = genres.into_values().collect();
     top_genres.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| crate::chapter_num::natural_cmp(&a.0, &b.0)));
     top_genres.truncate(8);
 
-    let mut top_sources: Vec<(String, usize)> = sources.into_iter().collect();
+    let mut top_sources: Vec<(String, usize)> = sources.into_values().collect();
     top_sources.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| crate::chapter_num::natural_cmp(&a.0, &b.0)));
     top_sources.truncate(8);
+
+    let year_top_genre = year_genres
+        .into_values()
+        .max_by(|a, b| a.1.cmp(&b.1).then_with(|| crate::chapter_num::natural_cmp(&b.0, &a.0)))
+        .map(|(g, _)| g);
+    let year_top_source = year_sources
+        .into_values()
+        .max_by(|a, b| a.1.cmp(&b.1).then_with(|| crate::chapter_num::natural_cmp(&b.0, &a.0)))
+        .map(|(s, _)| s);
 
     Summary {
         series_count: lib.len(),
@@ -322,6 +484,7 @@ pub fn summarize(store: &Store, sessions: &[SessionStat], today_ms: i64) -> Summ
         total_seconds,
         current_streak,
         longest_streak,
+        year_longest_streak,
         status_counts: vec![
             ("Ongoing", status_map[0]),
             ("Completed", status_map[1]),
@@ -332,7 +495,10 @@ pub fn summarize(store: &Store, sessions: &[SessionStat], today_ms: i64) -> Summ
         category_counts,
         top_genres,
         top_sources,
+        year_top_genre,
+        year_top_source,
         daily_activity,
+        heatmap_weeks,
         year_pages,
         year_chapters,
         year_seconds,
@@ -451,41 +617,63 @@ impl Render for StatsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = now_ms();
         let day = crate::manga::local_day(now);
-        if self.snapshot.as_ref().is_none_or(|(_, _, d)| *d != day) {
-            if self.loading.is_none() {
-                let sessions = self.store.read(cx).session_stats(cx);
-                self.loading = Some(cx.spawn(async move |this, cx| {
-                    let sessions = sessions.await;
-                    let _ = this.update(cx, |this, cx| {
-                        let summary = summarize(this.store.read(cx), &sessions, now);
-                        this.snapshot = Some((summary, !sessions.is_empty(), day));
-                        this.loading = None;
-                        cx.notify();
-                    });
-                }));
-            }
-            return div().p(u(32.)).child("Loading statistics…");
+        let need_refresh = self.snapshot_gen != self.load_gen
+            || self.snapshot.as_ref().is_none_or(|(_, _, d)| *d != day);
+        if need_refresh && self.loading.is_none() {
+            let seq = self.load_gen;
+            let sessions = self.store.read(cx).session_stats(cx);
+            self.loading = Some(cx.spawn(async move |this, cx| {
+                let sessions = sessions.await;
+                let _ = this.update(cx, |this, cx| {
+                    let cur_now = now_ms();
+                    let cur_day = crate::manga::local_day(cur_now);
+                    let summary = summarize(this.store.read(cx), &sessions, cur_now);
+                    this.snapshot = Some((summary, !sessions.is_empty(), cur_day));
+                    this.snapshot_gen = seq;
+                    this.loading = None;
+                    cx.notify();
+                });
+            }));
         }
-        let (summary, has_sessions, _) = self.snapshot.clone().unwrap();
+        let Some((summary, has_sessions, _)) = self.snapshot.clone() else {
+            return div().p(u(32.)).child("Loading statistics…");
+        };
         if self.downloaded_info.is_none() && !self.dl_loading {
             self.dl_loading = true;
             let generation = self.dl_gen;
-            let (hidden_pairs, hidden_src_prefixes): (std::collections::HashSet<(String, String)>, Vec<String>) = {
+            let (hidden_pairs, hidden_src_dirs): (std::collections::HashSet<(String, String)>, std::collections::HashSet<String>) = {
                 let store = self.store.read(cx);
+                let reg = self.registry.read(cx);
+                let dir_key = |name: &str, lang: &str| {
+                    let base = crate::downloads::valid_name(name, 240);
+                    if lang.is_empty() { base } else { format!("{base} ({})", lang.to_uppercase()) }
+                };
                 let mut pairs = std::collections::HashSet::new();
-                let mut src_prefixes = std::collections::HashSet::new();
-                for s in store.all_series() {
-                    if store.hides(crate::store::Area::Downloaded, &s.source) {
-                        src_prefixes.insert(format!("{} (", crate::downloads::valid_name(&s.source_name, 240)));
-                    }
-                    if !store.is_visible(crate::store::Area::Downloaded, s, false) {
-                        pairs.insert((
-                            crate::downloads::valid_name(&s.source_name, 240),
-                            crate::downloads::valid_name(s.title(), 240),
-                        ));
+                let mut src_dirs = std::collections::HashSet::new();
+                let mut lang_by_id: HashMap<String, String> = HashMap::new();
+                for info in &reg.sources {
+                    lang_by_id.insert(info.id.clone(), info.lang.clone());
+                    if store.hides(crate::store::Area::Downloaded, &info.id) {
+                        src_dirs.insert(dir_key(&info.name, &info.lang));
                     }
                 }
-                (pairs, src_prefixes.into_iter().collect())
+                for s in store.all_series() {
+                    let lang = lang_by_id.get(&s.source).map(String::as_str).unwrap_or("");
+                    let sdir = dir_key(&s.source_name, lang);
+                    if store.hides(crate::store::Area::Downloaded, &s.source) {
+                        src_dirs.insert(sdir.clone());
+                        if lang.is_empty() {
+                            src_dirs.insert(format!("{} (", crate::downloads::valid_name(&s.source_name, 240)));
+                        }
+                    }
+                    if !store.is_visible(crate::store::Area::Downloaded, s, false) {
+                        pairs.insert((sdir, crate::downloads::valid_name(s.title(), 240)));
+                        if lang.is_empty() {
+                            pairs.insert((crate::downloads::valid_name(&s.source_name, 240), crate::downloads::valid_name(s.title(), 240)));
+                        }
+                    }
+                }
+                (pairs, src_dirs)
             };
             cx.spawn(async move |this, cx| {
                 let info = cx
@@ -494,15 +682,16 @@ impl Render for StatsView {
                         let mut chs = 0usize;
                         let mut bytes = 0u64;
                         for f in crate::downloads::scan() {
-                            if hidden_src_prefixes.iter().any(|p| f.source_dir.starts_with(p)) {
+                            if hidden_src_dirs.contains(&f.source_dir)
+                                || hidden_src_dirs.iter().any(|p| p.ends_with(" (") && f.source_dir.starts_with(p))
+                            {
                                 continue;
                             }
-                            let src_label = f.source_dir.rsplit_once(" (").map_or(f.source_dir.as_str(), |(n, _)| n);
-                            let key = (
-                                crate::downloads::valid_name(src_label, 240),
-                                crate::downloads::valid_name(&f.title, 240),
-                            );
-                            if hidden_pairs.contains(&key) {
+                            let title_key = crate::downloads::valid_name(&f.title, 240);
+                            let bare_src = f.source_dir.rsplit_once(" (").map_or(f.source_dir.as_str(), |(n, _)| n);
+                            if hidden_pairs.contains(&(f.source_dir.clone(), title_key.clone()))
+                                || hidden_pairs.contains(&(crate::downloads::valid_name(bare_src, 240), title_key))
+                            {
                                 continue;
                             }
                             chs += f.names.len();
@@ -524,6 +713,7 @@ impl Render for StatsView {
         }
         if self.recap_copied.is_some_and(|t| t.elapsed() >= std::time::Duration::from_secs(2)) {
             self.recap_copied = None;
+            self.recap_task = None;
         }
         let (dl_val, dl_sub) = match self.downloaded_info {
             Some((chs, bytes)) => (
@@ -532,10 +722,10 @@ impl Render for StatsView {
             ),
             None => ("…".into(), "scanning disk".into()),
         };
-        let top_genre = summary.top_genres.first().map(|(g, _)| g.clone()).unwrap_or_else(|| "—".into());
-        let top_source = summary.top_sources.first().map(|(s, _)| s.clone()).unwrap_or_else(|| "—".into());
+        let top_genre = summary.year_top_genre.clone().unwrap_or_else(|| "—".into());
+        let top_source = summary.year_top_source.clone().unwrap_or_else(|| "—".into());
         let recap_text = format!(
-            "KuroYomi {} Year in Review\n• Library: {} series ({} completed)\n• Chapters read: {} ({} in {})\n• Pages read: {} ({} in {})\n• Time read: {} ({} active days in {})\n• Longest streak: {}d\n• Top genre: {}\n• Top source: {}",
+            "KuroYomi {} Year in Review\n• Library: {} series ({} completed)\n• Chapters read: {} ({} in {})\n• Pages read: {} ({} in {})\n• Time read in {}: {} ({} active days)\n• Longest streak in {}: {}d\n• Top genre in {}: {}\n• Top source in {}: {}",
             summary.year_label,
             fmt_num(summary.series_count as u64),
             fmt_num(summary.completed_series as u64),
@@ -545,33 +735,22 @@ impl Render for StatsView {
             fmt_num(summary.total_pages_read),
             fmt_num(summary.year_pages),
             summary.year_label,
-            format_duration(summary.year_seconds.max(summary.total_seconds)),
+            summary.year_label,
+            format_duration(summary.year_seconds),
             summary.year_days,
             summary.year_label,
-            summary.longest_streak,
+            summary.year_longest_streak,
+            summary.year_label,
             top_genre,
+            summary.year_label,
             top_source,
         );
         let copied = self.recap_copied.is_some();
-
-        let weeks = 32usize;
-        let max_day = summary.daily_activity.values().copied().max().unwrap_or(1).max(1);
-        let today_ymd = crate::manga::ymd(now);
-        let today_dow = weekday_mon0(&today_ymd).unwrap_or(0); // 0=Mon .. 6=Sun
-        // Anchor column grid so row 0 is Monday and the final week ends with today.
+        let r = crate::design::resolved();
+        let sq_r = if r.radius_scale == 0.0 { 0. } else { 2. * r.radius_scale };
         let mut month_row = div().flex().gap(u(4.)).pl(u(34.));
         let mut heatmap_cols = div().flex().gap(u(4.));
-        let mut last_month = "";
-        for w in (0..weeks).rev() {
-            let mon_offset = (w as i64) * 7 + today_dow;
-            let mon_key = day_from_offset(now, mon_offset);
-            let m = month_abbr(&mon_key);
-            let m_label = if m != last_month {
-                last_month = m;
-                m
-            } else {
-                ""
-            };
+        for week in &summary.heatmap_weeks {
             month_row = month_row.child(
                 div()
                     .w(u(16.))
@@ -580,40 +759,26 @@ impl Render for StatsView {
                     .text_size(u(9.5))
                     .whitespace_nowrap()
                     .text_color(rgb(theme::faint()))
-                    .child(m_label),
+                    .child(week.month_label),
             );
             let mut col = div().flex().flex_col().gap(u(4.));
-            for dow in 0..7i64 {
-                let days_ago = mon_offset - dow;
-                if days_ago < 0 {
-                    let r_hm = crate::design::resolved();
-                    col = col.child(div().size(u(16.)).rounded(u(if r_hm.radius_scale == 0.0 { 0. } else { 3. * r_hm.radius_scale })));
-                    continue;
+            for slot in &week.cells {
+                match slot {
+                    None => {
+                        col = col.child(div().size(u(16.)).rounded(u(sq_r)));
+                    }
+                    Some((id, tip, level)) => {
+                        let tip = tip.clone();
+                        col = col.child(
+                            div()
+                                .id(("hm", *id))
+                                .size(u(16.))
+                                .rounded(u(sq_r))
+                                .bg(heatmap_color(*level))
+                                .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone().into())).into()),
+                        );
+                    }
                 }
-                let key = day_from_offset(now, days_ago);
-                let val = summary.daily_activity.get(&key).copied().unwrap_or(0);
-                let bg = if val == 0 {
-                    rgb(theme::hover())
-                } else {
-                    let t = (val as f32 / max_day as f32).clamp(0.18, 1.0);
-                    gpui::rgba((theme::accent() << 8) | ((55. + 200. * t) as u32))
-                };
-                let tip = if val == 0 {
-                    format!("{key} · no activity")
-                } else {
-                    format!("{key} · {} activity", fmt_num(val))
-                };
-                col = col.child(
-                    div()
-                        .id(("hm", w * 7 + dow as usize))
-                        .size(u(16.))
-                        .rounded(u({
-                            let r_hm = crate::design::resolved();
-                            if r_hm.radius_scale == 0.0 { 0. } else { 3. * r_hm.radius_scale }
-                        }))
-                        .bg(bg)
-                        .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone().into())).into()),
-                );
             }
             heatmap_cols = heatmap_cols.child(col);
         }
@@ -646,13 +811,31 @@ impl Render for StatsView {
             0
         };
 
-        let r = crate::design::resolved();
+        let incognito = self.store.read(cx).prefs().incognito;
+        let subtitle = if incognito {
+            "local reading insights · incognito pauses tracking"
+        } else {
+            "local reading insights"
+        };
         let year_delta = (summary.year_chapters > 0).then(|| {
             (
                 gpui::SharedString::from(format!("+{} in {}", fmt_num(summary.year_chapters), summary.year_label)),
                 ui::StatusTone::Ok,
             )
         });
+        let started_n = summary.series_count.saturating_sub(summary.unstarted_series);
+        let series_sub = {
+            let mut parts = vec![format!("{} ch", fmt_num(summary.total_chapters as u64))];
+            parts.push(format!("{started_n} started"));
+            if summary.tracked_series > 0 {
+                parts.push(format!("{} tracked", fmt_num(summary.tracked_series as u64)));
+            }
+            parts.join(" · ")
+        };
+        let comp_sub = match summary.mean_tenths {
+            Some(n) => format!("{} finished · {:.1}/10 avg", fmt_num(summary.completed_series as u64), n as f32 / 10.),
+            None => format!("{} finished", fmt_num(summary.completed_series as u64)),
+        };
         let content = div()
             .id("stats-scroll")
             .size_full()
@@ -667,42 +850,21 @@ impl Render for StatsView {
                     .py(u(ui::TOP_PAD))
                     .flex()
                     .flex_col()
-                    .gap(u(20.))
+                    .gap(u(16.))
                     .child(ui::page_header_bar(
                         "Statistics",
                         Some((gpui::SharedString::from(format!("{} series", fmt_num(summary.series_count as u64))), ui::StatusTone::Accent)),
-                        Some("local reading insights".into()),
+                        Some(subtitle.into()),
                         vec![],
                     ))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(u(12.))
-                            .child(ui::kpi_strip(vec![
-                                kpi(
-                                    "SERIES",
-                                    fmt_num(summary.series_count as u64),
-                                    if summary.tracked_series > 0 {
-                                        format!("{} unstarted · {} tracked", fmt_num(summary.unstarted_series as u64), fmt_num(summary.tracked_series as u64))
-                                    } else {
-                                        format!("{} unstarted", fmt_num(summary.unstarted_series as u64))
-                                    },
-                                    None,
-                                    false,
-                                ),
-                                kpi("TOTAL CHAPTERS", fmt_num(summary.total_chapters as u64), "across the library".into(), None, false),
-                                kpi("STARTED", fmt_num((summary.series_count - summary.unstarted_series) as u64), "series with progress".into(), None, false),
-                                kpi("MEAN SCORE", summary.mean_tenths.map_or_else(|| "—".into(), |n| format!("{:.1} / 10", n as f32 / 10.)), "rated series".into(), None, true),
-                            ]))
-                            .child(ui::kpi_strip(vec![
-                                kpi("CHAPTERS READ", fmt_num(summary.total_chapters_read as u64), "marked complete".into(), year_delta, false),
-                                kpi("COMPLETION", format!("{completion_pct}%"), format!("{} finished series", fmt_num(summary.completed_series as u64)), None, false),
-                                kpi("PAGES READ", fmt_num(summary.total_pages_read), if has_sessions { "tracked in sessions".into() } else { "starts tracking on read".into() }, None, false),
-                                kpi("READING TIME", format_duration(summary.total_seconds), "active reader time".into(), None, true),
-                                kpi("DOWNLOADED", dl_val, dl_sub, None, false),
-                            ])),
-                    )
+                    .child(ui::kpi_strip(vec![
+                        kpi("SERIES", fmt_num(summary.series_count as u64), series_sub, None, false),
+                        kpi("CHAPTERS READ", fmt_num(summary.total_chapters_read as u64), "marked complete".into(), year_delta, false),
+                        kpi("COMPLETION", format!("{completion_pct}%"), comp_sub, None, true),
+                        kpi("PAGES READ", fmt_num(summary.total_pages_read), if has_sessions { "tracked in sessions".into() } else { "starts tracking on read".into() }, None, false),
+                        kpi("READING TIME", format_duration(summary.total_seconds), "active reader time".into(), None, true),
+                        kpi("DOWNLOADED", dl_val, dl_sub, None, false),
+                    ]))
                     .child(ui::apply_surface_rim(
                         div()
                             .p(u(18.))
@@ -780,7 +942,7 @@ impl Render for StatsView {
                                     .child(recap_metric("stats-recap-ch", fmt_num(summary.year_chapters), format!("chapters in {}", summary.year_label), true))
                                     .child(recap_metric("stats-recap-pg", fmt_num(summary.year_pages), "pages logged".into(), true))
                                     .child(recap_metric("stats-recap-time", format_duration(summary.year_seconds), format!("{} active days", summary.year_days), true))
-                                    .child(recap_metric("stats-recap-streak", format!("{}d", summary.longest_streak), "longest streak".into(), true))
+                                    .child(recap_metric("stats-recap-streak", format!("{}d", summary.year_longest_streak), "longest streak".into(), true))
                                     .child(recap_metric("stats-recap-genre", top_genre, "top genre".into(), true))
                                     .child(recap_metric("stats-recap-source", top_source, "top source".into(), true)),
                             ),
@@ -872,7 +1034,7 @@ impl Render for StatsView {
                                                     .flex_wrap()
                                                     .items_center()
                                                     .gap(u(12.))
-                                                    .child(div().text_size(u(11.5)).text_color(rgb(theme::muted())).child(if has_sessions { "Daily pages read" } else { "Read a chapter to fill the heatmap" }))
+                                                    .child(div().text_size(u(11.5)).text_color(rgb(theme::muted())).child(if has_sessions { "Daily reading activity" } else { "Read a chapter to fill the heatmap" }))
                                                     .child(
                                                         div()
                                                             .flex()
@@ -882,13 +1044,8 @@ impl Render for StatsView {
                                                             .text_size(u(10.))
                                                             .text_color(rgb(theme::faint()))
                                                             .child("Less")
-                                                            .children([0.0f32, 0.25, 0.5, 0.75, 1.0].into_iter().map(|t| {
-                                                                let c = if t == 0.0 {
-                                                                    rgb(theme::hover())
-                                                                } else {
-                                                                    gpui::rgba((theme::accent() << 8) | ((55. + 200. * t) as u32))
-                                                                };
-                                                                div().size(u(10.)).rounded(u(if r.radius_scale == 0.0 { 0. } else { 2. })).bg(c)
+                                                            .children((0..5usize).map(|level| {
+                                                                div().size(u(10.)).rounded(u(sq_r)).bg(heatmap_color(level))
                                                             }))
                                                             .child("More"),
                                                     ),
@@ -1025,5 +1182,72 @@ fn summarize_excludes_hidden_and_nsfw_series_and_categories() {
     assert_eq!(sum.category_counts, vec![("Action".to_string(), 2)]);
     assert_eq!(sum.top_genres, vec![("Fantasy".to_string(), 2)]);
     assert!(!sum.top_sources.iter().any(|(s, _)| s == "secret-src" || s == "nsfw-src"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn summarize_filters_hidden_sessions_and_scopes_year_in_review() {
+    let dir = std::env::temp_dir().join(format!("kuro-stats-yr-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut store = Store::load(dir.join("library.json"));
+    let cat = |id: i64, name: &str| crate::store::Category {
+        id,
+        name: name.into(),
+        order: id,
+        flags: 0,
+        uid: id,
+        version: 1,
+        modified: 1,
+    };
+    let mut s_ok = crate::store::Series::new(
+        "src-a".into(),
+        "SharedName".into(),
+        serde_json::json!({ "url": "/ok", "title": "OK", "genre": "Action", "status": 4 }),
+    );
+    s_ok.in_library = true;
+    s_ok.categories = vec![1];
+    s_ok.chapters = std::sync::Arc::new(vec![serde_json::json!({ "url": "/c1", "name": "Ch. 1" })]);
+    s_ok.marks.insert("/c1".into(), true);
+    s_ok.marks.insert("/stale-deleted".into(), true);
+
+    let mut s_hid = crate::store::Series::new(
+        "src-b".into(),
+        "SharedName".into(),
+        serde_json::json!({ "url": "/hid", "title": "Secret", "genre": "HiddenGenre", "status": 1 }),
+    );
+    s_hid.in_library = true;
+    s_hid.categories = vec![10];
+    s_hid.chapters = std::sync::Arc::new(vec![serde_json::json!({ "url": "/c1", "name": "Ch. 1" })]);
+
+    store.test_setup(vec![cat(1, "Main"), cat(10, "Vault")], vec![s_ok, s_hid], |p| {
+        p.hidden_categories = vec![10];
+        p.nsfw_sources = vec!["nsfw-x".into()];
+        p.nsfw.library = true;
+    });
+
+    let sessions = vec![
+        SessionStat { day: "2026-12-01".into(), series_key: "src-a\u{1}/ok".into(), seconds: 300, pages: 20, chapters: 2 },
+        SessionStat { day: "2025-05-01".into(), series_key: "src-a\u{1}/ok".into(), seconds: 900, pages: 50, chapters: 5 },
+        SessionStat { day: "2026-12-02".into(), series_key: "src-b\u{1}/hid".into(), seconds: 999, pages: 99, chapters: 9 },
+        SessionStat { day: "2026-12-03".into(), series_key: "nsfw-x\u{1}/n".into(), seconds: 888, pages: 88, chapters: 8 },
+    ];
+    let dec_2026 = 1_796_083_200_000i64; // 2026-12-01T00:00:00Z
+    let sum = summarize(&store, &sessions, dec_2026);
+    assert_eq!(sum.total_chapters_read, 1, "stale marks must not count");
+    assert_eq!(sum.status_counts.iter().find(|(k, _)| *k == "Completed").unwrap().1, 1, "status 4 counts as Completed");
+    assert_eq!(sum.total_pages_read, 70);
+    assert_eq!(sum.total_seconds, 1200);
+    assert_eq!(sum.year_pages, 20);
+    assert_eq!(sum.year_seconds, 300);
+    assert_eq!(sum.year_top_genre.as_deref(), Some("Action"));
+    assert_eq!(sum.year_top_source.as_deref(), Some("SharedName"));
+    assert_eq!(heatmap_level(0, 100), 0);
+    assert_eq!(heatmap_level(25, 100), 1);
+    assert_eq!(heatmap_level(50, 100), 2);
+    assert_eq!(heatmap_level(75, 100), 3);
+    assert_eq!(heatmap_level(100, 100), 4);
+    assert!(parse_day_number("2026-13-01").is_none());
+    assert!(parse_day_number("2026-01-32").is_none());
+    assert!(parse_day_number("2026-01-01-extra").is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }

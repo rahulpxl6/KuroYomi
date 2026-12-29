@@ -1532,7 +1532,6 @@ impl Root {
         self.browse_sub = BrowseSub::Sources;
         self.browse_in_source = true;
         self.browse_tabs.pick(0);
-        self.sources_view.update(cx, |s, cx| s.set_migrate_mode(false, cx));
         self.browse.update(cx, |b, cx| {
             if latest {
                 b.select_latest(id, cx);
@@ -1624,8 +1623,8 @@ impl Root {
                 self.feed = Some(feed);
             }
             Tab::Stats if self.stats.is_none() => {
-                let store = self.store.clone();
-                self.stats = Some(cx.new(|cx| stats::StatsView::new(store, cx)));
+                let (store, registry) = (self.store.clone(), self.registry.clone());
+                self.stats = Some(cx.new(|cx| stats::StatsView::new(store, registry, cx)));
             }
             Tab::Saved => {
                 if let Some(saved) = &self.saved {

@@ -53,12 +53,12 @@ fn family_wiring_status(family: Family) -> WiringStatus {
         | Family::BulkUndo
         | Family::Modals
         | Family::SeriesPanel
+        | Family::Stats
         | Family::AppLock => WiringStatus::Live,
         Family::Sidebar
         | Family::Cards
         | Family::Updates
         | Family::Rows
-        | Family::Stats
         | Family::Filters => WiringStatus::Partial,
         Family::Extensions
         | Family::Trackers
@@ -70,10 +70,9 @@ fn family_wiring_status(family: Family) -> WiringStatus {
 fn partial_live_note(family: Family) -> Option<&'static str> {
     match family {
         Family::Sidebar => Some("Changes active item style, soft counter badge in Auto mode, and row height. Collapsed rail width stays slim for now."),
-        Family::Cards => Some("All card styles (including Overlay Title scrim) are live on Library. History and Saved currently switch framed/unframed."),
+        Family::Cards => Some("All card styles (including Overlay Title scrim) are live on Library, History, and Feed. Saved switches framed/unframed."),
         Family::Updates => Some("A and D show sticky day headers. C switches Compact and Grouped to single-line dense rows."),
         Family::Rows => Some("Turns the left status edge on or off across lists. Card Rows is live on chapter lists."),
-        Family::Stats => Some("Switches KPI layout between boxed, divider, and compact pill strip."),
         Family::Filters => Some("Switches included genre chips between solid fill and soft wash."),
         _ => None,
     }
@@ -216,11 +215,11 @@ fn variant_meta(family: Family, variant: Variant) -> (&'static str, &'static str
         (Family::Modals, Variant::D) => ("Cohesive Overlays", "12px modals with Esc keycap, full side drawers, and 28px menu rows."),
 
         // 17 Stats
-        (Family::Stats, Variant::Current) => ("Boxed Stats", "Individual surface boxes around each number."),
-        (Family::Stats, Variant::A) => ("Boxed + Badges", "Surface boxes (change badge and legend stay consistent)."),
-        (Family::Stats, Variant::B) => ("Divider Numbers", "Large numbers separated cleanly by thin vertical lines."),
+        (Family::Stats, Variant::Current) => ("Boxed Stats", "Individual surface boxes around each number without delta pills."),
+        (Family::Stats, Variant::A) => ("Boxed + Badges", "Surface boxes with uppercase labels above values and delta pills."),
+        (Family::Stats, Variant::B) => ("Divider Numbers", "Open flat numbers separated cleanly by thin vertical lines."),
         (Family::Stats, Variant::C) => ("Compact Pills", "Inline stat pills keeping charts higher on screen."),
-        (Family::Stats, Variant::D) => ("Editorial Dividers", "Clean divider numbers keeping charts easy to scan."),
+        (Family::Stats, Variant::D) => ("Editorial Dividers", "Compact rimmed divider strip with delta pills and 5-step heatmap."),
 
         // 18 Reader & Empty (upcoming)
         (Family::ReaderEmpty, Variant::Current) => ("Solid Bar", "Planned: solid bottom bar with simple empty cards."),
@@ -1595,6 +1594,11 @@ fn render_family_preview(
                     .child(mini_pill("42h read", pal.wash, pal.accent_text, r.radii.pill))
             } else {
                 let sq_r = if r.radius_scale == 0.0 { 0. } else { 2. * r.radius_scale };
+                let lbl_top = variant == Variant::A;
+                let show_delta = matches!(variant, Variant::A | Variant::D);
+                let val_sz = if variant == Variant::D { 13. } else { 14.5 };
+                let kpi_lbl = div().font_family(fonts::mono()).text_size(u(8.)).text_color(rgb(pal.muted)).child("SERIES");
+                let kpi_val = div().font_family(fonts::display()).text_size(u(val_sz)).font_weight(FontWeight::BOLD).text_color(rgb(pal.text)).child("213");
                 div()
                     .w_full()
                     .flex()
@@ -1608,11 +1612,19 @@ fn render_family_preview(
                             .when(matches!(variant, Variant::Current | Variant::A), |d| {
                                 d.px(u(6.)).py(u(3.)).rounded(u(r.radii.btn)).bg(rgb(pal.surface))
                             })
-                            .when(matches!(variant, Variant::B | Variant::D), |d| d.border_r_1().border_color(rgb(pal.rule)))
+                            .when(variant == Variant::B, |d| d.pr(u(6.)).border_r_1().border_color(rgb(pal.rule)))
+                            .when(variant == Variant::D, |d| {
+                                d.px(u(6.)).py(u(3.)).rounded(u(r.radii.btn)).bg(rgb(pal.surface)).border_r_1().border_color(rgb(pal.rule))
+                            })
                             .flex()
                             .flex_col()
-                            .child(div().font_family(fonts::display()).text_size(u(14.)).font_weight(FontWeight::BOLD).text_color(rgb(pal.text)).child("213"))
-                            .child(div().font_family(fonts::mono()).text_size(u(8.)).text_color(rgb(pal.muted)).child("SERIES")),
+                            .map(|d| {
+                                if lbl_top {
+                                    d.child(kpi_lbl).child(kpi_val)
+                                } else {
+                                    d.child(kpi_val).child(kpi_lbl)
+                                }
+                            }),
                     )
                     .child(
                         div()
@@ -1620,9 +1632,10 @@ fn render_family_preview(
                             .flex()
                             .items_center()
                             .gap(u(2.))
-                            .child(mini_pill("+18", pal.success_wash, pal.success, r.status_badge_radius))
-                            .children([0.14f32, 0.30, 0.50, 0.72, 1.0].into_iter().map(|a| {
-                                div().size(u(6.)).rounded(u(sq_r)).bg(theme::with_alpha(pal.accent, (a * 255.) as u8))
+                            .when(show_delta, |d| d.child(mini_pill("+18", pal.success_wash, pal.success, r.status_badge_radius)))
+                            .children([0u8, 0x55, 0x8C, 0xC4, 0xFF].into_iter().map(|a| {
+                                let c = if a == 0 { rgb(pal.hover) } else { theme::with_alpha(pal.accent, a) };
+                                div().size(u(6.)).rounded(u(sq_r)).bg(c)
                             })),
                     )
             }
@@ -3953,6 +3966,7 @@ mod tests {
                 Family::SettingsCard,
                 Family::BulkUndo,
                 Family::Modals,
+                Family::Stats,
                 Family::AppLock,
             ]
         );

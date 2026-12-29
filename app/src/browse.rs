@@ -204,13 +204,21 @@ impl Browse {
     }
 
     pub fn select_latest(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.source_id() != Some(id) {
-            self.forget_search(cx);
-        }
-        self.source = self.registry.read(cx).source(id);
+        let Some(next) = self.registry.read(cx).source(id) else {
+            return;
+        };
+        self.forget_search(cx);
+        let supports_latest = self
+            .registry
+            .read(cx)
+            .sources
+            .iter()
+            .find(|s| s.id == id)
+            .is_none_or(|s| s.supports_latest);
+        self.source = Some(next);
         self.remember_source(id, cx);
         self.load_filters(cx);
-        self.show(Listing::Latest, cx);
+        self.show(if supports_latest { Listing::Latest } else { Listing::Popular }, cx);
     }
 
     /// Opens a source already searching, as See all does from the search of every source
