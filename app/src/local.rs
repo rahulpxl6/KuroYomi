@@ -35,7 +35,7 @@ fn is_hidden_entry(name: &str) -> bool {
         || lower == "desktop.ini"
 }
 
-fn is_hidden_path(path: &Path) -> bool {
+pub(crate) fn is_hidden_path(path: &Path) -> bool {
     let by_name = path
         .file_name()
         .and_then(|n| n.to_str())

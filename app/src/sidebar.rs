@@ -375,6 +375,10 @@ impl Root {
                 None
             }
         };
+        let browse_badge = {
+            let n = self.registry.read(cx).visible_update_count(self.store.read(cx));
+            (n > 0).then(|| (SharedString::from(if n > 99 { "99+".into() } else { n.to_string() }), theme::accent()))
+        };
         let nav = |tab: Tab, jp: &'static str, en: &'static str, badge: Option<(SharedString, u32)>, cx: &mut Context<Self>| {
             let on = in_screen && self.tab == tab;
             item_with_badge(en, ja(jp, on, narrow), en.into(), badge, on, narrow).on_click(cx.listener(move |this, _, window, cx| this.show(tab, window, cx)))
@@ -655,7 +659,7 @@ impl Root {
             .flex()
             .flex_col()
             .gap(u(2.))
-            .child(nav(Tab::Browse, "一覧", "Browse", None, cx))
+            .child(nav(Tab::Browse, "一覧", "Browse", browse_badge, cx))
             .child(nav(Tab::Downloads, "保存", "Downloads", downloads_badge, cx))
             .child(nav(Tab::Settings, "設定", "Settings", None, cx));
         let sources_header = (!narrow && !source_rows.is_empty()).then(|| label(if pinned > 0 { "PINNED" } else { "SOURCES" }));

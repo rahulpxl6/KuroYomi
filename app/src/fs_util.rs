@@ -174,6 +174,31 @@ pub fn rename_retry(from: &Path, to: &Path) -> io::Result<()> {
     Err(last.unwrap_or_else(|| io::Error::other("rename failed")))
 }
 
+/// Removes a temporary sibling file if dropped before `disarm()`.
+pub(crate) struct TempFileGuard(Option<std::path::PathBuf>);
+
+impl TempFileGuard {
+    pub(crate) fn new(path: std::path::PathBuf) -> Self {
+        Self(Some(path))
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        self.0.as_deref().expect("temp path active")
+    }
+
+    pub(crate) fn disarm(mut self) -> std::path::PathBuf {
+        self.0.take().expect("temp path active")
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(p) = self.0.take() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
 /// Writes `bytes` to a sibling temp file and atomically renames it into place (retrying on Windows lock contention).
 pub fn atomic_write(path: &Path, bytes: impl AsRef<[u8]>) -> io::Result<()> {
     let lp = long_path(path);
@@ -183,18 +208,11 @@ pub fn atomic_write(path: &Path, bytes: impl AsRef<[u8]>) -> io::Result<()> {
     {
         std::fs::create_dir_all(parent)?;
     }
-    let tmp = temp_sibling(&lp);
-    if let Err(e) = std::fs::write(&tmp, bytes) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
-    match rename_retry(&tmp, &lp) {
-        Ok(()) => Ok(()),
-        Err(e) => {
-            let _ = std::fs::remove_file(&tmp);
-            Err(e)
-        }
-    }
+    let guard = TempFileGuard::new(temp_sibling(&lp));
+    std::fs::write(guard.path(), bytes)?;
+    rename_retry(guard.path(), &lp)?;
+    let _ = guard.disarm();
+    Ok(())
 }
 
 /// Reads at most `limit` bytes from `path`, returning an error instead of truncating if it exceeds `limit`.
@@ -216,13 +234,23 @@ pub fn read_file_capped(path: &Path, limit: u64, label: &str) -> Result<Vec<u8>,
     Ok(buf)
 }
 
-fn temp_sibling(path: &Path) -> std::path::PathBuf {
+pub(crate) fn temp_sibling_with_ext(path: &Path, ext: &str) -> std::path::PathBuf {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(1);
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
     let name = path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
-    path.with_file_name(format!(".{name}.{pid}.{seq}.tmp"))
+    let candidate = format!(".{name}.{pid}.{seq}.{ext}");
+    if candidate.len() <= 240 {
+        path.with_file_name(candidate)
+    } else {
+        let h = crate::fnv(&name);
+        path.with_file_name(format!(".kuroyomi.{h:016x}.{pid}.{seq}.{ext}"))
+    }
+}
+
+fn temp_sibling(path: &Path) -> std::path::PathBuf {
+    temp_sibling_with_ext(path, "tmp")
 }
 
 #[cfg(test)]

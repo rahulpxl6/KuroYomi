@@ -55,13 +55,13 @@ fn family_wiring_status(family: Family) -> WiringStatus {
         | Family::SeriesPanel
         | Family::Stats
         | Family::Filters
+        | Family::Extensions
         | Family::AppLock => WiringStatus::Live,
         Family::Sidebar
         | Family::Cards
         | Family::Updates
         | Family::Rows => WiringStatus::Partial,
-        Family::Extensions
-        | Family::Trackers
+        Family::Trackers
         | Family::ReaderEmpty => WiringStatus::PreviewOnly,
     }
 }
@@ -234,12 +234,12 @@ fn variant_meta(family: Family, variant: Variant) -> (&'static str, &'static str
         (Family::Filters, Variant::C) => ("Wash + 3-Way", "Soft wash rounded-rect chips with 8px 3-way switchers."),
         (Family::Filters, Variant::D) => ("Bold Pills + Bar", "Solid include pills, red exclude, 8px switchers, and summary bar."),
 
-        // 20 Extensions (upcoming)
-        (Family::Extensions, Variant::Current) => ("Classic Card", "Planned: standard extension card with action button."),
-        (Family::Extensions, Variant::A) => ("Trust Badges", "Planned: clear 18+ and Trusted badges beside each name."),
-        (Family::Extensions, Variant::B) => ("2-Column Grid", "Planned: wider card grid with status dot and Install button."),
-        (Family::Extensions, Variant::C) => ("Dense List", "Planned: tight rows fitting 15+ sources at once."),
-        (Family::Extensions, Variant::D) => ("Compact Row", "Planned: scannable row, status dot, 18+/Trusted, Browse."),
+        // 20 Extensions
+        (Family::Extensions, Variant::Current) => ("Classic Card", "Multi-line extension card with flat icon and outlined action button."),
+        (Family::Extensions, Variant::A) => ("Trust Badges", "Clean cards highlighting 18+ and Trusted pills with accent Update button."),
+        (Family::Extensions, Variant::B) => ("2-Column Grid", "Wider 2-column store cards with health dot, pin, and full-width button."),
+        (Family::Extensions, Variant::C) => ("Dense List", "Tight hairline rows fitting 15+ sources at once with inline language."),
+        (Family::Extensions, Variant::D) => ("Compact Row", "Scannable compact row with health dot, 18+/Trusted pills, Update, and Browse."),
 
         // 21 Trackers (upcoming)
         (Family::Trackers, Variant::Current) => ("Simple Row", "Planned: compact text summary for linked trackers."),
@@ -1791,42 +1791,211 @@ fn render_family_preview(
                         .child(mini_pill("Any/In/Out", pal.surface, pal.muted, sw_r)),
                 )
         }
-        Family::Extensions => preview_box_rim(
-            div()
+        Family::Extensions => match variant {
+            Variant::Current => preview_box_rim(
+                div()
+                    .w_full()
+                    .p(u(6.))
+                    .rounded(u(r.radii.card))
+                    .bg(rgb(pal.surface))
+                    .flex()
+                    .flex_col()
+                    .gap(u(4.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(u(5.))
+                            .child(div().flex_none().size(u(14.)).rounded(u(r.radii.ctrl * 0.5)).bg(rgb(pal.wash)))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .child(div().truncate().text_size(u(8.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(pal.text)).child("Asura Scans"))
+                                    .child(div().truncate().text_size(u(6.5)).text_color(rgb(pal.faint)).child("EN · v1.4.2")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .child(mini_pill("Update", pal.bg, pal.body, r.radii.btn)),
+                    ),
+                &r,
+                pal,
+                r.radii.card,
+            ),
+            Variant::A => preview_box_rim(
+                div()
+                    .w_full()
+                    .px(u(6.))
+                    .py(u(5.))
+                    .rounded(u(r.radii.card))
+                    .bg(rgb(pal.surface))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(u(4.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(u(1.5))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(u(3.))
+                                    .child(div().truncate().text_size(u(8.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(pal.text)).child("Asura"))
+                                    .child(mini_pill("18+", pal.danger_wash, pal.danger_text, r.status_badge_radius))
+                                    .child(mini_pill("Trusted", pal.success_wash, pal.success, r.status_badge_radius)),
+                            )
+                            .child(div().truncate().text_size(u(6.5)).text_color(rgb(pal.faint)).child("EN · v1.4.2 → 1.4.3")),
+                    )
+                    .child(mini_pill("Update", pal.accent, theme::on(pal.accent), r.radii.btn)),
+                &r,
+                pal,
+                r.radii.card,
+            ),
+            Variant::B => div()
                 .w_full()
-                .px(u(6.))
-                .py(u(if variant == Variant::C { 3. } else { 5. }))
-                .rounded(u(r.radii.btn))
-                .bg(rgb(pal.surface))
                 .flex()
-                .items_center()
-                .justify_between()
                 .gap(u(4.))
-                .child(
+                .children([("MangaDex", "Install"), ("Asura", "Browse")].map(|(name, cta)| {
+                    preview_box_rim(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .p(u(5.))
+                            .rounded(u(r.radii.card))
+                            .bg(rgb(pal.surface))
+                            .flex()
+                            .flex_col()
+                            .gap(u(4.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(u(3.))
+                                    .child(div().truncate().text_size(u(7.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(pal.text)).child(name))
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .flex()
+                                            .items_center()
+                                            .gap(u(2.5))
+                                            .child(gpui::svg().path("icons/pin.svg").size(u(7.)).text_color(rgb(pal.faint)))
+                                            .child(div().flex_none().size(u(4.5)).rounded(u(r.radii.pill)).bg(rgb(pal.success))),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .py(u(2.))
+                                    .rounded(u(r.radii.btn))
+                                    .bg(rgb(pal.wash))
+                                    .flex()
+                                    .justify_center()
+                                    .text_size(u(6.5))
+                                    .text_color(rgb(pal.accent_text))
+                                    .child(cta),
+                            ),
+                        &r,
+                        pal,
+                        r.radii.card,
+                    )
+                })),
+            Variant::C => div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .children([("Asura Scans", "EN", pal.warning), ("MangaDex", "ALL", pal.success), ("Bato", "EN", pal.faint)].map(|(name, lg, dot)| {
                     div()
-                        .flex_1()
-                        .min_w_0()
+                        .w_full()
+                        .px(u(4.))
+                        .py(u(2.5))
+                        .border_b_1()
+                        .border_color(rgb(pal.rule))
                         .flex()
                         .items_center()
-                        .gap(u(3.))
-                        .when(matches!(variant, Variant::B | Variant::D), |d| {
-                            d.child(div().flex_none().size(u(5.)).rounded(u(r.radii.pill)).bg(rgb(pal.success)))
-                        })
-                        .child(div().min_w_0().truncate().text_size(u(8.5)).text_color(rgb(pal.text)).child("MangaDex"))
-                        .when(matches!(variant, Variant::A | Variant::D), |d| {
-                            d.child(mini_pill("18+", pal.danger_wash, pal.danger_text, r.status_badge_radius))
-                        }),
-                )
-                .child(mini_pill(
-                    if variant == Variant::B { "Install" } else { "Open" },
-                    pal.wash,
-                    pal.accent_text,
+                        .justify_between()
+                        .gap(u(4.))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap(u(4.))
+                                .child(div().truncate().text_size(u(7.5)).text_color(rgb(pal.text)).child(name))
+                                .child(div().flex_none().text_size(u(6.5)).text_color(rgb(pal.faint)).child(lg)),
+                        )
+                        .child(div().flex_none().size(u(4.)).rounded(u(r.radii.pill)).bg(rgb(dot)))
+                })),
+            Variant::D => div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(u(3.))
+                .child(preview_box_rim(
+                    div()
+                        .w_full()
+                        .px(u(5.))
+                        .py(u(3.5))
+                        .rounded(u(r.radii.btn))
+                        .bg(rgb(pal.wash))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(u(4.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap(u(3.))
+                                .child(div().flex_none().size(u(4.5)).rounded(u(r.radii.pill)).bg(rgb(pal.success)))
+                                .child(div().truncate().text_size(u(7.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(pal.text)).child("Asura"))
+                                .child(mini_pill("18+", pal.danger_wash, pal.danger_text, r.status_badge_radius)),
+                        )
+                        .child(mini_pill("Update", pal.accent, theme::on(pal.accent), r.radii.btn)),
+                    &r,
+                    pal,
+                    r.radii.btn,
+                ))
+                .child(preview_box_rim(
+                    div()
+                        .w_full()
+                        .px(u(5.))
+                        .py(u(3.5))
+                        .rounded(u(r.radii.btn))
+                        .bg(rgb(pal.surface))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(u(4.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap(u(3.))
+                                .child(div().flex_none().size(u(4.5)).rounded(u(r.radii.pill)).bg(rgb(pal.success)))
+                                .child(div().truncate().text_size(u(7.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(pal.text)).child("MangaDex"))
+                                .child(mini_pill("Trusted", pal.success_wash, pal.success, r.status_badge_radius)),
+                        )
+                        .child(mini_pill("Browse", pal.bg, pal.body, r.radii.btn)),
+                    &r,
+                    pal,
                     r.radii.btn,
                 )),
-            &r,
-            pal,
-            r.radii.btn,
-        ),
+        },
         Family::Trackers => div()
             .w_full()
             .flex()
@@ -4054,11 +4223,12 @@ mod tests {
                 Family::Modals,
                 Family::Stats,
                 Family::Filters,
+                Family::Extensions,
                 Family::AppLock,
             ]
         );
         assert!(Family::ALL.into_iter().filter(|&f| f == Family::SeriesPanel).all(|f| family_wiring_status(f) == WiringStatus::Live));
-        assert_eq!(preview_only.len(), 3);
+        assert_eq!(preview_only.len(), 2);
     }
 
     #[test]

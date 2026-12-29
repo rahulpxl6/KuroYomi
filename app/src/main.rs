@@ -975,7 +975,10 @@ impl Root {
             cx.subscribe(&menu, |this, _, ev: &menu::Select, cx| {
                 this.library.update(cx, |l, cx| l.pick_first((ev.0.clone(), ev.1.clone()), cx));
             }),
-            cx.observe(&registry, |this, _, cx| this.sync_nsfw(cx)),
+            cx.observe(&registry, |this, _, cx| {
+                this.sync_nsfw(cx);
+                cx.notify();
+            }),
             cx.observe(&store, |this, _, cx| this.sync_lock_timer(cx)),
             cx.subscribe_in(&browse, window, |this, _, ev: &OpenManga, window, cx| this.open_manga(ev, window, cx)),
             cx.subscribe_in(&sources_view, window, |this, _, ev: &sources::SelectSource, window, cx| {
@@ -1022,9 +1025,18 @@ impl Root {
         let banner = cx.new(|cx| update::Banner::new(store.clone(), cx));
         cx.spawn({
             let store = store.clone();
-            async move |_, cx| {
+            let registry = registry.clone();
+            async move |this, cx| {
                 cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
-                cx.update(|cx| update::check(store, false, cx));
+                let (repos, skip_refresh) = cx.update(|cx| {
+                    let repos = store.read(cx).repos().to_vec();
+                    let has_catalog = this.read_with(cx, |r, _| r.catalog.is_some()).unwrap_or(false);
+                    update::check(store, false, cx);
+                    (repos, has_catalog)
+                });
+                if !repos.is_empty() && !skip_refresh {
+                    cx.update(|cx| registry.update(cx, |r, cx| r.refresh_index(repos, cx)));
+                }
             }
         })
         .detach();
@@ -1627,7 +1639,11 @@ impl Root {
             Tab::Extensions if self.catalog.is_none() => {
                 let registry = self.registry.clone();
                 let (store, cache) = (self.store.clone(), self.cache.clone());
-                self.catalog = Some(cx.new(|cx| Catalog::new(registry, store, cache, cx)));
+                let catalog = cx.new(|cx| Catalog::new(registry, store, cache, cx));
+                self._subs.push(cx.subscribe_in(&catalog, window, |this, _, ev: &catalog::BrowseSource, window, cx| {
+                    this.open_source_view(&ev.0, false, window, cx);
+                }));
+                self.catalog = Some(catalog);
             }
             Tab::History if self.history.is_none() => {
                 let (store, registry, cache) = (self.store.clone(), self.registry.clone(), self.cache.clone());
@@ -2065,10 +2081,11 @@ impl Root {
                 .child(div().flex_1().min_h_0().child(self.browse.clone()))
                 .into_any_element();
         }
-        let ext_updates = self.registry.read(cx).update_count();
+        let ext_updates = self.registry.read(cx).visible_update_count(self.store.read(cx));
         let note = match self.browse_sub {
             BrowseSub::Sources => format!("{} sources", self.registry.read(cx).browsable(self.store.read(cx)).len()),
-            BrowseSub::Extensions if ext_updates > 0 => format!("{ext_updates} updates"),
+            BrowseSub::Extensions if ext_updates == 1 => "1 update".into(),
+            BrowseSub::Extensions if ext_updates > 1 => format!("{ext_updates} updates"),
             BrowseSub::Extensions => format!("{} installed", self.registry.read(cx).installed.len()),
             BrowseSub::Migrate => "select a source".into(),
         };
@@ -2504,6 +2521,87 @@ impl Root {
             .children(self.ext_check.as_ref().map(|c| c.1.clone()))
             .children(self.ext_settings.as_ref().map(|c| c.0.clone()))
             .children((!self.checking(cx)).then(|| self.banner.clone()))
+            .when_some(
+                {
+                    let on_extensions = self.tab == Tab::Browse && self.browse_sub == BrowseSub::Extensions && !self.browse_in_source;
+                    let prefs = self.store.read(cx).prefs();
+                    if self.locked || self.reader.is_some() || on_extensions || prefs.ext_update_banner_off || self.checking(cx) {
+                        None
+                    } else {
+                        let (ext_updates, sig) = self.registry.read(cx).visible_update_summary(self.store.read(cx));
+                        let app_update_visible = update::pending(self.store.read(cx)).is_some();
+                        (ext_updates > 0 && !sig.is_empty() && sig != prefs.dismissed_ext_update)
+                            .then_some((ext_updates, sig, app_update_visible))
+                    }
+                },
+                |d, (count, sig, stack_above)| {
+                    let d_spec = design::resolved();
+                    let bottom = if stack_above { 72. } else { 24. };
+                    let label = if count == 1 {
+                        "1 extension update available".to_string()
+                    } else {
+                        format!("{count} extension updates available")
+                    };
+                    let store_dismiss = self.store.clone();
+                    d.child(
+                        ui::apply_overlay_rim_stateful(
+                            div()
+                                .id("ext-update-banner")
+                                .occlude()
+                                .absolute()
+                                .bottom(u(bottom))
+                                .right(u(24.))
+                                .h(u(40.))
+                                .pl(u(16.))
+                                .pr(u(5.))
+                                .gap(u(12.))
+                                .flex()
+                                .items_center()
+                                .rounded(u(d_spec.radii.pill))
+                                .bg(rgb(theme::surface()))
+                                .shadow_md(),
+                            &d_spec,
+                        )
+                        .text_size(u(13.))
+                        .text_color(rgb(theme::muted()))
+                        .child(div().size(u(8.)).rounded(u(d_spec.radii.pill)).bg(rgb(theme::accent())))
+                        .child(div().font_weight(FontWeight::MEDIUM).text_color(rgb(theme::text())).child(label))
+                        .child(
+                            div()
+                                .id("ext-update-view")
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(theme::accent_text()))
+                                .cursor_pointer()
+                                .hover(|s| s.underline())
+                                .child("View")
+                                .on_click(cx.listener(|this, _, window, cx| this.show(Tab::Extensions, window, cx))),
+                        )
+                        .child(
+                            div()
+                                .id("ext-update-hide")
+                                .group("ext-update-hide-g")
+                                .ml(px(-4.))
+                                .size(u(30.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(u(d_spec.radii.pill))
+                                .cursor_pointer()
+                                .child(
+                                    gpui::svg()
+                                        .path("icons/close.svg")
+                                        .size(u(14.))
+                                        .text_color(rgb(theme::faint()))
+                                        .group_hover("ext-update-hide-g", |s| s.text_color(rgb(theme::text()))),
+                                )
+                                .on_click(move |_, _, cx| {
+                                    let sig = sig.clone();
+                                    store_dismiss.update(cx, |s, cx| s.edit_prefs(cx, |p| p.dismissed_ext_update = sig.clone()));
+                                }),
+                        ),
+                    )
+                },
+            )
             .when_some(self.legacy_data_notice.clone(), |d, note| {
                 let d_spec = design::resolved();
                 d.child(ui::apply_overlay_rim_stateful(

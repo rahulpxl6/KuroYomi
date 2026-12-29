@@ -126,6 +126,7 @@ pub(crate) mod ids {
     // Browse
     pub(crate) const BRW_LOCAL_DIR: &str = "brw-local-dir";
     pub(crate) const BRW_EXT_MEM: &str = "brw-ext-mem";
+    pub(crate) const BRW_EXT_UPDATES: &str = "brw-ext-updates";
     pub(crate) const BRW_TRUSTED: &str = "brw-trusted";
     pub(crate) const BRW_NSFW: &str = "brw-nsfw";
     pub(crate) const BRW_NSFW_CATS: &str = "brw-nsfw-cats";
@@ -403,6 +404,7 @@ pub(crate) const SETTINGS_SCHEMA: &[SettingEntry] = &[
     // Browse
     SettingEntry { id: "brw-local-dir", anchor: ids::BRW_LOCAL_DIR, page: SettingsPage::Browse, section: "Local source", title: "Local source folder", keywords: "cbz zip folder comicinfo local files year month day custom cover", condition: SettingCondition::Always },
     SettingEntry { id: "brw-ext-mem", anchor: ids::BRW_EXT_MEM, page: SettingsPage::Browse, section: "Extensions", title: "Extension memory", keywords: "jvm heap ram", condition: SettingCondition::Always },
+    SettingEntry { id: "brw-ext-updates", anchor: ids::BRW_EXT_UPDATES, page: SettingsPage::Browse, section: "Extensions", title: "Extension update banner", keywords: "extensions updates banner notify badge outdated floating", condition: SettingCondition::Always },
     SettingEntry { id: "brw-trusted", anchor: ids::BRW_TRUSTED, page: SettingsPage::Browse, section: "Extensions", title: "Trusted unknown extensions", keywords: "sideload revoke jar extension security", condition: SettingCondition::Always },
     SettingEntry { id: "brw-nsfw", anchor: ids::BRW_NSFW, page: SettingsPage::Browse, section: "Content filter (NSFW)", title: "NSFW filter", keywords: "18+ mature hide sources mixed adult", condition: SettingCondition::Always },
     SettingEntry { id: "brw-nsfw-cats", anchor: ids::BRW_NSFW_CATS, page: SettingsPage::Browse, section: "Content filter (NSFW)", title: "NSFW categories", keywords: "hide adult mature shelves category tags", condition: SettingCondition::Always },
@@ -637,6 +639,7 @@ mod tests {
             ids::CON_SYNCYOMI => "CON_SYNCYOMI",
             ids::BRW_LOCAL_DIR => "BRW_LOCAL_DIR",
             ids::BRW_EXT_MEM => "BRW_EXT_MEM",
+            ids::BRW_EXT_UPDATES => "BRW_EXT_UPDATES",
             ids::BRW_TRUSTED => "BRW_TRUSTED",
             ids::BRW_NSFW => "BRW_NSFW",
             ids::BRW_NSFW_CATS => "BRW_NSFW_CATS",

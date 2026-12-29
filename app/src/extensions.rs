@@ -3,6 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// Extensions installed before repos could be added came from keiyoushi, signed with this.
@@ -47,22 +49,159 @@ impl Ext {
 
     #[cfg(test)]
     pub fn is_update_over(&self, have: &str) -> bool {
-        self.is_update_over_from(have, None)
+        self.is_update_over_from_key(have, None, Some(&self.key))
     }
 
     /// Strict store-locking: updates are only offered from the originating repo URL (never across repos
-    /// and never over a sideloaded `"local"` extension). Legacy installs without a `.repo` sidecar fall
-    /// back to signing-key enforcement in `install()` until their first locked update writes `.repo`.
+    /// and never over a sideloaded `"local"` extension). Legacy installs without a `.repo` sidecar also
+    /// enforce signing-key parity against `installed_key` when known.
+    #[cfg(test)]
     pub fn is_update_over_from(&self, have: &str, origin_repo: Option<&str>) -> bool {
-        if self.key.is_empty() || self.version == have {
+        self.is_update_over_from_key(have, origin_repo, None)
+    }
+
+    pub fn is_update_over_from_key(&self, have: &str, origin_repo: Option<&str>, installed_key: Option<&str>) -> bool {
+        if self.key.is_empty() || !is_newer_version(&self.version, have) {
             return false;
         }
-        match origin_repo.filter(|s| !s.is_empty()) {
+        let origin = origin_repo.filter(|s| !s.is_empty());
+        let key = installed_key.filter(|s| !s.is_empty());
+        if origin.is_none() && key.is_none() {
+            return false;
+        }
+        if let Some(k) = key
+            && !k.eq_ignore_ascii_case(&self.key)
+        {
+            return false;
+        }
+        match origin {
             Some("local") => false,
-            Some(orig) => !self.repo_url.is_empty() && self.repo_url == orig,
+            Some(orig) => !self.repo_url.is_empty() && same_repo_url(&self.repo_url, orig),
             None => true,
         }
     }
+}
+
+/// True when `candidate` is strictly newer than `have` (semver first, with Android multi-part numeric fallback).
+pub fn is_newer_version(candidate: &str, have: &str) -> bool {
+    let normalize = |raw: &str| {
+        let s = raw.trim();
+        let s = s.strip_prefix('v').or_else(|| s.strip_prefix('V')).unwrap_or(s);
+        let (main, build) = match s.split_once('+') {
+            Some((m, b)) => (m, Some(b)),
+            None => (s, None),
+        };
+        let main = main.replace('_', "-").to_ascii_lowercase();
+        match build {
+            Some(b) => format!("{main}+{b}"),
+            None => main,
+        }
+    };
+    let parse_semver = |s: &str| -> Option<semver::Version> {
+        if let Ok(v) = semver::Version::parse(s) {
+            return Some(v);
+        }
+        let (main, rest) = match s.find(['-', '+']) {
+            Some(i) => (&s[..i], &s[i..]),
+            None => (s, ""),
+        };
+        let parts: Vec<&str> = main.split('.').collect();
+        match parts.len() {
+            1 => semver::Version::parse(&format!("{}.0.0{rest}", parts[0])).ok(),
+            2 => semver::Version::parse(&format!("{}.{}.0{rest}", parts[0], parts[1])).ok(),
+            _ => None,
+        }
+    };
+    let (cand_n, have_n) = (normalize(candidate), normalize(have));
+    if cand_n.is_empty() || cand_n == have_n {
+        return false;
+    }
+    if have_n.is_empty() {
+        return true;
+    }
+    if let (Some(cv), Some(hv)) = (parse_semver(&cand_n), parse_semver(&have_n))
+        && (cv.pre.is_empty() && hv.pre.is_empty() || !cv.pre.as_str().contains('-') && !hv.pre.as_str().contains('-'))
+    {
+        return cv > hv;
+    }
+    // Fallback for 4-part or non-semver Android versions (e.g. `1.4.2.10` vs `1.4.2.2`, `alpha_10` vs `alpha_2`).
+    let split_ver = |s: &str| -> (Vec<u64>, Option<Vec<String>>) {
+        let no_build = s.split('+').next().unwrap_or(s);
+        let (core, pre) = match no_build.split_once('-') {
+            Some((c, p)) => (
+                c,
+                Some(
+                    p.split(['.', '-'])
+                        .filter(|x| !x.is_empty())
+                        .map(|x| x.to_ascii_lowercase())
+                        .collect(),
+                ),
+            ),
+            None => (no_build, None),
+        };
+        let nums: Option<Vec<u64>> = core.split('.').map(|seg| seg.parse::<u64>().ok()).collect();
+        if let Some(mut v) = nums {
+            while v.len() > 1 && v.last() == Some(&0) {
+                v.pop();
+            }
+            (v, pre)
+        } else {
+            (vec![], Some(vec![no_build.to_ascii_lowercase()]))
+        }
+    };
+    let (cc, cp) = split_ver(&cand_n);
+    let (hc, hp) = split_ver(&have_n);
+    if !cc.is_empty() && !hc.is_empty() {
+        match cc.cmp(&hc) {
+            std::cmp::Ordering::Greater => return true,
+            std::cmp::Ordering::Less => return false,
+            std::cmp::Ordering::Equal => {}
+        }
+        return match (cp, hp) {
+            (None, Some(_)) => true,
+            (Some(_), None) | (None, None) => false,
+            (Some(a), Some(b)) => compare_prerelease(&a, &b) == std::cmp::Ordering::Greater,
+        };
+    }
+    crate::chapter_num::natural_cmp(&cand_n, &have_n) == std::cmp::Ordering::Greater
+}
+
+fn compare_prerelease(a: &[String], b: &[String]) -> std::cmp::Ordering {
+    for (x, y) in a.iter().zip(b.iter()) {
+        let ord = match (x.parse::<u64>(), y.parse::<u64>()) {
+            (Ok(nx), Ok(ny)) => nx.cmp(&ny),
+            (Ok(_), Err(_)) => std::cmp::Ordering::Less,
+            (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
+            (Err(_), Err(_)) => x.cmp(y),
+        };
+        if ord != std::cmp::Ordering::Equal {
+            return ord;
+        }
+    }
+    a.len().cmp(&b.len())
+}
+
+pub(crate) fn same_repo_url(a: &str, b: &str) -> bool {
+    let split = |raw: &str| -> (String, String) {
+        let t = raw.trim();
+        let Some((scheme, rest)) = t.split_once("://") else {
+            return (t.to_ascii_lowercase(), String::new());
+        };
+        let scheme_low = scheme.to_ascii_lowercase();
+        let (host_raw, path_raw) = match rest.find(['/', '?', '#']) {
+            Some(i) => (&rest[..i], &rest[i..]),
+            None => (rest, ""),
+        };
+        let mut host_low = host_raw.to_ascii_lowercase();
+        if scheme_low == "https" && let Some(h) = host_low.strip_suffix(":443") {
+            host_low = h.to_string();
+        } else if scheme_low == "http" && let Some(h) = host_low.strip_suffix(":80") {
+            host_low = h.to_string();
+        }
+        let path = path_raw.trim_end_matches(['?', '#']);
+        (format!("{scheme_low}://{host_low}"), path.to_string())
+    };
+    split(a) == split(b)
 }
 
 impl Ext {
@@ -75,8 +214,19 @@ impl Ext {
 }
 
 pub fn site_of(name: &str) -> String {
-    match name.rsplit_once(" (") {
-        Some((base, n)) if n.strip_suffix(')').is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())) => base.to_string(),
+    let trimmed = name.trim_end();
+    match trimmed.rsplit_once(" (") {
+        Some((base, rest))
+            if !base.trim().is_empty()
+                && rest.strip_suffix(')').is_some_and(|digits| {
+                    !digits.is_empty()
+                        && !digits.starts_with('0')
+                        && digits.bytes().all(|b| b.is_ascii_digit())
+                        && digits.parse::<u32>().is_ok_and(|n| (2..=999).contains(&n))
+                }) =>
+        {
+            base.to_string()
+        }
         _ => name.to_string(),
     }
 }
@@ -138,7 +288,7 @@ fn is_https_url(raw: &str) -> bool {
 /// Extension icons come from a public HTTP(S) CDN, never from the local filesystem.
 pub fn fetch_icon(url: &str) -> Result<Vec<u8>, String> {
     let Some((scheme, clean)) = parse_url_scheme(url) else {
-        return Err(format!("Refusing non-HTTP icon URL: {url}"));
+        return Err(format!("Refusing non-HTTP icon URL: {}", crate::net::redact_log(url)));
     };
     let profile = if scheme == "https" {
         crate::net::Profile::HttpsStrict
@@ -153,14 +303,47 @@ pub fn fetch_icon(url: &str) -> Result<Vec<u8>, String> {
     crate::net::read_bytes_capped(res, 1024 * 1024)
 }
 
-/// Accepts index.min.json, repo.json or just the repo folder, since people paste any of them.
+fn split_url_tail(url: &str) -> (&str, &str) {
+    match url.find(['?', '#']) {
+        Some(i) => (&url[..i], &url[i..]),
+        None => (url, ""),
+    }
+}
+
+fn is_pb_index_url(input: &str) -> bool {
+    let (head, _) = split_url_tail(input.trim());
+    let path = head
+        .split_once("://")
+        .map_or(head, |(_, rest)| rest.find('/').map_or("", |i| &rest[i..]));
+    path.trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .is_some_and(|file| file.to_ascii_lowercase().ends_with(".pb"))
+}
+
+/// Accepts index.min.json, repo.json, index.pb (mapped to sibling index.json), or just the repo folder.
 fn index_url(input: &str) -> String {
-    let url = input.trim().trim_end_matches('/');
-    let base = match url.rsplit_once('/') {
-        Some((base, file)) if file.ends_with(".json") || file.ends_with(".pb") => base,
-        _ => url,
+    let (head, tail) = split_url_tail(input.trim());
+    let head = head.trim_end_matches('/');
+    let (prefix, path) = match head.split_once("://") {
+        Some((scheme, rest)) => match rest.find('/') {
+            Some(i) => (&head[..scheme.len() + 3 + i], &rest[i..]),
+            None => (head, ""),
+        },
+        None => ("", head),
     };
-    format!("{base}/index.json")
+    let base_path = match path.rsplit_once('/') {
+        Some((dir, file))
+            if {
+                let low = file.to_ascii_lowercase();
+                low.ends_with(".json") || low.ends_with(".pb")
+            } =>
+        {
+            dir
+        }
+        _ => path,
+    };
+    format!("{prefix}{base_path}/index.json{tail}")
 }
 
 fn is_hex64(s: &str) -> bool {
@@ -206,35 +389,60 @@ fn sanitize_version(raw: &str) -> Result<String, String> {
 
 /// Reads a repo for the first time and remembers the key it's signed with.
 pub fn add_repo(input: &str) -> Result<Repo, String> {
+    let was_pb = is_pb_index_url(input);
     let url = index_url(input);
     if !is_https_url(&url) {
         return Err("Repo addresses start with https://".into());
     }
-    let text = get(&url)?.into_string()?;
-    let index: Value = serde_json::from_str(&text).map_err(|_| format!("{url} isn't a repo index"))?;
+    let text = get(&url).and_then(Body::into_string).map_err(|e| {
+        if was_pb {
+            format!("Binary .pb repo indexes aren't supported directly (tried sibling index.json): {e}")
+        } else {
+            e
+        }
+    })?;
+    let index: Value = serde_json::from_str(&text).map_err(|_| {
+        if was_pb {
+            "Binary .pb repo indexes aren't supported directly and no valid sibling index.json was found".into()
+        } else {
+            format!("{} isn't a repo index", crate::net::redact_log(&url))
+        }
+    })?;
     let key = index["signingKey"].as_str().filter(|k| is_hex64(k)).ok_or("This repo doesn't list a valid signing key")?.to_lowercase();
-    let name = index["name"].as_str().unwrap_or("Repo").to_string();
-    let list = parse_index(&text, &key, &url)?;
+    let name = index["name"]
+        .as_str()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .unwrap_or("Repo")
+        .to_string();
+    let list = parse_index_value(&index, &key, &url)?;
     if list.is_empty() {
         return Err(format!("This repo has no desktop (.jar) builds, so {} can't use its extensions", crate::ui::APP_NAME));
     }
     Ok(Repo { url, name, key })
 }
 
-/// Every repo's extensions, plus a line for each repo that failed.
-pub fn fetch_index(repos: &[Repo], data_dir: &Path) -> (Vec<Ext>, Vec<String>) {
+/// Every repo's extensions, plus an error map keyed by `repo.url` for repos that failed.
+pub fn fetch_index(repos: &[Repo], data_dir: &Path) -> (Vec<Ext>, HashMap<String, String>) {
     let mut list = vec![];
-    let mut errors = vec![];
+    let mut errors = HashMap::new();
     for repo in repos {
         let fetched = get(&repo.url).and_then(Body::into_string).and_then(|text| {
             let exts = parse_index(&text, &repo.key, &repo.url)?;
-            save_index(&repo.url, &exts);
+            if let Err(e) = save_index(&repo.url, &exts) {
+                tracing::warn!(target: "extensions", "failed to cache index for {}: {e}", crate::net::redact_log(&repo.url));
+            }
             Ok(exts)
         });
         match fetched {
             Ok(exts) => list.extend(exts),
             Err(e) => {
-                errors.push(format!("{}: {e}", repo.name));
+                let msg = if is_pb_index_url(&repo.url) {
+                    format!("Binary .pb index requires a sibling index.json: {e}")
+                } else {
+                    e
+                };
+                errors.insert(repo.url.clone(), msg);
                 list.extend(cached(repo, data_dir));
             }
         }
@@ -243,67 +451,125 @@ pub fn fetch_index(repos: &[Repo], data_dir: &Path) -> (Vec<Ext>, Vec<String>) {
     (list, errors)
 }
 
-/// Lists in the cache database are one string with a line each.
-fn lines(v: &[String]) -> String {
-    v.join("\n")
+fn encode_list(v: &[String]) -> Result<String, rusqlite::Error> {
+    serde_json::to_string(v).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
 }
 
-fn unlines(s: String) -> Vec<String> {
-    if s.is_empty() { vec![] } else { s.split('\n').map(str::to_string).collect() }
+/// Decodes JSON string arrays, falling back to legacy newline-delimited cache rows.
+fn decode_list(s: String) -> Vec<String> {
+    if s.is_empty() {
+        return vec![];
+    }
+    if s.starts_with('[')
+        && let Ok(list) = serde_json::from_str::<Vec<String>>(&s)
+    {
+        return list;
+    }
+    s.split('\n').map(str::to_string).collect()
+}
+
+fn save_index_on(c: &rusqlite::Connection, url: &str, exts: &[Ext]) -> rusqlite::Result<()> {
+    let tx = c.unchecked_transaction()?;
+    tx.execute("DELETE FROM repo_exts WHERE repo = ?1", [url])?;
+    let mut put = tx.prepare(
+        "INSERT INTO repo_exts(repo, pos, pkg, name, version, langs, nsfw, mixed, source_ids, sites, site, icon_url, jar_url, key) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+    )?;
+    for (i, e) in exts.iter().enumerate() {
+        put.execute(rusqlite::params![
+            url,
+            i as i64,
+            e.pkg,
+            e.name,
+            e.version,
+            encode_list(&e.langs)?,
+            e.nsfw,
+            e.mixed,
+            encode_list(&e.source_ids)?,
+            encode_list(&e.sites)?,
+            e.site,
+            e.icon_url,
+            e.jar_url,
+            e.key
+        ])?;
+    }
+    drop(put);
+    tx.commit()
 }
 
 /// Remembers what a repo listed, in place of the last list.
-fn save_index(url: &str, exts: &[Ext]) {
-    crate::cache_db::with(|c| {
-        let tx = c.unchecked_transaction()?;
-        tx.execute("DELETE FROM repo_exts WHERE repo = ?1", [url])?;
-        let mut put = tx.prepare(
-            "INSERT INTO repo_exts(repo, pos, pkg, name, version, langs, nsfw, mixed, source_ids, sites, site, icon_url, jar_url, key) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
-        )?;
-        for (i, e) in exts.iter().enumerate() {
-            put.execute(rusqlite::params![url, i as i64, e.pkg, e.name, e.version, lines(&e.langs), e.nsfw, e.mixed, lines(&e.source_ids), lines(&e.sites), e.site, e.icon_url, e.jar_url, e.key])?;
-        }
-        drop(put);
-        tx.commit()
-    });
+fn save_index(url: &str, exts: &[Ext]) -> Result<(), String> {
+    match crate::cache_db::try_with(|c| save_index_on(c, url, exts)) {
+        Some(Ok(())) => Ok(()),
+        Some(Err(e)) => Err(e.to_string()),
+        None => Err("cache database is not open".into()),
+    }
+}
+
+fn load_index_on(c: &rusqlite::Connection, url: &str, key: &str) -> rusqlite::Result<Vec<Ext>> {
+    let mut q = c.prepare("SELECT pkg, name, version, langs, nsfw, mixed, source_ids, sites, site, icon_url, jar_url, key FROM repo_exts WHERE repo = ?1 AND key = ?2 ORDER BY pos")?;
+    q.query_map([url, key], |r| {
+        Ok(Ext {
+            pkg: r.get(0)?,
+            name: r.get(1)?,
+            version: r.get(2)?,
+            langs: decode_list(r.get(3)?),
+            nsfw: r.get(4)?,
+            mixed: r.get(5)?,
+            source_ids: decode_list(r.get(6)?),
+            sites: decode_list(r.get(7)?),
+            site: r.get(8)?,
+            icon_url: r.get(9)?,
+            jar_url: r.get(10)?,
+            key: r.get(11)?,
+            repo_url: url.to_string(),
+        })
+    })?
+    .collect()
 }
 
 /// What a repo listed last time, only if it was listed under the key the repo has now.
-fn load_index(url: &str, key: &str) -> Vec<Ext> {
-    crate::cache_db::with(|c| {
-        let mut q = c.prepare("SELECT pkg, name, version, langs, nsfw, mixed, source_ids, sites, site, icon_url, jar_url, key FROM repo_exts WHERE repo = ?1 AND key = ?2 ORDER BY pos")?;
-        q.query_map([url, key], |r| {
-            Ok(Ext {
-                pkg: r.get(0)?,
-                name: r.get(1)?,
-                version: r.get(2)?,
-                langs: unlines(r.get(3)?),
-                nsfw: r.get(4)?,
-                mixed: r.get(5)?,
-                source_ids: unlines(r.get(6)?),
-                sites: unlines(r.get(7)?),
-                site: r.get(8)?,
-                icon_url: r.get(9)?,
-                jar_url: r.get(10)?,
-                key: r.get(11)?,
-                repo_url: url.to_string(),
-            })
-        })?
-        .collect()
-    })
-    .unwrap_or_default()
+fn load_index(url: &str, key: &str) -> Result<Vec<Ext>, String> {
+    match crate::cache_db::try_with(|c| load_index_on(c, url, key)) {
+        Some(Ok(rows)) => Ok(rows),
+        Some(Err(e)) => Err(e.to_string()),
+        None => Err("cache database is not open".into()),
+    }
 }
 
-/// The saved list, or the file older versions kept in its place, which is moved into the database the first time it's read.
+/// The saved list, or the file older versions kept in its place, which is moved into the database once saved successfully.
 fn cached(repo: &Repo, data_dir: &Path) -> Vec<Ext> {
-    let saved = load_index(&repo.url, &repo.key);
-    if !saved.is_empty() {
+    match load_index(&repo.url, &repo.key) {
+        Ok(saved) if !saved.is_empty() => return saved,
+        Ok(_) => {}
+        Err(e) => {
+            tracing::warn!(target: "extensions", "failed to load cached index for {}: {e}", crate::net::redact_log(&repo.url));
+        }
+    }
+    let file = legacy_file(data_dir, repo);
+    let Some(exts) = std::fs::read_to_string(&file).ok().and_then(|t| parse_index(&t, &repo.key, &repo.url).ok()) else { return vec![] };
+    match save_index(&repo.url, &exts) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(file);
+        }
+        Err(e) => {
+            tracing::warn!(target: "extensions", "keeping legacy index file after cache write error: {e}");
+        }
+    }
+    exts
+}
+
+#[cfg(test)]
+fn cached_on(c: &rusqlite::Connection, repo: &Repo, data_dir: &Path) -> Vec<Ext> {
+    if let Ok(saved) = load_index_on(c, &repo.url, &repo.key)
+        && !saved.is_empty()
+    {
         return saved;
     }
     let file = legacy_file(data_dir, repo);
     let Some(exts) = std::fs::read_to_string(&file).ok().and_then(|t| parse_index(&t, &repo.key, &repo.url).ok()) else { return vec![] };
-    save_index(&repo.url, &exts);
-    let _ = std::fs::remove_file(file);
+    if save_index_on(c, &repo.url, &exts).is_ok() {
+        let _ = std::fs::remove_file(file);
+    }
     exts
 }
 
@@ -321,18 +587,26 @@ pub fn cached_index(repos: &[Repo], data_dir: &Path) -> Vec<Ext> {
 /// Extensions without a desktop build are left out, since the host only loads jars.
 fn parse_index(text: &str, key: &str, repo_url: &str) -> Result<Vec<Ext>, String> {
     let index: Value = serde_json::from_str(text).map_err(|e| format!("repo index: {e}"))?;
+    parse_index_value(&index, key, repo_url)
+}
+
+fn parse_index_value(index: &Value, key: &str, repo_url: &str) -> Result<Vec<Ext>, String> {
     check_key(index["signingKey"].as_str(), key)?;
     let list: Vec<Ext> = index["extensionList"]["extensions"]
         .as_array()
         .ok_or("repo index has no extensions")?
         .iter()
         .filter_map(|e| {
-            let mut langs: Vec<String> =
-                e["sources"].as_array()?.iter().filter_map(|s| s["language"].as_str().map(str::to_string)).collect();
+            let mut langs: Vec<String> = e["sources"]
+                .as_array()?
+                .iter()
+                .filter_map(|s| s["language"].as_str().map(|l| l.trim().to_ascii_lowercase()))
+                .filter(|l| !l.is_empty())
+                .collect();
             let pairs: Vec<(String, String)> = e["sources"]
                 .as_array()?
                 .iter()
-                .filter_map(|s| Some((s["language"].as_str()?.to_string(), s["name"].as_str()?.to_string())))
+                .filter_map(|s| Some((s["language"].as_str()?.trim().to_ascii_lowercase(), s["name"].as_str()?.to_string())))
                 .collect();
             langs.sort();
             langs.dedup();
@@ -350,9 +624,10 @@ fn parse_index(text: &str, key: &str, repo_url: &str) -> Result<Vec<Ext>, String
             }
             let raw_icon = e["resources"]["iconUrl"].as_str().unwrap_or_default().trim();
             let icon_url = if is_http_url(raw_icon) { raw_icon.to_string() } else { String::new() };
+            let raw_name = e["name"].as_str()?;
             Some(Ext {
                 pkg: pkg.to_string(),
-                name: e["name"].as_str()?.trim_start_matches("Tachiyomi: ").to_string(),
+                name: raw_name.strip_prefix("Tachiyomi: ").unwrap_or(raw_name).to_string(),
                 version,
                 langs,
                 nsfw: e["contentWarning"] == "CONTENT_WARNING_NSFW",
@@ -370,11 +645,56 @@ fn parse_index(text: &str, key: &str, repo_url: &str) -> Result<Vec<Ext>, String
     Ok(list)
 }
 
+const MAX_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
+
+fn verify_manifest_entry<R: Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>) -> Result<(), String> {
+    let entry = zip
+        .by_name("AndroidManifest.xml")
+        .map_err(|_| "Extension JAR is missing AndroidManifest.xml.".to_string())?;
+    if entry.is_dir() {
+        return Err("Extension JAR AndroidManifest.xml is a directory.".into());
+    }
+    let mut limited = entry.take(MAX_MANIFEST_BYTES + 1);
+    let read = std::io::copy(&mut limited, &mut std::io::sink())
+        .map_err(|e| format!("Corrupt AndroidManifest.xml in extension JAR: {e}"))?;
+    if read > MAX_MANIFEST_BYTES {
+        return Err("Extension JAR AndroidManifest.xml exceeds size limit.".into());
+    }
+    Ok(())
+}
+
+fn verify_jar_bytes(bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() < 4 || &bytes[..4] != b"PK\x03\x04" {
+        return Err("Extension file is not a valid ZIP/JAR archive.".into());
+    }
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes))
+        .map_err(|e| format!("Corrupt extension JAR archive: {e}"))?;
+    verify_manifest_entry(&mut zip)
+}
+
+fn verify_jar_file(path: &Path) -> Result<(), String> {
+    use std::io::Seek;
+    let lp = crate::fs_util::long_path(path);
+    let meta = std::fs::metadata(&lp).map_err(|e| e.to_string())?;
+    if !meta.is_file() || meta.len() < 4 || meta.len() > 64 * 1024 * 1024 {
+        return Err("Cached extension JAR is empty, too large, or not a file.".into());
+    }
+    let mut file = std::fs::File::open(&lp).map_err(|e| e.to_string())?;
+    let mut magic = [0u8; 4];
+    file.read_exact(&mut magic).map_err(|e| e.to_string())?;
+    if &magic != b"PK\x03\x04" {
+        return Err("Cached extension JAR has an invalid header.".into());
+    }
+    file.rewind().map_err(|e| e.to_string())?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|e| format!("Corrupt cached JAR: {e}"))?;
+    verify_manifest_entry(&mut zip)
+}
+
 fn dir(data_dir: &Path) -> PathBuf {
     data_dir.join("extensions")
 }
 
-/// Downloads the jar unless this version is already here, enforces strict store/key locking, and removes older versions.
+/// Downloads the jar unless a verified copy of this version is already here, enforces strict store/key locking, and removes older versions.
 pub fn install(ext: &Ext, data_dir: &Path) -> Result<PathBuf, String> {
     if !is_https_url(&ext.jar_url) {
         return Err("Refusing non-HTTPS extension download URL.".into());
@@ -384,11 +704,25 @@ pub fn install(ext: &Ext, data_dir: &Path) -> Result<PathBuf, String> {
     }
     check_origin_lock(&ext.pkg, &ext.repo_url, &ext.key, data_dir)?;
     let jar = jar_path(data_dir, &ext.pkg, &ext.version)?;
-    if !jar.exists() || jar.with_extension("removed").exists() {
+    let jar_lp = crate::fs_util::long_path(&jar);
+    let rem_lp = crate::fs_util::long_path(&jar.with_extension("removed"));
+    let cached_ok = jar_lp.is_file() && !rem_lp.exists() && verify_jar_file(&jar).is_ok();
+    let mut wrote_new = false;
+    if !cached_ok {
         let bytes = get(&ext.jar_url)?.into_bytes()?;
+        verify_jar_bytes(&bytes)?;
         write_jar(&jar, &bytes)?;
+        wrote_new = true;
     }
-    finish(&ext.pkg, &jar, &ext.key, &ext.repo_url, data_dir)
+    match finish(&ext.pkg, &jar, &ext.key, &ext.repo_url, data_dir) {
+        Ok(p) => Ok(p),
+        Err(e) => {
+            if wrote_new {
+                let _ = std::fs::remove_file(&jar_lp);
+            }
+            Err(e)
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -416,15 +750,32 @@ pub fn local_from(path: PathBuf, info: &Value) -> Result<Local, String> {
 pub fn install_local(local: &Local, icon: &str, data_dir: &Path) -> Result<PathBuf, String> {
     check_origin_lock(&local.pkg, "local", &local.key, data_dir)?;
     let jar = jar_path(data_dir, &local.pkg, &local.version)?;
-    if jar != local.path {
-        write_jar(&jar, &std::fs::read(&local.path).map_err(|e| e.to_string())?)?;
+    let bytes = crate::fs_util::read_file_capped(&local.path, 64 * 1024 * 1024, "extension jar")?;
+    verify_jar_bytes(&bytes)?;
+    let same_path = match (std::fs::canonicalize(&jar), std::fs::canonicalize(&local.path)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => crate::fs_util::long_path(&jar) == crate::fs_util::long_path(&local.path),
+    };
+    let mut wrote_new = false;
+    if !same_path {
+        write_jar(&jar, &bytes)?;
+        wrote_new = true;
     }
+    let finished = match finish(&local.pkg, &jar, &local.key, "local", data_dir) {
+        Ok(p) => p,
+        Err(e) => {
+            if wrote_new {
+                let _ = std::fs::remove_file(crate::fs_util::long_path(&jar));
+            }
+            return Err(e);
+        }
+    };
     let icon_file = jar.with_extension("icon");
-    let _ = std::fs::remove_file(&icon_file);
+    let _ = std::fs::remove_file(crate::fs_util::long_path(&icon_file));
     if !icon.trim().is_empty() {
         crate::fs_util::atomic_write(&icon_file, icon.trim()).map_err(|e| e.to_string())?;
     }
-    finish(&local.pkg, &jar, &local.key, "local", data_dir)
+    Ok(finished)
 }
 
 fn check_origin_lock(pkg: &str, incoming_repo: &str, incoming_key: &str, data_dir: &Path) -> Result<(), String> {
@@ -446,7 +797,7 @@ fn check_origin_lock(pkg: &str, incoming_repo: &str, incoming_key: &str, data_di
             if orig != "local" && incoming_repo == "local" {
                 return Err("This extension came from a repo; uninstall it first before installing a local JAR.".into());
             }
-            if orig != incoming_repo {
+            if !same_repo_url(&orig, incoming_repo) {
                 return Err("Extension is locked to its originating repo; uninstall it first to switch repos.".into());
             }
         }
@@ -473,15 +824,40 @@ fn jar_path(data_dir: &Path, pkg: &str, version: &str) -> Result<PathBuf, String
 }
 
 fn write_jar(jar: &Path, bytes: &[u8]) -> Result<(), String> {
-    crate::fs_util::atomic_write(jar, bytes).map_err(|e| e.to_string())
+    let lp = crate::fs_util::long_path(jar);
+    if let Some(parent) = lp.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let part = crate::fs_util::TempFileGuard::new(crate::fs_util::temp_sibling_with_ext(&lp, "part"));
+    std::fs::write(part.path(), bytes).map_err(|e| e.to_string())?;
+    crate::fs_util::rename_retry(part.path(), &lp).map_err(|e| e.to_string())?;
+    let _ = part.disarm();
+    Ok(())
 }
 
 fn finish(pkg: &str, jar: &Path, key: &str, repo_url: &str, data_dir: &Path) -> Result<PathBuf, String> {
-    let _ = std::fs::remove_file(jar.with_extension("removed"));
-    crate::fs_util::atomic_write(&jar.with_extension("key"), key).map_err(|e| e.to_string())?;
+    let repo_file = jar.with_extension("repo");
+    let repo_lp = crate::fs_util::long_path(&repo_file);
+    let prev_repo = std::fs::read(&repo_lp).ok();
     if !repo_url.trim().is_empty() {
-        crate::fs_util::atomic_write(&jar.with_extension("repo"), repo_url.trim()).map_err(|e| e.to_string())?;
+        crate::fs_util::atomic_write(&repo_file, repo_url.trim()).map_err(|e| e.to_string())?;
     }
+    if let Err(e) = crate::fs_util::atomic_write(&jar.with_extension("key"), key) {
+        if !repo_url.trim().is_empty() {
+            match prev_repo {
+                Some(old) => {
+                    let _ = crate::fs_util::atomic_write(&repo_file, old);
+                }
+                None => {
+                    let _ = std::fs::remove_file(&repo_lp);
+                }
+            }
+        }
+        return Err(e.to_string());
+    }
+    let _ = std::fs::remove_file(crate::fs_util::long_path(&jar.with_extension("removed")));
     for (p, other) in installed(data_dir) {
         if p == pkg && other != jar {
             remove(&other);
@@ -529,11 +905,31 @@ pub fn uninstall(pkg: &str, data_dir: &Path) {
     }
 }
 
-/// Retries deleting tombstoned JARs for `pkg` immediately after the host closes their classloader.
+/// Retries deleting tombstoned JARs for `pkg` and cleans stale `.part`/`.tmp` files immediately after the host closes their classloader.
 pub fn sweep_pkg(data_dir: &Path, pkg: &str) {
     for (p, jar) in jars(data_dir) {
         if p == pkg && jar.with_extension("removed").exists() {
             remove(&jar);
+        }
+    }
+    sweep_temp_files(data_dir, Some(pkg));
+}
+
+fn sweep_temp_files(data_dir: &Path, only_pkg: Option<&str>) {
+    let Ok(entries) = std::fs::read_dir(dir(data_dir)) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+        let is_tmp = name.ends_with(".part") || name.ends_with(".tmp");
+        if !is_tmp {
+            continue;
+        }
+        let matches = match only_pkg {
+            None => true,
+            Some(pkg) => name.starts_with(&format!(".{pkg}-")),
+        };
+        if matches {
+            let _ = std::fs::remove_file(&path);
         }
     }
 }
@@ -543,7 +939,7 @@ pub fn installed(data_dir: &Path) -> Vec<(String, PathBuf)> {
     jars(data_dir).into_iter().filter(|(_, jar)| !jar.with_extension("removed").exists()).collect()
 }
 
-/// Deletes what couldn't be while the host had it open, so only call this before anything is loaded.
+/// Deletes what couldn't be while the host had it open, plus stale temp files and orphaned sidecars.
 pub fn sweep(data_dir: &Path) {
     let all = jars(data_dir);
     let keyed = |jar: &Path| jar.with_extension("key").exists();
@@ -552,6 +948,23 @@ pub fn sweep(data_dir: &Path) {
         let left_behind = !keyed(jar) && all.iter().any(|(p, other)| p == pkg && keyed(other));
         if left_behind || jar.with_extension("removed").exists() {
             remove(jar);
+        }
+    }
+    sweep_temp_files(data_dir, None);
+    let live_stems: std::collections::HashSet<_> = jars(data_dir)
+        .into_iter()
+        .filter_map(|(_, p)| p.file_stem().map(|s| s.to_os_string()))
+        .collect();
+    if let Ok(entries) = std::fs::read_dir(dir(data_dir)) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(ext) = path.extension().and_then(|e| e.to_str()) else { continue };
+            if matches!(ext, "key" | "icon" | "repo" | "removed")
+                && let Some(stem) = path.file_stem()
+                && !live_stems.contains(stem)
+            {
+                let _ = std::fs::remove_file(&path);
+            }
         }
     }
 }
@@ -590,7 +1003,7 @@ fn check_key(listed: Option<&str>, pinned: &str) -> Result<(), String> {
 
 fn get(url: &str) -> Result<Body, String> {
     if !is_https_url(url) {
-        return Err(format!("Refusing non-HTTPS URL: {url}"));
+        return Err(format!("Refusing non-HTTPS URL: {}", crate::net::redact_log(url)));
     }
     let ag = crate::net::agent(crate::net::Profile::Extension);
     crate::net::execute_with_retry(2, true, true, || {
@@ -638,35 +1051,71 @@ mod tests {
         }
     }
 
-    /// Opened once, since opening it again while another test is using it loses what that test saved
-    fn open_test_cache() {
-        static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| crate::cache_db::open(&std::env::temp_dir().join(format!("nano-cache-{}-exts.db", std::process::id()))));
+    fn make_test_jar_bytes() -> Vec<u8> {
+        use std::io::Write;
+        let buf = std::io::Cursor::new(Vec::new());
+        let mut zip = zip::ZipWriter::new(buf);
+        let opts = zip::write::SimpleFileOptions::default();
+        zip.start_file("AndroidManifest.xml", opts).unwrap();
+        zip.write_all(b"<manifest/>").unwrap();
+        zip.finish().unwrap().into_inner()
+    }
+
+    fn unique_temp_dir(label: &str) -> PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(1);
+        let id = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("nano-{label}-{}-{id}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
     }
 
     #[test]
     fn a_saved_list_reads_back_whole_and_in_order() {
-        open_test_cache();
+        let conn = crate::cache_db::memory();
         let list = vec![ext(2), ext(1), Ext { langs: vec![], source_ids: vec![], sites: vec![], site: None, nsfw: false, mixed: false, ..ext(3) }];
-        save_index(&repo().url, &list);
-        let back = load_index(&repo().url, &repo().key);
+        save_index_on(&conn, &repo().url, &list).unwrap();
+        let back = load_index_on(&conn, &repo().url, &repo().key).unwrap();
         assert_eq!(format!("{back:?}"), format!("{list:?}"), "a field was not saved, add it to save_index and load_index");
-        save_index(&repo().url, &list[..1]);
-        assert_eq!(load_index(&repo().url, &repo().key).len(), 1, "a new list replaces the old one");
-        assert!(load_index(&repo().url, &"cd".repeat(32)).is_empty(), "a list saved under another key isn't trusted");
+        // Verify JSON array encoding & legacy newline fallback.
+        let raw_langs: String = conn
+            .query_row("SELECT langs FROM repo_exts WHERE repo = ?1 AND pos = 0", [repo().url], |r| r.get(0))
+            .unwrap();
+        assert_eq!(raw_langs, r#"["en","ja"]"#);
+        assert_eq!(decode_list("en\nja".into()), vec!["en", "ja"]);
+        assert_eq!(decode_list(r#"["a\nb","c"]"#.into()), vec!["a\nb", "c"]);
+        assert_eq!(decode_list(String::new()), Vec::<String>::new());
+
+        save_index_on(&conn, &repo().url, &list[..1]).unwrap();
+        assert_eq!(load_index_on(&conn, &repo().url, &repo().key).unwrap().len(), 1, "a new list replaces the old one");
+        assert!(load_index_on(&conn, &repo().url, &"cd".repeat(32)).unwrap().is_empty(), "a list saved under another key isn't trusted");
     }
 
     #[test]
     fn only_a_listed_extension_with_another_version_is_an_update() {
         assert!(ext(1).is_update_over("1.4.1"));
         assert!(!ext(1).is_update_over("1.4.2"));
+        assert!(!ext(1).is_update_over("1.4.3"), "downgrades are not updates");
+        assert!(!ext(1).is_update_over("2.0.0"), "downgrades are not updates");
         assert!(!Ext::orphan("p", "n", "1", vec![], String::new()).is_update_over("0.9"));
+        assert!(is_newer_version("1.4.2.10", "1.4.2.2"));
+        assert!(!is_newer_version("1.4.2.2", "1.4.2.10"));
+        assert!(is_newer_version("1.4.2-alpha_10", "1.4.2-alpha_2"));
+        assert!(!is_newer_version("1.4.2-alpha_2", "1.4.2-alpha_10"));
+        assert!(is_newer_version("1.4.2", "1.4.2-beta"));
+        assert!(is_newer_version("1.4.2-Beta", "1.4.2-alpha"));
+        assert!(!is_newer_version("1.4.2_beta", "1.4.2"));
+        assert!(!is_newer_version("1.4.0", "1.4"));
+        assert!(is_newer_version("v1.5", "1.4.9"));
+        // Legacy install without origin enforces signing-key equality when known, and rejects missing key.
+        assert!(!ext(1).is_update_over_from_key("1.4.1", None, Some(&"cd".repeat(32))));
+        assert!(!ext(1).is_update_over_from_key("1.4.1", None, None));
+        assert!(ext(1).is_update_over_from_key("1.4.1", None, Some(&repo().key)));
     }
 
     #[test]
     fn the_file_older_versions_kept_is_moved_into_the_database() {
-        let dir = std::env::temp_dir().join(format!("nano-legacy-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = unique_temp_dir("legacy");
         let repo = Repo { url: "https://legacy.example/index.json".into(), ..repo() };
         std::fs::create_dir_all(dir.join("repos")).unwrap();
         let index = serde_json::json!({ "signingKey": repo.key, "extensionList": { "extensions": [{
@@ -674,20 +1123,19 @@ mod tests {
             "sources": [{ "id": "5", "language": "en", "name": "Old" }], "resources": { "jarUrl": "https://j.example/old.jar" } }] } });
         let file = legacy_file(&dir, &repo);
         std::fs::write(&file, index.to_string()).unwrap();
-        open_test_cache();
-        assert_eq!(cached(&repo, &dir).iter().map(|e| e.pkg.as_str()).collect::<Vec<_>>(), ["pkg.old"]);
+        let conn = crate::cache_db::memory();
+        assert_eq!(cached_on(&conn, &repo, &dir).iter().map(|e| e.pkg.as_str()).collect::<Vec<_>>(), ["pkg.old"]);
         assert!(!file.exists(), "the old file is gone once it's imported");
-        assert_eq!(cached(&repo, &dir).len(), 1, "and the list now comes from the database");
+        assert_eq!(cached_on(&conn, &repo, &dir).len(), 1, "and the list now comes from the database");
         let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn a_picked_jar_installs_under_its_own_key_and_replaces_older_versions() {
-        let dir = std::env::temp_dir().join(format!("nano-local-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = unique_temp_dir("local");
         std::fs::create_dir_all(&dir).unwrap();
         let picked = dir.join("mine.jar");
-        std::fs::write(&picked, b"jar").unwrap();
+        std::fs::write(&picked, make_test_jar_bytes()).unwrap();
         let info = |v: &str| serde_json::json!({ "pkg": "my.ext", "version": v, "name": "Mine", "key": "ab".repeat(32) });
         let old = local_from(picked.clone(), &info("1.0-beta")).unwrap();
         assert_eq!(old.version, "1.0_beta", "a dash would break the file name");
@@ -697,6 +1145,11 @@ mod tests {
         assert_eq!(installed(&dir), vec![("my.ext".to_string(), jar.clone())], "the older version is gone");
         assert_eq!(key_for(&jar), "ab".repeat(32));
         assert_eq!(icon_for(&jar).as_deref(), Some("/tmp/icon.png"));
+        // Rejects corrupt / non-JAR files.
+        let bad = dir.join("corrupt.jar");
+        std::fs::write(&bad, b"not a zip").unwrap();
+        let bad_local = local_from(bad, &info("1.2")).unwrap();
+        assert!(install_local(&bad_local, "", &dir).is_err());
         assert!(local_from(dir.join("x.jar"), &serde_json::json!({ "pkg": "../x", "key": "ab".repeat(32) })).is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -714,12 +1167,20 @@ mod tests {
         let want = "https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.json";
         for input in [
             "https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.min.json",
+            "https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.pb",
+            "https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.min.PB",
             "https://raw.githubusercontent.com/keiyoushi/extensions/repo/repo.json",
             "https://raw.githubusercontent.com/keiyoushi/extensions/repo/",
             " https://raw.githubusercontent.com/keiyoushi/extensions/repo ",
         ] {
             assert_eq!(index_url(input), want);
         }
+        assert_eq!(
+            index_url("https://example.com/repo/index.json?ref=main"),
+            "https://example.com/repo/index.json?ref=main"
+        );
+        assert!(is_pb_index_url("https://example.com/repo/index.pb?v=1"));
+        assert!(!is_pb_index_url("https://example.com/repo/index.json"));
     }
 
     #[test]
@@ -760,6 +1221,11 @@ mod tests {
         sweep(&data);
         assert_eq!(names(), ["legacy-1.jar", "old-2.jar"]);
         assert!(!file("gone-1.jar").exists() && !file("gone-1.removed").exists() && !file("old-1.jar").exists());
+        // Temp files (.part/.tmp) and orphaned sidecars are swept cleanly.
+        std::fs::write(file("orphan.key"), "abc").unwrap();
+        std::fs::write(file(".partial.1.2.part"), "abc").unwrap();
+        sweep(&data);
+        assert!(!file("orphan.key").exists() && !file(".partial.1.2.part").exists());
         // A directory can't be removed as a file, which stands in for a locked jar
         std::fs::create_dir(file("held-1.jar")).unwrap();
         uninstall("held", &data);
@@ -775,6 +1241,12 @@ mod tests {
         assert!(split_sites(&src(&[("en", "MangaToon"), ("es", "MangaToon"), ("fr", "MangaToon")])).is_empty());
         assert!(split_sites(&src(&[("en", "Site"), ("es", "Sitio")])).is_empty());
         assert_eq!(site_of("Shadow Manga (+18)"), "Shadow Manga (+18)");
+        assert_eq!(site_of("(2024)"), "(2024)");
+        assert_eq!(site_of("Manga (2024)"), "Manga (2024)");
+        assert_eq!(site_of(" (2)"), " (2)");
+        assert_eq!(site_of("Foo (0)"), "Foo (0)");
+        assert_eq!(site_of("Foo (00)"), "Foo (00)");
+        assert_eq!(site_of("Foo (2) "), "Foo");
     }
 
     #[test]
@@ -854,7 +1326,7 @@ mod tests {
 
         // Local install locks against repo updates.
         let picked = data.join("local.jar");
-        std::fs::write(&picked, b"jar").unwrap();
+        std::fs::write(&picked, make_test_jar_bytes()).unwrap();
         let local = Local { path: picked, pkg: "pkg.lock".into(), name: "Lock".into(), version: "1.0".into(), key: OLD_KEY.into() };
         let installed_local = install_local(&local, "", &data).unwrap();
         assert_eq!(repo_for(&installed_local).as_deref(), Some("local"));

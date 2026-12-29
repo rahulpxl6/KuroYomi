@@ -170,6 +170,15 @@ pub struct Prefs {
     /// Skip automatic update check on launch (manual Check still works).
     #[serde(default)]
     pub launch_check_off: bool,
+    /// Hide the floating extension-updates banner (sidebar and Browse badges stay active).
+    #[serde(default)]
+    pub ext_update_banner_off: bool,
+    /// Sorted `pkg@ver` signature of extension updates dismissed from the floating banner.
+    #[serde(default)]
+    pub dismissed_ext_update: String,
+    /// Persist the Catalog "Show 18+" toggle across restarts (still bounded by global NSFW settings).
+    #[serde(default)]
+    pub catalog_show_nsfw: bool,
     /// Source IDs excluded from automatic and full-library chapter checks.
     #[serde(default)]
     pub paused_sources: Vec<String>,
@@ -942,6 +951,36 @@ impl Store {
         self.data.sites.insert(pkg.to_string(), sites);
         self.save_meta(cx);
         cx.notify();
+    }
+
+    /// Cheap content signature for `Catalog`, avoiding rebuilds on unrelated store notifies.
+    pub fn catalog_sig(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let p = &self.data.prefs;
+        for r in &self.data.repos {
+            r.url.hash(&mut h);
+            r.name.hash(&mut h);
+            r.key.hash(&mut h);
+        }
+        self.data.repos.len().hash(&mut h);
+        p.pinned.hash(&mut h);
+        p.nsfw.all.hash(&mut h);
+        p.nsfw.sources.hash(&mut h);
+        p.nsfw.extensions.hash(&mut h);
+        p.nsfw.mixed.hash(&mut h);
+        p.nsfw_sources.hash(&mut h);
+        p.mixed_sources.hash(&mut h);
+        p.trusted_extensions.hash(&mut h);
+        p.source_order.hash(&mut h);
+        p.catalog_show_nsfw.hash(&mut h);
+        let mut langs: Vec<_> = self.data.languages.iter().collect();
+        langs.sort_by_key(|(k, _)| *k);
+        langs.hash(&mut h);
+        let mut sites: Vec<_> = self.data.sites.iter().collect();
+        sites.sort_by_key(|(k, _)| *k);
+        sites.hash(&mut h);
+        h.finish()
     }
 
 }

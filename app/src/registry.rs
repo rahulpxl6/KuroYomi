@@ -6,9 +6,120 @@ use crate::store::Store;
 use crate::{Source, call};
 use gpui::{AsyncApp, Context, Entity, SharedString, WeakEntity};
 use serde_json::json;
-use std::collections::HashSet;
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HealthKind {
+    Cloudflare,
+    WebViewJs,
+    ExtBug,
+    Network,
+}
+
+impl HealthKind {
+    pub fn pill_label(self) -> &'static str {
+        match self {
+            Self::Cloudflare => "CF",
+            Self::WebViewJs => "WebView JS",
+            Self::ExtBug => "Ext bug",
+            Self::Network => "Network",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SourceHealth {
+    Unknown,
+    Ok { ms: u64 },
+    Warn { ms: u64, kind: HealthKind, detail: String },
+    Fail { kind: HealthKind, detail: String },
+}
+
+pub fn classify_source_error(raw: &str, is_challenge: bool) -> (HealthKind, String) {
+    let low = raw.to_ascii_lowercase();
+    let short = raw
+        .lines()
+        .next()
+        .unwrap_or(raw)
+        .trim()
+        .chars()
+        .take(140)
+        .collect::<String>();
+    if is_challenge
+        || low.contains("cf-ray")
+        || low.contains("cloudflare")
+        || low.contains("just a moment")
+        || low.contains("bot protection")
+        || low.contains("bot check")
+        || low.contains("verify you are human")
+        || ((low.contains("http error 403") || low.contains("http error 503")) && (low.contains("ddos") || low.contains("turnstile")))
+    {
+        return (HealthKind::Cloudflare, short);
+    }
+    if low.contains("webview")
+        || low.contains("open in webview")
+        || low.contains("evaluatejavascript")
+        || low.contains("quickjs")
+        || low.contains("javascript")
+        || low.contains("scriptexception")
+        || low.contains("jsexception")
+        || low.contains("browseronly")
+        || low.contains("wvevent")
+        || low.contains("android.webkit.")
+        || low.contains("app.cash.quickjs.")
+    {
+        return (HealthKind::WebViewJs, short);
+    }
+    if low.contains("timed out")
+        || low.contains("timeout")
+        || low.contains("ioexception")
+        || low.contains("socketexception")
+        || low.contains("sslhandshakeexception")
+        || low.contains("sslexception")
+        || low.contains("eofexception")
+        || low.contains("noroutetohostexception")
+        || low.contains("streamresetexception")
+        || low.contains("unknownhostexception")
+        || low.contains("connectexception")
+        || low.contains("http error 429")
+        || low.contains("http error 500")
+        || low.contains("http error 502")
+        || low.contains("http error 503")
+        || low.contains("http error 504")
+    {
+        return (HealthKind::Network, short);
+    }
+    if low.contains("nosuchmethoderror")
+        || low.contains("abstractmethoderror")
+        || low.contains("classcastexception")
+        || low.contains("nullpointerexception")
+        || low.contains("illegalstateexception")
+        || low.contains("indexoutofboundsexception")
+        || low.contains("serializationexception")
+        || low.contains("jsondecodingexception")
+        || low.contains("exceptionininitializererror")
+    {
+        return (HealthKind::ExtBug, short);
+    }
+    (HealthKind::ExtBug, short)
+}
+
+/// Shared trust badge rule for installed packages across `SourcesView` and `Catalog`.
+pub fn is_source_trusted(reg: &Registry, store: &Store, pkg: &str) -> bool {
+    if pkg == "local.source" {
+        return true;
+    }
+    if reg.errors.contains_key(pkg) {
+        return false;
+    }
+    let key = reg.keys.get(pkg).map(String::as_str).unwrap_or("");
+    if !key.is_empty() && store.repos().iter().any(|r| !r.key.is_empty() && r.key.eq_ignore_ascii_case(key)) {
+        return true;
+    }
+    store.prefs().trusted_extensions.iter().any(|t| t == pkg)
+}
 
 #[derive(Clone)]
 pub struct SourceInfo {
@@ -39,12 +150,17 @@ pub struct Registry {
     /// True once every installed extension has been tried.
     pub ready: bool,
     pub busy: HashSet<String>,
-    pub errors: std::collections::HashMap<String, String>,
+    pub errors: HashMap<String, String>,
+    pub health: HashMap<String, SourceHealth>,
+    pub testing: HashSet<String>,
     pub index: Option<Arc<Vec<Ext>>>,
+    /// `(pkg, version, nsfw, mixed)` for each currently outdated package, cached once per rebuild.
+    update_candidates: Vec<(String, String, bool, bool)>,
     update_count: usize,
+    struct_gen: u64,
     index_gen: u64,
     pub status: SharedString,
-    pub index_errors: Vec<String>,
+    pub index_errors: HashMap<String, String>,
 }
 
 impl Registry {
@@ -63,11 +179,15 @@ impl Registry {
             ready: false,
             busy: HashSet::new(),
             errors: Default::default(),
+            health: Default::default(),
+            testing: HashSet::new(),
             index: None,
+            update_candidates: vec![],
             update_count: 0,
+            struct_gen: 0,
             index_gen: 0,
             status: "Loading extensions…".into(),
-            index_errors: vec![],
+            index_errors: HashMap::new(),
         };
         cx.spawn(async move |this, cx| {
             let (host, dir) = this.read_with(cx, |r, _| (r.host.clone(), r.data_dir.clone())).ok()?;
@@ -114,6 +234,7 @@ impl Registry {
                 r.rebuild_icon_lookup();
                 r.rebuild_update_count();
                 r.ready = true;
+                r.struct_gen = r.struct_gen.wrapping_add(1);
                 if r.status.starts_with("Loading") {
                     r.status = "".into();
                 }
@@ -157,54 +278,196 @@ impl Registry {
 
     fn rebuild_icon_lookup(&mut self) {
         self.icon_lookup.clear();
+        // Local/sideloaded `.icon` sidecars take precedence over remote repo index icons.
+        for (pkg, icon) in &self.icons {
+            if !icon.is_empty() {
+                self.icon_lookup.entry(pkg.clone()).or_insert_with(|| icon.clone());
+            }
+        }
         if let Some(index) = &self.index {
+            // Prefer the originating repo's icon URL before falling back to other repos.
+            for e in index.iter() {
+                if !e.icon_url.is_empty() && self.origins.get(&e.pkg).is_some_and(|o| extensions::same_repo_url(o, &e.repo_url)) {
+                    self.icon_lookup.entry(e.pkg.clone()).or_insert_with(|| e.icon_url.clone());
+                }
+            }
             for e in index.iter() {
                 if !e.icon_url.is_empty() {
                     self.icon_lookup.entry(e.pkg.clone()).or_insert_with(|| e.icon_url.clone());
                 }
             }
         }
-        for (pkg, icon) in &self.icons {
-            if !icon.is_empty() {
-                self.icon_lookup.entry(pkg.clone()).or_insert_with(|| icon.clone());
-            }
-        }
     }
 
-    fn local_has_items(&self, dir: &PathBuf) -> bool {
+    fn local_has_items(&self, dir: &Path) -> bool {
         if let Some((cached_dir, has, at)) = self.local_probe.take()
-            && cached_dir == *dir
+            && cached_dir == dir
             && at.elapsed() < std::time::Duration::from_secs(10)
         {
             self.local_probe.set(Some((cached_dir, has, at)));
             return has;
         }
-        let has = dir.is_dir() && std::fs::read_dir(dir).is_ok_and(|mut it| it.next().is_some());
-        self.local_probe.set(Some((dir.clone(), has, std::time::Instant::now())));
+        let has = dir.is_dir()
+            && std::fs::read_dir(dir).is_ok_and(|it| it.flatten().any(|e| !crate::local::is_hidden_path(&e.path())));
+        self.local_probe.set(Some((dir.to_path_buf(), has, std::time::Instant::now())));
         has
     }
 
-    /// Cached number of installed extension packages with a newer version listed in their originating repo.
+    /// True when `ext` is a genuine update for the currently installed package (semver + origin + key check).
+    pub fn is_update_for(&self, ext: &Ext) -> bool {
+        if !self.installed.contains(&ext.pkg) {
+            return false;
+        }
+        let Some(have) = self.versions.get(&ext.pkg) else {
+            return false;
+        };
+        let Some(key) = self.keys.get(&ext.pkg).filter(|k| !k.is_empty()).map(String::as_str) else {
+            return false;
+        };
+        let origin = self.origins.get(&ext.pkg).map(String::as_str);
+        ext.is_update_over_from_key(have, origin, Some(key))
+    }
+
+    pub fn struct_gen(&self) -> u64 {
+        self.struct_gen
+    }
+
+    pub fn clear_status(&mut self, cx: &mut Context<Self>) {
+        if !self.status.is_empty() {
+            self.status = "".into();
+            cx.notify();
+        }
+    }
+
+    /// Cached count of outdated packages (unfiltered; used in tests and internal checks).
+    #[cfg(test)]
     pub fn update_count(&self) -> usize {
         self.update_count
     }
 
+    fn is_update_visible(&self, store: &Store, pkg: &str, e_nsfw: bool, e_mixed: bool) -> bool {
+        let prefs = store.prefs();
+        if !prefs.nsfw.get(crate::store::Area::Extensions) || self.errors.contains_key(pkg) {
+            return true;
+        }
+        let mut nsfw = e_nsfw;
+        let mut mixed = e_mixed;
+        for s in self.sources.iter().filter(|s| s.pkg == pkg) {
+            if prefs.nsfw_sources.iter().any(|id| id == &s.id) {
+                nsfw = true;
+            }
+            if prefs.mixed_sources.iter().any(|id| id == &s.id) {
+                mixed = true;
+            }
+        }
+        !(nsfw || (prefs.nsfw.mixed && mixed))
+    }
+
+    /// NSFW-aware outdated package count matching what `Catalog` actually displays.
+    pub fn visible_update_count(&self, store: &Store) -> usize {
+        self.update_candidates
+            .iter()
+            .filter(|(pkg, _, nsfw, mixed)| self.is_update_visible(store, pkg, *nsfw, *mixed))
+            .count()
+    }
+
+    /// NSFW-aware `(count, signature)` for the floating extension-updates banner.
+    pub fn visible_update_summary(&self, store: &Store) -> (usize, String) {
+        let mut items: Vec<String> = self
+            .update_candidates
+            .iter()
+            .filter(|(pkg, _, nsfw, mixed)| self.is_update_visible(store, pkg, *nsfw, *mixed))
+            .map(|(pkg, ver, _, _)| format!("{pkg}@{ver}"))
+            .collect();
+        let count = items.len();
+        items.sort();
+        (count, items.join(","))
+    }
+
+    pub fn source_health(&self, source_id: &str, pkg: &str) -> SourceHealth {
+        if let Some(err) = self.errors.get(pkg) {
+            let (kind, detail) = classify_source_error(err, false);
+            return SourceHealth::Fail { kind, detail };
+        }
+        self.health.get(source_id).cloned().unwrap_or(SourceHealth::Unknown)
+    }
+
+    pub fn pkg_health(&self, pkg: &str, site: Option<&str>) -> SourceHealth {
+        if let Some(err) = self.errors.get(pkg) {
+            let (kind, detail) = classify_source_error(err, false);
+            return SourceHealth::Fail { kind, detail };
+        }
+        let mut best = SourceHealth::Unknown;
+        for s in self.sources.iter().filter(|s| s.pkg == pkg && site.is_none_or(|n| extensions::site_of(&s.name) == n)) {
+            let h = self.health.get(&s.id).cloned().unwrap_or(SourceHealth::Unknown);
+            best = match (best, h) {
+                (cur @ SourceHealth::Fail { .. }, _) => cur,
+                (_, f @ SourceHealth::Fail { .. }) => f,
+                (cur @ SourceHealth::Warn { .. }, _) => cur,
+                (_, w @ SourceHealth::Warn { .. }) => w,
+                (_, ok @ SourceHealth::Ok { .. }) => ok,
+                (cur, _) => cur,
+            };
+        }
+        best
+    }
+
+    pub fn pkg_is_testing(&self, pkg: &str, site: Option<&str>) -> bool {
+        self.sources
+            .iter()
+            .any(|s| s.pkg == pkg && site.is_none_or(|n| extensions::site_of(&s.name) == n) && self.testing.contains(&s.id))
+    }
+
+    /// Runs an isolated live probe (`filters -> popular -> update -> pages`) directly against the host with per-step timeouts.
+    pub fn test_source(&mut self, source_id: String, cx: &mut Context<Self>) {
+        if !self.testing.insert(source_id.clone()) {
+            return;
+        }
+        let host = self.host.clone();
+        let exec = cx.background_executor().clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let started = std::time::Instant::now();
+            let outcome = run_source_probe(&host, &exec, &source_id, started).await;
+            let _ = this.update(cx, |r, cx| {
+                if r.testing.remove(&source_id) && r.sources.iter().any(|s| s.id == source_id) {
+                    r.health.insert(source_id, outcome);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn rebuild_update_count(&mut self) {
         let Some(index) = self.index.as_deref() else {
+            self.update_candidates.clear();
             self.update_count = 0;
             return;
         };
-        let mut seen = HashSet::new();
-        self.update_count = index
-            .iter()
-            .filter(|e| {
-                if !self.installed.contains(&e.pkg) {
-                    return false;
+        let mut best: HashMap<&str, (String, bool, bool)> = HashMap::new();
+        for e in index {
+            if !self.is_update_for(e) {
+                continue;
+            }
+            match best.get_mut(e.pkg.as_str()) {
+                Some((cur_ver, cur_nsfw, cur_mixed)) => {
+                    if extensions::is_newer_version(&e.version, cur_ver) {
+                        *cur_ver = e.version.clone();
+                        *cur_nsfw = e.nsfw;
+                        *cur_mixed = e.mixed;
+                    }
                 }
-                let origin = self.origins.get(&e.pkg).map(String::as_str);
-                self.versions.get(&e.pkg).is_some_and(|have| e.is_update_over_from(have, origin)) && seen.insert(e.pkg.as_str())
-            })
-            .count();
+                None => {
+                    best.insert(e.pkg.as_str(), (e.version.clone(), e.nsfw, e.mixed));
+                }
+            }
+        }
+        self.update_candidates = best
+            .into_iter()
+            .map(|(pkg, (ver, nsfw, mixed))| (pkg.to_string(), ver, nsfw, mixed))
+            .collect();
+        self.update_count = self.update_candidates.len();
     }
 
     /// The installed source whose downloads folder is named `dir`, like "MangaDex (EN)".
@@ -303,31 +566,49 @@ impl Registry {
         .detach();
     }
 
-    /// Shows the cached lists right away, then fetches fresh ones. Call again after the repos change.
+    /// Shows the cached lists right away (without clobbering an existing live index with empty data), then fetches fresh ones.
     pub fn refresh_index(&mut self, repos: Vec<Repo>, cx: &mut Context<Self>) {
         self.index_gen = self.index_gen.wrapping_add(1);
         let generation = self.index_gen;
         let dir = self.data_dir.clone();
+        let active_urls: HashSet<String> = repos.iter().map(|r| r.url.clone()).collect();
+        self.index_errors.retain(|k, _| active_urls.contains(k));
         cx.spawn(async move |this, cx| {
             let cached = { let (dir, repos) = (dir.clone(), repos.clone()); cx.background_executor().spawn(async move { extensions::cached_index(&repos, &dir) }).await };
             let _ = this.update(cx, |r, cx| {
                 if r.index_gen != generation {
                     return;
                 }
-                r.index = Some(Arc::new(cached));
-                r.rebuild_icon_lookup();
-                r.rebuild_update_count();
-                cx.notify();
+                if r.index.is_none() || !cached.is_empty() {
+                    r.index = Some(Arc::new(cached));
+                    r.rebuild_icon_lookup();
+                    r.rebuild_update_count();
+                    r.struct_gen = r.struct_gen.wrapping_add(1);
+                    cx.notify();
+                }
             });
-            let (fresh, errors) = cx.background_executor().spawn(async move { extensions::fetch_index(&repos, &dir) }).await;
+            let (mut fresh, errors) = cx.background_executor().spawn(async move { extensions::fetch_index(&repos, &dir) }).await;
             let _ = this.update(cx, |r, cx| {
                 if r.index_gen != generation {
                     return;
+                }
+                // Preserve prior in-memory entries for repos that failed without cached rows.
+                if !errors.is_empty()
+                    && let Some(prev) = r.index.as_deref()
+                {
+                    let have_repos: HashSet<String> = fresh.iter().map(|e| e.repo_url.clone()).collect();
+                    for e in prev {
+                        if errors.contains_key(&e.repo_url) && !have_repos.contains(&e.repo_url) {
+                            fresh.push(e.clone());
+                        }
+                    }
+                    fresh.sort_by(|a, b| crate::chapter_num::natural_cmp(&a.name, &b.name));
                 }
                 r.index = Some(Arc::new(fresh));
                 r.rebuild_icon_lookup();
                 r.rebuild_update_count();
                 r.index_errors = errors;
+                r.struct_gen = r.struct_gen.wrapping_add(1);
                 cx.notify();
             });
         })
@@ -336,15 +617,15 @@ impl Registry {
 
     pub fn install(&mut self, ext: Ext, cx: &mut Context<Self>) {
         let pkg = ext.pkg.clone();
-        self.run_install(pkg, move |dir| extensions::install(&ext, dir), |_, _| {}, cx);
+        self.run_install(pkg, move |dir| extensions::install(&ext, dir), |_, _, _| {}, cx);
     }
 
     /// A first install that also shows `lang` in Browse, when the extension has it and nothing was chosen before.
     pub fn install_in(&mut self, ext: Ext, lang: Option<String>, store: Entity<Store>, cx: &mut Context<Self>) {
         let pkg = ext.pkg.clone();
         let p = pkg.clone();
-        let then = move |r: &mut Registry, cx: &mut Context<Registry>| {
-            if store.read(cx).languages(&p).is_some() {
+        let then = move |r: &mut Registry, ok: bool, cx: &mut Context<Registry>| {
+            if !ok || store.read(cx).languages(&p).is_some() {
                 return;
             }
             if let Some(langs) = preferred(lang.as_deref(), &r.languages(&p)) {
@@ -365,16 +646,30 @@ impl Registry {
         })
     }
 
-    pub fn install_local(&mut self, local: extensions::Local, icon: String, cx: &mut Context<Self>) {
+    /// Installs a sideloaded JAR and only adds it to `trusted_extensions` after install + load both succeed.
+    pub fn install_local(&mut self, local: extensions::Local, icon: String, store: Entity<Store>, cx: &mut Context<Self>) {
         let pkg = local.pkg.clone();
-        self.run_install(pkg, move |dir| extensions::install_local(&local, &icon, dir), |_, _| {}, cx);
+        let p = pkg.clone();
+        let then = move |_r: &mut Registry, ok: bool, cx: &mut Context<Registry>| {
+            if !ok {
+                return;
+            }
+            store.update(cx, |s, cx| {
+                s.edit_prefs(cx, |prefs| {
+                    if !prefs.trusted_extensions.contains(&p) {
+                        prefs.trusted_extensions.push(p.clone());
+                    }
+                });
+            });
+        };
+        self.run_install(pkg, move |dir| extensions::install_local(&local, &icon, dir), then, cx);
     }
 
     fn run_install(
         &mut self,
         pkg: String,
         job: impl FnOnce(&std::path::Path) -> Result<PathBuf, String> + Send + 'static,
-        then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+        then: impl FnOnce(&mut Self, bool, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
         if !self.busy.insert(pkg.clone()) {
@@ -384,43 +679,59 @@ impl Registry {
         let (host, dir) = (self.host.clone(), self.data_dir.clone());
         cx.spawn(async move |this, cx| {
             let jar = cx.background_executor().spawn(async move { job(&dir) }).await;
-            match jar {
+            let loaded_ok = match jar {
                 Ok(jar) => load(&this, &host, cx, pkg.clone(), jar).await,
                 Err(e) => {
                     let _ = this.update(cx, |r, _| r.status = e.into());
+                    false
                 }
-            }
+            };
             let _ = this.update(cx, |r, cx| {
                 r.busy.remove(&pkg);
-                then(r, cx);
+                then(r, loaded_ok, cx);
                 cx.notify();
             });
         })
         .detach();
     }
 
-    /// Unloads the package's classloader in the host and removes its JAR immediately when unlocked.
+    /// Unloads the package's classloader in the host and removes its JAR off the UI thread.
     pub fn uninstall(&mut self, pkg: &str, cx: &mut Context<Self>) {
         if !self.busy.insert(pkg.to_string()) {
             return;
         }
-        extensions::uninstall(pkg, &self.data_dir);
+        let removed_sources: Vec<String> = self.sources.iter().filter(|s| s.pkg == pkg).map(|s| s.id.clone()).collect();
         self.installed.remove(pkg);
         self.versions.remove(pkg);
         self.origins.remove(pkg);
         self.keys.remove(pkg);
         self.icons.remove(pkg);
         self.errors.remove(pkg);
+        for id in &removed_sources {
+            self.health.remove(id);
+            self.testing.remove(id);
+        }
         self.sources.retain(|s| s.pkg != pkg);
+        if self.status.starts_with(&format!("{pkg}: ")) {
+            self.status = "".into();
+        }
         self.rebuild_icon_lookup();
         self.rebuild_update_count();
+        self.struct_gen = self.struct_gen.wrapping_add(1);
         let host = self.host.clone();
         let dir = self.data_dir.clone();
         let pkg_owned = pkg.to_string();
         cx.spawn(async move |this, cx| {
-            let _ = host.call("unload", json!({ "pkg": pkg_owned })).await;
+            if let Err(e) = host.call("unload", json!({ "pkg": pkg_owned })).await {
+                tracing::warn!(target: "registry", "unload {pkg_owned} failed: {e}");
+            }
             let dir_pkg = pkg_owned.clone();
-            cx.background_executor().spawn(async move { extensions::sweep_pkg(&dir, &dir_pkg) }).await;
+            cx.background_executor()
+                .spawn(async move {
+                    extensions::uninstall(&dir_pkg, &dir);
+                    extensions::sweep_pkg(&dir, &dir_pkg);
+                })
+                .await;
             let _ = this.update(cx, |r, cx| {
                 r.busy.remove(&pkg_owned);
                 cx.notify();
@@ -429,6 +740,124 @@ impl Registry {
         .detach();
         cx.notify();
     }
+}
+
+async fn call_with_timeout(
+    host: &Arc<Host>,
+    exec: &gpui::BackgroundExecutor,
+    op: &str,
+    params: serde_json::Value,
+    secs: u64,
+) -> Result<serde_json::Value, crate::host::HostError> {
+    let call_fut = Box::pin(host.call(op, params));
+    let timer_fut = Box::pin(exec.timer(std::time::Duration::from_secs(secs)));
+    match futures::future::select(call_fut, timer_fut).await {
+        futures::future::Either::Left((res, _)) => res,
+        futures::future::Either::Right((_, _)) => Err(crate::host::HostError::Failed(format!(
+            "Timed out after {secs}s during {op}"
+        ))),
+    }
+}
+
+async fn run_source_probe(
+    host: &Arc<Host>,
+    exec: &gpui::BackgroundExecutor,
+    source_id: &str,
+    started: std::time::Instant,
+) -> SourceHealth {
+    const STEP_SECS: u64 = 20;
+    let probe_err = |e: crate::host::HostError, started: std::time::Instant| -> SourceHealth {
+        let is_cf = matches!(e, crate::host::HostError::Challenge { .. });
+        let (kind, detail) = classify_source_error(&e.to_string(), is_cf);
+        let ms = started.elapsed().as_millis() as u64;
+        if is_cf {
+            SourceHealth::Warn { ms, kind, detail }
+        } else {
+            SourceHealth::Fail { kind, detail }
+        }
+    };
+    if let Err(e) = call_with_timeout(host, exec, "filters", json!({ "source": source_id }), STEP_SECS).await {
+        return probe_err(e, started);
+    }
+    let popular = match call_with_timeout(host, exec, "popular", json!({ "source": source_id, "page": 1 }), STEP_SECS).await {
+        Ok(v) => v,
+        Err(e) => return probe_err(e, started),
+    };
+    let candidates: Vec<serde_json::Value> = popular["mangas"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter(|m| m["url"].as_str().is_some_and(|u| !u.is_empty()))
+                .take(3)
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    if candidates.is_empty() {
+        return SourceHealth::Fail {
+            kind: HealthKind::ExtBug,
+            detail: "Popular returned no series".into(),
+        };
+    }
+    let mut first_chapter = None;
+    let mut last_err = None;
+    for manga in candidates {
+        match call_with_timeout(
+            host,
+            exec,
+            "update",
+            json!({ "source": source_id, "manga": manga, "chapters": [], "needsDetails": true, "needsChapters": true }),
+            STEP_SECS,
+        )
+        .await
+        {
+            Ok(updated) => {
+                if let Some(ch) = updated["chapters"]
+                    .as_array()
+                    .and_then(|arr| arr.iter().find(|c| c["url"].as_str().is_some_and(|u| !u.is_empty())))
+                    .cloned()
+                {
+                    first_chapter = Some(ch);
+                    break;
+                }
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    let Some(first_chapter) = first_chapter else {
+        return match last_err {
+            Some(e) => probe_err(e, started),
+            None => SourceHealth::Fail {
+                kind: HealthKind::ExtBug,
+                detail: "Update returned no chapters".into(),
+            },
+        };
+    };
+    let pages = match call_with_timeout(
+        host,
+        exec,
+        "pages",
+        json!({ "source": source_id, "chapter": first_chapter }),
+        STEP_SECS,
+    )
+    .await
+    {
+        Ok(v) => v,
+        Err(e) => return probe_err(e, started),
+    };
+    let valid_pages = pages.as_array().is_some_and(|arr| {
+        arr.iter().any(|p| {
+            p["url"].as_str().is_some_and(|u| !u.is_empty())
+                || p["imageUrl"].as_str().is_some_and(|u| !u.is_empty())
+        })
+    });
+    if !valid_pages {
+        return SourceHealth::Fail {
+            kind: HealthKind::ExtBug,
+            detail: "Pages returned no image URLs".into(),
+        };
+    }
+    SourceHealth::Ok { ms: started.elapsed().as_millis() as u64 }
 }
 
 /// The languages to switch on for a new multi-language extension, given the Extensions screen's filter.
@@ -485,19 +914,22 @@ fn apply_loaded(
     }
 }
 
-async fn load(this: &WeakEntity<Registry>, host: &Arc<Host>, cx: &mut AsyncApp, pkg: String, jar: PathBuf) {
+async fn load(this: &WeakEntity<Registry>, host: &Arc<Host>, cx: &mut AsyncApp, pkg: String, jar: PathBuf) -> bool {
     let key = extensions::key_for(&jar);
     let version = extensions::version_of(&jar);
     let icon = extensions::icon_for(&jar);
     let origin = extensions::repo_for(&jar);
     let result = call(host, cx, "load", json!({ "jar": jar, "signingKey": key })).await;
+    let ok = result.is_ok();
     let _ = this.update(cx, |r, cx| {
         apply_loaded(r, pkg, version, key, icon, origin, result);
         r.sources.sort_by(|a, b| crate::chapter_num::natural_cmp(&a.name, &b.name));
         r.rebuild_icon_lookup();
         r.rebuild_update_count();
+        r.struct_gen = r.struct_gen.wrapping_add(1);
         cx.notify();
     });
+    ok
 }
 
 /// Human-readable display label for an extension or source language tag (case-insensitive).
@@ -521,8 +953,12 @@ pub fn lang_label(code: &str) -> String {
         "de" => "German".into(),
         "el" => "Greek".into(),
         "en" => "English".into(),
+        "en-gb" => "English (UK)".into(),
+        "en-us" => "English (US)".into(),
         "eo" => "Esperanto".into(),
         "es" => "Spanish".into(),
+        "es-es" => "Spanish (Spain)".into(),
+        "es-mx" => "Spanish (Mexico)".into(),
         "es-419" => "Spanish (Latin America)".into(),
         "et" => "Estonian".into(),
         "eu" => "Basque".into(),
@@ -564,6 +1000,7 @@ pub fn lang_label(code: &str) -> String {
         "pl" => "Polish".into(),
         "pt" => "Portuguese".into(),
         "pt-br" => "Portuguese (Brazil)".into(),
+        "pt-pt" => "Portuguese (Portugal)".into(),
         "ro" => "Romanian".into(),
         "ru" => "Russian".into(),
         "sh" => "Serbo-Croatian".into(),
@@ -584,7 +1021,10 @@ pub fn lang_label(code: &str) -> String {
         "uz" => "Uzbek".into(),
         "vi" => "Vietnamese".into(),
         "zh" | "zh-hans" => "Chinese (Simplified)".into(),
+        "zh-cn" => "Chinese (Simplified, CN)".into(),
+        "zh-hk" => "Chinese (Hong Kong)".into(),
         "zh-hant" => "Chinese (Traditional)".into(),
+        "zh-tw" => "Chinese (Traditional, TW)".into(),
         "local" => "Local".into(),
         "" => "Unknown".into(),
         _ => code.trim().to_ascii_uppercase(),
@@ -636,11 +1076,15 @@ mod tests {
             ready: false,
             busy: HashSet::new(),
             errors: Default::default(),
+            health: Default::default(),
+            testing: HashSet::new(),
             index: None,
+            update_candidates: vec![],
             update_count: 0,
+            struct_gen: 0,
             index_gen: 0,
             status: "".into(),
-            index_errors: vec![],
+            index_errors: HashMap::new(),
         };
         apply_loaded(&mut r, "bad.ext".into(), "1.0".into(), "bad-key".into(), Some("https://i/x.png".into()), Some("https://r/index.json".into()), Err("boom".into()));
         assert!(!r.installed.contains("bad.ext"));
@@ -695,11 +1139,15 @@ mod tests {
             ready: false,
             busy: HashSet::new(),
             errors: Default::default(),
+            health: Default::default(),
+            testing: HashSet::new(),
             index: None,
+            update_candidates: vec![],
             update_count: 0,
+            struct_gen: 0,
             index_gen: 0,
             status: "".into(),
-            index_errors: vec![],
+            index_errors: HashMap::new(),
         };
         assert!(!r.orphaned("missing"), "not orphaned before registry is ready");
         r.ready = true;
@@ -746,11 +1194,15 @@ mod tests {
             ready: true,
             busy: HashSet::new(),
             errors: Default::default(),
+            health: Default::default(),
+            testing: HashSet::new(),
             index: None,
+            update_candidates: vec![],
             update_count: 0,
+            struct_gen: 0,
             index_gen: 0,
             status: "".into(),
-            index_errors: vec![],
+            index_errors: HashMap::new(),
         };
         let base = r.source("primary").unwrap();
         assert!(base.installed);
@@ -761,5 +1213,96 @@ mod tests {
         assert_eq!(sec.id, "uninstalled");
         assert!(!sec.installed, "must not inherit primary installed=true");
         assert_eq!(sec.name, "Gone");
+    }
+
+    #[test]
+    fn classifies_source_probe_errors() {
+        assert_eq!(classify_source_error("Challenge required", true).0, HealthKind::Cloudflare);
+        assert_eq!(classify_source_error("HTTP error 503 cf-ray abc", false).0, HealthKind::Cloudflare);
+        assert_eq!(classify_source_error("Please open in WebView", false).0, HealthKind::WebViewJs);
+        assert_eq!(classify_source_error("app.cash.quickjs.QuickJsException: fail", false).0, HealthKind::WebViewJs);
+        assert_eq!(classify_source_error("java.lang.IllegalStateException: SocketException reset", false).0, HealthKind::Network);
+        assert_eq!(classify_source_error("java.lang.NoSuchMethodError: foo", false).0, HealthKind::ExtBug);
+        assert_eq!(classify_source_error("java.net.SocketTimeoutException: timed out", false).0, HealthKind::Network);
+        assert_eq!(classify_source_error("HTTP error 502", false).0, HealthKind::Network);
+    }
+
+    #[test]
+    fn icon_lookup_prefers_local_then_originating_repo() {
+        let (wv_tx, _wv_rx) = futures::channel::mpsc::unbounded();
+        let host = Host::dummy_for_test(wv_tx);
+        let mut local_dup = Ext::orphan("p.local", "L", "1", vec![], "https://remote/wrong.png".into());
+        local_dup.repo_url = "https://other/index.json".into();
+        let mut other_repo = Ext::orphan("p.repo", "R", "1", vec![], "https://other/icon.png".into());
+        other_repo.repo_url = "https://other/index.json".into();
+        let mut orig_repo = Ext::orphan("p.repo", "R", "1", vec![], "https://orig/icon.png".into());
+        orig_repo.repo_url = "https://orig/index.json".into();
+        let mut r = Registry {
+            host,
+            data_dir: PathBuf::new(),
+            sources: vec![],
+            installed: HashSet::new(),
+            versions: Default::default(),
+            origins: [("p.local".into(), "local".into()), ("p.repo".into(), "https://orig/index.json".into())].into(),
+            keys: Default::default(),
+            icons: [("p.local".into(), "https://local-icon/a.png".into())].into(),
+            icon_lookup: Default::default(),
+            local_probe: std::cell::Cell::new(None),
+            ready: true,
+            busy: HashSet::new(),
+            errors: Default::default(),
+            health: Default::default(),
+            testing: HashSet::new(),
+            index: Some(Arc::new(vec![local_dup, other_repo, orig_repo])),
+            update_candidates: vec![],
+            update_count: 0,
+            struct_gen: 0,
+            index_gen: 0,
+            status: "".into(),
+            index_errors: HashMap::new(),
+        };
+        r.rebuild_icon_lookup();
+        assert_eq!(r.icon_url("p.local"), Some("https://local-icon/a.png"));
+        assert_eq!(r.icon_url("p.repo"), Some("https://orig/icon.png"));
+    }
+
+    #[test]
+    fn local_has_items_skips_hidden_files() {
+        let dir = std::env::temp_dir().join(format!("nano-hidden-probe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(".nomedia"), "").unwrap();
+        std::fs::write(dir.join("desktop.ini"), "").unwrap();
+        let (wv_tx, _wv_rx) = futures::channel::mpsc::unbounded();
+        let host = Host::dummy_for_test(wv_tx);
+        let r = Registry {
+            host,
+            data_dir: PathBuf::new(),
+            sources: vec![],
+            installed: HashSet::new(),
+            versions: Default::default(),
+            origins: Default::default(),
+            keys: Default::default(),
+            icons: Default::default(),
+            icon_lookup: Default::default(),
+            local_probe: std::cell::Cell::new(None),
+            ready: true,
+            busy: HashSet::new(),
+            errors: Default::default(),
+            health: Default::default(),
+            testing: HashSet::new(),
+            index: None,
+            update_candidates: vec![],
+            update_count: 0,
+            struct_gen: 0,
+            index_gen: 0,
+            status: "".into(),
+            index_errors: HashMap::new(),
+        };
+        assert!(!r.local_has_items(&dir));
+        r.local_probe.set(None);
+        std::fs::write(dir.join("Manga.cbz"), "").unwrap();
+        assert!(r.local_has_items(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

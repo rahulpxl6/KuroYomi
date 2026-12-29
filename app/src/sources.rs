@@ -119,20 +119,6 @@ fn sources_prefs_sig(store: &Store) -> u64 {
 type LangGroupKey = (bool, bool, u8, String);
 type LangSourceItem = (String, String, String, bool);
 
-fn is_source_trusted(reg: &Registry, store: &Store, pkg: &str) -> bool {
-    if pkg == "local.source" {
-        return true;
-    }
-    if reg.errors.contains_key(pkg) {
-        return false;
-    }
-    let key = reg.keys.get(pkg).map(String::as_str).unwrap_or("");
-    if !key.is_empty() && store.repos().iter().any(|r| !r.key.is_empty() && r.key == key) {
-        return true;
-    }
-    store.prefs().trusted_extensions.iter().any(|t| t == pkg)
-}
-
 impl SourcesView {
     pub fn new(registry: Entity<Registry>, store: Entity<Store>, cache: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| TextInput::new("Filter sources…", cx));
@@ -466,13 +452,24 @@ impl SourcesView {
         let lang = crate::registry::lang_label(&s.lang);
         let subtitle = if lib_count > 0 { format!("{lang} · {lib_count} in library") } else { lang };
         let supports_latest = s.supports_latest;
-        let (healthy, trusted) = {
+        let (health, trusted) = {
             let reg = self.registry.read(cx);
             let st = self.store.read(cx);
-            (is_local || !reg.errors.contains_key(&s.pkg), is_source_trusted(reg, st, &s.pkg))
+            let h = if is_local {
+                crate::registry::SourceHealth::Ok { ms: 0 }
+            } else {
+                reg.source_health(&s.id, &s.pkg)
+            };
+            (h, crate::registry::is_source_trusted(reg, st, &s.pkg))
+        };
+        let health_tip: SharedString = if is_local {
+            "Built-in local library".into()
+        } else {
+            ui::health_tooltip(&health).into()
         };
         let r_row = crate::design::resolved();
         let row_solid = r_row.edge_style == crate::design::EdgeStyle::SolidFill;
+        let row_dense = r_row.families.extensions == crate::design::Variant::C;
         let row_hover_border = if r_row.edge_style == crate::design::EdgeStyle::PureWash {
             rgb(theme::line())
         } else {
@@ -480,8 +477,8 @@ impl SourcesView {
         };
         ui::extension_row_shell(false, &r_row)
             .id(key.clone())
-            .h(u(62.))
-            .py(u(8.))
+            .min_h(u(if row_dense { 44. } else { 62. }))
+            .py(u(if row_dense { 5. } else { 8. }))
             .px(u(12.))
             .flex()
             .items_center()
@@ -489,7 +486,7 @@ impl SourcesView {
             .cursor_pointer()
             .hover(move |st| {
                 let st = st.bg(rgb(theme::hover()));
-                if !row_solid {
+                if !row_solid && !row_dense {
                     st.border_color(row_hover_border)
                 } else {
                     st
@@ -510,7 +507,13 @@ impl SourcesView {
                             .items_center()
                             .gap(u(6.))
                             .min_w_0()
-                            .child(ui::health_dot(healthy))
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("{key}-dot")))
+                                    .flex_none()
+                                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(health_tip.clone())).into())
+                                    .child(ui::health_dot_state(&health)),
+                            )
                             .child(
                                 div()
                                     .id(SharedString::from(format!("{key}-name")))

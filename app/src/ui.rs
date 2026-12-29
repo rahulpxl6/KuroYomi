@@ -841,30 +841,88 @@ fn kpi_strip_with(r: &ResolvedDesign, cells: Vec<Div>) -> Div {
     div().w_full().flex().flex_wrap().gap(u(12.)).children(cells)
 }
 
-/// Compact `#20 D` extension / source card frame honoring `V1`–`V6` rim grammar.
+/// `#20` extension / source card or row frame honoring `families.extensions` (`Current`/`A`/`B`/`C`/`D`) and `V1`–`V6` rim grammar.
 pub fn extension_row_shell(has_update: bool, r: &ResolvedDesign) -> Div {
-    apply_surface_rim(
-        div()
-            .p(u(12.))
-            .rounded(u(r.radii.card))
-            .bg(if has_update {
-                theme::wash_rgba(theme::accent())
-            } else {
-                rgb(theme::surface())
-            }),
-        r,
-        r.radii.card,
-    )
+    let variant = r.families.extensions;
+    let bg = if has_update {
+        theme::wash_rgba(theme::accent())
+    } else if variant == Variant::C {
+        theme::with_alpha(theme::bg(), 0x00)
+    } else {
+        rgb(theme::surface())
+    };
+    match variant {
+        Variant::C => div()
+            .px(u(10.))
+            .py(u(5.))
+            .bg(bg)
+            .border_b_1()
+            .border_color(rgb(theme::rule())),
+        Variant::D => apply_surface_rim(
+            div()
+                .px(u(10.))
+                .py(u(6.))
+                .rounded(u(r.radii.btn))
+                .bg(bg),
+            r,
+            r.radii.btn,
+        ),
+        Variant::A => apply_surface_rim(
+            div()
+                .px(u(12.))
+                .py(u(10.))
+                .rounded(u(r.radii.card))
+                .bg(bg),
+            r,
+            r.radii.card,
+        ),
+        Variant::Current | Variant::B => apply_surface_rim(
+            div()
+                .p(u(12.))
+                .rounded(u(r.radii.card))
+                .bg(bg),
+            r,
+            r.radii.card,
+        ),
+    }
 }
 
-/// Tiny `6px` online/error health indicator dot (`#20 D`).
-pub fn health_dot(ok: bool) -> Div {
+/// Tiny `6px` health/latency indicator dot supporting `Unknown`, `Ok`, `Warn`, and `Fail` states.
+pub fn health_dot_state(health: &crate::registry::SourceHealth) -> Div {
     let r = design::resolved();
+    let color = match health {
+        crate::registry::SourceHealth::Unknown => theme::faint(),
+        crate::registry::SourceHealth::Ok { .. } => theme::success(),
+        crate::registry::SourceHealth::Warn { .. } => theme::warning(),
+        crate::registry::SourceHealth::Fail { .. } => theme::danger(),
+    };
     div()
         .flex_none()
         .size(u(6.))
         .rounded(u(r.radii.pill))
-        .bg(rgb(if ok { theme::success() } else { theme::danger() }))
+        .bg(rgb(color))
+}
+
+/// Human-readable tooltip explaining a source/extension health dot state.
+pub fn health_tooltip(health: &crate::registry::SourceHealth) -> String {
+    match health {
+        crate::registry::SourceHealth::Unknown => "Health not checked yet".into(),
+        crate::registry::SourceHealth::Ok { ms } => format!("OK · {ms} ms"),
+        crate::registry::SourceHealth::Warn { ms, kind, detail } => {
+            if detail.is_empty() {
+                format!("{} · {ms} ms", kind.pill_label())
+            } else {
+                format!("{} · {ms} ms — {detail}", kind.pill_label())
+            }
+        }
+        crate::registry::SourceHealth::Fail { kind, detail } => {
+            if detail.is_empty() {
+                kind.pill_label().into()
+            } else {
+                format!("{} — {detail}", kind.pill_label())
+            }
+        }
+    }
 }
 
 /// Structured `#21 D` tracker metric pill (`Status`, `48 / 120`, `8.5 / 10`).
@@ -2221,7 +2279,7 @@ mod tests {
         ]);
         let _ = pill("t-pill", "Continue", true);
         let _ = extension_row_shell(true, &def);
-        let _ = health_dot(true);
+        let _ = health_dot_state(&crate::registry::SourceHealth::Ok { ms: 42 });
         let _ = tracker_metric_cell("48 / 120", StatusTone::Accent);
         let _ = app_lock_card(&def);
 

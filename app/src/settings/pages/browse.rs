@@ -196,10 +196,19 @@ impl Settings {
             })))
             .when(cat_list.is_empty(), |d| d.child(div().text_size(u(12.5)).text_color(rgb(theme::faint())).child("No categories yet.")));
 
+        let ext_updates_banner = self.toggle_row(
+            "ext-update-banner-sw",
+            "Extension update banner",
+            "Show a dismissible notice when installed extensions have newer versions available.",
+            !prefs.ext_update_banner_off,
+            |p, v| p.ext_update_banner_off = !v,
+        );
+
         vec![
             section("Local source", "", one(self.tracked_row(schema::ids::BRW_LOCAL_DIR, local_source_row))),
             section("Extensions", "", many(vec![
                 self.tracked_row(schema::ids::BRW_EXT_MEM, heap),
+                self.tracked_row(schema::ids::BRW_EXT_UPDATES, ext_updates_banner),
                 self.tracked_row(schema::ids::BRW_TRUSTED, trusted_row),
             ])),
             section("Content filter (NSFW)", "Uses extension repository flags; unflagged sources are not hidden.", many(vec![

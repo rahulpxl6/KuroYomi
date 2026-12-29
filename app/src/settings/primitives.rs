@@ -114,6 +114,7 @@ pub(super) fn anchor_icon(anchor: &str) -> Option<&'static str> {
         // Browse
         ids::BRW_LOCAL_DIR => Some("icons/icon-folder.svg"),
         ids::BRW_EXT_MEM => Some("icons/archive.svg"),
+        ids::BRW_EXT_UPDATES => Some("icons/refresh.svg"),
         ids::BRW_TRUSTED => Some("icons/check.svg"),
         ids::BRW_NSFW => Some("icons/eye-off.svg"),
         ids::BRW_NSFW_CATS => Some("icons/bookmark.svg"),

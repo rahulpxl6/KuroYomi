@@ -1,18 +1,18 @@
 //! The Extensions screen: your repos, what's installed, then what the repos offer, filterable by name and language.
 
-use crate::u;
 use crate::covers::{Covers, Fetch, grid};
+use crate::design::Variant;
 use crate::extensions::{self, Ext};
 use crate::images::ImageCache;
 use crate::input::{InputEvent, TextInput};
-use crate::registry::Registry;
+use crate::registry::{Registry, SourceHealth};
 use crate::segmented::Segmented;
 use crate::store::Store;
-use crate::theme;
+use crate::{theme, u};
 use gpui::{
-    AnyElement, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ListAlignment, ListState,
-    ObjectFit, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage, Subscription,
-    Window, div, img, list, prelude::FluentBuilder, rgb,
+    AnyElement, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement,
+    ListAlignment, ListState, ObjectFit, ParentElement, Render, SharedString, StatefulInteractiveElement,
+    Styled, StyledImage, Subscription, Window, div, img, list, prelude::FluentBuilder, rgb,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -20,6 +20,10 @@ use std::sync::Arc;
 const PAD: f32 = crate::ui::PAGE_PAD;
 const GAP: f32 = 16.;
 const CARD_MIN: f32 = 300.;
+const LANG_COLLAPSED_COUNT: usize = 10;
+
+/// Emitted when the user clicks `Browse` on an installed extension row.
+pub struct BrowseSource(pub String);
 
 #[derive(Clone, Copy)]
 enum Section {
@@ -51,34 +55,40 @@ pub struct Catalog {
     icon_input: Entity<TextInput>,
     icons: Covers,
     list: ListState,
-    /// The list caches row heights, so re-measure after a zoom change.
+    /// Cached layout key so height re-measurement and scroll resets only run when needed.
     zoom_seen: f32,
+    variant_seen: Variant,
+    cols_seen: usize,
+    filter_key_seen: Option<(String, Option<String>, bool)>,
     items: Vec<Item>,
     installed: Vec<Ext>,
     available: Vec<Ext>,
     updates_open: bool,
     installed_open: bool,
     available_open: bool,
+    langs_expanded: bool,
     cols: usize,
     card_w: f32,
     lang: Option<String>,
     /// An extension's settings drawer, while open.
     settings: Option<(Entity<crate::ext_settings::ExtSettings>, Subscription)>,
-    nsfw: bool,
     data_gen: u64,
+    registry_struct_gen: u64,
+    store_sig: u64,
     index_key: Option<(usize, usize)>,
     index_len: usize,
     expanded: Vec<Ext>,
     known_pkgs: HashSet<String>,
     top_langs: Vec<String>,
     built_list: Option<(u64, String, Option<String>, bool)>,
-    moves: crate::sidebar::Reflow,
     local_scroll: gpui::ScrollHandle,
     repos_scroll: gpui::ScrollHandle,
     confirm_rm: Option<String>,
     confirm_task: Option<gpui::Task<()>>,
     _subs: Vec<Subscription>,
 }
+
+impl EventEmitter<BrowseSource> for Catalog {}
 
 fn repo_owner_avatar(url: &str) -> Option<String> {
     let trimmed = url.trim();
@@ -94,23 +104,136 @@ fn repo_owner_avatar(url: &str) -> Option<String> {
     Some(format!("https://github.com/{owner}.png?size=64"))
 }
 
-fn repo_tag(repos: &[extensions::Repo], key: &str) -> Option<String> {
-    if key.is_empty() {
+fn repo_tag(repos: &[extensions::Repo], repo_url: &str, key: &str) -> Option<String> {
+    let r = if !repo_url.is_empty() {
+        repos
+            .iter()
+            .find(|r| extensions::same_repo_url(&r.url, repo_url))
+            .or_else(|| (!key.is_empty()).then(|| repos.iter().find(|r| r.key.eq_ignore_ascii_case(key))).flatten())?
+    } else if !key.is_empty() {
+        repos.iter().find(|r| r.key.eq_ignore_ascii_case(key))?
+    } else {
         return None;
-    }
-    let r = repos.iter().find(|r| r.key == key)?;
+    };
     let raw = r.name.trim();
     let slug = if !raw.is_empty() {
         raw.split_whitespace().next().unwrap_or(raw).to_lowercase()
     } else {
-        r.url.split("://").nth(1).unwrap_or(&r.url).split('/').next().unwrap_or("").to_lowercase()
+        r.url
+            .split("://")
+            .nth(1)
+            .unwrap_or(&r.url)
+            .split('/')
+            .next()
+            .unwrap_or("")
+            .to_lowercase()
     };
     (!slug.is_empty()).then(|| format!("@{slug}"))
 }
 
+fn ext_row_height_estimate(variant: Variant) -> f32 {
+    match variant {
+        Variant::C => 39.,
+        Variant::D => 46.,
+        Variant::A => 72.,
+        Variant::B => 112.,
+        Variant::Current => 118.,
+    }
+}
+
+fn ext_row_gap(variant: Variant) -> f32 {
+    match variant {
+        Variant::C => 0.,
+        Variant::D => 4.,
+        Variant::A => 10.,
+        Variant::B | Variant::Current => GAP,
+    }
+}
+
+fn ext_grid_layout(variant: Variant, content_width: f32) -> (usize, f32) {
+    let logical_w = content_width / crate::zoom().max(0.1);
+    let inner = (logical_w - PAD * 2.).max(220.);
+    match variant {
+        Variant::C | Variant::D => (1, inner),
+        Variant::B => {
+            if inner >= 560. {
+                (2, ((inner - GAP) / 2.).max(240.))
+            } else {
+                (1, inner)
+            }
+        }
+        Variant::Current | Variant::A => grid(content_width, PAD, GAP, CARD_MIN),
+    }
+}
+
+fn format_langs(langs: &[String]) -> String {
+    if langs.is_empty() {
+        return String::new();
+    }
+    langs
+        .iter()
+        .map(|l| crate::registry::lang_label(l))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn pkg_nsfw_flags(reg: &Registry, store: &Store, e: &Ext) -> (bool, bool) {
+    let prefs = store.prefs();
+    let mut nsfw = e.nsfw;
+    let mut mixed = e.mixed;
+    for s in reg.sources.iter().filter(|s| s.pkg == e.pkg && e.site.as_deref().is_none_or(|n| extensions::site_of(&s.name) == n)) {
+        if prefs.nsfw_sources.iter().any(|id| id == &s.id) {
+            nsfw = true;
+        }
+        if prefs.mixed_sources.iter().any(|id| id == &s.id) {
+            mixed = true;
+        }
+    }
+    (nsfw, mixed)
+}
+
+fn primary_source_for_ext(reg: &Registry, store: &Store, e: &Ext) -> Option<String> {
+    let enabled = reg.enabled_languages(&e.pkg, store);
+    let matches_site = |s: &crate::registry::SourceInfo| {
+        s.pkg == e.pkg && e.site.as_deref().is_none_or(|n| extensions::site_of(&s.name) == n)
+    };
+    reg.sources
+        .iter()
+        .find(|s| matches_site(s) && enabled.iter().any(|l| l == &s.lang))
+        .or_else(|| reg.sources.iter().find(|s| matches_site(s)))
+        .map(|s| s.id.clone())
+}
+
+fn row_key(e: &Ext) -> String {
+    format!("{}-{}", e.pkg, e.site.as_deref().unwrap_or(""))
+}
+
+fn avail_key(e: &Ext) -> String {
+    format!("{}-{:08x}", row_key(e), crate::fnv(&e.repo_url) as u32)
+}
+
+fn update_count_unique(reg: &Registry, list: &[Ext]) -> usize {
+    let mut seen = HashSet::new();
+    list.iter()
+        .filter(|e| reg.is_update_for(e) && seen.insert(e.pkg.as_str()))
+        .count()
+}
+
+fn health_pill_for_state(health: &SourceHealth) -> Option<(String, crate::ui::StatusTone)> {
+    match health {
+        SourceHealth::Unknown => None,
+        SourceHealth::Ok { ms } => Some((format!("OK {ms}ms"), crate::ui::StatusTone::Ok)),
+        SourceHealth::Warn { kind, .. } => Some((kind.pill_label().to_string(), crate::ui::StatusTone::Warn)),
+        SourceHealth::Fail { kind, .. } => Some((kind.pill_label().to_string(), crate::ui::StatusTone::Danger)),
+    }
+}
+
 impl Catalog {
     pub fn new(registry: Entity<Registry>, store: Entity<Store>, cache: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
-        let repos = store.read(cx).repos().to_vec();
+        let (repos, store_sig) = {
+            let s = store.read(cx);
+            (s.repos().to_vec(), s.catalog_sig())
+        };
         registry.update(cx, |r, cx| r.refresh_index(repos, cx));
         let search = cx.new(|cx| TextInput::new("Search extensions…", cx));
         let repo_input = cx.new(|cx| {
@@ -123,14 +246,23 @@ impl Catalog {
             i.icon = false;
             i
         });
+        let registry_struct_gen = registry.read(cx).struct_gen();
         let subs = vec![
-            cx.observe(&registry, |this, _, cx| {
-                this.data_gen += 1;
+            cx.observe(&registry, |this, reg, cx| {
+                let sgen = reg.read(cx).struct_gen();
+                if sgen != this.registry_struct_gen {
+                    this.registry_struct_gen = sgen;
+                    this.data_gen += 1;
+                }
                 cx.notify();
             }),
-            cx.observe(&store, |this, _, cx| {
-                this.data_gen += 1;
-                cx.notify();
+            cx.observe(&store, |this, store, cx| {
+                let sig = store.read(cx).catalog_sig();
+                if sig != this.store_sig {
+                    this.store_sig = sig;
+                    this.data_gen += 1;
+                    cx.notify();
+                }
             }),
             cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify()),
             cx.observe(&search, |this, search, cx| {
@@ -146,6 +278,7 @@ impl Catalog {
                 }
             }),
         ];
+        let variant = crate::design::resolved().families.extensions;
         Catalog {
             local_scroll: Default::default(),
             repos_scroll: Default::default(),
@@ -164,6 +297,9 @@ impl Catalog {
             icon_input,
             icons: Covers::default(),
             zoom_seen: 0.,
+            variant_seen: variant,
+            cols_seen: 1,
+            filter_key_seen: None,
             list: ListState::new(0, ListAlignment::Top, u(600.)),
             items: vec![],
             installed: vec![],
@@ -171,19 +307,20 @@ impl Catalog {
             updates_open: true,
             installed_open: true,
             available_open: true,
+            langs_expanded: false,
             cols: 1,
             card_w: CARD_MIN,
             lang: None,
             settings: None,
-            nsfw: false,
             data_gen: 0,
+            registry_struct_gen,
+            store_sig,
             index_key: None,
             index_len: 0,
             expanded: vec![],
             known_pkgs: HashSet::new(),
             top_langs: vec![],
             built_list: None,
-            moves: Default::default(),
             _subs: subs,
         }
     }
@@ -215,7 +352,13 @@ impl Catalog {
     }
 
     fn pick_jar(&mut self, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Choose".into()) });
+        self.clear_confirm();
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Choose".into()),
+        });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = rx.await else { return };
             let Ok(tasks) = this.update(cx, |this, cx| {
@@ -228,7 +371,9 @@ impl Catalog {
                         (name, task)
                     })
                     .collect::<Vec<_>>()
-            }) else { return };
+            }) else {
+                return;
+            };
             let (names, tasks): (Vec<_>, Vec<_>) = tasks.into_iter().unzip();
             let results = futures::future::join_all(tasks).await;
             let _ = this.update(cx, |this, cx| {
@@ -263,18 +408,10 @@ impl Catalog {
         });
         // One icon can't fit several extensions
         let icon = if jars.len() == 1 { icon } else { String::new() };
-        let pkgs: Vec<String> = jars.iter().map(|l| l.pkg.clone()).collect();
-        self.store.update(cx, |s, cx| {
-            s.edit_prefs(cx, |p| {
-                for pkg in &pkgs {
-                    if !p.trusted_extensions.contains(pkg) {
-                        p.trusted_extensions.push(pkg.clone());
-                    }
-                }
-            });
-        });
+        let store = self.store.clone();
         for local in jars {
-            self.registry.update(cx, |r, cx| r.install_local(local, icon.clone(), cx));
+            self.registry
+                .update(cx, |r, cx| r.install_local(local, icon.clone(), store.clone(), cx));
         }
         cx.notify();
     }
@@ -289,7 +426,13 @@ impl Catalog {
             .local
             .iter()
             .map(|l| {
-                let mono = |t: String| div().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(theme::faint())).child(t);
+                let mono = |t: String| {
+                    div()
+                        .font_family(crate::fonts::mono())
+                        .text_size(u(12.))
+                        .text_color(rgb(theme::faint()))
+                        .child(t)
+                };
                 div()
                     .py(u(14.))
                     .flex()
@@ -300,7 +443,11 @@ impl Catalog {
                         div()
                             .size(u(44.))
                             .flex_none()
-                            .rounded(u(if crate::design::resolved().radius_scale == 0.0 { 0. } else { 11. * crate::design::resolved().radius_scale }))
+                            .rounded(u(if crate::design::resolved().radius_scale == 0.0 {
+                                0.
+                            } else {
+                                11. * crate::design::resolved().radius_scale
+                            }))
                             .bg(rgb(theme::bg()))
                             .flex()
                             .items_center()
@@ -338,13 +485,40 @@ impl Catalog {
                         .pb(u(12.))
                         .flex()
                         .items_center()
-                        .child(div().flex_1().min_w_0().truncate().text_size(u(17.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).child(if one { "Install from file".to_string() } else { format!("Install {} extensions", self.local.len()) }))
-                        .child(crate::ui::action_button_compact("local-close", "Close", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
-                            this.local.clear();
-                            cx.notify();
-                        }))),
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(u(17.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(theme::text()))
+                                .child(if one {
+                                    "Install from file".to_string()
+                                } else {
+                                    format!("Install {} extensions", self.local.len())
+                                }),
+                        )
+                        .child(
+                            crate::ui::action_button_compact("local-close", "Close", crate::ui::ButtonTone::Secondary)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.local.clear();
+                                    cx.notify();
+                                })),
+                        ),
                 )
-                .child(div().id("local-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.local_scroll).px(u(24.)).pb(u(24.)).children(rows).when(one, |d| d.child(div().py(u(14.)).child(self.icon_input.clone()))))
+                .child(
+                    div()
+                        .id("local-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.local_scroll)
+                        .px(u(24.))
+                        .pb(u(24.))
+                        .children(rows)
+                        .when(one, |d| d.child(div().py(u(14.)).child(self.icon_input.clone()))),
+                )
                 .child(crate::scrollbar("catalog-local", self.local_scroll.clone()))
                 .child(
                     div()
@@ -363,11 +537,25 @@ impl Catalog {
                                 .flex()
                                 .flex_wrap()
                                 .gap_3()
-                                .child(crate::ui::action_button_compact("local-install", "Install at your own risk", crate::ui::ButtonTone::DangerSolid).on_click(cx.listener(|this, _, _, cx| this.install_local(cx))))
-                                .child(crate::ui::action_button_compact("local-cancel", "Cancel", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
-                                    this.local.clear();
-                                    cx.notify();
-                                }))),
+                                .child(
+                                    crate::ui::action_button_compact(
+                                        "local-install",
+                                        "Install at your own risk",
+                                        crate::ui::ButtonTone::DangerSolid,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| this.install_local(cx))),
+                                )
+                                .child(
+                                    crate::ui::action_button_compact(
+                                        "local-cancel",
+                                        "Cancel",
+                                        crate::ui::ButtonTone::Secondary,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.local.clear();
+                                        cx.notify();
+                                    })),
+                                ),
                         ),
                 )
                 .into_any_element(),
@@ -382,195 +570,238 @@ impl Catalog {
     fn repos(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let repos = self.store.read(cx).repos().to_vec();
         let errors = self.registry.read(cx).index_errors.clone();
-        let rows: Vec<AnyElement> = repos.into_iter().map(|repo| {
-            let url = repo.url.clone();
-            let copy_url = repo.url.clone();
-            let error = errors.iter().find(|e| e.starts_with(&format!("{}: ", repo.name))).cloned();
-            let avatar_url = repo_owner_avatar(&repo.url);
-            let avatar_img = avatar_url
-                .as_deref()
-                .and_then(|u| self.icons.get(&self.cache, Some(Fetch::Icon), Some(u), |c: &mut Catalog| &mut c.icons, cx));
-            let avatar = div()
-                .size(u(32.))
-                .flex_none()
-                .rounded(u(crate::design::resolved().radii.pill))
-                .overflow_hidden()
-                .bg(rgb(theme::surface()))
-                .when(crate::design::resolved().edge_style != crate::design::EdgeStyle::SolidFill, |d| {
-                    d.border_1().border_color(crate::ui::control_border_color(&crate::design::resolved()))
-                })
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(u(12.))
-                .font_weight(FontWeight::BOLD)
-                .text_color(rgb(theme::muted()))
-                .map(|d| match avatar_img {
-                    Some(im) => d.child(img(im).size_full().object_fit(ObjectFit::Cover)),
-                    None => d.child(repo.name.chars().next().unwrap_or('?').to_uppercase().to_string()),
+        let rows: Vec<AnyElement> = repos
+            .into_iter()
+            .map(|repo| {
+                let url = repo.url.clone();
+                let copy_url = repo.url.clone();
+                let error = errors.get(&repo.url).cloned();
+                let avatar_url = repo_owner_avatar(&repo.url);
+                let avatar_img = avatar_url.as_deref().and_then(|u| {
+                    self.icons.get(&self.cache, Some(Fetch::Icon), Some(u), |c: &mut Catalog| &mut c.icons, cx)
                 });
-            let repo_url_text = repo.url.strip_suffix("/index.json").unwrap_or(&repo.url).to_string();
-            let repo_url_tip: SharedString = repo_url_text.clone().into();
-            let repo_name_tip: SharedString = repo.name.clone().into();
-            let err_tip: Option<SharedString> = error.as_ref().map(|e| e.clone().into());
-            div()
-                .py(u(10.))
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_3()
-                .border_b_1()
-                .border_color(rgb(theme::rule()))
-                .child(avatar)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(u(160.))
-                        .max_w_full()
-                        .flex()
-                        .flex_col()
-                        .gap(u(2.))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_baseline()
-                                .gap_3()
-                                .child(
-                                    div()
-                                        .id(SharedString::from(format!("repo-name-{url}")))
-                                        .min_w_0()
-                                        .max_w_full()
-                                        .truncate()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .tooltip(move |_, cx| cx.new(|_| crate::Tip(repo_name_tip.clone())).into())
-                                        .child(repo.name.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .id(SharedString::from(format!("repo-url-{url}")))
-                                        .min_w_0()
-                                        .max_w_full()
-                                        .truncate()
-                                        .font_family(crate::fonts::mono())
-                                        .text_size(u(12.))
-                                        .text_color(rgb(theme::faint()))
-                                        .tooltip(move |_, cx| cx.new(|_| crate::Tip(repo_url_tip.clone())).into())
-                                        .child(repo_url_text),
-                                ),
-                        )
-                        .child(div().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child(format!("signed by {}…", repo.key.chars().take(16).collect::<String>())))
-                        .children(error.map(|e| {
-                            let tip = err_tip.unwrap_or_default();
-                            div()
-                                .id(SharedString::from(format!("repo-err-{url}")))
-                                .text_size(u(13.))
-                                .text_color(rgb(theme::accent_text()))
-                                .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into())
-                                .child(e)
-                        })),
-                )
-                .child(crate::ui::action_button_compact(SharedString::from(format!("cp-repo-{url}")), "Copy URL", crate::ui::ButtonTone::Secondary).on_click(move |_, _, cx| {
-                    cx.write_clipboard(gpui::ClipboardKind::Standard, gpui::ClipboardItem::new_string(copy_url.clone()));
-                }))
-                .child({
-                    let armed = self.confirm_rm.as_deref() == Some(&format!("repo:{url}"));
-                    crate::ui::confirm_button_compact(
-                        SharedString::from(format!("rm-repo-{url}")),
-                        "Remove",
-                        "Confirm?",
-                        armed,
+                let avatar = div()
+                    .size(u(32.))
+                    .flex_none()
+                    .rounded(u(crate::design::resolved().radii.pill))
+                    .overflow_hidden()
+                    .bg(rgb(theme::surface()))
+                    .when(crate::design::resolved().edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                        d.border_1().border_color(crate::ui::control_border_color(&crate::design::resolved()))
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(u(12.))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(theme::muted()))
+                    .map(|d| match avatar_img {
+                        Some(im) => d.child(img(im).size_full().object_fit(ObjectFit::Cover)),
+                        None => d.child(repo.name.chars().next().unwrap_or('?').to_uppercase().to_string()),
+                    });
+                let repo_url_text = repo.url.strip_suffix("/index.json").unwrap_or(&repo.url).to_string();
+                let repo_url_tip: SharedString = repo_url_text.clone().into();
+                let repo_name_tip: SharedString = repo.name.clone().into();
+                let err_tip: Option<SharedString> = error.as_ref().map(|e| e.clone().into());
+                div()
+                    .py(u(10.))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_3()
+                    .border_b_1()
+                    .border_color(rgb(theme::rule()))
+                    .child(avatar)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(u(160.))
+                            .max_w_full()
+                            .flex()
+                            .flex_col()
+                            .gap(u(2.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_baseline()
+                                    .gap_3()
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!("repo-name-{url}")))
+                                            .min_w_0()
+                                            .max_w_full()
+                                            .truncate()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .tooltip(move |_, cx| cx.new(|_| crate::Tip(repo_name_tip.clone())).into())
+                                            .child(repo.name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!("repo-url-{url}")))
+                                            .min_w_0()
+                                            .max_w_full()
+                                            .truncate()
+                                            .font_family(crate::fonts::mono())
+                                            .text_size(u(12.))
+                                            .text_color(rgb(theme::faint()))
+                                            .tooltip(move |_, cx| cx.new(|_| crate::Tip(repo_url_tip.clone())).into())
+                                            .child(repo_url_text),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .font_family(crate::fonts::mono())
+                                    .text_size(u(11.))
+                                    .text_color(rgb(theme::faint()))
+                                    .child(format!("signed by {}…", repo.key.chars().take(16).collect::<String>())),
+                            )
+                            .children(error.map(|e| {
+                                let tip = err_tip.unwrap_or_default();
+                                div()
+                                    .id(SharedString::from(format!("repo-err-{url}")))
+                                    .text_size(u(13.))
+                                    .text_color(rgb(theme::accent_text()))
+                                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into())
+                                    .child(e)
+                            })),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let key = format!("repo:{url}");
-                        if this.confirm_rm.as_deref() != Some(key.as_str()) {
-                            this.arm_confirm(key, cx);
-                            return;
-                        }
-                        this.clear_confirm();
-                        let url = url.clone();
-                        this.store.update(cx, |s, cx| s.remove_repo(&url, cx));
-                        this.refresh(cx);
-                    }))
-                })
-                .into_any_element()
-        }).collect();
+                    .child(
+                        crate::ui::action_button_compact(
+                            SharedString::from(format!("cp-repo-{url}")),
+                            "Copy URL",
+                            crate::ui::ButtonTone::Secondary,
+                        )
+                        .on_click(move |_, _, cx| {
+                            cx.write_clipboard(
+                                gpui::ClipboardKind::Standard,
+                                gpui::ClipboardItem::new_string(copy_url.clone()),
+                            );
+                        }),
+                    )
+                    .child({
+                        let armed = self.confirm_rm.as_deref() == Some(&format!("repo:{url}"));
+                        crate::ui::confirm_button_compact(
+                            SharedString::from(format!("rm-repo-{url}")),
+                            "Remove",
+                            "Confirm?",
+                            armed,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let key = format!("repo:{url}");
+                            if this.confirm_rm.as_deref() != Some(key.as_str()) {
+                                this.arm_confirm(key, cx);
+                                return;
+                            }
+                            this.clear_confirm();
+                            let url = url.clone();
+                            this.store.update(cx, |s, cx| s.remove_repo(&url, cx));
+                            this.refresh(cx);
+                        }))
+                    })
+                    .into_any_element()
+            })
+            .collect();
         let trusted: Vec<String> = self.store.read(cx).prefs().trusted_extensions.clone();
         let installed_set = self.registry.read(cx).installed.clone();
-        let trusted_rows: Vec<AnyElement> = trusted.into_iter().map(|pkg| {
-            let is_inst = installed_set.contains(&pkg);
-            let pkg_rev = pkg.clone();
-            let pkg_un = pkg.clone();
-            let rev_key = format!("trust:{pkg}");
-            let rev_armed = self.confirm_rm.as_deref() == Some(rev_key.as_str());
-            let un_key = format!("trust-un:{pkg}");
-            let un_armed = self.confirm_rm.as_deref() == Some(un_key.as_str());
-            let pkg_tip: SharedString = pkg.clone().into();
-            div()
-                .py(u(8.))
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(u(10.))
-                .border_b_1()
-                .border_color(rgb(theme::rule()))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(u(160.))
-                        .max_w_full()
-                        .flex()
-                        .flex_col()
-                        .gap(u(2.))
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("trust-pkg-{pkg}")))
-                                .truncate()
-                                .font_family(crate::fonts::mono())
-                                .text_size(u(12.))
-                                .text_color(rgb(theme::text()))
-                                .tooltip(move |_, cx| cx.new(|_| crate::Tip(pkg_tip.clone())).into())
-                                .child(pkg.clone()),
+        let trusted_rows: Vec<AnyElement> = trusted
+            .into_iter()
+            .map(|pkg| {
+                let is_inst = installed_set.contains(&pkg);
+                let pkg_rev = pkg.clone();
+                let pkg_un = pkg.clone();
+                let rev_key = format!("trust:{pkg}");
+                let rev_armed = self.confirm_rm.as_deref() == Some(rev_key.as_str());
+                let un_key = format!("trust-un:{pkg}");
+                let un_armed = self.confirm_rm.as_deref() == Some(un_key.as_str());
+                let pkg_tip: SharedString = pkg.clone().into();
+                div()
+                    .py(u(8.))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(u(10.))
+                    .border_b_1()
+                    .border_color(rgb(theme::rule()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(u(160.))
+                            .max_w_full()
+                            .flex()
+                            .flex_col()
+                            .gap(u(2.))
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("trust-pkg-{pkg}")))
+                                    .truncate()
+                                    .font_family(crate::fonts::mono())
+                                    .text_size(u(12.))
+                                    .text_color(rgb(theme::text()))
+                                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(pkg_tip.clone())).into())
+                                    .child(pkg.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(u(11.))
+                                    .text_color(rgb(theme::faint()))
+                                    .child(if is_inst {
+                                        "Installed from file"
+                                    } else {
+                                        "Not currently installed"
+                                    }),
+                            ),
+                    )
+                    .child(
+                        crate::ui::confirm_button_compact(
+                            SharedString::from(format!("rev-trust-{pkg}")),
+                            "Revoke",
+                            "Confirm?",
+                            rev_armed,
                         )
-                        .child(div().text_size(u(11.)).text_color(rgb(theme::faint())).child(if is_inst { "Installed from file" } else { "Not currently installed" })),
-                )
-                .child(crate::ui::confirm_button_compact(
-                    SharedString::from(format!("rev-trust-{pkg}")),
-                    "Revoke",
-                    "Confirm?",
-                    rev_armed,
-                ).on_click(cx.listener(move |this, _, _, cx| {
-                    let key = format!("trust:{pkg_rev}");
-                    if this.confirm_rm.as_deref() != Some(key.as_str()) {
-                        this.arm_confirm(key, cx);
-                        return;
-                    }
-                    this.clear_confirm();
-                    let target = pkg_rev.clone();
-                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.trusted_extensions.retain(|x| x != &target)));
-                    cx.notify();
-                })))
-                .when(is_inst, |d| {
-                    d.child(crate::ui::confirm_button_compact(
-                        SharedString::from(format!("rev-un-{pkg}")),
-                        "Revoke & uninstall",
-                        "Confirm?",
-                        un_armed,
-                    ).on_click(cx.listener(move |this, _, _, cx| {
-                        let key = format!("trust-un:{pkg_un}");
-                        if this.confirm_rm.as_deref() != Some(key.as_str()) {
-                            this.arm_confirm(key, cx);
-                            return;
-                        }
-                        this.clear_confirm();
-                        let target = pkg_un.clone();
-                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.trusted_extensions.retain(|x| x != &target)));
-                        this.registry.update(cx, |r, cx| r.uninstall(&target, cx));
-                        cx.notify();
-                    })))
-                })
-                .into_any_element()
-        }).collect();
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let key = format!("trust:{pkg_rev}");
+                            if this.confirm_rm.as_deref() != Some(key.as_str()) {
+                                this.arm_confirm(key, cx);
+                                return;
+                            }
+                            this.clear_confirm();
+                            let target = pkg_rev.clone();
+                            this.store
+                                .update(cx, |s, cx| s.edit_prefs(cx, |p| p.trusted_extensions.retain(|x| x != &target)));
+                            cx.notify();
+                        })),
+                    )
+                    .when(is_inst, |d| {
+                        d.child(
+                            crate::ui::confirm_button_compact(
+                                SharedString::from(format!("rev-un-{pkg}")),
+                                "Revoke & uninstall",
+                                "Confirm?",
+                                un_armed,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let key = format!("trust-un:{pkg_un}");
+                                if this.confirm_rm.as_deref() != Some(key.as_str()) {
+                                    this.arm_confirm(key, cx);
+                                    return;
+                                }
+                                this.clear_confirm();
+                                let target = pkg_un.clone();
+                                this.store.update(cx, |s, cx| {
+                                    s.edit_prefs(cx, |p| {
+                                        p.trusted_extensions.retain(|x| x != &target);
+                                        p.pinned.retain(|x| x != &target);
+                                    })
+                                });
+                                this.registry.update(cx, |r, cx| r.uninstall(&target, cx));
+                                cx.notify();
+                            })),
+                        )
+                    })
+                    .into_any_element()
+            })
+            .collect();
         div()
             .w_full()
             .px(u(PAD))
@@ -588,20 +819,47 @@ impl Catalog {
                     .child(if self.adding {
                         crate::ui::action_button("add-repo", "Adding…", crate::ui::ButtonTone::Secondary).opacity(0.6)
                     } else {
-                        crate::ui::action_button("add-repo", "Add repo", crate::ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| this.add_repo(cx)))
+                        crate::ui::action_button("add-repo", "Add repo", crate::ui::ButtonTone::Primary)
+                            .on_click(cx.listener(|this, _, _, cx| this.add_repo(cx)))
                     })
-                    .child(crate::ui::action_button("pick-jar", "Install from file…", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.pick_jar(cx)))),
+                    .child(
+                        crate::ui::action_button("pick-jar", "Install from file…", crate::ui::ButtonTone::Secondary)
+                            .on_click(cx.listener(|this, _, _, cx| this.pick_jar(cx))),
+                    ),
             )
-            .child(div().pt(u(8.)).text_size(u(13.)).text_color(rgb(if self.repo_error.is_some() || crate::net::is_insecure_remote_http(&self.repo_input.read(cx).text) { theme::accent_text() } else { theme::faint() })).child(
-                self.repo_error.clone().unwrap_or_else(|| {
-                    if crate::net::is_insecure_remote_http(&self.repo_input.read(cx).text) {
-                        "Extension repositories require https:// (plain http:// is blocked for security).".into()
-                    } else {
-                        format!("The same repo addresses Mihon uses. {} only installs extensions signed with the key a repo had when you added it.", crate::ui::APP_NAME)
-                    }
-                }),
-            ))
-            .child(div().mt(u(20.)).flex().flex_col().border_t_1().border_color(rgb(theme::rule())).children(rows))
+            .child(
+                div()
+                    .pt(u(8.))
+                    .text_size(u(13.))
+                    .text_color(rgb(
+                        if self.repo_error.is_some()
+                            || crate::net::is_insecure_remote_http(&self.repo_input.read(cx).text)
+                        {
+                            theme::accent_text()
+                        } else {
+                            theme::faint()
+                        },
+                    ))
+                    .child(self.repo_error.clone().unwrap_or_else(|| {
+                        if crate::net::is_insecure_remote_http(&self.repo_input.read(cx).text) {
+                            "Extension repositories require https:// (plain http:// is blocked for security).".into()
+                        } else {
+                            format!(
+                                "The same repo addresses Mihon uses. {} only installs extensions signed with the key a repo had when you added it.",
+                                crate::ui::APP_NAME
+                            )
+                        }
+                    })),
+            )
+            .child(
+                div()
+                    .mt(u(20.))
+                    .flex()
+                    .flex_col()
+                    .border_t_1()
+                    .border_color(rgb(theme::rule()))
+                    .children(rows),
+            )
             .when(!trusted_rows.is_empty(), |d| {
                 d.child(
                     div()
@@ -609,15 +867,32 @@ impl Catalog {
                         .flex()
                         .flex_col()
                         .gap(u(8.))
-                        .child(div().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child("TRUSTED UNKNOWN EXTENSIONS"))
-                        .child(div().text_size(u(12.5)).text_color(rgb(theme::muted())).child("Sideloaded extension jars installed outside an added repo. Revoking removes trust from future audits."))
-                        .child(div().flex().flex_col().border_t_1().border_color(rgb(theme::rule())).children(trusted_rows)),
+                        .child(
+                            div()
+                                .font_family(crate::fonts::mono())
+                                .text_size(u(11.))
+                                .text_color(rgb(theme::faint()))
+                                .child("TRUSTED UNKNOWN EXTENSIONS"),
+                        )
+                        .child(
+                            div()
+                                .text_size(u(12.5))
+                                .text_color(rgb(theme::muted()))
+                                .child("Sideloaded extension jars installed outside an added repo. Revoking removes trust from future audits."),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .border_t_1()
+                                .border_color(rgb(theme::rule()))
+                                .children(trusted_rows),
+                        ),
                 )
             })
             .into_any_element()
     }
 
-    /// Every language the extension offers has its own settings, enabled ones first.
     fn arm_confirm(&mut self, key: String, cx: &mut Context<Self>) {
         self.confirm_rm = Some(key.clone());
         self.confirm_task = Some(cx.spawn(async move |this, cx| {
@@ -638,6 +913,11 @@ impl Catalog {
             view.update(cx, |v, cx| v.close_with_flush(cx));
             return true;
         }
+        if !self.local.is_empty() {
+            self.local.clear();
+            cx.notify();
+            return true;
+        }
         false
     }
 
@@ -646,10 +926,17 @@ impl Catalog {
         self.confirm_task = None;
     }
 
+    /// Every language the extension offers has its own settings, enabled ones first.
     fn open_settings(&mut self, pkg: &str, site: Option<&str>, cx: &mut Context<Self>) {
+        self.clear_confirm();
         let registry = self.registry.read(cx);
         let enabled = registry.enabled_languages(pkg, self.store.read(cx));
-        let mut infos: Vec<_> = registry.sources.iter().filter(|s| s.pkg == pkg && site.is_none_or(|n| extensions::site_of(&s.name) == n)).cloned().collect();
+        let mut infos: Vec<_> = registry
+            .sources
+            .iter()
+            .filter(|s| s.pkg == pkg && site.is_none_or(|n| extensions::site_of(&s.name) == n))
+            .cloned()
+            .collect();
         infos.sort_by(|a, b| {
             (!enabled.contains(&a.lang))
                 .cmp(&(!enabled.contains(&b.lang)))
@@ -673,8 +960,14 @@ impl Catalog {
     fn add(&mut self, e: &Ext, cx: &mut Context<Self>) {
         let installed = self.registry.read(cx).installed.contains(&e.pkg);
         if let Some(site) = &e.site {
-            let mut on = if installed { self.store.read(cx).sites(&e.pkg).cloned().unwrap_or_else(|| e.sites.clone()) } else { vec![] };
-            on.push(site.clone());
+            let mut on = if installed {
+                self.store.read(cx).sites(&e.pkg).cloned().unwrap_or_else(|| e.sites.clone())
+            } else {
+                vec![]
+            };
+            if !on.contains(site) {
+                on.push(site.clone());
+            }
             self.store.update(cx, |s, cx| s.set_sites(&e.pkg, on, cx));
         }
         if !installed {
@@ -692,21 +985,35 @@ impl Catalog {
                 return;
             }
         }
-        self.registry.update(cx, |r, cx| r.uninstall(&e.pkg, cx));
+        let pkg = e.pkg.clone();
+        self.store.update(cx, |s, cx| {
+            s.edit_prefs(cx, |p| {
+                p.pinned.retain(|x| x != &pkg);
+                p.trusted_extensions.retain(|x| x != &pkg);
+            });
+        });
+        self.registry.update(cx, |r, cx| r.uninstall(&pkg, cx));
     }
 
     fn icon(&mut self, e: &Ext, size: f32, cx: &mut Context<Self>) -> AnyElement {
         let url = Some(e.icon_url.as_str()).filter(|u| !u.is_empty());
-        let image = self.icons.get(&self.cache, Some(Fetch::Icon), url, |c: &mut Catalog| &mut c.icons, cx);
+        let image = self
+            .icons
+            .get(&self.cache, Some(Fetch::Icon), url, |c: &mut Catalog| &mut c.icons, cx);
         div()
             .size(u(size))
             .flex_none()
-            .rounded(u(if crate::design::resolved().radius_scale == 0.0 { 0. } else { (size / 4.) * crate::design::resolved().radius_scale }))
+            .rounded(u(if crate::design::resolved().radius_scale == 0.0 {
+                0.
+            } else {
+                (size / 4.) * crate::design::resolved().radius_scale
+            }))
             .overflow_hidden()
             .bg(rgb(theme::surface()))
             .flex()
             .items_center()
             .justify_center()
+            .text_size(u((size * 0.44).max(10.)))
             .font_weight(FontWeight::BOLD)
             .text_color(rgb(theme::muted()))
             .map(|d| match image {
@@ -721,12 +1028,14 @@ impl Catalog {
         let mut seen = HashSet::new();
         let (mut todo, mut running) = (vec![], 0);
         for e in &self.installed {
-            let have = registry.versions.get(&e.pkg).map_or(e.version.as_str(), |v| v.as_str());
-            let origin = registry.origins.get(&e.pkg).map(String::as_str);
-            if !e.is_update_over_from(have, origin) || !seen.insert(e.pkg.as_str()) {
+            if !registry.is_update_for(e) || !seen.insert(e.pkg.as_str()) {
                 continue;
             }
-            if registry.busy.contains(&e.pkg) { running += 1 } else { todo.push(e.clone()) }
+            if registry.busy.contains(&e.pkg) {
+                running += 1;
+            } else {
+                todo.push(e.clone());
+            }
         }
         (todo, running)
     }
@@ -735,223 +1044,624 @@ impl Catalog {
         let (todo, running) = self.updates(cx);
         if !todo.is_empty() {
             Some(
-                crate::ui::action_button_compact("update-all", format!("Update all ({})", todo.len()), crate::ui::ButtonTone::Primary)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let (todo, _) = this.updates(cx);
-                        this.registry.update(cx, |r, cx| {
-                            for e in todo {
+                crate::ui::action_button_compact(
+                    "update-all",
+                    format!("Update all ({})", todo.len()),
+                    crate::ui::ButtonTone::Primary,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let (todo, _) = this.updates(cx);
+                    this.registry.update(cx, |r, cx| {
+                        for e in todo {
+                            if r.is_update_for(&e) {
                                 r.install(e, cx);
                             }
-                        });
-                    }))
-                    .into_any_element(),
+                        }
+                    });
+                }))
+                .into_any_element(),
             )
         } else if running > 0 {
-            Some(crate::ui::action_button_compact("update-all", "Updating…", crate::ui::ButtonTone::Secondary).opacity(0.6).into_any_element())
+            Some(
+                crate::ui::action_button_compact("update-all", "Updating…", crate::ui::ButtonTone::Secondary)
+                    .opacity(0.6)
+                    .into_any_element(),
+            )
         } else {
             None
         }
     }
 
-    fn installed_card(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
-        let e = self.installed[i].clone();
-        let icon = self.icon(&e, 40., cx);
-        let registry = self.registry.read(cx);
-        let langs = registry.languages(&e.pkg);
-        let multi = langs.len() > 1;
+    fn installed_card(&mut self, i: usize, sec: &'static str, cx: &mut Context<Self>) -> AnyElement {
         let r = crate::design::resolved();
-        let error = registry.errors.get(&e.pkg).map(|err| format!("Couldn't load: {}", err.lines().next().unwrap_or(err)));
-        let healthy = error.is_none();
-        let have = registry.versions.get(&e.pkg).cloned().unwrap_or_else(|| e.version.clone());
-        let origin = registry.origins.get(&e.pkg).map(String::as_str);
-        let has_update = e.is_update_over_from(&have, origin);
-        let trusted = !e.key.is_empty() && self.store.read(cx).repos().iter().any(|repo| !repo.key.is_empty() && repo.key == e.key);
+        let variant = r.families.extensions;
+        let e = self.installed[i].clone();
+        let icon_sz = match variant {
+            Variant::C => 20.,
+            Variant::D => 26.,
+            Variant::A => 32.,
+            Variant::B | Variant::Current => 40.,
+        };
+        let icon = self.icon(&e, icon_sz, cx);
+        let rk = row_key(&e);
+        let id_prefix = format!("{sec}-{rk}");
+        let (
+            multi,
+            error,
+            health,
+            testing,
+            has_update,
+            have,
+            busy,
+            trusted,
+            has_sources,
+            primary_source,
+            nsfw_flag,
+            mixed_flag,
+        ) = {
+            let registry = self.registry.read(cx);
+            let store = self.store.read(cx);
+            let langs = registry.languages(&e.pkg);
+            let multi = langs.len() > 1;
+            let error = registry
+                .errors
+                .get(&e.pkg)
+                .map(|err| format!("Couldn't load: {}", err.lines().next().unwrap_or(err)));
+            let health = registry.pkg_health(&e.pkg, e.site.as_deref());
+            let testing = registry.pkg_is_testing(&e.pkg, e.site.as_deref());
+            let has_update = registry.is_update_for(&e);
+            let have = registry.versions.get(&e.pkg).cloned().unwrap_or_else(|| e.version.clone());
+            let busy = registry.busy.contains(&e.pkg);
+            let trusted = crate::registry::is_source_trusted(registry, store, &e.pkg);
+            let has_sources = registry.sources.iter().any(|s| s.pkg == e.pkg);
+            let primary_source = primary_source_for_ext(registry, store, &e);
+            let (nsfw_flag, mixed_flag) = pkg_nsfw_flags(registry, store, &e);
+            (
+                multi,
+                error,
+                health,
+                testing,
+                has_update,
+                have,
+                busy,
+                trusted,
+                has_sources,
+                primary_source,
+                nsfw_flag,
+                mixed_flag,
+            )
+        };
+        let health_tip: SharedString = crate::ui::health_tooltip(&health).into();
+        let health_pill = health_pill_for_state(&health);
+        let store_tag = repo_tag(self.store.read(cx).repos(), &e.repo_url, &e.key);
+        let ver_text = if have.is_empty() {
+            if has_update {
+                format!("→ {}", e.version)
+            } else {
+                "unknown version".to_string()
+            }
+        } else if has_update {
+            format!("v{have} → {}", e.version)
+        } else {
+            format!("v{have}")
+        };
+        let lang_display = if multi {
+            "Multi".to_string()
+        } else {
+            format_langs(&e.langs)
+        };
+        let first_lang_filter = (!multi).then(|| e.langs.first().cloned()).flatten();
+        let meta = match (&store_tag, lang_display.is_empty()) {
+            (Some(t), false) => format!("{lang_display} · {ver_text} {t}"),
+            (Some(t), true) => format!("{ver_text} {t}"),
+            (None, false) => format!("{lang_display} · {ver_text}"),
+            (None, true) => ver_text.clone(),
+        };
+
         let update = has_update.then(|| {
-            let id = SharedString::from(format!("up-{}", row_key(&e)));
-            if registry.busy.contains(&e.pkg) {
+            let id = SharedString::from(format!("{id_prefix}-up"));
+            if busy {
                 crate::ui::action_button_compact(id, "Updating…", crate::ui::ButtonTone::Secondary).opacity(0.6)
             } else {
                 let ext = e.clone();
-                crate::ui::action_button_compact(id, "Update", crate::ui::ButtonTone::Primary).on_click(cx.listener(move |this, _, _, cx| this.registry.update(cx, |r, cx| r.install(ext.clone(), cx))))
+                let tone = if variant == Variant::Current {
+                    crate::ui::ButtonTone::Secondary
+                } else {
+                    crate::ui::ButtonTone::Primary
+                };
+                crate::ui::action_button_compact(id, "Update", tone)
+                    .on_click(cx.listener(move |this, _, _, cx| this.registry.update(cx, |r, cx| r.install(ext.clone(), cx))))
+            }
+        });
+        let browse_btn = primary_source.clone().map(|sid| {
+            let id = SharedString::from(format!("{id_prefix}-browse"));
+            crate::ui::action_button_compact(id, "Browse", crate::ui::ButtonTone::Secondary)
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(BrowseSource(sid.clone()))))
+        });
+        let test_btn = primary_source.clone().map(|sid| {
+            let id = SharedString::from(format!("{id_prefix}-test"));
+            if testing {
+                crate::ui::action_button_compact(id, "Testing…", crate::ui::ButtonTone::Secondary).opacity(0.6)
+            } else {
+                crate::ui::action_button_compact(id, "Test", crate::ui::ButtonTone::Secondary)
+                    .tooltip(|_, cx| cx.new(|_| crate::Tip("Test filters → popular → update → pages".into())).into())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.registry.update(cx, |r, cx| r.test_source(sid.clone(), cx));
+                    }))
             }
         });
         let (pkg_settings, site_settings) = (e.pkg.clone(), e.site.clone());
-        let settings = (!registry.sources.iter().all(|s| s.pkg != e.pkg)).then(|| {
-            crate::ui::action_button_compact(SharedString::from(format!("set-{}", row_key(&e))), "Settings", crate::ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| this.open_settings(&pkg_settings, site_settings.as_deref(), cx)))
+        let settings = has_sources.then(|| {
+            let label = if matches!(variant, Variant::C | Variant::D) { "Opts" } else { "Settings" };
+            crate::ui::action_button_compact(
+                SharedString::from(format!("{id_prefix}-set")),
+                label,
+                crate::ui::ButtonTone::Secondary,
+            )
+            .tooltip(|_, cx| cx.new(|_| crate::Tip("Extension settings".into())).into())
+            .on_click(cx.listener(move |this, _, _, cx| this.open_settings(&pkg_settings, site_settings.as_deref(), cx)))
         });
         let pinned = self.store.read(cx).prefs().pinned.contains(&e.pkg);
         let pkg_pin = e.pkg.clone();
         let pin = div()
-            .id(SharedString::from(format!("pin-{}", row_key(&e))))
+            .id(SharedString::from(format!("{id_prefix}-pin")))
             .flex_none()
-            .size(u(26.))
-            .rounded(u(crate::ui::button_radius(&r, 26.)))
+            .size(u(24.))
+            .rounded(u(crate::ui::button_radius(&r, 24.)))
             .flex()
             .items_center()
             .justify_center()
             .cursor_pointer()
             .hover(|s| s.bg(rgb(theme::hover())))
-            .child(gpui::svg().path("icons/pin.svg").size(u(14.)).text_color(rgb(if pinned { theme::accent() } else { theme::faint() })))
+            .child(
+                gpui::svg()
+                    .path("icons/pin.svg")
+                    .size(u(13.))
+                    .text_color(rgb(if pinned { theme::accent() } else { theme::faint() })),
+            )
             .tooltip(move |_, cx| cx.new(|_| crate::Tip(if pinned { "Unpin" } else { "Pin to top" }.into())).into())
-            .on_click(cx.listener(move |this, _, _, cx| this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.toggle_pin(&pkg_pin)))));
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.toggle_pin(&pkg_pin)))
+            }));
         let row = e.clone();
-        let store_tag = repo_tag(self.store.read(cx).repos(), &e.key);
-        let meta = {
-            let base = if multi { format!("multi · v{have}") } else { format!("{} · v{have}", e.langs.join(" ")) };
-            match store_tag {
-                Some(t) => format!("{base} {t}"),
-                None => base,
-            }
-        };
-        let rk = row_key(&e);
-        let armed = self.confirm_rm.as_deref() == Some(&format!("ext:{rk}"));
-        let remove = crate::ui::confirm_button_compact(SharedString::from(format!("rm-{rk}")), "Remove", "Confirm?", armed).on_click(cx.listener(move |this, _, _, cx| {
-            let key = format!("ext:{rk}");
-            if this.confirm_rm.as_deref() != Some(key.as_str()) {
-                this.arm_confirm(key, cx);
+        let arm_key = format!("ext:{id_prefix}");
+        let armed = self.confirm_rm.as_deref() == Some(arm_key.as_str());
+        let remove = crate::ui::confirm_button_compact(
+            SharedString::from(format!("{id_prefix}-rm")),
+            "Remove",
+            "Confirm?",
+            armed,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if this.confirm_rm.as_deref() != Some(arm_key.as_str()) {
+                this.arm_confirm(arm_key.clone(), cx);
                 return;
             }
             this.clear_confirm();
             this.remove(&row, cx);
         }));
-        crate::ui::extension_row_shell(has_update, &r)
-            .w(u(self.card_w))
-            .max_w_full()
-            .flex()
-            .flex_col()
-            .gap(u(10.))
-            .child(
-                div()
+
+        let name_tip: SharedString = e.name.clone().into();
+        let dot_el = div()
+            .id(SharedString::from(format!("{id_prefix}-dot")))
+            .flex_none()
+            .tooltip(move |_, cx| cx.new(|_| crate::Tip(health_tip.clone())).into())
+            .child(crate::ui::health_dot_state(&health));
+        let health_pill_el = health_pill.map(|(txt, tone)| {
+            let tip: SharedString = crate::ui::health_tooltip(&health).into();
+            div()
+                .id(SharedString::from(format!("{id_prefix}-hp")))
+                .flex_none()
+                .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into())
+                .child(crate::ui::status_pill(txt, tone))
+        });
+
+        let row_hover_border = if r.edge_style == crate::design::EdgeStyle::PureWash {
+            rgb(theme::line())
+        } else {
+            theme::rim_strong()
+        };
+        let row_solid = r.edge_style == crate::design::EdgeStyle::SolidFill;
+        let show_pills = variant != Variant::C;
+
+        match variant {
+            // Compact scannable row list (`15+` visible) matching PDF p.11 `#20 D` and `#20 C`.
+            Variant::C | Variant::D => {
+                let name_el = div()
+                    .id(SharedString::from(format!("{id_prefix}-name")))
+                    .min_w_0()
+                    .truncate()
+                    .text_size(u(if variant == Variant::C { 12.5 } else { 13.5 }))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(theme::text()))
+                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(name_tip.clone())).into())
+                    .child(e.name.clone());
+                let meta_el = {
+                    let meta_tip: SharedString = meta.clone().into();
+                    let l_click = first_lang_filter.clone();
+                    div()
+                        .id(SharedString::from(format!("{id_prefix}-meta")))
+                        .flex_shrink(1.)
+                        .min_w_0()
+                        .max_w(u(220.))
+                        .truncate()
+                        .font_family(crate::fonts::mono())
+                        .text_size(u(11.))
+                        .text_color(rgb(if has_update { theme::body() } else { theme::faint() }))
+                        .when(l_click.is_some(), |d| d.cursor_pointer().hover(|s| s.text_color(rgb(theme::accent_text()))))
+                        .tooltip(move |_, cx| cx.new(|_| crate::Tip(meta_tip.clone())).into())
+                        .when_some(l_click, |d, lc| {
+                            d.on_click(cx.listener(move |this, _, _, cx| {
+                                this.lang = if this.lang.as_deref() == Some(lc.as_str()) {
+                                    None
+                                } else {
+                                    Some(lc.clone())
+                                };
+                                cx.notify();
+                            }))
+                        })
+                        .child(if variant == Variant::C { lang_display.clone() } else { meta })
+                };
+                crate::ui::extension_row_shell(has_update, &r)
+                    .w(u(self.card_w))
+                    .max_w_full()
+                    .overflow_hidden()
+                    .min_h(u(if variant == Variant::C { 34. } else { 42. }))
                     .flex()
-                    .items_center()
-                    .gap(u(10.))
-                    .child(icon)
+                    .flex_col()
+                    .gap(u(4.))
+                    .when(!row_solid && variant != Variant::C, |d| {
+                        d.hover(move |s| s.border_color(row_hover_border))
+                    })
                     .child(
                         div()
-                            .flex_1()
+                            .w_full()
                             .min_w_0()
+                            .overflow_hidden()
                             .flex()
-                            .flex_col()
-                            .gap(u(2.))
+                            .items_center()
+                            .gap(u(8.))
+                            .child(icon)
+                            .child(dot_el)
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
                                     .flex()
-                                    .flex_wrap()
                                     .items_center()
                                     .gap(u(6.))
-                                    .child({
-                                        let name_tip: SharedString = e.name.clone().into();
-                                        div()
-                                            .id(SharedString::from(format!("inst-name-{}", e.pkg)))
-                                            .min_w_0()
-                                            .truncate()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .tooltip(move |_, cx| cx.new(|_| crate::Tip(name_tip.clone())).into())
-                                            .child(e.name.clone())
+                                    .child(name_el)
+                                    .when(show_pills && trusted, |d| {
+                                        d.child(crate::ui::status_pill("Trusted", crate::ui::StatusTone::Ok))
                                     })
-                                    .child(crate::ui::health_dot(healthy))
-                                    .when(trusted, |d| d.child(crate::ui::status_pill("Trusted", crate::ui::StatusTone::Ok)))
-                                    .when(e.nsfw, |d| d.child(crate::ui::status_pill("18+", crate::ui::StatusTone::Danger))),
+                                    .when(show_pills && nsfw_flag, |d| {
+                                        d.child(crate::ui::status_pill("18+", crate::ui::StatusTone::Danger))
+                                    })
+                                    .when(show_pills && !nsfw_flag && mixed_flag, |d| {
+                                        d.child(crate::ui::status_pill("Mixed", crate::ui::StatusTone::Warn))
+                                    })
+                                    .when(show_pills, |d| d.children(health_pill_el)),
                             )
-                            .child({
-                                let meta_tip: SharedString = meta.clone().into();
+                            .child(meta_el)
+                            .child(pin)
+                            .child(
                                 div()
-                                    .id(SharedString::from(format!("inst-meta-{}", e.pkg)))
-                                    .truncate()
-                                    .font_family(crate::fonts::mono())
-                                    .text_size(u(11.5))
-                                    .text_color(rgb(if has_update { theme::body() } else { theme::faint() }))
-                                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(meta_tip.clone())).into())
-                                    .child(meta)
-                            }),
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .gap(u(4.))
+                                    .children(update)
+                                    .when(variant == Variant::D, |d| d.children(test_btn))
+                                    .children(browse_btn)
+                                    .children(settings)
+                                    .child(remove),
+                            ),
                     )
-                    .child(pin),
-            )
-            .children(error.map(|err| {
-                let err_tip: SharedString = err.clone().into();
-                div()
-                    .id(SharedString::from(format!("inst-err-{}", e.pkg)))
-                    .truncate()
-                    .text_size(u(11.5))
-                    .text_color(rgb(theme::danger_text()))
-                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(err_tip.clone())).into())
-                    .child(err)
-            }))
-            .child(
-                div()
+                    .children(error.map(|err| {
+                        let err_tip: SharedString = err.clone().into();
+                        div()
+                            .id(SharedString::from(format!("{id_prefix}-err")))
+                            .truncate()
+                            .text_size(u(11.))
+                            .text_color(rgb(theme::danger_text()))
+                            .tooltip(move |_, cx| cx.new(|_| crate::Tip(err_tip.clone())).into())
+                            .child(err)
+                    }))
+                    .into_any_element()
+            }
+            // Wider card layouts (`Current`, `A`, `B` 2-col grid).
+            Variant::Current | Variant::A | Variant::B => {
+                let meta_tip: SharedString = meta.clone().into();
+                let l_click = first_lang_filter.clone();
+                crate::ui::extension_row_shell(has_update, &r)
+                    .w(u(self.card_w))
+                    .max_w_full()
                     .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_end()
-                    .gap(u(6.))
-                    .children(update)
-                    .children(settings)
-                    .child(remove),
-            )
-            .into_any_element()
+                    .flex_col()
+                    .gap(u(8.))
+                    .when(!row_solid, |d| d.hover(move |s| s.border_color(row_hover_border)))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(u(10.))
+                            .child(icon)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(u(2.))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .gap(u(6.))
+                                            .child(
+                                                div()
+                                                    .id(SharedString::from(format!("{id_prefix}-name")))
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(name_tip.clone())).into())
+                                                    .child(e.name.clone()),
+                                            )
+                                            .child(dot_el)
+                                            .when(variant != Variant::Current && trusted, |d| {
+                                                d.child(crate::ui::status_pill("Trusted", crate::ui::StatusTone::Ok))
+                                            })
+                                            .when(variant != Variant::Current && nsfw_flag, |d| {
+                                                d.child(crate::ui::status_pill("18+", crate::ui::StatusTone::Danger))
+                                            })
+                                            .when(variant != Variant::Current && !nsfw_flag && mixed_flag, |d| {
+                                                d.child(crate::ui::status_pill("Mixed", crate::ui::StatusTone::Warn))
+                                            })
+                                            .children(health_pill_el),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!("{id_prefix}-meta")))
+                                            .truncate()
+                                            .font_family(crate::fonts::mono())
+                                            .text_size(u(11.5))
+                                            .text_color(rgb(if has_update { theme::body() } else { theme::faint() }))
+                                            .when(l_click.is_some(), |d| d.cursor_pointer().hover(|s| s.text_color(rgb(theme::accent_text()))))
+                                            .tooltip(move |_, cx| cx.new(|_| crate::Tip(meta_tip.clone())).into())
+                                            .when_some(l_click, |d, lc| {
+                                                d.on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.lang = if this.lang.as_deref() == Some(lc.as_str()) {
+                                                        None
+                                                    } else {
+                                                        Some(lc.clone())
+                                                    };
+                                                    cx.notify();
+                                                }))
+                                            })
+                                            .child(meta),
+                                    ),
+                            )
+                            .child(pin),
+                    )
+                    .children(error.map(|err| {
+                        let err_tip: SharedString = err.clone().into();
+                        div()
+                            .id(SharedString::from(format!("{id_prefix}-err")))
+                            .truncate()
+                            .text_size(u(11.5))
+                            .text_color(rgb(theme::danger_text()))
+                            .tooltip(move |_, cx| cx.new(|_| crate::Tip(err_tip.clone())).into())
+                            .child(err)
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_end()
+                            .gap(u(6.))
+                            .children(update)
+                            .children(test_btn)
+                            .children(browse_btn.map(|b| if variant == Variant::B { b.flex_1() } else { b }))
+                            .children(settings)
+                            .child(remove),
+                    )
+                    .into_any_element()
+            }
+        }
     }
 
     fn card(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         let r = crate::design::resolved();
+        let variant = r.families.extensions;
         let e = self.available[i].clone();
-        let icon = self.icon(&e, 40., cx);
+        let icon_sz = match variant {
+            Variant::C => 20.,
+            Variant::D => 26.,
+            Variant::A => 32.,
+            Variant::B | Variant::Current => 40.,
+        };
+        let icon = self.icon(&e, icon_sz, cx);
         let busy = self.registry.read(cx).busy.contains(&e.pkg);
-        let trusted = !e.key.is_empty() && self.store.read(cx).repos().iter().any(|repo| !repo.key.is_empty() && repo.key == e.key);
-        let id = SharedString::from(format!("add-{}", row_key(&e)));
+        // Uninstalled rows check repo signing keys only (sideload trust applies to installed copies).
+        let trusted = !e.key.is_empty()
+            && self
+                .store
+                .read(cx)
+                .repos()
+                .iter()
+                .any(|repo| !repo.key.is_empty() && repo.key.eq_ignore_ascii_case(&e.key));
+        let ak = avail_key(&e);
+        let id = SharedString::from(format!("add-{ak}"));
         let button = if busy {
             crate::ui::action_button_compact(id, "Installing…", crate::ui::ButtonTone::Secondary).opacity(0.6)
         } else {
             let ext = e.clone();
-            crate::ui::action_button_compact(id, "Install", crate::ui::ButtonTone::AccentText).on_click(cx.listener(move |this, _, _, cx| this.add(&ext, cx)))
+            let tone = if variant == Variant::Current {
+                crate::ui::ButtonTone::Secondary
+            } else {
+                crate::ui::ButtonTone::AccentText
+            };
+            crate::ui::action_button_compact(id, "Install", tone)
+                .on_click(cx.listener(move |this, _, _, cx| this.add(&ext, cx)))
         };
+        let lang_display = format_langs(&e.langs);
+        let first_lang_filter = e.langs.first().cloned();
+        let base = if lang_display.is_empty() {
+            format!("v{}", e.version)
+        } else {
+            format!("{lang_display} · v{}", e.version)
+        };
+        let label = match repo_tag(self.store.read(cx).repos(), &e.repo_url, &e.key) {
+            Some(t) => format!("{base} {t}"),
+            None => base,
+        };
+        let name_tip: SharedString = e.name.clone().into();
+        let label_tip: SharedString = label.clone().into();
+
+        if variant == Variant::B {
+            return crate::ui::extension_row_shell(false, &r)
+                .w(u(self.card_w))
+                .max_w_full()
+                .flex()
+                .flex_col()
+                .gap(u(10.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(u(10.))
+                        .child(icon)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(u(2.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(u(6.))
+                                        .child(
+                                            div()
+                                                .id(SharedString::from(format!("avail-name-{ak}")))
+                                                .min_w_0()
+                                                .truncate()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .tooltip(move |_, cx| cx.new(|_| crate::Tip(name_tip.clone())).into())
+                                                .child(e.name.clone()),
+                                        )
+                                        .when(trusted, |d| d.child(crate::ui::status_pill("Trusted", crate::ui::StatusTone::Ok)))
+                                        .when(e.nsfw, |d| d.child(crate::ui::status_pill("18+", crate::ui::StatusTone::Danger)))
+                                        .when(!e.nsfw && e.mixed, |d| d.child(crate::ui::status_pill("Mixed", crate::ui::StatusTone::Warn))),
+                                )
+                                .child({
+                                    let l_click = first_lang_filter.clone();
+                                    div()
+                                        .id(SharedString::from(format!("avail-meta-{ak}")))
+                                        .truncate()
+                                        .font_family(crate::fonts::mono())
+                                        .text_size(u(11.))
+                                        .text_color(rgb(theme::faint()))
+                                        .when(l_click.is_some(), |d| d.cursor_pointer().hover(|s| s.text_color(rgb(theme::accent_text()))))
+                                        .tooltip(move |_, cx| cx.new(|_| crate::Tip(label_tip.clone())).into())
+                                        .when_some(l_click, |d, lc| {
+                                            d.on_click(cx.listener(move |this, _, _, cx| {
+                                                this.lang = if this.lang.as_deref() == Some(lc.as_str()) {
+                                                    None
+                                                } else {
+                                                    Some(lc.clone())
+                                                };
+                                                cx.notify();
+                                            }))
+                                        })
+                                        .child(label)
+                                }),
+                        ),
+                )
+                .child(button.w_full())
+                .into_any_element();
+        }
+
         crate::ui::extension_row_shell(false, &r)
             .w(u(self.card_w))
             .max_w_full()
+            .min_h(u(match variant {
+                Variant::C => 34.,
+                Variant::D => 42.,
+                _ => 58.,
+            }))
             .flex()
             .items_center()
-            .gap_3()
+            .gap(u(if matches!(variant, Variant::C | Variant::D) { 8. } else { 12. }))
             .child(icon)
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
-                    .flex_col()
-                    .gap(u(2.))
+                    .when(matches!(variant, Variant::C | Variant::D), |d| {
+                        d.items_center().gap(u(8.))
+                    })
+                    .when(!matches!(variant, Variant::C | Variant::D), |d| {
+                        d.flex_col().gap(u(2.))
+                    })
                     .child(
                         div()
                             .flex()
-                            .flex_wrap()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .when(matches!(variant, Variant::C | Variant::D), |d| d.flex_1())
                             .items_center()
                             .gap(u(6.))
-                            .child({
-                                let name_tip: SharedString = e.name.clone().into();
+                            .child(
                                 div()
-                                    .id(SharedString::from(format!("avail-name-{}", row_key(&e))))
+                                    .id(SharedString::from(format!("avail-name-{ak}")))
                                     .min_w_0()
                                     .truncate()
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(u(if variant == Variant::C { 12.5 } else { 13.5 }))
+                                    .font_weight(if variant == Variant::C { FontWeight::MEDIUM } else { FontWeight::SEMIBOLD })
                                     .tooltip(move |_, cx| cx.new(|_| crate::Tip(name_tip.clone())).into())
-                                    .child(e.name.clone())
+                                    .child(e.name.clone()),
+                            )
+                            .when(variant != Variant::C && variant != Variant::Current && trusted, |d| {
+                                d.child(crate::ui::status_pill("Trusted", crate::ui::StatusTone::Ok))
                             })
-                            .when(trusted, |d| d.child(crate::ui::status_pill("Trusted", crate::ui::StatusTone::Ok)))
-                            .when(e.nsfw, |d| d.child(crate::ui::status_pill("18+", crate::ui::StatusTone::Danger))),
+                            .when(variant != Variant::C && e.nsfw, |d| {
+                                d.child(crate::ui::status_pill("18+", crate::ui::StatusTone::Danger))
+                            })
+                            .when(variant != Variant::C && !e.nsfw && e.mixed, |d| {
+                                d.child(crate::ui::status_pill("Mixed", crate::ui::StatusTone::Warn))
+                            }),
                     )
                     .child({
-                        let base = format!("{} · v{}", e.langs.join(" "), e.version);
-                        let label = match repo_tag(self.store.read(cx).repos(), &e.key) {
-                            Some(t) => format!("{base} {t}"),
-                            None => base,
-                        };
-                        let label_tip: SharedString = label.clone().into();
+                        let l_click = first_lang_filter.clone();
                         div()
-                            .id(SharedString::from(format!("avail-meta-{}", row_key(&e))))
+                            .id(SharedString::from(format!("avail-meta-{ak}")))
+                            .flex_shrink(1.)
+                            .min_w_0()
+                            .max_w(u(if matches!(variant, Variant::C | Variant::D) { 220. } else { 400. }))
                             .truncate()
                             .font_family(crate::fonts::mono())
                             .text_size(u(11.))
                             .text_color(rgb(theme::faint()))
+                            .when(l_click.is_some(), |d| d.cursor_pointer().hover(|s| s.text_color(rgb(theme::accent_text()))))
                             .tooltip(move |_, cx| cx.new(|_| crate::Tip(label_tip.clone())).into())
-                            .child(label)
+                            .when_some(l_click, |d, lc| {
+                                d.on_click(cx.listener(move |this, _, _, cx| {
+                                    this.lang = if this.lang.as_deref() == Some(lc.as_str()) {
+                                        None
+                                    } else {
+                                        Some(lc.clone())
+                                    };
+                                    cx.notify();
+                                }))
+                            })
+                            .child(if variant == Variant::C { lang_display } else { label })
                     }),
             )
             .child(button)
@@ -959,30 +1669,26 @@ impl Catalog {
     }
 
     fn item(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let variant = crate::design::resolved().families.extensions;
+        let row_gap = ext_row_gap(variant);
         match self.items.get(ix).copied() {
             Some(Item::Label(section)) => {
                 let (name, count, open) = match section {
                     Section::Updates => {
                         let reg = self.registry.read(cx);
-                        let n = self
-                            .installed
-                            .iter()
-                            .filter(|e| {
-                                let origin = reg.origins.get(&e.pkg).map(String::as_str);
-                                reg.versions.get(&e.pkg).is_some_and(|have| e.is_update_over_from(have, origin))
-                            })
-                            .count();
-                        ("UPDATES", n, self.updates_open)
+                        ("UPDATES", update_count_unique(reg, &self.installed), self.updates_open)
                     }
                     Section::Installed => ("INSTALLED", self.installed.len(), self.installed_open),
                     Section::Available => ("AVAILABLE", self.available.len(), self.available_open),
                 };
-                let button = matches!(section, Section::Updates | Section::Installed).then(|| self.update_all_button(cx)).flatten();
+                let button = matches!(section, Section::Updates)
+                    .then(|| self.update_all_button(cx))
+                    .flatten();
                 div()
                     .w_full()
                     .px(u(PAD))
-                    .pt(u(24.))
-                    .pb(u(10.))
+                    .pt(u(if matches!(variant, Variant::C | Variant::D) { 16. } else { 24. }))
+                    .pb(u(8.))
                     .flex()
                     .flex_wrap()
                     .items_center()
@@ -990,7 +1696,7 @@ impl Catalog {
                     .child(
                         div()
                             .id(name)
-                            .h(u(30.))
+                            .h(u(28.))
                             .flex()
                             .items_center()
                             .gap(u(6.))
@@ -1001,7 +1707,11 @@ impl Catalog {
                                     .flex_none()
                                     .size(u(14.))
                                     .text_color(rgb(theme::faint()))
-                                    .when(!open, |d| d.with_transformation(gpui::Transformation::rotate(gpui::radians(-std::f32::consts::FRAC_PI_2)))),
+                                    .when(!open, |d| {
+                                        d.with_transformation(gpui::Transformation::rotate(gpui::radians(
+                                            -std::f32::consts::FRAC_PI_2,
+                                        )))
+                                    }),
                             )
                             .child(crate::ui::section_label(name, Some(count)))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1018,21 +1728,25 @@ impl Catalog {
                     .into_any_element()
             }
             Some(Item::UpdateRow(i)) => {
-                let card = self.installed_card(i, cx);
-                div().flex().gap(u(GAP)).px(u(PAD)).pb(u(GAP)).child(card).into_any_element()
+                let card = self.installed_card(i, "up", cx);
+                div().flex().gap(u(GAP)).px(u(PAD)).pb(u(row_gap)).child(card).into_any_element()
             }
             Some(Item::InstalledRow(start, end)) => {
-                let cards: Vec<AnyElement> = (start..end).map(|i| self.installed_card(i, cx)).collect();
-                div().flex().gap(u(GAP)).px(u(PAD)).pb(u(GAP)).children(cards).into_any_element()
+                let cards: Vec<AnyElement> = (start..end).map(|i| self.installed_card(i, "inst", cx)).collect();
+                div().flex().gap(u(GAP)).px(u(PAD)).pb(u(row_gap)).children(cards).into_any_element()
             }
             Some(Item::Row(r)) => {
-                let cards: Vec<AnyElement> =
-                    (r * self.cols..((r + 1) * self.cols).min(self.available.len())).map(|i| self.card(i, cx)).collect();
-                div().flex().gap(u(GAP)).px(u(PAD)).pb(u(GAP)).children(cards).into_any_element()
+                let cards: Vec<AnyElement> = (r * self.cols..((r + 1) * self.cols).min(self.available.len()))
+                    .map(|i| self.card(i, cx))
+                    .collect();
+                div().flex().gap(u(GAP)).px(u(PAD)).pb(u(row_gap)).children(cards).into_any_element()
             }
             Some(Item::Empty) => {
                 let text = if self.store.read(cx).repos().is_empty() {
-                    format!("Add a repo in the Repos tab to see its extensions. {} doesn't come with one.", crate::ui::APP_NAME)
+                    format!(
+                        "Add a repo in the Repos tab to see its extensions. {} doesn't come with one.",
+                        crate::ui::APP_NAME
+                    )
                 } else {
                     "No extensions match.".into()
                 };
@@ -1047,16 +1761,9 @@ pub fn chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, on: 
     crate::ui::filter_chip(id, label, on)
 }
 
-fn row_key(e: &Ext) -> String {
-    format!("{}-{}", e.pkg, e.site.as_deref().unwrap_or(""))
-}
-
 impl Render for Catalog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.zoom_seen != crate::zoom() {
-            self.zoom_seen = crate::zoom();
-            self.list.remeasure();
-        }
+        let variant = crate::design::resolved().families.extensions;
         let query = self.search.read(cx).text.trim().to_lowercase();
         let index_opt = self.registry.read(cx).index.clone();
         let next_key = index_opt.as_ref().map(|idx| (Arc::as_ptr(idx) as usize, idx.len()));
@@ -1067,13 +1774,17 @@ impl Render for Catalog {
                 self.index_len = index.len();
                 self.expanded = index.iter().flat_map(Ext::rows).collect();
                 self.known_pkgs = index.iter().map(|e| e.pkg.clone()).collect();
-                let mut counts: HashMap<&str, usize> = HashMap::new();
-                for l in index.iter().flat_map(|e| e.langs.iter()).filter(|l| *l != "all") {
-                    *counts.entry(l.as_str()).or_default() += 1;
+                let mut counts: HashMap<String, usize> = HashMap::new();
+                for l in index.iter().flat_map(|e| e.langs.iter()) {
+                    *counts.entry(l.to_ascii_lowercase()).or_default() += 1;
                 }
-                let mut top: Vec<(&str, usize)> = counts.into_iter().collect();
-                top.sort_by_key(|(l, n)| (std::cmp::Reverse(*n), *l));
-                self.top_langs = top.into_iter().take(12).map(|(l, _)| l.to_string()).collect();
+                let mut langs: Vec<(String, usize)> = counts.into_iter().collect();
+                langs.sort_by(|(a, na), (b, nb)| {
+                    crate::registry::lang_sort_key(a)
+                        .cmp(&crate::registry::lang_sort_key(b))
+                        .then_with(|| nb.cmp(na))
+                });
+                self.top_langs = langs.into_iter().map(|(l, _)| l).collect();
             } else {
                 self.index_len = 0;
                 self.expanded.clear();
@@ -1081,21 +1792,42 @@ impl Render for Catalog {
                 self.top_langs.clear();
             }
         }
-        let list_key = (self.data_gen, query, self.lang.clone(), self.nsfw);
+        let (nsfw_pref, nsfw_locked) = {
+            let store = self.store.read(cx);
+            let flags = store.prefs().nsfw;
+            (store.prefs().catalog_show_nsfw, flags.get(crate::store::Area::Extensions))
+        };
+        let nsfw = if nsfw_locked { false } else { nsfw_pref };
+        let list_key = (self.data_gen, query.clone(), self.lang.clone(), nsfw);
         if self.built_list.as_ref() != Some(&list_key) {
             let query = &list_key.1;
             let registry = self.registry.read(cx);
             let store = self.store.read(cx);
             let flags = store.prefs().nsfw;
             let (hide, mixed) = (flags.get(crate::store::Area::Extensions), flags.mixed);
-            let flagged = |e: &Ext| hide && (e.nsfw || (mixed && e.mixed));
-            let is_on = |r: &Ext| registry.installed.contains(&r.pkg) && r.site.as_ref().is_none_or(|s| store.sites(&r.pkg).is_none_or(|on| on.contains(s)));
+            let is_flagged = |e: &Ext| {
+                let (e_nsfw, e_mixed) = pkg_nsfw_flags(registry, store, e);
+                hide && (e_nsfw || (mixed && e_mixed))
+            };
+            let is_on = |r: &Ext| {
+                registry.installed.contains(&r.pkg)
+                    && r.site.as_ref().is_none_or(|s| store.sites(&r.pkg).is_none_or(|on| on.contains(s)))
+            };
             let matches = |e: &Ext| {
-                (query.is_empty() || e.name.to_lowercase().contains(query))
-                    && list_key.2.as_ref().is_none_or(|l| e.langs.iter().any(|x| x == l || x == "all"))
-                    && (list_key.3 || !e.nsfw) && !flagged(e)
+                let (e_nsfw, e_mixed) = pkg_nsfw_flags(registry, store, e);
+                let lang_ok = list_key
+                    .2
+                    .as_ref()
+                    .is_none_or(|l| e.langs.iter().any(|x| x.eq_ignore_ascii_case(l) || x.eq_ignore_ascii_case("all")));
+                let nsfw_ok = if hide {
+                    !(e_nsfw || (mixed && e_mixed))
+                } else {
+                    list_key.3 || !e_nsfw
+                };
+                (query.is_empty() || e.name.to_lowercase().contains(query)) && lang_ok && nsfw_ok
             };
             let mut seen_installed_rows: HashSet<(String, Option<String>)> = HashSet::new();
+            let mut seen_avail_rows: HashSet<(String, Option<String>, String)> = HashSet::new();
             let mut matched_installed_pkgs: HashSet<String> = HashSet::new();
             let mut known_origin_pkgs: HashSet<String> = HashSet::new();
             self.installed.clear();
@@ -1104,25 +1836,27 @@ impl Render for Catalog {
                 if registry.installed.contains(&r.pkg) {
                     let origin = registry.origins.get(&r.pkg).map(String::as_str);
                     // Strict store-locking: hide entries from non-originating repos once a pkg is installed.
-                    if origin.is_some_and(|o| o != r.repo_url) {
+                    if origin.is_some_and(|o| !extensions::same_repo_url(o, &r.repo_url)) {
                         continue;
                     }
                     known_origin_pkgs.insert(r.pkg.clone());
                     if is_on(r) {
                         if seen_installed_rows.insert((r.pkg.clone(), r.site.clone())) {
                             matched_installed_pkgs.insert(r.pkg.clone());
-                            if !flagged(r) {
+                            // Always keep extensions with load errors visible so the user can inspect/remove them.
+                            if !is_flagged(r) || registry.errors.contains_key(&r.pkg) {
                                 self.installed.push(r.clone());
                             }
                         }
-                    } else if matches(r) {
+                    } else if matches(r) && !registry.errors.contains_key(&r.pkg) && seen_avail_rows.insert((r.pkg.clone(), r.site.clone(), r.repo_url.clone())) {
                         self.available.push(r.clone());
                     }
-                } else if matches(r) {
+                } else if matches(r) && !registry.errors.contains_key(&r.pkg) && seen_avail_rows.insert((r.pkg.clone(), r.site.clone(), r.repo_url.clone())) {
                     self.available.push(r.clone());
                 }
             }
-            let mut orphans: Vec<&String> = registry
+            // Include installed orphans AND startup-failed packages so users can see errors and uninstall them.
+            let mut orphans: Vec<String> = registry
                 .installed
                 .iter()
                 .filter(|p| {
@@ -1130,44 +1864,59 @@ impl Render for Catalog {
                         && !known_origin_pkgs.contains(*p)
                         && (!self.known_pkgs.contains(*p) || registry.origins.contains_key(*p))
                 })
+                .cloned()
                 .collect();
+            for err_pkg in registry.errors.keys() {
+                if !matched_installed_pkgs.contains(err_pkg) && !orphans.contains(err_pkg) {
+                    orphans.push(err_pkg.clone());
+                }
+            }
             orphans.sort();
             for pkg in orphans {
-                let name = registry.sources.iter().find(|s| &s.pkg == pkg).map_or_else(|| pkg.rsplit('.').next().unwrap_or(pkg).to_string(), |s| s.name.clone());
-                let langs = registry.languages(pkg);
-                let icon_url = registry.icons.get(pkg).cloned().unwrap_or_default();
-                self.installed.push(Ext::orphan(pkg, &name, registry.versions.get(pkg).map_or("", |v| v.as_str()), langs, icon_url));
+                let name = registry
+                    .sources
+                    .iter()
+                    .find(|s| s.pkg == pkg)
+                    .map_or_else(|| pkg.rsplit('.').next().unwrap_or(&pkg).to_string(), |s| s.name.clone());
+                let langs = registry.languages(&pkg);
+                let icon_url = registry.icons.get(&pkg).cloned().unwrap_or_default();
+                let mut ext = Ext::orphan(
+                    &pkg,
+                    &name,
+                    registry.versions.get(&pkg).map_or("", |v| v.as_str()),
+                    langs,
+                    icon_url,
+                );
+                let (e_nsfw, e_mixed) = pkg_nsfw_flags(registry, store, &ext);
+                ext.nsfw = e_nsfw;
+                ext.mixed = e_mixed;
+                if !is_flagged(&ext) || registry.errors.contains_key(&pkg) {
+                    self.installed.push(ext);
+                }
             }
             // Same order as the sidebar, and extensions it doesn't list go last
             let pins = &store.prefs().pinned;
             let order: Vec<String> = registry.browsable(store).into_iter().map(|s| s.pkg).collect();
-            self.installed.sort_by_key(|e| (!pins.contains(&e.pkg), order.iter().position(|p| *p == e.pkg).unwrap_or(usize::MAX)));
+            self.installed
+                .sort_by_key(|e| (!pins.contains(&e.pkg), order.iter().position(|p| *p == e.pkg).unwrap_or(usize::MAX)));
             self.built_list = Some(list_key);
         }
-        // An installed row is 73 tall
-        let at: Vec<(String, f32)> = self.installed.iter().enumerate().map(|(i, e)| (row_key(e), i as f32 * 73.)).collect();
-        self.moves.step(&self.store.read(cx).prefs().pinned, at);
-        (self.cols, self.card_w) = grid(crate::content_width(window), PAD, GAP, CARD_MIN);
-        let (lang, nsfw) = (self.lang.clone(), self.nsfw);
-        let top = &self.top_langs;
 
-        let repos = self.store.read(cx).repos().len();
-        let note = match repos {
-            0 => "no repos yet".into(),
-            1 => format!("{} available in 1 repo", self.index_len),
-            n => format!("{} available in {n} repos", self.index_len),
-        };
+        (self.cols, self.card_w) = ext_grid_layout(variant, crate::content_width(window));
+        let filter_key = (query, self.lang.clone(), nsfw);
+        let filter_changed = self.filter_key_seen.as_ref() != Some(&filter_key);
+        let layout_changed = self.zoom_seen != crate::zoom()
+            || self.variant_seen != variant
+            || self.cols_seen != self.cols;
 
         let mut items = vec![];
         let update_idxs: Vec<usize> = {
             let reg = self.registry.read(cx);
+            let mut seen = HashSet::new();
             self.installed
                 .iter()
                 .enumerate()
-                .filter(|(_, e)| {
-                    let origin = reg.origins.get(&e.pkg).map(String::as_str);
-                    reg.versions.get(&e.pkg).is_some_and(|have| e.is_update_over_from(have, origin))
-                })
+                .filter(|(_, e)| reg.is_update_for(e) && seen.insert(e.pkg.as_str()))
                 .map(|(i, _)| i)
                 .collect()
         };
@@ -1193,20 +1942,73 @@ impl Render for Catalog {
             }
             items.extend((0..self.available.len().div_ceil(self.cols)).map(Item::Row));
         }
-        if items.len() != self.list.item_count() {
-            self.list.reset_with_uniform_height(items.len(), u(80.));
+
+        let est_h = u(ext_row_height_estimate(variant));
+        if filter_changed {
+            self.list.reset_with_uniform_height(items.len(), est_h);
+            self.filter_key_seen = Some(filter_key);
+            self.zoom_seen = crate::zoom();
+            self.variant_seen = variant;
+            self.cols_seen = self.cols;
+        } else if layout_changed {
+            self.list.reset_with_uniform_height(items.len(), est_h);
+            self.zoom_seen = crate::zoom();
+            self.variant_seen = variant;
+            self.cols_seen = self.cols;
+        } else {
+            let old_len = self.list.item_count();
+            let new_len = items.len();
+            if new_len > old_len {
+                self.list.splice(old_len..old_len, new_len - old_len);
+            } else if new_len < old_len {
+                self.list.splice(new_len..old_len, 0);
+            }
         }
         self.items = items;
+
+        let lang = self.lang.clone();
+        let top = &self.top_langs;
+        let visible_langs: Vec<String> = if self.langs_expanded || top.len() <= LANG_COLLAPSED_COUNT {
+            top.clone()
+        } else {
+            let mut v: Vec<String> = top.iter().take(LANG_COLLAPSED_COUNT).cloned().collect();
+            if let Some(sel) = &lang
+                && !v.iter().any(|x| x == sel)
+            {
+                v.push(sel.clone());
+            }
+            v
+        };
+        let hidden_lang_count = top.len().saturating_sub(visible_langs.len());
+
+        let repos = self.store.read(cx).repos().len();
+        let note = match repos {
+            0 => "no repos yet".into(),
+            1 => format!("{} available in 1 repo", self.index_len),
+            n => format!("{} available in {n} repos", self.index_len),
+        };
         let this = cx.entity();
         let on_repos = self.tabs.selected == 1;
 
+        let status_msg = {
+            let s = self.registry.read(cx).status.clone();
+            (!s.is_empty()).then_some(s)
+        };
         let body = if on_repos {
             div()
                 .flex_1()
                 .min_h_0()
                 .flex()
                 .flex_col()
-                .child(div().id("repos-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.repos_scroll).child(self.repos(cx)))
+                .child(
+                    div()
+                        .id("repos-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.repos_scroll)
+                        .child(self.repos(cx)),
+                )
                 .child(crate::scrollbar("catalog-repos", self.repos_scroll.clone()))
                 .into_any_element()
         } else {
@@ -1218,33 +2020,75 @@ impl Render for Catalog {
                 .child(
                     div()
                         .px(u(PAD))
-                        .pt(u(16.))
+                        .pt(u(14.))
+                        .pb(u(6.))
                         .flex()
                         .flex_wrap()
+                        .items_center()
                         .gap(u(4.))
-                        .child(crate::ui::scope_tab("lang-any", "All languages", None, lang.is_none()).on_click(cx.listener(|this, _, _, cx| {
-                            this.lang = None;
-                            cx.notify();
-                        })))
-                        .children(top.iter().map(|l| {
+                        .child(
+                            crate::ui::scope_tab("lang-any", "All languages", None, lang.is_none()).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.lang = None;
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                        .children(visible_langs.into_iter().map(|l| {
                             let on = lang.as_deref() == Some(l.as_str());
                             let l_click = l.clone();
-                            crate::ui::scope_tab(SharedString::from(format!("filter-{l}")), l.clone(), None, on).on_click(cx.listener(move |this, _, _, cx| {
-                                this.lang = if on { None } else { Some(l_click.clone()) };
-                                cx.notify();
-                            }))
+                            let label = crate::registry::lang_label(&l);
+                            crate::ui::scope_tab(SharedString::from(format!("filter-{l}")), label, None, on).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.lang = if on { None } else { Some(l_click.clone()) };
+                                    cx.notify();
+                                }),
+                            )
                         }))
-                        .child(div().w(u(10.)))
-                        .child(crate::ui::filter_chip("nsfw", "Show 18+", nsfw).on_click(cx.listener(|this, _, _, cx| {
-                            this.nsfw = !this.nsfw;
-                            cx.notify();
-                        }))),
+                        .when(hidden_lang_count > 0 || self.langs_expanded, |d| {
+                            let lbl = if self.langs_expanded {
+                                "Fewer".to_string()
+                            } else {
+                                format!("+{hidden_lang_count} more")
+                            };
+                            d.child(
+                                crate::ui::filter_chip_compact("lang-more", lbl, self.langs_expanded).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.langs_expanded = !this.langs_expanded;
+                                        cx.notify();
+                                    }),
+                                ),
+                            )
+                        })
+                        .child(div().w(u(8.)))
+                        .child(if nsfw_locked {
+                            crate::ui::filter_chip("nsfw", "18+ hidden (Settings)", false)
+                                .opacity(0.6)
+                                .tooltip(|_, cx| {
+                                    cx.new(|_| {
+                                        crate::Tip(
+                                            "Controlled by Settings → Browse → Content filter (NSFW)".into(),
+                                        )
+                                    })
+                                    .into()
+                                })
+                        } else {
+                            crate::ui::filter_chip("nsfw", "Show 18+", nsfw_pref).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.store
+                                        .update(cx, |s, cx| s.edit_prefs(cx, |p| p.catalog_show_nsfw = !p.catalog_show_nsfw));
+                                },
+                            ))
+                        }),
                 )
                 .child(
                     div()
                         .flex_1()
                         .min_h_0()
-                        .child(list(self.list.clone(), move |ix, _, cx| this.update(cx, |this, cx| this.item(ix, cx))).size_full())
+                        .child(
+                            list(self.list.clone(), move |ix, _, cx| this.update(cx, |this, cx| this.item(ix, cx)))
+                                .size_full(),
+                        )
                         .child(crate::scrollbar("catalog-list", self.list.clone())),
                 )
                 .into_any_element()
@@ -1264,14 +2108,69 @@ impl Render for Catalog {
                     .flex_wrap()
                     .items_center()
                     .gap(u(12.))
-                    .child(div().flex_1().min_w(u(120.)).font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(theme::faint())).child(note))
-                    .child(crate::ui::action_button("ext-refresh", "Refresh", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.refresh(cx))))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(u(120.))
+                            .font_family(crate::fonts::mono())
+                            .text_size(u(12.))
+                            .text_color(rgb(theme::faint()))
+                            .child(note),
+                    )
+                    .child(
+                        crate::ui::action_button("ext-refresh", "Refresh", crate::ui::ButtonTone::Secondary)
+                            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                    )
                     .when(!on_repos, |d| d.child(div().w(u(320.)).max_w_full().child(self.search.clone())))
-                    .child(self.tabs.render("catalog-tabs", cx.listener(|this, i: &usize, _, cx| {
-                        this.tabs.pick(*i);
-                        cx.notify();
-                    }))),
+                    .child(self.tabs.render(
+                        "catalog-tabs",
+                        cx.listener(|this, i: &usize, _, cx| {
+                            this.clear_confirm();
+                            this.tabs.pick(*i);
+                            cx.notify();
+                        }),
+                    )),
             )
+            .when_some(status_msg, |d, msg| {
+                let r_st = crate::design::resolved();
+                let is_loading = msg.starts_with("Loading");
+                let bg = if is_loading { theme::wash() } else { theme::danger_wash() };
+                let fg = if is_loading { theme::accent_text() } else { theme::danger_text() };
+                d.child(
+                    div()
+                        .mx(u(PAD))
+                        .mt(u(6.))
+                        .px(u(12.))
+                        .py(u(6.))
+                        .rounded(u(r_st.radii.ctrl))
+                        .bg(rgb(bg))
+                        .flex()
+                        .items_center()
+                        .gap(u(10.))
+                        .child(
+                            div()
+                                .id("ext-status-msg")
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(u(12.))
+                                .text_color(rgb(fg))
+                                .tooltip({
+                                    let tip = msg.clone();
+                                    move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into()
+                                })
+                                .child(msg),
+                        )
+                        .when(!is_loading, |row| {
+                            row.child(
+                                crate::ui::action_button_compact("ext-status-dismiss", "Dismiss", crate::ui::ButtonTone::Secondary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.registry.update(cx, |r, cx| r.clear_status(cx));
+                                    })),
+                            )
+                        }),
+                )
+            })
             .child(body)
             .children(self.settings.as_ref().map(|(v, _)| v.clone()))
             .children(self.local_drawer(cx))
@@ -1296,13 +2195,40 @@ mod tests {
     }
 
     #[test]
-    fn formats_repo_store_tags() {
-        let repos = vec![extensions::Repo {
-            url: "https://example.com/keiyoushi/index.min.json".into(),
-            name: "Keiyoushi Repo".into(),
-            key: "abc".into(),
-        }];
-        assert_eq!(repo_tag(&repos, "abc").as_deref(), Some("@keiyoushi"));
-        assert_eq!(repo_tag(&repos, ""), None);
+    fn formats_repo_store_tags_by_url_before_key() {
+        let repos = vec![
+            extensions::Repo {
+                url: "https://mirror.example/index.json".into(),
+                name: "Mirror Repo".into(),
+                key: "abc".into(),
+            },
+            extensions::Repo {
+                url: "https://example.com/keiyoushi/index.min.json".into(),
+                name: "Keiyoushi Repo".into(),
+                key: "abc".into(),
+            },
+        ];
+        assert_eq!(
+            repo_tag(&repos, "https://example.com/keiyoushi/index.min.json", "abc").as_deref(),
+            Some("@keiyoushi")
+        );
+        assert_eq!(repo_tag(&repos, "", "abc").as_deref(), Some("@mirror"));
+        assert_eq!(repo_tag(&repos, "", ""), None);
+    }
+
+    #[test]
+    fn extension_grid_layout_uses_compact_rows_and_two_col_grid() {
+        assert_eq!(ext_grid_layout(Variant::D, 1200.).0, 1);
+        assert_eq!(ext_grid_layout(Variant::C, 1200.).0, 1);
+        assert_eq!(ext_grid_layout(Variant::B, 900.).0, 2);
+        assert_eq!(ext_grid_layout(Variant::B, 420.).0, 1);
+        assert!(ext_row_height_estimate(Variant::C) < ext_row_height_estimate(Variant::D));
+        assert!(ext_row_height_estimate(Variant::D) < ext_row_height_estimate(Variant::Current));
+    }
+
+    #[test]
+    fn formats_extension_language_labels() {
+        assert_eq!(format_langs(&["en".into(), "pt-br".into()]), "English, Portuguese (Brazil)");
+        assert_eq!(format_langs(&["all".into()]), "Multi");
     }
 }

@@ -90,6 +90,9 @@ use std::collections::BTreeMap;
                 auto_by_category: true,
                 auto_categories: vec![2],
                 launch_check_off: true,
+                ext_update_banner_off: true,
+                dismissed_ext_update: "pkg.a@2.0".into(),
+                catalog_show_nsfw: true,
                 paused_sources: vec!["8".into()],
                 paused_categories: vec![2],
                 fonts: [("ui".to_string(), "Inter".to_string())].into(),
@@ -421,6 +424,9 @@ use std::collections::BTreeMap;
         expected.prefs.auto_by_category = false;
         expected.prefs.auto_categories.clear();
         expected.prefs.launch_check_off = false;
+        expected.prefs.ext_update_banner_off = false;
+        expected.prefs.dismissed_ext_update.clear();
+        expected.prefs.catalog_show_nsfw = false;
         expected.prefs.paused_sources.clear();
         expected.prefs.paused_categories.clear();
         Arc::make_mut(&mut expected.series[0]).auto_download = None;

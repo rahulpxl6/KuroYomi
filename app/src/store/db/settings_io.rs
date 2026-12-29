@@ -79,6 +79,9 @@ pub(super) fn settings_inner(d: &Data, encrypt: bool, preserved: Option<&HashMap
             ("auto_by_category", flag(p.auto_by_category)),
             ("auto_categories", json_pref("json:auto_categories", serde_json::to_string(&p.auto_categories).expect("serializable categories"), "[]")),
             ("launch_check_off", flag(p.launch_check_off)),
+            ("ext_update_banner_off", flag(p.ext_update_banner_off)),
+            ("dismissed_ext_update", text(&p.dismissed_ext_update)),
+            ("catalog_show_nsfw", flag(p.catalog_show_nsfw)),
             ("paused_sources", json_pref("json:paused_sources", serde_json::to_string(&p.paused_sources).expect("serializable sources"), "[]")),
             ("paused_categories", json_pref("json:paused_categories", serde_json::to_string(&p.paused_categories).expect("serializable categories"), "[]")),
             ("reader_fullscreen", flag(p.reader_fullscreen)),
@@ -358,6 +361,9 @@ pub(super) fn apply_settings(
     p.auto_by_category = on("auto_by_category", p.auto_by_category);
     p.auto_categories = parse_json_pref(&scalars, "auto_categories", preserved);
     p.launch_check_off = on("launch_check_off", p.launch_check_off);
+    p.ext_update_banner_off = on("ext_update_banner_off", p.ext_update_banner_off);
+    p.dismissed_ext_update = txt("dismissed_ext_update", &p.dismissed_ext_update);
+    p.catalog_show_nsfw = on("catalog_show_nsfw", p.catalog_show_nsfw);
     p.paused_sources = parse_json_pref(&scalars, "paused_sources", preserved);
     p.paused_categories = parse_json_pref(&scalars, "paused_categories", preserved);
     p.reader_fullscreen = on("reader_fullscreen", p.reader_fullscreen);
