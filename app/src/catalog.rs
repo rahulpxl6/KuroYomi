@@ -32,11 +32,11 @@ enum Section {
     Available,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Item {
     Label(Section),
     InstalledRow(usize, usize),
-    UpdateRow(usize),
+    UpdateRow(Vec<usize>),
     Row(usize),
     Empty,
 }
@@ -1860,7 +1860,7 @@ impl Catalog {
     fn item(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let variant = crate::design::resolved().families.extensions;
         let row_gap = ext_row_gap(variant);
-        match self.items.get(ix).copied() {
+        match self.items.get(ix).cloned() {
             Some(Item::Label(section)) => {
                 let (name, count, open) = match section {
                     Section::Updates => {
@@ -1916,9 +1916,9 @@ impl Catalog {
                     .children(button)
                     .into_any_element()
             }
-            Some(Item::UpdateRow(i)) => {
-                let card = self.installed_card(i, "up", cx);
-                div().flex().gap(u(GAP)).px(u(PAD)).pb(u(row_gap)).child(card).into_any_element()
+            Some(Item::UpdateRow(idxs)) => {
+                let cards: Vec<AnyElement> = idxs.into_iter().map(|i| self.installed_card(i, "up", cx)).collect();
+                div().flex().gap(u(GAP)).px(u(PAD)).pb(u(row_gap)).children(cards).into_any_element()
             }
             Some(Item::InstalledRow(start, end)) => {
                 let cards: Vec<AnyElement> = (start..end).map(|i| self.installed_card(i, "inst", cx)).collect();
@@ -2148,7 +2148,9 @@ impl Render for Catalog {
         if !update_idxs.is_empty() {
             items.push(Item::Label(Section::Updates));
             if self.updates_open {
-                items.extend(update_idxs.into_iter().map(Item::UpdateRow));
+                for chunk in update_idxs.chunks(self.cols) {
+                    items.push(Item::UpdateRow(chunk.to_vec()));
+                }
             }
         }
         if !self.installed.is_empty() {

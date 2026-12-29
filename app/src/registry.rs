@@ -1080,7 +1080,8 @@ pub fn lang_label(code: &str) -> String {
         "ur" => "Urdu".into(),
         "uz" => "Uzbek".into(),
         "vi" => "Vietnamese".into(),
-        "zh" | "zh-hans" => "Chinese (Simplified)".into(),
+        "zh" => "Chinese".into(),
+        "zh-hans" => "Chinese (Simplified)".into(),
         "zh-cn" => "Chinese (Simplified, CN)".into(),
         "zh-hk" => "Chinese (Hong Kong)".into(),
         "zh-hant" => "Chinese (Traditional)".into(),
@@ -1225,6 +1226,7 @@ mod tests {
         assert_eq!(lang_label("PT-br"), "Portuguese (Brazil)");
         assert_eq!(lang_label("es-419"), "Spanish (Latin America)");
         assert_eq!(lang_label("zh-hant"), "Chinese (Traditional)");
+        assert_ne!(lang_label("zh"), lang_label("zh-hans"));
         assert_eq!(lang_label("local"), "Local");
         assert!(lang_sort_key("all") < lang_sort_key("en"));
         assert!(lang_sort_key("en") < lang_sort_key("ja"));

@@ -1042,15 +1042,16 @@ impl Render for Reader {
             self.scrubber_bounds.set(None);
             self.filmstrip_bounds.set(None);
         }
+        let side_rail = re_var == crate::design::Variant::C
+            || (re_var == crate::design::Variant::D && vertical_seek);
         let strip_active = show_scrubber
             && slider
             && self.menu.is_none()
             && seg.len > 1
             && self.filmstrip_open
-            && ((re_var == crate::design::Variant::D && !vertical_seek)
-                || re_var == crate::design::Variant::C);
+            && matches!(re_var, crate::design::Variant::C | crate::design::Variant::D);
         if strip_active {
-            let max_tiles = if re_var == crate::design::Variant::C { 12usize } else { 18usize };
+            let max_tiles = if side_rail { 12usize } else { 18usize };
             let (fs_start, fs_end) = filmstrip_window(seg.len, local_page, max_tiles);
             let vis_pages: Vec<usize> = (seg.start + fs_start..seg.start + fs_end).collect();
             self.request_filmstrip_thumbs(&vis_pages, cx);

@@ -201,8 +201,7 @@ impl Reader {
         let pill_mode = !vertical && matches!(re_var, crate::design::Variant::A | crate::design::Variant::C | crate::design::Variant::D);
         let show_meta = !vertical && re_var != crate::design::Variant::Current;
         let show_strip_toggle = n > 1
-            && ((re_var == crate::design::Variant::D && !vertical)
-                || re_var == crate::design::Variant::C);
+            && matches!(re_var, crate::design::Variant::C | crate::design::Variant::D);
         let pill_clock = if show_meta {
             if self.last_clock.is_empty() {
                 let fmt = self.store.read(cx).prefs().time_format.clone();
@@ -214,11 +213,12 @@ impl Reader {
             String::new()
         };
         let filmstrip_bounds = self.filmstrip_bounds.clone();
-        let side_rail = re_var == crate::design::Variant::C;
+        let side_rail = re_var == crate::design::Variant::C
+            || (re_var == crate::design::Variant::D && vertical);
         let show_filmstrip = n > 1
             && self.menu.is_none()
             && self.filmstrip_open
-            && ((re_var == crate::design::Variant::D && !vertical) || side_rail);
+            && matches!(re_var, crate::design::Variant::C | crate::design::Variant::D);
         if !show_filmstrip {
             filmstrip_bounds.set(None);
         }
