@@ -1,18 +1,68 @@
-//! The tracking drawer: find a series on a tracker, then set its status, chapters and score.
+//! The tracking drawer: find a series on a tracker, then edit status, decimal chapters, score,
+//! dates, privacy, rereads, personal notes, and remote removal with full `#21 D` Design Studio parity.
 
 use crate::covers::{Covers, Fetch, cover};
+use crate::design::{self, Variant};
 use crate::images::ImageCache;
 use crate::input::{InputEvent, TextInput};
 use crate::store::{Store, Track};
-use crate::track::{self, Found};
-use crate::{design, theme, u, ui};
+use crate::track::{self, Found, TrackExtra, TrackExtraPatch};
+use crate::{theme, u, ui};
 use gpui::{
     AnyElement, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, rgb,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub struct Close;
+
+/// Formats a UTC epoch-ms tracker date as a short PDF-style label (`Jan 26`, or `Jan 26 '25` for older years).
+fn short_date_label(ms: i64) -> String {
+    if ms <= 0 {
+        return String::new();
+    }
+    let ymd = crate::manga::ymd_utc(ms);
+    let mut parts = ymd.split('-');
+    let (Some(y), Some(m), Some(d)) = (parts.next(), parts.next(), parts.next()) else {
+        return ymd;
+    };
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let mon = m.parse::<usize>().ok().and_then(|i| MONTHS.get(i.saturating_sub(1))).copied().unwrap_or(m);
+    let day = d.trim_start_matches('0');
+    let day = if day.is_empty() { d } else { day };
+    let now_y = crate::manga::ymd_utc(crate::store::now_ms());
+    if now_y.starts_with(y) {
+        format!("{mon} {day}")
+    } else {
+        let short_y = y.get(2..).unwrap_or(y);
+        format!("{mon} {day} '{short_y}")
+    }
+}
+
+/// Builds the concise inline metadata summary shown on `#21 D` (`Jan 26 · Reread 1× · Note`).
+fn metadata_summary(t: &Track, extra: Option<&TrackExtra>, include_note_preview: bool) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if t.started > 0 && t.finished > 0 {
+        parts.push(format!("{}–{}", short_date_label(t.started), short_date_label(t.finished)));
+    } else if t.started > 0 {
+        parts.push(short_date_label(t.started));
+    } else if t.finished > 0 {
+        parts.push(format!("Done {}", short_date_label(t.finished)));
+    }
+    if let Some(rr) = extra.and_then(|e| e.rereads).filter(|&n| n > 0) {
+        parts.push(format!("Reread {rr}×"));
+    }
+    if let Some(note) = extra.and_then(|e| e.notes.as_deref()).map(str::trim).filter(|s| !s.is_empty()) {
+        if include_note_preview {
+            let preview: String = note.chars().take(28).collect();
+            let ell = if note.chars().count() > 28 { "…" } else { "" };
+            parts.push(format!("\"{preview}{ell}\""));
+        } else {
+            parts.push("Note".into());
+        }
+    }
+    parts.join(" · ")
+}
 
 pub struct Tracking {
     store: Entity<Store>,
@@ -22,6 +72,15 @@ pub struct Tracking {
     query: Entity<TextInput>,
     chapters: HashMap<i64, (Entity<TextInput>, String)>,
     scores: HashMap<i64, (Entity<TextInput>, String)>,
+    started_inputs: HashMap<i64, (Entity<TextInput>, String)>,
+    finished_inputs: HashMap<i64, (Entity<TextInput>, String)>,
+    note_inputs: HashMap<i64, (Entity<TextInput>, String)>,
+    extras: HashMap<i64, TrackExtra>,
+    extras_fetched: HashSet<i64>,
+    expanded: HashSet<i64>,
+    editing_chapter: Option<i64>,
+    confirm_delete: Option<i64>,
+    deleting: Option<i64>,
     /// The tracker being searched, and what it found.
     searching: Option<i64>,
     search_query: String,
@@ -87,7 +146,7 @@ impl Tracking {
             })
             .detach();
         }
-        Tracking {
+        let mut this = Tracking {
             scroll: Default::default(),
             store,
             key,
@@ -95,6 +154,15 @@ impl Tracking {
             query,
             chapters: HashMap::new(),
             scores: HashMap::new(),
+            started_inputs: HashMap::new(),
+            finished_inputs: HashMap::new(),
+            note_inputs: HashMap::new(),
+            extras: HashMap::new(),
+            extras_fetched: HashSet::new(),
+            expanded: HashSet::new(),
+            editing_chapter: None,
+            confirm_delete: None,
+            deleting: None,
             searching: None,
             search_query: String::new(),
             search_page: 1,
@@ -107,7 +175,14 @@ impl Tracking {
             covers: Covers::default(),
             status: "".into(),
             _subs: subs,
+        };
+        for tracker in track::TRACKERS.into_iter().filter(|t| track::configured(*t)) {
+            let c = track::caps(tracker);
+            if (c.rereads || c.notes) && this.track(tracker, cx).is_some() {
+                this.fetch_extra(tracker, false, cx);
+            }
         }
+        this
     }
 
     fn track(&self, tracker: i64, cx: &Context<Self>) -> Option<Track> {
@@ -117,6 +192,8 @@ impl Tracking {
 
     fn search(&mut self, tracker: i64, cx: &mut Context<Self>) {
         let query = self.query.read(cx).text.trim().to_string();
+        self.confirm_delete = None;
+        self.editing_chapter = None;
         self.searching = Some(tracker);
         self.search_query = query;
         self.search_page = 1;
@@ -206,6 +283,12 @@ impl Tracking {
                 match result {
                     Ok(t) => {
                         this.store.update(cx, |s, cx| s.put_track(&key, t, cx));
+                        this.extras.remove(&tracker);
+                        this.extras_fetched.remove(&tracker);
+                        this.note_inputs.remove(&tracker);
+                        this.started_inputs.remove(&tracker);
+                        this.finished_inputs.remove(&tracker);
+                        this.confirm_delete = None;
                         this.searching = None;
                         this.search_has_next = false;
                         this.search_cursor = None;
@@ -213,6 +296,10 @@ impl Tracking {
                         this.search_gen = this.search_gen.wrapping_add(1);
                         this.results.clear();
                         this.status = "".into();
+                        let c = track::caps(tracker);
+                        if c.rereads || c.notes {
+                            this.fetch_extra(tracker, false, cx);
+                        }
                         crate::sync::run(this.store.clone(), cx);
                     }
                     Err(e) => {
@@ -237,9 +324,55 @@ impl Tracking {
         crate::sync::run(self.store.clone(), cx);
     }
 
-    /// Pulls the latest remote progress for one linked tracker and optionally advances local read marks.
+    fn fetch_extra(&mut self, tracker: i64, announce: bool, cx: &mut Context<Self>) {
+        let (Some(initial), Some(login)) = (self.track(tracker, cx), self.store.read(cx).login(tracker).cloned()) else { return };
+        if self.store.read(cx).has_pending_track(tracker, initial.media_id) {
+            return;
+        }
+        if !self.extras_fetched.insert(tracker) && !announce {
+            return;
+        }
+        let key = self.key.clone();
+        cx.spawn(async move |this, cx| {
+            let (fresh, remote, result) = cx
+                .background_executor()
+                .spawn(async move { track::signed_in_fetch_extra(tracker, login, initial) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(l) = fresh {
+                    this.store.update(cx, |s, cx| s.update_login_tokens(tracker, l, cx));
+                }
+                if let Ok(Some(ex)) = result {
+                    this.extras.insert(tracker, ex);
+                    let cur_media = this.track(tracker, cx).map(|t| t.media_id);
+                    if cur_media == Some(remote.media_id) {
+                        this.store.update(cx, |s, cx| {
+                            if let Some(cur) = s.get(&key.0, &key.1).and_then(|x| x.tracks.iter().find(|t| t.tracker == tracker))
+                                && cur.total == 0
+                                && remote.total > 0
+                            {
+                                let mut patched = cur.clone();
+                                patched.total = remote.total;
+                                s.put_track(&key, patched, cx);
+                            }
+                        });
+                    }
+                    cx.notify();
+                } else if announce
+                    && let Err(e) = result
+                {
+                    this.status = e.message.into();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Pulls the latest remote progress + metadata for one linked tracker and optionally advances local read marks.
     fn refresh_tracker(&mut self, tracker: i64, cx: &mut Context<Self>) {
         let (Some(initial), Some(login)) = (self.track(tracker, cx), self.store.read(cx).login(tracker).cloned()) else { return };
+        self.confirm_delete = None;
         if self.store.read(cx).has_pending_track(tracker, initial.media_id) {
             self.status = format!("{} has unsent offline updates; retrying before refresh.", track::name(tracker)).into();
             self.store.update(cx, |s, cx| s.flush_track_queue(cx));
@@ -249,29 +382,24 @@ impl Tracking {
         self.status = format!("Refreshing {}…", track::name(tracker)).into();
         cx.notify();
         let key = self.key.clone();
+        let initial_snap = initial.clone();
         cx.spawn(async move |this, cx| {
-            let mut fetched = initial.clone();
-            let (fresh, result) = cx
+            let (fresh, fetched, result) = cx
                 .background_executor()
-                .spawn(async move {
-                    track::signed_in(tracker, login, |l| {
-                        let found = track::fetch_progress(l, &mut fetched)?;
-                        Ok(found.map(|()| fetched.clone()))
-                    })
-                })
+                .spawn(async move { track::signed_in_fetch_extra(tracker, login, initial) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if let Some(l) = fresh {
                     this.store.update(cx, |s, cx| s.update_login_tokens(tracker, l, cx));
                 }
                 match result {
-                    Ok(Some(remote)) => {
+                    Ok(Some(extra)) => {
                         let mut skipped = false;
                         this.store.update(cx, |s, cx| {
                             let current = s.get(&key.0, &key.1).and_then(|x| x.tracks.iter().find(|t| t.tracker == tracker));
-                            let pending = s.has_pending_track(tracker, initial.media_id);
-                            if track::should_apply_remote_track(&initial, current, pending) {
-                                s.put_track(&key, remote, cx);
+                            let pending = s.has_pending_track(tracker, initial_snap.media_id);
+                            if track::should_apply_remote_track(&initial_snap, current, pending) {
+                                s.put_track(&key, fetched, cx);
                                 if s.prefs().track_two_way_sync {
                                     s.sync_tracks_to_local(&key.0, &key.1, cx);
                                 }
@@ -279,6 +407,10 @@ impl Tracking {
                                 skipped = true;
                             }
                         });
+                        if !skipped {
+                            this.extras.insert(tracker, extra);
+                            this.extras_fetched.insert(tracker);
+                        }
                         this.status = if skipped {
                             format!("Skipped {} refresh to keep newer local changes.", track::name(tracker)).into()
                         } else {
@@ -298,17 +430,123 @@ impl Tracking {
         .detach();
     }
 
+    fn delete_remote(&mut self, tracker: i64, cx: &mut Context<Self>) {
+        let (Some(t), Some(login)) = (self.track(tracker, cx), self.store.read(cx).login(tracker).cloned()) else { return };
+        self.confirm_delete = None;
+        self.deleting = Some(tracker);
+        self.status = format!("Removing from {}…", track::name(tracker)).into();
+        cx.notify();
+        let key = self.key.clone();
+        cx.spawn(async move |this, cx| {
+            let (fresh, result) = cx
+                .background_executor()
+                .spawn(async move { track::signed_in_delete(tracker, login, t) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.deleting = None;
+                if let Some(l) = fresh {
+                    this.store.update(cx, |s, cx| s.update_login_tokens(tracker, l, cx));
+                }
+                match result {
+                    Ok(()) => {
+                        this.store.update(cx, |s, cx| s.put_track(&key, Track { tracker, ..Track::default() }, cx));
+                        this.extras.remove(&tracker);
+                        this.extras_fetched.remove(&tracker);
+                        this.expanded.remove(&tracker);
+                        this.chapters.remove(&tracker);
+                        this.scores.remove(&tracker);
+                        this.note_inputs.remove(&tracker);
+                        this.started_inputs.remove(&tracker);
+                        this.finished_inputs.remove(&tracker);
+                        this.editing_chapter = None;
+                        this.status = format!("Removed from {}.", track::name(tracker)).into();
+                        crate::sync::run(this.store.clone(), cx);
+                    }
+                    Err(e) => {
+                        this.status = format!("Couldn't remove from {}: {}", track::name(tracker), e.message).into();
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn push_extra_patch(&mut self, tracker: i64, patch: TrackExtraPatch, ok_msg: Option<&'static str>, cx: &mut Context<Self>) {
+        let (Some(t), Some(login)) = (self.track(tracker, cx), self.store.read(cx).login(tracker).cloned()) else { return };
+        let prev_extra = self.extras.get(&tracker).cloned();
+        let entry = self.extras.entry(tracker).or_default();
+        if let Some(rr) = patch.rereads {
+            entry.rereads = Some(rr.max(0));
+        }
+        if let Some(ref note) = patch.notes {
+            entry.notes = Some(note.clone());
+        }
+        self.status = format!("Saving {} details…", track::name(tracker)).into();
+        cx.notify();
+        let key = self.key.clone();
+        let patch_send = patch.clone();
+        cx.spawn(async move |this, cx| {
+            let (fresh, returned, res) = cx
+                .background_executor()
+                .spawn(async move { track::signed_in_push_extra(tracker, login, t, patch_send) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(l) = fresh {
+                    this.store.update(cx, |s, cx| s.update_login_tokens(tracker, l, cx));
+                }
+                match res {
+                    Ok(()) => {
+                        if let Some(ref saved_note) = patch.notes
+                            && let Some(b) = this.note_inputs.get_mut(&tracker)
+                        {
+                            b.1 = saved_note.clone();
+                        }
+                        if returned.library_id > 0 {
+                            this.store.update(cx, |s, cx| {
+                                if let Some(mut cur) = s.get(&key.0, &key.1).and_then(|x| x.tracks.iter().find(|x| x.tracker == tracker && x.media_id == returned.media_id).cloned())
+                                    && cur.library_id == 0
+                                {
+                                    cur.library_id = returned.library_id;
+                                    s.put_track(&key, cur, cx);
+                                }
+                            });
+                        }
+                        if let Some(msg) = ok_msg {
+                            this.status = msg.into();
+                        } else {
+                            this.status = "".into();
+                        }
+                    }
+                    Err(e) => {
+                        if this.track(tracker, cx).is_some_and(|cur| cur.media_id == returned.media_id) {
+                            if let Some(prev) = prev_extra {
+                                this.extras.insert(tracker, prev);
+                            } else {
+                                this.extras.remove(&tracker);
+                            }
+                        }
+                        this.status = format!("{}: {}", track::name(tracker), e.message).into();
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn sync_box(&mut self, t: &Track, cx: &mut Context<Self>) {
-        let (tracker, text) = (t.tracker, (t.last_read as i64).to_string());
+        let (tracker, text) = (t.tracker, track::format_chapter(t.last_read));
         if !self.chapters.contains_key(&tracker) {
             let input = cx.new(|cx| {
                 let mut i = TextInput::new("0", cx);
-                (i.icon, i.numeric, i.compact, i.text) = (false, true, true, text.clone());
+                (i.icon, i.numeric, i.decimal, i.compact, i.text) = (false, false, true, true, text.clone());
                 i
             });
             self._subs.push(cx.subscribe(&input, move |this, _, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::Submit) {
                     this.commit_chapters(tracker, cx);
+                    this.editing_chapter = None;
                 }
             }));
             self.chapters.insert(tracker, (input, text.clone()));
@@ -322,11 +560,24 @@ impl Tracking {
 
     fn commit_chapters(&mut self, tracker: i64, cx: &mut Context<Self>) {
         let (Some(t), Some(input)) = (self.track(tracker, cx), self.chapters.get(&tracker).map(|(i, _)| i.clone())) else { return };
-        let n = input.read(cx).text.trim().parse::<u32>().map_or(t.last_read as i64, i64::from);
-        if n != t.last_read as i64 {
-            self.change(t, track::PushOpts::default(), |t| t.last_read = n as f32, cx);
+        let raw = input.read(cx).text.clone();
+        let next = match track::parse_chapter(&raw) {
+            Some(v) => v,
+            None => {
+                self.status = "Enter a valid chapter number (e.g. 48 or 48.5).".into();
+                let restored = track::format_chapter(t.last_read);
+                input.update(cx, |i, cx| i.set_text(restored.clone(), cx));
+                if let Some(b) = self.chapters.get_mut(&tracker) {
+                    b.1 = restored;
+                }
+                cx.notify();
+                return;
+            }
+        };
+        if (next - t.last_read).abs() > 1e-4 {
+            self.change(t, track::PushOpts::default(), |t| t.last_read = next, cx);
         }
-        let text = n.to_string();
+        let text = track::format_chapter(next);
         input.update(cx, |i, cx| i.set_text(text.clone(), cx));
         if let Some(b) = self.chapters.get_mut(&tracker) {
             b.1 = text;
@@ -368,7 +619,7 @@ impl Tracking {
     }
 
     fn commit_score(&mut self, tracker: i64, cx: &mut Context<Self>) {
-        // An untouched box holds a rounded score, so committing it would change the real one
+        // An untouched box holds a rounded score, so committing it would change the real one.
         if self.scores.get(&tracker).is_some_and(|(i, synced)| i.read(cx).text == *synced) {
             return;
         }
@@ -390,38 +641,373 @@ impl Tracking {
         cx.notify();
     }
 
+    fn sync_date_box(&mut self, tracker: i64, is_start: bool, ms: i64, cx: &mut Context<Self>) {
+        let text = if ms > 0 { crate::manga::ymd_utc(ms) } else { String::new() };
+        let map = if is_start { &mut self.started_inputs } else { &mut self.finished_inputs };
+        if let std::collections::hash_map::Entry::Vacant(e) = map.entry(tracker) {
+            let input = cx.new(|cx| {
+                let mut i = TextInput::new("YYYY-MM-DD", cx);
+                (i.icon, i.compact, i.text) = (false, true, text.clone());
+                i
+            });
+            self._subs.push(cx.subscribe(&input, move |this, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Submit) {
+                    this.commit_date(tracker, is_start, cx);
+                }
+            }));
+            e.insert((input, text.clone()));
+        }
+        let Some((input, synced)) = map.get_mut(&tracker) else { return };
+        if !input.read(cx).is_composing() && input.read(cx).text == *synced && *synced != text {
+            input.update(cx, |i, cx| i.set_text(text.clone(), cx));
+            *synced = text;
+        }
+    }
+
+    fn commit_date(&mut self, tracker: i64, is_start: bool, cx: &mut Context<Self>) {
+        let map = if is_start { &self.started_inputs } else { &self.finished_inputs };
+        if map.get(&tracker).is_some_and(|(i, synced)| i.read(cx).text == *synced) {
+            return;
+        }
+        let (Some(t), Some(input)) = (self.track(tracker, cx), map.get(&tracker).map(|(i, _)| i.clone())) else { return };
+        let raw = input.read(cx).text.clone();
+        let Some(ms) = track::parse_date_input(&raw) else {
+            self.status = "Use YYYY-MM-DD for dates (leave empty to clear).".into();
+            cx.notify();
+            return;
+        };
+        let prev = if is_start { t.started } else { t.finished };
+        if ms != prev {
+            let opts = if is_start {
+                track::PushOpts { started_dirty: true, ..Default::default() }
+            } else {
+                track::PushOpts { finished_dirty: true, ..Default::default() }
+            };
+            self.change(t, opts, |t| {
+                if is_start {
+                    t.started = ms;
+                } else {
+                    t.finished = ms;
+                }
+            }, cx);
+        }
+        let text = if ms > 0 { crate::manga::ymd_utc(ms) } else { String::new() };
+        input.update(cx, |i, cx| i.set_text(text.clone(), cx));
+        let map_mut = if is_start { &mut self.started_inputs } else { &mut self.finished_inputs };
+        if let Some(b) = map_mut.get_mut(&tracker) {
+            b.1 = text;
+        }
+        cx.notify();
+    }
+
+    fn sync_note_box(&mut self, tracker: i64, note: &str, cx: &mut Context<Self>) {
+        if !self.note_inputs.contains_key(&tracker) {
+            let initial = note.to_string();
+            let input = cx.new(|cx| {
+                let mut i = TextInput::new("Personal note or comment…", cx);
+                (i.icon, i.compact, i.text) = (false, true, initial.clone());
+                i
+            });
+            self._subs.push(cx.subscribe(&input, move |this, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Submit) {
+                    this.save_note(tracker, cx);
+                }
+            }));
+            self.note_inputs.insert(tracker, (input, initial));
+        }
+        let Some((input, synced)) = self.note_inputs.get_mut(&tracker) else { return };
+        if !input.read(cx).is_composing() && input.read(cx).text == *synced && *synced != note {
+            let next = note.to_string();
+            input.update(cx, |i, cx| i.set_text(next.clone(), cx));
+            *synced = next;
+        }
+    }
+
+    fn save_note(&mut self, tracker: i64, cx: &mut Context<Self>) {
+        let Some(input) = self.note_inputs.get(&tracker).map(|(i, _)| i.clone()) else { return };
+        let text = input.read(cx).text.clone();
+        self.push_extra_patch(tracker, TrackExtraPatch { rereads: None, notes: Some(text) }, Some("Saved note."), cx);
+    }
+
+    fn accent_chapter_stepper(&self, t: &Track, total: &str, r: &design::ResolvedDesign, cx: &mut Context<Self>) -> AnyElement {
+        let tracker = t.tracker;
+        let id = |name: &str| SharedString::from(format!("{name}-{tracker}"));
+        let ch_text = track::format_chapter(t.last_read);
+        let editing = self.editing_chapter == Some(tracker);
+        let caps = track::caps(tracker);
+        let t_less = t.clone();
+        let t_more = t.clone();
+        let step_btn = |name: &'static str, glyph: &'static str, delta: f32, tk: Track| {
+            div()
+                .id(id(name))
+                .flex_none()
+                .px(u(7.))
+                .py(u(3.))
+                .rounded(u((r.radii.ctrl - 1.).max(2.)))
+                .cursor_pointer()
+                .font_family(crate::fonts::mono())
+                .text_size(u(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(theme::accent_text()))
+                .hover(|s| s.bg(rgb(theme::hover())))
+                .child(glyph)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.editing_chapter = None;
+                    this.change(tk.clone(), track::PushOpts::default(), |x| {
+                        let next = ((x.last_read as f64 + delta as f64).max(0.) * 100.).round() / 100.;
+                        x.last_read = next as f32;
+                    }, cx);
+                }))
+        };
+        let center: AnyElement = if editing {
+            if let Some((input, _)) = self.chapters.get(&tracker) {
+                div()
+                    .w(u(60.))
+                    .font_family(crate::fonts::mono())
+                    .text_size(u(11.5))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(input.clone())
+                    .into_any_element()
+            } else {
+                div().child(ch_text).into_any_element()
+            }
+        } else {
+            let input_opt = self.chapters.get(&tracker).map(|(i, _)| i.clone());
+            div()
+                .id(id("ch-edit"))
+                .flex_none()
+                .px(u(4.))
+                .py(u(2.))
+                .cursor_pointer()
+                .font_family(crate::fonts::mono())
+                .text_size(u(11.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(theme::accent_text()))
+                .hover(|s| s.underline())
+                .when(!caps.decimal_chapters, |d| {
+                    d.tooltip(|_, cx| cx.new(|_| crate::Tip("Click to enter chapter (decimals like 48.5 kept locally; API sends whole numbers).".into())).into())
+                })
+                .when(caps.decimal_chapters, |d| {
+                    d.tooltip(|_, cx| cx.new(|_| crate::Tip("Click to edit chapter (supports decimals like 48.5).".into())).into())
+                })
+                .child(format!("{ch_text} / {total}"))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.editing_chapter = Some(tracker);
+                    if let Some(inp) = &input_opt {
+                        inp.update(cx, |i, cx| i.focus(window, cx));
+                    }
+                    cx.notify();
+                }))
+                .into_any_element()
+        };
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(u(1.))
+            .px(u(2.))
+            .py(u(1.))
+            .rounded(u(r.radii.ctrl))
+            .bg(rgb(theme::wash()))
+            .when(r.edge_style != design::EdgeStyle::SolidFill, |d| {
+                d.border_1().border_color(ui::control_border_color(r))
+            })
+            .child(step_btn("ch-less", "−", -1., t_less))
+            .child(center)
+            .child(step_btn("ch-more", "+", 1., t_more))
+            .into_any_element()
+    }
+
+    fn details_editor(&self, t: &Track, score_picker: AnyElement, statuses: Vec<AnyElement>, caps: track::TrackerCaps, cx: &mut Context<Self>) -> AnyElement {
+        let tracker = t.tracker;
+        let id = |name: &str| SharedString::from(format!("{name}-{tracker}"));
+        let label = |s: &'static str| div().font_family(crate::fonts::mono()).text_size(u(10.)).text_color(rgb(theme::faint())).child(s);
+        let extra = self.extras.get(&tracker);
+        let rereads = extra.and_then(|e| e.rereads).unwrap_or(0);
+        let confirming = self.confirm_delete == Some(tracker);
+        let deleting = self.deleting == Some(tracker);
+
+        let date_row = caps.dates.then(|| {
+            let start_inp = self.started_inputs.get(&tracker).map(|(i, _)| i.clone());
+            let finish_inp = self.finished_inputs.get(&tracker).map(|(i, _)| i.clone());
+            let t_clr_s = t.clone();
+            let t_clr_f = t.clone();
+            div()
+                .flex()
+                .flex_col()
+                .gap(u(6.))
+                .child(label("DATES (YYYY-MM-DD)"))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(u(8.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(u(4.))
+                                .child(div().text_size(u(11.)).text_color(rgb(theme::muted())).child("Start"))
+                                .children(start_inp.map(|i| div().w(u(108.)).font_family(crate::fonts::mono()).text_size(u(11.5)).child(i)))
+                                .when(t.started > 0, |d| {
+                                    d.child(ui::action_button_compact(id("date-start-clr"), "×", ui::ButtonTone::Ghost).on_click(cx.listener(move |this, _, _, cx| {
+                                        this.change(t_clr_s.clone(), track::PushOpts { started_dirty: true, ..Default::default() }, |x| x.started = 0, cx);
+                                    })))
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(u(4.))
+                                .child(div().text_size(u(11.)).text_color(rgb(theme::muted())).child("Finish"))
+                                .children(finish_inp.map(|i| div().w(u(108.)).font_family(crate::fonts::mono()).text_size(u(11.5)).child(i)))
+                                .when(t.finished > 0, |d| {
+                                    d.child(ui::action_button_compact(id("date-fin-clr"), "×", ui::ButtonTone::Ghost).on_click(cx.listener(move |this, _, _, cx| {
+                                        this.change(t_clr_f.clone(), track::PushOpts { finished_dirty: true, ..Default::default() }, |x| x.finished = 0, cx);
+                                    })))
+                                }),
+                        ),
+                )
+        });
+
+        let priv_reread_row = (caps.private || caps.rereads).then(|| {
+            let t_priv = t.clone();
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(u(12.))
+                .when(caps.private, |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(u(6.))
+                            .child(label("PRIVACY"))
+                            .child(ui::filter_chip_compact(id("priv-toggle"), if t.private { "Private" } else { "Public" }, t.private).on_click(cx.listener(move |this, _, _, cx| {
+                                this.change(t_priv.clone(), track::PushOpts { private_dirty: true, ..Default::default() }, |x| x.private = !x.private, cx);
+                            }))),
+                    )
+                })
+                .when(caps.rereads, |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(u(6.))
+                            .child(label("REREADS"))
+                            .child(ui::action_button_compact(id("rr-less"), "−", ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
+                                let next = (this.extras.get(&tracker).and_then(|e| e.rereads).unwrap_or(0) - 1).max(0);
+                                this.push_extra_patch(tracker, TrackExtraPatch { rereads: Some(next), notes: None }, None, cx);
+                            })))
+                            .child(div().min_w(u(22.)).text_center().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(theme::body())).child(format!("{rereads}×")))
+                            .child(ui::action_button_compact(id("rr-more"), "+", ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
+                                let next = this.extras.get(&tracker).and_then(|e| e.rereads).unwrap_or(0).saturating_add(1);
+                                this.push_extra_patch(tracker, TrackExtraPatch { rereads: Some(next), notes: None }, None, cx);
+                            }))),
+                    )
+                })
+        });
+
+        let note_row = caps.notes.then(|| {
+            let note_inp = self.note_inputs.get(&tracker).map(|(i, _)| i.clone());
+            div()
+                .flex()
+                .flex_col()
+                .gap(u(6.))
+                .child(label("PERSONAL NOTE"))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(u(6.))
+                        .children(note_inp.map(|i| div().flex_1().min_w(u(120.)).child(i)))
+                        .child(ui::action_button_compact(id("note-save"), "Save", ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
+                            this.save_note(tracker, cx);
+                        }))),
+                )
+        });
+
+        let remote_delete = caps.delete.then(|| {
+            if confirming {
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(u(6.))
+                    .child(div().text_size(u(11.5)).text_color(rgb(theme::danger_text())).child(format!("Delete from {}?", track::name(tracker))))
+                    .child(ui::action_button_compact(id("del-confirm"), "Confirm remove", ui::ButtonTone::Danger).on_click(cx.listener(move |this, _, _, cx| {
+                        this.delete_remote(tracker, cx);
+                    })))
+                    .child(ui::action_button_compact(id("del-cancel"), "Cancel", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                        this.confirm_delete = None;
+                        cx.notify();
+                    })))
+                    .into_any_element()
+            } else {
+                ui::action_button_compact(
+                    id("del-remote"),
+                    if deleting { "Removing…" } else { "Remove from tracker" },
+                    ui::ButtonTone::Danger,
+                )
+                .tooltip(|_, cx| cx.new(|_| crate::Tip("Deletes this entry from the tracker website and unlinks it locally.".into())).into())
+                .when(!deleting, |b| {
+                    b.on_click(cx.listener(move |this, _, _, cx| {
+                        this.confirm_delete = Some(tracker);
+                        cx.notify();
+                    }))
+                })
+                .into_any_element()
+            }
+        });
+
+        div()
+            .pt(u(8.))
+            .border_t_1()
+            .border_color(rgb(theme::rule()))
+            .flex()
+            .flex_col()
+            .gap(u(9.))
+            .child(label("STATUS"))
+            .child(div().flex().flex_wrap().gap(u(6.)).children(statuses))
+            .child(label("SCORE"))
+            .child(score_picker)
+            .children(date_row)
+            .children(priv_reread_row)
+            .children(note_row)
+            .children(remote_delete)
+            .into_any_element()
+    }
+
     fn linked(&self, t: Track, cx: &mut Context<Self>) -> AnyElement {
         let r = design::resolved();
-        let id = |name: &str, i: i64| SharedString::from(format!("{name}-{}-{i}", t.tracker));
-        let status_label = track::statuses(t.tracker)
+        let variant = r.families.trackers;
+        let tracker = t.tracker;
+        let caps = track::caps(tracker);
+        let id = |name: &str, i: i64| SharedString::from(format!("{name}-{tracker}-{i}"));
+        let status_label = track::statuses(tracker)
             .into_iter()
             .find(|(v, _)| *v == t.status)
             .map(|(_, l)| l)
             .unwrap_or("Reading");
-        let statuses = track::statuses(t.tracker).into_iter().map(|(value, label)| {
-            let t = t.clone();
-            ui::filter_chip_compact(id("status", value), label, t.status == value)
-                .on_click(cx.listener(move |this, _, _, cx| this.change(t.clone(), track::PushOpts::default(), |t| t.status = value, cx)))
-        });
-        let scale = self.score_scale(t.tracker, cx);
-        let fmt = self.store.read(cx).login(t.tracker).map(|l| l.score_format.as_str()).unwrap_or("");
-        let uses_stars = track::score_uses_stars(t.tracker, fmt);
-        let score_summary = if t.score > 0. {
-            match &scale {
-                track::ScoreScale::Chips(opts) => {
-                    let sel = scale.selected_chip(t.tracker, t.score);
-                    opts.get(sel)
-                        .map(|(l, _)| if uses_stars && sel > 0 { format!("{l}/5") } else { (*l).to_string() })
-                        .unwrap_or_else(|| format!("{:.1}", t.score))
-                }
-                track::ScoreScale::Range { max, .. } => format!("{} / {}", scale.format_range(t.score), *max as i64),
-            }
-        } else {
-            "Unrated".into()
-        };
+        let statuses: Vec<AnyElement> = track::statuses(tracker)
+            .into_iter()
+            .map(|(value, label)| {
+                let t = t.clone();
+                ui::filter_chip_compact(id("status", value), label, t.status == value)
+                    .on_click(cx.listener(move |this, _, _, cx| this.change(t.clone(), track::PushOpts::default(), |t| t.status = value, cx)))
+                    .into_any_element()
+            })
+            .collect();
+        let scale = self.score_scale(tracker, cx);
+        let fmt = self.store.read(cx).login(tracker).map(|l| l.score_format.as_str()).unwrap_or("");
+        let uses_stars = track::score_uses_stars(tracker, fmt);
+        let score_badge = track::format_score_badge(tracker, fmt, t.score);
         let score_picker: AnyElement = match &scale {
             track::ScoreScale::Chips(opts) => {
-                let selected = scale.selected_chip(t.tracker, t.score);
+                let selected = scale.selected_chip(tracker, t.score);
                 let chips = opts.iter().enumerate().map(|(i, &(label, value))| {
                     let t = t.clone();
                     let on = selected == i;
@@ -448,24 +1034,22 @@ impl Tracking {
                 let max = *max as i64;
                 let score_step = |name: &'static str, label: &'static str, dir: i32, t: &Track| {
                     let (t, scale) = (t.clone(), scale.clone());
-                    ui::action_button_compact(id(name, 0), label, ui::ButtonTone::Secondary)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.change(t.clone(), track::PushOpts { score_dirty: true, ..Default::default() }, |t| t.score = scale.step_range(t.score, dir), cx)
-                        }))
+                    ui::action_button_compact(id(name, 0), label, ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
+                        this.change(t.clone(), track::PushOpts { score_dirty: true, ..Default::default() }, |t| t.score = scale.step_range(t.score, dir), cx)
+                    }))
                 };
                 let clear = (t.score > 0.).then(|| {
                     let t = t.clone();
-                    ui::action_button_compact(id("score-clear", 0), "Clear", ui::ButtonTone::Ghost)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.change(t.clone(), track::PushOpts { score_dirty: true, ..Default::default() }, |t| t.score = 0., cx)
-                        }))
+                    ui::action_button_compact(id("score-clear", 0), "Clear", ui::ButtonTone::Ghost).on_click(cx.listener(move |this, _, _, cx| {
+                        this.change(t.clone(), track::PushOpts { score_dirty: true, ..Default::default() }, |t| t.score = 0., cx)
+                    }))
                 });
                 div()
                     .flex()
                     .items_center()
                     .gap(u(8.))
                     .child(score_step("score-less", "−", -1, &t))
-                    .children(self.scores.get(&t.tracker).map(|(i, _)| div().w(u(72.)).font_family(crate::fonts::mono()).text_size(u(13.5)).child(i.clone())))
+                    .children(self.scores.get(&tracker).map(|(i, _)| div().w(u(72.)).font_family(crate::fonts::mono()).text_size(u(13.5)).child(i.clone())))
                     .child(div().font_family(crate::fonts::mono()).text_size(u(13.)).text_color(rgb(theme::muted())).child(format!("/ {max}")))
                     .child(score_step("score-more", "+", 1, &t))
                     .children(clear)
@@ -473,81 +1057,300 @@ impl Tracking {
             }
         };
         let total = if t.total > 0 { t.total.to_string() } else { "?".into() };
-        let step = |name: &'static str, label: &'static str, by: i64, t: &Track| {
-            let t = t.clone();
-            ui::action_button_compact(id(name, 0), label, ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
-                this.change(t.clone(), track::PushOpts::default(), |t| t.last_read = (t.last_read as i64 + by).max(0) as f32, cx)
-            }))
+        let ch_text = track::format_chapter(t.last_read);
+        let queued_here = self.store.read(cx).has_pending_track(tracker, t.media_id);
+        let url = t.url.clone();
+        let can_open = url.starts_with("https://") || url.starts_with("http://");
+        let title_el = div()
+            .id(id("open", 0))
+            .flex_1()
+            .min_w(u(72.))
+            .truncate()
+            .text_size(u(13.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(theme::text()))
+            .when(can_open, |d| {
+                d.cursor_pointer().hover(|s| s.underline()).on_click(move |_, _, cx| cx.open_url(&url))
+            })
+            .child(t.title.clone());
+        let sync_pill = if queued_here {
+            ui::status_pill("Queued", ui::StatusTone::Warn)
+        } else {
+            ui::status_pill("Synced", ui::StatusTone::Ok)
         };
-        let (url, tracker) = (t.url.clone(), t.tracker);
-        let label = |s: &'static str| div().font_family(crate::fonts::mono()).text_size(u(10.5)).text_color(rgb(theme::faint())).child(s);
+        let private_pill = t.private.then(|| ui::status_pill("Private", ui::StatusTone::Neutral));
+        let unlink_btn = ui::action_button_compact(id("remove", 0), "Unlink", ui::ButtonTone::Danger)
+            .tooltip(|_, cx| cx.new(|_| crate::Tip("Removes link locally; entry stays on site.".into())).into())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let key = this.key.clone();
+                this.store.update(cx, |s, cx| s.put_track(&key, Track { tracker, ..Track::default() }, cx));
+                this.extras.remove(&tracker);
+                this.extras_fetched.remove(&tracker);
+                this.expanded.remove(&tracker);
+                this.chapters.remove(&tracker);
+                this.scores.remove(&tracker);
+                this.note_inputs.remove(&tracker);
+                this.started_inputs.remove(&tracker);
+                this.finished_inputs.remove(&tracker);
+                this.editing_chapter = None;
+                this.confirm_delete = None;
+                crate::sync::run(this.store.clone(), cx);
+            }));
+        let refresh_btn = ui::action_button_compact(id("refresh", 0), "Refresh", ui::ButtonTone::Secondary)
+            .on_click(cx.listener(move |this, _, _, cx| this.refresh_tracker(tracker, cx)));
+        let change_btn = ui::action_button_compact(id("change", 0), "Change", ui::ButtonTone::Secondary)
+            .on_click(cx.listener(move |this, _, _, cx| this.search(tracker, cx)));
+
+        let is_expanded = matches!(variant, Variant::C) || self.expanded.contains(&tracker);
+        let summary_text = metadata_summary(&t, self.extras.get(&tracker), variant == Variant::C);
+        let details_el = is_expanded.then(|| self.details_editor(&t, score_picker, statuses, caps, cx));
+
+        let card_body = match variant {
+            Variant::Current => {
+                // Classic compact text summary + direct chapter/status/score controls.
+                let label = |s: &'static str| div().font_family(crate::fonts::mono()).text_size(u(10.5)).text_color(rgb(theme::faint())).child(s);
+                let step = |name: &'static str, glyph: &'static str, by: f32, tk: &Track| {
+                    let tk = tk.clone();
+                    ui::action_button_compact(id(name, 0), glyph, ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
+                        this.change(tk.clone(), track::PushOpts::default(), |x| {
+                            x.last_read = (((x.last_read as f64 + by as f64).max(0.) * 100.).round() / 100.) as f32;
+                        }, cx);
+                    }))
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(u(8.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(u(6.))
+                            .child(title_el)
+                            .child(div().text_size(u(12.)).text_color(rgb(theme::muted())).child(format!("{status_label} · {ch_text} / {total}")))
+                            .child(refresh_btn)
+                            .child(change_btn)
+                            .child(unlink_btn),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(u(6.))
+                            .child(label("SCORE"))
+                            .child(div().text_size(u(12.)).text_color(rgb(theme::body())).child(score_badge))
+                            .child(div().flex_1())
+                            .child(ui::action_button_compact(id("cur-exp", 0), if is_expanded { "Hide" } else { "Edit" }, ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
+                                if !this.expanded.remove(&tracker) {
+                                    this.expanded.insert(tracker);
+                                }
+                                cx.notify();
+                            }))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(u(8.))
+                            .child(step("cur-less", "−", -1., &t))
+                            .children(self.chapters.get(&tracker).map(|(i, _)| div().w(u(72.)).font_family(crate::fonts::mono()).text_size(u(13.)).child(i.clone())))
+                            .child(div().font_family(crate::fonts::mono()).text_size(u(12.5)).text_color(rgb(theme::muted())).child(format!("/ {total}")))
+                            .child(step("cur-more", "+", 1., &t)),
+                    )
+                    .children(details_el)
+            }
+            Variant::B => {
+                // Single-row compact pill bar with inline decimal stepper + score chip + expand chevron.
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(u(8.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(u(6.))
+                            .child(title_el)
+                            .child(self.accent_chapter_stepper(&t, &total, &r, cx))
+                            .child(ui::tracker_metric_cell(score_badge, if t.score > 0. { ui::StatusTone::Warn } else { ui::StatusTone::Neutral }))
+                            .child(ui::action_button_compact(id("b-exp", 0), if is_expanded { "▴" } else { "▾" }, ui::ButtonTone::Ghost).on_click(cx.listener(move |this, _, _, cx| {
+                                if !this.expanded.remove(&tracker) {
+                                    this.expanded.insert(tracker);
+                                }
+                                cx.notify();
+                            }))),
+                    )
+                    .when(is_expanded, |d| {
+                        d.child(div().flex().flex_wrap().items_center().gap(u(6.)).child(sync_pill).children(private_pill).child(refresh_btn).child(change_btn).child(unlink_btn))
+                    })
+                    .children(details_el)
+            }
+            Variant::A => {
+                // Clean 4-cell metric strip + subtle sync state + red Unlink.
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(u(10.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(u(6.))
+                            .child(title_el)
+                            .child(sync_pill)
+                            .children(private_pill)
+                            .child(refresh_btn)
+                            .child(change_btn)
+                            .child(unlink_btn),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(u(6.))
+                            .child(ui::tracker_metric_cell(status_label, ui::StatusTone::Neutral))
+                            .child(ui::tracker_metric_cell(format!("{ch_text}/{total}"), ui::StatusTone::Accent))
+                            .child(ui::tracker_metric_cell(score_badge, if t.score > 0. { ui::StatusTone::Warn } else { ui::StatusTone::Neutral }))
+                            .when(t.started > 0, |d| d.child(ui::tracker_metric_cell(short_date_label(t.started), ui::StatusTone::Neutral)))
+                            .child(div().flex_1())
+                            .child(ui::action_button_compact(id("a-exp", 0), if is_expanded { "Hide" } else { "Edit" }, ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
+                                if !this.expanded.remove(&tracker) {
+                                    this.expanded.insert(tracker);
+                                }
+                                cx.notify();
+                            }))),
+                    )
+                    .children(details_el)
+            }
+            Variant::C => {
+                // Full expanded card with dates, reread count, privacy, and note always visible inline.
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(u(10.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(u(6.))
+                            .child(title_el)
+                            .child(sync_pill)
+                            .children(private_pill)
+                            .child(refresh_btn)
+                            .child(change_btn)
+                            .child(unlink_btn),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(u(6.))
+                            .child(ui::tracker_metric_cell(status_label, ui::StatusTone::Neutral))
+                            .child(self.accent_chapter_stepper(&t, &total, &r, cx))
+                            .child(ui::tracker_metric_cell(score_badge, if t.score > 0. { ui::StatusTone::Warn } else { ui::StatusTone::Neutral })),
+                    )
+                    .when(!summary_text.is_empty(), |d| {
+                        d.child(div().text_size(u(12.)).text_color(rgb(theme::muted())).child(summary_text))
+                    })
+                    .children(details_el)
+            }
+            Variant::D => {
+                // Exact PDF `#21 D` parity: Header + Synced + Private + Unlink, then
+                // Status cell · accent-wash `− 48.5 / 120 +` · amber `Score 8.5/10` · expandable summary.
+                let toggle_expand = cx.listener(move |this: &mut Tracking, _, _, cx| {
+                    if !this.expanded.remove(&tracker) {
+                        this.expanded.insert(tracker);
+                    }
+                    cx.notify();
+                });
+                let meta_label = if summary_text.is_empty() {
+                    if is_expanded { "Hide details".to_string() } else { "Details ▾".to_string() }
+                } else if is_expanded {
+                    format!("{summary_text} ▴")
+                } else {
+                    format!("{summary_text} ▾")
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(u(10.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(u(6.))
+                            .child(title_el)
+                            .child(sync_pill)
+                            .children(private_pill)
+                            .child(refresh_btn)
+                            .child(change_btn)
+                            .child(unlink_btn),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(u(6.))
+                            .child(
+                                div()
+                                    .id(id("d-status", 0))
+                                    .cursor_pointer()
+                                    .on_click(toggle_expand)
+                                    .child(ui::tracker_metric_cell(status_label, ui::StatusTone::Neutral)),
+                            )
+                            .child(self.accent_chapter_stepper(&t, &total, &r, cx))
+                            .child(
+                                div()
+                                    .id(id("d-score", 0))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if !this.expanded.remove(&tracker) {
+                                            this.expanded.insert(tracker);
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(ui::tracker_metric_cell(
+                                        score_badge,
+                                        if t.score > 0. { ui::StatusTone::Warn } else { ui::StatusTone::Neutral },
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .id(id("d-meta", 0))
+                                    .cursor_pointer()
+                                    .px(u(4.))
+                                    .py(u(2.))
+                                    .rounded(u(r.radii.ctrl))
+                                    .text_size(u(11.5))
+                                    .text_color(rgb(theme::muted()))
+                                    .hover(|s| s.text_color(rgb(theme::text())).bg(rgb(theme::hover())))
+                                    .child(meta_label)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if !this.expanded.remove(&tracker) {
+                                            this.expanded.insert(tracker);
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .children(details_el)
+            }
+        };
+
         ui::apply_surface_rim(
             div()
                 .p(u(12.))
                 .rounded(u(r.radii.card))
                 .bg(rgb(theme::panel_bg()))
-                .flex()
-                .flex_col()
-                .gap(u(10.))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(u(6.))
-                        .child(
-                            div()
-                                .id(id("open", 0))
-                                .flex_1()
-                                .min_w(u(100.))
-                                .truncate()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .cursor_pointer()
-                                .hover(|s| s.underline())
-                                .child(t.title.clone())
-                                .on_click(move |_, _, cx| cx.open_url(&url)),
-                        )
-                        .child(ui::status_pill("Synced", ui::StatusTone::Ok))
-                        .child(ui::action_button_compact(id("refresh", 0), "Refresh", ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| this.refresh_tracker(tracker, cx))))
-                        .child(ui::action_button_compact(id("change", 0), "Change", ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| this.search(tracker, cx))))
-                        .child(
-                            ui::action_button_compact(id("remove", 0), "Unlink", ui::ButtonTone::Danger)
-                                .tooltip(|_, cx| cx.new(|_| crate::Tip("Removes link locally; entry stays on site.".into())).into())
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    // Local only, like Mihon's default. The site keeps its entry.
-                                    let key = this.key.clone();
-                                    this.store.update(cx, |s, cx| s.put_track(&key, Track { tracker, ..Track::default() }, cx));
-                                    crate::sync::run(this.store.clone(), cx);
-                                })),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap(u(6.))
-                        .child(ui::tracker_metric_cell(status_label, ui::StatusTone::Neutral))
-                        .child(ui::tracker_metric_cell(format!("Ch. {} / {total}", t.last_read as i64), ui::StatusTone::Accent))
-                        .child(ui::tracker_metric_cell(
-                            score_summary,
-                            if t.score > 0. { ui::StatusTone::Warn } else { ui::StatusTone::Neutral },
-                        )),
-                )
-                .child(label("STATUS"))
-                .child(div().flex().flex_wrap().gap(u(6.)).children(statuses))
-                .child(label("CHAPTERS"))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(u(8.))
-                        .child(step("less", "−", -1, &t))
-                        .children(self.chapters.get(&t.tracker).map(|(i, _)| div().w(u(72.)).font_family(crate::fonts::mono()).text_size(u(13.5)).child(i.clone())))
-                        .child(div().font_family(crate::fonts::mono()).text_size(u(13.)).text_color(rgb(theme::muted())).child(format!("/ {total}")))
-                        .child(step("more", "+", 1, &t)),
-                )
-                .child(label("SCORE"))
-                .child(score_picker),
+                .child(card_body),
             &r,
             r.radii.card,
         )
@@ -557,7 +1360,7 @@ impl Tracking {
     fn results(&mut self, tracker: i64, cx: &mut Context<Self>) -> AnyElement {
         let mut rows = vec![];
         for (i, f) in self.results.clone().into_iter().enumerate() {
-            // Only web addresses, since the fetch would also read a local path
+            // Only web addresses, since the fetch would also read a local path.
             let url = Some(f.cover.as_str()).filter(|u| u.starts_with("https://"));
             let image = self.covers.get(&self.cache, Some(Fetch::Thumb), url, |t: &mut Tracking| &mut t.covers, cx);
             let found = f.clone();
@@ -566,27 +1369,35 @@ impl Tracking {
                 .filter(|s| !s.is_empty())
                 .collect::<Vec<_>>()
                 .join(" · ");
-            rows.push(div()
-                .id(SharedString::from(format!("found-{tracker}-{i}")))
-                .flex()
-                .items_center()
-                .gap(u(12.))
-                .py(u(9.))
-                .px(u(10.))
-                .rounded(u(design::resolved().radii.btn))
-                .cursor_pointer()
-                .hover(|s| s.bg(rgb(theme::hover())))
-                .child(div().flex_none().rounded(u(design::resolved().radii.badge)).when(design::resolved().edge_style != design::EdgeStyle::SolidFill, |d| {
-                    d.border_1().border_color(ui::control_border_color(&design::resolved()))
-                }).child(cover(image, "", 44., 64., 0)))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(div().text_size(u(14.)).font_weight(FontWeight::MEDIUM).line_clamp(2).child(f.title.clone()))
-                        .child(div().text_size(u(12.)).text_color(rgb(theme::muted())).child(detail)),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| this.bind(tracker, found.clone(), cx))));
+            rows.push(
+                div()
+                    .id(SharedString::from(format!("found-{tracker}-{i}")))
+                    .flex()
+                    .items_center()
+                    .gap(u(12.))
+                    .py(u(9.))
+                    .px(u(10.))
+                    .rounded(u(design::resolved().radii.btn))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(theme::hover())))
+                    .child(
+                        div()
+                            .flex_none()
+                            .rounded(u(design::resolved().radii.badge))
+                            .when(design::resolved().edge_style != design::EdgeStyle::SolidFill, |d| {
+                                d.border_1().border_color(ui::control_border_color(&design::resolved()))
+                            })
+                            .child(cover(image, "", 44., 64., 0)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().text_size(u(14.)).font_weight(FontWeight::MEDIUM).line_clamp(2).child(f.title.clone()))
+                            .child(div().text_size(u(12.)).text_color(rgb(theme::muted())).child(detail)),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.bind(tracker, found.clone(), cx))),
+            );
         }
         div()
             .flex()
@@ -632,8 +1443,17 @@ impl Render for Tracking {
         };
         for tracker in track::TRACKERS.into_iter().filter(|t| track::configured(*t)) {
             if let Some(t) = self.track(tracker, cx) {
+                let c = track::caps(tracker);
                 self.sync_box(&t, cx);
                 self.sync_score_box(&t, cx);
+                if c.dates {
+                    self.sync_date_box(tracker, true, t.started, cx);
+                    self.sync_date_box(tracker, false, t.finished, cx);
+                }
+                if c.notes {
+                    let note = self.extras.get(&tracker).and_then(|e| e.notes.as_deref()).unwrap_or("").to_string();
+                    self.sync_note_box(tracker, &note, cx);
+                }
             }
         }
         let sections: Vec<AnyElement> = track::TRACKERS
@@ -668,7 +1488,7 @@ impl Render for Tracking {
                     .into_any_element()
             })
             .collect();
-        ui::drawer_shell("tracking", 440.)
+        ui::drawer_shell("tracking", 460.)
             .w_full()
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                 for tracker in this.chapters.keys().copied().collect::<Vec<_>>() {
@@ -677,6 +1497,13 @@ impl Render for Tracking {
                 for tracker in this.scores.keys().copied().collect::<Vec<_>>() {
                     this.commit_score(tracker, cx);
                 }
+                for tracker in this.started_inputs.keys().copied().collect::<Vec<_>>() {
+                    this.commit_date(tracker, true, cx);
+                }
+                for tracker in this.finished_inputs.keys().copied().collect::<Vec<_>>() {
+                    this.commit_date(tracker, false, cx);
+                }
+                this.editing_chapter = None;
             }))
             .absolute()
             .top_0()
@@ -718,5 +1545,23 @@ impl Render for Tracking {
                     )),
             )
             .child(crate::scrollbar("tracking-scroll", self.scroll.clone()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_date_and_metadata_summary_format_cleanly() {
+        assert_eq!(short_date_label(0), "");
+        let y2020 = crate::track::parse_date_input("2020-01-26").unwrap();
+        assert_eq!(short_date_label(y2020), "Jan 26 '20");
+
+        let t = Track { started: y2020, ..Track::default() };
+        let ex = TrackExtra { rereads: Some(2), notes: Some("Peak arc".into()) };
+        assert_eq!(metadata_summary(&t, Some(&ex), false), "Jan 26 '20 · Reread 2× · Note");
+        assert_eq!(metadata_summary(&t, Some(&ex), true), "Jan 26 '20 · Reread 2× · \"Peak arc\"");
+        assert_eq!(metadata_summary(&Track::default(), None, false), "");
     }
 }

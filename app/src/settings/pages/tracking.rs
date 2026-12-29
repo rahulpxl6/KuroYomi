@@ -32,7 +32,16 @@ impl Settings {
                         let old = this.store.read(cx).login(tracker).cloned();
                         this.store.update(cx, |s, cx| s.set_login(tracker, None, cx));
                         if let Some(login) = old {
-                            std::thread::spawn(move || crate::track::revoke(tracker, &login));
+                            cx.spawn(async move |this, cx| {
+                                let res = cx.background_executor().spawn(async move { crate::track::revoke(tracker, &login) }).await;
+                                if let Err(e) = res {
+                                    let _ = this.update(cx, |this, cx| {
+                                        this.track_note = format!("Signed out locally, but {} couldn't revoke the session: {}", crate::track::name(tracker), e.message);
+                                        cx.notify();
+                                    });
+                                }
+                            })
+                            .detach();
                         }
                     })),
                     None if waiting && !crate::track::uses_password(tracker) && !crate::track::uses_token(tracker) => {

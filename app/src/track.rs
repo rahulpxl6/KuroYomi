@@ -159,6 +159,128 @@ impl PushOpts {
     }
 }
 
+/// Capabilities supported by each tracker's remote API.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TrackerCaps {
+    pub dates: bool,
+    pub private: bool,
+    pub rereads: bool,
+    pub notes: bool,
+    pub delete: bool,
+    pub decimal_chapters: bool,
+}
+
+pub fn caps(tracker: i64) -> TrackerCaps {
+    match tracker {
+        MAL => TrackerCaps { dates: true, private: false, rereads: true, notes: true, delete: true, decimal_chapters: false },
+        ANILIST => TrackerCaps { dates: true, private: true, rereads: true, notes: true, delete: true, decimal_chapters: false },
+        KITSU => TrackerCaps { dates: true, private: true, rereads: true, notes: true, delete: true, decimal_chapters: false },
+        SHIKIMORI => TrackerCaps { dates: false, private: false, rereads: true, notes: true, delete: true, decimal_chapters: false },
+        BANGUMI => TrackerCaps { dates: false, private: true, rereads: false, notes: true, delete: false, decimal_chapters: false },
+        MANGAUPDATES => TrackerCaps { dates: false, private: false, rereads: false, notes: false, delete: true, decimal_chapters: false },
+        HIKKA => TrackerCaps { dates: true, private: true, rereads: true, notes: true, delete: true, decimal_chapters: false },
+        MANGABAKA => TrackerCaps { dates: true, private: true, rereads: true, notes: true, delete: true, decimal_chapters: true },
+        COMICK => TrackerCaps { dates: true, private: true, rereads: false, notes: false, delete: false, decimal_chapters: true },
+        _ => TrackerCaps::default(),
+    }
+}
+
+/// Optional tracker-remote metadata kept outside Mihon's `BackupTracking` fields.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TrackExtra {
+    pub rereads: Option<i64>,
+    pub notes: Option<String>,
+}
+
+/// Partial update for tracker-remote `rereads` and/or `notes`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TrackExtraPatch {
+    pub rereads: Option<i64>,
+    pub notes: Option<String>,
+}
+
+/// Formats chapter counts cleanly (`48`, `48.5`, `48.25`) without trailing `.0` noise.
+pub fn format_chapter(ch: f32) -> String {
+    if !ch.is_finite() || ch <= 0. {
+        return "0".into();
+    }
+    let rounded = ((ch as f64) * 100.).round() / 100.;
+    if (rounded - rounded.round()).abs() < 1e-6 {
+        format!("{}", rounded.round() as i64)
+    } else {
+        let s = format!("{rounded:.2}");
+        s.trim_end_matches('0').trim_end_matches('.').to_string()
+    }
+}
+
+/// Parses a user-entered chapter string (supports decimals like `48.5`); rejects negative/NaN/infinity.
+pub fn parse_chapter(raw: &str) -> Option<f32> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return Some(0.);
+    }
+    let v: f64 = s.parse().ok()?;
+    if !v.is_finite() || v < 0. {
+        return None;
+    }
+    Some((((v.min(999_999.) * 100.).round()) / 100.) as f32)
+}
+
+/// Strict `YYYY-MM-DD` date parser (`""` clears to `0`). Rejects invalid months/days.
+pub fn parse_date_input(raw: &str) -> Option<i64> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return Some(0);
+    }
+    let bytes = s.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    let y: i64 = s[0..4].parse().ok()?;
+    let m: i64 = s[5..7].parse().ok()?;
+    let d: i64 = s[8..10].parse().ok()?;
+    if !(1900..=2100).contains(&y) || !(1..=12).contains(&m) || d < 1 {
+        return None;
+    }
+    let max_d = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            let leap = (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0);
+            if leap { 29 } else { 28 }
+        }
+        _ => return None,
+    };
+    if d > max_d {
+        return None;
+    }
+    Some(days(y, m, d) * 86_400_000)
+}
+
+/// Formats a `Track.score` into the concise PDF `#21 D` badge string (`Score 8.5/10`, `Score 8/10`, `Score 85/100`).
+pub fn format_score_badge(tracker: i64, format: &str, stored: f32) -> String {
+    if !stored.is_finite() || stored <= 0. {
+        return "Unrated".into();
+    }
+    let scale = score_scale(tracker, format);
+    let uses_stars = score_uses_stars(tracker, format);
+    match &scale {
+        ScoreScale::Chips(opts) => {
+            let sel = scale.selected_chip(tracker, stored);
+            match opts.get(sel) {
+                Some((l, _)) if sel > 0 && uses_stars => format!("Score {l}/5"),
+                Some((l, _)) if sel > 0 && l.chars().all(|c| c.is_ascii_digit() || c == '.') => {
+                    let denom = opts.last().map(|(x, _)| *x).unwrap_or("10");
+                    format!("Score {l}/{denom}")
+                }
+                Some((l, _)) if sel > 0 => format!("Score {l}"),
+                _ => format!("Score {:.1}", stored),
+            }
+        }
+        ScoreScale::Range { max, .. } => format!("Score {}/{}", scale.format_range(stored), *max as i64),
+    }
+}
+
 /// One paginated tracker search response.
 #[derive(Clone, Debug)]
 pub struct SearchPage {
@@ -695,10 +817,14 @@ pub fn finish_login_cancellable(tracker: i64, state: &str, verifier: &str, cance
         return Err("The sign-in reply didn't match. Try again.".into());
     }
     if tracker == MAL {
+        let code = get("code");
+        if code.is_empty() {
+            return Err("MyAnimeList sent no authorization code. Try again.".into());
+        }
         let v = form("https://myanimelist.net/v1/oauth2/token", &[
             ("client_id", MAL_CLIENT),
             ("grant_type", "authorization_code"),
-            ("code", &get("code")),
+            ("code", &code),
             ("code_verifier", verifier),
             ("redirect_uri", &redirect(MAL)),
         ])?;
@@ -708,10 +834,14 @@ pub fn finish_login_cancellable(tracker: i64, state: &str, verifier: &str, cance
         login.user_id = me["id"].as_i64().unwrap_or(0);
         Ok(login)
     } else if tracker == MANGABAKA {
+        let code = get("code");
+        if code.is_empty() {
+            return Err("MangaBaka sent no authorization code. Try again.".into());
+        }
         let v = form(&format!("{MANGABAKA_OAUTH}/token"), &[
             ("client_id", MANGABAKA_CLIENT),
             ("grant_type", "authorization_code"),
-            ("code", &get("code")),
+            ("code", &code),
             ("code_verifier", verifier),
             ("code_challenge_method", "S256"),
             ("redirect_uri", &redirect(MANGABAKA)),
@@ -726,6 +856,9 @@ pub fn finish_login_cancellable(tracker: i64, state: &str, verifier: &str, cance
             .or_else(|| d["id"].as_str())
             .unwrap_or_default()
             .to_string();
+        if login.user.is_empty() {
+            return Err("MangaBaka returned no account profile. Try again.".into());
+        }
         login.score_format = d["rating_steps"].as_i64().map(|n| n.to_string()).unwrap_or_default();
         Ok(login)
     } else {
@@ -1073,15 +1206,61 @@ pub fn signed_in_bind(tracker: i64, login: Login, found: &Found, read: f32) -> (
     (fresh, partial, res)
 }
 
-/// Best-effort revocation when signing out.
-pub fn revoke(tracker: i64, login: &Login) {
-    if tracker == MANGABAKA && !login.refresh.is_empty() && !MANGABAKA_CLIENT.is_empty() {
-        let _ = form(&format!("{MANGABAKA_OAUTH}/revoke"), &[
-            ("token", &login.refresh),
-            ("token_type_hint", "refresh_token"),
-            ("client_id", MANGABAKA_CLIENT),
-        ]);
+/// Best-effort revocation when signing out; logs and returns any remote error so callers can inform the user.
+pub fn revoke(tracker: i64, login: &Login) -> Result<(), TrackErr> {
+    let ag = agent();
+    revoke_at_with_agent(&ag, &format!("{MANGABAKA_OAUTH}/revoke"), tracker, login)
+}
+
+pub(crate) fn revoke_at_with_agent(ag: &ureq::Agent, endpoint: &str, tracker: i64, login: &Login) -> Result<(), TrackErr> {
+    if tracker != MANGABAKA || MANGABAKA_CLIENT.is_empty() {
+        return Ok(());
     }
+    let (token, hint) = if !login.refresh.trim().is_empty() {
+        (login.refresh.trim(), "refresh_token")
+    } else if !login.access.trim().is_empty() {
+        (login.access.trim(), "access_token")
+    } else {
+        return Ok(());
+    };
+    let res = read_response(crate::net::execute_with_retry_for(endpoint, 2, false, false, || {
+        ag.post(endpoint)
+            .config()
+            .http_status_as_error(false)
+            .build()
+            .send_form([
+                ("token", token),
+                ("token_type_hint", hint),
+                ("client_id", MANGABAKA_CLIENT),
+            ])
+    }));
+    if let Err(ref e) = res {
+        let safe = crate::net::redact_log(&e.message.replace(token, "[redacted]"));
+        tracing::warn!(target: "track", "MangaBaka revoke failed: {safe}");
+        crate::diag::record(1, "track", &format!("MangaBaka revoke failed: {safe}"));
+    }
+    res.map(|_| ()).map_err(|e| TrackErr {
+        kind: e.kind,
+        message: crate::net::redact_log(&e.message.replace(token, "[redacted]")),
+        retry_after_ms: e.retry_after_ms,
+    })
+}
+
+/// Fetches `rereads` / `notes` metadata alongside `Track` fields for trackers that support them.
+pub fn signed_in_fetch_extra(tracker: i64, login: Login, mut t: Track) -> (Option<Login>, Track, Result<Option<TrackExtra>, TrackErr>) {
+    let (fresh, res) = signed_in(tracker, login, |l| fetch_progress_and_extra(l, &mut t));
+    (fresh, t, res)
+}
+
+/// Updates tracker-remote `rereads` and/or `notes` without clobbering unrelated fields.
+pub fn signed_in_push_extra(tracker: i64, login: Login, mut t: Track, patch: TrackExtraPatch) -> (Option<Login>, Track, Result<(), TrackErr>) {
+    let (fresh, res) = signed_in(tracker, login, |l| push_extra(l, &mut t, &patch));
+    (fresh, t, res)
+}
+
+/// Deletes a linked entry from the remote tracker list (treating HTTP 404 as already removed).
+pub fn signed_in_delete(tracker: i64, login: Login, t: Track) -> (Option<Login>, Result<(), TrackErr>) {
+    signed_in(tracker, login, |l| delete_entry(l, &t))
 }
 
 /// Fetches the user's current rating-scale preference from trackers that support configurable scales.
@@ -1346,12 +1525,8 @@ fn graphql_ua(endpoint: &str, login: &Login, query: &str, variables: Value) -> R
 
 fn parse_id_query(query: &str) -> Option<&str> {
     let q = query.trim();
-    if q.len() >= 3 && q[..3].eq_ignore_ascii_case("id:") {
-        let rest = q[3..].trim();
-        (!rest.is_empty()).then_some(rest)
-    } else {
-        None
-    }
+    let (prefix, rest) = q.split_at_checked(3)?;
+    prefix.eq_ignore_ascii_case("id:").then(|| rest.trim()).filter(|s| !s.is_empty())
 }
 
 /// Deterministic 8-char base64url HID <-> 48-bit integer matching Mihon's `ComickUtil.kt`.
@@ -1665,30 +1840,74 @@ pub fn search_page(tracker: i64, login: &Login, query: &str, page: u32, cursor: 
 
 /// Fetches the user's current remote entry for `t` into `t` without pushing anything.
 pub fn fetch_progress(login: &Login, t: &mut Track) -> Result<Option<()>, TrackErr> {
+    fetch_progress_and_extra(login, t).map(|o| o.map(|_| ()))
+}
+
+fn mal_apply_entry(v: &Value, t: &mut Track) -> Option<TrackExtra> {
+    if let Some(ch) = v["num_chapters"].as_i64().filter(|&n| n > 0) {
+        t.total = ch;
+    }
+    let s = &v["my_list_status"];
+    s.is_object().then(|| {
+        t.status = if s["is_rereading"].as_bool() == Some(true) { 7 } else { mal_status_from(s["status"].as_str().unwrap_or("")) };
+        t.last_read = s["num_chapters_read"].as_f64().unwrap_or(0.) as f32;
+        t.score = s["score"].as_f64().unwrap_or(0.) as f32;
+        t.started = s["start_date"].as_str().map_or(0, ms_of);
+        t.finished = s["finish_date"].as_str().map_or(0, ms_of);
+        TrackExtra {
+            rereads: s["num_times_reread"].as_i64(),
+            notes: s["comments"].as_str().map(str::to_string),
+        }
+    })
+}
+
+fn mal_build_push_fields(t: &Track, opts: PushOpts, extra: Option<&TrackExtraPatch>) -> Vec<(&'static str, String)> {
+    let date = |ms: i64| if ms == 0 { String::new() } else { crate::manga::ymd_utc(ms) };
+    let (started, finished) = (date(t.started), date(t.finished));
+    let mut fields = vec![
+        ("status", mal_status_to(t.status).to_string()),
+        ("is_rereading", (t.status == 7).to_string()),
+        ("num_chapters_read", (t.last_read as i64).to_string()),
+    ];
+    if t.score > 0. || opts.score_dirty {
+        fields.push(("score", (t.score.round() as i64).clamp(0, 10).to_string()));
+    }
+    if !started.is_empty() || opts.started_dirty {
+        fields.push(("start_date", started));
+    }
+    if !finished.is_empty() || opts.finished_dirty {
+        fields.push(("finish_date", finished));
+    }
+    if let Some(ex) = extra {
+        if let Some(rr) = ex.rereads {
+            fields.push(("num_times_reread", rr.max(0).to_string()));
+        }
+        if let Some(note) = &ex.notes {
+            fields.push(("comments", note.clone()));
+        }
+    }
+    fields
+}
+
+/// Fetches both `Track` fields and optional `TrackExtra` (`rereads`/`notes`).
+pub fn fetch_progress_and_extra(login: &Login, t: &mut Track) -> Result<Option<TrackExtra>, TrackErr> {
     match t.tracker {
-        KITSU => kitsu_entry(login, t),
-        SHIKIMORI => shiki_entry(login, t),
-        BANGUMI => bgm_entry(login, t),
-        MANGAUPDATES => mu_entry(login, t),
-        HIKKA => hikka_entry(login, t),
-        MANGABAKA => mb_entry(login, t),
-        COMICK => comick_entry(login, t),
+        KITSU => kitsu_entry_extra(login, t),
+        SHIKIMORI => shiki_entry_extra(login, t),
+        BANGUMI => bgm_entry_extra(login, t),
+        MANGAUPDATES => mu_entry(login, t).map(|o| o.map(|()| TrackExtra::default())),
+        HIKKA => hikka_entry_extra(login, t),
+        MANGABAKA => mb_entry_extra(login, t),
+        COMICK => comick_entry(login, t).map(|o| o.map(|()| TrackExtra::default())),
         MAL => {
-            let v = mal_get(login, &format!("https://api.myanimelist.net/v2/manga/{}", t.media_id), &[("fields", "num_chapters,my_list_status{start_date,finish_date}")])?;
-            let s = &v["my_list_status"];
-            Ok(s.is_object().then(|| {
-                t.status = if s["is_rereading"].as_bool() == Some(true) { 7 } else { mal_status_from(s["status"].as_str().unwrap_or("")) };
-                t.last_read = s["num_chapters_read"].as_f64().unwrap_or(0.) as f32;
-                t.score = s["score"].as_f64().unwrap_or(0.) as f32;
-                t.started = s["start_date"].as_str().map_or(0, ms_of);
-                t.finished = s["finish_date"].as_str().map_or(0, ms_of);
-            }))
+            let v = mal_get(login, &format!("https://api.myanimelist.net/v2/manga/{}", t.media_id), &[("fields", "num_chapters,my_list_status{start_date,finish_date,num_times_reread,comments}")])?;
+            Ok(mal_apply_entry(&v, t))
         }
         _ => {
             let v = graphql(
                 ANILIST_GRAPHQL,
                 login,
-                "query ($u: Int, $m: Int) { Page { mediaList(userId: $u, type: MANGA, mediaId: $m) { id status scoreRaw: score(format: POINT_100) progress private startedAt { year month day } completedAt { year month day } media { chapters } } } }",
+                "query ($u: Int, $m: Int) { Page { mediaList(userId: $u, type: MANGA, mediaId: $m) { id status scoreRaw: score(format: POINT_100) progress private repeat notes startedAt { year month day } completedAt { year month day } media { chapters } } } }",
                 json!({ "u": login.user_id, "m": t.media_id }),
             )?;
             Ok(v["Page"]["mediaList"].as_array().and_then(|a| a.first()).map(|e| {
@@ -1702,8 +1921,188 @@ pub fn fetch_progress(login: &Login, t: &mut Track) -> Result<Option<()>, TrackE
                 if let Some(ch) = e["media"]["chapters"].as_i64().filter(|&n| n > 0) {
                     t.total = ch;
                 }
+                TrackExtra {
+                    rereads: e["repeat"].as_i64(),
+                    notes: e["notes"].as_str().map(str::to_string),
+                }
             }))
         }
+    }
+}
+
+/// Pushes only the specified `rereads`/`notes` patch to trackers that support them.
+pub fn push_extra(login: &Login, t: &mut Track, patch: &TrackExtraPatch) -> Result<(), TrackErr> {
+    if patch.rereads.is_none() && patch.notes.is_none() {
+        return Ok(());
+    }
+    match t.tracker {
+        MAL => {
+            let mut fields = Vec::new();
+            if let Some(rr) = patch.rereads {
+                fields.push(("num_times_reread", rr.max(0).to_string()));
+            }
+            if let Some(note) = &patch.notes {
+                fields.push(("comments", note.clone()));
+            }
+            let refs: Vec<(&str, &str)> = fields.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            let url = format!("https://api.myanimelist.net/v2/manga/{}/my_list_status", t.media_id);
+            let ag = agent();
+            let auth = format!("Bearer {}", login.access);
+            let res = crate::net::execute_with_retry(2, false, false, || {
+                ag.put(&url)
+                    .config()
+                    .http_status_as_error(false)
+                    .build()
+                    .header("Authorization", &auth)
+                    .send_form(refs.iter().copied())
+            });
+            read_response(res).map(|_| ())
+        }
+        ANILIST => {
+            let mut vars = serde_json::Map::new();
+            vars.insert("m".into(), json!(t.media_id));
+            let mut args = vec!["mediaId: $m"];
+            let mut decls = vec!["$m: Int"];
+            if let Some(rr) = patch.rereads {
+                decls.push("$repeat: Int");
+                args.push("repeat: $repeat");
+                vars.insert("repeat".into(), json!(rr.max(0)));
+            }
+            if let Some(note) = &patch.notes {
+                decls.push("$notes: String");
+                args.push("notes: $notes");
+                vars.insert("notes".into(), json!(note));
+            }
+            let query = format!("mutation ({}) {{ SaveMediaListEntry({}) {{ id }} }}", decls.join(", "), args.join(", "));
+            let v = graphql(ANILIST_GRAPHQL, login, &query, Value::Object(vars))?;
+            t.library_id = v["SaveMediaListEntry"]["id"].as_i64().unwrap_or(t.library_id);
+            Ok(())
+        }
+        KITSU => {
+            if t.library_id == 0 {
+                let _ = kitsu_entry_extra(login, t)?;
+            }
+            if t.library_id == 0 {
+                return Err(TrackErr::permanent("Refresh first before editing Kitsu details."));
+            }
+            let mut input = serde_json::Map::new();
+            input.insert("id".into(), json!(t.library_id.to_string()));
+            let mut decls = vec!["$id: ID!"];
+            let mut fields = vec!["id: $id"];
+            if let Some(rr) = patch.rereads {
+                decls.push("$reconsume: Int");
+                fields.push("reconsumeCount: $reconsume");
+                input.insert("reconsume".into(), json!(rr.max(0)));
+            }
+            if let Some(note) = &patch.notes {
+                decls.push("$notes: String");
+                fields.push("notes: $notes");
+                input.insert("notes".into(), json!(note));
+            }
+            let query = format!(
+                "mutation ({}) {{ libraryEntry {{ update(input: {{ {} }}) {{ errors {{ message }} }} }} }}",
+                decls.join(", "),
+                fields.join(", ")
+            );
+            let v = graphql(KITSU_GRAPHQL, login, &query, Value::Object(input))?;
+            if let Some(m) = v["libraryEntry"]["update"]["errors"][0]["message"].as_str() {
+                return Err(TrackErr::permanent(crate::net::redact_log(m)));
+            }
+            Ok(())
+        }
+        SHIKIMORI => {
+            let mut ur = serde_json::Map::new();
+            if let Some(rr) = patch.rereads {
+                ur.insert("rewatches".into(), json!(rr.max(0)));
+            }
+            if let Some(note) = &patch.notes {
+                ur.insert("text".into(), json!(note));
+            }
+            if t.library_id == 0 {
+                let mut copy = t.clone();
+                let _ = shiki_entry_extra(login, &mut copy)?;
+                t.library_id = copy.library_id;
+            }
+            if t.library_id == 0 {
+                return shiki_push_with_extra(login, t, Some(patch));
+            }
+            match call_ua(login, "PUT", &format!("{SHIKIMORI_API}/v2/user_rates/{}", t.library_id), Some(json!({ "user_rate": Value::Object(ur) }))) {
+                Ok(_) => Ok(()),
+                Err(e) if e.kind == TrackErrKind::NotFound => {
+                    t.library_id = 0;
+                    shiki_push_with_extra(login, t, Some(patch))
+                }
+                Err(e) => Err(e),
+            }
+        }
+        BANGUMI => {
+            if let Some(note) = &patch.notes {
+                call_ua(login, "PATCH", &format!("{BANGUMI_API}/v0/users/-/collections/{}", t.media_id), Some(json!({ "comment": note }))).map(|_| ())
+            } else {
+                Ok(())
+            }
+        }
+        HIKKA => hikka_push_with_extra(login, t, PushOpts::default(), Some(patch)),
+        MANGABAKA => mb_push_with_extra(login, t, PushOpts::default(), Some(patch)),
+        _ => Ok(()),
+    }
+}
+
+/// Removes an entry from the user's remote tracker list (treating HTTP 404 as already removed).
+pub fn delete_entry(login: &Login, t: &Track) -> Result<(), TrackErr> {
+    let ignore_404 = |r: Result<Value, TrackErr>| match r {
+        Ok(_) => Ok(()),
+        Err(e) if e.kind == TrackErrKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    };
+    match t.tracker {
+        MAL => ignore_404(call(login, "DELETE", &format!("https://api.myanimelist.net/v2/manga/{}/my_list_status", t.media_id), None)),
+        ANILIST => {
+            let mut copy = t.clone();
+            if copy.library_id == 0
+                && (fetch_progress(login, &mut copy)?.is_none() || copy.library_id == 0)
+            {
+                return Ok(());
+            }
+            match graphql(
+                ANILIST_GRAPHQL,
+                login,
+                "mutation ($id: Int) { DeleteMediaListEntry(id: $id) { deleted } }",
+                json!({ "id": copy.library_id }),
+            ) {
+                Ok(v) if v["DeleteMediaListEntry"]["deleted"].as_bool() == Some(false) => {
+                    Err(TrackErr::permanent("AniList didn't remove the entry."))
+                }
+                Ok(_) => Ok(()),
+                Err(e) if e.kind == TrackErrKind::NotFound => Ok(()),
+                Err(e) => Err(e),
+            }
+        }
+        KITSU => {
+            let mut copy = t.clone();
+            if copy.library_id == 0
+                && (kitsu_entry_extra(login, &mut copy)?.is_none() || copy.library_id == 0)
+            {
+                return Ok(());
+            }
+            ignore_404(call(login, "DELETE", &format!("https://kitsu.app/api/edge/library-entries/{}", copy.library_id), None))
+        }
+        SHIKIMORI => {
+            let mut copy = t.clone();
+            if copy.library_id == 0
+                && (shiki_entry_extra(login, &mut copy)?.is_none() || copy.library_id == 0)
+            {
+                return Ok(());
+            }
+            ignore_404(call_ua(login, "DELETE", &format!("{SHIKIMORI_API}/v2/user_rates/{}", copy.library_id), None))
+        }
+        MANGAUPDATES => ignore_404(call(login, "POST", &format!("{MU}/lists/series/delete"), Some(json!([t.media_id])))),
+        HIKKA => {
+            let slug = hikka_slug_from_url(&t.url).ok_or_else(|| TrackErr::permanent("Missing Hikka series URL"))?;
+            ignore_404(call_ua(login, "DELETE", &format!("{HIKKA_API}/read/manga/{}", encode(slug)), None))
+        }
+        MANGABAKA => ignore_404(call_ua(login, "DELETE", &format!("{MANGABAKA_API}/my/library/{}", t.media_id), None)),
+        _ => Err(TrackErr::permanent(format!("{} doesn't support removing entries via its API. Unlink locally instead.", name(t.tracker)))),
     }
 }
 
@@ -1738,27 +2137,18 @@ fn bind_into(login: &Login, t: &mut Track, read: f32) -> Result<(), TrackErr> {
 pub fn push_with_opts(login: &Login, t: &mut Track, opts: PushOpts) -> Result<(), TrackErr> {
     match t.tracker {
         KITSU => return kitsu_push(login, t),
-        SHIKIMORI => return shiki_push(login, t),
-        BANGUMI => return bgm_push(login, t),
+        SHIKIMORI => return shiki_push_with_extra(login, t, None),
+        BANGUMI => return bgm_push_with_opts(login, t, opts, None),
         MANGAUPDATES => return mu_push_with_opts(login, t, opts),
-        HIKKA => return hikka_push_with_opts(login, t, opts),
-        MANGABAKA => return mb_push(login, t),
+        HIKKA => return hikka_push_with_extra(login, t, opts, None),
+        MANGABAKA => return mb_push_with_extra(login, t, opts, None),
         COMICK => return comick_push_with_opts(login, t, opts),
         _ => {}
     }
     let date = |ms: i64| if ms == 0 { String::new() } else { crate::manga::ymd_utc(ms) };
     if t.tracker == MAL {
-        let (started, finished) = (date(t.started), date(t.finished));
-        let status = mal_status_to(t.status);
-        let rereading = (t.status == 7).to_string();
-        let (score, chapters) = ((t.score.round() as i64).to_string(), (t.last_read as i64).to_string());
-        let mut fields = vec![("status", status), ("is_rereading", rereading.as_str()), ("score", score.as_str()), ("num_chapters_read", chapters.as_str())];
-        if !started.is_empty() {
-            fields.push(("start_date", &started));
-        }
-        if !finished.is_empty() {
-            fields.push(("finish_date", &finished));
-        }
+        let fields = mal_build_push_fields(t, opts, None);
+        let refs: Vec<(&str, &str)> = fields.iter().map(|(k, v)| (*k, v.as_str())).collect();
         let url = format!("https://api.myanimelist.net/v2/manga/{}/my_list_status", t.media_id);
         let ag = agent();
         let auth = format!("Bearer {}", login.access);
@@ -1768,7 +2158,7 @@ pub fn push_with_opts(login: &Login, t: &mut Track, opts: PushOpts) -> Result<()
                 .http_status_as_error(false)
                 .build()
                 .header("Authorization", &auth)
-                .send_form(fields.iter().copied())
+                .send_form(refs.iter().copied())
         });
         read_response(res).map(|_| ())
     } else {
@@ -1852,11 +2242,11 @@ fn kitsu_search_page(login: &Login, query: &str, cursor: Option<&str>) -> Result
 }
 
 /// Fills `t` from your Kitsu entry, if there is one.
-fn kitsu_entry(login: &Login, t: &mut Track) -> Result<Option<()>, TrackErr> {
+fn kitsu_entry_extra(login: &Login, t: &mut Track) -> Result<Option<TrackExtra>, TrackErr> {
     let v = graphql(
         KITSU_GRAPHQL,
         login,
-        "query ($id: ID!) { findMangaById(id: $id) { chapterCount myLibraryEntry { id private progress rating status startedAt finishedAt } } }",
+        "query ($id: ID!) { findMangaById(id: $id) { chapterCount myLibraryEntry { id private progress rating status startedAt finishedAt reconsumeCount notes } } }",
         json!({ "id": t.media_id.to_string() }),
     )?;
     if let Some(ch) = v["findMangaById"]["chapterCount"].as_i64().filter(|&n| n > 0) {
@@ -1871,6 +2261,10 @@ fn kitsu_entry(login: &Login, t: &mut Track) -> Result<Option<()>, TrackErr> {
         t.private = e["private"].as_bool().unwrap_or(false);
         t.started = parse_iso_date_ms(&e["startedAt"]);
         t.finished = parse_iso_date_ms(&e["finishedAt"]);
+        TrackExtra {
+            rereads: e["reconsumeCount"].as_i64(),
+            notes: e["notes"].as_str().map(str::to_string),
+        }
     }))
 }
 
@@ -2105,78 +2499,183 @@ fn mb_search_page(query: &str, page: u32) -> Result<SearchPage, TrackErr> {
     let page_str = page.to_string();
     let v = mb_get(None, &format!("{MANGABAKA_API}/series/search"), &[("q", query), ("type_not", "novel"), ("limit", "30"), ("page", &page_str)])?;
     let items: Vec<Found> = v["data"].as_array().into_iter().flatten().map(mb_found).collect();
-    let has_next = v["pagination"]["next"]
-        .as_str()
-        .is_some()
-        || v["pagination"]["page"]
-            .as_u64()
-            .zip(v["pagination"]["last"].as_u64())
-            .is_some_and(|(cur, last)| cur < last)
-        || items.len() >= 30;
+    let has_next = if let Some(next) = v["pagination"]["next"].as_str() {
+        !next.is_empty()
+    } else if let (Some(cur), Some(last)) = (v["pagination"]["page"].as_u64(), v["pagination"]["last"].as_u64()) {
+        cur < last
+    } else {
+        items.len() >= 30
+    };
     Ok(SearchPage { items, has_next, next_cursor: None })
 }
 
+fn mb_get_raw(login: &Login, media_id: i64) -> Result<Option<Value>, TrackErr> {
+    if login.access.trim().is_empty() {
+        return Err(TrackErr::unauthorized("MangaBaka signed you out. Sign in again in Settings."));
+    }
+    match mb_get(Some(login), &format!("{MANGABAKA_API}/my/library/{media_id}"), &[]) {
+        Err(e) if e.kind == TrackErrKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+        Ok(v) => Ok(v["data"].is_object().then(|| v["data"].clone())),
+    }
+}
+
 /// Fills `t` from your MangaBaka library, if there is an entry.
-fn mb_entry(login: &Login, t: &mut Track) -> Result<Option<()>, TrackErr> {
-    let v = match mb_get(Some(login), &format!("{MANGABAKA_API}/my/library/{}", t.media_id), &[]) {
-        Err(e) if e.kind == TrackErrKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
-        Ok(v) => v,
-    };
-    let e = &v["data"];
-    Ok(e.is_object().then(|| {
-        t.status = mb_status_from(e["state"].as_str().unwrap_or(""));
-        t.last_read = e["progress_chapter"].as_f64().unwrap_or(0.) as f32;
-        t.score = e["rating"].as_f64().unwrap_or(0.) as f32;
-        t.private = e["is_private"].as_bool().unwrap_or(false);
-        t.started = parse_iso_date_ms(&e["start_date"]);
-        t.finished = parse_iso_date_ms(&e["finish_date"]);
+fn mb_entry_extra(login: &Login, t: &mut Track) -> Result<Option<TrackExtra>, TrackErr> {
+    let Some(e) = mb_get_raw(login, t.media_id)? else { return Ok(None) };
+    t.status = mb_status_from(e["state"].as_str().unwrap_or(""));
+    t.last_read = e["progress_chapter"].as_f64().unwrap_or(0.) as f32;
+    t.score = e["rating"].as_f64().unwrap_or(0.) as f32;
+    t.private = e["is_private"].as_bool().unwrap_or(false);
+    t.started = parse_iso_date_ms(&e["start_date"]);
+    t.finished = parse_iso_date_ms(&e["finish_date"]);
+    if let Some(ch) = e["series"]["total_chapters"]
+        .as_i64()
+        .or_else(|| e["series"]["total_chapters"].as_str().and_then(|s| s.parse().ok()))
+        .filter(|&n| n > 0)
+    {
+        t.total = ch;
+    }
+    Ok(Some(TrackExtra {
+        rereads: e["number_of_rereads"].as_i64(),
+        notes: e["note"].as_str().map(str::to_string),
     }))
 }
 
-fn mb_body(t: &Track, include_nulls: bool) -> Value {
+fn mb_build_push_body(existing: Option<&Value>, t: &Track, opts: PushOpts, extra: Option<&TrackExtraPatch>) -> Value {
     let mut map = serde_json::Map::new();
     map.insert("state".into(), json!(mb_status_to(t.status)));
-    map.insert("is_private".into(), json!(t.private));
+    if opts.private_dirty {
+        map.insert("is_private".into(), json!(t.private));
+    } else if let Some(p) = existing.and_then(|e| e.get("is_private")).filter(|v| !v.is_null()) {
+        map.insert("is_private".into(), p.clone());
+    } else {
+        map.insert("is_private".into(), json!(t.private));
+    }
     if t.last_read > 0. {
         // Round to 2 decimals to avoid f32 representation noise like 12.100000381469727.
         let ch = ((t.last_read as f64) * 100.).round() / 100.;
         map.insert("progress_chapter".into(), json!(ch));
-    } else if include_nulls {
+    } else if existing.is_some() {
         map.insert("progress_chapter".into(), Value::Null);
     }
     if t.score > 0. {
         map.insert("rating".into(), json!((t.score.round() as i64).clamp(0, 100)));
-    } else if include_nulls {
+    } else if opts.score_dirty {
         map.insert("rating".into(), Value::Null);
+    } else if let Some(r) = existing.and_then(|e| e.get("rating")).filter(|v| !v.is_null()) {
+        map.insert("rating".into(), r.clone());
     }
     if t.started > 0 {
         map.insert("start_date".into(), json!(crate::manga::ymd_utc(t.started)));
-    } else if include_nulls {
+    } else if opts.started_dirty {
         map.insert("start_date".into(), Value::Null);
+    } else if let Some(d) = existing.and_then(|e| e.get("start_date")).filter(|v| !v.is_null()) {
+        map.insert("start_date".into(), d.clone());
     }
     if t.finished > 0 {
         map.insert("finish_date".into(), json!(crate::manga::ymd_utc(t.finished)));
-    } else if include_nulls {
+    } else if opts.finished_dirty {
         map.insert("finish_date".into(), Value::Null);
+    } else if let Some(d) = existing.and_then(|e| e.get("finish_date")).filter(|v| !v.is_null()) {
+        map.insert("finish_date".into(), d.clone());
+    }
+    if let Some(ex) = extra {
+        if let Some(rr) = ex.rereads {
+            map.insert("number_of_rereads".into(), json!(rr.max(0)));
+        } else if let Some(v) = existing.and_then(|e| e.get("number_of_rereads")).filter(|v| !v.is_null()) {
+            map.insert("number_of_rereads".into(), v.clone());
+        }
+        if let Some(note) = &ex.notes {
+            map.insert("note".into(), if note.is_empty() { Value::Null } else { json!(note) });
+        } else if let Some(v) = existing.and_then(|e| e.get("note")).filter(|v| !v.is_null()) {
+            map.insert("note".into(), v.clone());
+        }
+    } else if let Some(e) = existing {
+        for key in ["number_of_rereads", "note", "progress_volume", "priority", "read_link"] {
+            if let Some(v) = e.get(key).filter(|v| !v.is_null()) {
+                map.insert(key.into(), v.clone());
+            }
+        }
+    }
+    if extra.is_some()
+        && let Some(e) = existing
+    {
+        for key in ["progress_volume", "priority", "read_link"] {
+            if let Some(v) = e.get(key).filter(|v| !v.is_null()) {
+                map.insert(key.into(), v.clone());
+            }
+        }
     }
     Value::Object(map)
 }
 
-fn mb_add(login: &Login, t: &Track) -> Result<(), TrackErr> {
-    let url = format!("{MANGABAKA_API}/my/library/{}", t.media_id);
-    call_ua(login, "POST", &url, Some(mb_body(t, false))).map(|_| ())
+#[cfg(test)]
+fn mb_body(t: &Track, include_nulls: bool) -> Value {
+    let opts = if include_nulls {
+        PushOpts { score_dirty: true, private_dirty: true, started_dirty: true, finished_dirty: true }
+    } else {
+        PushOpts::default()
+    };
+    let dummy_existing = include_nulls.then(|| json!({}));
+    mb_build_push_body(dummy_existing.as_ref(), t, opts, None)
 }
 
-fn mb_push(login: &Login, t: &mut Track) -> Result<(), TrackErr> {
+fn mb_add(login: &Login, t: &Track) -> Result<(), TrackErr> {
+    if login.access.trim().is_empty() {
+        return Err(TrackErr::unauthorized("MangaBaka signed you out. Sign in again in Settings."));
+    }
     let url = format!("{MANGABAKA_API}/my/library/{}", t.media_id);
-    match call_ua(login, "PUT", &url, Some(mb_body(t, true))) {
-        Err(e) if e.kind == TrackErrKind::NotFound => mb_add(login, t),
-        other => other.map(|_| ()),
+    call_ua(login, "POST", &url, Some(mb_build_push_body(None, t, PushOpts::default(), None))).map(|_| ())
+}
+
+fn mb_push_with_extra(login: &Login, t: &mut Track, opts: PushOpts, extra: Option<&TrackExtraPatch>) -> Result<(), TrackErr> {
+    if login.access.trim().is_empty() {
+        return Err(TrackErr::unauthorized("MangaBaka signed you out. Sign in again in Settings."));
+    }
+    let existing = mb_get_raw(login, t.media_id)?;
+    let url = format!("{MANGABAKA_API}/my/library/{}", t.media_id);
+    let body = if let Some(ex) = extra
+        && let Some(cur) = existing.as_ref().and_then(Value::as_object)
+    {
+        // Copy only known writable MangaBaka fields so edits never send read-only keys or clobber concurrent progress.
+        let mut map = serde_json::Map::new();
+        for key in ["state", "is_private", "progress_chapter", "rating", "start_date", "finish_date", "number_of_rereads", "note", "progress_volume", "priority", "read_link"] {
+            if let Some(v) = cur.get(key) {
+                map.insert(key.into(), v.clone());
+            }
+        }
+        if let Some(rr) = ex.rereads {
+            map.insert("number_of_rereads".into(), json!(rr.max(0)));
+        }
+        if let Some(note) = &ex.notes {
+            map.insert("note".into(), if note.is_empty() { Value::Null } else { json!(note) });
+        }
+        Value::Object(map)
+    } else {
+        mb_build_push_body(existing.as_ref(), t, opts, extra)
+    };
+    match existing {
+        None => call_ua(login, "POST", &url, Some(body)).map(|_| ()),
+        Some(_) => match call_ua(login, "PUT", &url, Some(body.clone())) {
+            Err(e) if e.kind == TrackErrKind::NotFound => call_ua(login, "POST", &url, Some(body)).map(|_| ()),
+            other => other.map(|_| ()),
+        },
     }
 }
 
 // Shikimori (GraphQL search/read + REST v2 user_rates write)
+
+fn shiki_parse_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().split('#').next().unwrap_or("").split('?').next().unwrap_or("");
+    let last_seg = trimmed.rsplit('/').find(|s| !s.is_empty()).unwrap_or(trimmed);
+    let after_prefix = last_seg.trim_start_matches(|c: char| !c.is_ascii_digit());
+    let digits: String = after_prefix.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() || digits.parse::<i64>().ok().is_none_or(|n| n <= 0) {
+        return None;
+    }
+    Some(digits)
+}
 
 fn shiki_status_from(s: &str) -> i64 {
     match s {
@@ -2202,7 +2701,14 @@ fn shiki_status_to(s: i64) -> &'static str {
 
 fn shiki_found(m: &Value) -> Found {
     let id = m["id"].as_str().and_then(|s| s.parse().ok()).or_else(|| m["id"].as_i64()).unwrap_or(0);
-    let url = m["url"].as_str().filter(|u| !u.is_empty()).map_or_else(|| format!("{SHIKIMORI_BASE}/mangas/{id}"), str::to_string);
+    let raw_url = m["url"].as_str().unwrap_or_default().trim();
+    let url = if raw_url.is_empty() {
+        format!("{SHIKIMORI_BASE}/mangas/{id}")
+    } else if raw_url.starts_with('/') {
+        format!("{SHIKIMORI_BASE}{raw_url}")
+    } else {
+        raw_url.to_string()
+    };
     Found {
         id,
         title: m["name"].as_str().unwrap_or_default().to_string(),
@@ -2216,10 +2722,9 @@ fn shiki_found(m: &Value) -> Found {
 
 fn shiki_search_page(login: &Login, query: &str, page: u32) -> Result<SearchPage, TrackErr> {
     let v = if let Some(raw_id) = parse_id_query(query) {
-        let id = raw_id.trim_start_matches(|c: char| !c.is_ascii_digit());
-        if id.is_empty() {
+        let Some(id) = shiki_parse_id(raw_id) else {
             return Ok(SearchPage { items: vec![], has_next: false, next_cursor: None });
-        }
+        };
         let v = graphql_ua(
             &format!("{SHIKIMORI_API}/graphql"),
             login,
@@ -2241,52 +2746,82 @@ fn shiki_search_page(login: &Login, query: &str, page: u32) -> Result<SearchPage
     Ok(SearchPage { items, has_next, next_cursor: None })
 }
 
-fn shiki_entry(login: &Login, t: &mut Track) -> Result<Option<()>, TrackErr> {
-    let v = graphql_ua(
-        &format!("{SHIKIMORI_API}/graphql"),
-        login,
-        "query ($id: String!) { mangas(ids: $id, limit: 1) { id chapters url userRate { id chapters status score } } }",
-        json!({ "id": t.media_id.to_string() }),
-    )?;
-    let Some(m) = v["mangas"].as_array().and_then(|a| a.first()) else { return Ok(None) };
-    t.total = m["chapters"].as_i64().unwrap_or(t.total);
+fn shiki_apply_entry(m: &Value, t: &mut Track) -> Option<TrackExtra> {
+    if let Some(ch) = m["chapters"].as_i64().filter(|&n| n > 0) {
+        t.total = ch;
+    }
     let r = &m["userRate"];
-    Ok(r.is_object().then(|| {
+    r.is_object().then(|| {
         t.library_id = r["id"].as_str().and_then(|s| s.parse().ok()).or_else(|| r["id"].as_i64()).unwrap_or(0);
         t.status = shiki_status_from(r["status"].as_str().unwrap_or(""));
         t.last_read = r["chapters"].as_f64().unwrap_or(0.) as f32;
         t.score = r["score"].as_f64().unwrap_or(0.) as f32;
-    }))
+        if t.started == 0 {
+            t.started = parse_iso_date_ms(&r["createdAt"]);
+        }
+        if t.status == COMPLETED && t.finished == 0 {
+            t.finished = parse_iso_date_ms(&r["updatedAt"]);
+        }
+        TrackExtra {
+            rereads: r["rewatches"].as_i64(),
+            notes: r["text"].as_str().map(str::to_string),
+        }
+    })
 }
 
-fn shiki_push(login: &Login, t: &mut Track) -> Result<(), TrackErr> {
-    if t.library_id == 0 {
-        let body = json!({
-            "user_rate": {
-                "user_id": login.user_id.to_string(),
-                "target_id": t.media_id,
-                "target_type": "Manga",
-                "chapters": t.last_read as i64,
-                "score": t.score.round() as i64,
-                "status": shiki_status_to(t.status),
+fn shiki_entry_extra(login: &Login, t: &mut Track) -> Result<Option<TrackExtra>, TrackErr> {
+    let v = graphql_ua(
+        &format!("{SHIKIMORI_API}/graphql"),
+        login,
+        "query ($id: String!) { mangas(ids: $id, limit: 1) { id chapters url userRate { id chapters status score rewatches text createdAt updatedAt } } }",
+        json!({ "id": t.media_id.to_string() }),
+    )?;
+    let Some(m) = v["mangas"].as_array().and_then(|a| a.first()) else { return Ok(None) };
+    Ok(shiki_apply_entry(m, t))
+}
+
+fn shiki_push_with_extra(login: &Login, t: &mut Track, extra: Option<&TrackExtraPatch>) -> Result<(), TrackErr> {
+    let build_rate = |include_target: bool| {
+        let mut ur = serde_json::Map::new();
+        if include_target {
+            ur.insert("user_id".into(), json!(login.user_id.to_string()));
+            ur.insert("target_id".into(), json!(t.media_id));
+            ur.insert("target_type".into(), json!("Manga"));
+        }
+        ur.insert("chapters".into(), json!(t.last_read as i64));
+        ur.insert("score".into(), json!((t.score.round() as i64).clamp(0, 10)));
+        ur.insert("status".into(), json!(shiki_status_to(t.status)));
+        if let Some(ex) = extra {
+            if let Some(rr) = ex.rereads {
+                ur.insert("rewatches".into(), json!(rr.max(0)));
             }
-        });
-        let v = call_ua(login, "POST", &format!("{SHIKIMORI_API}/v2/user_rates"), Some(body))?;
-        t.library_id = v["id"].as_i64().unwrap_or(t.library_id);
-        Ok(())
-    } else {
-        let body = json!({
-            "user_rate": {
-                "chapters": t.last_read as i64,
-                "score": t.score.round() as i64,
-                "status": shiki_status_to(t.status),
+            if let Some(note) = &ex.notes {
+                ur.insert("text".into(), json!(note));
             }
-        });
-        call_ua(login, "PUT", &format!("{SHIKIMORI_API}/v2/user_rates/{}", t.library_id), Some(body)).map(|_| ())
+        }
+        json!({ "user_rate": Value::Object(ur) })
+    };
+    if t.library_id != 0 {
+        match call_ua(login, "PUT", &format!("{SHIKIMORI_API}/v2/user_rates/{}", t.library_id), Some(build_rate(false))) {
+            Ok(_) => return Ok(()),
+            Err(e) if e.kind == TrackErrKind::NotFound => {
+                t.library_id = 0;
+            }
+            Err(e) => return Err(e),
+        }
     }
+    let v = call_ua(login, "POST", &format!("{SHIKIMORI_API}/v2/user_rates"), Some(build_rate(true)))?;
+    t.library_id = v["id"].as_str().and_then(|s| s.parse().ok()).or_else(|| v["id"].as_i64()).unwrap_or(t.library_id);
+    Ok(())
 }
 
 // Bangumi (v0 REST API)
+
+fn bgm_is_manga_subject(m: &Value) -> bool {
+    let is_book = m["type"].as_i64().is_none_or(|t| t == 1);
+    let plat_ok = m["platform"].as_str().is_none_or(|p| p.is_empty() || p == "漫画");
+    is_book && plat_ok
+}
 
 fn bgm_found(m: &Value) -> Found {
     let id = m["id"].as_i64().unwrap_or(0);
@@ -2294,7 +2829,7 @@ fn bgm_found(m: &Value) -> Found {
     Found {
         id,
         title,
-        kind: m["platform"].as_str().unwrap_or("manga").to_string(),
+        kind: m["platform"].as_str().filter(|s| !s.is_empty()).unwrap_or("manga").to_string(),
         year: m["date"].as_str().unwrap_or_default().chars().take(4).collect(),
         chapters: m["eps"].as_i64().unwrap_or(0),
         url: format!("https://bangumi.tv/subject/{id}"),
@@ -2310,7 +2845,8 @@ fn bgm_search_page(login: &Login, query: &str, page: u32) -> Result<SearchPage, 
         return match call_ua(login, "GET", &format!("{BANGUMI_API}/v0/subjects/{id}"), None) {
             Err(e) if e.kind == TrackErrKind::NotFound => Ok(SearchPage { items: vec![], has_next: false, next_cursor: None }),
             Err(e) => Err(e),
-            Ok(v) => Ok(SearchPage { items: vec![bgm_found(&v)], has_next: false, next_cursor: None }),
+            Ok(v) if bgm_is_manga_subject(&v) => Ok(SearchPage { items: vec![bgm_found(&v)], has_next: false, next_cursor: None }),
+            Ok(_) => Ok(SearchPage { items: vec![], has_next: false, next_cursor: None }),
         };
     }
     let offset = (page - 1) * 20;
@@ -2325,7 +2861,7 @@ fn bgm_search_page(login: &Login, query: &str, page: u32) -> Result<SearchPage, 
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|m| m["platform"].is_null() || m["platform"] == "漫画")
+        .filter(|m| bgm_is_manga_subject(m))
         .map(bgm_found)
         .collect();
     let has_next = v["total"]
@@ -2334,7 +2870,7 @@ fn bgm_search_page(login: &Login, query: &str, page: u32) -> Result<SearchPage, 
     Ok(SearchPage { items, has_next, next_cursor: None })
 }
 
-fn bgm_entry(login: &Login, t: &mut Track) -> Result<Option<()>, TrackErr> {
+fn bgm_entry_extra(login: &Login, t: &mut Track) -> Result<Option<TrackExtra>, TrackErr> {
     let user = encode(&login.user);
     let v = match call_ua(login, "GET", &format!("{BANGUMI_API}/v0/users/{user}/collections/{}", t.media_id), None) {
         Err(e) if e.kind == TrackErrKind::NotFound => return Ok(None),
@@ -2346,20 +2882,34 @@ fn bgm_entry(login: &Login, t: &mut Track) -> Result<Option<()>, TrackErr> {
     t.last_read = v["ep_status"].as_f64().unwrap_or(0.) as f32;
     t.score = v["rate"].as_f64().unwrap_or(0.) as f32;
     t.private = v["private"].as_bool().unwrap_or(false);
-    if let Some(eps) = v["subject"]["eps"].as_i64() {
+    if let Some(eps) = v["subject"]["eps"].as_i64().filter(|&n| n > 0) {
         t.total = eps;
     }
-    Ok(Some(()))
+    Ok(Some(TrackExtra {
+        rereads: None,
+        notes: v["comment"].as_str().map(str::to_string),
+    }))
 }
 
-fn bgm_push(login: &Login, t: &mut Track) -> Result<(), TrackErr> {
+fn bgm_build_push_body(t: &Track, opts: PushOpts, comment: Option<&str>) -> Value {
     let status = if (1..=5).contains(&t.status) { t.status } else { 3 };
-    let body = json!({
-        "type": status,
-        "rate": (t.score.round() as i64).clamp(0, 10),
-        "ep_status": t.last_read as i64,
-        "private": t.private,
-    });
+    let mut map = serde_json::Map::new();
+    map.insert("type".into(), json!(status));
+    map.insert("ep_status".into(), json!(t.last_read as i64));
+    if t.score > 0. || opts.score_dirty {
+        map.insert("rate".into(), json!((t.score.round() as i64).clamp(0, 10)));
+    }
+    if opts.private_dirty || t.private {
+        map.insert("private".into(), json!(t.private));
+    }
+    if let Some(c) = comment {
+        map.insert("comment".into(), json!(c));
+    }
+    Value::Object(map)
+}
+
+fn bgm_push_with_opts(login: &Login, t: &mut Track, opts: PushOpts, comment: Option<&str>) -> Result<(), TrackErr> {
+    let body = bgm_build_push_body(t, opts, comment);
     call_ua(login, "POST", &format!("{BANGUMI_API}/v0/users/-/collections/{}", t.media_id), Some(body)).map(|_| ())
 }
 
@@ -2475,18 +3025,40 @@ fn hikka_build_push_body(existing: Option<&Value>, t: &Track, opts: PushOpts) ->
     body
 }
 
-fn hikka_entry(login: &Login, t: &mut Track) -> Result<Option<()>, TrackErr> {
+fn hikka_entry_extra(login: &Login, t: &mut Track) -> Result<Option<TrackExtra>, TrackErr> {
     let Some(slug) = hikka_slug_from_url(&t.url) else { return Ok(None) };
     let Some(v) = hikka_get_raw(login, slug)? else { return Ok(None) };
     hikka_apply_entry(&v, t);
-    Ok(Some(()))
+    Ok(Some(TrackExtra {
+        rereads: v["rereads"].as_i64(),
+        notes: v["note"].as_str().map(str::to_string),
+    }))
 }
 
-fn hikka_push_with_opts(login: &Login, t: &mut Track, opts: PushOpts) -> Result<(), TrackErr> {
+fn hikka_push_with_extra(login: &Login, t: &mut Track, opts: PushOpts, extra: Option<&TrackExtraPatch>) -> Result<(), TrackErr> {
     let slug = hikka_slug_from_url(&t.url).ok_or_else(|| TrackErr::permanent("Missing Hikka series URL"))?;
     // Fetch current remote state so push never wipes note, volumes, rereads, or private flag.
     let existing = hikka_get_raw(login, slug)?;
-    let body = hikka_build_push_body(existing.as_ref(), t, opts);
+    let body = if let Some(ex) = extra
+        && let Some(cur) = existing.as_ref().and_then(Value::as_object)
+    {
+        // Copy only known writable Hikka fields so edits never send read-only keys or clobber concurrent progress.
+        let mut map = serde_json::Map::new();
+        for key in ["note", "chapters", "volumes", "rereads", "score", "status", "start_date", "end_date", "private"] {
+            if let Some(v) = cur.get(key) {
+                map.insert(key.into(), v.clone());
+            }
+        }
+        if let Some(rr) = ex.rereads {
+            map.insert("rereads".into(), json!(rr.max(0)));
+        }
+        if let Some(note) = &ex.notes {
+            map.insert("note".into(), json!(note));
+        }
+        Value::Object(map)
+    } else {
+        hikka_build_push_body(existing.as_ref(), t, opts)
+    };
     call_ua(login, "PUT", &format!("{HIKKA_API}/read/manga/{}", encode(slug)), Some(body)).map(|_| ())
 }
 
@@ -2688,6 +3260,9 @@ pub(crate) fn refresh_mangadex_auth_at(ag: &ureq::Agent, endpoint: &str, refresh
     if rt.is_empty() {
         return Err("Enter a MangaDex refresh token first.".into());
     }
+    if rt.bytes().any(|b| b < b' ' || b == 0x7f) {
+        return Err("MangaDex refresh token contains invalid control characters.".into());
+    }
     let form = [("grant_type", "refresh_token"), ("refresh_token", rt), ("client_id", "personal-client")];
     let res = crate::net::execute_with_retry_for(endpoint, 2, false, false, || {
         ag.post(endpoint)
@@ -2700,7 +3275,8 @@ pub(crate) fn refresh_mangadex_auth_at(ag: &ureq::Agent, endpoint: &str, refresh
     })
     .map_err(|e| format!("MangaDex auth renewal failed: {}", crate::net::redact_log(&e.to_string().replace(rt, "[redacted]"))))?;
     let status = res.status().as_u16();
-    let text = crate::net::read_string_capped(res, 1024 * 1024)?;
+    let text = crate::net::read_string_capped(res, 1024 * 1024)
+        .map_err(|e| crate::net::redact_log(&e.replace(rt, "[redacted]")))?;
     let parsed: Result<Value, _> = serde_json::from_str(&text);
     if !(200..300).contains(&status) {
         let detail = parsed
@@ -2720,21 +3296,29 @@ pub(crate) fn refresh_mangadex_auth_at(ag: &ureq::Agent, endpoint: &str, refresh
             None => Err(format!("MangaDex auth returned HTTP {status}")),
         };
     }
-    let val = parsed.map_err(|e| format!("MangaDex auth returned invalid JSON: {e}"))?;
+    let val = parsed.map_err(|e| format!("MangaDex auth returned invalid JSON: {}", crate::net::redact_log(&e.to_string().replace(rt, "[redacted]"))))?;
     let access = val["access_token"]
         .as_str()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .ok_or("MangaDex response omitted access_token")?
-        .to_string();
+        .ok_or("MangaDex response omitted access_token")?;
+    if access.bytes().any(|b| b <= b' ' || b == 0x7f) {
+        return Err("MangaDex returned an invalid access_token.".into());
+    }
+    let access = access.to_string();
     let new_rt = val["refresh_token"]
         .as_str()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty() && !s.bytes().any(|b| b <= b' ' || b == 0x7f))
         .unwrap_or(rt)
         .to_string();
-    let expires_in = val["expires_in"].as_i64().unwrap_or(900).clamp(60, 86_400 * 30);
-    Ok((access, new_rt, now_ms() + expires_in * 1000))
+    let expires_in = val["expires_in"]
+        .as_i64()
+        .or_else(|| val["expires_in"].as_f64().filter(|f| f.is_finite()).map(|f| f as i64))
+        .or_else(|| val["expires_in"].as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+        .unwrap_or(900)
+        .clamp(60, 86_400 * 30);
+    Ok((access, new_rt, now_ms().saturating_add(expires_in.saturating_mul(1000))))
 }
 
 #[cfg(test)]
@@ -3372,5 +3956,255 @@ mod tests {
         assert_eq!(e429.kind, TrackErrKind::RateLimited);
         assert_eq!(e429.retry_after_ms, Some(17_000));
         srv.join().unwrap();
+    }
+
+    #[test]
+    fn bangumi_filter_type_and_push_preserve_untouched_fields() {
+        assert!(bgm_is_manga_subject(&json!({ "type": 1, "platform": "漫画" })));
+        assert!(bgm_is_manga_subject(&json!({ "type": 1, "platform": null })));
+        assert!(bgm_is_manga_subject(&json!({ "type": 1, "platform": "" })));
+        assert!(!bgm_is_manga_subject(&json!({ "type": 2, "platform": "TV" })));
+        assert!(!bgm_is_manga_subject(&json!({ "type": 1, "platform": "小说" })));
+        assert!(!bgm_is_manga_subject(&json!({ "type": 1, "platform": "画集" })));
+        assert_eq!(bgm_found(&json!({ "id": 7, "name": "Test", "platform": "" })).kind, "manga");
+
+        let t = Track { tracker: BANGUMI, status: 3, last_read: 12., score: 0., private: false, ..Default::default() };
+        let body = bgm_build_push_body(&t, PushOpts::default(), None);
+        assert_eq!(body["type"], 3);
+        assert_eq!(body["ep_status"], 12);
+        assert!(body.get("rate").is_none(), "untouched 0 score must not wipe Bangumi rating");
+        assert!(body.get("private").is_none(), "untouched false private must not flip Bangumi private entry");
+
+        let body_dirty = bgm_build_push_body(&t, PushOpts { score_dirty: true, private_dirty: true, ..Default::default() }, Some("Nice"));
+        assert_eq!(body_dirty["rate"], 0);
+        assert_eq!(body_dirty["private"], false);
+        assert_eq!(body_dirty["comment"], "Nice");
+    }
+
+    #[test]
+    fn shikimori_slug_trim_url_prefix_and_entry_dates() {
+        assert_eq!(shiki_parse_id("42").as_deref(), Some("42"));
+        assert_eq!(shiki_parse_id("z42-berserk").as_deref(), Some("42"));
+        assert_eq!(shiki_parse_id("42-berserk").as_deref(), Some("42"));
+        assert_eq!(shiki_parse_id("/mangas/42-berserk").as_deref(), Some("42"));
+        assert_eq!(shiki_parse_id("https://shikimori.io/mangas/42-berserk?foo=1#bar").as_deref(), Some("42"));
+        assert_eq!(shiki_parse_id("abc"), None);
+        assert_eq!(shiki_parse_id("0"), None);
+        assert_eq!(shiki_parse_id(""), None);
+
+        let f = shiki_found(&json!({ "id": "2", "name": "Berserk", "url": "/mangas/2-berserk", "chapters": 376 }));
+        assert_eq!(f.url, "https://shikimori.io/mangas/2-berserk");
+
+        let mut t = Track { tracker: SHIKIMORI, media_id: 2, total: 100, ..Default::default() };
+        let ex = shiki_apply_entry(
+            &json!({
+                "chapters": 0,
+                "userRate": {
+                    "id": "99",
+                    "status": "completed",
+                    "chapters": 376,
+                    "score": 10,
+                    "rewatches": 2,
+                    "text": "Classic",
+                    "createdAt": "2024-03-10T01:02:03Z",
+                    "updatedAt": "2025-05-01T00:00:00Z"
+                }
+            }),
+            &mut t,
+        )
+        .unwrap();
+        assert_eq!(t.total, 100, "zero chapters must not clobber existing total");
+        assert_eq!(t.library_id, 99);
+        assert_eq!(t.status, COMPLETED);
+        assert_eq!(t.started, ms_of("2024-03-10"));
+        assert_eq!(t.finished, ms_of("2025-05-01"));
+        assert_eq!(ex, TrackExtra { rereads: Some(2), notes: Some("Classic".into()) });
+    }
+
+    #[test]
+    fn mal_num_chapters_clear_dates_and_utc_tz_round_trip() {
+        let mut t = Track { tracker: MAL, media_id: 1, ..Default::default() };
+        let ex = mal_apply_entry(
+            &json!({
+                "num_chapters": 144,
+                "my_list_status": {
+                    "status": "reading",
+                    "is_rereading": true,
+                    "num_chapters_read": 48,
+                    "score": 9,
+                    "start_date": "2025-03-09",
+                    "finish_date": "2025-11-02",
+                    "num_times_reread": 3,
+                    "comments": "Peak"
+                }
+            }),
+            &mut t,
+        )
+        .unwrap();
+        assert_eq!(t.total, 144);
+        assert_eq!(t.status, 7);
+        assert_eq!(t.last_read, 48.);
+        assert_eq!(t.score, 9.);
+        assert_eq!(t.started, ms_of("2025-03-09"));
+        assert_eq!(t.finished, ms_of("2025-11-02"));
+        assert_eq!(ex, TrackExtra { rereads: Some(3), notes: Some("Peak".into()) });
+
+        // Untouched empty dates and zero score must be omitted.
+        let untouched = Track { tracker: MAL, status: READING, last_read: 5., ..Default::default() };
+        let f_clean = mal_build_push_fields(&untouched, PushOpts::default(), None);
+        assert!(!f_clean.iter().any(|(k, _)| *k == "start_date" || *k == "finish_date" || *k == "score"));
+
+        // Explicitly cleared dates must send "" so MAL v2 clears them remotely.
+        let f_clear = mal_build_push_fields(
+            &untouched,
+            PushOpts { score_dirty: true, started_dirty: true, finished_dirty: true, ..Default::default() },
+            Some(&TrackExtraPatch { rereads: Some(1), notes: Some("note".into()) }),
+        );
+        assert!(f_clear.contains(&("start_date", String::new())));
+        assert!(f_clear.contains(&("finish_date", String::new())));
+        assert!(f_clear.contains(&("score", "0".into())));
+        assert!(f_clear.contains(&("num_times_reread", "1".into())));
+        assert!(f_clear.contains(&("comments", "note".into())));
+
+        // UTC/TZ boundary dates (US/EU DST transitions, leap day, year boundary) must never shift a day.
+        for d in ["1999-12-31", "2000-02-29", "2024-02-29", "2025-03-09", "2025-03-30", "2025-10-26", "2025-11-02", "2026-01-01"] {
+            let ms = ms_of(d);
+            assert_eq!(crate::manga::ymd_utc(ms), d, "UTC round-trip shifted {d}");
+            assert_eq!(parse_date_input(d), Some(ms), "parse_date_input failed for {d}");
+            // Even at 23:59:59 UTC (next day in UTC+1..+14), ymd_utc must keep the exact civil date.
+            assert_eq!(crate::manga::ymd_utc(ms + 86_399_000), d);
+        }
+        assert_eq!(parse_date_input("2025-02-29"), None);
+        assert_eq!(parse_date_input("2025-13-01"), None);
+        assert_eq!(parse_date_input(""), Some(0));
+    }
+
+    #[test]
+    fn mangabaka_utf8_id_query_metadata_preserve_and_revoke_errors() {
+        // Multi-byte UTF-8 prefixes must never panic on byte index 3.
+        assert_eq!(parse_id_query("日本語"), None);
+        assert_eq!(parse_id_query("éé"), None);
+        assert_eq!(parse_id_query("id:"), None);
+        assert_eq!(parse_id_query("ID: 42 "), Some("42"));
+
+        let existing = json!({
+            "state": "reading",
+            "is_private": true,
+            "rating": 80,
+            "start_date": "2024-01-05",
+            "finish_date": "2024-06-01",
+            "number_of_rereads": 2,
+            "note": "Keep me",
+            "progress_volume": 4,
+            "priority": 30,
+            "read_link": "https://example.org"
+        });
+        let t = Track { tracker: MANGABAKA, status: READING, last_read: 48.5, ..Default::default() };
+        let preserved = mb_build_push_body(Some(&existing), &t, PushOpts::default(), None);
+        assert_eq!(preserved["progress_chapter"], 48.5);
+        assert_eq!(preserved["is_private"], true);
+        assert_eq!(preserved["rating"], 80);
+        assert_eq!(preserved["start_date"], "2024-01-05");
+        assert_eq!(preserved["finish_date"], "2024-06-01");
+        assert_eq!(preserved["number_of_rereads"], 2);
+        assert_eq!(preserved["note"], "Keep me");
+        assert_eq!(preserved["progress_volume"], 4);
+        assert_eq!(preserved["priority"], 30);
+        assert_eq!(preserved["read_link"], "https://example.org");
+
+        let cleared = mb_build_push_body(
+            Some(&existing),
+            &t,
+            PushOpts { score_dirty: true, private_dirty: true, started_dirty: true, finished_dirty: true },
+            Some(&TrackExtraPatch { rereads: Some(0), notes: Some(String::new()) }),
+        );
+        assert_eq!(cleared["is_private"], false);
+        assert_eq!(cleared["rating"], Value::Null);
+        assert_eq!(cleared["start_date"], Value::Null);
+        assert_eq!(cleared["finish_date"], Value::Null);
+        assert_eq!(cleared["number_of_rereads"], 0);
+        assert_eq!(cleared["note"], Value::Null);
+        assert_eq!(cleared["progress_volume"], 4);
+
+        // revoke_at surfaces HTTP failures and redacts the secret token.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let srv = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let _ = read_http_head(&mut s);
+            let body = r#"{"error_description":"bad token super_secret_rt"}"#;
+            let resp = format!("HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            s.write_all(resp.as_bytes()).unwrap();
+        });
+        let ag = crate::net::agent(crate::net::Profile::Default);
+        let ep = format!("http://127.0.0.1:{port}/revoke");
+        let login = Login { refresh: "super_secret_rt".into(), ..Default::default() };
+        let err = revoke_at_with_agent(&ag, &ep, MANGABAKA, &login).unwrap_err();
+        assert!(!err.message.contains("super_secret_rt"), "token leaked: {}", err.message);
+        assert!(err.message.contains("[redacted]"), "expected redaction: {}", err.message);
+        srv.join().unwrap();
+    }
+
+    #[test]
+    fn mangadex_auth_rejects_bad_tokens_and_parses_flexible_expires_in() {
+        let ag = crate::net::agent(crate::net::Profile::Default);
+        assert!(refresh_mangadex_auth_at(&ag, "http://127.0.0.1:1/token", "   ").is_err());
+        assert!(refresh_mangadex_auth_at(&ag, "http://127.0.0.1:1/token", "rt\r\nbad").is_err());
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let srv = std::thread::spawn(move || {
+            let responses = [
+                ("200 OK", r#"{"access_token":"ok_tok","refresh_token":"bad rt\n","expires_in":"1200"}"#),
+                ("200 OK", r#"{"access_token":"bad header\r\ntok","refresh_token":"r2","expires_in":900}"#),
+                ("200 OK", r#"{"access_token":"float_tok","expires_in":1800.5}"#),
+                ("200 OK", "not-json secret_rt_echo"),
+            ];
+            for (status, body) in responses {
+                let (mut s, _) = listener.accept().unwrap();
+                let _ = read_http_head(&mut s);
+                let resp = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                s.write_all(resp.as_bytes()).unwrap();
+            }
+        });
+        let ep = format!("http://127.0.0.1:{port}/token");
+        let (acc, new_rt, exp) = refresh_mangadex_auth_at(&ag, &ep, "orig_rt").unwrap();
+        assert_eq!(acc, "ok_tok");
+        assert_eq!(new_rt, "orig_rt", "malformed rotated refresh token must fall back safely");
+        assert!(exp > now_ms() + 600_000);
+
+        assert!(refresh_mangadex_auth_at(&ag, &ep, "rt").is_err(), "CRLF in access_token must fail");
+
+        let (acc2, _, exp2) = refresh_mangadex_auth_at(&ag, &ep, "orig_rt").unwrap();
+        assert_eq!(acc2, "float_tok");
+        assert!(exp2 > now_ms() + 1_200_000);
+
+        let err_json = refresh_mangadex_auth_at(&ag, &ep, "secret_rt_echo").unwrap_err();
+        assert!(!err_json.contains("secret_rt_echo"));
+        srv.join().unwrap();
+    }
+
+    #[test]
+    fn chapter_decimal_score_badge_and_unsupported_delete() {
+        assert_eq!(format_chapter(48.5), "48.5");
+        assert_eq!(format_chapter(48.0), "48");
+        assert_eq!(format_chapter(0.), "0");
+        assert_eq!(format_chapter(f32::NAN), "0");
+        assert_eq!(parse_chapter("48.5"), Some(48.5));
+        assert_eq!(parse_chapter(""), Some(0.));
+        assert_eq!(parse_chapter("-1"), None);
+        assert_eq!(parse_chapter("abc"), None);
+
+        assert_eq!(format_score_badge(ANILIST, "POINT_10_DECIMAL", 85.), "Score 8.5/10");
+        assert_eq!(format_score_badge(MAL, "", 8.), "Score 8/10");
+        assert_eq!(format_score_badge(ANILIST, "POINT_5", 80.), "Score 4/5");
+        assert_eq!(format_score_badge(MAL, "", 0.), "Unrated");
+
+        assert!(!caps(BANGUMI).delete);
+        assert!(!caps(COMICK).delete);
+        assert!(caps(MAL).delete && caps(ANILIST).delete && caps(KITSU).delete && caps(SHIKIMORI).delete && caps(MANGAUPDATES).delete && caps(HIKKA).delete && caps(MANGABAKA).delete);
+        let login = Login { access: "tok".into(), ..Default::default() };
+        assert!(delete_entry(&login, &Track { tracker: BANGUMI, media_id: 1, ..Default::default() }).is_err());
+        assert!(delete_entry(&login, &Track { tracker: COMICK, media_id: 1, ..Default::default() }).is_err());
     }
 }

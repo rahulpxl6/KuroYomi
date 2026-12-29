@@ -927,7 +927,11 @@ impl Root {
             (p.mangadex_refresh_token.clone(), p.mangadex_access_token.clone(), p.mangadex_token_expires_at)
         };
         let md_now = store::now_ms();
-        let md_needs_start_renew = !md_rt.trim().is_empty() && (md_access.is_empty() || md_exp == 0 || md_now + 120_000 >= md_exp);
+        let md_needs_start_renew = !md_rt.trim().is_empty()
+            && (md_access.is_empty()
+                || md_exp == 0
+                || md_now.saturating_add(120_000) >= md_exp
+                || md_exp.saturating_sub(md_now) > 31 * 86_400_000);
         if md_needs_start_renew && let Some(_md_guard) = track::try_begin_mangadex_renew(md_now, false) {
             let store_md = store.clone();
             let host_md = host_handle.clone();
@@ -1069,7 +1073,7 @@ impl Root {
                             return;
                         }
                         let now = store::now_ms();
-                        let (bk_h, bk_last, up_h, up_last, wd_auto, wd_url, wd_user, wd_pass, wd_last, wd_etag, md_rt, md_exp) = {
+                        let (bk_h, bk_last, up_h, up_last, wd_auto, wd_url, wd_user, wd_pass, wd_last, wd_etag, md_rt, md_access, md_exp) = {
                             let p = store.read(cx).prefs();
                             (
                                 p.auto_backup_hours,
@@ -1083,10 +1087,15 @@ impl Root {
                                 p.webdav_last_sync,
                                 p.webdav_last_etag.clone(),
                                 p.mangadex_refresh_token.clone(),
+                                p.mangadex_access_token.clone(),
                                 p.mangadex_token_expires_at,
                             )
                         };
-                        let md_due = !md_rt.trim().is_empty() && (md_exp == 0 || now + 120_000 >= md_exp);
+                        let md_due = !md_rt.trim().is_empty()
+                            && (md_access.is_empty()
+                                || md_exp == 0
+                                || now.saturating_add(120_000) >= md_exp
+                                || md_exp.saturating_sub(now) > 31 * 86_400_000);
                         if md_due && let Some(_md_guard) = track::try_begin_mangadex_renew(now, true) {
                             let store_md = store.clone();
                             let host_md = host_md_sched.clone();

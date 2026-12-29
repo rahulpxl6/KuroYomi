@@ -57,12 +57,12 @@ fn family_wiring_status(family: Family) -> WiringStatus {
         | Family::Filters
         | Family::Extensions
         | Family::Cards
+        | Family::Trackers
         | Family::AppLock => WiringStatus::Live,
         Family::Sidebar
         | Family::Updates
         | Family::Rows => WiringStatus::Partial,
-        Family::Trackers
-        | Family::ReaderEmpty => WiringStatus::PreviewOnly,
+        Family::ReaderEmpty => WiringStatus::PreviewOnly,
     }
 }
 
@@ -240,12 +240,12 @@ fn variant_meta(family: Family, variant: Variant) -> (&'static str, &'static str
         (Family::Extensions, Variant::C) => ("Dense List", "Tight hairline rows fitting 15+ sources at once with inline language."),
         (Family::Extensions, Variant::D) => ("Compact Row", "Scannable compact row with health dot, 18+/Trusted pills, Update, and Browse."),
 
-        // 21 Trackers (upcoming)
-        (Family::Trackers, Variant::Current) => ("Simple Row", "Planned: compact text summary for linked trackers."),
-        (Family::Trackers, Variant::A) => ("Metric Strip", "Planned: clean cells with Synced status and Unlink."),
-        (Family::Trackers, Variant::B) => ("Chapter Stepper", "Planned: inline -/+ buttons supporting decimal chapters."),
-        (Family::Trackers, Variant::C) => ("Expanded Notes", "Planned: inline dates, reread count, privacy, and notes."),
-        (Family::Trackers, Variant::D) => ("Strip + Stepper", "Planned: metric cells, decimal stepper, and expandable notes."),
+        // 21 Trackers
+        (Family::Trackers, Variant::Current) => ("Simple Row", "Compact text summary for linked trackers with direct controls."),
+        (Family::Trackers, Variant::A) => ("Metric Strip", "Clean cells with Synced status, optional date, and Unlink."),
+        (Family::Trackers, Variant::B) => ("Chapter Stepper", "Compact single-row pill bar with inline decimal -/+ stepper."),
+        (Family::Trackers, Variant::C) => ("Expanded Notes", "Always-open inline dates, reread count, privacy, and notes."),
+        (Family::Trackers, Variant::D) => ("Strip + Stepper", "Metric cells, accent-wash decimal stepper, and expandable notes."),
 
         // 22 App Lock
         (Family::AppLock, Variant::Current) => ("Classic Card", "Centered card with PIN Unlock first, compact dots, and secondary Hello."),
@@ -3227,7 +3227,7 @@ impl Settings {
             ));
         }
 
-        // Live & partial component styles (18). Unwired families live in collapsed `Coming soon` below.
+        // Live & partial component styles (21). Unwired families live in collapsed `Coming soon` below.
         let live_families: Vec<Family> = Family::ALL
             .into_iter()
             .filter(|&f| family_wiring_status(f) != WiringStatus::PreviewOnly)
@@ -4224,11 +4224,12 @@ mod tests {
                 Family::Stats,
                 Family::Filters,
                 Family::Extensions,
+                Family::Trackers,
                 Family::AppLock,
             ]
         );
         assert!(Family::ALL.into_iter().filter(|&f| f == Family::SeriesPanel).all(|f| family_wiring_status(f) == WiringStatus::Live));
-        assert_eq!(preview_only.len(), 2);
+        assert_eq!(preview_only.len(), 1);
     }
 
     #[test]
