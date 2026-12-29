@@ -1838,3 +1838,54 @@ fn should_update_series_skips_status_2_4_and_5() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn clear_override_if_missing_only_purges_removed_series() {
+    let dir = std::env::temp_dir().join(format!("kuro-clr-ov-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut store = Store::load(dir.join("library.json"));
+    let kept = ("1".to_string(), "/kept".to_string());
+    let gone = ("1".to_string(), "/gone".to_string());
+    let mut s = Series::new("1".into(), "S".into(), json!({ "url": "/kept", "title": "Kept" }));
+    s.in_library = true;
+    store.test_setup(vec![], vec![s], |p| {
+        p.library_options.series_chapter_sorts.insert(LibraryOptions::series_key(&kept.0, &kept.1), (1, false));
+        p.library_options.series_chapter_sorts.insert(LibraryOptions::series_key(&gone.0, &gone.1), (1, true));
+    });
+    store.overrides.insert(kept.clone(), SeriesOverride { title: "Custom Kept".into(), ..Default::default() });
+    store.overrides.insert(gone.clone(), SeriesOverride { title: "Custom Gone".into(), ..Default::default() });
+
+    store.clear_override_if_missing(&kept);
+    store.clear_override_if_missing(&gone);
+
+    assert!(store.overrides.contains_key(&kept), "live series override stays");
+    assert!(store.prefs().library_options.series_chapter_sorts.contains_key(&LibraryOptions::series_key(&kept.0, &kept.1)));
+    assert!(!store.overrides.contains_key(&gone), "purged series override removed");
+    assert!(!store.prefs().library_options.series_chapter_sorts.contains_key(&LibraryOptions::series_key(&gone.0, &gone.1)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn merge_refreshed_and_reconcile_once_keeps_migrated_primary_state() {
+    let mut target = Series::new("2".into(), "Source B".into(), json!({ "url": "/s/b", "title": "Alpha" }));
+    let prev = Arc::new(vec![json!({ "url": "/ch/1", "name": "Ch. 1", "chapterNumber": 1., "scanlator": "Sec", "_sourceId": "9" })]);
+    target.chapters = prev.clone();
+    target.marks.insert("/ch/1".into(), false);
+    target.progress = Some(Progress { chapter_url: "/ch/1".into(), chapter_name: "Ch. 1".into(), page: 2, pages: 10, at: 50 });
+
+    let merged = Arc::new(Store::merge_refreshed_chapters(
+        "2",
+        &prev,
+        vec![json!({ "url": "/ch/1", "name": "Ch. 1", "chapterNumber": 1., "scanlator": "Pri" })],
+    ));
+    target.chapters = merged.clone();
+    reconcile_collision_keys(&mut target, &prev, &merged);
+    // Write primary migrated state AFTER the single reconcile (what `update_for_migrate` preserves).
+    target.marks.insert("/ch/1".into(), true);
+    target.set_progress(Progress { chapter_url: "/ch/1".into(), chapter_name: "Ch. 1".into(), page: 7, pages: 12, at: 200 });
+
+    assert_eq!(target.marks.get("/ch/1"), Some(&true), "primary read mark stays on bare key");
+    assert_eq!(target.marks.get("\u{1}m:9\u{1}/ch/1"), Some(&false), "secondary unread mark moved cleanly");
+    assert_eq!(target.progress.as_ref().map(|p| (p.chapter_url.as_str(), p.page)), Some(("/ch/1", 7)));
+}

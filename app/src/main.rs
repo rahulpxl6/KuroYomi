@@ -1412,6 +1412,12 @@ impl Root {
         if let Some(settings) = self.settings.as_ref() {
             settings.update(cx, |s, cx| s.flush_pending_inputs(cx));
         }
+        if let Some((es, _)) = self.ext_settings.as_ref() {
+            es.update(cx, |v, cx| v.flush_dirty_texts(cx));
+        }
+        if let Some((mig, _)) = self.migrate.as_ref() {
+            mig.update(cx, |m, cx| m.flush_settings(cx));
+        }
         if let Some((reader, _)) = self.reader.as_ref() {
             reader.update(cx, |r, cx| r.flush_session(cx));
         }
@@ -1637,8 +1643,13 @@ impl Root {
             });
         }
         if let Some((es, _)) = self.ext_settings.take() {
-            es.update(cx, |v, cx| v.close_with_flush(cx));
+            es.update(cx, |v, cx| v.flush_dirty_texts(cx));
         }
+        if let Some((prev, _)) = self.migrate.take() {
+            prev.update(cx, |m, cx| m.flush_settings(cx));
+        }
+        self.shortcuts_open = false;
+        self.menu.update(cx, |m, cx| m.close(cx));
         self.pin_menu = None;
         self.tab = effective;
         self.menu.update(cx, |m, cx| m.close(cx));
@@ -1650,7 +1661,9 @@ impl Root {
             cx.notify();
         });
         self.close_manga(cx);
-        self.migrate = None;
+        if let Some((mig, _)) = self.migrate.take() {
+            mig.update(cx, |m, cx| m.flush_settings(cx));
+        }
         match tab {
             Tab::Extensions if self.catalog.is_none() => {
                 let registry = self.registry.clone();
@@ -1974,7 +1987,7 @@ impl Root {
             return;
         };
         if let Some((prev, _)) = self.ext_settings.take() {
-            prev.update(cx, |v, cx| v.close_with_flush(cx));
+            prev.update(cx, |v, cx| v.flush_dirty_texts(cx));
         }
         let sub = cx.subscribe(&view, |this, _, _: &ext_settings::Close, cx| {
             this.ext_settings = None;
@@ -1991,8 +2004,13 @@ impl Root {
     fn open_mass_migrate(&mut self, queue: Vec<store::Series>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(first) = queue.first().cloned() else { return };
         if let Some((es, _)) = self.ext_settings.take() {
-            es.update(cx, |v, cx| v.close_with_flush(cx));
+            es.update(cx, |v, cx| v.flush_dirty_texts(cx));
         }
+        if let Some((prev, _)) = self.migrate.take() {
+            prev.update(cx, |m, cx| m.flush_settings(cx));
+        }
+        self.shortcuts_open = false;
+        self.menu.update(cx, |m, cx| m.close(cx));
         self.pin_menu = None;
         let rest: Vec<store::Series> = queue.into_iter().skip(1).collect();
         let (registry, store, cache) = (self.registry.clone(), self.store.clone(), self.cache.clone());
@@ -2401,8 +2419,11 @@ impl Root {
                             m.cancel(cx);
                         }
                     });
-                } else if this.manga.is_some() {
-                    this.close_manga(cx);
+                } else if let Some((manga, _)) = this.manga.as_ref() {
+                    let manga = manga.clone();
+                    if !manga.update(cx, |m, cx| m.close_overlay(cx)) {
+                        this.close_manga(cx);
+                    }
                 }
             }))
             .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.touch_activity()))
@@ -2551,6 +2572,9 @@ impl Root {
             .child(glide::catcher(move |cx| locked || library.read(cx).dial_open(cx)))
             .child(self.sidebar(window, cx))
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
+                if this.locked {
+                    return;
+                }
                 this.touch_activity();
                 if ev.keystroke.key != "escape" {
                     return;
@@ -2596,12 +2620,6 @@ impl Root {
             }))
             .child(div().flex_1().min_w_0().h_full().child(screen))
             .children(panel)
-            .child(self.menu.clone())
-            .children(self.palette(window, cx))
-            .children(self.shortcuts_modal(cx))
-            .children(self.check.clone())
-            .children(self.ext_check.as_ref().map(|c| c.1.clone()))
-            .children(self.ext_settings.as_ref().map(|c| c.0.clone()))
             .children((!self.checking(cx)).then(|| self.banner.clone()))
             .when_some(
                 {
@@ -2793,6 +2811,12 @@ impl Root {
                     &d_spec,
                 ))
             })
+            .children(self.ext_settings.as_ref().map(|c| c.0.clone()))
+            .child(self.menu.clone())
+            .children(self.palette(window, cx))
+            .children(self.shortcuts_modal(cx))
+            .children(self.check.clone())
+            .children(self.ext_check.as_ref().map(|c| c.1.clone()))
             .children(self.lock_overlay(window, cx))
             .children(self.render_toast(cx))
     }

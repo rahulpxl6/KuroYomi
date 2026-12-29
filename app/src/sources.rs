@@ -481,6 +481,7 @@ impl SourcesView {
         };
         ui::extension_row_shell(false, &r_row)
             .id(key.clone())
+            .overflow_hidden()
             .min_h(u(if row_dense { 44. } else { 62. }))
             .py(u(if row_dense { 5. } else { 8. }))
             .px(u(12.))
@@ -1580,8 +1581,9 @@ impl Render for SourcesView {
         }
         let content_w = crate::content_width(window) / z;
         let src_cols = if content_w >= 1280. { 3usize } else if content_w >= 860. { 2usize } else { 1usize };
+        let mig_cols = if content_w >= 1120. { 3usize } else if content_w >= 720. { 2usize } else { 1usize };
         if self.migrate_mode {
-            return div().relative().size_full().child(self.render_migrate(src_cols, cx));
+            return div().relative().size_full().child(self.render_migrate(mig_cols, cx));
         }
         let (all, pinned_pkgs, nsfw_ids, mixed_ids, recent_ids, incognito, ready, status, source_cats) = {
             let reg = self.registry.read(cx);

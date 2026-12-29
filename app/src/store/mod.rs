@@ -528,6 +528,34 @@ impl Store {
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut Series) -> T,
     ) -> T {
+        self.update_inner(source, source_name, manga, false, false, cx, f)
+    }
+
+    /// Migration update path: skips duplicate post-closure `reconcile_collision_keys` (caller
+    /// reconciles once before writing migrated keys) and suppresses live tracker pushes,
+    /// history-undo clears, and synthetic `ReadEvent` entries.
+    pub(crate) fn update_for_migrate<T>(
+        &mut self,
+        source: &str,
+        source_name: &str,
+        manga: &Value,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut Series) -> T,
+    ) -> T {
+        self.update_inner(source, source_name, manga, true, true, cx, f)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn update_inner<T>(
+        &mut self,
+        source: &str,
+        source_name: &str,
+        manga: &Value,
+        skip_post_reconcile: bool,
+        quiet_migrate: bool,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut Series) -> T,
+    ) -> T {
         let url = manga["url"].as_str().unwrap_or_default();
         let existed = self.index_position_live(source, url);
         let ix = match existed {
@@ -564,7 +592,7 @@ impl Store {
         let old_list = self.data.series[ix].chapters.clone();
         let out = f(Arc::make_mut(&mut self.data.series[ix]));
         let chapters_changed = !Arc::ptr_eq(&old_list, &self.data.series[ix].chapters);
-        if chapters_changed {
+        if chapters_changed && !skip_post_reconcile {
             let new_list = self.data.series[ix].chapters.clone();
             reconcile_collision_keys(Arc::make_mut(&mut self.data.series[ix]), &old_list, &new_list);
         }
@@ -654,7 +682,7 @@ impl Store {
         let after_progress = s.progress.clone();
         let final_src = s.source.clone();
         let final_url = s.url().to_string();
-        let moved_tracks: Vec<Track> = if self.data.prefs.track_on_mark_read && has_tracks && !s.tracks.is_empty() {
+        let moved_tracks: Vec<Track> = if !quiet_migrate && self.data.prefs.track_on_mark_read && has_tracks && !s.tracks.is_empty() {
             let after = s.read_number();
             if after > before {
                 let now = now_ms();
@@ -680,7 +708,7 @@ impl Store {
                 self.push_track(key.clone(), t, cx);
             }
         }
-        if after_progress.is_some() && after_progress != before_progress {
+        if !quiet_migrate && after_progress.is_some() && after_progress != before_progress {
             self.history_undo.clear();
             self.history_events_undo.clear();
             self.bump_history_gen();

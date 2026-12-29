@@ -36,8 +36,11 @@ pub struct ExtSettings {
     texts: HashMap<String, Entity<TextInput>>,
     last_saved_texts: HashMap<String, String>,
     confirmed_vals: HashMap<String, Value>,
+    confirmed_seq: HashMap<String, u64>,
     write_seq: HashMap<String, u64>,
     next_write_seq: u64,
+    inflight_writes: usize,
+    closing: bool,
     last_enabled_seq: u64,
     saved_key: Option<(String, u64)>,
     saved_seq: u64,
@@ -94,8 +97,11 @@ impl ExtSettings {
                 texts: HashMap::new(),
                 last_saved_texts: HashMap::new(),
                 confirmed_vals: HashMap::new(),
+                confirmed_seq: HashMap::new(),
                 write_seq: HashMap::new(),
                 next_write_seq: 0,
+                inflight_writes: 0,
+                closing: false,
                 last_enabled_seq: 0,
                 saved_key: None,
                 saved_seq: 0,
@@ -126,8 +132,11 @@ impl ExtSettings {
             texts: HashMap::new(),
             last_saved_texts: HashMap::new(),
             confirmed_vals: HashMap::new(),
+            confirmed_seq: HashMap::new(),
             write_seq: HashMap::new(),
             next_write_seq: 0,
+            inflight_writes: 0,
+            closing: false,
             last_enabled_seq: 0,
             saved_key: None,
             saved_seq: 0,
@@ -147,6 +156,7 @@ impl ExtSettings {
         self.texts.clear();
         self.last_saved_texts.clear();
         self.confirmed_vals.clear();
+        self.confirmed_seq.clear();
         self.write_seq.clear();
         self.last_enabled_seq = 0;
         self._subs.clear();
@@ -155,7 +165,7 @@ impl ExtSettings {
         self.scroll.set_offset(Default::default());
     }
 
-    fn flush_dirty_texts(&mut self, cx: &mut Context<Self>) {
+    pub fn flush_dirty_texts(&mut self, cx: &mut Context<Self>) {
         let dirty: Vec<(String, String)> = self
             .texts
             .iter()
@@ -174,8 +184,19 @@ impl ExtSettings {
     }
 
     pub fn close_with_flush(&mut self, cx: &mut Context<Self>) {
+        if self.closing {
+            // Second Close/Escape dismisses immediately even if a host write is still pending.
+            cx.emit(Close);
+            return;
+        }
         self.flush_dirty_texts(cx);
-        cx.emit(Close);
+        if self.inflight_writes == 0 {
+            cx.emit(Close);
+        } else {
+            self.closing = true;
+            self.status = "Saving…".into();
+            cx.notify();
+        }
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
@@ -217,6 +238,7 @@ impl ExtSettings {
         self.texts.clear();
         self.last_saved_texts.clear();
         self.confirmed_vals.clear();
+        self.confirmed_seq.clear();
         self.write_seq.clear();
         self.last_enabled_seq = 0;
         self._subs.clear();
@@ -271,24 +293,38 @@ impl ExtSettings {
         if let Some(ref s) = sent_text {
             self.last_saved_texts.insert(key.clone(), s.clone());
         }
+        self.inflight_writes += 1;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = source.call(cx, "setSetting", json!({ "key": key, "value": value.clone() })).await;
             let _ = this.update(cx, |this, cx| {
+                this.inflight_writes = this.inflight_writes.saturating_sub(1);
+                let confirmed_ok = matches!(&result, Ok(v) if !matches!(v, Value::Bool(false)));
+                if confirmed_ok {
+                    this.changed = true;
+                }
+                let emit_close = this.closing && this.inflight_writes == 0;
                 if this.load_gen != generation || this.source().map(|s| s.id) != Some(source_id) {
+                    if emit_close {
+                        cx.emit(Close);
+                    }
                     return;
                 }
                 let latest_for_key = this.write_seq.get(&key).copied() == Some(wseq);
                 match result {
                     Ok(Value::Bool(false)) => {
                         if !latest_for_key {
+                            if emit_close {
+                                cx.emit(Close);
+                            }
                             return;
                         }
                         let confirmed = this.confirmed_vals.get(&key).cloned();
                         if let (Some(prev), Some(p)) = (&confirmed, this.prefs.iter_mut().find(|p| p["key"] == key.as_str())) {
                             p["value"] = prev.clone();
                         }
-                        if let Some(pt) = confirmed.as_ref().and_then(|v| v.as_str()).map(str::to_string) {
+                        if sent_text.is_some() {
+                            let pt = confirmed.as_ref().and_then(Value::as_str).unwrap_or_default().to_string();
                             if let Some(inp) = this.texts.get(&key) {
                                 inp.update(cx, |i, cx| {
                                     if sent_text.as_deref() == Some(i.text.as_str()) {
@@ -305,11 +341,17 @@ impl ExtSettings {
                         this.status = "The extension didn't accept that value.".into();
                     }
                     Ok(reply) => {
+                        let prev_cseq = this.confirmed_seq.get(&key).copied().unwrap_or(0);
+                        if wseq >= prev_cseq {
+                            this.confirmed_seq.insert(key.clone(), wseq);
+                            this.confirmed_vals.insert(key.clone(), value);
+                        }
                         if !latest_for_key {
+                            if emit_close {
+                                cx.emit(Close);
+                            }
                             return;
                         }
-                        this.confirmed_vals.insert(key.clone(), value);
-                        this.changed = true;
                         if wseq >= this.last_enabled_seq {
                             this.last_enabled_seq = wseq;
                             apply_enabled(&mut this.prefs, &reply);
@@ -331,13 +373,17 @@ impl ExtSettings {
                     }
                     Err(e) => {
                         if !latest_for_key {
+                            if emit_close {
+                                cx.emit(Close);
+                            }
                             return;
                         }
                         let confirmed = this.confirmed_vals.get(&key).cloned();
                         if let (Some(prev), Some(p)) = (&confirmed, this.prefs.iter_mut().find(|p| p["key"] == key.as_str())) {
                             p["value"] = prev.clone();
                         }
-                        if let Some(pt) = confirmed.as_ref().and_then(|v| v.as_str()).map(str::to_string) {
+                        if sent_text.is_some() {
+                            let pt = confirmed.as_ref().and_then(Value::as_str).unwrap_or_default().to_string();
                             if let Some(inp) = this.texts.get(&key) {
                                 inp.update(cx, |i, cx| {
                                     if sent_text.as_deref() == Some(i.text.as_str()) {
@@ -353,6 +399,9 @@ impl ExtSettings {
                         }
                         this.status = e.into();
                     }
+                }
+                if emit_close {
+                    cx.emit(Close);
                 }
                 cx.notify();
             });
@@ -509,8 +558,8 @@ impl Render for ExtSettings {
                     } else {
                         langs.push(lang.clone());
                     }
-                    // Keep at least one language or the extension disappears from Browse.
-                    if !langs.is_empty() && langs != this.shown {
+                    // Keep at least one offered language enabled or the extension disappears from Browse.
+                    if langs.iter().any(|l| this.sources.iter().any(|s| &s.lang == l)) && langs != this.shown {
                         this.shown = langs.clone();
                         this.changed = true;
                         let pkg = this.pkg.clone();
@@ -519,11 +568,9 @@ impl Render for ExtSettings {
                     }
                 })))
         });
-        ui::drawer_shell("ext-settings", 460.)
-            .absolute()
-            .top_0()
-            .right_0()
-            .bottom_0()
+        let panel = ui::drawer_shell("ext-settings", 460.)
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(gpui::MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .px(u(24.))
@@ -552,7 +599,18 @@ impl Render for ExtSettings {
                     .when(!self.status.is_empty(), |d| d.child(div().py(u(10.)).text_size(u(13.)).text_color(rgb(theme::accent_text())).child(self.status.clone())))
                     .children(rows),
             )
-            .child(crate::scrollbar("ext-settings-scroll", self.scroll.clone()))
+            .child(crate::scrollbar("ext-settings-scroll", self.scroll.clone()));
+        div()
+            .id("ext-settings-backdrop")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(theme::scrim(0x50))
+            .flex()
+            .justify_end()
+            .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| this.close_with_flush(cx)))
+            .on_mouse_down(gpui::MouseButton::Right, cx.listener(|this, _, _, cx| this.close_with_flush(cx)))
+            .child(panel)
     }
 }
 

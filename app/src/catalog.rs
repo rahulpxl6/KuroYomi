@@ -980,6 +980,9 @@ impl Catalog {
         let Some(view) = crate::ext_settings::ExtSettings::open(&self.registry, &self.store, pkg, site, None, cx) else {
             return;
         };
+        if let Some((prev, _)) = self.settings.take() {
+            prev.update(cx, |v, cx| v.flush_dirty_texts(cx));
+        }
         let sub = cx.subscribe(&view, |this, _, _: &crate::ext_settings::Close, cx| {
             this.settings = None;
             cx.notify();

@@ -42,21 +42,25 @@ pub fn paths(filters: &[Value]) -> Vec<(Path, &Value)> {
         .collect()
 }
 
-pub fn text_inputs<V: 'static>(filters: &[Value], cx: &mut Context<V>) -> HashMap<Path, Entity<TextInput>> {
-    paths(filters)
-        .into_iter()
-        .filter(|(_, f)| f["type"] == "text")
-        .map(|(p, f)| {
-            let name = f["name"].as_str().unwrap_or("").to_string();
-            let state = f["state"].as_str().unwrap_or("").to_string();
-            (p, cx.new(|cx| {
-                let mut t = TextInput::new(name, cx);
-                t.icon = false;
-                t.set_text(state, cx);
-                t
-            }))
-        })
-        .collect()
+pub fn text_inputs<V: 'static>(filters: &[Value], cx: &mut Context<V>) -> (HashMap<Path, Entity<TextInput>>, Vec<gpui::Subscription>) {
+    let mut map = HashMap::new();
+    let mut subs = Vec::new();
+    for (p, f) in paths(filters) {
+        if f["type"] != "text" {
+            continue;
+        }
+        let name = f["name"].as_str().unwrap_or("").to_string();
+        let state = f["state"].as_str().unwrap_or("").to_string();
+        let input = cx.new(|cx| {
+            let mut t = TextInput::new(name, cx);
+            t.icon = false;
+            t.set_text(state, cx);
+            t
+        });
+        subs.push(cx.observe(&input, |_, _, cx| cx.notify()));
+        map.insert(p, input);
+    }
+    (map, subs)
 }
 
 #[cfg(test)]
@@ -584,7 +588,7 @@ pub fn drawer<V: Filtered>(
                                 .on_click(cx.listener(|this, _, _, cx| this.close_filters(cx))),
                         ),
                 )
-                .when(!note.is_empty(), |d| d.child(div().text_size(u(12.5)).text_color(rgb(theme::muted())).child(note))),
+                .when(!note.is_empty() && has_filters, |d| d.child(div().text_size(u(12.5)).text_color(rgb(theme::muted())).child(note.clone()))),
         )
         .when_some(summary, |d, bar| d.child(div().px(u(24.)).pb(u(12.)).child(bar)))
         .child(
@@ -596,7 +600,18 @@ pub fn drawer<V: Filtered>(
                 .track_scroll(scroll)
                 .px(u(24.))
                 .pb(u(24.))
-                .child(body),
+                .child(if !has_filters && !note.is_empty() {
+                    div()
+                        .pt(u(32.))
+                        .flex()
+                        .justify_center()
+                        .text_size(u(13.))
+                        .text_color(rgb(theme::muted()))
+                        .child(note)
+                        .into_any_element()
+                } else {
+                    body
+                }),
         )
         .child(crate::scrollbar(scrollbar_id, scroll.clone()))
         .when(has_filters, |d| {

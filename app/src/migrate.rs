@@ -86,6 +86,7 @@ struct Draft {
     note: &'static str,
     filters: Vec<Value>,
     inputs: HashMap<Path, Entity<TextInput>>,
+    _input_subs: Vec<Subscription>,
     scroll: ScrollHandle,
 }
 
@@ -228,6 +229,7 @@ fn verdict(
                 let n = carried.plan.unread.len();
                 return (true, "Unread marks carry over", format!("{n} unread {} carry over.", if n == 1 { "mark" } else { "marks" }));
             }
+            return (false, LOST, "None of the unread marks matched here.".into());
         }
         return (true, "Nothing read yet", "There's no progress to carry over.".into());
     }
@@ -241,11 +243,28 @@ fn verdict(
         };
         return (false, LOST, why);
     }
+    let stay_verb = |n: &str| {
+        if n.starts_with("Chapter ") || n == "1 chapter" {
+            "stays"
+        } else {
+            "stay"
+        }
+    };
+    let lost_extra = || {
+        let lost_bm = !from.bookmarks.is_empty() && carried.plan.bookmarks.is_empty();
+        let lost_cp = !from.chapter_progress.is_empty() && carried.plan.chapter_progress.is_empty();
+        match (lost_bm, lost_cp) {
+            (true, true) => " Bookmarks and saved page marks didn't match.",
+            (true, false) => " Bookmarks didn't match.",
+            (false, true) => " Saved page marks didn't match.",
+            (false, false) => "",
+        }
+    };
     match (&from.progress, &carried.progress, &carried.note) {
         (Some(p), None, note) => {
             let marked = note
                 .as_ref()
-                .map(|n| format!(" {n} stay read."))
+                .map(|n| format!(" {n} {} read.", stay_verb(n)))
                 .unwrap_or_default();
             (false, LOST, format!("There's no {} here.{marked}", reading(p, &from.source, &from.chapters)))
         }
@@ -261,10 +280,18 @@ fn verdict(
             }
         }
         (_, _, Some(note)) if carried.plan.matched_read < carried.plan.total_read => {
-            (false, PARTIAL, format!("{note} stay read."))
+            (false, PARTIAL, format!("{note} {} read.{}", stay_verb(note), lost_extra()))
         }
-        (_, _, Some(note)) => (true, KEPT, format!("{note} stay read.")),
-        (_, Some(p), None) => (true, KEPT, format!("Continues from {}.", reading(p, new_src, target_chapters))),
+        (_, _, Some(note)) => {
+            let extra = lost_extra();
+            let title = if extra.is_empty() { KEPT } else { PARTIAL };
+            (extra.is_empty(), title, format!("{note} {} read.{extra}", stay_verb(note)))
+        }
+        (_, Some(p), None) => {
+            let extra = lost_extra();
+            let title = if extra.is_empty() { KEPT } else { PARTIAL };
+            (extra.is_empty(), title, format!("Continues from {}.{extra}", reading(p, new_src, target_chapters)))
+        }
     }
 }
 
@@ -333,6 +360,9 @@ impl Migrate {
                     return;
                 }
                 this.debounce_task = None;
+                if this.draft.is_some() || this.settings.is_some() {
+                    return;
+                }
                 let q = this.query.read(cx).text.trim().to_string();
                 this.last_query = q;
                 if !this.busy {
@@ -340,7 +370,7 @@ impl Migrate {
                 }
             }),
             cx.observe(&query, |this, input, cx| {
-                if this.busy {
+                if this.busy || this.draft.is_some() || this.settings.is_some() {
                     this.debounce_task = None;
                     return;
                 }
@@ -404,12 +434,43 @@ impl Migrate {
     fn refresh_downloaded(&mut self, cx: &mut Context<Self>) {
         self.dl_gen = self.dl_gen.wrapping_add(1);
         let dl_gen = self.dl_gen;
-        let old = self.old.clone();
         let title = self.from.title().to_string();
+        let (sources, expected_names): (Vec<Source>, HashSet<String>) = {
+            let reg = self.registry.read(cx);
+            let mut seen_ids = HashSet::new();
+            let mut srcs = Vec::new();
+            if seen_ids.insert(self.old.id.clone()) {
+                srcs.push(self.old.clone());
+            }
+            let mut names = HashSet::new();
+            for ch in self.from.chapters.iter() {
+                let s = reg.source_for_chapter(&self.old, ch);
+                if seen_ids.insert(s.id.clone()) {
+                    srcs.push(s);
+                }
+                names.insert(crate::downloads::chapter_name(ch));
+            }
+            (srcs, names)
+        };
         cx.spawn(async move |this, cx| {
             let count = cx
                 .background_executor()
-                .spawn(async move { crate::downloads::downloaded(&old, &title).len() })
+                .spawn(async move {
+                    if sources.len() <= 1 {
+                        sources.first().map_or(0, |s| crate::downloads::downloaded(s, &title).len())
+                    } else {
+                        let mut total = 0usize;
+                        let mut matched = HashSet::new();
+                        for s in &sources {
+                            for name in crate::downloads::downloaded(s, &title) {
+                                if expected_names.contains(&name) && matched.insert((s.id.clone(), name)) {
+                                    total += 1;
+                                }
+                            }
+                        }
+                        total
+                    }
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.dl_gen == dl_gen {
@@ -421,14 +482,22 @@ impl Migrate {
         .detach();
     }
 
+    /// Flushes any dirty unsubmitted text fields in Migrate's open `ExtSettings` drawer.
+    pub fn flush_settings(&mut self, cx: &mut Context<Self>) {
+        if let Some((es, _, _)) = self.settings.as_ref() {
+            es.update(cx, |v, cx| v.flush_dirty_texts(cx));
+        }
+    }
+
     /// Closes any open Filters or Settings drawer inside Migrate without leaving Migrate.
     pub fn close_overlay(&mut self, cx: &mut Context<Self>) -> bool {
         if self.draft.take().is_some() {
             cx.notify();
             return true;
         }
-        if self.settings.is_some() {
-            self.close_settings(cx);
+        if let Some((es, _, _)) = self.settings.as_ref() {
+            let es = es.clone();
+            es.update(cx, |v, cx| v.close_with_flush(cx));
             return true;
         }
         false
@@ -450,18 +519,34 @@ impl Migrate {
     }
 
     fn advance_queue(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.busy || self.queue.is_empty() {
+        if self.busy {
             return false;
         }
-        let mut next = self.queue.remove(0);
-        refresh_from_store(&mut next, &self.store, cx);
+        let mut next = loop {
+            if self.queue.is_empty() {
+                return false;
+            }
+            let mut cand = self.queue.remove(0);
+            self.done_count += 1;
+            if cand.url().is_empty() {
+                continue;
+            }
+            let still_exists = {
+                let st = self.store.read(cx);
+                st.get(&cand.source, cand.url()).is_some()
+            };
+            if !still_exists {
+                continue;
+            }
+            refresh_from_store(&mut cand, &self.store, cx);
+            break cand;
+        };
         next.migrate_read_marks();
-        self.done_count += 1;
         let title = next.title().to_string();
         self.from_display_title = self.store.read(cx).display_title(&next.source, next.url(), &title).to_string();
         self.draft = None;
         if let Some((es, _, _)) = self.settings.take() {
-            es.update(cx, |v, cx| v.close_with_flush(cx));
+            es.update(cx, |v, cx| v.flush_dirty_texts(cx));
         }
         self.targets = others(&self.registry, &self.store, &next.source, cx).into_iter().map(Target::new).collect();
         self.old = self.registry.read(cx).source_or_saved(&next.source, &next.source_name);
@@ -679,11 +764,14 @@ impl Migrate {
         .detach();
     }
 
-    /// Closes any open sub-drawer, which can reorder rows if languages changed.
+    /// Closes any open sub-drawer, flushing unsubmitted edits without triggering stale searches.
     fn settle(&mut self, t: usize, cx: &mut Context<Self>) -> Option<usize> {
         let id = self.targets.get(t)?.source.id.clone();
+        self.debounce_task = None;
         self.draft = None;
-        self.close_settings(cx);
+        if let Some((es, _, _)) = self.settings.take() {
+            es.update(cx, |v, cx| v.flush_dirty_texts(cx));
+        }
         cx.notify();
         self.targets.iter().position(|t| t.source.id == id)
     }
@@ -704,12 +792,13 @@ impl Migrate {
             ONLY_HERE
         };
         let filters_open = if filters.is_empty() { target.defaults.clone() } else { filters };
-        let inputs = filters::text_inputs(&filters_open, cx);
+        let (inputs, input_subs) = filters::text_inputs(&filters_open, cx);
         self.draft = Some(Draft {
             source: source.clone(),
             note,
             filters: filters_open,
             inputs,
+            _input_subs: input_subs,
             scroll: ScrollHandle::new(),
         });
         cx.notify();
@@ -723,7 +812,9 @@ impl Migrate {
                 match result {
                     Ok(Value::Array(list)) if !list.is_empty() => {
                         draft.note = ONLY_HERE;
-                        draft.inputs = filters::text_inputs(&list, cx);
+                        let (inputs, input_subs) = filters::text_inputs(&list, cx);
+                        draft.inputs = inputs;
+                        draft._input_subs = input_subs;
                         draft.filters = list.clone();
                         if let Some(target) = this.targets.iter_mut().find(|t| t.source.id == source.id) {
                             target.defaults = list;
@@ -870,16 +961,32 @@ impl Migrate {
                             manga.clone()
                         };
                         let chapters = v["chapters"].as_array().cloned().unwrap_or_default();
-                        let (t_reading, t_marks) = {
+                        let (t_reading, t_marks, t_hidden, t_chosen) = {
                             let url = fetched_manga["url"].as_str().unwrap_or_default();
                             this.store
                                 .read(cx)
                                 .get(&source.id, url)
-                                .map(|s| (s.progress.as_ref().map(|p| p.chapter_url.clone()), s.marks.clone()))
+                                .map(|s| {
+                                    (
+                                        s.progress.as_ref().map(|p| p.chapter_url.clone()),
+                                        s.marks.clone(),
+                                        s.hidden_scanlators.clone(),
+                                        s.scanlators_chosen,
+                                    )
+                                })
                                 .unwrap_or_default()
                         };
+                        let vis_source = if t_chosen && !t_hidden.is_empty() {
+                            chapters
+                                .iter()
+                                .filter(|c| !t_hidden.iter().any(|h| h == scanlator(c)))
+                                .cloned()
+                                .collect::<Vec<_>>()
+                        } else {
+                            chapters.clone()
+                        };
                         let side = Side::of(
-                            &default_visible_for(&source.id, &chapters, t_reading.as_deref(), &t_marks),
+                            &default_visible_for(&source.id, &vis_source, t_reading.as_deref(), &t_marks),
                             &chapters,
                         );
                         let carried = Carried::new(&this.from, &source.id, &chapters, side.count);
@@ -923,7 +1030,7 @@ impl Migrate {
         let name = source.name.clone();
         self.draft = None;
         if let Some((es, _, _)) = self.settings.take() {
-            es.update(cx, |v, cx| v.close_with_flush(cx));
+            es.update(cx, |v, cx| v.flush_dirty_texts(cx));
         }
         self.debounce_task = None;
         self.busy = true;
@@ -963,6 +1070,12 @@ impl Migrate {
         let delete = !keep_old && prefs.migrate_delete_downloads && self.downloaded > 0;
 
         // Re-read the latest `from` state from Store so edits/syncs made while Migrate was open survive.
+        let exists = self.store.read(cx).get(&from_key.0, &from_key.1).is_some();
+        if !exists {
+            self.busy = false;
+            self.status = "This series is no longer in your library.".into();
+            return cx.notify();
+        }
         refresh_from_store(&mut self.from, &self.store, cx);
         self.from.migrate_read_marks();
         let from = self.from.clone();
@@ -983,7 +1096,7 @@ impl Migrate {
         let mut target_track_pairs: HashSet<(i64, i64)> = HashSet::new();
 
         self.store.update(cx, |store, cx| {
-            store.update(&source.id, &source.name, &incoming_manga, cx, |s| {
+            store.update_for_migrate(&source.id, &source.name, &incoming_manga, cx, |s| {
                 apply_migration_to_target(
                     s,
                     &from,
@@ -1002,7 +1115,7 @@ impl Migrate {
             if !keep_old {
                 // Note: `Series::kept()` retains the old record if it still has marks, bookmarks,
                 // reader prefs, tracks, unsynced changes, or merged-source references.
-                store.update(&from.source, &from.source_name, &from.manga, cx, |s| {
+                store.update_for_migrate(&from.source, &from.source_name, &from.manga, cx, |s| {
                     s.in_library = false;
                     if with_chapters {
                         let prev_at = s.progress.as_ref().map_or(0, |p| p.at);
@@ -1012,6 +1125,7 @@ impl Migrate {
                     // Only remove tracker links whose exact `(tracker, media_id)` target now holds.
                     s.tracks.retain(|t| !target_track_pairs.contains(&(t.tracker, t.media_id)));
                 });
+                store.clear_override_if_missing(&from_key);
             }
         });
         crate::sync::run(self.store.clone(), cx);
@@ -1067,10 +1181,12 @@ impl Migrate {
     }
 
     fn retry(&self, id: &'static str, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        self.failed().then(|| {
+        (self.failed() && !self.busy).then(|| {
             ui::action_button_compact(id, "Try again", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
-                this.load_preview(cx);
-                cx.notify();
+                if !this.busy {
+                    this.load_preview(cx);
+                    cx.notify();
+                }
             }))
         })
     }
@@ -1303,7 +1419,9 @@ impl Filtered for Migrate {
         let Some(draft) = &mut self.draft else { return };
         if let Some(target) = self.targets.iter().find(|t| t.source.id == draft.source.id) {
             draft.filters = target.defaults.clone();
-            draft.inputs = filters::text_inputs(&draft.filters, cx);
+            let (inputs, input_subs) = filters::text_inputs(&draft.filters, cx);
+            draft.inputs = inputs;
+            draft._input_subs = input_subs;
         }
         cx.notify();
     }
@@ -1493,8 +1611,9 @@ fn carry_scoped(from: &Series, new_src: &str, chapters: &[Value]) -> CarryPlan {
     let mut counted_read_ids: HashSet<String> = HashSet::new();
     let mut matched_read_ids: HashSet<String> = HashSet::new();
     let chapter_bucket = |c: &Value| -> String {
+        let p = crate::chapter_num::parse_value(c);
         if let Some(n) = chapter_num_key(c) {
-            format!("n:{n}")
+            format!("n:{n}:{:?}:{:?}", p.part, p.kind)
         } else {
             let nm = c["name"].as_str().unwrap_or("").trim().to_lowercase();
             format!("s:{nm}")
@@ -1715,6 +1834,10 @@ pub fn map_progress_scoped(
     let name = old_ch.and_then(|c| c["name"].as_str()).unwrap_or(&p.chapter_name).to_lowercase();
     let old_scan = old_ch.map(norm_scanlator).unwrap_or_default();
     let old_lang = old_ch.and_then(|c| crate::chapter_num::group_language(scanlator(c)));
+    let old_parsed = old_ch.map(crate::chapter_num::parse_value).unwrap_or_default();
+    let old_num_key = old_ch.and_then(chapter_num_key).or_else(|| {
+        number.filter(|v| v.is_finite() && *v >= 0.0 && *v < (i64::MAX as f64 / 2000.0)).map(|v| (v * 1000.0).round() as i64)
+    });
     let valid_new: Vec<&Value> = new.iter().filter(|c| c["url"].as_str().is_some_and(|u| !u.is_empty())).collect();
     if valid_new.is_empty() {
         return None;
@@ -1725,18 +1848,21 @@ pub fn map_progress_scoped(
         .filter(|c| c["url"].as_str().is_some_and(|u| !u.is_empty()))
         .map(|c| crate::store::chapter_state_key_with(new_src, c, new_col.as_ref()).into_owned())
         .collect();
+    let name_trimmed = name.trim();
     let pick_best = |pool: Vec<usize>| -> Option<&Value> {
         let compat: Vec<usize> = if let Some(ref ol) = old_lang {
             let filtered: Vec<usize> = pool
-                .iter()
-                .copied()
+                .into_iter()
                 .filter(|&i| {
                     crate::chapter_num::group_language(scanlator(valid_new[i]))
                         .as_ref()
                         .is_none_or(|tl| tl.eq_ignore_ascii_case(ol))
                 })
                 .collect();
-            if filtered.is_empty() { pool } else { filtered }
+            if filtered.is_empty() {
+                return None;
+            }
+            filtered
         } else {
             pool
         };
@@ -1744,25 +1870,28 @@ pub fn map_progress_scoped(
             .into_iter()
             .max_by_key(|&i| {
                 let c = valid_new[i];
+                let cp = crate::chapter_num::parse_value(c);
                 let scan_ok = !old_scan.is_empty() && norm_scanlator(c) == old_scan;
                 let lang_ok = match (&old_lang, crate::chapter_num::group_language(scanlator(c))) {
                     (Some(ol), Some(tl)) => ol.eq_ignore_ascii_case(&tl),
                     (None, None) => true,
                     _ => false,
                 };
+                let part_ok = cp.part == old_parsed.part && cp.kind == old_parsed.kind;
+                let name_ok = !name_trimmed.is_empty()
+                    && c["name"].as_str().is_some_and(|s| s.trim().eq_ignore_ascii_case(name_trimmed));
                 let k = crate::store::chapter_state_key_with(new_src, c, new_col.as_ref());
                 let vis_ok = visible_keys.contains(k.as_ref());
-                (scan_ok, lang_ok, vis_ok)
+                (scan_ok, lang_ok, part_ok, name_ok, vis_ok)
             })
             .map(|i| valid_new[i])
     };
-    let name_trimmed = name.trim();
-    let hit = number
-        .and_then(|n| {
+    let hit = old_num_key
+        .and_then(|nk| {
             let pool: Vec<usize> = valid_new
                 .iter()
                 .enumerate()
-                .filter(|(_, c)| chapter_number(c).is_some_and(|m| (m - n).abs() < 0.001))
+                .filter(|(_, c)| chapter_num_key(c) == Some(nk))
                 .map(|(i, _)| i)
                 .collect();
             pick_best(pool)
@@ -1945,7 +2074,10 @@ impl Render for Migrate {
                         quiet(SharedString::from(format!("m-settings-{src_id}")), "Settings", setting).on_click(
                             cx.listener(move |this, _, _, cx| {
                                 if setting {
-                                    this.close_settings(cx);
+                                    if let Some((es, _, _)) = this.settings.as_ref() {
+                                        let es = es.clone();
+                                        es.update(cx, |v, cx| v.close_with_flush(cx));
+                                    }
                                 } else {
                                     this.open_settings(t, cx);
                                 }
@@ -2493,6 +2625,35 @@ mod tests {
         let carried = Carried::new(&bm_only, "2", &target_es, 1);
         let (good, _, _) = verdict(&bm_only, "2", &target_es, &carried, true);
         assert!(!good, "zero matched bookmarks must not report success");
+
+        // Wrong explicit language progress must return None instead of jumping to Spanish.
+        let jp_p = Progress { chapter_url: "/a/7".into(), chapter_name: "Ch. 7".into(), page: 2, pages: 10, at: 50 };
+        assert!(map_progress_scoped(&jp_p, "1", &bm_only.chapters, "2", &target_es).is_none());
+    }
+
+    #[test]
+    fn multipart_buckets_stay_independent_and_verdict_uses_singular_grammar() {
+        let mut from = mk_series(
+            "1",
+            vec![
+                json!({ "url": "/a/5a", "name": "Ch. 5 Part 1", "chapterNumber": 5., "scanlator": "A" }),
+                json!({ "url": "/a/5b", "name": "Ch. 5 Part 2", "chapterNumber": 5., "scanlator": "A" }),
+            ],
+        );
+        from.mark(&["/a/5a".into()], true);
+        from.mark(&["/a/5b".into()], false);
+        let target = vec![
+            json!({ "url": "/b/5a", "name": "Ch. 5 Part 1", "chapterNumber": 5., "scanlator": "A" }),
+            json!({ "url": "/b/5b", "name": "Ch. 5 Part 2", "chapterNumber": 5., "scanlator": "A" }),
+        ];
+        let plan = carry_scoped(&from, "2", &target);
+        assert_eq!(plan.read, vec!["/b/5a"]);
+        assert_eq!(plan.unread, vec!["/b/5b"]);
+
+        let carried = Carried::new(&from, "2", &target, 2);
+        let (good, _, why) = verdict(&from, "2", &target, &carried, true);
+        assert!(good);
+        assert!(why.contains("stays read."), "expected singular verb in {why:?}");
     }
 
     #[test]

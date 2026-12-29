@@ -386,6 +386,27 @@ impl Store {
         }
     }
 
+    /// Removes orphaned override and per-series sort metadata if `key` was purged from `series`.
+    pub(crate) fn clear_override_if_missing(&mut self, key: &(String, String)) {
+        if self.index_position(&key.0, &key.1).is_some() {
+            return;
+        }
+        if self.overrides.remove(key).is_some() {
+            self.override_cover_exists.remove(key);
+            let db_key = format!("{}\u{1}{}", key.0, key.1);
+            if let Err(e) = self.db.set_override(db_key, SeriesOverride::default()) {
+                tracing::warn!(target: "store", "clear_override_if_missing({}, {}): {e}", key.0, key.1);
+            }
+            self.invalidate_indices();
+            self.bump_overrides_gen();
+        }
+        let sk = LibraryOptions::series_key(&key.0, &key.1);
+        if self.data.prefs.library_options.series_chapter_sorts.remove(&sk).is_some() {
+            self.meta_dirty = true;
+            self.bump_prefs_gen();
+        }
+    }
+
     /// Merges duplicate library entries into `keep`, carrying over read marks, bookmarks,
     /// chapter progress, categories, tracks, reader prefs, overrides, and newer progress
     /// matched in O(D + T) by chapter number/name.

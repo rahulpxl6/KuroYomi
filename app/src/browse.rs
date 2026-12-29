@@ -71,6 +71,7 @@ pub struct Browse {
     filters: Vec<Value>,
     filter_defaults: Vec<Value>,
     filter_inputs: HashMap<Path, Entity<TextInput>>,
+    filter_input_subs: Vec<Subscription>,
     filters_open: bool,
     filters_scroll: gpui::ScrollHandle,
     saved_open: bool,
@@ -152,6 +153,7 @@ impl Browse {
             filters: vec![],
             filter_defaults: vec![],
             filter_inputs: HashMap::new(),
+            filter_input_subs: Vec::new(),
             filters_open: false,
             _subs: subs,
         }
@@ -275,6 +277,7 @@ impl Browse {
         self.filters.clear();
         self.filter_defaults.clear();
         self.filter_inputs.clear();
+        self.filter_input_subs.clear();
         self.filters_open = false;
         self.saved_open = false;
         self.filters_scroll.set_offset(Default::default());
@@ -295,7 +298,9 @@ impl Browse {
                         this.filters_loaded = true;
                         this.filter_defaults = list.clone();
                         if !this.filters_preset_applied {
-                            this.filter_inputs = filters::text_inputs(&list, cx);
+                            let (inputs, subs) = filters::text_inputs(&list, cx);
+                            this.filter_inputs = inputs;
+                            this.filter_input_subs = subs;
                             this.filters = list;
                         }
                     }
@@ -661,7 +666,9 @@ impl filters::Filtered for Browse {
     fn reset_filters(&mut self, cx: &mut Context<Self>) {
         self.filters_preset_applied = false;
         self.filters = self.filter_defaults.clone();
-        self.filter_inputs = filters::text_inputs(&self.filters, cx);
+        let (inputs, subs) = filters::text_inputs(&self.filters, cx);
+        self.filter_inputs = inputs;
+        self.filter_input_subs = subs;
         cx.notify();
     }
 
@@ -934,6 +941,7 @@ impl Render for Browse {
                 let presets = self.store.read(cx).saved_searches(&src_id);
                 let panel = ui::drawer_shell("saved-search-drawer", 340.)
                     .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(gpui::MouseButton::Right, |_, _, cx| cx.stop_propagation())
                     .child(
                         div()
                             .px(u(14.))
@@ -1033,7 +1041,9 @@ impl Render for Browse {
                                                 let (next_filters, applied_preset) = resolve_preset_filters(&pf, &this.filter_defaults);
                                                 this.filters_preset_applied = applied_preset;
                                                 this.filters = next_filters;
-                                                this.filter_inputs = filters::text_inputs(&this.filters, cx);
+                                                let (inputs, subs) = filters::text_inputs(&this.filters, cx);
+                                                this.filter_inputs = inputs;
+                                                this.filter_input_subs = subs;
                                                 this.show(Listing::Search, cx);
                                             }))
                                     })),
