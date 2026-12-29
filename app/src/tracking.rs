@@ -77,6 +77,8 @@ pub struct Tracking {
     note_inputs: HashMap<i64, (Entity<TextInput>, String)>,
     extras: HashMap<i64, TrackExtra>,
     extras_fetched: HashSet<i64>,
+    reread_gen: HashMap<i64, u64>,
+    note_gen: HashMap<i64, u64>,
     expanded: HashSet<i64>,
     editing_chapter: Option<i64>,
     confirm_delete: Option<i64>,
@@ -159,6 +161,8 @@ impl Tracking {
             note_inputs: HashMap::new(),
             extras: HashMap::new(),
             extras_fetched: HashSet::new(),
+            reread_gen: HashMap::new(),
+            note_gen: HashMap::new(),
             expanded: HashSet::new(),
             editing_chapter: None,
             confirm_delete: None,
@@ -285,9 +289,14 @@ impl Tracking {
                         this.store.update(cx, |s, cx| s.put_track(&key, t, cx));
                         this.extras.remove(&tracker);
                         this.extras_fetched.remove(&tracker);
+                        *this.reread_gen.entry(tracker).or_default() = this.reread_gen.get(&tracker).copied().unwrap_or(0).wrapping_add(1);
+                        *this.note_gen.entry(tracker).or_default() = this.note_gen.get(&tracker).copied().unwrap_or(0).wrapping_add(1);
+                        this.chapters.remove(&tracker);
+                        this.scores.remove(&tracker);
                         this.note_inputs.remove(&tracker);
                         this.started_inputs.remove(&tracker);
                         this.finished_inputs.remove(&tracker);
+                        this.editing_chapter = None;
                         this.confirm_delete = None;
                         this.searching = None;
                         this.search_has_next = false;
@@ -332,6 +341,8 @@ impl Tracking {
         if !self.extras_fetched.insert(tracker) && !announce {
             return;
         }
+        let rr_seq = self.reread_gen.get(&tracker).copied().unwrap_or(0);
+        let note_seq = self.note_gen.get(&tracker).copied().unwrap_or(0);
         let key = self.key.clone();
         cx.spawn(async move |this, cx| {
             let (fresh, remote, result) = cx
@@ -343,9 +354,15 @@ impl Tracking {
                     this.store.update(cx, |s, cx| s.update_login_tokens(tracker, l, cx));
                 }
                 if let Ok(Some(ex)) = result {
-                    this.extras.insert(tracker, ex);
                     let cur_media = this.track(tracker, cx).map(|t| t.media_id);
                     if cur_media == Some(remote.media_id) {
+                        let slot = this.extras.entry(tracker).or_default();
+                        if this.reread_gen.get(&tracker).copied().unwrap_or(0) == rr_seq {
+                            slot.rereads = ex.rereads;
+                        }
+                        if this.note_gen.get(&tracker).copied().unwrap_or(0) == note_seq {
+                            slot.notes = ex.notes;
+                        }
                         this.store.update(cx, |s, cx| {
                             if let Some(cur) = s.get(&key.0, &key.1).and_then(|x| x.tracks.iter().find(|t| t.tracker == tracker))
                                 && cur.total == 0
@@ -373,6 +390,7 @@ impl Tracking {
     fn refresh_tracker(&mut self, tracker: i64, cx: &mut Context<Self>) {
         let (Some(initial), Some(login)) = (self.track(tracker, cx), self.store.read(cx).login(tracker).cloned()) else { return };
         self.confirm_delete = None;
+        self.editing_chapter = None;
         if self.store.read(cx).has_pending_track(tracker, initial.media_id) {
             self.status = format!("{} has unsent offline updates; retrying before refresh.", track::name(tracker)).into();
             self.store.update(cx, |s, cx| s.flush_track_queue(cx));
@@ -452,6 +470,8 @@ impl Tracking {
                         this.store.update(cx, |s, cx| s.put_track(&key, Track { tracker, ..Track::default() }, cx));
                         this.extras.remove(&tracker);
                         this.extras_fetched.remove(&tracker);
+                        *this.reread_gen.entry(tracker).or_default() = this.reread_gen.get(&tracker).copied().unwrap_or(0).wrapping_add(1);
+                        *this.note_gen.entry(tracker).or_default() = this.note_gen.get(&tracker).copied().unwrap_or(0).wrapping_add(1);
                         this.expanded.remove(&tracker);
                         this.chapters.remove(&tracker);
                         this.scores.remove(&tracker);
@@ -474,12 +494,21 @@ impl Tracking {
 
     fn push_extra_patch(&mut self, tracker: i64, patch: TrackExtraPatch, ok_msg: Option<&'static str>, cx: &mut Context<Self>) {
         let (Some(t), Some(login)) = (self.track(tracker, cx), self.store.read(cx).login(tracker).cloned()) else { return };
-        let prev_extra = self.extras.get(&tracker).cloned();
+        let prev_rereads = self.extras.get(&tracker).and_then(|e| e.rereads);
+        let prev_notes = self.extras.get(&tracker).and_then(|e| e.notes.clone());
+        let mut rr_seq = None;
+        let mut note_seq = None;
         let entry = self.extras.entry(tracker).or_default();
         if let Some(rr) = patch.rereads {
+            let next_seq = self.reread_gen.get(&tracker).copied().unwrap_or(0).wrapping_add(1);
+            self.reread_gen.insert(tracker, next_seq);
+            rr_seq = Some(next_seq);
             entry.rereads = Some(rr.max(0));
         }
         if let Some(ref note) = patch.notes {
+            let next_seq = self.note_gen.get(&tracker).copied().unwrap_or(0).wrapping_add(1);
+            self.note_gen.insert(tracker, next_seq);
+            note_seq = Some(next_seq);
             entry.notes = Some(note.clone());
         }
         self.status = format!("Saving {} details…", track::name(tracker)).into();
@@ -498,6 +527,7 @@ impl Tracking {
                 match res {
                     Ok(()) => {
                         if let Some(ref saved_note) = patch.notes
+                            && note_seq.is_some_and(|s| this.note_gen.get(&tracker).copied().unwrap_or(0) == s)
                             && let Some(b) = this.note_inputs.get_mut(&tracker)
                         {
                             b.1 = saved_note.clone();
@@ -520,10 +550,12 @@ impl Tracking {
                     }
                     Err(e) => {
                         if this.track(tracker, cx).is_some_and(|cur| cur.media_id == returned.media_id) {
-                            if let Some(prev) = prev_extra {
-                                this.extras.insert(tracker, prev);
-                            } else {
-                                this.extras.remove(&tracker);
+                            let slot = this.extras.entry(tracker).or_default();
+                            if rr_seq.is_some_and(|s| this.reread_gen.get(&tracker).copied().unwrap_or(0) == s) {
+                                slot.rereads = prev_rereads;
+                            }
+                            if note_seq.is_some_and(|s| this.note_gen.get(&tracker).copied().unwrap_or(0) == s) {
+                                slot.notes = prev_notes;
                             }
                         }
                         this.status = format!("{}: {}", track::name(tracker), e.message).into();
@@ -676,6 +708,9 @@ impl Tracking {
             cx.notify();
             return;
         };
+        if self.status.starts_with("Use YYYY-MM-DD") {
+            self.status = "".into();
+        }
         let prev = if is_start { t.started } else { t.finished };
         if ms != prev {
             let opts = if is_start {
@@ -1086,6 +1121,8 @@ impl Tracking {
                 this.store.update(cx, |s, cx| s.put_track(&key, Track { tracker, ..Track::default() }, cx));
                 this.extras.remove(&tracker);
                 this.extras_fetched.remove(&tracker);
+                *this.reread_gen.entry(tracker).or_default() = this.reread_gen.get(&tracker).copied().unwrap_or(0).wrapping_add(1);
+                *this.note_gen.entry(tracker).or_default() = this.note_gen.get(&tracker).copied().unwrap_or(0).wrapping_add(1);
                 this.expanded.remove(&tracker);
                 this.chapters.remove(&tracker);
                 this.scores.remove(&tracker);

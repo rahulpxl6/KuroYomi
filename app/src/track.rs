@@ -233,7 +233,9 @@ pub fn parse_date_input(raw: &str) -> Option<i64> {
         return Some(0);
     }
     let bytes = s.as_bytes();
-    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+    if bytes.len() != 10
+        || !bytes.iter().enumerate().all(|(i, &b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() })
+    {
         return None;
     }
     let y: i64 = s[0..4].parse().ok()?;
@@ -1223,6 +1225,21 @@ pub(crate) fn revoke_at_with_agent(ag: &ureq::Agent, endpoint: &str, tracker: i6
     } else {
         return Ok(());
     };
+    if token.bytes().any(|b| b <= b' ' || b == 0x7f) {
+        return Err(TrackErr::permanent("Invalid session token characters."));
+    }
+    let scrub = |raw: &str| {
+        let mut s = raw.replace(token, "[redacted]");
+        let acc = login.access.trim();
+        if !acc.is_empty() {
+            s = s.replace(acc, "[redacted]");
+        }
+        let rt = login.refresh.trim();
+        if !rt.is_empty() {
+            s = s.replace(rt, "[redacted]");
+        }
+        crate::net::redact_log(&s)
+    };
     let res = read_response(crate::net::execute_with_retry_for(endpoint, 2, false, false, || {
         ag.post(endpoint)
             .config()
@@ -1235,13 +1252,13 @@ pub(crate) fn revoke_at_with_agent(ag: &ureq::Agent, endpoint: &str, tracker: i6
             ])
     }));
     if let Err(ref e) = res {
-        let safe = crate::net::redact_log(&e.message.replace(token, "[redacted]"));
+        let safe = scrub(&e.message);
         tracing::warn!(target: "track", "MangaBaka revoke failed: {safe}");
         crate::diag::record(1, "track", &format!("MangaBaka revoke failed: {safe}"));
     }
     res.map(|_| ()).map_err(|e| TrackErr {
         kind: e.kind,
-        message: crate::net::redact_log(&e.message.replace(token, "[redacted]")),
+        message: scrub(&e.message),
         retry_after_ms: e.retry_after_ms,
     })
 }
@@ -2704,6 +2721,8 @@ fn shiki_found(m: &Value) -> Found {
     let raw_url = m["url"].as_str().unwrap_or_default().trim();
     let url = if raw_url.is_empty() {
         format!("{SHIKIMORI_BASE}/mangas/{id}")
+    } else if raw_url.starts_with("//") {
+        format!("https:{raw_url}")
     } else if raw_url.starts_with('/') {
         format!("{SHIKIMORI_BASE}{raw_url}")
     } else {
@@ -2784,7 +2803,9 @@ fn shiki_push_with_extra(login: &Login, t: &mut Track, extra: Option<&TrackExtra
     let build_rate = |include_target: bool| {
         let mut ur = serde_json::Map::new();
         if include_target {
-            ur.insert("user_id".into(), json!(login.user_id.to_string()));
+            if login.user_id != 0 {
+                ur.insert("user_id".into(), json!(login.user_id.to_string()));
+            }
             ur.insert("target_id".into(), json!(t.media_id));
             ur.insert("target_type".into(), json!("Manga"));
         }
@@ -2825,7 +2846,7 @@ fn bgm_is_manga_subject(m: &Value) -> bool {
 
 fn bgm_found(m: &Value) -> Found {
     let id = m["id"].as_i64().unwrap_or(0);
-    let title = m["name_cn"].as_str().filter(|s| !s.is_empty()).or_else(|| m["name"].as_str()).unwrap_or_default().to_string();
+    let title = m["name_cn"].as_str().map(str::trim).filter(|s| !s.is_empty()).or_else(|| m["name"].as_str()).unwrap_or_default().to_string();
     Found {
         id,
         title,
@@ -3205,7 +3226,7 @@ fn days(y: i64, m: i64, d: i64) -> i64 {
 fn ms_of(s: &str) -> i64 {
     let mut parts = s.split('-').map(|p| p.parse::<i64>().ok());
     match (parts.next().flatten(), parts.next().flatten().unwrap_or(1), parts.next().flatten().unwrap_or(1)) {
-        (Some(y), m, d) => days(y, m, d) * 86_400_000,
+        (Some(y), m, d) if (1900..=2100).contains(&y) => days(y, m.clamp(1, 12), d.clamp(1, 31)) * 86_400_000,
         _ => 0,
     }
 }
@@ -3994,6 +4015,8 @@ mod tests {
 
         let f = shiki_found(&json!({ "id": "2", "name": "Berserk", "url": "/mangas/2-berserk", "chapters": 376 }));
         assert_eq!(f.url, "https://shikimori.io/mangas/2-berserk");
+        let f_proto = shiki_found(&json!({ "id": "2", "name": "Berserk", "url": "//shikimori.io/mangas/2-berserk", "chapters": 376 }));
+        assert_eq!(f_proto.url, "https://shikimori.io/mangas/2-berserk");
 
         let mut t = Track { tracker: SHIKIMORI, media_id: 2, total: 100, ..Default::default() };
         let ex = shiki_apply_entry(
@@ -4076,7 +4099,10 @@ mod tests {
         }
         assert_eq!(parse_date_input("2025-02-29"), None);
         assert_eq!(parse_date_input("2025-13-01"), None);
+        assert_eq!(parse_date_input("2025-+1-+2"), None);
         assert_eq!(parse_date_input(""), Some(0));
+        assert_eq!(ms_of("0000-00-00"), 0);
+        assert_eq!(ms_of("1990-00-00"), days(1990, 1, 1) * 86_400_000);
     }
 
     #[test]
@@ -4131,7 +4157,31 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let srv = std::thread::spawn(move || {
             let (mut s, _) = listener.accept().unwrap();
-            let _ = read_http_head(&mut s);
+            s.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 1024];
+            let head_end;
+            loop {
+                let n = s.read(&mut tmp).unwrap();
+                buf.extend_from_slice(&tmp[..n]);
+                if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    head_end = p + 4;
+                    break;
+                }
+            }
+            let cl = String::from_utf8_lossy(&buf[..head_end])
+                .lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.trim().eq_ignore_ascii_case("content-length").then(|| v.trim().parse::<usize>().ok())?
+                })
+                .unwrap_or(0);
+            let mut have = buf.len() - head_end;
+            while have < cl {
+                let n = s.read(&mut tmp).unwrap();
+                if n == 0 { break; }
+                have += n;
+            }
             let body = r#"{"error_description":"bad token super_secret_rt"}"#;
             let resp = format!("HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
             s.write_all(resp.as_bytes()).unwrap();
@@ -4162,7 +4212,31 @@ mod tests {
             ];
             for (status, body) in responses {
                 let (mut s, _) = listener.accept().unwrap();
-                let _ = read_http_head(&mut s);
+                s.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 1024];
+                let head_end;
+                loop {
+                    let n = s.read(&mut tmp).unwrap();
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        head_end = p + 4;
+                        break;
+                    }
+                }
+                let cl = String::from_utf8_lossy(&buf[..head_end])
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.trim().eq_ignore_ascii_case("content-length").then(|| v.trim().parse::<usize>().ok())?
+                    })
+                    .unwrap_or(0);
+                let mut have = buf.len() - head_end;
+                while have < cl {
+                    let n = s.read(&mut tmp).unwrap();
+                    if n == 0 { break; }
+                    have += n;
+                }
                 let resp = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
                 s.write_all(resp.as_bytes()).unwrap();
             }
