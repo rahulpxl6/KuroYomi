@@ -97,10 +97,13 @@ impl EventEmitter<MigrateSource> for SourcesView {}
 impl EventEmitter<OpenSourceSettings> for SourcesView {}
 
 fn sources_prefs_sig(store: &Store) -> u64 {
-    let p = store.prefs();
+    sources_prefs_sig_parts(store.library_gen(), store.prefs_gen(), store.prefs(), store.repos())
+}
+
+fn sources_prefs_sig_parts(library_gen: u64, prefs_gen: u64, p: &crate::store::Prefs, repos: &[crate::extensions::Repo]) -> u64 {
     let mut h = DefaultHasher::new();
-    store.library_gen().hash(&mut h);
-    store.prefs_gen().hash(&mut h);
+    library_gen.hash(&mut h);
+    prefs_gen.hash(&mut h);
     p.pinned.hash(&mut h);
     p.library_options.source_categories.hash(&mut h);
     p.library_options.recent_sources.hash(&mut h);
@@ -113,7 +116,7 @@ fn sources_prefs_sig(store: &Store) -> u64 {
     p.nsfw_sources.hash(&mut h);
     p.mixed_sources.hash(&mut h);
     p.trusted_extensions.hash(&mut h);
-    for repo in store.repos() {
+    for repo in repos {
         repo.key.hash(&mut h);
     }
     h.finish()
@@ -1837,5 +1840,31 @@ mod tests {
         assert_eq!(crate::registry::lang_sort_key("id"), crate::registry::lang_sort_key("in"));
         assert_ne!(crate::registry::lang_sort_key("es"), crate::registry::lang_sort_key("es-419"));
         assert_ne!(crate::registry::lang_sort_key("pt"), crate::registry::lang_sort_key("pt-BR"));
+    }
+
+    #[test]
+    fn sources_prefs_sig_tracks_mutations_and_compute_lib_counts_filters_hidden() {
+        use super::{SourcesView, sources_prefs_sig, sources_prefs_sig_parts};
+        use crate::store::{Prefs, Store};
+        let mut p = Prefs::default();
+        let sig0 = sources_prefs_sig_parts(1, 1, &p, &[]);
+        assert_eq!(sources_prefs_sig_parts(1, 1, &p, &[]), sig0);
+        p.incognito = true;
+        let sig1 = sources_prefs_sig_parts(1, 1, &p, &[]);
+        assert_ne!(sig0, sig1);
+        p.trusted_extensions.push("ext.test".into());
+        assert_ne!(sig1, sources_prefs_sig_parts(1, 1, &p, &[]));
+
+        let dir = std::env::temp_dir().join(format!(
+            "kuroyomi-sources-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let store = Store::load(dir.join("library.json"));
+        assert_eq!(sources_prefs_sig(&store), sources_prefs_sig(&store));
+        assert!(SourcesView::compute_lib_counts(&store).is_empty());
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

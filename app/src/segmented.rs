@@ -174,3 +174,38 @@ impl Segmented {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Segmented;
+
+    #[test]
+    fn pick_updates_selection_moves_and_ignores_noop() {
+        let mut seg = Segmented::new(&["A", "B", "C"], 0);
+        *seg.spots.borrow_mut() = vec![(0., 40.), (44., 40.), (88., 40.)];
+        seg.pick(0);
+        assert_eq!(seg.selected, 0);
+        assert_eq!(seg.moves, 0);
+        assert_eq!(seg.from, None);
+
+        seg.pick(2);
+        assert_eq!(seg.selected, 2);
+        assert_eq!(seg.moves, 1);
+        assert_eq!(seg.from, Some((0., 40.)));
+    }
+
+    #[test]
+    fn set_resets_spots_only_when_labels_change() {
+        let mut seg = Segmented::new(&["List", "Grid"], 0);
+        *seg.spots.borrow_mut() = vec![(0., 50.), (54., 50.)];
+        seg.set(&["List", "Grid"], 1);
+        assert_eq!(seg.selected, 1);
+        assert_eq!(seg.spots.borrow().len(), 2);
+        assert_eq!(seg.from, Some((0., 50.)));
+
+        seg.set(&["List", "Cards", "Grid"], 0);
+        assert_eq!(seg.selected, 0);
+        assert!(seg.spots.borrow().is_empty());
+        assert_eq!(seg.from, None);
+    }
+}

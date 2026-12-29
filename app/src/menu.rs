@@ -805,7 +805,7 @@ impl SeriesMenu {
 
 #[cfg(test)]
 mod tests {
-    use super::{in_submenu_grace_zone, point_in_triangle};
+    use super::{in_submenu_grace_zone, point_in_triangle, rect_contains};
 
     #[test]
     fn point_in_triangle_checks_interior_and_outside() {
@@ -826,5 +826,16 @@ mod tests {
         let shifted_row = (315., 200., 200., 28.);
         assert!(in_submenu_grace_zone((330., 290.), shifted_row, left_list, Some((450., 214.)), 7.));
         assert!(!in_submenu_grace_zone((450., 150.), shifted_row, left_list, Some((450., 214.)), 7.));
+    }
+
+    #[test]
+    fn rect_contains_includes_edges_and_rejects_outside() {
+        let r = (10., 20., 100., 50.);
+        assert!(rect_contains(r, (10., 20.)));
+        assert!(rect_contains(r, (110., 70.)));
+        assert!(rect_contains(r, (60., 45.)));
+        assert!(!rect_contains(r, (9.9, 45.)));
+        assert!(!rect_contains(r, (110.1, 45.)));
+        assert!(!rect_contains(r, (60., 70.1)));
     }
 }

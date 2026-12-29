@@ -1,8 +1,16 @@
 //! The left rail: reading views, your sources, and the app's own pages. Collapses to short labels.
 
 use crate::store::SyncStatus;
-use crate::*;
-use gpui::{Animation, AnimationExt, AnimationPhase, SpringAnimation, SpringConfig, StyledImage};
+use crate::{
+    Root, SLIDE, Tab, Tip, design, search_icon, set_sidebar_width, settings, store, theme,
+    titlebar, u, ui, zoom,
+};
+use gpui::{
+    Animation, AnimationExt, AnimationPhase, AnyElement, AppContext, Context, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, SharedString,
+    SpringAnimation, SpringConfig, StatefulInteractiveElement, Styled, StyledImage,
+    Window, div, prelude::FluentBuilder, px, rgb,
+};
 
 pub const WIDE: f32 = 232.;
 /// Under this logical viewport height the sources section would shrink below two rows.

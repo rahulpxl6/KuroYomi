@@ -1601,4 +1601,28 @@ mod tests {
         assert_eq!(metadata_summary(&t, Some(&ex), true), "Jan 26 '20 · Reread 2× · \"Peak arc\"");
         assert_eq!(metadata_summary(&Track::default(), None, false), "");
     }
+
+    #[test]
+    fn metadata_summary_handles_ranges_finished_only_and_note_truncation() {
+        let s = crate::track::parse_date_input("2020-01-26").unwrap();
+        let f = crate::track::parse_date_input("2020-02-04").unwrap();
+        assert_eq!(short_date_label(-500), "");
+        assert_eq!(metadata_summary(&Track { finished: f, ..Track::default() }, None, false), "Done Feb 4 '20");
+        assert_eq!(metadata_summary(&Track { started: s, finished: f, ..Track::default() }, None, false), "Jan 26 '20–Feb 4 '20");
+
+        let exact28 = "a".repeat(28);
+        let over28 = format!("{exact28}b");
+        assert_eq!(
+            metadata_summary(&Track::default(), Some(&TrackExtra { rereads: Some(0), notes: Some("   ".into()) }), true),
+            ""
+        );
+        assert_eq!(
+            metadata_summary(&Track::default(), Some(&TrackExtra { rereads: None, notes: Some(exact28.clone()) }), true),
+            format!("\"{exact28}\"")
+        );
+        assert_eq!(
+            metadata_summary(&Track::default(), Some(&TrackExtra { rereads: None, notes: Some(over28) }), true),
+            format!("\"{exact28}…\"")
+        );
+    }
 }

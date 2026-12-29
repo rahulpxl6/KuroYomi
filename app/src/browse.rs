@@ -213,12 +213,7 @@ impl Browse {
     }
 
     fn source_supports_latest(registry: &Registry, id: &str) -> bool {
-        id != crate::local::SOURCE_ID
-            && registry
-                .sources
-                .iter()
-                .find(|s| s.id == id)
-                .is_some_and(|s| s.supports_latest)
+        source_supports_latest_in(&registry.sources, id)
     }
 
     pub fn select(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -1111,6 +1106,14 @@ fn resolve_preset_filters(preset_json: &str, defaults: &[Value]) -> (Vec<Value>,
     }
 }
 
+fn source_supports_latest_in(sources: &[crate::registry::SourceInfo], id: &str) -> bool {
+    id != crate::local::SOURCE_ID
+        && sources
+            .iter()
+            .find(|s| s.id == id)
+            .is_some_and(|s| s.supports_latest)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1140,5 +1143,26 @@ mod tests {
         assert_eq!(resolve_preset_filters("not json", &defaults), (defaults.clone(), false));
         let custom = vec![json!({ "type": "checkbox", "name": "Ongoing", "state": true })];
         assert_eq!(resolve_preset_filters(&serde_json::to_string(&custom).unwrap(), &defaults), (custom, true));
+    }
+
+    #[test]
+    fn source_supports_latest_excludes_local_and_checks_flag() {
+        let mk = |id: &str, supports_latest: bool| crate::registry::SourceInfo {
+            id: id.into(),
+            name: id.into(),
+            lang: "en".into(),
+            pkg: "pkg".into(),
+            base_url: String::new(),
+            supports_latest,
+        };
+        let sources = vec![
+            mk(crate::local::SOURCE_ID, true),
+            mk("no-latest", false),
+            mk("with-latest", true),
+        ];
+        assert!(!source_supports_latest_in(&sources, crate::local::SOURCE_ID));
+        assert!(!source_supports_latest_in(&sources, "no-latest"));
+        assert!(source_supports_latest_in(&sources, "with-latest"));
+        assert!(!source_supports_latest_in(&sources, "missing-source"));
     }
 }

@@ -1070,11 +1070,35 @@ impl Reader {
 
 
     pub(super) fn filtered_chapters(&self) -> Vec<usize> {
-        let q = &self.chapter_query;
-        (0..self.chapters.len())
-            .filter(|&i| q.is_empty() || self.chapters[i]["name"].as_str().unwrap_or("").to_lowercase().contains(q.as_str()))
-            .collect()
+        filter_chapter_indices(&self.chapters, &self.chapter_query)
     }
+}
 
+fn filter_chapter_indices(chapters: &[Value], query: &str) -> Vec<usize> {
+    chapters
+        .iter()
+        .enumerate()
+        .filter(|(_, ch)| query.is_empty() || ch["name"].as_str().unwrap_or("").to_lowercase().contains(query))
+        .map(|(i, _)| i)
+        .collect()
+}
 
+#[cfg(test)]
+mod tests {
+    use super::filter_chapter_indices;
+    use serde_json::json;
+
+    #[test]
+    fn filter_chapter_indices_matches_case_insensitively_and_handles_missing_names() {
+        let chapters = vec![
+            json!({ "name": "Prologue" }),
+            json!({ "name": "Chapter 12: Café" }),
+            json!({}),
+            json!({ "name": "Chapter 13" }),
+        ];
+        assert_eq!(filter_chapter_indices(&chapters, ""), vec![0, 1, 2, 3]);
+        assert_eq!(filter_chapter_indices(&chapters, "café"), vec![1]);
+        assert_eq!(filter_chapter_indices(&chapters, "chapter"), vec![1, 3]);
+        assert!(filter_chapter_indices(&chapters, "epilogue").is_empty());
+    }
 }

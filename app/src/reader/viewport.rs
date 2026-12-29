@@ -29,14 +29,14 @@ impl Reader {
 
     pub(super) fn landing(&self, i: usize, part: f32) -> f32 {
         let seg = self.segment(i);
-        let tall = self.ratio(i) * self.column_width() * self.zoom;
-        let p = part.clamp(0., 1.);
-        if i + 1 == seg.start + seg.len {
-            let most = (tall - f32::from(self.viewport.height)).max(0.);
-            p * most
-        } else {
-            p * tall
-        }
+        landing_offset_px(
+            self.ratio(i),
+            self.column_width(),
+            self.zoom,
+            f32::from(self.viewport.height),
+            part,
+            i + 1 == seg.start + seg.len,
+        )
     }
 
     /// Holds the reading position still when a page entered from below or jumped to by the slider grows after header/decode measurement.
@@ -1515,6 +1515,30 @@ impl Reader {
                         ),
                 )
             })
+    }
+}
+
+fn landing_offset_px(ratio: f32, col_w: f32, zoom: f32, viewport_h: f32, part: f32, is_last: bool) -> f32 {
+    let tall = ratio * col_w * zoom;
+    let p = part.clamp(0., 1.);
+    if is_last {
+        p * (tall - viewport_h).max(0.)
+    } else {
+        p * tall
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::landing_offset_px;
+
+    #[test]
+    fn landing_offset_px_clamps_part_and_final_page_scroll() {
+        assert_eq!(landing_offset_px(2.0, 500., 1.0, 800., -0.5, false), 0.);
+        assert_eq!(landing_offset_px(2.0, 500., 1.0, 800., 0.5, false), 500.);
+        assert_eq!(landing_offset_px(2.0, 500., 1.0, 800., 1.5, false), 1000.);
+        assert_eq!(landing_offset_px(2.0, 500., 1.0, 800., 1.0, true), 200.);
+        assert_eq!(landing_offset_px(1.0, 500., 1.0, 800., 1.0, true), 0.);
     }
 }
 

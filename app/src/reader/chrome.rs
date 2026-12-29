@@ -216,12 +216,7 @@ impl Reader {
         let max_strip_w = (self.viewport.width - crate::u(32.)).max(crate::u(120.));
         let filmstrip = show_filmstrip.then(|| {
             let max_tiles = 18usize;
-            let start = if n <= max_tiles {
-                0
-            } else {
-                local_page.saturating_sub(max_tiles / 2).min(n - max_tiles)
-            };
-            let end = (start + max_tiles).min(n);
+            let (start, end) = filmstrip_window(n, local_page, max_tiles);
             div()
                 .relative()
                 .max_w(max_strip_w)
@@ -1005,6 +1000,29 @@ pub(super) fn arc(window: &mut Window, center: Point<Pixels>, r: f32, width: f32
     }
     if let Ok(path) = path.build() {
         window.paint_path(path, rgb(color));
+    }
+}
+
+fn filmstrip_window(total: usize, current: usize, max_tiles: usize) -> (usize, usize) {
+    let start = if total <= max_tiles {
+        0
+    } else {
+        current.saturating_sub(max_tiles / 2).min(total - max_tiles)
+    };
+    (start, (start + max_tiles).min(total))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::filmstrip_window;
+
+    #[test]
+    fn filmstrip_window_centers_and_clamps_to_chapter_bounds() {
+        assert_eq!(filmstrip_window(10, 5, 18), (0, 10));
+        assert_eq!(filmstrip_window(40, 0, 18), (0, 18));
+        assert_eq!(filmstrip_window(40, 20, 18), (11, 29));
+        assert_eq!(filmstrip_window(40, 39, 18), (22, 40));
+        assert_eq!(filmstrip_window(0, 0, 18), (0, 0));
     }
 }
 

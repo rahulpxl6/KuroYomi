@@ -167,11 +167,16 @@ impl Reader {
     }
 
     pub(super) fn point_in_chrome(&self, pos: Point<Pixels>) -> bool {
-        self.bar_bounds.get().is_some_and(|b| b.contains(&pos))
-            || self.scrubber_bounds.get().is_some_and(|b| b.contains(&pos))
-            || self.filmstrip_bounds.get().is_some_and(|b| b.contains(&pos))
-            || self.layout_bounds.get().is_some_and(|b| b.contains(&pos))
-            || self.ocr_bounds.get().is_some_and(|b| b.contains(&pos))
+        any_rect_contains(
+            [
+                self.bar_bounds.get(),
+                self.scrubber_bounds.get(),
+                self.filmstrip_bounds.get(),
+                self.layout_bounds.get(),
+                self.ocr_bounds.get(),
+            ],
+            pos,
+        )
     }
 
     /// Cmd or Ctrl with the wheel zooms around the cursor, and otherwise the wheel moves around a zoomed page.
@@ -578,6 +583,25 @@ impl Reader {
         }
         cx.stop_propagation();
     }
+}
 
+fn any_rect_contains(rects: [Option<Bounds<Pixels>>; 5], pos: Point<Pixels>) -> bool {
+    rects.into_iter().flatten().any(|b| b.contains(&pos))
+}
 
+#[cfg(test)]
+mod tests {
+    use super::any_rect_contains;
+    use gpui::{Bounds, point, px, size};
+
+    #[test]
+    fn any_rect_contains_checks_present_chrome_bounds_only() {
+        let bar = Bounds::new(point(px(0.), px(0.)), size(px(100.), px(40.)));
+        let ocr = Bounds::new(point(px(200.), px(50.)), size(px(80.), px(120.)));
+        let rects = [Some(bar), None, None, None, Some(ocr)];
+        assert!(any_rect_contains(rects, point(px(10.), px(10.))));
+        assert!(any_rect_contains(rects, point(px(250.), px(100.))));
+        assert!(!any_rect_contains(rects, point(px(150.), px(100.))));
+        assert!(!any_rect_contains([None; 5], point(px(10.), px(10.))));
+    }
 }

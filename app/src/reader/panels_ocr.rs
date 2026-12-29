@@ -143,9 +143,7 @@ impl Reader {
     pub(super) fn ocr_page_rect(&self, cx: &App) -> Bounds<Pixels> {
         let (vw, vh) = (f32::from(self.viewport.width), f32::from(self.viewport.height));
         let (cw, ch) = self.current_page_bounds(cx);
-        let left = (vw - cw) * 0.5 + self.pan.x;
-        let top = (vh - ch) * 0.5 + self.pan.y;
-        Bounds::new(point(px(left), px(top)), gpui::size(px(cw.max(1.)), px(ch.max(1.))))
+        compute_ocr_page_rect((vw, vh), (cw, ch), self.pan)
     }
 
     pub(super) fn run_ocr(&mut self, cx: &mut Context<Self>) {
@@ -224,6 +222,29 @@ impl Reader {
         })
         .detach();
     }
+}
 
+fn compute_ocr_page_rect((vw, vh): (f32, f32), (cw, ch): (f32, f32), pan: gpui::Point<f32>) -> Bounds<Pixels> {
+    let left = (vw - cw) * 0.5 + pan.x;
+    let top = (vh - ch) * 0.5 + pan.y;
+    Bounds::new(point(px(left), px(top)), gpui::size(px(cw.max(1.)), px(ch.max(1.))))
+}
 
+#[cfg(test)]
+mod tests {
+    use super::compute_ocr_page_rect;
+    use gpui::point;
+
+    #[test]
+    fn compute_ocr_page_rect_centers_pans_and_guards_zero_size() {
+        let centered = compute_ocr_page_rect((1000., 800.), (600., 400.), point(0., 0.));
+        assert_eq!((f32::from(centered.origin.x), f32::from(centered.origin.y)), (200., 200.));
+        assert_eq!((f32::from(centered.size.width), f32::from(centered.size.height)), (600., 400.));
+
+        let panned = compute_ocr_page_rect((1000., 800.), (600., 400.), point(25., -15.));
+        assert_eq!((f32::from(panned.origin.x), f32::from(panned.origin.y)), (225., 185.));
+
+        let tiny = compute_ocr_page_rect((100., 100.), (0., -5.), point(0., 0.));
+        assert_eq!((f32::from(tiny.size.width), f32::from(tiny.size.height)), (1., 1.));
+    }
 }

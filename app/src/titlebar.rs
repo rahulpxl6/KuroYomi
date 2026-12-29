@@ -317,3 +317,35 @@ fn resize_edge(window: &Window, pos: Point<Pixels>, inset: Pixels, tiling: Tilin
         _ => return None,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{cursor, options};
+    use gpui::{CursorStyle, ResizeEdge, WindowDecorations};
+
+    #[test]
+    fn options_matches_platform_decorations_and_title() {
+        let (tb, dec) = options();
+        assert_eq!(tb.title.as_deref(), Some(crate::ui::APP_NAME));
+        if cfg!(windows) {
+            assert!(tb.appears_transparent);
+            assert!(dec.is_none());
+        } else if cfg!(target_os = "macos") {
+            assert!(dec.is_none());
+        } else {
+            assert!(matches!(dec, Some(WindowDecorations::Client)));
+        }
+    }
+
+    #[test]
+    fn cursor_maps_every_resize_edge_symmetrically() {
+        assert_eq!(cursor(ResizeEdge::Top), CursorStyle::ResizeUpDown);
+        assert_eq!(cursor(ResizeEdge::Bottom), CursorStyle::ResizeUpDown);
+        assert_eq!(cursor(ResizeEdge::Left), CursorStyle::ResizeLeftRight);
+        assert_eq!(cursor(ResizeEdge::Right), CursorStyle::ResizeLeftRight);
+        assert_eq!(cursor(ResizeEdge::TopLeft), CursorStyle::ResizeUpLeftDownRight);
+        assert_eq!(cursor(ResizeEdge::BottomRight), CursorStyle::ResizeUpLeftDownRight);
+        assert_eq!(cursor(ResizeEdge::TopRight), CursorStyle::ResizeUpRightDownLeft);
+        assert_eq!(cursor(ResizeEdge::BottomLeft), CursorStyle::ResizeUpRightDownLeft);
+    }
+}

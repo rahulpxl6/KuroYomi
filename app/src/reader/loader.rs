@@ -202,20 +202,13 @@ impl Reader {
 
 
     pub(super) fn window(&self) -> (usize, usize) {
-        match self.mode {
-            Mode::Paged if self.effective_double_page() => (2, 5),
-            Mode::Paged => (1, 3),
-            Mode::Vertical => (2, 5), // strips are shorter than pages and scroll faster
-        }
+        reader_window_for(self.mode, self.effective_double_page(), 0)
     }
 
     pub(super) fn window_for(&self, preload: u32) -> (usize, usize) {
-        let ahead = if preload == 0 {
-            self.window().1
-        } else {
-            preload as usize
-        };
-        (self.window().0, ahead)
+        let base = self.window();
+        let ahead = if preload == 0 { base.1 } else { preload as usize };
+        (base.0, ahead)
     }
 
     pub(super) fn page_size(&self, i: usize, cx: &Context<Self>) -> Option<(u32, u32)> {
@@ -733,6 +726,15 @@ pub(super) async fn within<T>(limit: impl Future<Output = ()>, work: impl Future
     }
 }
 
+fn reader_window_for(mode: Mode, effective_dbl: bool, preload: u32) -> (usize, usize) {
+    let base = match mode {
+        Mode::Paged if effective_dbl => (2, 5),
+        Mode::Paged => (1, 3),
+        Mode::Vertical => (2, 5), // strips are shorter than pages and scroll faster
+    };
+    let ahead = if preload == 0 { base.1 } else { preload as usize };
+    (base.0, ahead)
+}
 
 pub(super) async fn load_raw_bytes(
     page: Value,
@@ -782,5 +784,35 @@ pub(super) async fn load_raw_bytes(
             bytes
         })
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{reader_window_for, within};
+    use crate::reader::types::Mode;
+
+    #[test]
+    fn reader_window_for_covers_modes_and_preload_override() {
+        assert_eq!(reader_window_for(Mode::Paged, false, 0), (1, 3));
+        assert_eq!(reader_window_for(Mode::Paged, true, 0), (2, 5));
+        assert_eq!(reader_window_for(Mode::Vertical, false, 0), (2, 5));
+        assert_eq!(reader_window_for(Mode::Paged, false, 8), (1, 8));
+        assert_eq!(reader_window_for(Mode::Vertical, false, 1), (2, 1));
+    }
+
+    #[test]
+    fn within_returns_fast_result_and_times_out_pending_work() {
+        let ok = futures::executor::block_on(within(
+            futures::future::pending::<()>(),
+            futures::future::ready(Ok::<usize, String>(42)),
+        ));
+        assert_eq!(ok.unwrap(), 42);
+
+        let err = futures::executor::block_on(within(
+            futures::future::ready(()),
+            futures::future::pending::<Result<usize, String>>(),
+        ));
+        assert_eq!(err.unwrap_err(), "Took too long to load");
+    }
 }
 

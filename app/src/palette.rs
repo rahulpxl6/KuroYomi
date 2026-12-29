@@ -1,8 +1,13 @@
 //! ⌘K / Ctrl+K: jump to a series in your library, a source, or a page, or search the current source.
 
 use crate::input::{InputEvent, TextInput};
-use crate::*;
-use gpui::{Animation, AnimationExt, ListAlignment, ListState, StyledImage, list};
+use crate::{Root, Tab, browse, covers, design, store, sync, theme, u};
+use gpui::{
+    Animation, AnimationExt, AnyElement, App, AppContext, Context, Entity, FontWeight,
+    InteractiveElement, IntoElement, ListAlignment, ListState, ParentElement,
+    StatefulInteractiveElement, Styled, StyledImage, Subscription,
+    Window, div, list, prelude::FluentBuilder, px, rgb,
+};
 
 #[derive(Clone)]
 enum Go {
