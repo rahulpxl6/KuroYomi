@@ -92,7 +92,7 @@ impl Library {
         crate::ui::section_label(text, None)
     }
 
-    pub(super) fn page_continue_read(&mut self, dir: i32, cx: &mut Context<Self>) {
+    fn page_continue_read(&mut self, dir: i32, cx: &mut Context<Self>) {
         if let Some(slide) = page_shelf(self.shelf_scroll.clone(), dir, cx) {
             self.shelf_anim = Some(slide);
         }
@@ -419,7 +419,7 @@ impl Library {
     }
 
 
-    pub(super) fn source_badge(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn source_badge(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         let s = &self.series[i];
         let registry = self.registry.read(cx);
         let url = registry.sources.iter().find(|src| src.id == s.source).and_then(|src| registry.icon_url(&src.pkg)).map(str::to_string);
@@ -1494,7 +1494,7 @@ pub(super) fn card_layout_metrics(card_w: f32, display: Display, hide_subtitle: 
 }
 
 /// Cover dimmed when caught up with a thin progress bar along the bottom (badges are stacked by `card()`).
-pub(super) fn card_cover(cover: AnyElement, read: Option<f32>, caught_up: bool) -> impl IntoElement {
+fn card_cover(cover: AnyElement, read: Option<f32>, caught_up: bool) -> impl IntoElement {
     let r = crate::design::resolved();
     div().relative().child(cover).when_some(read.or(caught_up.then_some(1.)), |d, f| {
         d.when(caught_up, |d| d.child(div().absolute().inset_0().rounded(u(r.radii.ctrl)).bg(theme::with_alpha(theme::bg(), 0x44))))

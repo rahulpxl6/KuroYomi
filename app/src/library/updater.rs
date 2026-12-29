@@ -34,7 +34,7 @@ impl Library {
         cx.notify();
     }
 
-    pub(super) fn update_category(&mut self, cat_id: i64, cx: &mut Context<Self>) {
+    fn update_category(&mut self, cat_id: i64, cx: &mut Context<Self>) {
         self.update_menu_open = false;
         let keys: BTreeSet<SeriesKey> = self.series[..self.library_len]
             .iter()
@@ -196,12 +196,12 @@ impl Library {
         });
     }
 
-    pub(super) fn run_check(&mut self, only: Option<BTreeSet<SeriesKey>>, automatic: bool, cx: &mut Context<Self>) {
+    fn run_check(&mut self, only: Option<BTreeSet<SeriesKey>>, automatic: bool, cx: &mut Context<Self>) {
         let respect_pauses = only.is_none();
         self.run_check_inner(only, automatic, None, respect_pauses, cx);
     }
 
-    pub(super) fn retry_skipped(&mut self, failing: Failing, cx: &mut Context<Self>) {
+    fn retry_skipped(&mut self, failing: Failing, cx: &mut Context<Self>) {
         let keys: BTreeSet<SeriesKey> = failing
             .left
             .iter()
@@ -686,7 +686,7 @@ impl Library {
     }
 
 
-    pub(super) fn error_row(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn error_row(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         let key = self.key_of(i);
         let s = &self.series[i];
         let message = self.errors.messages.get(&key).cloned().unwrap_or_default();

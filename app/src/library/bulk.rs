@@ -61,7 +61,7 @@ impl Library {
         cx.notify();
     }
 
-    pub(super) fn arm_bulk_confirm(&mut self, action: &'static str, cx: &mut Context<Self>) {
+    fn arm_bulk_confirm(&mut self, action: &'static str, cx: &mut Context<Self>) {
         self.bulk_confirm = Some(action);
         self.bulk_confirm_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(crate::ui::CONFIRM_FOR).await;
@@ -76,7 +76,7 @@ impl Library {
         cx.notify();
     }
 
-    pub(super) fn bulk_delete_downloads(&mut self, cx: &mut Context<Self>) {
+    fn bulk_delete_downloads(&mut self, cx: &mut Context<Self>) {
         let keys = self.selected.clone();
         let jobs: Vec<(Source, String, Value)> = {
             let store = self.store.read(cx);
@@ -111,7 +111,7 @@ impl Library {
         }).detach();
     }
 
-    pub(super) fn bulk_reset_info(&mut self, cx: &mut Context<Self>) {
+    fn bulk_reset_info(&mut self, cx: &mut Context<Self>) {
         let keys: Vec<(String, String)> = self.selected.iter().cloned().collect();
         self.store.update(cx, |store, cx| {
             for (src, url) in keys {
@@ -121,7 +121,7 @@ impl Library {
         self.clear_bulk(cx);
     }
 
-    pub(super) fn bulk_mark(&mut self, read: bool, cx: &mut Context<Self>) {
+    fn bulk_mark(&mut self, read: bool, cx: &mut Context<Self>) {
         let keys = self.selected.clone();
         let mut to_delete: Vec<(Source, String, Value)> = Vec::new();
         if read && self.store.read(cx).prefs().auto_delete_on_manual_mark {
@@ -169,7 +169,7 @@ impl Library {
         self.clear_bulk(cx);
     }
 
-    pub(super) fn bulk_merge(&mut self, cx: &mut Context<Self>) {
+    fn bulk_merge(&mut self, cx: &mut Context<Self>) {
         let ordered: Vec<(String, String)> = self
             .shown
             .iter()
@@ -187,7 +187,7 @@ impl Library {
         self.clear_bulk(cx);
     }
 
-    pub(super) fn bulk_toggle_category(&mut self, cat_id: i64, cx: &mut Context<Self>) {
+    fn bulk_toggle_category(&mut self, cat_id: i64, cx: &mut Context<Self>) {
         let keys = self.selected.clone();
         self.store.update(cx, |store, cx| {
             let all_have = keys
@@ -211,7 +211,7 @@ impl Library {
     }
 
 
-    pub(super) fn bulk_download(&mut self, cx: &mut Context<Self>) {
+    fn bulk_download(&mut self, cx: &mut Context<Self>) {
         let keys = self.selected.clone();
         let jobs: Vec<crate::downloads::Job> = {
             let registry = self.registry.read(cx);
@@ -250,7 +250,7 @@ impl Library {
         self.clear_bulk(cx);
     }
 
-    pub(super) fn bulk_update(&mut self, cx: &mut Context<Self>) {
+    fn bulk_update(&mut self, cx: &mut Context<Self>) {
         let keys = self.selected.clone();
         self.clear_bulk(cx);
         self.run_check_inner(Some(keys), false, None, true, cx);
@@ -273,7 +273,7 @@ impl Library {
         }
     }
 
-    pub(super) fn bulk_remove(&mut self, cx: &mut Context<Self>) {
+    fn bulk_remove(&mut self, cx: &mut Context<Self>) {
         let keys: Vec<(String, String)> = self.selected.iter().cloned().collect();
         self.store.update(cx, |store, cx| {
             store.remove_many_from_library(&keys, cx);
