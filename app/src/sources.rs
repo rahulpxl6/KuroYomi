@@ -1861,9 +1861,30 @@ mod tests {
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()
         ));
         let _ = std::fs::create_dir_all(&dir);
-        let store = Store::load(dir.join("library.json"));
+        let json_path = dir.join("library.json");
+        let mk = |src: &str, name: &str, url: &str, title: &str, in_library: bool, cats: Vec<i64>| {
+            let mut s = crate::store::Series::new(src.into(), name.into(), serde_json::json!({ "url": url, "title": title }));
+            s.in_library = in_library;
+            s.categories = cats;
+            s
+        };
+        let fixture = serde_json::json!({
+            "hidden_categories": [10],
+            "categories": [{ "id": 10, "name": "Hidden", "order": 0 }],
+            "series": [
+                mk("src-a", "A", "/1", "Visible", true, vec![]),
+                mk("src-a", "A", "/2", "NotLib", false, vec![]),
+                mk("src-a", "A", "/3", "Secret", true, vec![10]),
+                mk("src-b", "B", "/4", "Other", true, vec![])
+            ]
+        });
+        std::fs::write(&json_path, serde_json::to_vec(&fixture).unwrap()).unwrap();
+        let store = Store::load(json_path);
         assert_eq!(sources_prefs_sig(&store), sources_prefs_sig(&store));
-        assert!(SourcesView::compute_lib_counts(&store).is_empty());
+        let counts = SourcesView::compute_lib_counts(&store);
+        assert_eq!(counts.get("src-a").copied(), Some(1));
+        assert_eq!(counts.get("src-b").copied(), Some(1));
+        assert_eq!(counts.len(), 2);
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
     }
