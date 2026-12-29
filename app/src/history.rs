@@ -755,7 +755,7 @@ impl History {
                 .flex()
                 .items_center()
                 .gap(u(12.))
-                .when(!card_row, |d| d.border_b_1().border_color(rgb(theme::rule())))
+                .when(!card_row, |d| d.border_b_1().border_color(rgb(if r.row_hairline_rule { theme::rule() } else { theme::border() })))
                 .cursor_pointer()
                 .hover(|d| d.bg(rgb(if card_row { theme::hover() } else { theme::surface() })));
             let row_el = if card_row {
@@ -894,7 +894,7 @@ impl History {
             .flex()
             .items_center()
             .gap(u(12.))
-            .when(!card_row, |d| d.border_b_1().border_color(rgb(theme::rule())))
+            .when(!card_row, |d| d.border_b_1().border_color(rgb(if r.row_hairline_rule { theme::rule() } else { theme::border() })))
             .cursor_pointer()
             .hover(|d| d.bg(rgb(if card_row { theme::hover() } else { theme::surface() })));
         let row_el = if card_row {

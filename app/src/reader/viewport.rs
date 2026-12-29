@@ -874,6 +874,11 @@ impl Render for Reader {
                 );
             }
         }
+        let r_re = crate::design::resolved();
+        let re_var = r_re.families.reader_empty;
+        let vertical_seek = self.mode == Mode::Vertical && !self.store.read(cx).prefs().reader_force_horizontal_seekbar;
+        let seg = self.segment(self.page);
+        let local_page = self.page.saturating_sub(seg.start);
         // In paged mode, show a subtle transition pill with adjacent chapter preview at chapter boundaries.
         let at_start = self.mode == Mode::Paged && len > 0 && self.page == 0;
         let at_end = self.mode == Mode::Paged && len > 0 && last_shown + 1 >= len;
@@ -886,13 +891,22 @@ impl Render for Reader {
                 let caption = if at_end { "NEXT CHAPTER" } else { "PREVIOUS CHAPTER" };
                 let r_pt = crate::design::resolved();
                 let pt_solid = r_pt.edge_style == crate::design::EdgeStyle::SolidFill;
+                let fs_showing = self.chrome && self.filmstrip_open && seg.len > 1;
+                let pt_right = if fs_showing && re_var == crate::design::Variant::C { 74. } else { 24. };
+                let pt_bottom = if !self.chrome {
+                    24.
+                } else if fs_showing && re_var == crate::design::Variant::D {
+                    200.
+                } else {
+                    132.
+                };
                 root = root.child(
                     crate::ui::apply_surface_rim(
                         div()
                             .id("paged-transition")
                                 .absolute()
-                                .right(crate::u(24.))
-                                .bottom(crate::u(if self.chrome { 132. } else { 24. }))
+                                .right(crate::u(pt_right))
+                                .bottom(crate::u(pt_bottom))
                                 .p(crate::u(8.))
                                 .rounded(crate::u(r_pt.radii.card))
                                 .bg(theme::with_alpha(theme::surface(), 0xE6))
@@ -942,8 +956,6 @@ impl Render for Reader {
                 );
             }
         }
-        let r_re = crate::design::resolved();
-        let re_var = r_re.families.reader_empty;
         let show_top_bar = (self.chrome || self.menu.is_some())
             && matches!(re_var, crate::design::Variant::B | crate::design::Variant::D);
         let is_incognito = self.store.read(cx).prefs().incognito;
@@ -1030,9 +1042,9 @@ impl Render for Reader {
             self.scrubber_bounds.set(None);
             self.filmstrip_bounds.set(None);
         }
-        let vertical_seek = self.mode == Mode::Vertical && !self.store.read(cx).prefs().reader_force_horizontal_seekbar;
         let strip_active = show_scrubber
             && slider
+            && self.menu.is_none()
             && seg.len > 1
             && self.filmstrip_open
             && ((re_var == crate::design::Variant::D && !vertical_seek)

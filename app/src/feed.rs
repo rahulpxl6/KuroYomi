@@ -1204,40 +1204,43 @@ impl Render for Feed {
                 )
             })
             .when(rows.is_empty(), |d| {
-                let r_fe = design::resolved();
-                let (heading, body) = if !live_indices.is_empty() {
+                let (icon, heading, body, cta): (&'static str, &'static str, &'static str, AnyElement) = if !live_indices.is_empty() {
                     (
+                        "icons/search.svg",
                         "No sources match this filter",
                         "Pick another source category or click All sources to see every enabled feed.",
+                        ui::action_button("feed-empty-all", "All sources", ui::ButtonTone::Primary)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.filter_source = None;
+                                this.filter_category = None;
+                                cx.notify();
+                            }))
+                            .into_any_element(),
                     )
                 } else if total_installed > 0 {
                     (
+                        "icons/search.svg",
                         "All sources are currently filtered out",
                         "Check your enabled languages, sites, or NSFW filters in Settings / Sources.",
+                        ui::action_button("feed-empty-browse", "Browse", ui::ButtonTone::Primary)
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(crate::ShowBrowse), cx);
+                            })
+                            .into_any_element(),
                     )
                 } else {
                     (
+                        "icons/icon-folder.svg",
                         "Nothing in your Feed yet",
                         "Install extensions in Browse / Extensions to pull latest releases from all your sources here.",
+                        ui::action_button("feed-empty-ext", "Browse extensions", ui::ButtonTone::Primary)
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(crate::ShowExtensions), cx);
+                            })
+                            .into_any_element(),
                     )
                 };
-                d.child(
-                    ui::apply_surface_rim(
-                        div()
-                            .mt(u(28.))
-                            .p(u(32.))
-                            .rounded(u(r_fe.radii.card))
-                            .bg(rgb(theme::surface())),
-                        &r_fe,
-                        r_fe.radii.card,
-                    )
-                    .flex()
-                    .flex_col()
-                    .items_start()
-                    .gap(u(8.))
-                    .child(div().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).child(heading))
-                    .child(div().text_size(u(13.)).text_color(rgb(theme::muted())).child(body)),
-                )
+                d.child(ui::empty_state(icon, heading, body, Some(cta)))
             })
             .children(rows);
         div().size_full().child(page).child(crate::scrollbar("feed-scroll", self.scroll.clone()))

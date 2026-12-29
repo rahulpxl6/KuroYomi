@@ -42,11 +42,6 @@ fn family_wiring_status(_family: Family) -> WiringStatus {
     WiringStatus::Live
 }
 
-/// Calm 1-line note explaining partial wiring (none remaining: all 22/22 families are live).
-fn partial_live_note(_family: Family) -> Option<&'static str> {
-    None
-}
-
 fn edge_desc(style: EdgeStyle) -> &'static str {
     match style {
         EdgeStyle::PureWash => "Soft tinted fills with subtle neutral borders. Calm, low-glare default.",
@@ -1265,7 +1260,7 @@ fn render_family_preview(
                             .flex()
                             .items_center()
                             .gap(u(3.))
-                            .when(matches!(variant, Variant::A | Variant::D), |d| {
+                            .when(matches!(variant, Variant::B | Variant::D), |d| {
                                 d.child(mini_pill("+3 new", pal.wash, pal.accent_text, r.inline_count_pill_radius))
                             })
                             .child(mini_pill("DL", pal.surface, pal.body, r.radii.btn)),
@@ -1621,48 +1616,76 @@ fn render_family_preview(
         }
         Family::ReaderEmpty => {
             let show_strip = matches!(variant, Variant::C | Variant::D);
-            let bar_r = if variant == Variant::B {
-                if r.radius_scale == 0.0 { 0. } else { 3. * r.radius_scale }
-            } else {
-                r.radii.pill
+            let show_dashed = matches!(variant, Variant::A | Variant::D) && r.edge_style != EdgeStyle::SolidFill;
+            let bar_r = match variant {
+                Variant::B => 0.,
+                Variant::Current => r.radii.card,
+                _ => r.radii.pill,
             };
-            div()
-                .w_full()
+            let hud_bar = div()
+                .flex_1()
+                .min_w_0()
+                .h(u(20.))
+                .px(u(6.))
+                .rounded(u(bar_r))
+                .bg(rgb(pal.surface))
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(u(5.))
+                .gap(u(4.));
+            let hud = preview_box_rim(hud_bar, &r, pal, bar_r)
                 .child(
-                    preview_box_rim(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .h(u(22.))
-                            .px(u(7.))
-                            .rounded(u(bar_r))
-                            .bg(rgb(pal.surface))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(u(4.)),
-                        &r,
-                        pal,
-                        bar_r,
-                    )
-                        .child(div().flex_none().font_family(fonts::mono()).text_size(u(8.)).text_color(rgb(pal.text)).child(if variant == Variant::Current { "12/24" } else { "12/24 21:00" }))
-                        .child(div().flex_1().min_w(u(14.)).h(u(3.)).rounded(u(r.radii.pill)).bg(rgb(pal.accent))),
+                    div()
+                        .flex_none()
+                        .font_family(fonts::mono())
+                        .text_size(u(7.5))
+                        .text_color(rgb(pal.text))
+                        .child(match variant {
+                            Variant::Current => "12/24",
+                            Variant::B => "← Back · 12/24",
+                            _ => "12/24 21:00",
+                        }),
                 )
-                .when(show_strip, |d| {
-                    let tile_r = if r.radius_scale == 0.0 { 0. } else { 2. * r.radius_scale };
-                    d.child(
-                        div()
-                            .flex_none()
-                            .flex()
-                            .gap(u(2.))
-                            .child(div().w(u(6.)).h(u(14.)).rounded(u(tile_r)).bg(rgb(pal.accent)))
-                            .child(div().w(u(6.)).h(u(14.)).rounded(u(tile_r)).bg(rgb(pal.hover))),
-                    )
-                })
+                .child(div().flex_1().min_w(u(12.)).h(u(3.)).rounded(u(r.radii.pill)).bg(rgb(pal.accent)));
+            let empty_pill = div()
+                .w_full()
+                .px(u(6.))
+                .py(u(3.))
+                .rounded(u(r.radii.btn))
+                .bg(theme::with_alpha(pal.surface, if show_dashed { 0x66 } else { 0xFF }))
+                .when(show_dashed, |d| d.border_1().border_dashed().border_color(rgb(pal.line)))
+                .when(!show_dashed && r.edge_style != EdgeStyle::SolidFill, |d| d.border_1().border_color(pal.rim()))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(u(4.))
+                .child(div().min_w_0().truncate().text_size(u(7.5)).text_color(rgb(pal.muted)).child("Nothing queued"))
+                .child(mini_pill("Browse", pal.wash, pal.accent_text, r.radii.btn));
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(u(3.))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap(u(4.))
+                        .child(hud)
+                        .when(show_strip, |d| {
+                            let tile_r = if r.radius_scale == 0.0 { 0. } else { 2. * r.radius_scale };
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .flex()
+                                    .gap(u(2.))
+                                    .child(div().w(u(6.)).h(u(14.)).rounded(u(tile_r)).bg(rgb(pal.accent)))
+                                    .child(div().w(u(6.)).h(u(14.)).rounded(u(tile_r)).bg(rgb(pal.hover))),
+                            )
+                        }),
+                )
+                .child(empty_pill)
         }
         Family::Filters => {
             let (inc_bg, inc_fg) = if r.drawer_genre_include_solid {
@@ -3266,7 +3289,6 @@ impl Settings {
                     let cur_var = spec.families.get(family);
                     let def_var = family.default_variant();
                     let is_custom = cur_var != def_var;
-                    let live_note = partial_live_note(family);
                     let fam_reset = {
                         let mut s = spec.clone();
                         s.families.set(family, def_var);
@@ -3396,15 +3418,7 @@ impl Settings {
                                                 .gap(u(8.))
                                                 .child(div().text_size(u(14.)).font_weight(FontWeight::SEMIBOLD).child(family.title()))
                                                 .when(is_custom, |d| d.child(ui::status_pill("Customized", ui::StatusTone::Accent))),
-                                        )
-                                        .when_some(live_note, |d, note| {
-                                            d.child(
-                                                div()
-                                                    .text_size(u(11.5))
-                                                    .text_color(rgb(theme::muted()))
-                                                    .child(note),
-                                            )
-                                        }),
+                                        ),
                                 )
                                 .when(is_custom, |d| {
                                     d.child(
@@ -4125,9 +4139,6 @@ mod tests {
             check("edge_desc", edge_desc(st));
         }
         for &f in &Family::ALL {
-            if let Some(note) = partial_live_note(f) {
-                check("partial_live_note", note);
-            }
             for &v in &Variant::ALL {
                 let (name, desc) = variant_meta(f, v);
                 check("variant_name", name);

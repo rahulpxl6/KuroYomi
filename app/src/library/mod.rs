@@ -798,32 +798,48 @@ impl Library {
             Some(Item::Shelf) => self.shelf(cx),
             Some(Item::Controls) => self.controls(cx),
             Some(Item::NoMatch) => {
-                let text = if self.updates_page {
+                let (title, body, cta): (&str, &str, Option<AnyElement>) = if self.updates_page {
                     if self.updates_filter == UpdatesFilter::All {
-                        "No new chapters yet. Series you add to your library show up here when they update."
+                        (
+                            "No new chapters yet",
+                            "Series you add to your library show up here when they update.",
+                            Some(
+                                crate::ui::action_button("upd-empty-browse", "Browse", crate::ui::ButtonTone::Primary)
+                                    .on_click(cx.listener(|_, _, _, cx| cx.emit(GoBrowse)))
+                                    .into_any_element(),
+                            ),
+                        )
                     } else {
-                        "No updates match this filter."
+                        (
+                            "No matching updates",
+                            "No updates match this filter.",
+                            Some(
+                                crate::ui::action_button("upd-empty-all", "All updates", crate::ui::ButtonTone::Primary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.updates_filter = UpdatesFilter::All;
+                                        cx.notify();
+                                    }))
+                                    .into_any_element(),
+                            ),
+                        )
                     }
                 } else if self.filter.state(Filter::Orphaned) != 0 && !self.registry.read(cx).ready {
-                    "Loading extensions…"
+                    ("Loading extensions…", "Checking installed sources before filtering.", None)
                 } else {
-                    "Nothing here with this filter."
+                    (
+                        "Nothing matches",
+                        "Nothing in your library matches the active search or filters.",
+                        Some(
+                            crate::ui::action_button("lib-empty-reset", "Reset filters", crate::ui::ButtonTone::Primary)
+                                .on_click(cx.listener(|this, _, _, cx| this.reset_filters(cx)))
+                                .into_any_element(),
+                        ),
+                    )
                 };
-                let r_nm = crate::design::resolved();
-                crate::ui::apply_surface_rim(
-                    div()
-                        .mx(u(PAD))
-                        .mt(u(24.))
-                        .p(u(40.))
-                        .rounded(u(r_nm.radii.card))
-                        .flex()
-                        .justify_center()
-                        .text_color(rgb(theme::muted()))
-                        .child(text),
-                    &r_nm,
-                    r_nm.radii.card,
-                )
-                .into_any_element()
+                div()
+                    .px(u(PAD))
+                    .child(crate::ui::empty_state("icons/search.svg", title, body, cta))
+                    .into_any_element()
             }
             Some(Item::Line(row)) => self.line(row, cx),
             Some(Item::Empty) => {
@@ -1978,7 +1994,7 @@ impl Render for Library {
             && matches!(self.updates_view, UpdatesView::Compact | UpdatesView::Grouped);
         let use_accordion = self.updates_page
             && (self.updates_view == UpdatesView::Grouped
-                || (uv == crate::design::Variant::B && self.updates_view == UpdatesView::Compact));
+                || (matches!(uv, crate::design::Variant::B | crate::design::Variant::D) && self.updates_view == UpdatesView::Compact));
         let use_day_headers = self.updates_page && matches!(uv, crate::design::Variant::A | crate::design::Variant::D);
         let mut updates_tall_hint = 72.;
         if self.updates_page {

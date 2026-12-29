@@ -216,6 +216,7 @@ impl Reader {
         let filmstrip_bounds = self.filmstrip_bounds.clone();
         let side_rail = re_var == crate::design::Variant::C;
         let show_filmstrip = n > 1
+            && self.menu.is_none()
             && self.filmstrip_open
             && ((re_var == crate::design::Variant::D && !vertical) || side_rail);
         if !show_filmstrip {
