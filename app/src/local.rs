@@ -1002,17 +1002,24 @@ fn read_zip_entry_capped(
         }
         Ok(buf)
     };
-    let first_err = match zip.by_name(name) {
-        Ok(e) => return read_capped(e),
-        Err(e) => e.to_string(),
-    };
-    if !pw.is_empty() {
-        let e = zip
-            .by_name_decrypt(name, pw.as_bytes())
-            .map_err(|err| format!("{label}: {first_err} / {err}"))?;
-        return read_capped(e);
+    let is_encrypted = zip
+        .index_for_name(name)
+        .and_then(|i| zip.by_index_raw(i).ok())
+        .is_some_and(|e| e.encrypted());
+    if is_encrypted {
+        if pw.is_empty() {
+            return Err(format!("{} password required", crate::downloads::ENCRYPTED_ARCHIVE_PREFIX));
+        }
+        return match zip.by_name_decrypt(name, pw.as_bytes()) {
+            Ok(e) => read_capped(e),
+            Err(zip::result::ZipError::InvalidPassword) => {
+                Err(format!("{} wrong password", crate::downloads::ENCRYPTED_ARCHIVE_PREFIX))
+            }
+            Err(err) => Err(format!("{} {err}", crate::downloads::ENCRYPTED_ARCHIVE_PREFIX)),
+        };
     }
-    Err(format!("{label}: {first_err}"))
+    let e = zip.by_name(name).map_err(|err| format!("{label}: {err}"))?;
+    read_capped(e)
 }
 
 /// Atomically updates or adds `ComicInfo.xml` inside a `.cbz`/`.zip` archive, preserving all other entries.
@@ -1035,7 +1042,7 @@ pub fn write_archive_comic_info(archive_path: &Path, info: &ComicInfo) -> Result
                 && archive_entry_basename(n).is_some_and(|f| f.eq_ignore_ascii_case("ComicInfo.xml"))
         })
         .map(|n| n.into_owned());
-    let pw = crate::downloads::cbz_password();
+    let pw = crate::downloads::archive_password_for(archive_path);
     let existing_xml = match existing_xml_name.as_deref() {
         Some(name) => {
             let entry_bytes = read_zip_entry_capped(&mut reader, name, &pw, MAX_XML_BYTES, "ComicInfo.xml")?;
@@ -1158,7 +1165,7 @@ pub fn save_custom_cover(series_dir: &Path, source_image: &Path) -> Result<PathB
 }
 
 fn read_archive_comic_info(archive_path: &Path) -> Option<ComicInfo> {
-    let pw = crate::downloads::cbz_password();
+    let pw = crate::downloads::archive_password_for(archive_path);
     with_cached_zip(archive_path, |zip| {
         let Some(target) = zip
             .file_names()
@@ -1521,7 +1528,7 @@ fn read_page_bytes_capped(chapter_path: &Path, page_ref: &str, max_bytes: u64) -
         if !is_safe_archive_entry(page_ref) {
             return Err(format!("Refusing unsafe archive entry: {page_ref}"));
         }
-        let pw = crate::downloads::cbz_password();
+        let pw = crate::downloads::archive_password_for(chapter_path);
         with_cached_zip(chapter_path, |zip| {
             let read_entry = |entry: zip::read::ZipFile<'_, std::fs::File>| -> Result<Vec<u8>, String> {
                 // Never pre-allocate from untrusted zip header entry.size().
@@ -1535,17 +1542,24 @@ fn read_page_bytes_capped(chapter_path: &Path, page_ref: &str, max_bytes: u64) -
                 }
                 Ok(buf)
             };
-            let first_err = match zip.by_name(page_ref) {
-                Ok(entry) => return read_entry(entry),
-                Err(e) => e.to_string(),
-            };
-            if !pw.is_empty() {
-                let entry = zip
-                    .by_name_decrypt(page_ref, pw.as_bytes())
-                    .map_err(|err| format!("entry {page_ref}: {first_err} / {err}"))?;
-                return read_entry(entry);
+            let is_encrypted = zip
+                .index_for_name(page_ref)
+                .and_then(|i| zip.by_index_raw(i).ok())
+                .is_some_and(|e| e.encrypted());
+            if is_encrypted {
+                if pw.is_empty() {
+                    return Err(format!("{} password required", crate::downloads::ENCRYPTED_ARCHIVE_PREFIX));
+                }
+                return match zip.by_name_decrypt(page_ref, pw.as_bytes()) {
+                    Ok(entry) => read_entry(entry),
+                    Err(zip::result::ZipError::InvalidPassword) => {
+                        Err(format!("{} wrong password", crate::downloads::ENCRYPTED_ARCHIVE_PREFIX))
+                    }
+                    Err(err) => Err(format!("{} {err}", crate::downloads::ENCRYPTED_ARCHIVE_PREFIX)),
+                };
             }
-            Err(format!("entry {page_ref}: {first_err}"))
+            let entry = zip.by_name(page_ref).map_err(|e| format!("entry {page_ref}: {e}"))?;
+            read_entry(entry)
         })
     } else {
         if !is_safe_folder_entry(page_ref) {

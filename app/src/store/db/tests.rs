@@ -231,6 +231,8 @@ use std::collections::BTreeMap;
                 download_page_concurrency: 3,
                 download_skip_queue_retry: true,
                 download_group_by_source: true,
+                download_sources_limit: 4,
+                download_delay_ms: 300,
                 auto_delete_on_remove: true,
                 trusted_extensions: vec!["eu.kanade.tachiyomi.extension.en.localtest".into()],
                 history_panorama: true,
@@ -238,6 +240,7 @@ use std::collections::BTreeMap;
                 app_lock_idle_mins: 15,
                 app_lock_hello: true,
                 cbz_password: "secret-cbz-pw".into(),
+                cbz_archive_passwords: [("c:/comics/secret.cbz".into(), "hunter2".into())].into(),
                 gdrive_token: "secret-gdrive-tok".into(),
                 webdav_auto_sync: true,
                 webdav_last_sync: 99,
@@ -291,6 +294,7 @@ use std::collections::BTreeMap;
             let raw_bytes = std::fs::read(&path).unwrap();
             let raw_lossy = String::from_utf8_lossy(&raw_bytes);
             assert!(!raw_lossy.contains("secret-cbz-pw"));
+            assert!(!raw_lossy.contains("hunter2"));
             assert!(!raw_lossy.contains("secret-gdrive-tok"));
             assert!(!raw_lossy.contains("secret-sh-key"));
             assert!(!raw_lossy.contains("secret-md-rt"));
@@ -530,6 +534,8 @@ use std::collections::BTreeMap;
         expected.prefs.download_page_concurrency = 0;
         expected.prefs.download_skip_queue_retry = false;
         expected.prefs.download_group_by_source = false;
+        expected.prefs.download_sources_limit = 0;
+        expected.prefs.download_delay_ms = 0;
         expected.prefs.auto_delete_on_remove = false;
         expected.prefs.trusted_extensions.clear();
         expected.prefs.history_panorama = false;
@@ -537,6 +543,7 @@ use std::collections::BTreeMap;
         expected.prefs.app_lock_idle_mins = 0;
         expected.prefs.app_lock_hello = false;
         expected.prefs.cbz_password.clear();
+        expected.prefs.cbz_archive_passwords.clear();
         expected.prefs.gdrive_token.clear();
         expected.prefs.webdav_auto_sync = false;
         expected.prefs.webdav_last_sync = 0;

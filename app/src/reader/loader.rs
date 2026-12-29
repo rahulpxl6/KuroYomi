@@ -373,6 +373,7 @@ impl Reader {
         let vp = (f32::from(self.viewport.width), f32::from(self.viewport.height));
         let session = page_cache::incognito_session();
         cx.spawn(async move |this, cx| {
+            let local_arc_for_err = page["local_archive"].as_str().map(PathBuf::from);
             type PageLoadResult = Result<Option<(Picture, Option<(u32, u32)>)>, String>;
             let result: PageLoadResult = async {
                 let cache_key = page.to_string();
@@ -381,14 +382,18 @@ impl Reader {
                 let local_arc = page["local_archive"].as_str().map(|p| (PathBuf::from(p), page["entry"].as_str().unwrap_or_default().to_string()));
                 let cached = cx.background_executor().spawn(async move {
                     if let Some((archive, entry)) = local_arc {
-                        crate::local::read_page_bytes(&archive, &entry).ok()
+                        match crate::local::read_page_bytes(&archive, &entry) {
+                            Ok(bytes) => Ok(Some(bytes)),
+                            Err(e) if crate::downloads::is_password_error(&e) => Err(e),
+                            Err(_) => Ok(None),
+                        }
                     } else {
-                        match local_file {
+                        Ok(match local_file {
                             Some(file) => crate::fs_util::read_file_capped(&file, page_cache::MAX_PAGE_BYTES, "local page").ok(),
                             None => if incognito { page_cache::get_incognito(&k) } else { page_cache::get(&k) },
-                        }
+                        })
                     }
-                }).await;
+                }).await?;
                 let bytes = match cached {
                     Some(bytes) => bytes,
                     None => {
@@ -476,6 +481,7 @@ impl Reader {
                 let (behind, ahead) = this.window_for(this.store.read(cx).prefs().reader_preload);
                 match result {
                     Ok(Some((picture, dims))) if cur_i + behind >= this.page && cur_i <= this.page + ahead => {
+                        this.commit_pending_archive_password(cx);
                         this.warmed.insert(cur_i);
                         this.stale.remove(&cur_i);
                         if let Some(d) = dims {
@@ -499,12 +505,23 @@ impl Reader {
                     Ok(_) => {}
                     Err(e) => {
                         this.failed.insert(cur_i);
+                        let is_pw = crate::downloads::is_password_error(&e);
+                        if is_pw {
+                            if let Some(arc) = local_arc_for_err.clone() {
+                                if e.contains("wrong password") {
+                                    this.forget_archive_password(&arc, cx);
+                                }
+                                this.pw_archive = Some(arc);
+                            }
+                            this.pw_pending_save = None;
+                            this.pw_error = e.clone();
+                        }
                         if cur_i == this.page {
                             this.status = format!("Couldn't load this page: {e}").into();
                         } else {
                             tracing::warn!(target: "reader", "page {cur_i}: {e}");
                         }
-                        if this.retried.insert(cur_i) {
+                        if !is_pw && this.retried.insert(cur_i) {
                             this.retry_later(cur_i, cx);
                         }
                     }
@@ -591,11 +608,12 @@ impl Reader {
             } else {
                 let local = {
                     let (src, chapter) = (source.for_chapter(&chapter), chapter.clone());
-                    cx.background_executor().spawn(async move { crate::downloads::local_pages(&src, &title, &chapter) }).await
+                    cx.background_executor().spawn(async move { crate::downloads::local_pages_checked(&src, &title, &chapter) }).await
                 };
                 match local {
-                    Some(files) => Ok(files.into_iter().map(|f| json!({ "local": f })).collect()),
-                    None => source.for_chapter(&chapter).call(cx, "pages", json!({ "chapter": chapter })).await.map(|v| v.as_array().cloned().unwrap_or_default()),
+                    Ok(Some(files)) => Ok(files.into_iter().map(|f| json!({ "local": f })).collect()),
+                    Err(e) => Err(e),
+                    Ok(None) => source.for_chapter(&chapter).call(cx, "pages", json!({ "chapter": chapter })).await.map(|v| v.as_array().cloned().unwrap_or_default()),
                 }
             };
             let pic: Option<Picture> = match pages.ok().and_then(|mut p| if last_page { p.pop() } else { p.into_iter().next() }) {

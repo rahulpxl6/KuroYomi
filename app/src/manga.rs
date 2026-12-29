@@ -1059,6 +1059,15 @@ impl MangaView {
         (sid, crate::downloads::chapter_name(ch))
     }
 
+    fn is_ch_downloaded(&self, ch: &Value) -> bool {
+        let key = self.dl_key(ch);
+        if self.downloaded.contains(&key) {
+            return true;
+        }
+        let low = (key.0, key.1.to_lowercase());
+        self.downloaded.iter().any(|(s, n)| s == &low.0 && n.to_lowercase() == low.1)
+    }
+
     fn scan_downloaded(&self, cx: &App) -> std::collections::HashSet<(String, String)> {
         scan_downloaded_chapters(&self.source, self.registry.read(cx), &self.title(), &self.chapters)
     }
@@ -1177,7 +1186,7 @@ impl MangaView {
     }
 
     fn is_downloaded(&self, i: usize) -> bool {
-        self.downloaded.contains(&self.dl_key(&self.visible[i]))
+        self.is_ch_downloaded(&self.visible[i])
     }
 
     fn download(&mut self, rows: Vec<usize>, cx: &mut Context<Self>) {
@@ -1210,8 +1219,10 @@ impl MangaView {
         let len = self.visible.len();
         let rows: Vec<usize> = (0..len)
             .filter(|&i| {
-                let url = self.visible[i]["url"].as_str().unwrap_or_default();
-                if states.contains_key(url) || self.is_downloaded(i) {
+                let ch = &self.visible[i];
+                let sid = crate::store::effective_chapter_source(&self.source.id, ch);
+                let url = ch["url"].as_str().unwrap_or_default();
+                if dl_has(states, sid, url) || self.is_downloaded(i) {
                     return false;
                 }
                 let num = crate::chapter_num::chapter_number(&self.visible[i]).unwrap_or((len - i) as f64);
@@ -1605,9 +1616,10 @@ impl MangaView {
         let colliding = crate::store::colliding_chapter_urls(&self.source.id, &self.chapters);
         kind.select(self.visible.len(), |i| {
             let ch = &self.visible[i];
+            let sid = crate::store::effective_chapter_source(&self.source.id, ch);
             let url = ch["url"].as_str().unwrap_or_default();
             let key = crate::store::chapter_state_key_with(&self.source.id, ch, colliding.as_ref());
-            (!states.contains_key(url) && !self.is_downloaded(i)).then(|| (self.read[i], self.bookmarks.contains(key.as_ref())))
+            (!dl_has(states, sid, url) && !self.is_downloaded(i)).then(|| (self.read[i], self.bookmarks.contains(key.as_ref())))
         })
     }
 
@@ -1852,7 +1864,9 @@ impl MangaView {
 
     fn download_badge(&self, i: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
         use crate::downloads::State;
-        let state = crate::downloads::get(cx).read(cx).states.get(&self.url_of(i)).cloned();
+        let ch = &self.visible[i];
+        let sid = crate::store::effective_chapter_source(&self.source.id, ch);
+        let state = crate::downloads::get(cx).read(cx).state(sid, &self.url_of(i)).cloned();
         match state {
             Some(State::Running(done, total)) => {
                 let lbl = if total > 0 {
@@ -2064,10 +2078,12 @@ impl MangaView {
             })))
             .map(|d| {
                 let url = self.url_of(i);
-                if crate::downloads::get(cx).read(cx).states.contains_key(&url) {
+                let sid = crate::store::effective_chapter_source(&self.source.id, &self.visible[i]).to_owned();
+                if crate::downloads::get(cx).read(cx).has_job(&sid, &url) {
                     d.child(item("cancel-download", "Cancel download".into()).on_click(cx.listener(move |this, _, _, cx| {
                         let url = this.url_of(i);
-                        crate::downloads::get(cx).update(cx, |d, cx| d.cancel(&url, cx));
+                        let sid = crate::store::effective_chapter_source(&this.source.id, &this.visible[i]).to_owned();
+                        crate::downloads::get(cx).update(cx, |d, cx| d.cancel_key(&sid, &url, cx));
                         this.row_menu = None;
                     })))
                 } else if self.is_downloaded(i) {
@@ -2186,7 +2202,8 @@ impl MangaView {
                     .get(&self.source.id, self.url())
                     .and_then(|s| s.progress.as_ref())
                     .is_some_and(|p| p.chapter_url == ch_key);
-                let can_dl = self.registry.read(cx).source_for_chapter(&self.source, ch).installed && !self.local && !self.is_downloaded(i) && !crate::downloads::get(cx).read(cx).states.contains_key(&ch_url);
+                let ch_sid = crate::store::effective_chapter_source(&self.source.id, ch);
+                let can_dl = self.registry.read(cx).source_for_chapter(&self.source, ch).installed && !self.local && !self.is_downloaded(i) && !crate::downloads::get(cx).read(cx).has_job(ch_sid, &ch_url);
                 let open = self.row_menu.is_some_and(|(m, _)| m == i);
                 let selecting = self.select_mode;
                 let picked = selecting && self.selected_urls.contains(&ch_key);
@@ -2207,7 +2224,7 @@ impl MangaView {
                 };
                 let r_design = crate::design::resolved();
                 let dl_failed = matches!(
-                    crate::downloads::get(cx).read(cx).states.get(&ch_url),
+                    crate::downloads::get(cx).read(cx).state(ch_sid, &ch_url),
                     Some(crate::downloads::State::Failed(_))
                 );
                 let rail = if dl_failed {
@@ -3986,7 +4003,7 @@ impl Render for MangaView {
                 list
             };
             if self.local {
-                visible.retain(|c| self.downloaded.contains(&self.dl_key(c)));
+                visible.retain(|c| self.is_ch_downloaded(c));
             }
             let eff_status = self.store.read(cx).effective_status(&self.source.id, self.url(), self.manga["status"].as_i64());
             self.interval = crate::library::forecast::predict_local(eff_status, &visible,
@@ -4526,24 +4543,30 @@ fn short_chapter_label(name: &str) -> String {
     }
 }
 
+fn dl_has(states: &std::collections::HashMap<crate::downloads::JobKey, crate::downloads::State>, source_id: &str, url: &str) -> bool {
+    states.contains_key(&(source_id.to_owned(), url.to_owned()))
+}
+
 fn scan_downloaded_chapters(
     base: &Source,
     registry: &crate::registry::Registry,
     title: &str,
     chapters: &[Value],
 ) -> std::collections::HashSet<(String, String)> {
-    let mut cache: std::collections::HashMap<String, std::collections::HashSet<String>> =
+    let mut cache: std::collections::HashMap<String, (std::collections::HashSet<String>, usize)> =
         std::collections::HashMap::new();
     let mut out = std::collections::HashSet::new();
-    cache.insert(base.id.clone(), crate::downloads::downloaded(base, title));
+    cache.insert(
+        base.id.clone(),
+        (crate::downloads::downloaded(base, title), crate::downloads::chapter_budget_for(base, title)),
+    );
     for ch in chapters {
         let src = registry.source_for_chapter(base, ch);
-        let files = cache
+        let (files, budget) = cache
             .entry(src.id.clone())
-            .or_insert_with(|| crate::downloads::downloaded(&src, title));
-        let name = crate::downloads::chapter_name(ch);
-        if files.contains(&name) {
-            out.insert((src.id, name));
+            .or_insert_with(|| (crate::downloads::downloaded(&src, title), crate::downloads::chapter_budget_for(&src, title)));
+        if crate::downloads::contains_chapter(files, *budget, ch) {
+            out.insert((src.id, crate::downloads::chapter_name(ch)));
         }
     }
     out

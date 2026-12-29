@@ -1,7 +1,8 @@
-//! Everything downloaded, as covers: only series with chapters on disk, with search, sort, and disk usage.
+//! Everything downloaded, as covers: only series with chapters on disk, backed by the `cache.db` download index,
+//! with search, sort, disk usage, and full `#10 D` card parity.
 
 use crate::covers::{CARD_H, CARD_W, Covers, Fetch, Folder, cover, earliest_chapter, grid, local_key};
-use crate::downloads::{dir_size, format_bytes};
+use crate::downloads::{format_bytes, is_archive};
 use crate::images::ImageCache;
 use crate::input::{InputEvent, TextInput};
 use crate::migrate::chapter_number;
@@ -14,10 +15,13 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle, Window, div, prelude::FluentBuilder, rgb, uniform_list,
 };
 use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::time::Duration;
 
 const PAD: f32 = crate::ui::PAGE_PAD;
 const GAP: f32 = 24.;
+const RESCAN_DEBOUNCE: Duration = Duration::from_millis(180);
 
 #[derive(Clone, Copy, PartialEq)]
 enum SortBy {
@@ -32,6 +36,7 @@ struct Row {
     chapters: Vec<Value>,
     folder: Folder,
     bytes: u64,
+    has_archive: bool,
 }
 
 pub struct Saved {
@@ -51,8 +56,11 @@ pub struct Saved {
     card_w: f32,
     confirm_all: Option<std::time::Instant>,
     confirm_task: Option<gpui::Task<()>>,
+    notice: Option<String>,
     store_gen_seen: (u64, u64, u64),
     dl_gen_seen: u64,
+    rescan_gen: u64,
+    rescan_task: Option<gpui::Task<()>>,
     _subs: Vec<Subscription>,
 }
 
@@ -70,14 +78,14 @@ impl Saved {
         let downloads = crate::downloads::get(cx);
         let search = cx.new(|cx| TextInput::new("Search downloaded…", cx));
         let subs = vec![
-            cx.observe(&downloads, |this, _, cx| this.rescan(cx)),
+            cx.observe(&downloads, |this, _, cx| this.schedule_rescan(cx)),
             cx.observe(&store, |this, store, cx| {
                 let s = store.read(cx);
                 let g = (s.library_gen(), s.overrides_gen(), s.progress_gen());
                 let dg = s.downloads_gen();
                 if dg != this.dl_gen_seen {
                     this.dl_gen_seen = dg;
-                    this.rescan(cx);
+                    this.schedule_rescan(cx);
                 } else if g != this.store_gen_seen {
                     this.store_gen_seen = g;
                     cx.notify();
@@ -88,6 +96,9 @@ impl Saved {
                 let q = input.read(cx).text.trim().to_lowercase();
                 if q != this.query {
                     this.query = q;
+                    // Never carry an armed "Delete all" confirmation across filter changes.
+                    this.confirm_all = None;
+                    this.confirm_task = None;
                     cx.notify();
                 }
             }),
@@ -113,32 +124,96 @@ impl Saved {
             card_w: CARD_W,
             confirm_all: None,
             confirm_task: None,
+            notice: None,
             store_gen_seen,
             dl_gen_seen,
+            rescan_gen: 0,
+            rescan_task: None,
             _subs: subs,
         };
         this.rescan(cx);
         this
     }
 
-    /// Looks at the disk again, off the main thread, including folder sizes.
+    fn clear_confirm(&mut self) {
+        self.confirm_all = None;
+        self.confirm_task = None;
+    }
+
+    /// Debounces rapid download completions/deletes into a single `cache.db` index refresh.
+    pub fn schedule_rescan(&mut self, cx: &mut Context<Self>) {
+        self.rescan_gen = self.rescan_gen.wrapping_add(1);
+        let gen_id = self.rescan_gen;
+        self.rescan_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(RESCAN_DEBOUNCE).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.rescan_gen == gen_id {
+                    this.rescan_task = None;
+                    this.rescan(cx);
+                }
+            });
+        }));
+    }
+
+    /// Loads downloaded series from `cache.db`'s index off the main thread, reconciling disk once at startup.
     pub fn rescan(&mut self, cx: &mut Context<Self>) {
+        self.rescan_gen = self.rescan_gen.wrapping_add(1);
+        let gen_id = self.rescan_gen;
         cx.spawn(async move |this, cx| {
-            let found = cx
+            let (found, needs_reconcile) = cx
                 .background_executor()
                 .spawn(async {
-                    crate::downloads::scan()
+                    let (items, reconcile) = crate::downloads::scan_cached();
+                    let mapped: Vec<(String, u64, bool, crate::downloads::Found)> = items
                         .into_iter()
                         .map(|f| {
-                            let bytes = dir_size(&f.dir);
-                            (local_key(&f.dir), bytes, f)
+                            let has_arc = folder_has_archive(&f.dir);
+                            (local_key(&f.dir), f.bytes, has_arc, f)
+                        })
+                        .collect();
+                    (mapped, reconcile)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.rescan_gen != gen_id {
+                    return;
+                }
+                this.rows = found
+                    .into_iter()
+                    .map(|(key, bytes, has_arc, f)| this.resolve(f, key, bytes, has_arc, cx))
+                    .collect();
+                this.scanned = true;
+                cx.notify();
+                if needs_reconcile {
+                    this.reconcile_disk(gen_id, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn reconcile_disk(&mut self, gen_id: u64, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let mapped = cx
+                .background_executor()
+                .spawn(async {
+                    crate::downloads::refresh_index_all()
+                        .into_iter()
+                        .map(|f| {
+                            let has_arc = folder_has_archive(&f.dir);
+                            (local_key(&f.dir), f.bytes, has_arc, f)
                         })
                         .collect::<Vec<_>>()
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.rows = found.into_iter().map(|(key, bytes, f)| this.resolve(f, key, bytes, cx)).collect();
-                this.scanned = true;
+                if this.rescan_gen != gen_id {
+                    return;
+                }
+                this.rows = mapped
+                    .into_iter()
+                    .map(|(key, bytes, has_arc, f)| this.resolve(f, key, bytes, has_arc, cx))
+                    .collect();
                 cx.notify();
             });
         })
@@ -151,7 +226,20 @@ impl Saved {
             && saved.is_none_or(|s| store.is_visible(crate::store::Area::Downloaded, s, false))
     }
 
+    fn row_matches_query(store: &Store, row: &Row, q: &str) -> bool {
+        if q.is_empty() {
+            return true;
+        }
+        let s_url = row.manga["url"].as_str().unwrap_or_default();
+        let raw_title = row.manga["title"].as_str().unwrap_or_default();
+        let disp_title = store.display_title(&row.source.id, s_url, raw_title);
+        disp_title.to_lowercase().contains(q)
+            || raw_title.to_lowercase().contains(q)
+            || row.source.name.to_lowercase().contains(q)
+    }
+
     fn delete_read(&mut self, cx: &mut Context<Self>) {
+        self.clear_confirm();
         let store = self.store.read(cx);
         let reg = self.registry.read(cx);
         let to_del: Vec<(Source, String, Value)> = self
@@ -163,7 +251,6 @@ impl Saved {
                     return None;
                 }
                 let s = store.get(&row.source.id, s_url)?;
-                let s_url = row.manga["url"].as_str().unwrap_or_default();
                 let title = row.manga["title"].as_str().unwrap_or_default().to_string();
                 let flags = s.read_flags(&row.chapters);
                 let to_keep = row
@@ -215,7 +302,6 @@ impl Saved {
                     })
                     .map(|(ch, _)| (reg.source_for_chapter(&row.source, ch), title.clone(), ch.clone()))
                     .collect::<Vec<_>>();
-                let _ = s_url;
                 Some(to_keep)
             })
             .flatten()
@@ -236,26 +322,55 @@ impl Saved {
                 crate::downloads::bump_disk_gen();
                 this.rescan(cx);
             });
-        }).detach();
+        })
+        .detach();
     }
 
     fn delete_all(&mut self, cx: &mut Context<Self>) {
-        let dirs: Vec<std::path::PathBuf> = {
+        let dl = crate::downloads::get(cx).read(cx);
+        let q = self.query.clone();
+        let (dirs, skipped_active): (Vec<std::path::PathBuf>, usize) = {
             let store = self.store.read(cx);
-            self.rows
-                .iter()
-                .filter(|r| Self::row_visible(store, &r.source.id, r.manga["url"].as_str().unwrap_or_default()))
-                .map(|r| r.folder.dir.clone())
-                .collect()
+            let mut dirs = Vec::new();
+            let mut skipped = 0usize;
+            for r in &self.rows {
+                let s_url = r.manga["url"].as_str().unwrap_or_default();
+                if !Self::row_visible(store, &r.source.id, s_url) || !Self::row_matches_query(store, r, &q) {
+                    continue;
+                }
+                let raw_title = r.manga["title"].as_str().unwrap_or_default();
+                if dl.touches_series(&r.source.id, raw_title) {
+                    skipped += 1;
+                    continue;
+                }
+                dirs.push(r.folder.dir.clone());
+            }
+            (dirs, skipped)
         };
+        if skipped_active > 0 {
+            self.notice = Some(if skipped_active == 1 {
+                "Skipped 1 series with an active download.".into()
+            } else {
+                format!("Skipped {skipped_active} series with active downloads.")
+            });
+        } else {
+            self.notice = None;
+        }
         if dirs.is_empty() {
+            cx.notify();
             return;
         }
         cx.spawn(async move |this, cx| {
             let (tx, rx) = futures::channel::oneshot::channel();
             crate::store::spawn_bg("dl-delete-all", move || {
                 for dir in dirs {
-                    let _ = std::fs::remove_dir_all(dir);
+                    let lp = crate::fs_util::long_path(&dir);
+                    if std::fs::remove_dir_all(&lp).is_ok() {
+                        let _ = crate::cache_db::dl_index_remove(&crate::downloads::index_key(&dir));
+                        if let Some(parent) = lp.parent() {
+                            let _ = std::fs::remove_dir(parent);
+                        }
+                    }
                 }
                 let _ = tx.send(());
             });
@@ -264,21 +379,43 @@ impl Saved {
                 crate::downloads::bump_disk_gen();
                 this.rescan(cx);
             });
-        }).detach();
+        })
+        .detach();
     }
 
-    /// Pairs a folder on disk with its source and series details: from the files' own record, else the library's, else just the folder names.
-    fn resolve(&self, found: crate::downloads::Found, local_key: String, bytes: u64, cx: &Context<Self>) -> Row {
+    /// Pairs a folder on disk with its source and series details using sidecar `source_id`, registry lookup, or exact base-name matching.
+    fn resolve(&self, found: crate::downloads::Found, local_key: String, bytes: u64, has_archive: bool, cx: &Context<Self>) -> Row {
         let registry = self.registry.read(cx);
         let store = self.store.read(cx);
         let title = found.title.as_str();
-        let name = |t: &str| crate::downloads::valid_name(t, 240);
-        let from_library = store.all_series().iter().find(|s| found.source_dir.starts_with(&format!("{} (", name(&s.source_name))) && name(s.title()) == name(title));
-        let source = registry.by_folder(&found.source_dir).unwrap_or_else(|| match from_library {
+        let src_dir_path = found.dir.parent();
+        let series_budget = src_dir_path.map_or(240, crate::downloads::series_name_budget);
+        let ch_budget = crate::downloads::chapter_byte_budget(&found.dir);
+        let title_matches = |s_title: &str| {
+            let b = crate::downloads::valid_name(s_title, series_budget);
+            let l = crate::downloads::valid_name(s_title, 240);
+            let tb = crate::downloads::valid_name(title, series_budget);
+            let tl = crate::downloads::valid_name(title, 240);
+            b.eq_ignore_ascii_case(&tb) || l.eq_ignore_ascii_case(&tl)
+        };
+        let sidecar_src_id = found.saved["source_id"].as_str().filter(|id| !id.is_empty());
+        let reg_src = sidecar_src_id
+            .and_then(|id| registry.source(id))
+            .or_else(|| registry.by_folder(&found.source_dir));
+        let from_library = if let Some(ref rs) = reg_src {
+            store.all_series().iter().find(|s| s.source == rs.id && title_matches(s.title()))
+        } else {
+            store
+                .all_series()
+                .iter()
+                .find(|s| crate::downloads::folder_matches_source_name(&found.source_dir, &s.source_name) && title_matches(s.title()))
+        };
+        let source = reg_src.unwrap_or_else(|| match from_library {
             Some(s) => registry.source_or_saved(&s.source, &s.source_name),
             None => {
                 let label = found.source_dir.rsplit_once(" (").map_or(found.source_dir.as_str(), |(n, _)| n);
-                registry.source_or_saved(label, label)
+                let id = sidecar_src_id.unwrap_or(label);
+                registry.source_or_saved(id, label)
             }
         });
         let manga = match (&found.saved["manga"], from_library) {
@@ -287,38 +424,72 @@ impl Saved {
             _ => json!({ "title": title, "url": format!("local:{}/{}", found.source_dir, title) }),
         };
         let listed = from_library.map(|s| (*store.chapters_of(s)).clone()).unwrap_or_default();
-        let known = found.saved["chapters"].as_array().cloned().unwrap_or_default().into_iter().chain(listed.iter().cloned());
-        let mut have = std::collections::HashSet::new();
+        let known = found
+            .saved["chapters"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .chain(listed.iter().cloned());
+        let mut have = HashSet::new();
         let mut chapters: Vec<Value> = known
             .filter(|c| {
-                let n = crate::downloads::chapter_name(c);
-                found.names.contains(&n) && have.insert(n)
+                if !crate::downloads::contains_chapter(&found.names, ch_budget, c) {
+                    return false;
+                }
+                let k = crate::downloads::chapter_name_in(c, ch_budget).to_lowercase();
+                have.insert(k)
             })
             .collect();
-        let mut rest: Vec<&String> = found.names.iter().filter(|n| !have.contains(*n)).collect();
+        let mut rest: Vec<&String> = found
+            .names
+            .iter()
+            .filter(|n| !have.contains(&n.to_lowercase()))
+            .collect();
         rest.sort_by(|a, b| crate::chapter_num::natural_cmp(a, b));
-        chapters.extend(rest.into_iter().map(|n| json!({ "name": n, "url": format!("local:{}/{}/{}", found.source_dir, title, n), "scanlator": "" })));
+        chapters.extend(rest.into_iter().map(|n| {
+            json!({ "name": n, "url": format!("local:{}/{}/{}", found.source_dir, title, n), "scanlator": "" })
+        }));
         newest_first(&mut chapters, &listed);
         let folder = Folder { chapter: earliest_chapter(&chapters), dir: found.dir, key: local_key };
-        Row { source, manga, chapters, folder, bytes }
+        Row { source, manga, chapters, folder, bytes, has_archive }
     }
 
     fn card(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         let row = &self.rows[i];
         let s_url = row.manga["url"].as_str().unwrap_or_default().to_string();
         let raw_title = row.manga["title"].as_str().unwrap_or_default();
-        let (title, custom_cover) = {
+        let (title, custom_cover, ov_gen, tracked_stats) = {
             let store = self.store.read(cx);
+            let tracked = store.get(&row.source.id, &s_url).map(|s| {
+                let flags = s.read_flags(&row.chapters);
+                let total = row.chapters.len();
+                let read = flags.iter().filter(|r| **r).count();
+                let unread = total.saturating_sub(read);
+                let frac = if total > 0 { (read as f32 / total as f32).clamp(0., 1.) } else { 0. };
+                (unread, frac)
+            });
             (
                 store.display_title(&row.source.id, &s_url, raw_title).to_string(),
                 store.override_cover(&row.source.id, &s_url),
+                store.overrides_gen(),
+                tracked,
             )
         };
         let count = row.chapters.len();
         let size = format_bytes(row.bytes);
+        let meta_left = format!("{count} {} · {size}", if count == 1 { "ch" } else { "chs" });
+        let source_name = row.source.name.clone();
+        let badge_tag = if row.has_archive {
+            Some("CBZ")
+        } else if row.source.id == crate::local::SOURCE_ID {
+            Some("LOCAL")
+        } else {
+            None
+        };
         let field: fn(&mut Saved) -> &mut Covers = |s| &mut s.covers;
         let image = if let Some(path) = custom_cover {
-            let key = format!("ovcover:{}:{}", self.store.read(cx).overrides_gen(), path.display());
+            let key = format!("ovcover:{ov_gen}:{}", path.display());
             self.covers.get(&self.cache, Some(Fetch::File(path)), Some(&key), field, cx)
         } else {
             let row = &self.rows[i];
@@ -328,8 +499,146 @@ impl Saved {
         };
         let w = self.card_w;
         let r = crate::design::resolved();
-        let framed = matches!(r.families.cards, crate::design::Variant::B | crate::design::Variant::D);
+        let card_var = r.families.cards;
+        let framed = matches!(card_var, crate::design::Variant::B | crate::design::Variant::D);
+        let scrim = card_var == crate::design::Variant::C;
         let cover_w = ui::series_card_cover_w(w, &r);
+        let cover_h = cover_w * CARD_H / CARD_W;
+        let art_rad = if framed || card_var == crate::design::Variant::A { r.radii.ctrl } else { r.radii.card };
+        let scrim_accent = if theme::is_light() {
+            theme::mix(theme::accent(), 0xFFFFFF, 0.55)
+        } else {
+            theme::accent_text()
+        };
+        let art = div()
+            .relative()
+            .rounded(u(art_rad))
+            .overflow_hidden()
+            .child(cover(image, &title, cover_w, cover_h, 0))
+            .when_some(tracked_stats, |d, (unread, _)| {
+                let (bg, fg, lbl) = if unread > 0 {
+                    (rgb(theme::accent()), rgb(theme::on(theme::accent())), format!("{unread}"))
+                } else {
+                    (theme::with_alpha(theme::surface(), 0xDD), rgb(theme::muted()), "READ".to_string())
+                };
+                d.child(
+                    div()
+                        .absolute()
+                        .top(u(8.))
+                        .left(u(8.))
+                        .h(u(20.))
+                        .min_w(u(20.))
+                        .px(u(6.))
+                        .rounded(u(r.status_badge_radius))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(bg)
+                        .when(unread == 0 && r.edge_style != crate::design::EdgeStyle::SolidFill, |b| {
+                            b.border_1().border_color(theme::rim())
+                        })
+                        .font_family(crate::fonts::mono())
+                        .text_size(u(10.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(fg)
+                        .child(lbl),
+                )
+            })
+            .when_some(badge_tag, |d, tag| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top(u(8.))
+                        .right(u(8.))
+                        .px(u(5.))
+                        .py(u(2.))
+                        .rounded(u(r.status_badge_radius))
+                        .bg(theme::with_alpha(theme::surface(), 0xE6))
+                        .when(r.edge_style != crate::design::EdgeStyle::SolidFill, |b| {
+                            b.border_1().border_color(theme::rim())
+                        })
+                        .font_family(crate::fonts::mono())
+                        .text_size(u(9.5))
+                        .text_color(rgb(theme::accent_text()))
+                        .child(tag),
+                )
+            })
+            .when_some(tracked_stats.filter(|(_, frac)| *frac > 0. && !scrim), |d, (_, frac)| {
+                d.child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left_0()
+                        .right_0()
+                        .child(ui::progress_bar(frac, theme::accent())),
+                )
+            })
+            .when(scrim, |d| {
+                let grad_top = gpui::linear_gradient(
+                    180.,
+                    gpui::linear_color_stop(gpui::rgba(0x00000000), 0.),
+                    gpui::linear_color_stop(gpui::rgba(0x000000B0), 1.),
+                );
+                let grad_low = gpui::linear_gradient(
+                    180.,
+                    gpui::linear_color_stop(gpui::rgba(0x00000078), 0.),
+                    gpui::linear_color_stop(gpui::rgba(0x000000E8), 1.),
+                );
+                d.child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left_0()
+                        .right_0()
+                        .h(u(cover_h.min(96.)))
+                        .bg(grad_top)
+                        .child(
+                            div()
+                                .absolute()
+                                .bottom_0()
+                                .left_0()
+                                .right_0()
+                                .h(gpui::relative(0.72))
+                                .bg(grad_low),
+                        )
+                        .flex()
+                        .flex_col()
+                        .justify_end()
+                        .gap(u(2.))
+                        .p(u(8.))
+                        .child(
+                            div()
+                                .w_full()
+                                .text_size(u(12.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .line_clamp(2)
+                                .text_color(rgb(0xFAF7F2))
+                                .child(title.clone()),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(u(6.))
+                                .font_family(crate::fonts::mono())
+                                .text_size(u(10.5))
+                                .child(div().flex_none().text_color(gpui::rgba(0xFAF7F2CC)).child(meta_left.clone()))
+                                .child(div().min_w_0().truncate().text_color(rgb(scrim_accent)).child(source_name.clone())),
+                        ),
+                )
+            })
+            .when_some(tracked_stats.filter(|(_, frac)| *frac > 0. && scrim), |d, (_, frac)| {
+                d.child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left_0()
+                        .right_0()
+                        .child(ui::progress_bar(frac, theme::accent())),
+                )
+            });
         ui::series_card_frame(("saved", i), &r)
             .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                 let row = &this.rows[i];
@@ -338,17 +647,34 @@ impl Saved {
             .w(u(w))
             .cursor_pointer()
             .when(framed, |d| d.hover(|s| s.bg(rgb(theme::hover()))))
-            .child(div().rounded(u(if framed { r.radii.ctrl } else { r.radii.card })).overflow_hidden().child(cover(image, &title, cover_w, cover_w * CARD_H / CARD_W, 0)))
-            .child(div().px(u(if framed { 2. } else { 0. })).text_size(u(13.5)).font_weight(FontWeight::SEMIBOLD).truncate().child(title))
-            .child(
-                div()
-                    .px(u(if framed { 2. } else { 0. }))
-                    .font_family(crate::fonts::mono())
-                    .text_size(u(12.))
-                    .text_color(rgb(theme::faint()))
-                    .truncate()
-                    .child(format!("{count} {} · {size}", if count == 1 { "ch" } else { "chs" })),
-            )
+            .child(art)
+            .when(!scrim, |d| {
+                d.child(
+                    div()
+                        .px(u(if framed { 2. } else { 0. }))
+                        .text_size(u(13.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .truncate()
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .px(u(if framed { 2. } else { 0. }))
+                        .when(card_var == crate::design::Variant::A, |b| {
+                            b.pt(u(4.)).when(r.edge_style != crate::design::EdgeStyle::SolidFill, |b| {
+                                b.border_t_1().border_color(rgb(theme::rule()))
+                            })
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(u(6.))
+                        .font_family(crate::fonts::mono())
+                        .text_size(u(11.))
+                        .child(div().flex_none().text_color(rgb(theme::muted())).child(meta_left))
+                        .child(div().min_w_0().truncate().text_color(rgb(theme::accent_text())).child(source_name)),
+                )
+            })
             .on_click(cx.listener(move |this, _, _, cx| {
                 let row = &this.rows[i];
                 cx.emit(OpenSaved { source: row.source.clone(), manga: row.manga.clone(), chapters: row.chapters.clone() });
@@ -365,21 +691,13 @@ impl Render for Saved {
         let mut shown: Vec<usize> = (0..self.rows.len())
             .filter(|&i| {
                 let row = &self.rows[i];
-                if !Self::row_visible(store, &row.source.id, row.manga["url"].as_str().unwrap_or_default()) {
-                    return false;
-                }
-                let s_url = row.manga["url"].as_str().unwrap_or_default();
-                let raw_title = row.manga["title"].as_str().unwrap_or_default();
-                let disp_title = store.display_title(&row.source.id, s_url, raw_title);
-                q.is_empty()
-                    || disp_title.to_lowercase().contains(q)
-                    || raw_title.to_lowercase().contains(q)
-                    || row.source.name.to_lowercase().contains(q)
+                Self::row_visible(store, &row.source.id, row.manga["url"].as_str().unwrap_or_default())
+                    && Self::row_matches_query(store, row, q)
             })
             .collect();
         match self.sort {
             SortBy::Title => {
-                let titles: std::collections::HashMap<usize, String> = shown
+                let titles: HashMap<usize, String> = shown
                     .iter()
                     .map(|&i| {
                         let row = &self.rows[i];
@@ -402,15 +720,42 @@ impl Render for Saved {
         } else {
             String::new()
         };
-        let has_rows = self.rows.iter().any(|r| Self::row_visible(store, &r.source.id, r.manga["url"].as_str().unwrap_or_default()));
-        if self.confirm_all.is_some_and(|t| t.elapsed() > crate::ui::CONFIRM_FOR) {
+        let has_rows = self
+            .rows
+            .iter()
+            .any(|r| Self::row_visible(store, &r.source.id, r.manga["url"].as_str().unwrap_or_default()));
+        if !has_rows || self.confirm_all.is_some_and(|t| t.elapsed() > crate::ui::CONFIRM_FOR) {
             self.confirm_all = None;
+            self.confirm_task = None;
         }
         let confirming = self.confirm_all.is_some();
+        let notice = self.notice.clone();
+        let delete_label = if self.query.is_empty() { "Delete all" } else { "Delete shown" };
         div()
             .size_full()
             .flex()
             .flex_col()
+            .when_some(notice, |d, msg| {
+                d.child(
+                    div()
+                        .mx(u(PAD))
+                        .mt(u(10.))
+                        .px(u(12.))
+                        .py(u(8.))
+                        .rounded(u(crate::design::resolved().radii.ctrl))
+                        .bg(rgb(theme::warning_wash()))
+                        .border_1()
+                        .border_color(theme::with_alpha(theme::warning(), 0x55))
+                        .flex()
+                        .items_center()
+                        .gap(u(8.))
+                        .child(div().flex_1().text_size(u(12.5)).text_color(rgb(theme::warning())).child(msg))
+                        .child(ui::action_button_compact("saved-notice-dismiss", "Dismiss", ui::ButtonTone::Ghost).on_click(cx.listener(|this, _, _, cx| {
+                            this.notice = None;
+                            cx.notify();
+                        }))),
+                )
+            })
             .child(
                 div()
                     .px(u(PAD))
@@ -422,7 +767,7 @@ impl Render for Saved {
                     .gap(u(12.))
                     .child(div().flex_1().min_w(u(140.)).font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(theme::faint())).child(note))
                     .child(
-                        gpui::div()
+                        div()
                             .flex()
                             .flex_wrap()
                             .items_center()
@@ -443,8 +788,8 @@ impl Render for Saved {
                             .children(has_rows.then(|| {
                                 ui::action_button("saved-del-read", "Delete read", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.delete_read(cx)))
                             }))
-                            .children(has_rows.then(|| {
-                                ui::confirm_button("saved-del-all", "Delete all", "Click again", confirming).on_click(cx.listener(|this, _, _, cx| {
+                            .children((count > 0).then(|| {
+                                ui::confirm_button("saved-del-all", delete_label, "Click again", confirming).on_click(cx.listener(|this, _, _, cx| {
                                     if this.confirm_all.take().is_some_and(|t| t.elapsed() <= crate::ui::CONFIRM_FOR) {
                                         this.confirm_task = None;
                                         this.delete_all(cx);
@@ -504,27 +849,51 @@ impl Render for Saved {
     }
 }
 
+fn folder_has_archive(dir: &std::path::Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(crate::fs_util::long_path(dir)) else { return false };
+    entries.flatten().any(|e| {
+        let p = e.path();
+        p.is_file() && is_archive(&p)
+    })
+}
+
+fn cmp_ch_num_desc(a: f64, b: f64) -> std::cmp::Ordering {
+    match (a.is_finite(), b.is_finite()) {
+        (true, true) => b.total_cmp(&a),
+        (true, false) => std::cmp::Ordering::Less,
+        (false, true) => std::cmp::Ordering::Greater,
+        (false, false) => std::cmp::Ordering::Equal,
+    }
+}
+
 fn newest_first(chapters: &mut [Value], listed: &[Value]) {
-    let place = |c: &Value| listed.iter().position(|l| l["url"] == c["url"]);
-    if listed.len() > chapters.len() && chapters.iter().all(|c| place(c).is_some()) {
-        chapters.sort_by_cached_key(place);
+    let pos_by_url: HashMap<&str, usize> = listed
+        .iter()
+        .enumerate()
+        .filter_map(|(i, l)| l["url"].as_str().map(|u| (u, i)))
+        .collect();
+    if listed.len() > chapters.len()
+        && chapters.iter().all(|c| c["url"].as_str().is_some_and(|u| pos_by_url.contains_key(u)))
+    {
+        chapters.sort_by_cached_key(|c| c["url"].as_str().and_then(|u| pos_by_url.get(u).copied()).unwrap_or(usize::MAX));
     } else {
         chapters.sort_by(|a, b| {
-            chapter_number(b)
-                .partial_cmp(&chapter_number(a))
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| {
-                    crate::chapter_num::natural_cmp(
-                        b["name"].as_str().unwrap_or(""),
-                        a["name"].as_str().unwrap_or(""),
-                    )
-                })
+            cmp_ch_num_desc(
+                chapter_number(a).unwrap_or(f64::NAN),
+                chapter_number(b).unwrap_or(f64::NAN),
+            )
+            .then_with(|| {
+                crate::chapter_num::natural_cmp(
+                    b["name"].as_str().unwrap_or(""),
+                    a["name"].as_str().unwrap_or(""),
+                )
+            })
         });
     }
 }
 
 #[test]
-fn downloads_list_newest_first_whatever_order_they_arrived_in() {
+fn downloads_list_newest_first_and_handle_nan_safely() {
     let ch = |n: u32| json!({ "url": format!("/c{n}"), "name": format!("Chapter {n}") });
     let urls = |list: &[Value]| list.iter().map(|c| c["url"].as_str().unwrap().to_string()).collect::<Vec<_>>();
     let mut got = vec![ch(41), ch(45), ch(42), ch(50)];
@@ -534,6 +903,20 @@ fn downloads_list_newest_first_whatever_order_they_arrived_in() {
     let mut got = vec![ch(9), ch(1)];
     newest_first(&mut got, &[ch(1), ch(10), ch(9)]);
     assert_eq!(urls(&got), ["/c1", "/c9"]);
+
+    // Verify strict weak ordering when non-numeric titles yield NaN alongside numeric chapters.
+    let mut mixed = vec![
+        json!({ "url": "/a", "name": "Special" }),
+        ch(3),
+        json!({ "url": "/b", "name": "Bonus" }),
+        ch(10),
+        ch(1),
+    ];
+    newest_first(&mut mixed, &[]);
+    assert_eq!(urls(&mixed)[..3], ["/c10", "/c3", "/c1"]);
+    assert_eq!(cmp_ch_num_desc(f64::NAN, 1.0), std::cmp::Ordering::Greater);
+    assert_eq!(cmp_ch_num_desc(1.0, f64::NAN), std::cmp::Ordering::Less);
+    assert_eq!(cmp_ch_num_desc(f64::NAN, f64::NAN), std::cmp::Ordering::Equal);
 }
 
 #[test]

@@ -147,15 +147,15 @@ fn open(target: Target, at: Point<Pixels>, cx: &mut App) {
                 let found: Vec<Value> = cx
                     .background_executor()
                     .spawn(async move {
-                        let mut cache: std::collections::HashMap<String, std::collections::HashSet<String>> =
+                        let mut cache: std::collections::HashMap<String, (std::collections::HashSet<String>, usize)> =
                             std::collections::HashMap::new();
                         jobs
                             .into_iter()
                             .filter_map(|(ch_src, ch)| {
-                                let files = cache
+                                let (files, budget) = cache
                                     .entry(ch_src.id.clone())
-                                    .or_insert_with(|| crate::downloads::downloaded(&ch_src, &title));
-                                files.contains(&crate::downloads::chapter_name(&ch)).then_some(ch)
+                                    .or_insert_with(|| (crate::downloads::downloaded(&ch_src, &title), crate::downloads::chapter_budget_for(&ch_src, &title)));
+                                crate::downloads::contains_chapter(files, *budget, &ch).then_some(ch)
                             })
                             .collect()
                     })

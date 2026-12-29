@@ -435,6 +435,9 @@ impl Store {
             &data.prefs.custom_user_agent,
         );
         crate::downloads::set_cbz_password(&data.prefs.cbz_password);
+        crate::downloads::set_archive_passwords(&data.prefs.cbz_archive_passwords);
+        crate::downloads::set_sources_limit(data.prefs.download_sources_limit);
+        crate::downloads::set_page_delay_ms(data.prefs.download_delay_ms);
         crate::downloads::set_data_saver(data.prefs.data_saver, data.prefs.data_saver_quality);
         crate::diag::set_level(&data.prefs.log_level);
         crate::app_icon::configure(

@@ -468,6 +468,16 @@ impl Reader {
 
 
     pub(super) fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pw_archive.is_some() {
+            if ev.keystroke.key == "escape" {
+                self.pw_archive = None;
+                self.pw_pending_save = None;
+                self.pw_error.clear();
+                self.pw_input.update(cx, |t, cx| t.clear(cx));
+                cx.notify();
+            }
+            return;
+        }
         let screen = f32::from(self.viewport.height) * 0.85;
         let mods = &ev.keystroke.modifiers;
         let no_cmd = !mods.control && !mods.alt && !mods.platform;

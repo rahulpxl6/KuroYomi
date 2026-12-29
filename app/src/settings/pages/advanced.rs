@@ -249,10 +249,17 @@ impl Settings {
                     .gap(u(8.))
                     .child(ui::action_button_compact("maint-reindex", "Reindex downloads", ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                         this.confirm_maint = None;
-                        let count = crate::downloads::reindex();
-                        crate::downloads::get(cx).update(cx, |_, cx| cx.notify());
-                        this.maint_note = format!("Reindexed downloads: {count} chapter(s) found on disk.");
+                        this.maint_note = "Reindexing downloads…".into();
                         cx.notify();
+                        cx.spawn(async move |this, cx| {
+                            let count = cx.background_executor().spawn(async { crate::downloads::reindex() }).await;
+                            let _ = this.update(cx, |this, cx| {
+                                crate::downloads::get(cx).update(cx, |_, cx| cx.notify());
+                                this.maint_note = format!("Reindexed downloads: {count} chapter(s) found on disk.");
+                                cx.notify();
+                            });
+                        })
+                        .detach();
                     })))
                     .child(
                         ui::action_button_compact(

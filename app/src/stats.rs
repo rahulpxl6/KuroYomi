@@ -674,7 +674,7 @@ impl Render for StatsView {
         if self.downloaded_info.is_none() && !self.dl_loading {
             self.dl_loading = true;
             let generation = self.dl_gen;
-            let (hidden_pairs, hidden_src_dirs, safe_src_dirs, hidden_bare_prefixes) = {
+                let (hidden_pairs, hidden_src_dirs, safe_src_dirs, hidden_bare_names, hidden_src_ids) = {
                 let store = self.store.read(cx);
                 let reg = self.registry.read(cx);
                 // Match `downloads::source_dir()` verbatim (sanitize the combined `"Name (LANG)"` string).
@@ -684,13 +684,15 @@ impl Render for StatsView {
                 let mut pairs = std::collections::HashSet::new();
                 let mut hidden_dirs = std::collections::HashSet::new();
                 let mut safe_dirs = std::collections::HashSet::new();
-                let mut bare_prefixes = std::collections::HashSet::new();
+                let mut bare_names: Vec<String> = Vec::new();
+                let mut hidden_ids = std::collections::HashSet::new();
                 let mut lang_by_id: HashMap<String, String> = HashMap::new();
                 for info in &reg.sources {
                     lang_by_id.insert(info.id.clone(), info.lang.clone());
                     let key = dir_key(&info.name, &info.lang);
                     if store.hides(crate::store::Area::Downloaded, &info.id) {
                         hidden_dirs.insert(key);
+                        hidden_ids.insert(info.id.clone());
                     } else {
                         safe_dirs.insert(key);
                     }
@@ -703,10 +705,11 @@ impl Render for StatsView {
                         None
                     };
                     if store.hides(crate::store::Area::Downloaded, &s.source) {
+                        hidden_ids.insert(s.source.clone());
                         if let Some(ref d) = sdir {
                             hidden_dirs.insert(d.clone());
                         } else {
-                            bare_prefixes.insert(format!("{} (", crate::downloads::valid_name(&s.source_name, 240).to_lowercase()));
+                            bare_names.push(s.source_name.clone());
                         }
                     }
                     if !store.is_visible(crate::store::Area::Downloaded, s, false) {
@@ -718,7 +721,7 @@ impl Render for StatsView {
                         }
                     }
                 }
-                (pairs, hidden_dirs, safe_dirs, bare_prefixes.into_iter().collect::<Vec<_>>())
+                (pairs, hidden_dirs, safe_dirs, bare_names, hidden_ids)
             };
             cx.spawn(async move |this, cx| {
                 let info = cx
@@ -726,13 +729,21 @@ impl Render for StatsView {
                     .spawn(async move {
                         let mut chs = 0usize;
                         let mut bytes = 0u64;
-                        for f in crate::downloads::scan() {
+                        let (items, _) = crate::downloads::scan_cached();
+                        for f in items {
+                            if let Some(sid) = f.saved["source_id"].as_str().filter(|s| !s.is_empty())
+                                && hidden_src_ids.contains(sid)
+                            {
+                                continue;
+                            }
                             let sdir_low = f.source_dir.to_lowercase();
                             if hidden_src_dirs.contains(&sdir_low) {
                                 continue;
                             }
                             if !safe_src_dirs.contains(&sdir_low)
-                                && hidden_bare_prefixes.iter().any(|p| sdir_low.starts_with(p))
+                                && hidden_bare_names
+                                    .iter()
+                                    .any(|name| crate::downloads::folder_matches_source_name(&f.source_dir, name))
                             {
                                 continue;
                             }
@@ -745,7 +756,7 @@ impl Render for StatsView {
                                 continue;
                             }
                             chs += f.names.len();
-                            bytes = bytes.saturating_add(crate::downloads::dir_size(&f.dir));
+                            bytes = bytes.saturating_add(f.bytes);
                         }
                         (chs, bytes)
                     })

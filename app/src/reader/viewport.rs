@@ -1417,6 +1417,103 @@ impl Reader {
                         .child(div().font_family(crate::fonts::mono()).text_size(crate::u(10.)).text_color(rgb(theme::faint())).child(anki_label)),
                 )
             })
+            .when_some(self.pw_archive.clone(), |d, arc| {
+                let fname = arc
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("archive")
+                    .to_string();
+                let err_msg = self.pw_error.clone();
+                let remember = self.pw_remember;
+                let r = crate::design::resolved();
+                d.child(
+                    div()
+                        .id("cbz-pw-overlay")
+                        .occlude()
+                        .absolute()
+                        .inset_0()
+                        .bg(gpui::rgba(0x000000AA))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .w(crate::u(380.))
+                                .max_w(gpui::relative(0.92))
+                                .p(crate::u(20.))
+                                .rounded(crate::u(r.radii.card))
+                                .bg(rgb(theme::surface()))
+                                .border_1()
+                                .border_color(theme::rim())
+                                .flex()
+                                .flex_col()
+                                .gap(crate::u(12.))
+                                .child(
+                                    div()
+                                        .text_size(crate::u(15.))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(rgb(theme::text()))
+                                        .child("Encrypted archive"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(crate::u(12.5))
+                                        .text_color(rgb(theme::muted()))
+                                        .child(format!("Enter the password to open \"{fname}\".")),
+                                )
+                                .when(!err_msg.is_empty(), |c| {
+                                    c.child(
+                                        div()
+                                            .text_size(crate::u(12.))
+                                            .text_color(rgb(theme::danger_text()))
+                                            .child(err_msg),
+                                    )
+                                })
+                                .child(self.pw_input.clone())
+                                .child(
+                                    div()
+                                        .id("cbz-pw-remember")
+                                        .flex()
+                                        .items_center()
+                                        .gap(crate::u(8.))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.pw_remember = !this.pw_remember;
+                                            cx.notify();
+                                        }))
+                                        .child(crate::ui::checkbox(remember, crate::ui::ControlState::Normal))
+                                        .child(
+                                            div()
+                                                .text_size(crate::u(12.5))
+                                                .text_color(rgb(theme::body()))
+                                                .child("Remember for this archive (DPAPI encrypted)"),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .justify_end()
+                                        .gap(crate::u(8.))
+                                        .child(
+                                            crate::ui::action_button("cbz-pw-cancel", "Cancel", crate::ui::ButtonTone::Secondary).on_click(
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.pw_archive = None;
+                                                    this.pw_pending_save = None;
+                                                    this.pw_error.clear();
+                                                    this.pw_input.update(cx, |t, cx| t.clear(cx));
+                                                    cx.notify();
+                                                }),
+                                            ),
+                                        )
+                                        .child(
+                                            crate::ui::action_button("cbz-pw-submit", "Unlock", crate::ui::ButtonTone::Primary).on_click(
+                                                cx.listener(|this, _, _, cx| this.submit_archive_password(cx)),
+                                            ),
+                                        ),
+                                ),
+                        ),
+                )
+            })
     }
 }
 

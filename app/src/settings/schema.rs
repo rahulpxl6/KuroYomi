@@ -100,7 +100,9 @@ pub(crate) mod ids {
     pub(crate) const DL_FORMAT: &str = "dl-format";
     pub(crate) const DL_CBZ_PW: &str = "dl-cbz-pw";
     pub(crate) const DL_CONC_CH: &str = "dl-conc-ch";
+    pub(crate) const DL_CONC_SRC: &str = "dl-conc-src";
     pub(crate) const DL_CONC_PG: &str = "dl-conc-pg";
+    pub(crate) const DL_PAGE_DELAY: &str = "dl-page-delay";
     pub(crate) const DL_SKIP_QUEUE: &str = "dl-skip-queue";
     pub(crate) const DL_GROUP_SOURCE: &str = "dl-group-source";
     pub(crate) const DL_ADEL_READ: &str = "dl-adel-read";
@@ -377,7 +379,9 @@ pub(crate) const SETTINGS_SCHEMA: &[SettingEntry] = &[
     SettingEntry { id: "dl-format", anchor: ids::DL_FORMAT, page: SettingsPage::Downloads, section: "Location & format", title: "Download format", keywords: "cbz folder archive pages", condition: SettingCondition::Always },
     SettingEntry { id: "dl-cbz-pw", anchor: ids::DL_CBZ_PW, page: SettingsPage::Downloads, section: "Location & format", title: "CBZ archive password", keywords: "aes encryption password cbz security", condition: SettingCondition::Always },
     SettingEntry { id: "dl-conc-ch", anchor: ids::DL_CONC_CH, page: SettingsPage::Downloads, section: "Queue & concurrency", title: "Parallel chapter downloads", keywords: "concurrency threads 1 2 3 4", condition: SettingCondition::Always },
+    SettingEntry { id: "dl-conc-src", anchor: ids::DL_CONC_SRC, page: SettingsPage::Downloads, section: "Queue & concurrency", title: "Sources downloading at once", keywords: "speed limit sources parallel concurrent cap", condition: SettingCondition::Always },
     SettingEntry { id: "dl-conc-pg", anchor: ids::DL_CONC_PG, page: SettingsPage::Downloads, section: "Queue & concurrency", title: "Concurrent page downloads", keywords: "page threads parallel faster", condition: SettingCondition::Always },
+    SettingEntry { id: "dl-page-delay", anchor: ids::DL_PAGE_DELAY, page: SettingsPage::Downloads, section: "Queue & concurrency", title: "Delay between pages", keywords: "speed throttle rate limit slow backoff ms", condition: SettingCondition::Always },
     SettingEntry { id: "dl-skip-queue", anchor: ids::DL_SKIP_QUEUE, page: SettingsPage::Downloads, section: "Queue & concurrency", title: "Skip queue on retry", keywords: "retry failed front jump queue", condition: SettingCondition::Always },
     SettingEntry { id: "dl-group-source", anchor: ids::DL_GROUP_SOURCE, page: SettingsPage::Downloads, section: "Queue & concurrency", title: "Group queue by source", keywords: "group downloads source headers", condition: SettingCondition::Always },
     SettingEntry { id: "dl-adel-read", anchor: ids::DL_ADEL_READ, page: SettingsPage::Downloads, section: "Auto-delete & badges", title: "Auto-delete read chapters", keywords: "remove read chapters cleanup", condition: SettingCondition::Always },
@@ -619,7 +623,9 @@ mod tests {
             ids::DL_FORMAT => "DL_FORMAT",
             ids::DL_CBZ_PW => "DL_CBZ_PW",
             ids::DL_CONC_CH => "DL_CONC_CH",
+            ids::DL_CONC_SRC => "DL_CONC_SRC",
             ids::DL_CONC_PG => "DL_CONC_PG",
+            ids::DL_PAGE_DELAY => "DL_PAGE_DELAY",
             ids::DL_SKIP_QUEUE => "DL_SKIP_QUEUE",
             ids::DL_GROUP_SOURCE => "DL_GROUP_SOURCE",
             ids::DL_ADEL_READ => "DL_ADEL_READ",

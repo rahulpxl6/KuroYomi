@@ -902,6 +902,8 @@ impl Root {
         downloads::apply(&store.read(cx).prefs().download_dir, store.read(cx).prefs().download_format);
         downloads::set_concurrency(store.read(cx).prefs().download_concurrency);
         downloads::set_page_concurrency(store.read(cx).prefs().download_page_concurrency);
+        downloads::set_sources_limit(store.read(cx).prefs().download_sources_limit);
+        downloads::set_page_delay_ms(store.read(cx).prefs().download_delay_ms);
         downloads::set_skip_queue_retry(store.read(cx).prefs().download_skip_queue_retry);
         let group_by_src = store.read(cx).prefs().download_group_by_source;
         let dl_store = store.clone();

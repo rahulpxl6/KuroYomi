@@ -836,7 +836,7 @@ impl Reader {
                         let on = i == current;
                         let is_read = read_keys.contains(ch_key);
                         let is_bm = bookmarks.contains(ch_key);
-                        let is_dl = this.downloaded.contains(&crate::downloads::chapter_name(ch));
+                        let is_dl = crate::downloads::contains_chapter(&this.downloaded, this.dl_budget, ch);
                         let can_dl = this.source.installed && this.source.id != crate::local::SOURCE_ID && !is_dl;
                         div()
                             .id(("reader-ch", i))
@@ -876,7 +876,7 @@ impl Reader {
                                                 manga: this.manga.clone(),
                                                 chapter: chapter.clone(),
                                             };
-                                            this.downloaded.insert(crate::downloads::chapter_name(&chapter));
+                                            this.downloaded.insert(crate::downloads::chapter_name_in(&chapter, this.dl_budget));
                                             crate::downloads::get(cx).update(cx, |d, cx| d.enqueue(vec![job], cx));
                                             cx.notify();
                                         })),

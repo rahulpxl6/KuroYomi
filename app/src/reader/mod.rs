@@ -121,6 +121,12 @@ pub struct Reader {
     pub(in crate::reader) chapter_search: Entity<TextInput>,
     pub(in crate::reader) chapter_query: String,
     pub(in crate::reader) downloaded: HashSet<String>,
+    pub(in crate::reader) dl_budget: usize,
+    pub(in crate::reader) pw_archive: Option<std::path::PathBuf>,
+    pub(in crate::reader) pw_pending_save: Option<(std::path::PathBuf, String)>,
+    pub(in crate::reader) pw_error: String,
+    pub(in crate::reader) pw_remember: bool,
+    pub(in crate::reader) pw_input: Entity<TextInput>,
     pub(in crate::reader) strip: ListState,
     pub(in crate::reader) track: Track,
     /// Decoded/measured `(w, h)` keyed by full page key so aspect ratios survive cache eviction.
@@ -264,8 +270,20 @@ impl Reader {
         let split_wide = ov.split_wide.unwrap_or(prefs.reader_split_wide);
         let side_padding = ov.side_padding.unwrap_or(prefs.reader_side_padding);
         let warm_strength = ov.warm_strength.unwrap_or(prefs.reader_warm_strength);
-        let downloaded = crate::downloads::downloaded(&source, manga["title"].as_str().unwrap_or_default());
+        let downloaded = HashSet::new();
         let chapter_search = cx.new(|cx| TextInput::new("Search chapters…", cx));
+        let pw_input = cx.new(|cx| {
+            let mut t = TextInput::new("Archive password", cx);
+            t.icon = false;
+            t.secret = true;
+            t
+        });
+        cx.subscribe(&pw_input, |this, _, ev: &crate::input::InputEvent, cx| {
+            if matches!(ev, crate::input::InputEvent::Submit) {
+                this.submit_archive_password(cx);
+            }
+        })
+        .detach();
         let ocr_input = cx.new(|cx| {
             let mut t = TextInput::new("No text detected yet.", cx);
             t.icon = false;
@@ -360,6 +378,12 @@ impl Reader {
             chapter_search,
             chapter_query: String::new(),
             downloaded,
+            dl_budget: 229,
+            pw_archive: None,
+            pw_pending_save: None,
+            pw_error: String::new(),
+            pw_remember: true,
+            pw_input,
             segments: vec![],
             marked_urls: HashSet::new(),
             strip_gen: 0,

@@ -34,6 +34,17 @@ CREATE TABLE IF NOT EXISTS repo_exts (
     PRIMARY KEY (repo, pos)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS anilist_recs (
     title_key TEXT PRIMARY KEY, json TEXT NOT NULL, fetched_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS dl_index (
+    series_dir TEXT PRIMARY KEY,
+    source_dir TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    chapter_count INTEGER NOT NULL,
+    bytes INTEGER NOT NULL,
+    names_json TEXT NOT NULL,
+    saved_json TEXT NOT NULL,
+    mtime_ns INTEGER NOT NULL
+);
 ";
 
 fn connect(path: &Path) -> rusqlite::Result<Connection> {
@@ -223,6 +234,121 @@ fn clear_index_caches_on(conn: &mut Connection) -> Result<(usize, usize), String
     Ok((repo_rows, rec_rows))
 }
 
+/// Cached summary row for one downloaded series directory in `cache.db`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DlIndexRow {
+    pub series_dir: String,
+    pub source_dir: String,
+    pub source_id: String,
+    pub title: String,
+    pub chapter_count: usize,
+    pub bytes: u64,
+    pub names: Vec<String>,
+    pub saved_json: String,
+    pub mtime_ns: i64,
+}
+
+fn dl_index_list_on(conn: &Connection) -> rusqlite::Result<Vec<DlIndexRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT series_dir, source_dir, source_id, title, chapter_count, bytes, names_json, saved_json, mtime_ns FROM dl_index",
+    )?;
+    let rows = stmt
+        .query_map([], |r| {
+            let names_json: String = r.get(6)?;
+            let names: Vec<String> = serde_json::from_str(&names_json).unwrap_or_default();
+            Ok(DlIndexRow {
+                series_dir: r.get(0)?,
+                source_dir: r.get(1)?,
+                source_id: r.get(2)?,
+                title: r.get(3)?,
+                chapter_count: r.get::<_, i64>(4)?.max(0) as usize,
+                bytes: r.get::<_, i64>(5)?.max(0) as u64,
+                names,
+                saved_json: r.get(7)?,
+                mtime_ns: r.get(8)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+fn dl_index_upsert_on(conn: &Connection, row: &DlIndexRow) -> rusqlite::Result<()> {
+    let names_json = serde_json::to_string(&row.names).unwrap_or_else(|_| "[]".into());
+    conn.execute(
+        "INSERT INTO dl_index (series_dir, source_dir, source_id, title, chapter_count, bytes, names_json, saved_json, mtime_ns)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+         ON CONFLICT(series_dir) DO UPDATE SET
+             source_dir = excluded.source_dir,
+             source_id = excluded.source_id,
+             title = excluded.title,
+             chapter_count = excluded.chapter_count,
+             bytes = excluded.bytes,
+             names_json = excluded.names_json,
+             saved_json = excluded.saved_json,
+             mtime_ns = excluded.mtime_ns",
+        rusqlite::params![
+            row.series_dir,
+            row.source_dir,
+            row.source_id,
+            row.title,
+            row.chapter_count as i64,
+            row.bytes.min(i64::MAX as u64) as i64,
+            names_json,
+            row.saved_json,
+            row.mtime_ns,
+        ],
+    )?;
+    Ok(())
+}
+
+fn dl_index_remove_on(conn: &Connection, series_dir: &str) -> rusqlite::Result<usize> {
+    conn.execute("DELETE FROM dl_index WHERE series_dir = ?1", [series_dir])
+}
+
+fn dl_index_replace_all_on(conn: &mut Connection, rows: &[DlIndexRow]) -> rusqlite::Result<()> {
+    let tx = conn.transaction()?;
+    tx.execute("DELETE FROM dl_index", [])?;
+    for row in rows {
+        dl_index_upsert_on(&tx, row)?;
+    }
+    tx.commit()
+}
+
+/// Reads all cached download index rows from `cache.db`, if open.
+pub fn dl_index_list() -> Option<Vec<DlIndexRow>> {
+    with(dl_index_list_on)
+}
+
+/// Inserts or updates a single downloaded series row in `cache.db`.
+pub fn dl_index_upsert(row: &DlIndexRow) -> bool {
+    with(|conn| dl_index_upsert_on(conn, row)).is_some()
+}
+
+/// Removes a single downloaded series row from `cache.db`.
+pub fn dl_index_remove(series_dir: &str) -> bool {
+    with(|conn| dl_index_remove_on(conn, series_dir)).is_some()
+}
+
+/// Atomically replaces the entire `dl_index` table in `cache.db`.
+pub fn dl_index_replace_all(rows: &[DlIndexRow]) -> bool {
+    let mut guard = CONN.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(conn) = guard.as_mut() else {
+        return false;
+    };
+    match dl_index_replace_all_on(conn, rows) {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::warn!(target: "cache_db", "dl_index replace failed: {e}");
+            false
+        }
+    }
+}
+
+/// Clears all cached download index rows in `cache.db`.
+pub fn dl_index_clear() -> bool {
+    with(|conn| conn.execute("DELETE FROM dl_index", [])).is_some()
+}
+
 /// An empty cache database in memory, for tests.
 #[cfg(test)]
 pub fn memory() -> Connection {
@@ -382,5 +508,30 @@ mod tests {
         assert_eq!(conn.query_row("SELECT count(*) FROM anilist_recs", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
         assert_eq!(conn.query_row("SELECT count(*) FROM pages", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
         assert_eq!(conn.query_row("SELECT count(*) FROM covers", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+    }
+
+    #[test]
+    fn dl_index_round_trips_upsert_replace_and_remove() {
+        let mut conn = memory();
+        let row = |dir: &str, chs: usize, bytes: u64| DlIndexRow {
+            series_dir: dir.into(),
+            source_dir: "MangaDex (EN)".into(),
+            source_id: "md".into(),
+            title: "Solo".into(),
+            chapter_count: chs,
+            bytes,
+            names: vec!["Ch. 1".into()],
+            saved_json: r#"{"source_id":"md"}"#.into(),
+            mtime_ns: 42,
+        };
+        dl_index_upsert_on(&conn, &row("C:/dl/Solo", 1, 100)).unwrap();
+        dl_index_upsert_on(&conn, &row("C:/dl/Solo", 2, 250)).unwrap();
+        let listed = dl_index_list_on(&conn).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!((listed[0].chapter_count, listed[0].bytes), (2, 250));
+        dl_index_replace_all_on(&mut conn, &[row("C:/dl/A", 3, 300), row("C:/dl/B", 4, 400)]).unwrap();
+        assert_eq!(dl_index_list_on(&conn).unwrap().len(), 2);
+        assert_eq!(dl_index_remove_on(&conn, "C:/dl/A").unwrap(), 1);
+        assert_eq!(dl_index_list_on(&conn).unwrap()[0].series_dir, "C:/dl/B");
     }
 }

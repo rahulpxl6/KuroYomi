@@ -634,7 +634,7 @@ pub struct Library {
     shelf_gen_seen: u64,
     stats: Vec<crate::store::Stats>,
     built_data: Option<(u64, bool, bool)>,
-    on_disk: HashMap<(String, String), HashSet<String>>,
+    on_disk: HashMap<(String, String), (HashSet<String>, usize)>,
     disk_scan: Option<Task<()>>,
     disk_dirty: bool,
     read_flags: HashMap<usize, Vec<bool>>,
@@ -4615,7 +4615,8 @@ impl Library {
             let entries = cx.background_executor().spawn(async move {
                 pending.into_iter().map(|(key, source)| {
                     let files = crate::downloads::downloaded(&source, &key.1);
-                    (key, files)
+                    let budget = crate::downloads::chapter_budget_for(&source, &key.1);
+                    (key, (files, budget))
                 }).collect::<Vec<_>>()
             }).await;
             let _ = this.update(cx, |this, cx| {
@@ -4645,14 +4646,15 @@ impl Library {
 
     fn downloads_of(&self, i: usize) -> usize {
         let s = &self.series[i];
-        self.on_disk.get(&(s.source.clone(), s.title().into())).map_or(0, HashSet::len)
+        self.on_disk.get(&(s.source.clone(), s.title().into())).map_or(0, |(f, _)| f.len())
     }
 
     fn on_disk(&self, s: &Series, ci: usize) -> bool {
         let ch = &s.chapters[ci];
         let src_id = ch["_sourceId"].as_str().filter(|x| !x.is_empty()).unwrap_or(&s.source);
-        self.on_disk.get(&(src_id.to_owned(), s.title().into()))
-            .is_some_and(|files| files.contains(&crate::downloads::chapter_name(ch)))
+        self.on_disk
+            .get(&(src_id.to_owned(), s.title().into()))
+            .is_some_and(|(files, budget)| crate::downloads::contains_chapter(files, *budget, ch))
     }
 
     fn source_badge(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {

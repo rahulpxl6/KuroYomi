@@ -435,22 +435,20 @@ impl Migrate {
         self.dl_gen = self.dl_gen.wrapping_add(1);
         let dl_gen = self.dl_gen;
         let title = self.from.title().to_string();
-        let (sources, expected_names): (Vec<Source>, HashSet<String>) = {
+        let (sources, chapters_for_dl): (Vec<Source>, Vec<Value>) = {
             let reg = self.registry.read(cx);
             let mut seen_ids = HashSet::new();
             let mut srcs = Vec::new();
             if seen_ids.insert(self.old.id.clone()) {
                 srcs.push(self.old.clone());
             }
-            let mut names = HashSet::new();
             for ch in self.from.chapters.iter() {
                 let s = reg.source_for_chapter(&self.old, ch);
                 if seen_ids.insert(s.id.clone()) {
                     srcs.push(s);
                 }
-                names.insert(crate::downloads::chapter_name(ch));
             }
-            (srcs, names)
+            (srcs, self.from.chapters.iter().cloned().collect())
         };
         cx.spawn(async move |this, cx| {
             let count = cx
@@ -462,9 +460,16 @@ impl Migrate {
                         let mut total = 0usize;
                         let mut matched = HashSet::new();
                         for s in &sources {
-                            for name in crate::downloads::downloaded(s, &title) {
-                                if expected_names.contains(&name) && matched.insert((s.id.clone(), name)) {
-                                    total += 1;
+                            let on_disk = crate::downloads::downloaded(s, &title);
+                            let budget = crate::downloads::chapter_budget_for(s, &title);
+                            for ch in &chapters_for_dl {
+                                if crate::store::effective_chapter_source(&s.id, ch) == s.id
+                                    && crate::downloads::contains_chapter(&on_disk, budget, ch)
+                                {
+                                    let name = crate::downloads::chapter_name_in(ch, budget);
+                                    if matched.insert((s.id.clone(), name)) {
+                                        total += 1;
+                                    }
                                 }
                             }
                         }

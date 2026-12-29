@@ -160,12 +160,14 @@ pub fn move_file_atomic(from: &Path, to: &Path) -> io::Result<()> {
 
 /// Renames `from` to `to`, retrying briefly on Windows AV sharing/access locks.
 pub fn rename_retry(from: &Path, to: &Path) -> io::Result<()> {
+    let from = long_path(from);
+    let to = long_path(to);
     let mut last = None;
     for delay in std::iter::once(0u64).chain(RETRY_DELAYS_MS.iter().copied()) {
         if delay > 0 {
             std::thread::sleep(Duration::from_millis(delay));
         }
-        match std::fs::rename(from, to) {
+        match std::fs::rename(&from, &to) {
             Ok(()) => return Ok(()),
             Err(e) if is_transient_lock_err(&e) => last = Some(e),
             Err(e) => return Err(e),

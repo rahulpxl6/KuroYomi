@@ -56,9 +56,9 @@ fn family_wiring_status(family: Family) -> WiringStatus {
         | Family::Stats
         | Family::Filters
         | Family::Extensions
+        | Family::Cards
         | Family::AppLock => WiringStatus::Live,
         Family::Sidebar
-        | Family::Cards
         | Family::Updates
         | Family::Rows => WiringStatus::Partial,
         Family::Trackers
@@ -70,7 +70,6 @@ fn family_wiring_status(family: Family) -> WiringStatus {
 fn partial_live_note(family: Family) -> Option<&'static str> {
     match family {
         Family::Sidebar => Some("Changes active item style, soft counter badge in Auto mode, and row height. Collapsed rail width stays slim for now."),
-        Family::Cards => Some("All card styles (including Overlay Title scrim) are live on Library, History, Feed, Browse, and Global Search. Saved switches framed/unframed."),
         Family::Updates => Some("A and D show sticky day headers. C switches Compact and Grouped to single-line dense rows."),
         Family::Rows => Some("Turns the left status edge on or off across lists. Card Rows is live on chapter lists."),
         _ => None,
@@ -4217,6 +4216,7 @@ mod tests {
                 Family::NavControls,
                 Family::Inputs,
                 Family::Palette,
+                Family::Cards,
                 Family::SeriesPanel,
                 Family::SettingsCard,
                 Family::BulkUndo,

@@ -159,6 +159,47 @@ impl Settings {
                             .on_click(move |_, _, cx| {
                                 crate::downloads::set_concurrency(n);
                                 store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.download_concurrency = n));
+                                crate::downloads::get(cx).update(cx, |d, cx| d.wake(cx));
+                            })
+                            .into_any_element()
+                    })
+                    .collect(),
+            ),
+        );
+        let src_limit = prefs.download_sources_limit;
+        let sources_limit_row = row(
+            "Sources downloading at once",
+            "Limit how many distinct sources download simultaneously. Choose No limit to use the full parallel chapter cap.",
+            choice_group(
+                [0u32, 1, 2, 3, 5]
+                    .into_iter()
+                    .map(|n| {
+                        let store = self.store.clone();
+                        let lbl = if n == 0 { "No limit".to_owned() } else { n.to_string() };
+                        choice_item(("dl-src-lim", n as usize), lbl, src_limit == n)
+                            .on_click(move |_, _, cx| {
+                                crate::downloads::set_sources_limit(n);
+                                store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.download_sources_limit = n));
+                                crate::downloads::get(cx).update(cx, |d, cx| d.wake(cx));
+                            })
+                            .into_any_element()
+                    })
+                    .collect(),
+            ),
+        );
+        let page_delay = prefs.download_delay_ms;
+        let page_delay_row = row(
+            "Delay between pages",
+            "Lower download speed if a source starts refusing requests or rate-limiting.",
+            choice_group(
+                [(0u32, "Off"), (150, "150 ms"), (300, "300 ms"), (600, "600 ms"), (1000, "1 s")]
+                    .into_iter()
+                    .map(|(ms, lbl)| {
+                        let store = self.store.clone();
+                        choice_item(("dl-delay", ms as usize), lbl, page_delay == ms)
+                            .on_click(move |_, _, cx| {
+                                crate::downloads::set_page_delay_ms(ms);
+                                store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.download_delay_ms = ms));
                             })
                             .into_any_element()
                     })
@@ -265,7 +306,9 @@ impl Settings {
             ])),
             section("Queue & concurrency", "", many(vec![
                 self.tracked_row(schema::ids::DL_CONC_CH, concurrency_row),
+                self.tracked_row(schema::ids::DL_CONC_SRC, sources_limit_row),
                 self.tracked_row(schema::ids::DL_CONC_PG, page_conc_row),
+                self.tracked_row(schema::ids::DL_PAGE_DELAY, page_delay_row),
                 self.tracked_row(schema::ids::DL_SKIP_QUEUE, skip_retry_row),
                 self.tracked_row(schema::ids::DL_GROUP_SOURCE, group_src_row),
             ])),

@@ -338,6 +338,11 @@ impl Reader {
         }
         self.notice = None;
         self.reset_ocr(cx);
+        // Keep pending password verification if we're immediately reopening the chapter just submitted.
+        if self.pw_pending_save.is_none() {
+            self.pw_archive = None;
+            self.pw_error.clear();
+        }
         self.release_all(None, cx);
         self.release_previews(None, cx);
         self.chapter = index;
@@ -345,9 +350,18 @@ impl Reader {
         {
             let (dl_source, dl_title) = (self.source.clone(), self.manga["title"].as_str().unwrap_or_default().to_string());
             cx.spawn(async move |this, cx| {
-                let dl = cx.background_executor().spawn(async move { crate::downloads::downloaded(&dl_source, &dl_title) }).await;
+                let (dl, budget) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        (
+                            crate::downloads::downloaded(&dl_source, &dl_title),
+                            crate::downloads::chapter_budget_for(&dl_source, &dl_title),
+                        )
+                    })
+                    .await;
                 let _ = this.update(cx, |this, cx| {
                     this.downloaded = dl;
+                    this.dl_budget = budget;
                     cx.notify();
                 });
             })
@@ -411,7 +425,7 @@ impl Reader {
         );
         cx.spawn(async move |this, cx| {
             // Local source reads archives/folders directly; downloaded chapters read from disk.
-            let result = if source.id == crate::local::SOURCE_ID {
+            let (result, pw_arc): (Result<Value, String>, Option<PathBuf>) = if source.id == crate::local::SOURCE_ID {
                 let path = PathBuf::from(chapter["url"].as_str().unwrap_or_default());
                 let pages = cx.background_executor().spawn(async move {
                     crate::local::page_files(&path)
@@ -419,17 +433,44 @@ impl Reader {
                         .map(|entry| json!({ "local_archive": path.to_string_lossy().to_string(), "entry": entry }))
                         .collect::<Vec<_>>()
                 }).await;
-                Ok(Value::Array(pages))
+                (Ok(Value::Array(pages)), None)
             } else {
-                let local = { let (src, chapter) = (source.for_chapter(&chapter), chapter.clone()); cx.background_executor().spawn(async move { crate::downloads::local_pages(&src, &title, &chapter) }).await };
+                let local = {
+                    let (src, chapter) = (source.for_chapter(&chapter), chapter.clone());
+                    cx.background_executor()
+                        .spawn(async move {
+                            let res = crate::downloads::local_pages_checked(&src, &title, &chapter);
+                            let arc = res.as_ref().err().and_then(|e| {
+                                crate::downloads::is_password_error(e)
+                                    .then(|| crate::downloads::chapter_archive_path(&src, &title, &chapter))
+                                    .flatten()
+                            });
+                            (res, arc)
+                        })
+                        .await
+                };
                 match local {
-                    Some(files) => Ok(Value::Array(files.into_iter().map(|f| json!({ "local": f })).collect())),
-                    None => source.for_chapter(&chapter).call(cx, "pages", json!({ "chapter": chapter })).await,
+                    (Ok(Some(files)), _) => (Ok(Value::Array(files.into_iter().map(|f| json!({ "local": f })).collect())), None),
+                    (Err(e), arc) => (Err(e), arc),
+                    (Ok(None), _) => (source.for_chapter(&chapter).call(cx, "pages", json!({ "chapter": chapter })).await, None),
                 }
             };
             let _ = this.update(cx, |this, cx| {
                 if this.generation != generation {
                     return;
+                }
+                if let Err(ref e) = result
+                    && crate::downloads::is_password_error(e)
+                    && let Some(arc) = pw_arc
+                {
+                    if e.contains("wrong password") {
+                        this.forget_archive_password(&arc, cx);
+                    }
+                    this.pw_pending_save = None;
+                    this.pw_archive = Some(arc);
+                    this.pw_error = e.clone();
+                } else if result.is_ok() {
+                    this.commit_pending_archive_password(cx);
                 }
                 match result {
                     Ok(v) => {
@@ -502,7 +543,7 @@ impl Reader {
             let Some(i) = self.adjacent(from, true, cx) else { break };
             from = i;
             let Some(chapter) = self.chapters.get(i) else { break };
-            if !self.queued_ahead.insert(i) || self.downloaded.contains(&crate::downloads::chapter_name(chapter)) {
+            if !self.queued_ahead.insert(i) || crate::downloads::contains_chapter(&self.downloaded, self.dl_budget, chapter) {
                 continue;
             }
             jobs.push(crate::downloads::Job {
@@ -520,6 +561,58 @@ impl Reader {
     pub(super) fn prev_chapter(&mut self, cx: &mut Context<Self>) {
         if let Some(i) = self.adjacent(self.chapter, false, cx) {
             self.open_chapter(i, 0, cx);
+        }
+    }
+
+    pub(super) fn forget_archive_password(&mut self, arc: &std::path::Path, cx: &mut Context<Self>) {
+        crate::downloads::set_archive_password(arc, "");
+        let key = crate::downloads::archive_key(arc);
+        if self.store.read(cx).prefs().cbz_archive_passwords.contains_key(&key) {
+            self.store.update(cx, |s, cx| {
+                s.edit_prefs(cx, |p| {
+                    p.cbz_archive_passwords.remove(&key);
+                });
+            });
+        }
+    }
+
+    pub(super) fn commit_pending_archive_password(&mut self, cx: &mut Context<Self>) {
+        if let Some((arc, pw)) = self.pw_pending_save.take()
+            && !pw.is_empty()
+        {
+            let key = crate::downloads::archive_key(&arc);
+            self.store.update(cx, |s, cx| {
+                s.edit_prefs(cx, |p| {
+                    p.cbz_archive_passwords.insert(key, pw);
+                });
+            });
+        }
+    }
+
+    pub(super) fn submit_archive_password(&mut self, cx: &mut Context<Self>) {
+        let Some(arc) = self.pw_archive.take() else { return };
+        let pw = self.pw_input.read(cx).text.clone();
+        let remember = self.pw_remember;
+        self.pw_error.clear();
+        self.pw_input.update(cx, |t, cx| t.clear(cx));
+        crate::downloads::set_archive_password(&arc, &pw);
+        // Only persist the password after decryption actually succeeds so typos are never saved.
+        if remember && !pw.is_empty() {
+            self.pw_pending_save = Some((arc, pw));
+        } else {
+            self.pw_pending_save = None;
+            if pw.is_empty() {
+                self.forget_archive_password(&arc, cx);
+            }
+        }
+        if self.pages.is_empty() {
+            let ch = self.chapter;
+            self.open_chapter(ch, self.page, cx);
+        } else {
+            let p = self.page;
+            self.failed.clear();
+            self.retried.clear();
+            self.retry_page(p, cx);
         }
     }
 
@@ -588,11 +681,12 @@ impl Reader {
             } else {
                 let local = {
                     let (src, chapter) = (source.for_chapter(&chapter), chapter.clone());
-                    cx.background_executor().spawn(async move { crate::downloads::local_pages(&src, &title, &chapter) }).await
+                    cx.background_executor().spawn(async move { crate::downloads::local_pages_checked(&src, &title, &chapter) }).await
                 };
                 match local {
-                    Some(files) => Ok(Value::Array(files.into_iter().map(|f| json!({ "local": f })).collect())),
-                    None => source.for_chapter(&chapter).call(cx, "pages", json!({ "chapter": chapter })).await,
+                    Ok(Some(files)) => Ok(Value::Array(files.into_iter().map(|f| json!({ "local": f })).collect())),
+                    Err(e) => Err(e),
+                    Ok(None) => source.for_chapter(&chapter).call(cx, "pages", json!({ "chapter": chapter })).await,
                 }
             };
             let _ = this.update(cx, |this, cx| {

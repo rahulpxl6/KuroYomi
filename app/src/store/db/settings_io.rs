@@ -213,6 +213,8 @@ pub(super) fn settings_inner(d: &Data, encrypt: bool, preserved: Option<&HashMap
             ("download_page_concurrency", int(p.download_page_concurrency as i64)),
             ("download_skip_queue_retry", flag(p.download_skip_queue_retry)),
             ("download_group_by_source", flag(p.download_group_by_source)),
+            ("download_sources_limit", int(p.download_sources_limit as i64)),
+            ("download_delay_ms", int(p.download_delay_ms as i64)),
             ("auto_delete_on_remove", flag(p.auto_delete_on_remove)),
             ("trusted_extensions", json_pref("json:trusted_extensions", serde_json::to_string(&p.trusted_extensions).expect("serializable trusted extensions"), "[]")),
             ("history_panorama", flag(p.history_panorama)),
@@ -220,6 +222,17 @@ pub(super) fn settings_inner(d: &Data, encrypt: bool, preserved: Option<&HashMap
             ("app_lock_idle_mins", int(p.app_lock_idle_mins as i64)),
             ("app_lock_hello", flag(p.app_lock_hello)),
             ("cbz_password", sec("cbz_password", &p.cbz_password)),
+            (
+                "cbz_archive_passwords",
+                if p.cbz_archive_passwords.is_empty() {
+                    sec("cbz_archive_passwords", "")
+                } else {
+                    sec(
+                        "cbz_archive_passwords",
+                        &serde_json::to_string(&p.cbz_archive_passwords).unwrap_or_else(|_| "{}".into()),
+                    )
+                },
+            ),
             ("gdrive_token", sec("gdrive_token", &p.gdrive_token)),
             ("webdav_auto_sync", flag(p.webdav_auto_sync)),
             ("webdav_last_sync", int(p.webdav_last_sync)),
@@ -516,12 +529,27 @@ pub(super) fn apply_settings(
     p.download_page_concurrency = num("download_page_concurrency", p.download_page_concurrency as i64).clamp(0, 3) as u32;
     p.download_skip_queue_retry = on("download_skip_queue_retry", p.download_skip_queue_retry);
     p.download_group_by_source = on("download_group_by_source", p.download_group_by_source);
+    p.download_sources_limit = num("download_sources_limit", p.download_sources_limit as i64).clamp(0, 10) as u32;
+    p.download_delay_ms = num("download_delay_ms", p.download_delay_ms as i64).clamp(0, 5000) as u32;
     p.auto_delete_on_remove = on("auto_delete_on_remove", p.auto_delete_on_remove);
     p.history_panorama = on("history_panorama", p.history_panorama);
     p.app_lock_enabled = on("app_lock_enabled", p.app_lock_enabled);
     p.app_lock_idle_mins = num("app_lock_idle_mins", p.app_lock_idle_mins as i64).clamp(0, 240) as u32;
     p.app_lock_hello = on("app_lock_hello", p.app_lock_hello);
     p.cbz_password = dec("cbz_password", &p.cbz_password);
+    let mut preserve_cbz_map: Option<String> = None;
+    {
+        let raw_pw_map = dec("cbz_archive_passwords", "");
+        if !raw_pw_map.is_empty() {
+            match serde_json::from_str::<std::collections::BTreeMap<String, String>>(&raw_pw_map) {
+                Ok(map) => p.cbz_archive_passwords = map,
+                Err(_) => {
+                    crate::diag::record(1, "security", "Could not parse cbz_archive_passwords; preserving stored value in DB.");
+                    preserve_cbz_map = Some(txt("cbz_archive_passwords", ""));
+                }
+            }
+        }
+    }
     p.gdrive_token = dec("gdrive_token", &p.gdrive_token);
     p.webdav_auto_sync = on("webdav_auto_sync", p.webdav_auto_sync);
     p.webdav_last_sync = num("webdav_last_sync", p.webdav_last_sync);
@@ -557,6 +585,10 @@ pub(super) fn apply_settings(
     d.categories_changed = on("categories_changed", d.categories_changed);
     d.sync.host = txt("sync.host", &d.sync.host);
     d.sync.key = dec("sync.key", &d.sync.key);
+    drop(dec);
+    if let Some(raw) = preserve_cbz_map {
+        preserved.insert("cbz_archive_passwords".to_string(), raw);
+    }
     d.sync.device_id = txt("sync.device_id", &d.sync.device_id);
     d.sync.cursor = num("sync.cursor", d.sync.cursor);
     d.sync.v1_etag = txt("sync.v1_etag", &d.sync.v1_etag);
@@ -771,6 +803,7 @@ pub fn preserved_label(key: &str) -> String {
     match key {
         "webdav_pass" => "WebDAV password".into(),
         "cbz_password" => "CBZ archive password".into(),
+        "cbz_archive_passwords" => "Remembered archive passwords".into(),
         "gdrive_token" => "Google Drive token".into(),
         "self_hosted_key" => "Self-hosted API key".into(),
         "mangadex_refresh_token" => "MangaDex refresh token".into(),
@@ -807,6 +840,7 @@ pub(super) fn prune_preserved_secrets<'a>(preserved: &mut HashMap<String, String
                 for (field, val) in [
                     ("webdav_pass", d.prefs.webdav_pass.as_str()),
                     ("cbz_password", d.prefs.cbz_password.as_str()),
+                    ("cbz_archive_passwords", if d.prefs.cbz_archive_passwords.is_empty() { "" } else { "set" }),
                     ("gdrive_token", d.prefs.gdrive_token.as_str()),
                     ("self_hosted_key", d.prefs.self_hosted_key.as_str()),
                     ("mangadex_refresh_token", d.prefs.mangadex_refresh_token.as_str()),

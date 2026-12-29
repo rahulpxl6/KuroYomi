@@ -1285,6 +1285,10 @@ fn first_page_with_id(series: &Path, chapter: &str, pw: &str) -> Option<(Vec<u8>
         .map(|e| e.path())
         .find(|p| p.is_file() && is_archive(p) && p.file_stem().is_some_and(|s| s == chapter))?;
     let meta = std::fs::metadata(crate::fs_util::long_path(&archive)).ok()?;
+    let eff_pw = {
+        let arc_pw = crate::downloads::archive_password_for(&archive);
+        if arc_pw.is_empty() { pw.to_owned() } else { arc_pw }
+    };
     let fp = archive_fingerprint(&archive, meta.len())?;
     let id = cover_id(&format!("page:{}:{fp}", archive.display()));
     if let Some(cached) = CACHE_DIR.get().map(|d| thumb_path_in(d, id))
@@ -1292,7 +1296,7 @@ fn first_page_with_id(series: &Path, chapter: &str, pw: &str) -> Option<(Vec<u8>
     {
         return Some((bytes, Some(id), true));
     }
-    read_archive_first_page(&archive, pw).map(|bytes| (bytes, Some(id), false))
+    read_archive_first_page(&archive, &eff_pw).map(|bytes| (bytes, Some(id), false))
 }
 
 fn read_archive_first_page(archive: &Path, pw: &str) -> Option<Vec<u8>> {

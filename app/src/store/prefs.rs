@@ -494,6 +494,12 @@ pub struct Prefs {
     pub download_skip_queue_retry: bool,
     #[serde(default)]
     pub download_group_by_source: bool,
+    /// Max distinct sources downloading at once (0 = no extra limit, 1..=10).
+    #[serde(default)]
+    pub download_sources_limit: u32,
+    /// Optional delay in ms between page downloads (0 = off).
+    #[serde(default)]
+    pub download_delay_ms: u32,
     /// Opt-in: delete downloaded files after a library removal commits past the undo window.
     #[serde(default)]
     pub auto_delete_on_remove: bool,
@@ -515,6 +521,9 @@ pub struct Prefs {
     /// Optional AES-256 password for newly packed and opened CBZ archives (DPAPI-encrypted in DB).
     #[serde(default)]
     pub cbz_password: String,
+    /// Per-archive remembered passwords keyed by normalized archive path (DPAPI-encrypted JSON in DB).
+    #[serde(default)]
+    pub cbz_archive_passwords: std::collections::BTreeMap<String, String>,
     /// Optional Google Drive OAuth Bearer token (DPAPI-encrypted in DB).
     #[serde(default)]
     pub gdrive_token: String,
@@ -599,6 +608,7 @@ impl Prefs {
         p.gdrive_token.clear();
         p.self_hosted_key.clear();
         p.cbz_password.clear();
+        p.cbz_archive_passwords.clear();
         p.mangadex_refresh_token.clear();
         p.mangadex_access_token.clear();
         p.mangadex_token_expires_at = 0;
@@ -886,6 +896,9 @@ impl Store {
             &self.data.prefs.custom_user_agent,
         );
         crate::downloads::set_cbz_password(&self.data.prefs.cbz_password);
+        crate::downloads::set_archive_passwords(&self.data.prefs.cbz_archive_passwords);
+        crate::downloads::set_sources_limit(self.data.prefs.download_sources_limit);
+        crate::downloads::set_page_delay_ms(self.data.prefs.download_delay_ms);
         crate::downloads::set_data_saver(self.data.prefs.data_saver, self.data.prefs.data_saver_quality);
         crate::diag::set_level(&self.data.prefs.log_level);
         crate::app_icon::configure(
