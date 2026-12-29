@@ -146,7 +146,21 @@ pub fn is_newer_version(candidate: &str, have: &str) -> bool {
             }
             (v, pre)
         } else {
-            (vec![], Some(vec![no_build.to_ascii_lowercase()]))
+            let parts: Vec<&str> = core.split('.').collect();
+            let prefix_len = parts.iter().take_while(|seg| seg.parse::<u64>().is_ok()).count();
+            if prefix_len > 0 {
+                let mut v: Vec<u64> = parts[..prefix_len].iter().filter_map(|seg| seg.parse::<u64>().ok()).collect();
+                while v.len() > 1 && v.last() == Some(&0) {
+                    v.pop();
+                }
+                let mut trail: Vec<String> = parts[prefix_len..].iter().map(|s| s.to_ascii_lowercase()).collect();
+                if let Some(p) = pre {
+                    trail.extend(p);
+                }
+                (v, Some(trail))
+            } else {
+                (vec![], Some(vec![no_build.to_ascii_lowercase()]))
+            }
         }
     };
     let (cc, cp) = split_ver(&cand_n);
@@ -225,7 +239,7 @@ pub fn site_of(name: &str) -> String {
                         && digits.parse::<u32>().is_ok_and(|n| (2..=999).contains(&n))
                 }) =>
         {
-            base.to_string()
+            base.trim_end().to_string()
         }
         _ => name.to_string(),
     }
@@ -277,7 +291,7 @@ fn parse_url_scheme(raw: &str) -> Option<(&'static str, &str)> {
     Some((scheme, url))
 }
 
-fn is_http_url(raw: &str) -> bool {
+pub(crate) fn is_http_url(raw: &str) -> bool {
     parse_url_scheme(raw).is_some()
 }
 
@@ -761,7 +775,7 @@ pub fn install_local(local: &Local, icon: &str, data_dir: &Path) -> Result<PathB
         write_jar(&jar, &bytes)?;
         wrote_new = true;
     }
-    let finished = match finish(&local.pkg, &jar, &local.key, "local", data_dir) {
+    let finished = match finish_with_icon(&local.pkg, &jar, &local.key, "local", Some(icon.trim()), data_dir) {
         Ok(p) => p,
         Err(e) => {
             if wrote_new {
@@ -770,11 +784,6 @@ pub fn install_local(local: &Local, icon: &str, data_dir: &Path) -> Result<PathB
             return Err(e);
         }
     };
-    let icon_file = jar.with_extension("icon");
-    let _ = std::fs::remove_file(crate::fs_util::long_path(&icon_file));
-    if !icon.trim().is_empty() {
-        crate::fs_util::atomic_write(&icon_file, icon.trim()).map_err(|e| e.to_string())?;
-    }
     Ok(finished)
 }
 
@@ -838,26 +847,77 @@ fn write_jar(jar: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 fn finish(pkg: &str, jar: &Path, key: &str, repo_url: &str, data_dir: &Path) -> Result<PathBuf, String> {
+    finish_with_icon(pkg, jar, key, repo_url, None, data_dir)
+}
+
+fn finish_with_icon(
+    pkg: &str,
+    jar: &Path,
+    key: &str,
+    repo_url: &str,
+    icon: Option<&str>,
+    data_dir: &Path,
+) -> Result<PathBuf, String> {
     let repo_file = jar.with_extension("repo");
     let repo_lp = crate::fs_util::long_path(&repo_file);
+    let key_file = jar.with_extension("key");
+    let key_lp = crate::fs_util::long_path(&key_file);
+    let icon_file = jar.with_extension("icon");
+    let icon_lp = crate::fs_util::long_path(&icon_file);
+    let rem_lp = crate::fs_util::long_path(&jar.with_extension("removed"));
+
     let prev_repo = std::fs::read(&repo_lp).ok();
+    let prev_key = std::fs::read(&key_lp).ok();
+    let prev_icon = std::fs::read(&icon_lp).ok();
+    let restore = |file: &Path, lp: &Path, prev: Option<&Vec<u8>>| match prev {
+        Some(old) => {
+            let _ = crate::fs_util::atomic_write(file, old);
+        }
+        None => {
+            let _ = std::fs::remove_file(lp);
+        }
+    };
+
     if !repo_url.trim().is_empty() {
         crate::fs_util::atomic_write(&repo_file, repo_url.trim()).map_err(|e| e.to_string())?;
     }
-    if let Err(e) = crate::fs_util::atomic_write(&jar.with_extension("key"), key) {
+    if let Err(e) = crate::fs_util::atomic_write(&key_file, key) {
         if !repo_url.trim().is_empty() {
-            match prev_repo {
-                Some(old) => {
-                    let _ = crate::fs_util::atomic_write(&repo_file, old);
-                }
-                None => {
-                    let _ = std::fs::remove_file(&repo_lp);
-                }
-            }
+            restore(&repo_file, &repo_lp, prev_repo.as_ref());
         }
         return Err(e.to_string());
     }
-    let _ = std::fs::remove_file(crate::fs_util::long_path(&jar.with_extension("removed")));
+    if let Some(icon_val) = icon {
+        let icon_res = if icon_val.is_empty() {
+            if icon_lp.exists() {
+                std::fs::remove_file(&icon_lp)
+            } else {
+                Ok(())
+            }
+        } else {
+            crate::fs_util::atomic_write(&icon_file, icon_val)
+        };
+        if let Err(e) = icon_res {
+            if !repo_url.trim().is_empty() {
+                restore(&repo_file, &repo_lp, prev_repo.as_ref());
+            }
+            restore(&key_file, &key_lp, prev_key.as_ref());
+            restore(&icon_file, &icon_lp, prev_icon.as_ref());
+            return Err(e.to_string());
+        }
+    }
+    if rem_lp.exists()
+        && let Err(e) = std::fs::remove_file(&rem_lp)
+    {
+        if !repo_url.trim().is_empty() {
+            restore(&repo_file, &repo_lp, prev_repo.as_ref());
+        }
+        restore(&key_file, &key_lp, prev_key.as_ref());
+        if icon.is_some() {
+            restore(&icon_file, &icon_lp, prev_icon.as_ref());
+        }
+        return Err(format!("Could not clear pending removal marker: {e}"));
+    }
     for (p, other) in installed(data_dir) {
         if p == pkg && other != jar {
             remove(&other);
@@ -924,6 +984,7 @@ fn sweep_temp_files(data_dir: &Path, only_pkg: Option<&str>) {
         if !is_tmp {
             continue;
         }
+        // Hashed >240-byte `.kuroyomi.<hex>...` temps are swept during startup `sweep()`.
         let matches = match only_pkg {
             None => true,
             Some(pkg) => name.starts_with(&format!(".{pkg}-")),
@@ -1102,6 +1163,8 @@ mod tests {
         assert!(!is_newer_version("1.4.2.2", "1.4.2.10"));
         assert!(is_newer_version("1.4.2-alpha_10", "1.4.2-alpha_2"));
         assert!(!is_newer_version("1.4.2-alpha_2", "1.4.2-alpha_10"));
+        assert!(!is_newer_version("1.4.2.alpha", "1.4.2"));
+        assert!(is_newer_version("1.4.2", "1.4.2.alpha"));
         assert!(is_newer_version("1.4.2", "1.4.2-beta"));
         assert!(is_newer_version("1.4.2-Beta", "1.4.2-alpha"));
         assert!(!is_newer_version("1.4.2_beta", "1.4.2"));
@@ -1247,6 +1310,7 @@ mod tests {
         assert_eq!(site_of("Foo (0)"), "Foo (0)");
         assert_eq!(site_of("Foo (00)"), "Foo (00)");
         assert_eq!(site_of("Foo (2) "), "Foo");
+        assert_eq!(site_of("Foo  (2)"), "Foo");
     }
 
     #[test]

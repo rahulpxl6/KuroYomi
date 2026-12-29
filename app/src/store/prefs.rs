@@ -625,6 +625,7 @@ impl Prefs {
         p.local_dir.clear();
         p.discord_client_id.clear();
         p.trusted_extensions.clear();
+        p.dismissed_ext_update.clear();
         p.library_options.recent_sources.clear();
         p.library_options.recent_global_searches.clear();
         p.library_options.merged_sources.clear();
@@ -752,14 +753,14 @@ impl Store {
     }
 
     pub fn add_repo(&mut self, repo: crate::extensions::Repo, cx: &mut Context<Self>) {
-        self.data.repos.retain(|r| r.url != repo.url);
+        self.data.repos.retain(|r| !crate::extensions::same_repo_url(&r.url, &repo.url));
         self.data.repos.push(repo);
         self.save_meta(cx);
         cx.notify();
     }
 
     pub fn remove_repo(&mut self, url: &str, cx: &mut Context<Self>) {
-        self.data.repos.retain(|r| r.url != url);
+        self.data.repos.retain(|r| !crate::extensions::same_repo_url(&r.url, url));
         self.save_meta(cx);
         cx.notify();
     }

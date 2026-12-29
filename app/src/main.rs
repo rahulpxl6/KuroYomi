@@ -1800,10 +1800,37 @@ impl Root {
         .detach();
     }
 
+    fn bottom_right_flags(&self, cx: &App) -> (bool, bool, bool) {
+        let on_extensions = self.tab == Tab::Browse && self.browse_sub == BrowseSub::Extensions && !self.browse_in_source;
+        let checking_app = self.checking(cx);
+        let app_banner = !checking_app && update::pending(self.store.read(cx)).is_some();
+        let lib_checking = !self.locked
+            && self.reader.is_none()
+            && !matches!(self.tab, Tab::Library | Tab::Updates)
+            && self.library.read(cx).checking().is_some();
+        let prefs = self.store.read(cx).prefs();
+        let ext_banner = if self.locked || self.reader.is_some() || on_extensions || prefs.ext_update_banner_off || checking_app {
+            false
+        } else {
+            let (ext_updates, sig) = self.registry.read(cx).visible_update_summary(self.store.read(cx));
+            ext_updates > 0 && !sig.is_empty() && sig != prefs.dismissed_ext_update
+        };
+        (app_banner, lib_checking, ext_banner)
+    }
+
     fn render_toast(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let (note, is_err, seq) = self.toast.clone()?;
-        let checking = !self.locked && self.reader.is_none() && self.library.read(cx).checking().is_some();
-        let bottom_px = if checking { 76. } else { 20. };
+        let (app_banner, lib_checking, ext_banner) = self.bottom_right_flags(cx);
+        let mut bottom_px = 20.;
+        if app_banner {
+            bottom_px += 52.;
+        }
+        if lib_checking {
+            bottom_px += 60.;
+        }
+        if ext_banner {
+            bottom_px += 48.;
+        }
         let tone = if is_err { ui::ToastTone::Error } else { ui::ToastTone::Neutral };
         let dismiss = ui::action_button_compact("app-toast-dismiss", "Dismiss", ui::ButtonTone::Secondary)
             .h(u(24.))
@@ -2529,14 +2556,20 @@ impl Root {
                         None
                     } else {
                         let (ext_updates, sig) = self.registry.read(cx).visible_update_summary(self.store.read(cx));
-                        let app_update_visible = update::pending(self.store.read(cx)).is_some();
+                        let (app_banner, lib_checking, _) = self.bottom_right_flags(cx);
+                        let mut bottom = 24.;
+                        if app_banner {
+                            bottom += 48.;
+                        }
+                        if lib_checking {
+                            bottom += 60.;
+                        }
                         (ext_updates > 0 && !sig.is_empty() && sig != prefs.dismissed_ext_update)
-                            .then_some((ext_updates, sig, app_update_visible))
+                            .then_some((ext_updates, sig, bottom))
                     }
                 },
-                |d, (count, sig, stack_above)| {
+                |d, (count, sig, bottom)| {
                     let d_spec = design::resolved();
-                    let bottom = if stack_above { 72. } else { 24. };
                     let label = if count == 1 {
                         "1 extension update available".to_string()
                     } else {
@@ -2551,6 +2584,7 @@ impl Root {
                                 .absolute()
                                 .bottom(u(bottom))
                                 .right(u(24.))
+                                .max_w(u(420.))
                                 .h(u(40.))
                                 .pl(u(16.))
                                 .pr(u(5.))
@@ -2564,8 +2598,8 @@ impl Root {
                         )
                         .text_size(u(13.))
                         .text_color(rgb(theme::muted()))
-                        .child(div().size(u(8.)).rounded(u(d_spec.radii.pill)).bg(rgb(theme::accent())))
-                        .child(div().font_weight(FontWeight::MEDIUM).text_color(rgb(theme::text())).child(label))
+                        .child(div().flex_none().size(u(8.)).rounded(u(d_spec.radii.pill)).bg(rgb(theme::accent())))
+                        .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).text_color(rgb(theme::text())).child(label))
                         .child(
                             div()
                                 .id("ext-update-view")
@@ -2644,13 +2678,15 @@ impl Root {
                     .flatten(),
                 |d, (done, total)| {
                 let pct = if total > 0 { (done as f32 / total as f32).clamp(0., 1.) } else { 0. };
+                let (app_banner, _, _) = self.bottom_right_flags(cx);
+                let pill_bottom = if app_banner { 72. } else { 20. };
                 let d_spec = design::resolved();
                 d.child(ui::apply_overlay_rim_stateful(
                     div()
                         .id("global-update-pill")
                         .absolute()
                         .right(u(20.))
-                        .bottom(u(20.))
+                        .bottom(u(pill_bottom))
                         .min_w(u(216.))
                         .px(u(12.))
                         .py(u(9.))

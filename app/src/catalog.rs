@@ -117,7 +117,20 @@ fn repo_tag(repos: &[extensions::Repo], repo_url: &str, key: &str) -> Option<Str
     };
     let raw = r.name.trim();
     let slug = if !raw.is_empty() {
-        raw.split_whitespace().next().unwrap_or(raw).to_lowercase()
+        let first = raw.split_whitespace().next().unwrap_or(raw).to_lowercase();
+        let colliding = repos
+            .iter()
+            .filter(|o| {
+                !extensions::same_repo_url(&o.url, &r.url)
+                    && o.name.split_whitespace().next().is_some_and(|w| w.eq_ignore_ascii_case(&first))
+            })
+            .count()
+            > 0;
+        if colliding {
+            raw.to_lowercase().replace(' ', "-")
+        } else {
+            first
+        }
     } else {
         r.url
             .split("://")
@@ -135,8 +148,8 @@ fn ext_row_height_estimate(variant: Variant) -> f32 {
     match variant {
         Variant::C => 39.,
         Variant::D => 46.,
-        Variant::A => 72.,
-        Variant::B => 112.,
+        Variant::A => 96.,
+        Variant::B => 128.,
         Variant::Current => 118.,
     }
 }
@@ -192,16 +205,38 @@ fn pkg_nsfw_flags(reg: &Registry, store: &Store, e: &Ext) -> (bool, bool) {
     (nsfw, mixed)
 }
 
-fn primary_source_for_ext(reg: &Registry, store: &Store, e: &Ext) -> Option<String> {
+fn primary_source_for_ext(reg: &Registry, store: &Store, e: &Ext, preferred_lang: Option<&str>) -> Option<String> {
     let enabled = reg.enabled_languages(&e.pkg, store);
     let matches_site = |s: &crate::registry::SourceInfo| {
-        s.pkg == e.pkg && e.site.as_deref().is_none_or(|n| extensions::site_of(&s.name) == n)
+        s.pkg == e.pkg
+            && e.site.as_deref().is_none_or(|n| extensions::site_of(&s.name) == n)
+            && !store.hides(crate::store::Area::Sources, &s.id)
     };
-    reg.sources
-        .iter()
-        .find(|s| matches_site(s) && enabled.iter().any(|l| l == &s.lang))
-        .or_else(|| reg.sources.iter().find(|s| matches_site(s)))
-        .map(|s| s.id.clone())
+    let mut cands: Vec<&crate::registry::SourceInfo> = reg.sources.iter().filter(|s| matches_site(s)).collect();
+    cands.sort_by(|a, b| {
+        let a_pref = preferred_lang.is_some_and(|l| a.lang.eq_ignore_ascii_case(l));
+        let b_pref = preferred_lang.is_some_and(|l| b.lang.eq_ignore_ascii_case(l));
+        let a_en = enabled.iter().any(|l| l == &a.lang);
+        let b_en = enabled.iter().any(|l| l == &b.lang);
+        b_pref
+            .cmp(&a_pref)
+            .then_with(|| b_en.cmp(&a_en))
+            .then_with(|| crate::registry::lang_sort_key(&a.lang).cmp(&crate::registry::lang_sort_key(&b.lang)))
+    });
+    cands.first().map(|s| s.id.clone())
+}
+
+fn prune_source_prefs(prefs: &mut crate::store::Prefs, removed_ids: &[String]) {
+    if removed_ids.is_empty() {
+        return;
+    }
+    let is_removed = |id: &String| removed_ids.iter().any(|r| r == id);
+    prefs.source_order.retain(|id| !is_removed(id));
+    prefs.paused_sources.retain(|id| !is_removed(id));
+    prefs.library_options.recent_sources.retain(|id| !is_removed(id));
+    for ids in prefs.library_options.source_categories.values_mut() {
+        ids.retain(|id| !is_removed(id));
+    }
 }
 
 fn row_key(e: &Ext) -> String {
@@ -242,7 +277,7 @@ impl Catalog {
             i
         });
         let icon_input = cx.new(|cx| {
-            let mut i = TextInput::new("Icon address or file (optional)", cx);
+            let mut i = TextInput::new("Icon URL (https://…, optional)", cx);
             i.icon = false;
             i
         });
@@ -269,6 +304,7 @@ impl Catalog {
                 let q = search.read(cx).text.trim().to_lowercase();
                 if q != this.search_query {
                     this.search_query = q;
+                    this.clear_confirm();
                     cx.notify();
                 }
             }),
@@ -401,13 +437,17 @@ impl Catalog {
 
     fn install_local(&mut self, cx: &mut Context<Self>) {
         let jars = std::mem::take(&mut self.local);
-        let icon = self.icon_input.update(cx, |i, cx| {
-            let t = i.text.clone();
+        let icon_raw = self.icon_input.update(cx, |i, cx| {
+            let t = i.text.trim().to_string();
             i.clear(cx);
             t
         });
-        // One icon can't fit several extensions
-        let icon = if jars.len() == 1 { icon } else { String::new() };
+        // Keep `Fetch::Icon` strictly HTTP(S); reject local paths silently to avoid shadows/LFI.
+        let icon = if jars.len() == 1 && extensions::is_http_url(&icon_raw) {
+            icon_raw
+        } else {
+            String::new()
+        };
         let store = self.store.clone();
         for local in jars {
             self.registry
@@ -501,10 +541,7 @@ impl Catalog {
                         )
                         .child(
                             crate::ui::action_button_compact("local-close", "Close", crate::ui::ButtonTone::Secondary)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.local.clear();
-                                    cx.notify();
-                                })),
+                                .on_click(cx.listener(|this, _, _, cx| this.close_local_drawer(cx))),
                         ),
                 )
                 .child(
@@ -551,10 +588,7 @@ impl Catalog {
                                         "Cancel",
                                         crate::ui::ButtonTone::Secondary,
                                     )
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.local.clear();
-                                        cx.notify();
-                                    })),
+                                    .on_click(cx.listener(|this, _, _, cx| this.close_local_drawer(cx))),
                                 ),
                         ),
                 )
@@ -788,10 +822,19 @@ impl Catalog {
                                 }
                                 this.clear_confirm();
                                 let target = pkg_un.clone();
+                                let removed_ids: Vec<String> = this
+                                    .registry
+                                    .read(cx)
+                                    .sources
+                                    .iter()
+                                    .filter(|s| s.pkg == target)
+                                    .map(|s| s.id.clone())
+                                    .collect();
                                 this.store.update(cx, |s, cx| {
                                     s.edit_prefs(cx, |p| {
                                         p.trusted_extensions.retain(|x| x != &target);
                                         p.pinned.retain(|x| x != &target);
+                                        prune_source_prefs(p, &removed_ids);
                                     })
                                 });
                                 this.registry.update(cx, |r, cx| r.uninstall(&target, cx));
@@ -908,14 +951,19 @@ impl Catalog {
         cx.notify();
     }
 
+    fn close_local_drawer(&mut self, cx: &mut Context<Self>) {
+        self.local.clear();
+        self.icon_input.update(cx, |i, cx| i.clear(cx));
+        cx.notify();
+    }
+
     pub fn close_overlay(&mut self, cx: &mut Context<Self>) -> bool {
         if let Some((view, _)) = &self.settings {
             view.update(cx, |v, cx| v.close_with_flush(cx));
             return true;
         }
         if !self.local.is_empty() {
-            self.local.clear();
-            cx.notify();
+            self.close_local_drawer(cx);
             return true;
         }
         false
@@ -981,25 +1029,51 @@ impl Catalog {
             let mut on = self.store.read(cx).sites(&e.pkg).cloned().unwrap_or_else(|| e.sites.clone());
             on.retain(|s| s != site);
             if !on.is_empty() {
-                self.store.update(cx, |s, cx| s.set_sites(&e.pkg, on, cx));
+                let removed_ids: Vec<String> = self
+                    .registry
+                    .read(cx)
+                    .sources
+                    .iter()
+                    .filter(|s| s.pkg == e.pkg && extensions::site_of(&s.name) == *site)
+                    .map(|s| s.id.clone())
+                    .collect();
+                self.store.update(cx, |s, cx| {
+                    s.set_sites(&e.pkg, on, cx);
+                    s.edit_prefs(cx, |p| prune_source_prefs(p, &removed_ids));
+                });
                 return;
             }
         }
         let pkg = e.pkg.clone();
+        let removed_ids: Vec<String> = self
+            .registry
+            .read(cx)
+            .sources
+            .iter()
+            .filter(|s| s.pkg == pkg)
+            .map(|s| s.id.clone())
+            .collect();
         self.store.update(cx, |s, cx| {
             s.edit_prefs(cx, |p| {
                 p.pinned.retain(|x| x != &pkg);
                 p.trusted_extensions.retain(|x| x != &pkg);
+                prune_source_prefs(p, &removed_ids);
             });
         });
         self.registry.update(cx, |r, cx| r.uninstall(&pkg, cx));
     }
 
     fn icon(&mut self, e: &Ext, size: f32, cx: &mut Context<Self>) -> AnyElement {
-        let url = Some(e.icon_url.as_str()).filter(|u| !u.is_empty());
+        let resolved = self
+            .registry
+            .read(cx)
+            .icon_url(&e.pkg)
+            .filter(|u| extensions::is_http_url(u))
+            .map(str::to_string)
+            .or_else(|| (!e.icon_url.is_empty() && extensions::is_http_url(&e.icon_url)).then(|| e.icon_url.clone()));
         let image = self
             .icons
-            .get(&self.cache, Some(Fetch::Icon), url, |c: &mut Catalog| &mut c.icons, cx);
+            .get(&self.cache, Some(Fetch::Icon), resolved.as_deref(), |c: &mut Catalog| &mut c.icons, cx);
         div()
             .size(u(size))
             .flex_none()
@@ -1114,7 +1188,7 @@ impl Catalog {
             let busy = registry.busy.contains(&e.pkg);
             let trusted = crate::registry::is_source_trusted(registry, store, &e.pkg);
             let has_sources = registry.sources.iter().any(|s| s.pkg == e.pkg);
-            let primary_source = primary_source_for_ext(registry, store, &e);
+            let primary_source = primary_source_for_ext(registry, store, &e, self.lang.as_deref());
             let (nsfw_flag, mixed_flag) = pkg_nsfw_flags(registry, store, &e);
             (
                 multi,
@@ -1150,12 +1224,16 @@ impl Catalog {
         } else {
             format_langs(&e.langs)
         };
-        let first_lang_filter = (!multi).then(|| e.langs.first().cloned()).flatten();
-        let meta = match (&store_tag, lang_display.is_empty()) {
-            (Some(t), false) => format!("{lang_display} · {ver_text} {t}"),
-            (Some(t), true) => format!("{ver_text} {t}"),
-            (None, false) => format!("{lang_display} · {ver_text}"),
-            (None, true) => ver_text.clone(),
+        let first_lang_filter = (!multi && e.langs.len() == 1 && e.langs[0] != "all")
+            .then(|| e.langs[0].clone());
+        let meta_tail = match &store_tag {
+            Some(t) => format!("{ver_text} {t}"),
+            None => ver_text.clone(),
+        };
+        let meta = if lang_display.is_empty() {
+            meta_tail.clone()
+        } else {
+            format!("{lang_display} · {meta_tail}")
         };
 
         let update = has_update.then(|| {
@@ -1278,29 +1356,69 @@ impl Catalog {
                     .child(e.name.clone());
                 let meta_el = {
                     let meta_tip: SharedString = meta.clone().into();
+                    let lang_tip = first_lang_filter
+                        .as_ref()
+                        .map(|lc| SharedString::from(format!("Filter by {}", crate::registry::lang_label(lc))));
                     let l_click = first_lang_filter.clone();
                     div()
                         .id(SharedString::from(format!("{id_prefix}-meta")))
                         .flex_shrink(1.)
                         .min_w_0()
                         .max_w(u(220.))
-                        .truncate()
+                        .overflow_hidden()
+                        .flex()
+                        .items_center()
+                        .gap(u(4.))
                         .font_family(crate::fonts::mono())
                         .text_size(u(11.))
                         .text_color(rgb(if has_update { theme::body() } else { theme::faint() }))
-                        .when(l_click.is_some(), |d| d.cursor_pointer().hover(|s| s.text_color(rgb(theme::accent_text()))))
-                        .tooltip(move |_, cx| cx.new(|_| crate::Tip(meta_tip.clone())).into())
                         .when_some(l_click, |d, lc| {
-                            d.on_click(cx.listener(move |this, _, _, cx| {
-                                this.lang = if this.lang.as_deref() == Some(lc.as_str()) {
-                                    None
-                                } else {
-                                    Some(lc.clone())
-                                };
-                                cx.notify();
-                            }))
+                            let tip = lang_tip.unwrap_or_else(|| meta_tip.clone());
+                            d.child(
+                                div()
+                                    .id(SharedString::from(format!("{id_prefix}-lang")))
+                                    .flex_none()
+                                    .cursor_pointer()
+                                    .hover(|s| s.text_color(rgb(theme::accent_text())))
+                                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.clear_confirm();
+                                        this.lang = if this.lang.as_deref() == Some(lc.as_str()) {
+                                            None
+                                        } else {
+                                            Some(lc.clone())
+                                        };
+                                        cx.notify();
+                                    }))
+                                    .child(lang_display.clone()),
+                            )
                         })
-                        .child(if variant == Variant::C { lang_display.clone() } else { meta })
+                        .when(first_lang_filter.is_some() && variant != Variant::C, |d| {
+                            d.child(div().flex_none().child("·")).child(
+                                div()
+                                    .id(SharedString::from(format!("{id_prefix}-meta-tail")))
+                                    .min_w_0()
+                                    .truncate()
+                                    .tooltip({
+                                        let tip = meta_tip.clone();
+                                        move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into()
+                                    })
+                                    .child(meta_tail.clone()),
+                            )
+                        })
+                        .when(first_lang_filter.is_none(), |d| {
+                            d.child(
+                                div()
+                                    .id(SharedString::from(format!("{id_prefix}-meta-all")))
+                                    .min_w_0()
+                                    .truncate()
+                                    .tooltip({
+                                        let tip = meta_tip.clone();
+                                        move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into()
+                                    })
+                                    .child(if variant == Variant::C { lang_display.clone() } else { meta.clone() }),
+                            )
+                        })
                 };
                 crate::ui::extension_row_shell(has_update, &r)
                     .w(u(self.card_w))
@@ -1317,20 +1435,22 @@ impl Catalog {
                         div()
                             .w_full()
                             .min_w_0()
-                            .overflow_hidden()
                             .flex()
+                            .flex_wrap()
                             .items_center()
-                            .gap(u(8.))
-                            .child(icon)
-                            .child(dot_el)
+                            .justify_between()
+                            .gap_x(u(8.))
+                            .gap_y(u(4.))
                             .child(
                                 div()
                                     .flex_1()
-                                    .min_w_0()
+                                    .min_w(u(140.))
                                     .overflow_hidden()
                                     .flex()
                                     .items_center()
                                     .gap(u(6.))
+                                    .child(icon)
+                                    .child(dot_el)
                                     .child(name_el)
                                     .when(show_pills && trusted, |d| {
                                         d.child(crate::ui::status_pill("Trusted", crate::ui::StatusTone::Ok))
@@ -1343,16 +1463,19 @@ impl Catalog {
                                     })
                                     .when(show_pills, |d| d.children(health_pill_el)),
                             )
-                            .child(meta_el)
-                            .child(pin)
                             .child(
                                 div()
                                     .flex_none()
+                                    .max_w_full()
                                     .flex()
+                                    .flex_wrap()
                                     .items_center()
+                                    .justify_end()
                                     .gap(u(4.))
+                                    .child(meta_el)
+                                    .child(pin)
                                     .children(update)
-                                    .when(variant == Variant::D, |d| d.children(test_btn))
+                                    .children(test_btn)
                                     .children(browse_btn)
                                     .children(settings)
                                     .child(remove),
@@ -1455,19 +1578,32 @@ impl Catalog {
                             .tooltip(move |_, cx| cx.new(|_| crate::Tip(err_tip.clone())).into())
                             .child(err)
                     }))
-                    .child(
+                    .child({
+                        let (browse_inline, browse_full) = if variant == Variant::B {
+                            (None, browse_btn)
+                        } else {
+                            (browse_btn, None)
+                        };
                         div()
+                            .w_full()
                             .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .justify_end()
+                            .flex_col()
                             .gap(u(6.))
-                            .children(update)
-                            .children(test_btn)
-                            .children(browse_btn.map(|b| if variant == Variant::B { b.flex_1() } else { b }))
-                            .children(settings)
-                            .child(remove),
-                    )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .justify_end()
+                                    .gap(u(6.))
+                                    .children(update)
+                                    .children(test_btn)
+                                    .children(browse_inline)
+                                    .children(settings)
+                                    .child(remove),
+                            )
+                            .children(browse_full.map(|b| b.w_full()))
+                    })
                     .into_any_element()
             }
         }
@@ -1508,18 +1644,24 @@ impl Catalog {
                 .on_click(cx.listener(move |this, _, _, cx| this.add(&ext, cx)))
         };
         let lang_display = format_langs(&e.langs);
-        let first_lang_filter = e.langs.first().cloned();
-        let base = if lang_display.is_empty() {
-            format!("v{}", e.version)
-        } else {
-            format!("{lang_display} · v{}", e.version)
+        let first_lang_filter = (e.langs.len() == 1 && e.langs[0] != "all").then(|| e.langs[0].clone());
+        let label_tail = match repo_tag(self.store.read(cx).repos(), &e.repo_url, &e.key) {
+            Some(t) => format!("v{} {t}", e.version),
+            None => format!("v{}", e.version),
         };
-        let label = match repo_tag(self.store.read(cx).repos(), &e.repo_url, &e.key) {
-            Some(t) => format!("{base} {t}"),
-            None => base,
+        let label = if lang_display.is_empty() {
+            label_tail.clone()
+        } else {
+            format!("{lang_display} · {label_tail}")
         };
         let name_tip: SharedString = e.name.clone().into();
         let label_tip: SharedString = label.clone().into();
+        let row_solid = r.edge_style == crate::design::EdgeStyle::SolidFill;
+        let row_hover_border = if r.edge_style == crate::design::EdgeStyle::PureWash {
+            rgb(theme::line())
+        } else {
+            theme::rim_strong()
+        };
 
         if variant == Variant::B {
             return crate::ui::extension_row_shell(false, &r)
@@ -1528,6 +1670,7 @@ impl Catalog {
                 .flex()
                 .flex_col()
                 .gap(u(10.))
+                .when(!row_solid, |d| d.hover(move |s| s.border_color(row_hover_border)))
                 .child(
                     div()
                         .flex()
@@ -1544,6 +1687,7 @@ impl Catalog {
                                 .child(
                                     div()
                                         .flex()
+                                        .flex_wrap()
                                         .items_center()
                                         .gap(u(6.))
                                         .child(
@@ -1561,25 +1705,49 @@ impl Catalog {
                                 )
                                 .child({
                                     let l_click = first_lang_filter.clone();
+                                    let lang_tip = l_click.as_ref().map(|lc| SharedString::from(format!("Filter by {}", crate::registry::lang_label(lc))));
                                     div()
                                         .id(SharedString::from(format!("avail-meta-{ak}")))
-                                        .truncate()
+                                        .overflow_hidden()
+                                        .flex()
+                                        .items_center()
+                                        .gap(u(4.))
                                         .font_family(crate::fonts::mono())
                                         .text_size(u(11.))
                                         .text_color(rgb(theme::faint()))
-                                        .when(l_click.is_some(), |d| d.cursor_pointer().hover(|s| s.text_color(rgb(theme::accent_text()))))
-                                        .tooltip(move |_, cx| cx.new(|_| crate::Tip(label_tip.clone())).into())
                                         .when_some(l_click, |d, lc| {
-                                            d.on_click(cx.listener(move |this, _, _, cx| {
-                                                this.lang = if this.lang.as_deref() == Some(lc.as_str()) {
-                                                    None
-                                                } else {
-                                                    Some(lc.clone())
-                                                };
-                                                cx.notify();
-                                            }))
+                                            let tip = lang_tip.unwrap_or_else(|| label_tip.clone());
+                                            d.child(
+                                                div()
+                                                    .id(SharedString::from(format!("avail-lang-{ak}")))
+                                                    .flex_none()
+                                                    .cursor_pointer()
+                                                    .hover(|s| s.text_color(rgb(theme::accent_text())))
+                                                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into())
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.clear_confirm();
+                                                        this.lang = if this.lang.as_deref() == Some(lc.as_str()) {
+                                                            None
+                                                        } else {
+                                                            Some(lc.clone())
+                                                        };
+                                                        cx.notify();
+                                                    }))
+                                                    .child(lang_display.clone()),
+                                            )
+                                            .child(div().flex_none().child("·"))
+                                            .child(div().min_w_0().truncate().child(label_tail.clone()))
                                         })
-                                        .child(label)
+                                        .when(first_lang_filter.is_none(), |d| {
+                                            d.child(
+                                                div()
+                                                    .id(SharedString::from(format!("avail-meta-all-{ak}")))
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(label_tip.clone())).into())
+                                                    .child(label.clone()),
+                                            )
+                                        })
                                 }),
                         ),
                 )
@@ -1631,37 +1799,72 @@ impl Catalog {
                             .when(variant != Variant::C && variant != Variant::Current && trusted, |d| {
                                 d.child(crate::ui::status_pill("Trusted", crate::ui::StatusTone::Ok))
                             })
-                            .when(variant != Variant::C && e.nsfw, |d| {
+                            .when(variant != Variant::C && variant != Variant::Current && e.nsfw, |d| {
                                 d.child(crate::ui::status_pill("18+", crate::ui::StatusTone::Danger))
                             })
-                            .when(variant != Variant::C && !e.nsfw && e.mixed, |d| {
+                            .when(variant != Variant::C && variant != Variant::Current && !e.nsfw && e.mixed, |d| {
                                 d.child(crate::ui::status_pill("Mixed", crate::ui::StatusTone::Warn))
                             }),
                     )
                     .child({
                         let l_click = first_lang_filter.clone();
+                        let lang_tip = l_click.as_ref().map(|lc| SharedString::from(format!("Filter by {}", crate::registry::lang_label(lc))));
                         div()
                             .id(SharedString::from(format!("avail-meta-{ak}")))
                             .flex_shrink(1.)
                             .min_w_0()
                             .max_w(u(if matches!(variant, Variant::C | Variant::D) { 220. } else { 400. }))
-                            .truncate()
+                            .overflow_hidden()
+                            .flex()
+                            .items_center()
+                            .gap(u(4.))
                             .font_family(crate::fonts::mono())
                             .text_size(u(11.))
                             .text_color(rgb(theme::faint()))
-                            .when(l_click.is_some(), |d| d.cursor_pointer().hover(|s| s.text_color(rgb(theme::accent_text()))))
-                            .tooltip(move |_, cx| cx.new(|_| crate::Tip(label_tip.clone())).into())
                             .when_some(l_click, |d, lc| {
-                                d.on_click(cx.listener(move |this, _, _, cx| {
-                                    this.lang = if this.lang.as_deref() == Some(lc.as_str()) {
-                                        None
-                                    } else {
-                                        Some(lc.clone())
-                                    };
-                                    cx.notify();
-                                }))
+                                let tip = lang_tip.unwrap_or_else(|| label_tip.clone());
+                                d.child(
+                                    div()
+                                        .id(SharedString::from(format!("avail-lang-{ak}")))
+                                        .flex_none()
+                                        .cursor_pointer()
+                                        .hover(|s| s.text_color(rgb(theme::accent_text())))
+                                        .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into())
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.clear_confirm();
+                                            this.lang = if this.lang.as_deref() == Some(lc.as_str()) {
+                                                None
+                                            } else {
+                                                Some(lc.clone())
+                                            };
+                                            cx.notify();
+                                        }))
+                                        .child(lang_display.clone()),
+                                )
                             })
-                            .child(if variant == Variant::C { lang_display } else { label })
+                            .when(first_lang_filter.is_some() && variant != Variant::C, |d| {
+                                d.child(div().flex_none().child("·")).child(
+                                    div()
+                                        .id(SharedString::from(format!("avail-meta-tail-{ak}")))
+                                        .min_w_0()
+                                        .truncate()
+                                        .tooltip({
+                                            let tip = label_tip.clone();
+                                            move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into()
+                                        })
+                                        .child(label_tail.clone()),
+                                )
+                            })
+                            .when(first_lang_filter.is_none(), |d| {
+                                d.child(
+                                    div()
+                                        .id(SharedString::from(format!("avail-meta-all-{ak}")))
+                                        .min_w_0()
+                                        .truncate()
+                                        .tooltip(move |_, cx| cx.new(|_| crate::Tip(label_tip.clone())).into())
+                                        .child(if variant == Variant::C { lang_display } else { label }),
+                                )
+                            })
                     }),
             )
             .child(button)
@@ -1687,8 +1890,8 @@ impl Catalog {
                 div()
                     .w_full()
                     .px(u(PAD))
-                    .pt(u(if matches!(variant, Variant::C | Variant::D) { 16. } else { 24. }))
-                    .pb(u(8.))
+                    .pt(u(if matches!(variant, Variant::C | Variant::D) { 10. } else { 20. }))
+                    .pb(u(if matches!(variant, Variant::C | Variant::D) { 4. } else { 8. }))
                     .flex()
                     .flex_wrap()
                     .items_center()
@@ -1785,6 +1988,12 @@ impl Render for Catalog {
                         .then_with(|| nb.cmp(na))
                 });
                 self.top_langs = langs.into_iter().map(|(l, _)| l).collect();
+                if let Some(sel) = &self.lang
+                    && !self.top_langs.is_empty()
+                    && !self.top_langs.iter().any(|l| l == sel)
+                {
+                    self.lang = None;
+                }
             } else {
                 self.index_len = 0;
                 self.expanded.clear();
@@ -1826,7 +2035,7 @@ impl Render for Catalog {
                 };
                 (query.is_empty() || e.name.to_lowercase().contains(query)) && lang_ok && nsfw_ok
             };
-            let mut seen_installed_rows: HashSet<(String, Option<String>)> = HashSet::new();
+            let mut installed_slot: HashMap<(String, Option<String>), usize> = HashMap::new();
             let mut seen_avail_rows: HashSet<(String, Option<String>, String)> = HashSet::new();
             let mut matched_installed_pkgs: HashSet<String> = HashSet::new();
             let mut known_origin_pkgs: HashSet<String> = HashSet::new();
@@ -1841,10 +2050,21 @@ impl Render for Catalog {
                     }
                     known_origin_pkgs.insert(r.pkg.clone());
                     if is_on(r) {
-                        if seen_installed_rows.insert((r.pkg.clone(), r.site.clone())) {
+                        let key = (r.pkg.clone(), r.site.clone());
+                        if let Some(&idx) = installed_slot.get(&key) {
+                            // Legacy `origin == None` across mirrors: keep the highest eligible update entry.
+                            let cur_is_up = registry.is_update_for(&self.installed[idx]);
+                            let new_is_up = registry.is_update_for(r);
+                            if (new_is_up && !cur_is_up)
+                                || (new_is_up && cur_is_up && extensions::is_newer_version(&r.version, &self.installed[idx].version))
+                            {
+                                self.installed[idx] = r.clone();
+                            }
+                        } else {
                             matched_installed_pkgs.insert(r.pkg.clone());
                             // Always keep extensions with load errors visible so the user can inspect/remove them.
                             if !is_flagged(r) || registry.errors.contains_key(&r.pkg) {
+                                installed_slot.insert(key, self.installed.len());
                                 self.installed.push(r.clone());
                             }
                         }
@@ -1873,13 +2093,28 @@ impl Render for Catalog {
             }
             orphans.sort();
             for pkg in orphans {
+                let idx_match = self.expanded.iter().find(|e| e.pkg == pkg);
                 let name = registry
                     .sources
                     .iter()
                     .find(|s| s.pkg == pkg)
-                    .map_or_else(|| pkg.rsplit('.').next().unwrap_or(&pkg).to_string(), |s| s.name.clone());
-                let langs = registry.languages(&pkg);
-                let icon_url = registry.icons.get(&pkg).cloned().unwrap_or_default();
+                    .map(|s| s.name.clone())
+                    .or_else(|| idx_match.map(|e| e.name.clone()))
+                    .unwrap_or_else(|| pkg.rsplit('.').next().unwrap_or(&pkg).to_string());
+                let langs = {
+                    let l = registry.languages(&pkg);
+                    if l.is_empty() {
+                        idx_match.map(|e| e.langs.clone()).unwrap_or_default()
+                    } else {
+                        l
+                    }
+                };
+                let icon_url = registry
+                    .icons
+                    .get(&pkg)
+                    .cloned()
+                    .or_else(|| idx_match.map(|e| e.icon_url.clone()))
+                    .unwrap_or_default();
                 let mut ext = Ext::orphan(
                     &pkg,
                     &name,
@@ -1887,6 +2122,10 @@ impl Render for Catalog {
                     langs,
                     icon_url,
                 );
+                if let Some(m) = idx_match {
+                    ext.nsfw = m.nsfw;
+                    ext.mixed = m.mixed;
+                }
                 let (e_nsfw, e_mixed) = pkg_nsfw_flags(registry, store, &ext);
                 ext.nsfw = e_nsfw;
                 ext.mixed = e_mixed;
@@ -1960,8 +2199,10 @@ impl Render for Catalog {
             let new_len = items.len();
             if new_len > old_len {
                 self.list.splice(old_len..old_len, new_len - old_len);
+                self.list.remeasure();
             } else if new_len < old_len {
                 self.list.splice(new_len..old_len, 0);
+                self.list.remeasure();
             }
         }
         self.items = items;
@@ -1979,7 +2220,11 @@ impl Render for Catalog {
             }
             v
         };
-        let hidden_lang_count = top.len().saturating_sub(visible_langs.len());
+        let hidden_lang_count = if self.langs_expanded {
+            0
+        } else {
+            top.len().saturating_sub(LANG_COLLAPSED_COUNT)
+        };
 
         let repos = self.store.read(cx).repos().len();
         let note = match repos {
@@ -2020,8 +2265,8 @@ impl Render for Catalog {
                 .child(
                     div()
                         .px(u(PAD))
-                        .pt(u(14.))
-                        .pb(u(6.))
+                        .pt(u(8.))
+                        .pb(u(4.))
                         .flex()
                         .flex_wrap()
                         .items_center()
@@ -2029,6 +2274,7 @@ impl Render for Catalog {
                         .child(
                             crate::ui::scope_tab("lang-any", "All languages", None, lang.is_none()).on_click(
                                 cx.listener(|this, _, _, cx| {
+                                    this.clear_confirm();
                                     this.lang = None;
                                     cx.notify();
                                 }),
@@ -2040,6 +2286,7 @@ impl Render for Catalog {
                             let label = crate::registry::lang_label(&l);
                             crate::ui::scope_tab(SharedString::from(format!("filter-{l}")), label, None, on).on_click(
                                 cx.listener(move |this, _, _, cx| {
+                                    this.clear_confirm();
                                     this.lang = if on { None } else { Some(l_click.clone()) };
                                     cx.notify();
                                 }),
@@ -2075,6 +2322,7 @@ impl Render for Catalog {
                         } else {
                             crate::ui::filter_chip("nsfw", "Show 18+", nsfw_pref).on_click(cx.listener(
                                 |this, _, _, cx| {
+                                    this.clear_confirm();
                                     this.store
                                         .update(cx, |s, cx| s.edit_prefs(cx, |p| p.catalog_show_nsfw = !p.catalog_show_nsfw));
                                 },
@@ -2102,8 +2350,8 @@ impl Render for Catalog {
             .child(
                 div()
                     .px(u(PAD))
-                    .pt(u(14.))
-                    .pb(u(6.))
+                    .pt(u(8.))
+                    .pb(u(4.))
                     .flex()
                     .flex_wrap()
                     .items_center()
@@ -2133,7 +2381,7 @@ impl Render for Catalog {
             )
             .when_some(status_msg, |d, msg| {
                 let r_st = crate::design::resolved();
-                let is_loading = msg.starts_with("Loading");
+                let is_loading = msg == "Loading extensions…";
                 let bg = if is_loading { theme::wash() } else { theme::danger_wash() };
                 let fg = if is_loading { theme::accent_text() } else { theme::danger_text() };
                 d.child(

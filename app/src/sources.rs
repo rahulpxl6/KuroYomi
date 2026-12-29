@@ -1407,6 +1407,7 @@ impl SourcesView {
                     let src_name = name.clone();
                     let r_ms = crate::design::resolved();
                     let ms_solid = r_ms.edge_style == crate::design::EdgeStyle::SolidFill;
+                    let ms_dense = r_ms.families.extensions == crate::design::Variant::C;
                     let ms_hover_border = if r_ms.edge_style == crate::design::EdgeStyle::PureWash {
                         rgb(theme::line())
                     } else {
@@ -1414,8 +1415,8 @@ impl SourcesView {
                     };
                     let card = ui::extension_row_shell(false, &r_ms)
                         .id(SharedString::from(format!("mig-src-{idx}")))
-                        .h(u(62.))
-                        .py(u(8.))
+                        .min_h(u(if ms_dense { 44. } else { 62. }))
+                        .py(u(if ms_dense { 5. } else { 8. }))
                         .px(u(12.))
                         .flex()
                         .items_center()
@@ -1423,7 +1424,7 @@ impl SourcesView {
                         .cursor_pointer()
                         .hover(move |st| {
                             let st = st.bg(rgb(theme::hover()));
-                            if !ms_solid {
+                            if !ms_solid && !ms_dense {
                                 st.border_color(ms_hover_border)
                             } else {
                                 st

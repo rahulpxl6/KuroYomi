@@ -58,6 +58,39 @@ pub fn classify_source_error(raw: &str, is_challenge: bool) -> (HealthKind, Stri
     {
         return (HealthKind::Cloudflare, short);
     }
+    if low.contains("timed out")
+        || low.contains("timeout")
+        || low.contains("ioexception")
+        || low.contains("socketexception")
+        || low.contains("sslhandshakeexception")
+        || low.contains("sslpeerunverifiedexception")
+        || low.contains("sslprotocol")
+        || low.contains("sslexception")
+        || low.contains("eofexception")
+        || low.contains("noroutetohostexception")
+        || low.contains("streamresetexception")
+        || low.contains("connectionshutdownexception")
+        || low.contains("portunreachableexception")
+        || low.contains("closedchannelexception")
+        || low.contains("unknownhostexception")
+        || low.contains("connectexception")
+        || low.contains("http error 403")
+        || low.contains("http error 408")
+        || low.contains("http error 429")
+        || low.contains("http error 500")
+        || low.contains("http error 502")
+        || low.contains("http error 503")
+        || low.contains("http error 504")
+        || low.contains("http error 520")
+        || low.contains("http error 521")
+        || low.contains("http error 522")
+        || low.contains("http error 523")
+        || low.contains("http error 524")
+        || low.contains("http error 525")
+        || low.contains("http error 526")
+    {
+        return (HealthKind::Network, short);
+    }
     if low.contains("webview")
         || low.contains("open in webview")
         || low.contains("evaluatejavascript")
@@ -71,37 +104,6 @@ pub fn classify_source_error(raw: &str, is_challenge: bool) -> (HealthKind, Stri
         || low.contains("app.cash.quickjs.")
     {
         return (HealthKind::WebViewJs, short);
-    }
-    if low.contains("timed out")
-        || low.contains("timeout")
-        || low.contains("ioexception")
-        || low.contains("socketexception")
-        || low.contains("sslhandshakeexception")
-        || low.contains("sslexception")
-        || low.contains("eofexception")
-        || low.contains("noroutetohostexception")
-        || low.contains("streamresetexception")
-        || low.contains("unknownhostexception")
-        || low.contains("connectexception")
-        || low.contains("http error 429")
-        || low.contains("http error 500")
-        || low.contains("http error 502")
-        || low.contains("http error 503")
-        || low.contains("http error 504")
-    {
-        return (HealthKind::Network, short);
-    }
-    if low.contains("nosuchmethoderror")
-        || low.contains("abstractmethoderror")
-        || low.contains("classcastexception")
-        || low.contains("nullpointerexception")
-        || low.contains("illegalstateexception")
-        || low.contains("indexoutofboundsexception")
-        || low.contains("serializationexception")
-        || low.contains("jsondecodingexception")
-        || low.contains("exceptionininitializererror")
-    {
-        return (HealthKind::ExtBug, short);
     }
     (HealthKind::ExtBug, short)
 }
@@ -152,7 +154,8 @@ pub struct Registry {
     pub busy: HashSet<String>,
     pub errors: HashMap<String, String>,
     pub health: HashMap<String, SourceHealth>,
-    pub testing: HashSet<String>,
+    testing: HashMap<String, u64>,
+    probe_gen: u64,
     pub index: Option<Arc<Vec<Ext>>>,
     /// `(pkg, version, nsfw, mixed)` for each currently outdated package, cached once per rebuild.
     update_candidates: Vec<(String, String, bool, bool)>,
@@ -180,7 +183,8 @@ impl Registry {
             busy: HashSet::new(),
             errors: Default::default(),
             health: Default::default(),
-            testing: HashSet::new(),
+            testing: HashMap::new(),
+            probe_gen: 0,
             index: None,
             update_candidates: vec![],
             update_count: 0,
@@ -278,9 +282,9 @@ impl Registry {
 
     fn rebuild_icon_lookup(&mut self) {
         self.icon_lookup.clear();
-        // Local/sideloaded `.icon` sidecars take precedence over remote repo index icons.
+        // Local/sideloaded `.icon` sidecars take precedence when they are valid HTTP(S) URLs.
         for (pkg, icon) in &self.icons {
-            if !icon.is_empty() {
+            if extensions::is_http_url(icon) {
                 self.icon_lookup.entry(pkg.clone()).or_insert_with(|| icon.clone());
             }
         }
@@ -307,8 +311,9 @@ impl Registry {
             self.local_probe.set(Some((cached_dir, has, at)));
             return has;
         }
-        let has = dir.is_dir()
-            && std::fs::read_dir(dir).is_ok_and(|it| it.flatten().any(|e| !crate::local::is_hidden_path(&e.path())));
+        let lp = crate::fs_util::long_path(dir);
+        let has = lp.is_dir()
+            && std::fs::read_dir(&lp).is_ok_and(|it| it.flatten().any(|e| !crate::local::is_hidden_path(&e.path())));
         self.local_probe.set(Some((dir.to_path_buf(), has, std::time::Instant::now())));
         has
     }
@@ -350,17 +355,24 @@ impl Registry {
         if !prefs.nsfw.get(crate::store::Area::Extensions) || self.errors.contains_key(pkg) {
             return true;
         }
-        let mut nsfw = e_nsfw;
-        let mut mixed = e_mixed;
-        for s in self.sources.iter().filter(|s| s.pkg == pkg) {
-            if prefs.nsfw_sources.iter().any(|id| id == &s.id) {
-                nsfw = true;
-            }
-            if prefs.mixed_sources.iter().any(|id| id == &s.id) {
-                mixed = true;
-            }
+        if e_nsfw || (prefs.nsfw.mixed && e_mixed) {
+            return false;
         }
-        !(nsfw || (prefs.nsfw.mixed && mixed))
+        let pkg_sources: Vec<&SourceInfo> = self.sources.iter().filter(|s| s.pkg == pkg).collect();
+        if pkg_sources.is_empty() {
+            return true;
+        }
+        // Match Catalog's per-site filtering: visible if any enabled site is not flagged.
+        let sites_opt = store.sites(pkg);
+        pkg_sources.iter().any(|s| {
+            let site_on = sites_opt.is_none_or(|on| on.contains(&extensions::site_of(&s.name)));
+            if !site_on {
+                return false;
+            }
+            let src_nsfw = prefs.nsfw_sources.iter().any(|id| id == &s.id);
+            let src_mixed = prefs.mixed_sources.iter().any(|id| id == &s.id);
+            !(src_nsfw || (prefs.nsfw.mixed && src_mixed))
+        })
     }
 
     /// NSFW-aware outdated package count matching what `Catalog` actually displays.
@@ -397,9 +409,26 @@ impl Registry {
             let (kind, detail) = classify_source_error(err, false);
             return SourceHealth::Fail { kind, detail };
         }
+        let matching: Vec<&SourceInfo> = self
+            .sources
+            .iter()
+            .filter(|s| s.pkg == pkg && site.is_none_or(|n| extensions::site_of(&s.name) == n))
+            .collect();
+        let multi = matching.len() > 1;
+        let tag_detail = |s: &SourceInfo, detail: String| {
+            if multi && !s.lang.is_empty() {
+                format!("{}: {detail}", lang_label(&s.lang))
+            } else {
+                detail
+            }
+        };
         let mut best = SourceHealth::Unknown;
-        for s in self.sources.iter().filter(|s| s.pkg == pkg && site.is_none_or(|n| extensions::site_of(&s.name) == n)) {
-            let h = self.health.get(&s.id).cloned().unwrap_or(SourceHealth::Unknown);
+        for s in matching {
+            let h = match self.health.get(&s.id).cloned().unwrap_or(SourceHealth::Unknown) {
+                SourceHealth::Fail { kind, detail } => SourceHealth::Fail { kind, detail: tag_detail(s, detail) },
+                SourceHealth::Warn { ms, kind, detail } => SourceHealth::Warn { ms, kind, detail: tag_detail(s, detail) },
+                other => other,
+            };
             best = match (best, h) {
                 (cur @ SourceHealth::Fail { .. }, _) => cur,
                 (_, f @ SourceHealth::Fail { .. }) => f,
@@ -415,14 +444,17 @@ impl Registry {
     pub fn pkg_is_testing(&self, pkg: &str, site: Option<&str>) -> bool {
         self.sources
             .iter()
-            .any(|s| s.pkg == pkg && site.is_none_or(|n| extensions::site_of(&s.name) == n) && self.testing.contains(&s.id))
+            .any(|s| s.pkg == pkg && site.is_none_or(|n| extensions::site_of(&s.name) == n) && self.testing.contains_key(&s.id))
     }
 
     /// Runs an isolated live probe (`filters -> popular -> update -> pages`) directly against the host with per-step timeouts.
     pub fn test_source(&mut self, source_id: String, cx: &mut Context<Self>) {
-        if !self.testing.insert(source_id.clone()) {
+        if self.testing.contains_key(&source_id) {
             return;
         }
+        self.probe_gen = self.probe_gen.wrapping_add(1);
+        let token = self.probe_gen;
+        self.testing.insert(source_id.clone(), token);
         let host = self.host.clone();
         let exec = cx.background_executor().clone();
         cx.notify();
@@ -430,10 +462,13 @@ impl Registry {
             let started = std::time::Instant::now();
             let outcome = run_source_probe(&host, &exec, &source_id, started).await;
             let _ = this.update(cx, |r, cx| {
-                if r.testing.remove(&source_id) && r.sources.iter().any(|s| s.id == source_id) {
-                    r.health.insert(source_id, outcome);
+                if r.testing.get(&source_id).copied() == Some(token) {
+                    r.testing.remove(&source_id);
+                    if r.sources.iter().any(|s| s.id == source_id) {
+                        r.health.insert(source_id, outcome);
+                    }
+                    cx.notify();
                 }
-                cx.notify();
             });
         })
         .detach();
@@ -579,8 +614,18 @@ impl Registry {
                 if r.index_gen != generation {
                     return;
                 }
-                if r.index.is_none() || !cached.is_empty() {
-                    r.index = Some(Arc::new(cached));
+                let mut merged = cached;
+                if let Some(prev) = r.index.as_deref() {
+                    let cached_repos: HashSet<String> = merged.iter().map(|e| e.repo_url.clone()).collect();
+                    for e in prev {
+                        if active_urls.contains(&e.repo_url) && !cached_repos.contains(&e.repo_url) {
+                            merged.push(e.clone());
+                        }
+                    }
+                    merged.sort_by(|a, b| crate::chapter_num::natural_cmp(&a.name, &b.name));
+                }
+                if r.index.is_none() || !merged.is_empty() || active_urls.is_empty() {
+                    r.index = Some(Arc::new(merged));
                     r.rebuild_icon_lookup();
                     r.rebuild_update_count();
                     r.struct_gen = r.struct_gen.wrapping_add(1);
@@ -617,13 +662,15 @@ impl Registry {
 
     pub fn install(&mut self, ext: Ext, cx: &mut Context<Self>) {
         let pkg = ext.pkg.clone();
-        self.run_install(pkg, move |dir| extensions::install(&ext, dir), |_, _, _| {}, cx);
+        let unload_first = self.installed.contains(&pkg) && self.versions.get(&pkg).is_some_and(|v| v == &ext.version);
+        self.run_install(pkg, unload_first, move |dir| extensions::install(&ext, dir), |_, _, _| {}, cx);
     }
 
     /// A first install that also shows `lang` in Browse, when the extension has it and nothing was chosen before.
     pub fn install_in(&mut self, ext: Ext, lang: Option<String>, store: Entity<Store>, cx: &mut Context<Self>) {
         let pkg = ext.pkg.clone();
         let p = pkg.clone();
+        let unload_first = self.installed.contains(&pkg) && self.versions.get(&pkg).is_some_and(|v| v == &ext.version);
         let then = move |r: &mut Registry, ok: bool, cx: &mut Context<Registry>| {
             if !ok || store.read(cx).languages(&p).is_some() {
                 return;
@@ -632,7 +679,7 @@ impl Registry {
                 store.update(cx, |s, cx| s.set_languages(&p, langs, cx));
             }
         };
-        self.run_install(pkg, move |dir| extensions::install(&ext, dir), then, cx);
+        self.run_install(pkg, unload_first, move |dir| extensions::install(&ext, dir), then, cx);
     }
 
     pub fn inspect(&self, path: PathBuf, cx: &mut Context<Self>) -> gpui::Task<Result<extensions::Local, String>> {
@@ -650,6 +697,7 @@ impl Registry {
     pub fn install_local(&mut self, local: extensions::Local, icon: String, store: Entity<Store>, cx: &mut Context<Self>) {
         let pkg = local.pkg.clone();
         let p = pkg.clone();
+        let unload_first = self.installed.contains(&pkg) && self.versions.get(&pkg).is_some_and(|v| v == &local.version);
         let then = move |_r: &mut Registry, ok: bool, cx: &mut Context<Registry>| {
             if !ok {
                 return;
@@ -662,12 +710,13 @@ impl Registry {
                 });
             });
         };
-        self.run_install(pkg, move |dir| extensions::install_local(&local, &icon, dir), then, cx);
+        self.run_install(pkg, unload_first, move |dir| extensions::install_local(&local, &icon, dir), then, cx);
     }
 
     fn run_install(
         &mut self,
         pkg: String,
+        unload_first: bool,
         job: impl FnOnce(&std::path::Path) -> Result<PathBuf, String> + Send + 'static,
         then: impl FnOnce(&mut Self, bool, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
@@ -678,6 +727,11 @@ impl Registry {
         cx.notify();
         let (host, dir) = (self.host.clone(), self.data_dir.clone());
         cx.spawn(async move |this, cx| {
+            if unload_first
+                && let Err(e) = host.call("unload", json!({ "pkg": pkg })).await
+            {
+                tracing::warn!(target: "registry", "pre-install unload {pkg} failed: {e}");
+            }
             let jar = cx.background_executor().spawn(async move { job(&dir) }).await;
             let loaded_ok = match jar {
                 Ok(jar) => load(&this, &host, cx, pkg.clone(), jar).await,
@@ -722,7 +776,8 @@ impl Registry {
         let dir = self.data_dir.clone();
         let pkg_owned = pkg.to_string();
         cx.spawn(async move |this, cx| {
-            if let Err(e) = host.call("unload", json!({ "pkg": pkg_owned })).await {
+            let unload_err = host.call("unload", json!({ "pkg": pkg_owned })).await.err();
+            if let Some(ref e) = unload_err {
                 tracing::warn!(target: "registry", "unload {pkg_owned} failed: {e}");
             }
             let dir_pkg = pkg_owned.clone();
@@ -734,6 +789,11 @@ impl Registry {
                 .await;
             let _ = this.update(cx, |r, cx| {
                 r.busy.remove(&pkg_owned);
+                if let Some(e) = unload_err {
+                    let msg = e.to_string();
+                    let short = msg.lines().next().unwrap_or(&msg);
+                    r.status = format!("Uninstalled on disk; restart to finish unloading {pkg_owned}: {short}").into();
+                }
                 cx.notify();
             });
         })
@@ -1077,7 +1137,8 @@ mod tests {
             busy: HashSet::new(),
             errors: Default::default(),
             health: Default::default(),
-            testing: HashSet::new(),
+            testing: HashMap::new(),
+            probe_gen: 0,
             index: None,
             update_candidates: vec![],
             update_count: 0,
@@ -1140,7 +1201,8 @@ mod tests {
             busy: HashSet::new(),
             errors: Default::default(),
             health: Default::default(),
-            testing: HashSet::new(),
+            testing: HashMap::new(),
+            probe_gen: 0,
             index: None,
             update_candidates: vec![],
             update_count: 0,
@@ -1195,7 +1257,8 @@ mod tests {
             busy: HashSet::new(),
             errors: Default::default(),
             health: Default::default(),
-            testing: HashSet::new(),
+            testing: HashMap::new(),
+            probe_gen: 0,
             index: None,
             update_candidates: vec![],
             update_count: 0,
@@ -1225,6 +1288,10 @@ mod tests {
         assert_eq!(classify_source_error("java.lang.NoSuchMethodError: foo", false).0, HealthKind::ExtBug);
         assert_eq!(classify_source_error("java.net.SocketTimeoutException: timed out", false).0, HealthKind::Network);
         assert_eq!(classify_source_error("HTTP error 502", false).0, HealthKind::Network);
+        assert_eq!(classify_source_error("HTTP error 403", false).0, HealthKind::Network);
+        assert_eq!(classify_source_error("HTTP error 408", false).0, HealthKind::Network);
+        assert_eq!(classify_source_error("HTTP error 522", false).0, HealthKind::Network);
+        assert_eq!(classify_source_error("javax.net.ssl.SSLPeerUnverifiedException: javascript.example", false).0, HealthKind::Network);
     }
 
     #[test]
@@ -1252,7 +1319,8 @@ mod tests {
             busy: HashSet::new(),
             errors: Default::default(),
             health: Default::default(),
-            testing: HashSet::new(),
+            testing: HashMap::new(),
+            probe_gen: 0,
             index: Some(Arc::new(vec![local_dup, other_repo, orig_repo])),
             update_candidates: vec![],
             update_count: 0,
@@ -1290,7 +1358,8 @@ mod tests {
             busy: HashSet::new(),
             errors: Default::default(),
             health: Default::default(),
-            testing: HashSet::new(),
+            testing: HashMap::new(),
+            probe_gen: 0,
             index: None,
             update_candidates: vec![],
             update_count: 0,
