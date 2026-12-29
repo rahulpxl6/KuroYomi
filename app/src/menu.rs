@@ -54,6 +54,7 @@ use std::time::Instant;
 pub struct SeriesMenu {
     pending: Option<PendingAdd>,
     store: Entity<Store>,
+    registry: Entity<crate::registry::Registry>,
     open: Option<(Target, Point<Pixels>)>,
     scanned_disk: Option<Vec<Value>>,
     scan_gen: u64,
@@ -80,10 +81,11 @@ impl EventEmitter<crate::library::BulkMigrate> for SeriesMenu {}
 struct Shared(Entity<SeriesMenu>);
 impl Global for Shared {}
 
-pub fn init(store: Entity<Store>, cx: &mut App) -> Entity<SeriesMenu> {
+pub fn init(store: Entity<Store>, registry: Entity<crate::registry::Registry>, cx: &mut App) -> Entity<SeriesMenu> {
     let menu = cx.new(|cx| SeriesMenu {
         _sub: cx.observe(&store, |_, _, cx| cx.notify()),
         store,
+        registry,
         pending: None,
         open: None,
         scanned_disk: None,
@@ -114,8 +116,14 @@ fn open(target: Target, at: Point<Pixels>, cx: &mut App) {
     cx.global::<Shared>().0.clone().update(cx, |m, cx| {
         let scan_info = if target.local.is_none() {
             let store = m.store.read(cx);
+            let reg = m.registry.read(cx);
             store.get(&target.source.id, target.url()).map(|s| {
-                (target.source.clone(), s.title().to_string(), s.visible())
+                let jobs: Vec<(Source, Value)> = s
+                    .chapters
+                    .iter()
+                    .map(|ch| (reg.source_for_chapter(&target.source, ch), ch.clone()))
+                    .collect();
+                (s.title().to_string(), jobs)
             })
         } else {
             None
@@ -132,8 +140,8 @@ fn open(target: Target, at: Point<Pixels>, cx: &mut App) {
         m.confirm_delete = None;
         m.confirm_task = None;
         m.categories_scroll = ScrollHandle::new();
-        if let Some((base_src, title, chapters)) = scan_info
-            && !chapters.is_empty()
+        if let Some((title, jobs)) = scan_info
+            && !jobs.is_empty()
         {
             cx.spawn(async move |this, cx| {
                 let found: Vec<Value> = cx
@@ -141,14 +149,13 @@ fn open(target: Target, at: Point<Pixels>, cx: &mut App) {
                     .spawn(async move {
                         let mut cache: std::collections::HashMap<String, std::collections::HashSet<String>> =
                             std::collections::HashMap::new();
-                        chapters
+                        jobs
                             .into_iter()
-                            .filter(|ch| {
-                                let ch_src = base_src.for_chapter(ch);
+                            .filter_map(|(ch_src, ch)| {
                                 let files = cache
                                     .entry(ch_src.id.clone())
                                     .or_insert_with(|| crate::downloads::downloaded(&ch_src, &title));
-                                files.contains(&crate::downloads::chapter_name(ch))
+                                files.contains(&crate::downloads::chapter_name(&ch)).then_some(ch)
                             })
                             .collect()
                     })
@@ -362,9 +369,16 @@ impl SeriesMenu {
         let Some((t, _)) = self.open.take() else { return };
         self.scanned_disk = None;
         self.scan_gen = self.scan_gen.wrapping_add(1);
+        let title = self
+            .store
+            .read(cx)
+            .get(&t.source.id, t.url())
+            .map(|s| s.title().to_string())
+            .unwrap_or_else(|| t.manga["title"].as_str().unwrap_or_default().to_string());
+        let reg = self.registry.read(cx);
         let jobs: Vec<_> = chapters
             .iter()
-            .map(|ch| (t.source.for_chapter(ch), t.manga["title"].as_str().unwrap_or_default().to_string(), ch.clone()))
+            .map(|ch| (reg.source_for_chapter(&t.source, ch), title.clone(), ch.clone()))
             .collect();
         let store = self.store.clone();
         let dl = crate::downloads::get(cx);

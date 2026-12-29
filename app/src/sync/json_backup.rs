@@ -658,12 +658,7 @@ impl Store {
                             parsed.library_options.series_chapter_sorts.entry(k).or_insert(sort);
                         }
                         for (k, list) in opts.series_scan_include {
-                            let entry = parsed.library_options.series_scan_include.entry(k).or_default();
-                            for g in list {
-                                if !entry.contains(&g) {
-                                    entry.push(g);
-                                }
-                            }
+                            parsed.library_options.series_scan_include.entry(k).or_insert(list);
                         }
                     }
                     parsed.page_gap = parsed.page_gap.min(200);

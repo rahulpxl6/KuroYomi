@@ -148,8 +148,10 @@ pub struct MangaView {
     read: Vec<bool>,
     partial: Vec<Option<ChapterProgress>>,
     bookmarks: std::collections::BTreeSet<String>,
-    /// Folder names of the chapters on disk.
-    downloaded: std::collections::HashSet<String>,
+    /// `(source_id, folder_name)` pairs of chapters on disk across primary and merged sources.
+    downloaded: std::collections::HashSet<(String, String)>,
+    downloads_gen_seen: u64,
+    row_card_seen: bool,
     /// The categories menu, and when it last closed so the click that closed it doesn't reopen it.
     cat_menu: bool,
     cat_closed: Option<std::time::Instant>,
@@ -192,6 +194,7 @@ pub struct MangaView {
     ov_year: Entity<TextInput>,
     ov_month: Entity<TextInput>,
     ov_day: Entity<TextInput>,
+    ov_pending_cover: Option<(Vec<u8>, &'static str, std::path::PathBuf)>,
     ov_note: String,
     merge_open: bool,
     merge_search: Entity<TextInput>,
@@ -278,7 +281,20 @@ impl MangaView {
                 crate::drop_images(cx, None, backdrop.into_iter().chain(large).collect());
             }),
             cx.observe(&store, |this, _, cx| {
-                let sig = this.compute_series_sig(cx);
+                let (sig, dl_gen, ch_changed) = {
+                    let s = this.store.read(cx);
+                    let ch_changed = !this.local
+                        && s.get(&this.source.id, this.url())
+                            .is_some_and(|rec| !Arc::ptr_eq(&rec.chapters, &this.chapters));
+                    (this.compute_series_sig(cx), s.downloads_gen(), ch_changed)
+                };
+                if dl_gen != this.downloads_gen_seen {
+                    this.downloads_gen_seen = dl_gen;
+                    this.downloaded = this.scan_downloaded(cx);
+                }
+                if ch_changed {
+                    this.sync_chapters_from_store(cx);
+                }
                 if sig != this.series_sig {
                     this.series_sig = sig;
                     this.changed(cx);
@@ -305,8 +321,15 @@ impl MangaView {
         } else {
             String::new()
         };
-        let downloaded = crate::downloads::downloaded(&source, manga["title"].as_str().unwrap_or_default());
         let chapters = local.map(Arc::new).or_else(|| saved.as_ref().map(|s| s.chapters.clone())).unwrap_or_default();
+        let downloaded = scan_downloaded_chapters(
+            &source,
+            registry.read(cx),
+            manga["title"].as_str().unwrap_or_default(),
+            &chapters,
+        );
+        let downloads_gen_seen = store.read(cx).downloads_gen();
+        let row_card_seen = crate::design::resolved().row_card_style;
         let groups = scanlator_counts(&chapters);
         let desc_blocks = manga["description"].as_str().filter(|t| !t.trim().is_empty()).map(crate::rich::parse).unwrap_or_default();
         let title = manga["title"].as_str().unwrap_or_default();
@@ -448,6 +471,8 @@ impl MangaView {
             cat_typed,
             cat_forget: None,
             downloaded,
+            downloads_gen_seen,
+            row_card_seen,
             tracking: None,
             status: status.into(),
             data_gen: 0,
@@ -473,6 +498,7 @@ impl MangaView {
             ov_year,
             ov_month,
             ov_day,
+            ov_pending_cover: None,
             ov_note: String::new(),
             merge_open: false,
             merge_search,
@@ -684,6 +710,7 @@ impl MangaView {
         self.ov_status = ov.status.or_else(|| local_info.as_ref().and_then(|x| x.status));
         self.ov_notes.update(cx, |i, cx| i.set_text(ov.notes, cx));
         self.ov_note.clear();
+        self.ov_pending_cover = None;
         if let Some(parsed) = local_info {
             self.ov_year.update(cx, |i, cx| i.set_text(parsed.year.map_or_else(String::new, |v| v.to_string()), cx));
             self.ov_month.update(cx, |i, cx| i.set_text(parsed.month.map_or_else(String::new, |v| v.to_string()), cx));
@@ -739,37 +766,26 @@ impl MangaView {
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = rx.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
-            let local_dir = this.read_with(cx, |this, _| this.folder.as_ref().map(|f| f.dir.clone())).ok().flatten();
-            let outcome: Result<(Option<std::path::PathBuf>, std::path::PathBuf, Option<&'static str>), String> = cx
+            let is_local_dir = this.read_with(cx, |this, _| this.folder.is_some()).ok().unwrap_or(false);
+            let outcome: Result<(Vec<u8>, &'static str, std::path::PathBuf), String> = cx
                 .background_executor()
                 .spawn(async move {
-                    let bytes = std::fs::read(&path).map_err(|e| format!("Could not read image: {e}"))?;
-                    let ext = crate::images::validate_image(&bytes)?;
-                    if let Some(dir) = local_dir {
-                        let dest = crate::local::save_custom_cover(&dir, &path)?;
-                        Ok((Some(dir), dest, Some(ext)))
-                    } else {
-                        Ok((None, path, Some(ext)))
-                    }
+                    let (bytes, ext) = crate::local::read_validated_cover(&path)?;
+                    Ok((bytes, ext, path))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 match outcome {
-                    Ok((Some(dir), dest, _)) => {
-                        this.cover_rev = this.cover_rev.wrapping_add(1);
-                        if let Some(f) = &mut this.folder {
-                            f.key = local_key(&dir);
+                    Ok((bytes, ext, path)) => {
+                        this.ov_cover.update(cx, |i, cx| i.set_text(path.to_string_lossy().into_owned(), cx));
+                        if is_local_dir {
+                            // Stage validated bytes until Save so Cancel leaves existing cover.* untouched.
+                            this.ov_pending_cover = Some((bytes, ext, path));
+                            this.ov_note = format!("Validated {ext} cover. Click Save to replace cover.{ext}.");
+                        } else {
+                            this.ov_pending_cover = None;
+                            this.ov_note = format!("Validated {ext} image. Click Save to apply.");
                         }
-                        this.ov_cover.update(cx, |i, cx| i.set_text(dest.to_string_lossy().into_owned(), cx));
-                        this.ov_note = format!("Saved local cover as {}", dest.file_name().unwrap_or_default().to_string_lossy());
-                    }
-                    Ok((None, path, Some(ext))) => {
-                        this.ov_cover.update(cx, |i, cx| i.set_text(path.to_string_lossy().into_owned(), cx));
-                        this.ov_note = format!("Validated {ext} image. Click Save to apply.");
-                    }
-                    Ok((None, path, None)) => {
-                        this.ov_cover.update(cx, |i, cx| i.set_text(path.to_string_lossy().into_owned(), cx));
-                        this.ov_note = "Cover override path selected. Click Save to apply.".into();
                     }
                     Err(e) => {
                         this.ov_note = format!("Invalid cover image: {e}");
@@ -835,6 +851,24 @@ impl MangaView {
 
     fn save_override(&mut self, cx: &mut Context<Self>) {
         let mut ov = self.store.read(cx).override_for(&self.source.id, self.url()).cloned().unwrap_or_default();
+        if let (Some(dir), Some((bytes, ext, src_path))) =
+            (self.folder.as_ref().map(|f| f.dir.clone()), self.ov_pending_cover.take())
+        {
+            match crate::local::save_custom_cover_bytes(&dir, &bytes, ext, Some(&src_path)) {
+                Ok(dest) => {
+                    if let Some(f) = &mut self.folder {
+                        f.key = local_key(&dir);
+                    }
+                    let dest_str = dest.to_string_lossy().into_owned();
+                    self.ov_cover.update(cx, |i, cx| i.set_text(dest_str, cx));
+                }
+                Err(e) => {
+                    self.ov_pending_cover = Some((bytes, ext, src_path));
+                    self.ov_note = format!("Couldn't save local cover: {e}");
+                    return cx.notify();
+                }
+            }
+        }
         ov.title = self.ov_title.read(cx).text.trim().to_string();
         ov.author = self.ov_author.read(cx).text.trim().to_string();
         ov.artist = self.ov_artist.read(cx).text.trim().to_string();
@@ -847,7 +881,9 @@ impl MangaView {
         self.store.update(cx, |s, cx| s.set_override(&src, &url, ov, cx));
         self.cover_rev = self.cover_rev.wrapping_add(1);
         self.edit_open = false;
+        self.ov_pending_cover = None;
         self.confirm_action = None;
+        self.confirm_task = None;
         cx.notify();
     }
 
@@ -976,18 +1012,20 @@ impl MangaView {
             }
         }
         self.chosen = true;
-        let skey = crate::store::LibraryOptions::series_key(&self.source.id, self.url());
-        let mut inc_sorted: Vec<String> = self.scan_include.iter().cloned().collect();
-        inc_sorted.sort();
-        self.store.update(cx, |s, cx| {
-            s.edit_prefs(cx, |p| {
-                if inc_sorted.is_empty() {
-                    p.library_options.series_scan_include.remove(&skey);
-                } else {
-                    p.library_options.series_scan_include.insert(skey, inc_sorted);
-                }
+        if !self.local {
+            let skey = crate::store::LibraryOptions::series_key(&self.source.id, self.url());
+            let mut inc_sorted: Vec<String> = self.scan_include.iter().cloned().collect();
+            inc_sorted.sort();
+            self.store.update(cx, |s, cx| {
+                s.edit_prefs(cx, |p| {
+                    if inc_sorted.is_empty() {
+                        p.library_options.series_scan_include.remove(&skey);
+                    } else {
+                        p.library_options.series_scan_include.insert(skey, inc_sorted);
+                    }
+                });
             });
-        });
+        }
         self.save_if_known(cx);
         self.changed(cx);
     }
@@ -1016,25 +1054,59 @@ impl MangaView {
         .detach();
     }
 
+    fn dl_key(&self, ch: &Value) -> (String, String) {
+        let sid = crate::store::effective_chapter_source(&self.source.id, ch).to_owned();
+        (sid, crate::downloads::chapter_name(ch))
+    }
+
+    fn scan_downloaded(&self, cx: &App) -> std::collections::HashSet<(String, String)> {
+        scan_downloaded_chapters(&self.source, self.registry.read(cx), &self.title(), &self.chapters)
+    }
+
+    fn sync_chapters_from_store(&mut self, cx: &App) {
+        if self.local {
+            return;
+        }
+        if let Some(s) = self.store.read(cx).get(&self.source.id, self.url()) {
+            self.chapters = s.chapters.clone();
+            self.groups = scanlator_counts(&self.chapters);
+            self.downloaded = self.scan_downloaded(cx);
+        }
+    }
+
     fn refresh_downloaded(&mut self, cx: &mut Context<Self>) {
-        self.downloaded = crate::downloads::downloaded(&self.source, &self.title());
+        self.downloaded = self.scan_downloaded(cx);
+        self.downloads_gen_seen = self.store.read(cx).downloads_gen();
         self.changed(cx);
     }
 
     fn on_downloads(&mut self, downloads: Entity<crate::downloads::Downloads>, cx: &mut Context<Self>) {
         let title = self.title();
+        let store_dl_gen = self.store.read(cx).downloads_gen();
+        let source_ids: std::collections::HashSet<String> = std::iter::once(self.source.id.clone())
+            .chain(self.chapters.iter().map(|c| crate::store::effective_chapter_source(&self.source.id, c).to_owned()))
+            .collect();
         let (completed_gen, last_completed, touches) = {
             let dl = downloads.read(cx);
-            (dl.completed_gen, dl.last_completed.clone(), dl.touches_series(&self.source.id, &title))
+            let touches = source_ids.iter().any(|sid| dl.touches_series(sid, &title));
+            (dl.completed_gen, dl.last_completed.clone(), touches)
         };
         let mut notify = false;
+        if store_dl_gen != self.downloads_gen_seen {
+            self.downloads_gen_seen = store_dl_gen;
+            self.downloaded = self.scan_downloaded(cx);
+            if self.local {
+                self.data_gen += 1;
+            }
+            notify = true;
+        }
         if completed_gen != self.dl_completed_gen {
             self.dl_completed_gen = completed_gen;
             if let Some((sid, t, ch_name)) = last_completed
-                && sid == self.source.id
                 && t == title
+                && source_ids.contains(&sid)
             {
-                self.downloaded.insert(ch_name);
+                self.downloaded.insert((sid, ch_name));
                 if self.local {
                     self.data_gen += 1;
                 }
@@ -1073,6 +1145,7 @@ impl MangaView {
             s.progress.as_ref().map(|p| (&p.chapter_url, p.page, p.at)).hash(&mut h);
         }
         store.overrides_gen().hash(&mut h);
+        store.downloads_gen().hash(&mut h);
         if let Some(ov) = store.override_for(&self.source.id, url) {
             (&ov.title, &ov.author, &ov.artist, &ov.description, &ov.genre, ov.status, &ov.cover_path, &ov.notes).hash(&mut h);
         }
@@ -1104,7 +1177,7 @@ impl MangaView {
     }
 
     fn is_downloaded(&self, i: usize) -> bool {
-        self.downloaded.contains(&crate::downloads::chapter_name(&self.visible[i]))
+        self.downloaded.contains(&self.dl_key(&self.visible[i]))
     }
 
     fn download(&mut self, rows: Vec<usize>, cx: &mut Context<Self>) {
@@ -1232,12 +1305,16 @@ impl MangaView {
         }
         if self.edit_open {
             self.edit_open = false;
+            self.ov_pending_cover = None;
+            self.confirm_action = None;
+            self.confirm_task = None;
             cx.notify();
             return true;
         }
         if self.merge_open {
             self.merge_open = false;
             self.merge_confirm = None;
+            self.merge_confirm_task = None;
             cx.notify();
             return true;
         }
@@ -1248,6 +1325,7 @@ impl MangaView {
         }
         if self.cat_menu {
             self.cat_menu = false;
+            self.cat_prev = None;
             cx.notify();
             return true;
         }
@@ -1267,6 +1345,11 @@ impl MangaView {
         }
         if self.dl_menu {
             self.dl_menu = false;
+            self.dl_range_err.clear();
+            if self.confirm_action == Some("dl-delete-read") {
+                self.confirm_action = None;
+                self.confirm_task = None;
+            }
             cx.notify();
             return true;
         }
@@ -1280,9 +1363,7 @@ impl MangaView {
             return true;
         }
         if self.select_mode {
-            self.select_mode = false;
-            self.selected_urls.clear();
-            cx.notify();
+            self.clear_chapter_selection(cx);
             return true;
         }
         false
@@ -1292,7 +1373,23 @@ impl MangaView {
         self.visible[i]["url"].as_str().unwrap_or_default().to_string()
     }
 
+    fn close_popovers(&mut self) {
+        self.cat_menu = false;
+        self.cat_prev = None;
+        self.menu = false;
+        self.dl_menu = false;
+        self.dl_range_err.clear();
+        if self.confirm_action == Some("dl-delete-read") {
+            self.confirm_action = None;
+            self.confirm_task = None;
+        }
+        self.hero_more_open = false;
+        self.ch_sort_menu = false;
+        self.row_menu = None;
+    }
+
     fn open_cats(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_popovers();
         self.cat_menu = true;
         self.cat_prev = window.focused(cx);
         self.cat_typed.update(cx, |t, cx| t.clear(cx));
@@ -1498,7 +1595,7 @@ impl MangaView {
             .flex_none()
             .max_w_full()
             .child(button)
-            .when(self.cat_menu, |d| d.child(below_button(panel, 2)))
+            .when(self.cat_menu, |d| d.child(below_button_left(panel, 38., 2)))
             .into_any_element()
     }
 
@@ -1537,9 +1634,9 @@ impl MangaView {
             .tooltip(|_, cx| cx.new(|_| crate::Tip("Download chapters & auto-download rules".into())).into())
             .on_click(cx.listener(|this, _, _, cx| {
                 let just_closed = this.dl_closed.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(300));
-                this.hero_more_open = false;
-                this.ch_sort_menu = false;
-                this.dl_menu = !this.dl_menu && !just_closed;
+                let next = !this.dl_menu && !just_closed;
+                this.close_popovers();
+                this.dl_menu = next;
                 cx.notify();
             }));
         let panel = self.dl_menu.then(|| {
@@ -1740,10 +1837,15 @@ impl MangaView {
                 .children(auto_section)
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                     this.dl_menu = false;
+                    this.dl_range_err.clear();
+                    if this.confirm_action == Some("dl-delete-read") {
+                        this.confirm_action = None;
+                        this.confirm_task = None;
+                    }
                     this.dl_closed = Some(std::time::Instant::now());
                     cx.notify();
                 }));
-            below_button(panel, 1)
+            below_button(panel, 40., 1)
         });
         div().flex_none().relative().child(button).children(panel).into_any_element()
     }
@@ -1836,6 +1938,10 @@ impl MangaView {
         self.select_mode = false;
         self.selected_urls.clear();
         self.last_selected_row = None;
+        if self.confirm_action == Some("ch-sel-del") {
+            self.confirm_action = None;
+            self.confirm_task = None;
+        }
         cx.notify();
     }
 
@@ -2123,7 +2229,9 @@ impl MangaView {
                     .when(card_row, |d| {
                         d.mb(u(6.))
                             .rounded(u(r_design.radii.card))
-                            .when(!open && !picked, |d| d.bg(rgb(theme::surface())))
+                            .when(!open && !picked, |d| {
+                                d.bg(rgb(if dl_failed { theme::danger_wash() } else { theme::surface() }))
+                            })
                     })
                     .w_full()
                     .flex()
@@ -2295,9 +2403,10 @@ impl MangaView {
             format!("{} of {}", self.visible.len(), self.chapters.len())
         };
         let picker = (self.groups.len() > 1).then(|| self.scanlator_menu(&self.groups.clone(), cx));
-        let (sort_mode, oldest_first, has_sort_override) = {
+        let (sort_mode, oldest_first, has_sort_override, global_mode, global_oldest) = {
             let p = self.store.read(cx).prefs();
-            p.library_options.effective_chapter_sort(p.library_options.chapter_sort, p.chapters_oldest_first, &self.source.id, self.url())
+            let (m, a, o) = p.library_options.effective_chapter_sort(p.library_options.chapter_sort, p.chapters_oldest_first, &self.source.id, self.url());
+            (m, a, o, p.library_options.chapter_sort, p.chapters_oldest_first)
         };
         let sort_lbl = match sort_mode {
             1 => "Number",
@@ -2327,19 +2436,24 @@ impl MangaView {
                     .child(lbl)
                     .when(on, |d| d.child(crate::check(12., theme::accent_text())))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        let sk = sk.clone();
-                        this.store.update(cx, |s, cx| {
-                            s.edit_prefs(cx, |p| {
-                                p.library_options.series_chapter_sorts.insert(sk, (mode, oldest_first));
+                        if !this.local {
+                            let sk = sk.clone();
+                            this.store.update(cx, |s, cx| {
+                                s.edit_prefs(cx, |p| {
+                                    if (mode, oldest_first) == (global_mode, global_oldest) {
+                                        p.library_options.series_chapter_sorts.remove(&sk);
+                                    } else {
+                                        p.library_options.series_chapter_sorts.insert(sk, (mode, oldest_first));
+                                    }
+                                });
                             });
-                        });
+                        }
                         this.ch_sort_menu = false;
                         this.changed(cx);
                         this.list.remeasure();
                     }))
             };
             let sk_reset = skey_sort.clone();
-            let sk_global = skey_sort.clone();
             let panel = crate::ui::apply_overlay_rim_stateful(
                 div()
                     .id("ch-sort-menu")
@@ -2354,7 +2468,7 @@ impl MangaView {
             .child(row("ch-sort-src", "Source order", 0))
             .child(row("ch-sort-num", "Number", 1))
             .child(row("ch-sort-date", "Upload date", 2))
-            .child(row("ch-sort-name", "Name (A–Z)", 3))
+            .child(row("ch-sort-name", "Name", 3))
             .child(div().h(px(1.)).my(u(4.)).bg(rgb(theme::rule())))
             .when(has_sort_override, |d| {
                 d.child(
@@ -2393,12 +2507,11 @@ impl MangaView {
                     .hover(|s| s.bg(rgb(theme::hover())).text_color(rgb(theme::text())))
                     .child("Apply to all series")
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        let sk = sk_global.clone();
                         this.store.update(cx, |s, cx| {
                             s.edit_prefs(cx, |p| {
                                 p.library_options.chapter_sort = sort_mode;
                                 p.chapters_oldest_first = oldest_first;
-                                p.library_options.series_chapter_sorts.remove(&sk);
+                                p.library_options.series_chapter_sorts.clear();
                             });
                         });
                         this.ch_sort_menu = false;
@@ -2411,7 +2524,7 @@ impl MangaView {
                 this.ch_sort_closed = Some(std::time::Instant::now());
                 cx.notify();
             }));
-            below_button(panel, 2)
+            below_button(panel, 32., 2)
         });
         let sort_key_btn = div()
             .relative()
@@ -2436,9 +2549,9 @@ impl MangaView {
                     .child(gpui::svg().path("icons/chevron.svg").flex_none().size(u(10.)).text_color(rgb(theme::muted())))
                     .on_click(cx.listener(|this, _, _, cx| {
                         let just_closed = this.ch_sort_closed.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(300));
-                        this.dl_menu = false;
-                        this.hero_more_open = false;
-                        this.ch_sort_menu = !this.ch_sort_menu && !just_closed;
+                        let next = !this.ch_sort_menu && !just_closed;
+                        this.close_popovers();
+                        this.ch_sort_menu = next;
                         cx.notify();
                     })),
             )
@@ -2458,14 +2571,27 @@ impl MangaView {
             .text_size(u(12.))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(theme::hover())))
-            .child(if oldest_first { "Asc ↑" } else { "Desc ↓" })
+            .child(if sort_mode == 3 {
+                if oldest_first { "A→Z" } else { "Z→A" }
+            } else if oldest_first {
+                "Asc ↑"
+            } else {
+                "Desc ↓"
+            })
             .on_click(cx.listener(move |this, _, _, cx| {
-                let sk = skey_dir.clone();
-                this.store.update(cx, |s, cx| {
-                    s.edit_prefs(cx, |p| {
-                        p.library_options.series_chapter_sorts.insert(sk, (sort_mode, !oldest_first));
+                if !this.local {
+                    let sk = skey_dir.clone();
+                    let next_asc = !oldest_first;
+                    this.store.update(cx, |s, cx| {
+                        s.edit_prefs(cx, |p| {
+                            if (sort_mode, next_asc) == (global_mode, global_oldest) {
+                                p.library_options.series_chapter_sorts.remove(&sk);
+                            } else {
+                                p.library_options.series_chapter_sorts.insert(sk, (sort_mode, next_asc));
+                            }
+                        });
                     });
-                });
+                }
                 this.changed(cx);
                 this.list.remeasure();
             }));
@@ -2625,7 +2751,9 @@ impl MangaView {
             )
             .on_click(cx.listener(|this, _, _, cx| {
                 let just_closed = this.menu_closed.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(300));
-                this.menu = !this.menu && !just_closed;
+                let next = !this.menu && !just_closed;
+                this.close_popovers();
+                this.menu = next;
                 cx.notify();
             }));
         let fill_color = self.accent_color(cx);
@@ -2728,7 +2856,7 @@ impl MangaView {
                 this.menu_closed = Some(std::time::Instant::now());
                 cx.notify();
             }));
-        div().flex_none().relative().child(button).when(self.menu, |d| d.child(below_button(div().child(panel).child(scrollbar("manga-scans", self.scan_scroll.clone())), 0))).into_any_element()
+        div().flex_none().relative().child(button).when(self.menu, |d| d.child(below_button(div().child(panel).child(scrollbar("manga-scans", self.scan_scroll.clone())), 38., 0))).into_any_element()
     }
 
     fn blurred_cover(&mut self, cover: Arc<gpui::RenderImage>, cx: &mut Context<Self>) -> Option<Arc<gpui::RenderImage>> {
@@ -2843,7 +2971,11 @@ impl MangaView {
     fn hero(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let ov = self.store.read(cx).override_for(&self.source.id, self.url()).cloned().unwrap_or_default();
         let custom_cover = self.store.read(cx).override_cover(&self.source.id, self.url());
-        let cover = if let Some(path) = custom_cover {
+        let r_panel = crate::design::resolved();
+        let text_first = r_panel.series_panel_text_first;
+        let cover = if text_first && self.zoom.is_none() {
+            None
+        } else if let Some(path) = custom_cover {
             let key = format!("ovcover:{}:{}", path.display(), self.cover_rev);
             self.covers.get(&self.cache, Some(Fetch::File(path)), Some(&key), |m: &mut MangaView| &mut m.covers, cx)
         } else {
@@ -2854,7 +2986,11 @@ impl MangaView {
         if let Some(c) = &cover {
             self.last_cover = Some(c.clone());
         }
-        let cover = cover.or_else(|| self.last_cover.clone());
+        let cover = if text_first && self.zoom.is_none() {
+            None
+        } else {
+            cover.or_else(|| self.last_cover.clone())
+        };
         let (has_saved, in_library, tracked, resume) = {
             let store = self.store.read(cx);
             match store.get(&self.source.id, self.url()) {
@@ -2899,8 +3035,6 @@ impl MangaView {
         let title: SharedString = if !ov.title.trim().is_empty() { ov.title.trim().to_string().into() } else { self.text("title").unwrap_or_default() };
         let notes_text = ov.notes.clone();
         let has_chapters = !self.visible.is_empty();
-        let r_panel = crate::design::resolved();
-        let text_first = r_panel.series_panel_text_first;
         let backdrop = (!text_first)
             .then_some(cover.clone())
             .flatten()
@@ -2934,11 +3068,20 @@ impl MangaView {
                     da.cmp(&db).then_with(|| na.total_cmp(&nb)).then_with(|| b.cmp(&a))
                 })?;
             let ch = &self.visible[latest_ix];
-            let name = ch["name"].as_str().unwrap_or("Chapter").to_string();
+            let p = self.store.read(cx).prefs();
+            let raw_name = ch["name"].as_str().unwrap_or("Chapter").to_string();
+            let name = if p.chapter_numbers
+                && let Some(n) = crate::chapter_num::chapter_number(ch)
+                && !raw_name.to_ascii_lowercase().contains(&format!("{n}"))
+            {
+                format!("Ch. {n} · {raw_name}")
+            } else {
+                raw_name
+            };
             let when = ch["dateUpload"]
                 .as_i64()
                 .filter(|d| *d > 0)
-                .map(|d| crate::store::ago(d, now_ms()))
+                .map(|d| format_date(d, p.relative_timestamps, &p.date_format))
                 .unwrap_or_default();
             Some((latest_ix, name, when))
         }).flatten();
@@ -3028,6 +3171,7 @@ impl MangaView {
                             this.store.update(cx, |s, cx| {
                                 s.unmerge_source(&ps, &pu, &ss, &su, cx);
                             });
+                            this.sync_chapters_from_store(cx);
                             this.changed(cx);
                         })),
                     );
@@ -3427,13 +3571,13 @@ impl MangaView {
                                             .tooltip(|_, cx| cx.new(|_| crate::Tip("More actions".into())).into())
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 let just_closed = this.hero_more_closed.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(300));
-                                                this.dl_menu = false;
-                                                this.ch_sort_menu = false;
-                                                this.hero_more_open = !this.hero_more_open && !just_closed;
+                                                let next = !this.hero_more_open && !just_closed;
+                                                this.close_popovers();
+                                                this.hero_more_open = next;
                                                 cx.notify();
                                             })),
                                     )
-                                    .when_some(hero_more_menu, |d, m| d.child(below_button(m, 3))),
+                                    .when_some(hero_more_menu, |d, m| d.child(below_button(m, 40., 3))),
                             ),
                     )
                     .when(in_library || self.interval.is_some(), |d| {
@@ -3516,6 +3660,9 @@ impl MangaView {
                     div().text_size(u(12.5)).text_color(rgb(theme::muted())).child("Fetching similar series from AniList…").into_any_element()
                 } else if let Some(list) = rec_items {
                     div()
+                        .id("recs-scroll")
+                        .max_h(u(320.))
+                        .overflow_y_scroll()
                         .flex()
                         .flex_col()
                         .gap(u(6.))
@@ -3551,7 +3698,7 @@ impl MangaView {
                             }
                             let meta = meta_parts.join(" · ");
                             let q = r.title.clone();
-                            let site_url = (r.site_url.starts_with("https://") || r.site_url.starts_with("http://")).then_some(r.site_url);
+                            let site_url = r.site_url.starts_with("https://").then_some(r.site_url);
                             div()
                                 .id(("rec", ri))
                                 .p(u(6.))
@@ -3592,7 +3739,7 @@ impl MangaView {
                                             .items_center()
                                             .justify_center()
                                             .hover(|s| s.bg(rgb(theme::surface())))
-                                            .child(gpui::svg().path("icons/open.svg").size(u(12.)).text_color(rgb(theme::muted())))
+                                            .child(div().text_size(u(12.5)).text_color(rgb(theme::muted())).child("↗"))
                                             .tooltip(|_, cx| cx.new(|_| crate::Tip("Open on AniList".into())).into())
                                             .on_click(move |_, _, cx| {
                                                 cx.stop_propagation();
@@ -3754,10 +3901,16 @@ impl DownloadSet {
     }
 }
 
-/// Hangs a menu under a 40px header button, lined up with its right edge and kept inside the window
-fn below_button(menu: impl IntoElement, priority: usize) -> impl IntoElement {
+/// Hangs a menu under a button at `offset_y`, lined up with its right edge and kept inside the window.
+fn below_button(menu: impl IntoElement, offset_y: f32, priority: usize) -> impl IntoElement {
     let menu = gpui::anchored().anchor(gpui::Anchor::TopRight).snap_to_window_with_margin(u(8.)).child(menu);
-    div().absolute().top(u(46.)).right_0().child(gpui::deferred(menu).with_priority(priority))
+    div().absolute().top(u(offset_y)).right_0().child(gpui::deferred(menu).with_priority(priority))
+}
+
+/// Hangs a menu under a left-aligned button at `offset_y` so it opens rightward instead of covering the rail edge.
+fn below_button_left(menu: impl IntoElement, offset_y: f32, priority: usize) -> impl IntoElement {
+    let menu = gpui::anchored().anchor(gpui::Anchor::TopLeft).snap_to_window_with_margin(u(8.)).child(menu);
+    div().absolute().top(u(offset_y)).left_0().child(gpui::deferred(menu).with_priority(priority))
 }
 
 const FILL: std::time::Duration = std::time::Duration::from_millis(550);
@@ -3809,8 +3962,10 @@ fn mono(d: gpui::Div) -> gpui::Div {
 
 impl Render for MangaView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.zoom_seen != crate::zoom() {
+        let cur_row_card = crate::design::resolved().row_card_style;
+        if self.zoom_seen != crate::zoom() || self.row_card_seen != cur_row_card {
             self.zoom_seen = crate::zoom();
+            self.row_card_seen = cur_row_card;
             self.list.remeasure();
         }
         if self.built != Some(self.data_gen) {
@@ -3831,7 +3986,7 @@ impl Render for MangaView {
                 list
             };
             if self.local {
-                visible.retain(|c| self.downloaded.contains(&crate::downloads::chapter_name(c)));
+                visible.retain(|c| self.downloaded.contains(&self.dl_key(c)));
             }
             let eff_status = self.store.read(cx).effective_status(&self.source.id, self.url(), self.manga["status"].as_i64());
             self.interval = crate::library::forecast::predict_local(eff_status, &visible,
@@ -3862,9 +4017,14 @@ impl Render for MangaView {
                         return true;
                     }
                     if let Some(n) = crate::chapter_num::chapter_number(ch) {
-                        let ch_lbl = format!("ch. {n}");
+                        let ch_dot = format!("ch. {n}");
+                        let ch_sp = format!("ch {n}");
+                        let ch_tight = format!("ch{n}");
                         let bare = format!("{n}");
-                        return ch_lbl.contains(&q_fold) || bare.contains(&q_fold);
+                        return ch_dot.contains(&q_fold)
+                            || ch_sp.contains(&q_fold)
+                            || ch_tight.contains(&q_fold)
+                            || bare.contains(&q_fold);
                     }
                     false
                 })
@@ -3940,7 +4100,9 @@ impl Render for MangaView {
             crate::ui::modal_backdrop("edit-ov-modal")
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.edit_open = false;
+                    this.ov_pending_cover = None;
                     this.confirm_action = None;
+                    this.confirm_task = None;
                     cx.notify();
                 }))
                 .child(
@@ -4016,6 +4178,7 @@ impl Render for MangaView {
                                     }
                                     this.confirm_action = None;
                                     this.confirm_task = None;
+                                    this.ov_pending_cover = None;
                                     let (src, url) = (this.source.id.clone(), this.url().to_string());
                                     this.store.update(cx, |s, cx| s.set_override(&src, &url, crate::store::SeriesOverride::default(), cx));
                                     this.cover_rev = this.cover_rev.wrapping_add(1);
@@ -4028,7 +4191,9 @@ impl Render for MangaView {
                                         .gap(u(6.))
                                         .child(crate::ui::action_button_compact("ov-cancel", "Cancel", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                                             this.edit_open = false;
+                                            this.ov_pending_cover = None;
                                             this.confirm_action = None;
+                                            this.confirm_task = None;
                                             cx.notify();
                                         })))
                                         .child(crate::ui::action_button_compact("ov-save", "Save", crate::ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| this.save_override(cx)))),
@@ -4078,6 +4243,7 @@ impl Render for MangaView {
                     .collect()
             };
             candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| crate::chapter_num::natural_cmp(&a.3, &b.3)));
+            let hidden_n = candidates.len().saturating_sub(60);
             crate::ui::modal_backdrop("merge-modal")
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.merge_open = false;
@@ -4112,9 +4278,7 @@ impl Render for MangaView {
                                 .flex()
                                 .flex_col()
                                 .gap(u(4.))
-                                .children({
-                                    let hidden_n = candidates.len().saturating_sub(60);
-                                    let mut rows: Vec<AnyElement> = candidates.into_iter().take(60).enumerate().map(|(ci, (is_match, src, url, ttl, src_name, ch_n))| {
+                                .children(candidates.into_iter().take(60).enumerate().map(|(ci, (is_match, src, url, ttl, src_name, ch_n))| {
                                         let key = (src.clone(), url.clone());
                                         let armed = self.merge_confirm.as_ref() == Some(&key);
                                         let r_m = crate::design::resolved();
@@ -4161,24 +4325,23 @@ impl Render for MangaView {
                                                 this.merge_open = false;
                                                 this.merge_confirm = None;
                                                 this.merge_confirm_task = None;
+                                                this.sync_chapters_from_store(cx);
                                                 this.changed(cx);
                                             }))
                                             .into_any_element()
-                                    }).collect();
-                                    if hidden_n > 0 {
-                                        rows.push(
-                                            div()
-                                                .px(u(8.))
-                                                .py(u(6.))
-                                                .text_size(u(11.5))
-                                                .text_color(rgb(theme::muted()))
-                                                .child(format!("{hidden_n} more hidden — type to narrow the list."))
-                                                .into_any_element(),
-                                        );
-                                    }
-                                    rows
-                                }),
-                        ),
+                                    })),
+                        )
+                        .when(hidden_n > 0, |d| {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .px(u(8.))
+                                    .py(u(4.))
+                                    .text_size(u(11.5))
+                                    .text_color(rgb(theme::muted()))
+                                    .child(format!("{hidden_n} more hidden — type to narrow the list.")),
+                            )
+                        }),
                 )
         });
         let top_strip = crate::ui::is_bulk_dock_top_strip(&crate::design::resolved());
@@ -4363,24 +4526,54 @@ fn short_chapter_label(name: &str) -> String {
     }
 }
 
+fn scan_downloaded_chapters(
+    base: &Source,
+    registry: &crate::registry::Registry,
+    title: &str,
+    chapters: &[Value],
+) -> std::collections::HashSet<(String, String)> {
+    let mut cache: std::collections::HashMap<String, std::collections::HashSet<String>> =
+        std::collections::HashMap::new();
+    let mut out = std::collections::HashSet::new();
+    cache.insert(base.id.clone(), crate::downloads::downloaded(base, title));
+    for ch in chapters {
+        let src = registry.source_for_chapter(base, ch);
+        let files = cache
+            .entry(src.id.clone())
+            .or_insert_with(|| crate::downloads::downloaded(&src, title));
+        let name = crate::downloads::chapter_name(ch);
+        if files.contains(&name) {
+            out.insert((src.id, name));
+        }
+    }
+    out
+}
+
 /// Parses smart chapter range expressions such as `"1-10, 15, 20-, -3"`.
 fn parse_chapter_ranges(input: &str) -> Result<Vec<(f64, f64)>, String> {
     let mut out = Vec::new();
+    let parse_num = |s: &str| -> Result<f64, String> {
+        let t = s.trim();
+        let valid_decimal = !t.is_empty()
+            && t.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+            && t.bytes().filter(|&b| b == b'.').count() <= 1
+            && t.bytes().any(|b| b.is_ascii_digit());
+        if !valid_decimal {
+            return Err(format!("Invalid chapter number \"{t}\". Try e.g. 1-10, 15, 20-."));
+        }
+        let v = t
+            .parse::<f64>()
+            .map_err(|_| format!("Invalid chapter number \"{t}\". Try e.g. 1-10, 15, 20-."))?;
+        if !v.is_finite() {
+            return Err("Chapter numbers must be finite.".into());
+        }
+        Ok(v)
+    };
     for raw in input.split(',') {
         let tok = raw.trim().replace(['–', '—'], "-");
         if tok.is_empty() {
             continue;
         }
-        let parse_num = |s: &str| -> Result<f64, String> {
-            let v = s
-                .trim()
-                .parse::<f64>()
-                .map_err(|_| format!("Invalid chapter number \"{s}\". Try e.g. 1-10, 15, 20-."))?;
-            if !v.is_finite() {
-                return Err("Chapter numbers must be finite.".into());
-            }
-            Ok(v)
-        };
         if let Some((lhs, rhs)) = tok.split_once('-') {
             let (l, r) = (lhs.trim(), rhs.trim());
             match (l.is_empty(), r.is_empty()) {
@@ -4418,6 +4611,11 @@ mod tests {
         assert!(parse_chapter_ranges("abc").is_err());
         assert!(parse_chapter_ranges("-").is_err());
         assert!(parse_chapter_ranges("NaN").is_err());
+        assert!(parse_chapter_ranges("--5").is_err());
+        assert!(parse_chapter_ranges("10--5").is_err());
+        assert!(parse_chapter_ranges("+4").is_err());
+        assert!(parse_chapter_ranges("1e3").is_err());
+        assert!(parse_chapter_ranges("1-2-3").is_err());
     }
     #[test]
     fn downloads_limit_available_unread_rows_in_reading_order() {

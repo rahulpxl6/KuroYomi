@@ -76,12 +76,18 @@ pub fn parse_response(text: &str) -> Result<Vec<Rec>, String> {
         let cover_url = m["coverImage"]["large"]
             .as_str()
             .or_else(|| m["coverImage"]["medium"].as_str())
+            .filter(|s| s.starts_with("https://"))
+            .unwrap_or_default()
+            .to_string();
+        let site_url = m["siteUrl"]
+            .as_str()
+            .filter(|s| s.starts_with("https://"))
             .unwrap_or_default()
             .to_string();
         out.push(Rec {
             title,
             cover_url,
-            site_url: m["siteUrl"].as_str().unwrap_or_default().to_string(),
+            site_url,
             status: m["status"].as_str().unwrap_or_default().to_string(),
             format: m["format"].as_str().unwrap_or_default().to_string(),
             score: m["averageScore"].as_u64().map(|n| n as u32),
@@ -229,6 +235,25 @@ mod tests {
             .collect();
         let payload = json!({ "data": { "Media": { "recommendations": { "nodes": nodes } } } }).to_string();
         assert_eq!(parse_response(&payload).unwrap().len(), 12);
+        let http_payload = json!({
+            "data": {
+                "Media": {
+                    "recommendations": {
+                        "nodes": [{
+                            "rating": 5,
+                            "mediaRecommendation": {
+                                "title": { "english": "Insecure" },
+                                "coverImage": { "large": "http://img.example/a.jpg" },
+                                "siteUrl": "http://anilist.co/manga/1"
+                            }
+                        }]
+                    }
+                }
+            }
+        }).to_string();
+        let insecure = parse_response(&http_payload).unwrap();
+        assert!(insecure[0].cover_url.is_empty());
+        assert!(insecure[0].site_url.is_empty());
     }
 
     #[test]

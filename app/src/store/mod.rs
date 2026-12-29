@@ -1183,6 +1183,31 @@ impl Store {
         }
         let changed = self.apply_series_edit(|series| follow_rename_slice(series, source, url, site, chapters));
         if changed {
+            if let Some(valid_site) = site.filter(|s| !s.is_empty() && *s != url) {
+                let src_key = LibraryOptions::series_key(source, valid_site);
+                let dst_key = LibraryOptions::series_key(source, url);
+                let mut prefs_changed = false;
+                if !self.data.prefs.library_options.series_chapter_sorts.contains_key(&dst_key)
+                    && let Some(sort) = self.data.prefs.library_options.series_chapter_sorts.get(&src_key).copied()
+                {
+                    self.data.prefs.library_options.series_chapter_sorts.insert(dst_key.clone(), sort);
+                    prefs_changed = true;
+                }
+                if !self.data.prefs.library_options.series_scan_include.contains_key(&dst_key)
+                    && let Some(inc) = self.data.prefs.library_options.series_scan_include.get(&src_key).cloned()
+                {
+                    self.data.prefs.library_options.series_scan_include.insert(dst_key, inc);
+                    prefs_changed = true;
+                }
+                if !self.data.series.iter().any(|s| s.source == source && s.url() == valid_site) {
+                    prefs_changed |= self.data.prefs.library_options.series_chapter_sorts.remove(&src_key).is_some();
+                    prefs_changed |= self.data.prefs.library_options.series_scan_include.remove(&src_key).is_some();
+                }
+                if prefs_changed {
+                    self.meta_dirty = true;
+                    self.bump_prefs_gen();
+                }
+            }
             self.save_soon(cx);
             cx.notify();
         }

@@ -958,7 +958,7 @@ impl Root {
         let browse = cx.new(|cx| Browse::new(registry.clone(), store.clone(), cache.clone(), cx));
         let sources_view = cx.new(|cx| sources::SourcesView::new(registry.clone(), store.clone(), cache.clone(), cx));
         let global = cx.new(|cx| global::GlobalSearch::new(registry.clone(), store.clone(), cache.clone(), cx));
-        let menu = menu::init(store.clone(), cx);
+        let menu = menu::init(store.clone(), registry.clone(), cx);
         let subs = vec![
             cx.subscribe_in(&menu, window, |this, _, ev: &OpenManga, window, cx| this.open_manga(ev, window, cx)),
             cx.subscribe_in(&menu, window, |this, _, ev: &saved::OpenSaved, window, cx| this.open_saved(ev, window, cx)),

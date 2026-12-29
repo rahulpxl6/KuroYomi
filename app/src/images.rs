@@ -1002,6 +1002,7 @@ fn extension_of(bytes: &[u8]) -> Option<&'static str> {
         image::ImageFormat::Gif => Some("gif"),
         image::ImageFormat::WebP => Some("webp"),
         image::ImageFormat::Avif => Some("avif"),
+        image::ImageFormat::Bmp => Some("bmp"),
         _ => None,
     }
 }

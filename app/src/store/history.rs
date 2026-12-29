@@ -137,6 +137,7 @@ impl Store {
         }
         let merged_keys = self.merged_target_keys();
         let mut drop_indices: Vec<usize> = Vec::new();
+        let mut dropped_keys: Vec<String> = Vec::new();
         for ix in to_remove_idx {
             let (old, keep) = {
                 let s = Arc::make_mut(&mut self.data.series[ix]);
@@ -148,6 +149,8 @@ impl Store {
             };
             removed_snapshots.push(old);
             if !keep {
+                let s = &self.data.series[ix];
+                dropped_keys.push(LibraryOptions::series_key(&s.source, s.url()));
                 drop_indices.push(ix);
             } else {
                 let s = &self.data.series[ix];
@@ -158,6 +161,15 @@ impl Store {
             drop_indices.sort_unstable_by(|a, b| b.cmp(a));
             for ix in drop_indices {
                 self.data.series.remove(ix);
+            }
+            let mut prefs_changed = false;
+            for k in dropped_keys {
+                prefs_changed |= self.data.prefs.library_options.series_chapter_sorts.remove(&k).is_some();
+                prefs_changed |= self.data.prefs.library_options.series_scan_include.remove(&k).is_some();
+            }
+            if prefs_changed {
+                self.meta_dirty = true;
+                self.bump_prefs_gen();
             }
             self.series_dirty_all = true;
         }
@@ -249,7 +261,15 @@ impl Store {
         };
         let merged_keys = self.merged_target_keys();
         if !Self::keep_series(&self.data.series[ix], &merged_keys) {
+            let k = LibraryOptions::series_key(&self.data.series[ix].source, self.data.series[ix].url());
             self.data.series.remove(ix);
+            let mut prefs_changed = false;
+            prefs_changed |= self.data.prefs.library_options.series_chapter_sorts.remove(&k).is_some();
+            prefs_changed |= self.data.prefs.library_options.series_scan_include.remove(&k).is_some();
+            if prefs_changed {
+                self.meta_dirty = true;
+                self.bump_prefs_gen();
+            }
             self.invalidate_indices();
             self.bump_library_gen();
             self.series_dirty_all = true;

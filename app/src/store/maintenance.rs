@@ -452,10 +452,24 @@ impl Store {
                 primary.set_progress(sp);
             }
         }
-        let entry = self.data.prefs.library_options.merged_sources.entry(p_key).or_default();
+        let entry = self.data.prefs.library_options.merged_sources.entry(p_key.clone()).or_default();
         for m in new_merged {
             if !entry.iter().any(|e| e.source == m.source && e.url == m.url) {
                 entry.push(m);
+            }
+        }
+        // Migrate per-series sort/scanlator prefs from donor keys when the primary has none.
+        for (ds, du) in &merged_donor_keys {
+            let dk = LibraryOptions::series_key(ds, du);
+            if !self.data.prefs.library_options.series_chapter_sorts.contains_key(&p_key)
+                && let Some(&sort) = self.data.prefs.library_options.series_chapter_sorts.get(&dk)
+            {
+                self.data.prefs.library_options.series_chapter_sorts.insert(p_key.clone(), sort);
+            }
+            if !self.data.prefs.library_options.series_scan_include.contains_key(&p_key)
+                && let Some(inc) = self.data.prefs.library_options.series_scan_include.get(&dk).cloned()
+            {
+                self.data.prefs.library_options.series_scan_include.insert(p_key.clone(), inc);
             }
         }
         self.invalidate_indices();

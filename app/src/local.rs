@@ -1095,29 +1095,40 @@ pub fn write_archive_comic_info(archive_path: &Path, info: &ComicInfo) -> Result
     Ok(())
 }
 
-/// Copies a chosen image into a local series folder as `cover.<ext>` atomically before removing prior cover.* files.
-pub fn save_custom_cover(series_dir: &Path, source_image: &Path) -> Result<PathBuf, String> {
-    let lp_dir = long_path(series_dir);
+/// Reads a cover candidate with `MAX_COVER_BYTES` cap and validates it with the reader decoder.
+pub fn read_validated_cover(source_image: &Path) -> Result<(Vec<u8>, &'static str), String> {
     let lp_src = long_path(source_image);
-    if !lp_dir.is_dir() {
-        return Err("Local series folder does not exist".into());
-    }
     if !lp_src.is_file() {
         return Err("Selected file does not exist".into());
     }
-    let bytes = std::fs::read(&lp_src).map_err(|e| format!("Could not read image: {e}"))?;
+    let bytes = read_file_capped(&lp_src, MAX_COVER_BYTES, "Cover image")?;
     let ext = crate::images::validate_image(&bytes)?;
+    Ok((bytes, ext))
+}
+
+/// Writes validated cover bytes into a local series folder as `cover.<ext>` atomically before removing prior cover.* files.
+pub fn save_custom_cover_bytes(
+    series_dir: &Path,
+    bytes: &[u8],
+    ext: &str,
+    source_image: Option<&Path>,
+) -> Result<PathBuf, String> {
+    let lp_dir = long_path(series_dir);
+    if !lp_dir.is_dir() {
+        return Err("Local series folder does not exist".into());
+    }
     let dest = series_dir.join(format!("cover.{ext}"));
     let lp_dest = long_path(&dest);
     // Skip when the chosen image is already the destination cover file.
-    if let (Ok(sc), Ok(dc)) = (std::fs::canonicalize(&lp_src), std::fs::canonicalize(&lp_dest))
+    if let Some(src) = source_image
+        && let (Ok(sc), Ok(dc)) = (std::fs::canonicalize(long_path(src)), std::fs::canonicalize(&lp_dest))
         && sc == dc
     {
         return Ok(dest);
     }
     let tmp = next_temp_path(&lp_dest, "cover");
     let _ = std::fs::remove_file(&tmp);
-    if let Err(e) = std::fs::write(&tmp, &bytes).and_then(|_| crate::fs_util::rename_retry(&tmp, &lp_dest)) {
+    if let Err(e) = std::fs::write(&tmp, bytes).and_then(|_| crate::fs_util::rename_retry(&tmp, &lp_dest)) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e.to_string());
     }
@@ -1137,6 +1148,13 @@ pub fn save_custom_cover(series_dir: &Path, source_image: &Path) -> Result<PathB
         }
     }
     Ok(dest)
+}
+
+/// Copies a chosen image into a local series folder as `cover.<ext>` atomically before removing prior cover.* files.
+#[cfg(test)]
+pub fn save_custom_cover(series_dir: &Path, source_image: &Path) -> Result<PathBuf, String> {
+    let (bytes, ext) = read_validated_cover(source_image)?;
+    save_custom_cover_bytes(series_dir, &bytes, ext, Some(source_image))
 }
 
 fn read_archive_comic_info(archive_path: &Path) -> Option<ComicInfo> {
@@ -1787,6 +1805,13 @@ mod tests {
         assert_eq!(saved, root.join("cover.png"));
         assert_eq!(std::fs::read(&saved).unwrap(), new_bytes);
         assert!(!old.exists());
+
+        let bmp_bytes = encode_1x1(image::ImageFormat::Bmp, [5, 100, 200, 255]);
+        let bmp_src = root.join("pick.bmp");
+        std::fs::write(&bmp_src, &bmp_bytes).unwrap();
+        let saved_bmp = save_custom_cover(&root, &bmp_src).unwrap();
+        assert_eq!(saved_bmp, root.join("cover.bmp"));
+        assert!(!saved.exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 
