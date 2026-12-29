@@ -481,7 +481,7 @@ impl Reader {
                 let (behind, ahead) = this.window_for(this.store.read(cx).prefs().reader_preload);
                 match result {
                     Ok(Some((picture, dims))) if cur_i + behind >= this.page && cur_i <= this.page + ahead => {
-                        this.commit_pending_archive_password(cx);
+                        this.commit_pending_archive_password(cx, chapter_idx, local_arc_for_err.as_deref());
                         this.warmed.insert(cur_i);
                         this.stale.remove(&cur_i);
                         if let Some(d) = dims {
@@ -511,6 +511,7 @@ impl Reader {
                                 if e.contains("wrong password") {
                                     this.forget_archive_password(&arc, cx);
                                 }
+                                this.pw_for_next = false;
                                 this.pw_archive = Some(arc);
                             }
                             this.pw_pending_save = None;

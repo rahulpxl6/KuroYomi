@@ -472,6 +472,7 @@ impl Reader {
             if ev.keystroke.key == "escape" {
                 self.pw_archive = None;
                 self.pw_pending_save = None;
+                self.pw_for_next = false;
                 self.pw_error.clear();
                 self.pw_input.update(cx, |t, cx| t.clear(cx));
                 cx.notify();

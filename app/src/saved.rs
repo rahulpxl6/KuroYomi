@@ -459,7 +459,7 @@ impl Saved {
         let row = &self.rows[i];
         let s_url = row.manga["url"].as_str().unwrap_or_default().to_string();
         let raw_title = row.manga["title"].as_str().unwrap_or_default();
-        let (title, custom_cover, ov_gen, tracked_stats) = {
+        let (title, custom_cover, ov_gen, tracked_stats, hide_unread) = {
             let store = self.store.read(cx);
             let tracked = store.get(&row.source.id, &s_url).map(|s| {
                 let flags = s.read_flags(&row.chapters);
@@ -474,6 +474,7 @@ impl Saved {
                 store.override_cover(&row.source.id, &s_url),
                 store.overrides_gen(),
                 tracked,
+                store.prefs().hide_unread_badge,
             )
         };
         let count = row.chapters.len();
@@ -515,7 +516,7 @@ impl Saved {
             .rounded(u(art_rad))
             .overflow_hidden()
             .child(cover(image, &title, cover_w, cover_h, 0))
-            .when_some(tracked_stats, |d, (unread, _)| {
+            .when_some(tracked_stats.filter(|_| !hide_unread), |d, (unread, _)| {
                 let (bg, fg, lbl) = if unread > 0 {
                     (rgb(theme::accent()), rgb(theme::on(theme::accent())), format!("{unread}"))
                 } else {

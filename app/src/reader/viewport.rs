@@ -1499,6 +1499,7 @@ impl Reader {
                                                 cx.listener(|this, _, _, cx| {
                                                     this.pw_archive = None;
                                                     this.pw_pending_save = None;
+                                                    this.pw_for_next = false;
                                                     this.pw_error.clear();
                                                     this.pw_input.update(cx, |t, cx| t.clear(cx));
                                                     cx.notify();

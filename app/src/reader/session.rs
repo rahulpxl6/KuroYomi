@@ -338,9 +338,11 @@ impl Reader {
         }
         self.notice = None;
         self.reset_ocr(cx);
-        // Keep pending password verification if we're immediately reopening the chapter just submitted.
-        if self.pw_pending_save.is_none() {
+        // Only preserve pending password verification when reopening the exact chapter just submitted.
+        if self.pw_pending_save.as_ref().is_none_or(|(ch, _, _)| *ch != index) {
             self.pw_archive = None;
+            self.pw_pending_save = None;
+            self.pw_for_next = false;
             self.pw_error.clear();
         }
         self.release_all(None, cx);
@@ -467,10 +469,11 @@ impl Reader {
                         this.forget_archive_password(&arc, cx);
                     }
                     this.pw_pending_save = None;
+                    this.pw_for_next = false;
                     this.pw_archive = Some(arc);
                     this.pw_error = e.clone();
                 } else if result.is_ok() {
-                    this.commit_pending_archive_password(cx);
+                    this.commit_pending_archive_password(cx, index, pw_arc.as_deref());
                 }
                 match result {
                     Ok(v) => {
@@ -576,11 +579,17 @@ impl Reader {
         }
     }
 
-    pub(super) fn commit_pending_archive_password(&mut self, cx: &mut Context<Self>) {
-        if let Some((arc, pw)) = self.pw_pending_save.take()
+    pub(super) fn commit_pending_archive_password(&mut self, cx: &mut Context<Self>, ch_idx: usize, arc: Option<&std::path::Path>) {
+        let matches = self.pw_pending_save.as_ref().is_some_and(|(pending_ch, pending_arc, _)| {
+            *pending_ch == ch_idx
+                && arc.is_none_or(|a| crate::downloads::archive_key(a) == crate::downloads::archive_key(pending_arc))
+        });
+        if matches
+            && let Some((_, pending_arc, pw)) = self.pw_pending_save.take()
             && !pw.is_empty()
         {
-            let key = crate::downloads::archive_key(&arc);
+            self.pw_for_next = false;
+            let key = crate::downloads::archive_key(&pending_arc);
             self.store.update(cx, |s, cx| {
                 s.edit_prefs(cx, |p| {
                     p.cbz_archive_passwords.insert(key, pw);
@@ -593,19 +602,33 @@ impl Reader {
         let Some(arc) = self.pw_archive.take() else { return };
         let pw = self.pw_input.read(cx).text.clone();
         let remember = self.pw_remember;
+        let for_next = self.pw_for_next;
+        self.pw_for_next = false;
         self.pw_error.clear();
         self.pw_input.update(cx, |t, cx| t.clear(cx));
         crate::downloads::set_archive_password(&arc, &pw);
+        let target_ch = if for_next {
+            self.segments
+                .last()
+                .and_then(|last| self.adjacent(last.chapter, true, cx))
+                .unwrap_or(self.chapter)
+        } else {
+            self.chapter
+        };
         // Only persist the password after decryption actually succeeds so typos are never saved.
         if remember && !pw.is_empty() {
-            self.pw_pending_save = Some((arc, pw));
+            self.pw_pending_save = Some((target_ch, arc, pw));
         } else {
             self.pw_pending_save = None;
             if pw.is_empty() {
                 self.forget_archive_password(&arc, cx);
             }
         }
-        if self.pages.is_empty() {
+        if for_next {
+            self.next_failed = None;
+            self.next_empty = false;
+            self.append_next_chapter(cx);
+        } else if self.pages.is_empty() {
             let ch = self.chapter;
             self.open_chapter(ch, self.page, cx);
         } else {
@@ -669,7 +692,7 @@ impl Reader {
         };
         let title = self.manga["title"].as_str().unwrap_or_default().to_string();
         cx.spawn(async move |this, cx| {
-            let result = if source.id == crate::local::SOURCE_ID {
+            let (result, pw_arc): (Result<Value, String>, Option<PathBuf>) = if source.id == crate::local::SOURCE_ID {
                 let path = PathBuf::from(chapter["url"].as_str().unwrap_or_default());
                 let pages = cx.background_executor().spawn(async move {
                     crate::local::page_files(&path)
@@ -677,16 +700,26 @@ impl Reader {
                         .map(|entry| json!({ "local_archive": path.to_string_lossy().to_string(), "entry": entry }))
                         .collect::<Vec<_>>()
                 }).await;
-                Ok(Value::Array(pages))
+                (Ok(Value::Array(pages)), None)
             } else {
                 let local = {
                     let (src, chapter) = (source.for_chapter(&chapter), chapter.clone());
-                    cx.background_executor().spawn(async move { crate::downloads::local_pages_checked(&src, &title, &chapter) }).await
+                    cx.background_executor()
+                        .spawn(async move {
+                            let res = crate::downloads::local_pages_checked(&src, &title, &chapter);
+                            let arc = res.as_ref().err().and_then(|e| {
+                                crate::downloads::is_password_error(e)
+                                    .then(|| crate::downloads::chapter_archive_path(&src, &title, &chapter))
+                                    .flatten()
+                            });
+                            (res, arc)
+                        })
+                        .await
                 };
                 match local {
-                    Ok(Some(files)) => Ok(Value::Array(files.into_iter().map(|f| json!({ "local": f })).collect())),
-                    Err(e) => Err(e),
-                    Ok(None) => source.for_chapter(&chapter).call(cx, "pages", json!({ "chapter": chapter })).await,
+                    (Ok(Some(files)), _) => (Ok(Value::Array(files.into_iter().map(|f| json!({ "local": f })).collect())), None),
+                    (Err(e), arc) => (Err(e), arc),
+                    (Ok(None), _) => (source.for_chapter(&chapter).call(cx, "pages", json!({ "chapter": chapter })).await, None),
                 }
             };
             let _ = this.update(cx, |this, cx| {
@@ -696,6 +729,7 @@ impl Reader {
                 this.next_loading = false;
                 match result {
                     Ok(v) => {
+                        this.commit_pending_archive_password(cx, next_idx, pw_arc.as_deref());
                         let new_pages = v.as_array().cloned().unwrap_or_default();
                         if new_pages.is_empty() {
                             this.next_failed = Some("This chapter has no pages".into());
@@ -712,6 +746,17 @@ impl Reader {
                         }
                     }
                     Err(e) => {
+                        if crate::downloads::is_password_error(&e)
+                            && let Some(arc) = pw_arc
+                        {
+                            if e.contains("wrong password") {
+                                this.forget_archive_password(&arc, cx);
+                            }
+                            this.pw_pending_save = None;
+                            this.pw_for_next = true;
+                            this.pw_archive = Some(arc);
+                            this.pw_error = e.clone();
+                        }
                         this.next_empty = false;
                         this.next_failed = Some(e.into());
                     }

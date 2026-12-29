@@ -137,6 +137,7 @@ impl Settings {
                     .into_any_element(),
             ]),
         );
+        let remembered_pw_n = prefs.cbz_archive_passwords.len();
         let cbz_pw_row = div()
             .w_full()
             .py(u(14.))
@@ -144,8 +145,31 @@ impl Settings {
             .flex_wrap()
             .items_center()
             .gap_4()
-            .child(label("CBZ archive password", "Optional AES-256 password for newly downloaded and opened CBZ files (stored encrypted with DPAPI)."))
-            .child(div().flex_none().w(u(260.)).max_w_full().child(self.cbz_pw_input.clone()));
+            .child(label(
+                "CBZ archive password",
+                "Optional AES-256 password for newly downloaded and opened CBZ files (stored encrypted with DPAPI).",
+            ))
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(u(8.))
+                    .child(div().w(u(240.)).max_w_full().child(self.cbz_pw_input.clone()))
+                    .when(remembered_pw_n > 0, |d| {
+                        let store = self.store.clone();
+                        let lbl = format!("Clear saved ({remembered_pw_n})");
+                        d.child(
+                            ui::action_button_compact("cbz-pw-clear-saved", lbl, ButtonTone::Secondary).on_click(
+                                move |_, _, cx| {
+                                    crate::downloads::set_archive_passwords(&Default::default());
+                                    store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.cbz_archive_passwords.clear()));
+                                },
+                            ),
+                        )
+                    }),
+            );
 
         let concurrency_row = row(
             "Parallel chapter downloads",

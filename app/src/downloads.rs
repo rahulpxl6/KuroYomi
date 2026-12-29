@@ -1016,10 +1016,23 @@ pub struct Found {
 
 pub(crate) fn index_key(dir: &Path) -> String {
     let s = dir.to_string_lossy();
-    s.strip_prefix(r"\\?\UNC\").map_or_else(
+    let stripped = s.strip_prefix(r"\\?\UNC\").map_or_else(
         || s.strip_prefix(r"\\?\").unwrap_or(&s).to_string(),
         |rest| format!(r"\\{rest}"),
-    )
+    );
+    #[cfg(windows)]
+    {
+        let mut norm = stripped.replace('/', "\\");
+        let bytes = norm.as_bytes();
+        if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_lowercase() {
+            norm.replace_range(0..1, &(bytes[0].to_ascii_uppercase() as char).to_string());
+        }
+        norm
+    }
+    #[cfg(not(windows))]
+    {
+        stripped
+    }
 }
 
 fn read_dir_mtime_ns(dir: &Path) -> i64 {
@@ -1513,11 +1526,15 @@ impl Downloads {
         if added >= 2
             && let Some(root) = dir()
         {
-            let total_queued = self.queue.len();
+            let active_queued = self
+                .states
+                .values()
+                .filter(|s| matches!(s, State::Queued | State::Running(_, _)))
+                .count();
             cx.spawn(async move |this, cx| {
                 let err = cx
                     .background_executor()
-                    .spawn(async move { check_disk_space(&root, total_queued).err() })
+                    .spawn(async move { check_disk_space(&root, active_queued).err() })
                     .await;
                 let _ = this.update(cx, |this, cx| {
                     if this.space_warning != err {
@@ -1545,6 +1562,9 @@ impl Downloads {
         } else {
             self.states.remove(&key);
         }
+        if self.queue.is_empty() {
+            self.space_warning = None;
+        }
         cx.notify();
     }
 
@@ -1564,6 +1584,9 @@ impl Downloads {
         self.states.retain(|k, s| self.cancelled.contains(k) && matches!(s, State::Running(_, _)));
         self.drag_from = None;
         self.drag_over = None;
+        if self.queue.is_empty() {
+            self.space_warning = None;
+        }
         cx.notify();
     }
 
@@ -2460,5 +2483,13 @@ mod tests {
         delete_series_by_name_in(&root, "md-ja", "MangaDex", "Solo");
         assert!(!ja.exists());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn index_key_normalizes_windows_prefixes_slashes_and_drive_case() {
+        assert_eq!(index_key(Path::new(r"\\?\c:/downloads/Solo")), r"C:\downloads\Solo");
+        assert_eq!(index_key(Path::new(r"\\?\UNC\server\share\Solo")), r"\\server\share\Solo");
+        assert_eq!(index_key(Path::new(r"d:\dl\Solo")), r"D:\dl\Solo");
     }
 }
