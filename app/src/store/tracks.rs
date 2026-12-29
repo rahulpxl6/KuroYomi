@@ -61,11 +61,14 @@ impl Store {
         let (attempts, merged_flags) = if let Some(ix) = existing_idx {
             let prev = &self.pending_tracks[ix];
             if seq < prev.updated_at {
-                // Newer mutation already queued; still union dirty flags so nothing is lost.
-                let updated = PendingTrackMutation {
+                // Newer mutation already queued; union dirty flags and preserve any newly assigned library_id.
+                let mut updated = PendingTrackMutation {
                     dirty_flags: prev.dirty_flags | dirty_flags,
                     ..prev.clone()
                 };
+                if updated.track.library_id == 0 && t.library_id > 0 {
+                    updated.track.library_id = t.library_id;
+                }
                 self.pending_tracks[ix] = updated.clone();
                 self.db.upsert_pending_track(updated);
                 return;
@@ -183,6 +186,38 @@ impl Store {
         cx.notify();
     }
 
+    fn patch_library_id(
+        &mut self,
+        key: &(String, String),
+        tracker: i64,
+        media_id: i64,
+        library_id: i64,
+        cx: &mut Context<Self>,
+    ) {
+        if library_id <= 0 {
+            return;
+        }
+        if let Some(cur) = self.get(&key.0, &key.1).and_then(|s| {
+            s.tracks
+                .iter()
+                .find(|x| x.tracker == tracker && x.media_id == media_id)
+                .cloned()
+        }) && cur.library_id == 0
+        {
+            let mut patched = cur;
+            patched.library_id = library_id;
+            self.put_track(key, patched, cx);
+        }
+        if let Some(m) = self
+            .pending_tracks
+            .iter_mut()
+            .find(|m| m.tracker == tracker && m.media_id == media_id && m.track.library_id == 0)
+        {
+            m.track.library_id = library_id;
+            self.db.upsert_pending_track(m.clone());
+        }
+    }
+
     /// Saves a track and sends it with default dirty flags, refreshing the sign-in or queueing on offline/429 errors.
     pub fn push_track(&mut self, key: (String, String), t: Track, cx: &mut Context<Self>) {
         self.push_track_opts(key, t, PushOpts::default(), cx);
@@ -233,16 +268,8 @@ impl Store {
                                 .any(|m| m.tracker == tracker && m.media_id == media_id && m.updated_at > seq);
                             if apply {
                                 store.put_track(&key, returned, cx);
-                            } else if initial_library_id == 0
-                                && returned.library_id > 0
-                                && let Some(cur) = store.get(&key.0, &key.1).and_then(|s| {
-                                    s.tracks.iter().find(|x| x.tracker == tracker && x.media_id == media_id).cloned()
-                                })
-                                && cur.library_id == 0
-                            {
-                                let mut patched = cur;
-                                patched.library_id = returned.library_id;
-                                store.put_track(&key, patched, cx);
+                            } else if initial_library_id == 0 && returned.library_id > 0 {
+                                store.patch_library_id(&key, tracker, media_id, returned.library_id, cx);
                             }
                         }
                         store.clear_pending_track_up_to(tracker, media_id, seq);
@@ -254,18 +281,8 @@ impl Store {
                     }
                     Err(e) => {
                         // Persist newly assigned library_id (e.g. Kitsu create succeeded before update failed).
-                        if initial_library_id == 0 && returned.library_id > 0
-                            && let Some(cur) = store.get(&key.0, &key.1).and_then(|s| {
-                                s.tracks
-                                    .iter()
-                                    .find(|x| x.tracker == tracker && x.media_id == returned.media_id)
-                                    .cloned()
-                            })
-                            && cur.library_id == 0
-                        {
-                            let mut patched = cur;
-                            patched.library_id = returned.library_id;
-                            store.put_track(&key, patched, cx);
+                        if initial_library_id == 0 && returned.library_id > 0 {
+                            store.patch_library_id(&key, tracker, returned.media_id, returned.library_id, cx);
                         }
                         let safe_msg = crate::net::redact_log(&e.message);
                         tracing::warn!(target: "track", "{}: {safe_msg}", crate::track::name(tracker));
@@ -321,19 +338,8 @@ impl Store {
                     }
                     let key = (src, url);
                     // Persist newly created library_id even when a retry's follow-up update fails.
-                    if initial_lib_id == 0
-                        && returned.library_id > 0
-                        && let Some(cur) = store.get(&key.0, &key.1).and_then(|s| {
-                            s.tracks
-                                .iter()
-                                .find(|x| x.tracker == tracker && x.media_id == media_id)
-                                .cloned()
-                        })
-                        && cur.library_id == 0
-                    {
-                        let mut patched = cur;
-                        patched.library_id = returned.library_id;
-                        store.put_track(&key, patched, cx);
+                    if initial_lib_id == 0 && returned.library_id > 0 {
+                        store.patch_library_id(&key, tracker, media_id, returned.library_id, cx);
                     }
                     match res {
                         Ok(()) => {

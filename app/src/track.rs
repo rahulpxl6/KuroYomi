@@ -856,7 +856,8 @@ fn answer(mut stream: TcpStream, tracker: i64, expected_port: u16) -> Option<Vec
         return None;
     }
     let cancelled = "<!doctype html><title>KuroYomi</title><body style=\"font:16px system-ui;padding:40px\">Not signed in. You can close this tab and try again from KuroYomi.</body>";
-    let _ = stream.write_all(page(if query.contains("error=") { cancelled } else { done }).as_bytes());
+    let has_error = query.split('&').any(|kv| kv.starts_with("error="));
+    let _ = stream.write_all(page(if has_error { cancelled } else { done }).as_bytes());
     fn pct_decode(raw: &str) -> String {
         let mut out = Vec::with_capacity(raw.len());
         let bytes = raw.as_bytes();
@@ -962,9 +963,10 @@ fn refresh_inner(
     {
         let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(entry) = guard.get(&tracker) {
+            let fresh_valid = entry.fresh.expires == 0 || entry.fresh.expires > now_ms().saturating_add(60_000);
             let refresh_hit = !login.refresh.is_empty() && entry.old_refresh == login.refresh;
             let access_hit = force && !login.access.is_empty() && entry.old_access == login.access && entry.fresh.access != login.access;
-            if refresh_hit || access_hit {
+            if fresh_valid && (refresh_hit || access_hit) {
                 login.access = entry.fresh.access.clone();
                 login.refresh = entry.fresh.refresh.clone();
                 login.expires = entry.fresh.expires;
@@ -1026,7 +1028,8 @@ pub fn signed_in<T>(tracker: i64, mut login: Login, mut f: impl FnMut(&Login) ->
         Ok(r) => r,
     };
     let out = f(&login);
-    if matches!(&out, Err(e) if e.kind == TrackErrKind::Unauthorized)
+    if !refreshed
+        && matches!(&out, Err(e) if e.kind == TrackErrKind::Unauthorized)
         && matches!(tracker, MAL | KITSU | MANGABAKA)
         && !login.refresh.is_empty()
     {
@@ -1414,12 +1417,10 @@ fn comick_hid_from_url(url: &str) -> Option<&str> {
     }
     let no_frag = url.split('#').next().unwrap_or(url);
     let no_query = no_frag.split('?').next().unwrap_or(no_frag);
-    for marker in ["/titles/", "/comic/"] {
-        if let Some((_, rest)) = no_query.split_once(marker) {
-            let seg = rest.split('/').next().unwrap_or_default();
-            if is_valid_comick_hid(seg) {
-                return Some(seg);
-            }
+    if let Some((_, rest)) = no_query.split_once("/titles/") {
+        let seg = rest.split('/').next().unwrap_or_default();
+        if is_valid_comick_hid(seg) {
+            return Some(seg);
         }
     }
     None
@@ -1478,11 +1479,20 @@ fn comick_apply_entry(d: &Value, t: &mut Track) {
     if let Some(priv_flag) = d["private"].as_bool().or_else(|| d["is_private"].as_bool()) {
         t.private = priv_flag;
     }
-    if let Some(started) = d.get("started_at").or_else(|| d.get("start_date")) {
+    if let Some(started) = d.get("started_at").filter(|v| !v.is_null()).or_else(|| d.get("start_date").filter(|v| !v.is_null())) {
         t.started = parse_iso_date_ms(started);
+    } else if d.get("started_at").is_some() || d.get("start_date").is_some() {
+        t.started = 0;
     }
-    if let Some(finished) = d.get("finished_at").or_else(|| d.get("completed_at")).or_else(|| d.get("finish_date")) {
+    if let Some(finished) = d
+        .get("finished_at")
+        .filter(|v| !v.is_null())
+        .or_else(|| d.get("completed_at").filter(|v| !v.is_null()))
+        .or_else(|| d.get("finish_date").filter(|v| !v.is_null()))
+    {
         t.finished = parse_iso_date_ms(finished);
+    } else if d.get("finished_at").is_some() || d.get("completed_at").is_some() || d.get("finish_date").is_some() {
+        t.finished = 0;
     }
     if let Some(total) = parse_comick_total(d).or_else(|| parse_comick_total(&d["title"])) {
         t.total = total;
@@ -1498,7 +1508,11 @@ fn comick_build_push_body(t: &Track, opts: PushOpts) -> Value {
     };
     let mut map = serde_json::Map::new();
     map.insert("status".into(), json!(comick_status_to(t.status)));
-    map.insert("rating".into(), json!((t.score >= 1.).then(|| (t.score.round() as i64).clamp(1, 10))));
+    if t.score >= 1. {
+        map.insert("rating".into(), json!((t.score.round() as i64).clamp(1, 10)));
+    } else if opts.score_dirty {
+        map.insert("rating".into(), Value::Null);
+    }
     map.insert("progress".into(), progress);
     if opts.private_dirty || t.private {
         map.insert("private".into(), json!(t.private));
@@ -2533,11 +2547,12 @@ fn comick_search_page(login: &Login, query: &str, page: u32) -> Result<SearchPag
             .query_pairs([("q", q.as_str()), ("media_type", "manga"), ("limit", "20"), ("page", page_str.as_str())])
             .call()
     }))?;
+    let raw_len = v["data"].as_array().map_or(0, Vec::len);
     let items: Vec<Found> = v["data"].as_array().into_iter().flatten().filter_map(comick_found).collect();
     let has_next = v["pagination"]["has_next"]
         .as_bool()
         .or_else(|| v["meta"]["has_next"].as_bool())
-        .unwrap_or(items.len() >= 20);
+        .unwrap_or(raw_len >= 20);
     Ok(SearchPage { items, has_next, next_cursor: None })
 }
 
@@ -3137,6 +3152,22 @@ mod tests {
         })
         .unwrap_err();
         assert_eq!(err.kind, TrackErrKind::Unauthorized);
+
+        // Expired cached refresh entry MUST NOT be returned on a later cache check.
+        cache.lock().unwrap().insert(
+            MAL,
+            CachedRefresh {
+                old_refresh: "rt_exp".into(),
+                old_access: "acc_exp".into(),
+                fresh: Login { access: "stale_cached".into(), refresh: "rt_stale".into(), expires: 1, ..Default::default() },
+            },
+        );
+        let mut stale_login = Login { access: "acc_exp".into(), refresh: "rt_exp".into(), expires: 1, ..Default::default() };
+        assert!(refresh_inner(MAL, &mut stale_login, true, &cache, &flight_a, |_, _| {
+            Ok(Login { access: "brand_new".into(), refresh: "rt_brand_new".into(), expires: now_ms() + 600_000, ..Default::default() })
+        })
+        .unwrap());
+        assert_eq!(stale_login.access, "brand_new");
     }
 
     #[test]
@@ -3267,9 +3298,21 @@ mod tests {
         let mut reread = Track { tracker: COMICK, status: 6, ..Default::default() };
         let body2 = comick_build_push_body(&reread, PushOpts::default());
         assert_eq!(body2["status"], READING);
+        assert!(body2.get("rating").is_none(), "untouched 0.0 score must not wipe remote Comick rating");
         reread.started = 0;
-        let body3 = comick_build_push_body(&reread, PushOpts { started_dirty: true, ..Default::default() });
+        let body3 = comick_build_push_body(&reread, PushOpts { started_dirty: true, score_dirty: true, ..Default::default() });
         assert_eq!(body3["started_at"], Value::Null);
+        assert_eq!(body3["rating"], Value::Null);
+
+        // Null primary date field must still fall back to non-null alternate date field.
+        let mut dt = Track { tracker: COMICK, ..Default::default() };
+        comick_apply_entry(&json!({ "started_at": null, "start_date": "2024-06-01", "finished_at": null, "completed_at": "2024-07-02" }), &mut dt);
+        assert_eq!(dt.started, ms_of("2024-06-01"));
+        assert_eq!(dt.finished, ms_of("2024-07-02"));
+
+        // Comic slug URL without #hid= must never be mistaken for a HID.
+        assert_eq!(comick_hid_from_url("https://comick.dev/comic/solo-leveling"), None);
+        assert_eq!(comick_hid_from_url("https://comick.dev/titles/abc123XYZ987"), Some("abc123XYZ987"));
     }
 
     #[test]
