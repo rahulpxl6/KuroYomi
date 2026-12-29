@@ -1,0 +1,1511 @@
+//! Shelf helpers, library grid/list cards, Updates rows/drop cards, and card layout metrics.
+
+use super::*;
+
+/// Slides a sideways row of cards by one card. Dropping the task stops the slide.
+pub(crate) fn page_shelf<V: 'static>(handle: ScrollHandle, dir: i32, cx: &mut Context<V>) -> Option<Task<()>> {
+    const EPS: f32 = 1.0;
+    const ANIMATION_DURATION: u64 = 16;
+
+    let from = handle.offset().x;
+    let max_x = handle.max_offset().x;
+    let viewport_left = handle.bounds().left();
+    let scrolled = -f32::from(from);
+    let lefts = (0..handle.children_count())
+        .filter_map(|ix| handle.bounds_for_item(ix))
+        .map(|b| f32::from(b.left() - viewport_left));
+
+    let target = if dir > 0 {
+        lefts.clone().find(|l| *l > scrolled + EPS)
+    } else {
+        lefts.filter(|l| *l < scrolled - EPS).max_by(f32::total_cmp)
+    };
+
+    let target = target?;
+    let to = px(-target).clamp(-max_x, px(0.));
+    if f32::from(to - from).abs() < 0.5 {
+        return None;
+    }
+
+    let y = handle.offset().y;
+    let start = Instant::now();
+    let duration = Duration::from_millis(280);
+
+    Some(cx.spawn(async move |this, cx| {
+        loop {
+            let t = (start.elapsed().as_secs_f32() / duration.as_secs_f32()).min(1.);
+            let eased = 1. - (1. - t).powi(3);
+            let x = from + (to - from) * eased;
+            let alive = this
+                .update(cx, |_, cx| {
+                    handle.set_offset(point(x, y));
+                    cx.notify();
+                })
+                .is_ok();
+            if !alive || t >= 1. {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(ANIMATION_DURATION))
+                .await;
+        }
+    }))
+}
+
+/// The arrow at one end of a sideways row, shown while the pointer is over the row's group.
+pub(crate) fn shelf_arrow(
+    id: impl Into<gpui::ElementId>,
+    glyph: &'static str,
+    left: bool,
+    group: impl Into<SharedString>,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    div()
+        .absolute()
+        .when(left, |d| d.left(u(7.)))
+        .when(!left, |d| d.right(u(7.)))
+        .top_0()
+        .bottom(u(6.))
+        .flex()
+        .flex_col()
+        .justify_center()
+        .child(
+            div()
+                .id(id)
+                .size(u(28.))
+                .rounded(u(crate::design::resolved().radii.pill))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .invisible()
+                .group_hover(group, |s| s.visible())
+                .hover(|s| s.bg(rgb(theme::surface())))
+                .child(div().text_size(u(22.)).text_color(rgb(theme::text())).child(glyph))
+                .on_click(on_click),
+        )
+}
+
+
+impl Library {
+    pub(super) fn section_title(text: &'static str) -> impl IntoElement {
+        crate::ui::section_label(text, None)
+    }
+
+    pub(super) fn page_continue_read(&mut self, dir: i32, cx: &mut Context<Self>) {
+        if let Some(slide) = page_shelf(self.shelf_scroll.clone(), dir, cx) {
+            self.shelf_anim = Some(slide);
+        }
+    }
+
+    pub(super) fn shelf(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let avail = self.width / crate::zoom() - 2. * PAD;
+        let n = ((avail + 14.) / 390.).floor().clamp(1., 3.) as usize;
+        let w = ((avail - 14. * (n - 1) as f32) / n as f32).max(260.);
+        let cards: Vec<AnyElement> = self
+            .shelf
+            .clone()
+            .into_iter()
+            .take(CONTINUE_READING_SIZE)
+            .map(|ix| {
+                let image = self.cover_of(ix, cx);
+                let s = &self.series[ix];
+                let disp_title = self.store.read(cx).display_title(&s.source, s.url(), s.title()).to_string();
+                let p = s.progress.clone().unwrap_or_else(|| unreachable!());
+                let st_s = if ix < self.stats.len() { self.stats[ix] } else { s.stats() };
+                let total_ch = if s.chapters_loaded { st_s.total_chapters } else { s.chapter_count };
+                let read_ch = total_ch.saturating_sub(st_s.not_read);
+                let page = if p.pages == 0 { 0. } else { ((p.page + 1) as f32 / p.pages as f32).min(1.) };
+                let sub_right = if s.chapters_loaded && total_ch > 0 {
+                    format!("· {read_ch} / {total_ch} · {}", ago(p.at, now_ms()))
+                } else if p.pages > 0 {
+                    format!("· p.{}/{} · {}", p.page + 1, p.pages, ago(p.at, now_ms()))
+                } else {
+                    format!("· p.{} · {}", p.page + 1, ago(p.at, now_ms()))
+                };
+                let r = crate::design::resolved();
+                let resume_rad = r.radii.btn;
+                crate::ui::continue_card_frame(("shelf", ix), &r)
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        let s = &this.series[ix];
+                        let source = this.registry.read(cx).source_or_saved(&s.source, &s.source_name);
+                        crate::menu::show(source, s.manga.clone(), None, ev.position, cx);
+                    }))
+                    .group("shelf-card")
+                    .w(u(w))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(rgb(theme::hover())))
+                    .child(
+                        div()
+                            .id(("shelf-cover", ix))
+                            .flex_none()
+                            .rounded(u(r.radii.ctrl))
+                            .overflow_hidden()
+                            .child(cover(image, &disp_title, 74., 106., 0))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open(ix, cx);
+                                cx.stop_propagation();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(u(5.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(u(6.))
+                                    .child(
+                                        div().flex_1().min_w_0().child(
+                                            div()
+                                                .id(("shelf-title", ix))
+                                                .self_start()
+                                                .max_w_full()
+                                                .text_size(u(14.5))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .truncate()
+                                                .child(disp_title)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.open(ix, cx);
+                                                    cx.stop_propagation();
+                                                })),
+                                        ),
+                                    )
+                                    .child(
+                                        crate::remove_history_button(("shelf-rm", ix), "shelf-card", false).on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            let (source, url) = {
+                                                let s = &this.series[ix];
+                                                (s.source.clone(), s.url().to_string())
+                                            };
+                                            this.store.update(cx, |store, cx| {
+                                                store.remove_from_history(&source, &url, cx);
+                                            });
+                                        })),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(u(4.))
+                                    .min_w_0()
+                                    .font_family(crate::fonts::mono())
+                                    .text_size(u(12.))
+                                    .text_color(rgb(theme::muted()))
+                                    .child(div().min_w_0().flex_1().truncate().child(p.chapter_name.clone()))
+                                    .child(div().min_w_0().truncate().child(sub_right)),
+                            )
+                            .child(div().flex_1())
+                            .child(crate::ui::progress_bar(page, theme::accent()))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(u(8.))
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .font_family(crate::fonts::mono())
+                                            .text_size(u(11.))
+                                            .text_color(rgb(theme::accent_text()))
+                                            .child(s.source_name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(("shelf-resume", ix))
+                                            .flex_none()
+                                            .h(u(24.))
+                                            .px(u(10.))
+                                            .rounded(u(resume_rad))
+                                            .bg(if theme::is_light() {
+                                                rgb(theme::mix(theme::accent(), theme::surface(), 0.84))
+                                            } else {
+                                                theme::wash_rgba(theme::accent())
+                                            })
+                                            .hover(|d| d.bg(rgb(theme::accent())).text_color(rgb(theme::on(theme::accent()))))
+                                            .flex()
+                                            .items_center()
+                                            .text_size(u(11.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(theme::accent_text()))
+                                            .cursor_pointer()
+                                            .child("Resume")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.resume(ix, None, cx);
+                                            })),
+                                    ),
+                            ),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.resume(ix, None, cx)))
+                    .into_any_element()
+            })
+            .collect();
+
+        let undo_count = self.undo_count;
+
+        let overflows = cards.len() > n;
+        div()
+            .w_full()
+            .px(u(PAD))
+            .pt(u(18.))
+            .flex()
+            .flex_col()
+            .gap(u(10.))
+            .when(!cards.is_empty(), |d| {
+                d.child(Self::section_title("CONTINUE READING")).child(
+                    div()
+                        .w_full()
+                        .relative()
+                        .flex()
+                        .flex_row()
+                        .group("continue-reading")
+                        .child(
+                            div()
+                                .id("continue-reading-scroll")
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .gap(u(14.))
+                                .pb(u(6.))
+                                .overflow_x_scroll()
+                                .restrict_scroll_to_axis()
+                                .track_scroll(&self.shelf_scroll)
+                                .children(cards),
+                        )
+                        .when(overflows, |d| {
+                            d.child(shelf_arrow(
+                                "continue-reading-prev",
+                                "‹",
+                                true,
+                                "continue-reading",
+                                cx.listener(move |this, _, _, cx| {
+                                    this.page_continue_read(-1, cx);
+                                    cx.notify();
+                                    cx.stop_propagation();
+                                }),
+                            ))
+                            .child(shelf_arrow(
+                                "continue-reading-next",
+                                "›",
+                                false,
+                                "continue-reading",
+                                cx.listener(move |this, _, _, cx| {
+                                    this.page_continue_read(1, cx);
+                                    cx.notify();
+                                    cx.stop_propagation();
+                                }),
+                            ))
+                        }),
+                )
+            })
+            .when(undo_count > 0, |d| {
+                let seq = self.store.read(cx).history_undo_gen();
+                d.child(crate::history_undo_banner("lib", self.store.clone(), undo_count, false, seq))
+            })
+            .into_any_element()
+    }
+
+
+    pub(super) fn line(&mut self, row: usize, cx: &mut Context<Self>) -> AnyElement {
+        // Keep the first row cover aligned vertically with the grid (upstream 3ffe2b3).
+        let above = if row == 0 { 16. } else { 0. };
+        let i = self.shown[row];
+        let image = self.cover_of(i, cx);
+        let badge_on = self.store.read(cx).prefs().download_badge;
+        let on_disk = if badge_on { self.downloads_of(i) } else { 0 };
+        let selected = self.is_selected(i);
+        let bulk = self.bulk_mode;
+        let (count, word) = self.count_of(i, cx);
+        let s = &self.series[i];
+        let st = self.stats[i];
+        let (disp_title, status_code) = match self.store.read(cx).view_model(&s.source, s.url()) {
+            Some(vm) => (vm.display_title.clone(), vm.status),
+            None => (
+                self.store.read(cx).display_title(&s.source, s.url(), s.title()).to_string(),
+                self.store.read(cx).effective_status(&s.source, s.url(), s.manga["status"].as_i64()),
+            ),
+        };
+        let finished = st.caught_up && matches!(status_code, Some(2 | 4));
+        let total_ch = if s.chapters_loaded { st.total_chapters } else { s.chapter_count };
+        let chapter = s.progress.as_ref().map_or_else(|| format!("{total_ch} chapters"), |p| p.chapter_name.clone());
+        let when = s.progress.as_ref().map_or(String::new(), |p| ago(p.at, now_ms()));
+        let r = crate::design::resolved();
+        let cov_h = list_cover_h(&r);
+        let cov_w = (cov_h * 40. / 56.).round();
+        let pad_x = (10. * r.density_pad_scale).round();
+        let pad_y = (8. * r.density_pad_scale).round();
+        let rail = if count > 0 {
+            crate::ui::RowRail::Unread
+        } else if on_disk > 0 {
+            crate::ui::RowRail::Saved
+        } else {
+            crate::ui::RowRail::None
+        };
+        let row = crate::ui::apply_row_rail(
+            div()
+                .id(("line", i))
+                .min_h(u((cov_h + 2. * pad_y).max(r.row_height_px)))
+                .px(u(pad_x))
+                .py(u(pad_y))
+                .flex()
+                .items_center()
+                .gap(u(14.))
+                .border_b_1()
+                .border_color(rgb(theme::rule()))
+                .when(selected, |d| d.bg(rgb(theme::wash())))
+                .cursor_pointer()
+                .hover(|d| d.bg(rgb(if selected { theme::wash() } else { theme::surface() }))),
+            rail,
+            &r,
+        )
+            .when(bulk, |d| d.child(select_box(selected)))
+            .child(div().flex_none().child(cover(image, "", cov_w, cov_h, 0)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().font_weight(FontWeight::MEDIUM).truncate().child(disp_title))
+                    .when(!self.cards.hide_subtitle, |d| d.child(div().text_size(u(13.)).text_color(rgb(theme::muted())).truncate().child(chapter))),
+            )
+            .child(div().w(u(150.)).flex_none().truncate().text_size(u(13.)).text_color(rgb(theme::muted())).child(s.source_name.clone()))
+            .child(div().w(u(105.)).flex_none().text_size(u(13.)).text_color(rgb(theme::muted())).child(when))
+            .children(badge_on.then(|| {
+                let column = div().w(u(56.)).flex_none().flex().items_center().justify_end().gap(u(4.)).font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(theme::muted()));
+                column.when(on_disk > 0, |d| d.child(download_icon(theme::muted())).child(on_disk.to_string()))
+            }))
+            .child(
+                div()
+                    .w(u(86.))
+                    .flex_none()
+                    .flex()
+                    .justify_end()
+                    .font_family(crate::fonts::mono())
+                    .text_size(u(12.))
+                    .text_color(rgb(theme::accent_text()))
+                    .map(|d| {
+                        if count > 0 {
+                            d.child(format!("{count} {word}"))
+                        } else if finished {
+                            d.child(crate::ui::status_pill("Finished", crate::ui::StatusTone::Ok))
+                        } else {
+                            d.child(crate::check(16., theme::accent_text()))
+                        }
+                    }),
+            )
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                if !this.bulk_mode {
+                    this.menu(i, ev.position, cx);
+                }
+            }))
+            .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
+                if this.bulk_mode {
+                    this.toggle_selected(i, ev.modifiers().shift, cx);
+                } else if ev.modifiers().control || ev.modifiers().platform {
+                    let key = this.key_of(i);
+                    this.pick_first(key, cx);
+                } else {
+                    this.open(i, cx);
+                }
+            }));
+        div().w_full().px(u(PAD)).pt(u(above)).child(row).into_any_element()
+    }
+
+
+    pub(super) fn source_badge(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
+        let s = &self.series[i];
+        let registry = self.registry.read(cx);
+        let url = registry.sources.iter().find(|src| src.id == s.source).and_then(|src| registry.icon_url(&src.pkg)).map(str::to_string);
+        let name = s.source_name.clone();
+        let icon = self.covers.get(&self.cache, Some(Fetch::Icon), url.as_deref(), |l: &mut Library| &mut l.covers, cx);
+        let r_sb = crate::design::resolved();
+        div().id(("source-icon", i)).absolute().top(u(8.)).right(u(8.)).size(u(26.))
+            .rounded(u(r_sb.radii.pill)).overflow_hidden().bg(rgb(theme::surface()))
+            .when(r_sb.edge_style == crate::design::EdgeStyle::ElevatedDot, |d| d.shadow_sm())
+            .when(r_sb.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                d.border_1().border_color(theme::with_alpha(theme::text(), 0x28))
+            })
+            .flex().items_center().justify_center()
+            .map(|d| match icon {
+                Some(image) => d.child(gpui::img(image).size(u(20.)).object_fit(gpui::ObjectFit::Contain)),
+                None => d.text_size(u(12.)).font_weight(FontWeight::BOLD).text_color(rgb(theme::accent_text()))
+                    .child(name.chars().next().unwrap_or('?').to_uppercase().to_string()),
+            })
+            .tooltip(move |_, cx| cx.new(|_| crate::Tip(name.clone().into())).into())
+            .into_any_element()
+    }
+
+    pub(super) fn card(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
+        let image = self.cover_of(i, cx);
+        let (badge_on, show_source, hide_unread, show_lang, show_status) = {
+            let p = self.store.read(cx).prefs();
+            (p.download_badge, p.show_source_badge, p.hide_unread_badge, p.show_lang_badge, p.show_status_badge)
+        };
+        let on_disk = if badge_on { self.downloads_of(i) } else { 0 };
+        let (count, word) = self.count_of(i, cx);
+        let icon = show_source.then(|| self.source_badge(i, cx));
+        let cover_badge = if hide_unread { 0 } else { count };
+        let selected = self.is_selected(i);
+        let bulk = self.bulk_mode;
+        let display = self.display;
+        let s = &self.series[i];
+        let st = self.stats[i];
+        let (title, status_code) = match self.store.read(cx).view_model(&s.source, s.url()) {
+            Some(vm) => (vm.display_title.clone(), vm.status),
+            None => (
+                self.store.read(cx).display_title(&s.source, s.url(), s.title()).to_string(),
+                self.store.read(cx).effective_status(&s.source, s.url(), s.manga["status"].as_i64()),
+            ),
+        };
+        let finished = st.caught_up && matches!(status_code, Some(2 | 4));
+        let total_ch = if s.chapters_loaded { st.total_chapters } else { s.chapter_count };
+        let read_ch = total_ch.saturating_sub(st.not_read);
+        let meta_left = if s.chapters_loaded && total_ch > 0 {
+            format!("{read_ch} / {total_ch}")
+        } else if count > 0 {
+            format!("{count} {word}")
+        } else if total_ch > 0 {
+            format!("{total_ch} ch")
+        } else if finished {
+            "Finished".to_string()
+        } else if st.caught_up {
+            "Caught up".to_string()
+        } else {
+            "0 ch".to_string()
+        };
+        let is_local = s.source == crate::local::SOURCE_ID;
+        let local_tag = is_local.then(|| {
+            if self.local_cbz_indices.contains(&i) { "CBZ" } else { "LOCAL" }
+        });
+        let source_name = s.source_name.clone();
+        let lang_code = self.registry.read(cx).source_lang(&s.source).filter(|l| !l.is_empty() && *l != "all" && *l != "local").map(str::to_string);
+        let status_lbl = match status_code {
+            Some(1) => Some("ONGOING"),
+            Some(2 | 4) => Some("DONE"),
+            Some(5) => Some("CANCEL"),
+            Some(6) => Some("HIATUS"),
+            _ => None,
+        };
+        let r = crate::design::resolved();
+        let card_var = r.families.cards;
+        let framed = matches!(card_var, crate::design::Variant::B | crate::design::Variant::D);
+        let scrim = card_var == crate::design::Variant::C;
+        let (_, _, cover_w, card_h, _) = card_layout_metrics(self.card_w, display, self.cards.hide_subtitle, &r);
+        let base_cover = cover_with_downloads(image, &title, cover_w, card_h, cover_badge, on_disk, show_source);
+        let top_right_busy = show_source || cover_badge > 0 || on_disk > 0;
+        let art_rad = if framed || card_var == crate::design::Variant::A { r.radii.ctrl } else { r.radii.card };
+        let min_resume_h = if scrim && !self.cards.hide_subtitle { 145. } else { 130. };
+        let show_resume = self.cards.resume_button && !bulk && !s.chapters.is_empty() && card_h >= min_resume_h;
+        let status_pill_label = (display != Display::Cover && (st.read_fraction.is_some() || st.caught_up)).then_some(
+            if finished { "FINISHED" } else if st.caught_up { "CAUGHT UP" } else { "READING" }
+        );
+        let has_inline_chips = display == Display::Compact && !scrim && ((show_lang && lang_code.is_some()) || (show_status && status_lbl.is_some()));
+        let top_left_below_counts = show_source && (cover_badge > 0 || on_disk > 0);
+        let counts_wrap = cover_badge > 0 && on_disk > 0 && ((show_source && cover_w < 175.) || cover_w < 140.);
+        let suppress_top_left = display == Display::Panorama && scrim && card_h < 118.;
+        let status_pill_label = status_pill_label.filter(|_| !suppress_top_left);
+        let show_local_left = local_tag.is_some() && !suppress_top_left && (top_right_busy || (cover_w < 140. && status_pill_label.is_some()));
+        let scrim_accent = if theme::is_light() {
+            theme::mix(theme::accent(), 0xFFFFFF, 0.55)
+        } else {
+            theme::accent_text()
+        };
+        let art = div()
+            .relative()
+            .rounded(u(art_rad))
+            .overflow_hidden()
+            .child(card_cover(base_cover, st.read_fraction, st.caught_up))
+            .when(selected, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(u(art_rad))
+                        .bg(theme::with_alpha(theme::accent(), 0x22))
+                        .when(r.allows_colored_outer_ring, |b| {
+                            b.border_2().border_color(theme::with_alpha(
+                                theme::accent(),
+                                (r.max_accent_border_alpha * 255.).round() as u8,
+                            ))
+                        })
+                        .when(!r.allows_colored_outer_ring && r.edge_style != crate::design::EdgeStyle::SolidFill, |b| {
+                            b.border_1().border_color(theme::rim_strong())
+                        }),
+                )
+            })
+            .children(icon)
+            .when(status_pill_label.is_some() || (show_local_left && display != Display::Cover), |d| {
+                let top_y = if top_left_below_counts {
+                    if counts_wrap { 62. } else { 38. }
+                } else {
+                    8.
+                };
+                d.child(
+                    div()
+                        .absolute()
+                        .top(u(top_y))
+                        .left(u(8.))
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap(u(4.))
+                        .when_some(status_pill_label, |col, lbl| {
+                            let pill_bg = if st.caught_up { theme::with_alpha(theme::surface(), 0xCC) } else { rgb(theme::accent()) };
+                            let pill_fg = if st.caught_up { theme::muted() } else { theme::on(theme::accent()) };
+                            col.child(
+                                div()
+                                    .h(u(20.))
+                                    .px(u(6.))
+                                    .rounded(u(r.status_badge_radius))
+                                    .flex()
+                                    .items_center()
+                                    .bg(pill_bg)
+                                    .when(st.caught_up && r.edge_style != crate::design::EdgeStyle::SolidFill, |b| b.border_1().border_color(theme::rim()))
+                                    .font_family(crate::fonts::mono())
+                                    .text_size(u(9.5))
+                                    .text_color(rgb(pill_fg))
+                                    .child(lbl),
+                            )
+                        })
+                        .when_some(local_tag.filter(|_| show_local_left && display != Display::Cover), |col, tag| {
+                            col.child(
+                                div()
+                                    .px(u(5.))
+                                    .py(u(2.))
+                                    .rounded(u(r.status_badge_radius))
+                                    .bg(theme::with_alpha(theme::surface(), 0xE6))
+                                    .when(r.edge_style != crate::design::EdgeStyle::SolidFill, |b| b.border_1().border_color(theme::rim()))
+                                    .font_family(crate::fonts::mono())
+                                    .text_size(u(9.5))
+                                    .text_color(rgb(theme::accent_text()))
+                                    .child(tag),
+                            )
+                        }),
+                )
+            })
+            .when_some(local_tag.filter(|_| !show_local_left && !suppress_top_left && display != Display::Cover), |d, tag| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top(u(8.))
+                        .right(u(8.))
+                        .px(u(5.))
+                        .py(u(2.))
+                        .rounded(u(r.status_badge_radius))
+                        .bg(theme::with_alpha(theme::surface(), 0xE6))
+                        .when(r.edge_style != crate::design::EdgeStyle::SolidFill, |b| b.border_1().border_color(theme::rim()))
+                        .font_family(crate::fonts::mono())
+                        .text_size(u(9.5))
+                        .text_color(rgb(theme::accent_text()))
+                        .child(tag),
+                )
+            })
+            .when(((show_lang && lang_code.is_some()) || (show_status && status_lbl.is_some())) && display != Display::Cover && display != Display::Compact && !scrim, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .bottom(u(8.))
+                        .left(u(8.))
+                        .right(u(if show_resume { 42. } else { 8. }))
+                        .flex()
+                        .flex_wrap()
+                        .gap(u(4.))
+                        .when_some(show_lang.then_some(lang_code.clone()).flatten(), |d, l| {
+                            d.child(div().px(u(5.)).py(u(2.)).rounded(u(r.status_badge_radius)).bg(theme::with_alpha(theme::surface(), 0xDD)).font_family(crate::fonts::mono()).text_size(u(9.5)).text_color(rgb(theme::accent_text())).child(l.to_uppercase()))
+                        })
+                        .when_some(show_status.then_some(status_lbl).flatten(), |d, st_l| {
+                            d.child(div().px(u(5.)).py(u(2.)).rounded(u(r.status_badge_radius)).bg(theme::with_alpha(theme::surface(), 0xDD)).font_family(crate::fonts::mono()).text_size(u(9.)).text_color(rgb(theme::muted())).child(st_l))
+                        }),
+                )
+            })
+            .when((display == Display::Compact) || (scrim && display != Display::Cover), |d| {
+                let grad_top = gpui::linear_gradient(
+                    180.,
+                    gpui::linear_color_stop(gpui::rgba(0x00000000), 0.),
+                    gpui::linear_color_stop(gpui::rgba(0x000000B0), 1.),
+                );
+                let grad_low = gpui::linear_gradient(
+                    180.,
+                    gpui::linear_color_stop(gpui::rgba(0x00000078), 0.),
+                    gpui::linear_color_stop(gpui::rgba(0x000000E8), 1.),
+                );
+                let scrim_h = if scrim { card_h.min(96.) } else { card_h.min(82.) };
+                let show_inline_chips = has_inline_chips;
+                d.child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left_0()
+                        .right_0()
+                        .h(u(scrim_h))
+                        .bg(grad_top)
+                        .child(
+                            div()
+                                .absolute()
+                                .bottom_0()
+                                .left_0()
+                                .right_0()
+                                .h(gpui::relative(0.72))
+                                .bg(grad_low),
+                        )
+                        .flex()
+                        .flex_col()
+                        .justify_end()
+                        .gap(u(2.))
+                        .p(u(8.))
+                        .when(show_inline_chips, |b| {
+                            b.child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap(u(4.))
+                                    .pb(u(2.))
+                                    .when_some(show_lang.then_some(lang_code).flatten(), |d, l| {
+                                        d.child(div().px(u(4.)).py(u(1.)).rounded(u(r.status_badge_radius)).bg(theme::with_alpha(theme::surface(), 0xDD)).font_family(crate::fonts::mono()).text_size(u(9.)).text_color(rgb(theme::accent_text())).child(l.to_uppercase()))
+                                    })
+                                    .when_some(show_status.then_some(status_lbl).flatten(), |d, st_l| {
+                                        d.child(div().px(u(4.)).py(u(1.)).rounded(u(r.status_badge_radius)).bg(theme::with_alpha(theme::surface(), 0xDD)).font_family(crate::fonts::mono()).text_size(u(9.)).text_color(rgb(theme::muted())).child(st_l))
+                                    }),
+                            )
+                        })
+                        .child(div().w_full().text_size(u(12.5)).font_weight(FontWeight::SEMIBOLD).line_clamp(2).text_color(rgb(0xFAF7F2)).child(title.clone()))
+                        .when(scrim && !self.cards.hide_subtitle, |d| {
+                            d.child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(u(6.))
+                                    .font_family(crate::fonts::mono())
+                                    .text_size(u(10.5))
+                                    .child(div().flex_none().text_color(gpui::rgba(0xFAF7F2CC)).child(meta_left.clone()))
+                                    .child(div().min_w_0().truncate().text_color(rgb(scrim_accent)).child(source_name.clone())),
+                            )
+                        }),
+                )
+            })
+            .when(show_resume, |d| {
+                let resume_bottom = if scrim && !self.cards.hide_subtitle {
+                    70.
+                } else if has_inline_chips {
+                    74.
+                } else if display == Display::Compact || scrim {
+                    54.
+                } else {
+                    8.
+                };
+                d.child(div().absolute().right(u(6.)).bottom(u(resume_bottom))
+                    .child(div().id(("resume-cover", i)).size(u(30.)).rounded(u(r.radii.pill)).flex().items_center().justify_center()
+                        .bg(rgb(theme::accent())).child(
+                            gpui::svg()
+                                .path("icons/play.svg")
+                                .flex_none()
+                                .size(u(12.))
+                                .text_color(rgb(theme::on(theme::accent()))),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.resume(i, None, cx);
+                        }))))
+            })
+            .when(bulk, |d| {
+                d.child(div().absolute().bottom(u(8.)).right(u(8.)).child(select_box(selected)))
+            });
+        let show_footer = matches!(display, Display::Comfortable | Display::Panorama) && !scrim;
+        crate::ui::series_card_frame(("lib", i), &r)
+            .w(u(self.card_w))
+            .cursor_pointer()
+            .when(framed, |d| d.hover(|s| s.bg(rgb(theme::hover()))))
+            .child(art)
+            .when(show_footer, |d| {
+                d.child(div().px(u(if framed { 2. } else { 0. })).h(u(36.)).text_size(u(13.5)).line_height(u(18.)).font_weight(FontWeight::MEDIUM).line_clamp(2).text_ellipsis().child(title))
+                    .when(!self.cards.hide_subtitle, |d| {
+                        d.child(
+                            div()
+                                .px(u(if framed { 2. } else { 0. }))
+                                .when(card_var == crate::design::Variant::A, |b| {
+                                    b.h(u(22.)).pt(u(4.)).when(r.edge_style != crate::design::EdgeStyle::SolidFill, |b| {
+                                        b.border_t_1().border_color(rgb(theme::rule()))
+                                    })
+                                })
+                                .when(card_var != crate::design::Variant::A, |b| b.h(u(16.)).line_height(u(16.)).mt(u(-2.)))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(u(6.))
+                                .font_family(crate::fonts::mono())
+                                .text_size(u(11.))
+                                .child(div().flex_none().text_color(rgb(theme::muted())).child(meta_left))
+                                .child(div().min_w_0().truncate().text_color(rgb(theme::accent_text())).child(source_name)),
+                        )
+                    })
+            })
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                if !this.bulk_mode {
+                    this.menu(i, ev.position, cx);
+                }
+            }))
+            .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
+                if this.bulk_mode {
+                    this.toggle_selected(i, ev.modifiers().shift, cx);
+                } else if ev.modifiers().control || ev.modifiers().platform {
+                    let key = this.key_of(i);
+                    this.pick_first(key, cx);
+                } else {
+                    this.open(i, cx);
+                }
+            }))
+            .into_any_element()
+    }
+
+
+    pub(super) fn updates_day_header(&self, at: i64, series_n: usize, total_n: usize, unread_n: usize, sticky: bool) -> AnyElement {
+        let day = crate::manga::local_day(at);
+        let today = crate::manga::local_day(now_ms());
+        let label = if day == today {
+            "TODAY".to_string()
+        } else if day == today - 1 {
+            "YESTERDAY".to_string()
+        } else {
+            day_label(at)
+        };
+        let count_txt = if unread_n > 0 {
+            format!("{unread_n} new {}", if unread_n == 1 { "chapter" } else { "chapters" })
+        } else {
+            format!("{total_n} {}", if total_n == 1 { "chapter" } else { "chapters" })
+        };
+        div()
+            .w_full()
+            .px(u(PAD))
+            .when(!sticky, |d| d.pt(u(22.)).pb(u(8.)))
+            .when(sticky, |d| {
+                d.h(u(34.))
+                    .bg(rgb(theme::bg()))
+                    .border_b_1()
+                    .border_color(rgb(theme::rule()))
+                    .occlude()
+            })
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(u(10.))
+            .font_family(crate::fonts::mono())
+            .text_size(u(11.))
+            .child(div().min_w_0().truncate().text_color(rgb(theme::muted())).child(format!("{label} · {series_n} SERIES")))
+            .child(div().flex_none().text_color(rgb(theme::faint())).child(count_txt))
+            .into_any_element()
+    }
+
+    pub(super) fn update_row(&mut self, u_ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let (si, ci) = self.updates[u_ix];
+        let r = crate::design::resolved();
+        let dense = r.families.updates == crate::design::Variant::C && self.updates_view == UpdatesView::Compact;
+        let image = (!dense).then(|| self.cover_of(si, cx)).flatten();
+        let s = &self.series[si];
+        let saved = self.on_disk(s, ci);
+        let read = self.read_flags[&si][ci];
+        let ch = &s.chapters[ci];
+        let ch_name = ch["name"].as_str().unwrap_or("Chapter").to_string();
+        let ch_val = ch.clone();
+        let when = ch["dateUpload"].as_i64().filter(|d| *d > 0).map(|d| ago(d, now_ms())).unwrap_or_default();
+        let title = self.store.read(cx).display_title(&s.source, s.url(), s.title()).to_string();
+        let source_name = s.source_name.clone();
+        let ch_installed = {
+            let reg = self.registry.read(cx);
+            let base = reg.source_or_saved(&s.source, &s.source_name);
+            reg.source_for_chapter(&base, ch).installed
+        };
+        let rail = if read {
+            crate::ui::RowRail::None
+        } else if saved {
+            crate::ui::RowRail::Saved
+        } else {
+            crate::ui::RowRail::Unread
+        };
+        let dl_or_saved = if saved {
+            crate::ui::status_pill("Saved", crate::ui::StatusTone::Ok).into_any_element()
+        } else if ch_installed {
+            crate::ui::action_button_compact(SharedString::from(format!("upd-dl-{u_ix}")), "DL", crate::ui::ButtonTone::Secondary)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    let s = &this.series[si];
+                    let ch = s.chapters[ci].clone();
+                    let source = {
+                        let reg = this.registry.read(cx);
+                        let base = reg.source_or_saved(&s.source, &s.source_name);
+                        reg.source_for_chapter(&base, &ch)
+                    };
+                    if !source.installed {
+                        return;
+                    }
+                    let job = crate::downloads::Job { source, title: s.title().to_string(), manga: s.manga.clone(), chapter: ch };
+                    crate::downloads::get(cx).update(cx, |d, cx| d.enqueue(vec![job], cx));
+                }))
+                .into_any_element()
+        } else {
+            div().into_any_element()
+        };
+        let row_h = if dense { r.row_height_px.max(34.) } else { 48. };
+        div()
+            .w_full()
+            .px(u(PAD))
+            .child(
+                crate::ui::apply_row_rail(
+                    div()
+                        .id(("upd-row", u_ix))
+                        .h(u(row_h))
+                        .px(u(10.))
+                        .flex()
+                        .items_center()
+                        .gap(u(if dense { 10. } else { 12. }))
+                        .border_b_1()
+                        .border_color(rgb(theme::rule()))
+                        .when(read, |d| d.opacity(0.55))
+                        .cursor_pointer()
+                        .hover(|d| d.bg(rgb(theme::surface()))),
+                    rail,
+                    &r,
+                )
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(si, ev.position, cx)))
+                    .child(div().flex_none().size(u(6.)).rounded(u(r.radii.pill)).bg(rgb(if read { theme::line() } else if saved { theme::success() } else { theme::accent() })))
+                    .when(!dense, |d| d.child(div().flex_none().child(cover(image, "", 28., 40., 0))))
+                    .child(div().w(u(if dense { 200. } else { 220. })).flex_none().truncate().text_size(u(if dense { 12.5 } else { 13.5 })).font_weight(FontWeight::SEMIBOLD).child(title))
+                    .child(div().flex_1().min_w_0().truncate().text_size(u(if dense { 12. } else { 13. })).text_color(rgb(theme::body())).child(ch_name))
+                    .child(div().w(u(110.)).flex_none().truncate().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child(source_name))
+                    .child(div().w(u(78.)).flex_none().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child(when))
+                    .when(!read, |d| {
+                        let ch_val = ch_val.clone();
+                        d.child(crate::ui::action_button_compact(SharedString::from(format!("upd-mk-{u_ix}")), "Read", crate::ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let s = &this.series[si];
+                            let (src, sname, manga) = (s.source.clone(), s.source_name.clone(), s.manga.clone());
+                            this.mark_update(&src, &sname, &manga, std::slice::from_ref(&ch_val), cx);
+                        })))
+                    })
+                    .child(dl_or_saved)
+                    .on_click(cx.listener(move |this, _, _, cx| this.resume(si, Some(ci), cx))),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn grouped_drop_row(&mut self, gi: usize, cx: &mut Context<Self>) -> AnyElement {
+        let (si, chapters, latest_at, day_key) = self.grouped_drops[gi].clone();
+        let r = crate::design::resolved();
+        let dense = r.families.updates == crate::design::Variant::C && self.updates_view == UpdatesView::Grouped;
+        let image = (!dense).then(|| self.cover_of(si, cx)).flatten();
+        let s = &self.series[si];
+        let read = &self.read_flags[&si];
+        let fresh: Vec<usize> = chapters.iter().copied().filter(|&ci| !read[ci]).collect();
+        let open_ci = drop_open_target(s, &chapters, read);
+        let subtitle_ch = open_ci
+            .and_then(|ci| s.chapters[ci]["name"].as_str())
+            .or_else(|| {
+                chapters
+                    .iter()
+                    .copied()
+                    .max_by_key(|&ci| s.chapters[ci]["dateUpload"].as_i64().unwrap_or(0))
+                    .and_then(|ci| s.chapters[ci]["name"].as_str())
+            })
+            .unwrap_or("Chapter")
+            .to_string();
+        let title = self.store.read(cx).display_title(&s.source, s.url(), s.title()).to_string();
+        let source_name = s.source_name.clone();
+        let when = if latest_at > 0 { ago(latest_at, now_ms()) } else { String::new() };
+        let sub = if when.is_empty() {
+            format!("{subtitle_ch} · {source_name}")
+        } else {
+            format!("{subtitle_ch} · {source_name} · {when}")
+        };
+        let total = chapters.len();
+        let fresh_n = fresh.len();
+        let all_saved = !chapters.is_empty() && chapters.iter().all(|&ci| self.on_disk(s, ci));
+        let any_installable = {
+            let reg = self.registry.read(cx);
+            let base_src = reg.source_or_saved(&s.source, &s.source_name);
+            chapters.iter().any(|&ci| reg.source_for_chapter(&base_src, &s.chapters[ci]).installed)
+        };
+        let exp_key = if day_key.is_empty() {
+            format!("{}\u{1}{}", s.source, s.url())
+        } else {
+            format!("{}\u{1}{}\u{1}{day_key}", s.source, s.url())
+        };
+        let expanded = self.expanded_drops.contains(&exp_key);
+        let dl_chapters = chapters.clone();
+        let mark_chapters = fresh.clone();
+        let rail = if fresh_n > 0 {
+            crate::ui::RowRail::Unread
+        } else if all_saved {
+            crate::ui::RowRail::Saved
+        } else {
+            crate::ui::RowRail::None
+        };
+        let dl_label = if total > 1 { "DL all" } else { "DL" };
+        let row_h = if dense { r.row_height_px.max(36.) } else { 62. };
+        div()
+            .w_full()
+            .px(u(PAD))
+            .child(
+                crate::ui::apply_row_rail(
+                    div()
+                        .id(("gdrop", gi))
+                        .h(u(row_h))
+                        .px(u(12.))
+                        .flex()
+                        .items_center()
+                        .gap(u(if dense { 10. } else { 12. }))
+                        .border_b_1()
+                        .border_color(rgb(theme::rule()))
+                        .when(fresh_n == 0, |d| d.opacity(0.65))
+                        .cursor_pointer()
+                        .hover(|d| d.bg(rgb(theme::surface()))),
+                    rail,
+                    &r,
+                )
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(si, ev.position, cx)))
+                    .when(!dense, |d| d.child(div().flex_none().child(cover(image, "", 36., 50., 0))))
+                    .when(dense, |d| {
+                        d.child(div().w(u(200.)).flex_none().truncate().text_size(u(12.5)).font_weight(FontWeight::SEMIBOLD).child(title.clone()))
+                            .child(div().flex_1().min_w_0().truncate().text_size(u(12.)).text_color(rgb(theme::muted())).child(sub.clone()))
+                    })
+                    .when(!dense, |d| {
+                        d.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(div().font_weight(FontWeight::SEMIBOLD).text_size(u(14.)).truncate().child(title))
+                                .child(div().text_size(u(12.5)).text_color(rgb(theme::muted())).truncate().child(sub)),
+                        )
+                    })
+                    .when(total > 1, |d| {
+                        let pill_txt = if expanded {
+                            "Hide".to_string()
+                        } else if fresh_n > 0 {
+                            format!("+{fresh_n} new")
+                        } else {
+                            format!("{total} ch")
+                        };
+                        let key_toggle = exp_key.clone();
+                        d.child(
+                            div()
+                                .id(("gd-exp", gi))
+                                .flex_none()
+                                .h(u(24.))
+                                .px(u(9.))
+                                .rounded(u(r.inline_count_pill_radius))
+                                .bg(if expanded { rgb(theme::hover()) } else { theme::wash_rgba(theme::accent()) })
+                                .hover(|st| st.bg(rgb(theme::hover())))
+                                .flex()
+                                .items_center()
+                                .gap(u(4.))
+                                .font_family(crate::fonts::mono())
+                                .text_size(u(11.))
+                                .text_color(rgb(if fresh_n > 0 && !expanded { theme::accent_text() } else { theme::muted() }))
+                                .cursor_pointer()
+                                .child(pill_txt)
+                                .child(
+                                    gpui::svg()
+                                        .path("icons/chevron.svg")
+                                        .size(u(10.))
+                                        .text_color(rgb(theme::muted()))
+                                        .when(expanded, |s| s.with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::PI)))),
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    if !this.expanded_drops.remove(&key_toggle) {
+                                        this.expanded_drops.insert(key_toggle.clone());
+                                    }
+                                    this.preserve_updates_scroll = true;
+                                    this.relayout = true;
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .when(!mark_chapters.is_empty(), |d| {
+                        d.child(crate::ui::action_button_compact(SharedString::from(format!("gd-mk-{gi}")), "Read", crate::ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let s = &this.series[si];
+                            let chs: Vec<Value> = mark_chapters.iter().map(|&ci| s.chapters[ci].clone()).collect();
+                            let (src, sname, manga) = (s.source.clone(), s.source_name.clone(), s.manga.clone());
+                            this.mark_update(&src, &sname, &manga, &chs, cx);
+                        })))
+                    })
+                    .child(if all_saved {
+                        crate::ui::status_pill("Saved", crate::ui::StatusTone::Ok).into_any_element()
+                    } else if any_installable {
+                        crate::ui::action_button_compact(SharedString::from(format!("gd-dl-{gi}")), dl_label, crate::ui::ButtonTone::Secondary)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                let s = &this.series[si];
+                                let reg = this.registry.read(cx);
+                                let base = reg.source_or_saved(&s.source, &s.source_name);
+                                let jobs: Vec<_> = dl_chapters
+                                    .iter()
+                                    .rev()
+                                    .filter_map(|&ci| {
+                                        let ch = s.chapters[ci].clone();
+                                        let source = reg.source_for_chapter(&base, &ch);
+                                        source.installed.then(|| crate::downloads::Job {
+                                            source,
+                                            title: s.title().to_string(),
+                                            manga: s.manga.clone(),
+                                            chapter: ch,
+                                        })
+                                    })
+                                    .collect();
+                                if !jobs.is_empty() {
+                                    crate::downloads::get(cx).update(cx, |d, cx| d.enqueue(jobs, cx));
+                                }
+                            }))
+                            .into_any_element()
+                    } else {
+                        div().into_any_element()
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| match open_ci {
+                        Some(ci) => this.resume(si, Some(ci), cx),
+                        None => this.open(si, cx),
+                    })),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn grouped_sub_row(&mut self, gi: usize, ci: usize, cx: &mut Context<Self>) -> AnyElement {
+        let si = self.grouped_drops[gi].0;
+        let s = &self.series[si];
+        let ch = &s.chapters[ci];
+        let ch_name = ch["name"].as_str().unwrap_or("Chapter").to_string();
+        let ch_val = ch.clone();
+        let when = ch["dateUpload"].as_i64().filter(|d| *d > 0).map(|d| ago(d, now_ms())).unwrap_or_default();
+        let read = self.read_flags[&si][ci];
+        let saved = self.on_disk(s, ci);
+        let ch_installed = {
+            let reg = self.registry.read(cx);
+            let base = reg.source_or_saved(&s.source, &s.source_name);
+            reg.source_for_chapter(&base, ch).installed
+        };
+        let r = crate::design::resolved();
+        let dense = r.families.updates == crate::design::Variant::C && self.updates_view == UpdatesView::Grouped;
+        let row = crate::ui::apply_row_rail(
+            div()
+                .id(SharedString::from(format!("gsub-{gi}-{ci}")))
+                .h(u(if dense { 34. } else { 40. }))
+                .pl(u(if dense { 28. } else { 60. }))
+                .pr(u(12.))
+                .flex()
+                .items_center()
+                .gap(u(10.))
+                .bg(theme::with_alpha(theme::surface(), 0x80))
+                .border_b_1()
+                .border_color(rgb(theme::rule()))
+                .when(read, |d| d.opacity(0.55))
+                .cursor_pointer()
+                .hover(|d| d.bg(rgb(theme::hover()))),
+            if read { crate::ui::RowRail::None } else if saved { crate::ui::RowRail::Saved } else { crate::ui::RowRail::Unread },
+            &r,
+        )
+            .child(div().flex_none().size(u(5.)).rounded(u(r.radii.pill)).bg(rgb(if read { theme::line() } else if saved { theme::success() } else { theme::accent() })))
+            .child(div().flex_1().min_w_0().truncate().text_size(u(12.5)).text_color(rgb(theme::body())).child(ch_name))
+            .child(div().w(u(76.)).flex_none().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child(when))
+            .when(!read, |d| {
+                d.child(crate::ui::action_button_compact(SharedString::from(format!("gsub-mk-{gi}-{ci}")), "Read", crate::ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    let s = &this.series[si];
+                    let (src, sname, manga) = (s.source.clone(), s.source_name.clone(), s.manga.clone());
+                    this.mark_update(&src, &sname, &manga, std::slice::from_ref(&ch_val), cx);
+                })))
+            })
+            .child(if saved {
+                crate::ui::status_pill("Saved", crate::ui::StatusTone::Ok).into_any_element()
+            } else if ch_installed {
+                crate::ui::action_button_compact(SharedString::from(format!("gsub-dl-{gi}-{ci}")), "DL", crate::ui::ButtonTone::Secondary)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        let s = &this.series[si];
+                        let ch = s.chapters[ci].clone();
+                        let source = {
+                            let reg = this.registry.read(cx);
+                            let base = reg.source_or_saved(&s.source, &s.source_name);
+                            reg.source_for_chapter(&base, &ch)
+                        };
+                        if !source.installed {
+                            return;
+                        }
+                        let job = crate::downloads::Job { source, title: s.title().to_string(), manga: s.manga.clone(), chapter: ch };
+                        crate::downloads::get(cx).update(cx, |d, cx| d.enqueue(vec![job], cx));
+                    }))
+                    .into_any_element()
+            } else {
+                div().into_any_element()
+            })
+            .on_click(cx.listener(move |this, _, _, cx| this.resume(si, Some(ci), cx)));
+        div().w_full().px(u(PAD)).child(row).into_any_element()
+    }
+
+    pub(super) fn panorama_drop_card(&mut self, i: usize, w: f32, cx: &mut Context<Self>) -> AnyElement {
+        let si = self.drops[i].series;
+        let chapters = self.filtered_drop_chapters.get(&i).unwrap_or(&self.drops[i].chapters).clone();
+        let image = self.cover_of(si, cx);
+        let s = &self.series[si];
+        let read = &self.read_flags[&si];
+        let fresh: Vec<usize> = chapters.iter().copied().filter(|&ci| !read[ci]).collect();
+        let open = drop_open_target(s, &chapters, read);
+        let latest_ch = open.map(|ci| s.chapters[ci]["name"].as_str().unwrap_or("Chapter").to_string()).unwrap_or_default();
+        let extra = chapters.len().saturating_sub(1);
+        let dl_chapters = chapters.clone();
+        let mark_chapters = fresh.clone();
+        let all_saved = !chapters.is_empty() && chapters.iter().all(|&ci| self.on_disk(s, ci));
+        let any_installable = {
+            let reg = self.registry.read(cx);
+            let base_src = reg.source_or_saved(&s.source, &s.source_name);
+            chapters.iter().any(|&ci| reg.source_for_chapter(&base_src, &s.chapters[ci]).installed)
+        };
+        let title = self.store.read(cx).display_title(&s.source, s.url(), s.title()).to_string();
+        let src_name = s.source_name.clone();
+        let banner_h = (w * 0.56).clamp(130., 210.);
+        let r_pd = crate::design::resolved();
+        crate::ui::apply_overlay_rim_stateful(
+            div()
+                .id(("pdrop", i))
+                .h_full()
+                .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(si, ev.position, cx)))
+                .flex()
+                .flex_col()
+                .rounded(u(r_pd.radii.card))
+                .overflow_hidden()
+                .bg(rgb(theme::surface())),
+            &r_pd,
+        )
+            .cursor_pointer()
+            .when(r_pd.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                d.hover(|st| st.border_color(theme::rim_strong()))
+            })
+            .when(fresh.is_empty(), |d| d.opacity(0.68))
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .h(u(banner_h))
+                    .overflow_hidden()
+                    .bg(rgb(theme::bg()))
+                    .when_some(image, |d, img_data| d.child(gpui::img(img_data).size_full().object_fit(gpui::ObjectFit::Cover)))
+                    .child(div().absolute().inset_0().bg(gpui::rgba(0x00000028)))
+                    .child(
+                        div()
+                            .absolute()
+                            .top(u(8.))
+                            .right(u(8.))
+                            .h(u(22.))
+                            .px(u(9.))
+                            .rounded(u(r_pd.corner_unread_radius))
+                            .flex()
+                            .items_center()
+                            .bg(rgb(if fresh.is_empty() { theme::surface() } else { theme::accent() }))
+                            .font_family(crate::fonts::mono())
+                            .text_size(u(10.5))
+                            .text_color(rgb(if fresh.is_empty() { theme::faint() } else { theme::on(theme::accent()) }))
+                            .child(if fresh.is_empty() { "READ".into() } else { format!("{} NEW", fresh.len()) }),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .bottom_0()
+                            .px(u(12.))
+                            .pt(u(16.))
+                            .pb(u(10.))
+                            .bg(gpui::rgba(0x0B0B0CCC))
+                            .flex()
+                            .flex_col()
+                            .gap(u(2.))
+                            .child(div().truncate().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(0xFFFFFF)).child(title))
+                            .child(div().truncate().text_size(u(11.5)).text_color(gpui::rgba(0xFFFFFFDD)).child(src_name)),
+                    ),
+            )
+            .child(
+                div()
+                    .px(u(12.))
+                    .py(u(10.))
+                    .flex()
+                    .items_center()
+                    .gap(u(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(u(12.5))
+                            .text_color(rgb(theme::body()))
+                            .child(if extra > 0 { format!("{latest_ch}  +{extra} more") } else { latest_ch }),
+                    )
+                    .when(!mark_chapters.is_empty(), |d| {
+                        d.child(crate::ui::action_button_compact(SharedString::from(format!("pdrop-mk-{i}")), "Read", crate::ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let s = &this.series[si];
+                            let chs: Vec<Value> = mark_chapters.iter().map(|&ci| s.chapters[ci].clone()).collect();
+                            let (src, sn, manga) = (s.source.clone(), s.source_name.clone(), s.manga.clone());
+                            this.mark_update(&src, &sn, &manga, &chs, cx);
+                        })))
+                    })
+                    .child(if all_saved {
+                        crate::ui::status_pill("Saved", crate::ui::StatusTone::Ok).into_any_element()
+                    } else if any_installable {
+                        crate::ui::action_button_compact(SharedString::from(format!("pdrop-dl-{i}")), if chapters.len() > 1 { "DL all" } else { "DL" }, crate::ui::ButtonTone::Secondary)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                let s = &this.series[si];
+                                let reg = this.registry.read(cx);
+                                let base = reg.source_or_saved(&s.source, &s.source_name);
+                                let jobs: Vec<_> = dl_chapters
+                                    .iter()
+                                    .rev()
+                                    .filter_map(|&ci| {
+                                        let ch = s.chapters[ci].clone();
+                                        let source = reg.source_for_chapter(&base, &ch);
+                                        source.installed.then(|| crate::downloads::Job {
+                                            source,
+                                            title: s.title().to_string(),
+                                            manga: s.manga.clone(),
+                                            chapter: ch,
+                                        })
+                                    })
+                                    .collect();
+                                if !jobs.is_empty() {
+                                    crate::downloads::get(cx).update(cx, |d, cx| d.enqueue(jobs, cx));
+                                }
+                            }))
+                            .into_any_element()
+                    } else {
+                        div().into_any_element()
+                    }),
+            )
+            .when_some(open, |d, ci| d.on_click(cx.listener(move |this, _, _, cx| this.resume(si, Some(ci), cx))))
+            .into_any_element()
+    }
+
+    pub(super) fn drop_card(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
+        let si = self.drops[i].series;
+        let chapters = self.filtered_drop_chapters.get(&i).unwrap_or(&self.drops[i].chapters).clone();
+        let image = self.cover_of(si, cx);
+        let s = &self.series[si];
+        let read = &self.read_flags[&si];
+        let is_new = |ci: usize| !read[ci];
+        let fresh: Vec<usize> = chapters.iter().copied().filter(|&ci| is_new(ci)).collect();
+        let open = drop_open_target(s, &chapters, read);
+        let shown = 3;
+        let lines: Vec<AnyElement> = chapters
+            .iter()
+            .take(shown)
+            .map(|&ci| {
+                let new = is_new(ci);
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(u(8.))
+                    .text_size(u(13.5))
+                    .text_color(rgb(if new { theme::body() } else { theme::faint() }))
+                    .child(div().flex_none().size(u(5.)).rounded(u(crate::design::resolved().radii.pill)).bg(rgb(if new { theme::accent() } else { theme::line() })))
+                    .child(div().min_w_0().truncate().child(s.chapters[ci]["name"].as_str().unwrap_or("Chapter").to_string()))
+                    .into_any_element()
+            })
+            .collect();
+        let more = chapters.len().saturating_sub(shown);
+        let badge = if fresh.is_empty() {
+            div().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child("READ")
+        } else {
+            div()
+                .h(u(22.))
+                .px(u(9.))
+                .rounded(u(crate::design::resolved().corner_unread_radius))
+                .flex()
+                .items_center()
+                .bg(rgb(theme::accent()))
+                .font_family(crate::fonts::mono())
+                .text_size(u(11.))
+                .text_color(rgb(theme::on(theme::accent())))
+                .child(format!("{} NEW", fresh.len()))
+        };
+        let dl_chapters = chapters.clone();
+        let mark_chapters = fresh.clone();
+        let all_saved = !chapters.is_empty() && chapters.iter().all(|&ci| self.on_disk(s, ci));
+        let any_installable = {
+            let reg = self.registry.read(cx);
+            let base_src = reg.source_or_saved(&s.source, &s.source_name);
+            chapters.iter().any(|&ci| reg.source_for_chapter(&base_src, &s.chapters[ci]).installed)
+        };
+        let r_dr = crate::design::resolved();
+        let dr_pill = r_dr.radii.pill;
+        let dr_border = crate::ui::control_border_color(&r_dr);
+        let dr_solid = r_dr.edge_style == crate::design::EdgeStyle::SolidFill;
+        let action_btn = move |id: SharedString, icon: &'static str, tip: &'static str| {
+            div()
+                .id(id)
+                .size(u(26.))
+                .rounded(u(dr_pill))
+                .when(!dr_solid, |d| {
+                    d.border_1().border_color(dr_border)
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(theme::hover())))
+                .child(gpui::svg().path(icon).size(u(13.)).text_color(rgb(theme::muted())))
+                .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.into())).into())
+        };
+        let card = crate::ui::apply_surface_rim(
+            div()
+                .id(("drop", i))
+                .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(si, ev.position, cx)))
+                .flex()
+                .gap(u(16.))
+                .p(u(12.))
+                .rounded(u(r_dr.radii.card))
+                .overflow_hidden()
+                .cursor_pointer()
+                .hover(|d| d.bg(rgb(theme::surface()))),
+            &r_dr,
+            r_dr.radii.card,
+        )
+            .when(fresh.is_empty(), |d| d.opacity(0.65))
+            .child(div().flex_none().child(cover(image, "", 52., 74., 0)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(u(5.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_baseline()
+                            .gap(u(10.))
+                            .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(self.store.read(cx).display_title(&s.source, s.url(), s.title()).to_string()))
+                            .child(div().flex_none().text_size(u(12.)).text_color(rgb(theme::faint())).child(s.source_name.clone())),
+                    )
+                    .children(lines)
+                    .when(more > 0, |d| d.child(div().pl(u(13.)).text_size(u(12.5)).text_color(rgb(theme::faint())).child(format!("+{more} more")))),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .items_end()
+                    .gap(u(8.))
+                    .child(badge)
+                    .child(
+                        div()
+                            .flex()
+                            .gap(u(4.))
+                            .when(!mark_chapters.is_empty(), |d| {
+                                d.child(action_btn(format!("drop-mark-{i}").into(), "icons/check.svg", "Mark read").on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    let s = &this.series[si];
+                                    let chs: Vec<Value> = mark_chapters.iter().map(|&ci| s.chapters[ci].clone()).collect();
+                                    let (src, url, manga) = (s.source.clone(), s.source_name.clone(), s.manga.clone());
+                                    this.mark_update(&src, &url, &manga, &chs, cx);
+                                })))
+                            })
+                            .child(if all_saved {
+                                crate::ui::status_pill("Saved", crate::ui::StatusTone::Ok).into_any_element()
+                            } else if any_installable {
+                                action_btn(format!("drop-dl-{i}").into(), "icons/download.svg", "Download")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        let s = &this.series[si];
+                                        let reg = this.registry.read(cx);
+                                        let base = reg.source_or_saved(&s.source, &s.source_name);
+                                        let title = s.title().to_string();
+                                        let jobs: Vec<_> = dl_chapters
+                                            .iter()
+                                            .rev()
+                                            .filter_map(|&ci| {
+                                                let ch = s.chapters[ci].clone();
+                                                let source = reg.source_for_chapter(&base, &ch);
+                                                source.installed.then(|| crate::downloads::Job {
+                                                    source,
+                                                    title: title.clone(),
+                                                    manga: s.manga.clone(),
+                                                    chapter: ch,
+                                                })
+                                            })
+                                            .collect();
+                                        if !jobs.is_empty() {
+                                            crate::downloads::get(cx).update(cx, |d, cx| d.enqueue(jobs, cx));
+                                        }
+                                    }))
+                                    .into_any_element()
+                            } else {
+                                div().into_any_element()
+                            }),
+                    ),
+            )
+            .when_some(open, |d, ci| d.on_click(cx.listener(move |this, _, _, cx| this.resume(si, Some(ci), cx))));
+        card.h_full().into_any_element()
+    }
+}
+
+fn select_box(on: bool) -> impl IntoElement {
+    crate::ui::checkbox(on, crate::ui::ControlState::Normal)
+}
+
+pub(super) fn list_cover_h(r: &crate::design::ResolvedDesign) -> f32 {
+    if r.density_pad_scale < 0.95 {
+        48.
+    } else if r.density_pad_scale > 1.05 {
+        64.
+    } else {
+        56.
+    }
+}
+
+pub(super) fn card_layout_metrics(card_w: f32, display: Display, hide_subtitle: bool, r: &crate::design::ResolvedDesign) -> (f32, f32, f32, f32, f32) {
+    let card_var = r.families.cards;
+    let framed = matches!(card_var, crate::design::Variant::B | crate::design::Variant::D);
+    let scrim = card_var == crate::design::Variant::C;
+    let pad_px = if framed { (6. * r.density_pad_scale).round() } else { 0. };
+    let border_px = if card_var == crate::design::Variant::D && r.edge_style != crate::design::EdgeStyle::SolidFill { 2. } else { 0. };
+    let cover_w = (card_w - 2. * pad_px - border_px).max(40.);
+    let card_h = cover_w * display.aspect();
+    let row_pt = (22. * r.density_pad_scale).round();
+    let footer_h = if !matches!(display, Display::Comfortable | Display::Panorama) || scrim {
+        0.
+    } else {
+        let gap_px = if framed { (6. * r.density_pad_scale).round() } else { (8. * r.density_pad_scale).round() };
+        if hide_subtitle {
+            36. + gap_px
+        } else if card_var == crate::design::Variant::A {
+            36. + 22. + 2. * gap_px
+        } else {
+            36. + 16. + 2. * gap_px
+        }
+    };
+    let row_tall = card_h + 2. * pad_px + border_px + footer_h + row_pt;
+    (pad_px, border_px, cover_w, card_h, row_tall)
+}
+
+/// Cover dimmed when caught up with a thin progress bar along the bottom (badges are stacked by `card()`).
+pub(super) fn card_cover(cover: AnyElement, read: Option<f32>, caught_up: bool) -> impl IntoElement {
+    let r = crate::design::resolved();
+    div().relative().child(cover).when_some(read.or(caught_up.then_some(1.)), |d, f| {
+        d.when(caught_up, |d| d.child(div().absolute().inset_0().rounded(u(r.radii.ctrl)).bg(theme::with_alpha(theme::bg(), 0x44))))
+            .child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .right_0()
+                    .child(crate::ui::progress_bar(f, theme::accent())),
+            )
+    })
+}
+
