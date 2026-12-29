@@ -44,11 +44,21 @@ fn title_key(title: &str) -> String {
 
 pub fn parse_response(text: &str) -> Result<Vec<Rec>, String> {
     let val: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    if let Some(errs) = val["errors"].as_array().filter(|a| !a.is_empty()) {
+        let msg = errs
+            .first()
+            .and_then(|e| e["message"].as_str())
+            .unwrap_or("AniList returned an error");
+        return Err(format!("Recommendations unavailable: {msg}"));
+    }
     let Some(nodes) = val["data"]["Media"]["recommendations"]["nodes"].as_array() else {
         return Ok(vec![]);
     };
     let mut out = Vec::new();
     for node in nodes {
+        if out.len() >= 12 {
+            break;
+        }
         let m = &node["mediaRecommendation"];
         if m.is_null() {
             continue;
@@ -149,9 +159,15 @@ pub fn fetch_checked(title: &str, incognito: bool, hidden: bool) -> Result<Vec<R
             .send(&body)
     })
     .map_err(|e| format!("Recommendations unavailable: {}", crate::net::redact_log(&e.to_string())))?;
+    let status = res.status().as_u16();
+    if status != 200 {
+        return Err(format!("Recommendations unavailable (HTTP {status})."));
+    }
     let text = crate::net::read_string_capped(res, 4 * 1024 * 1024)?;
     let recs = parse_response(&text)?;
-    save_cached(&key, &recs);
+    if !recs.is_empty() {
+        save_cached(&key, &recs);
+    }
     Ok(recs)
 }
 
@@ -191,6 +207,28 @@ mod tests {
         assert_eq!(recs[0].title, "Look Back");
         assert_eq!(recs[0].score, Some(86));
         assert_eq!(recs[0].rating, 42);
+    }
+
+    #[test]
+    fn parse_response_rejects_graphql_errors_and_caps_at_12() {
+        assert!(parse_response(r#"{"errors":[{"message":"Too Many Requests"}]}"#).is_err());
+        let nodes: Vec<Value> = (0..15)
+            .map(|i| {
+                json!({
+                    "rating": i,
+                    "mediaRecommendation": {
+                        "title": { "english": format!("Rec {i}") },
+                        "coverImage": {},
+                        "siteUrl": "",
+                        "status": "FINISHED",
+                        "format": "MANGA",
+                        "averageScore": 80
+                    }
+                })
+            })
+            .collect();
+        let payload = json!({ "data": { "Media": { "recommendations": { "nodes": nodes } } } }).to_string();
+        assert_eq!(parse_response(&payload).unwrap().len(), 12);
     }
 
     #[test]

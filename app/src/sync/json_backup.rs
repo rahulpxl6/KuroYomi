@@ -654,6 +654,17 @@ impl Store {
                                 parsed.library_options.categories.entry(target_id).or_insert(view);
                             }
                         }
+                        for (k, sort) in opts.series_chapter_sorts {
+                            parsed.library_options.series_chapter_sorts.entry(k).or_insert(sort);
+                        }
+                        for (k, list) in opts.series_scan_include {
+                            let entry = parsed.library_options.series_scan_include.entry(k).or_default();
+                            for g in list {
+                                if !entry.contains(&g) {
+                                    entry.push(g);
+                                }
+                            }
+                        }
                     }
                     parsed.page_gap = parsed.page_gap.min(200);
                     parsed.reader_column_w = parsed.reader_column_w.min(4000);

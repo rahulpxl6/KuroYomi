@@ -720,14 +720,17 @@ impl DesignSpec {
         let scope_tab_bottom_bar =
             matches!(self.families.navcontrols, Variant::Current | Variant::B | Variant::D);
         let row_status_rail = matches!(self.families.rows, Variant::C | Variant::D);
+        let row_card_style = self.families.rows == Variant::B;
         let settings_jump_bar = matches!(self.families.settings_card, Variant::A | Variant::D);
 
         // Rule 5: `#12 D` preserves core 440px Series Detail Panel & Hero intact;
-        // `Variant::B` expands continuously to full width as a sheet view.
+        // `Variant::B` expands continuously to full width as a sheet view;
+        // `Variant::C` switches to a compact text-first rail.
         let series_panel_base_width = SERIES_PANEL_BASE_WIDTH;
         let series_panel_supports_resize = matches!(self.families.series_panel, Variant::A | Variant::D);
         let series_panel_supports_expand = self.families.series_panel == Variant::D;
         let series_panel_always_expanded = self.families.series_panel == Variant::B;
+        let series_panel_text_first = self.families.series_panel == Variant::C;
 
         // Rule 7: Status & corner unread badges follow `badge_shape` (default 4px);
         // inline numeric count pills stay `R_PILL` (unless radius_scale == 0).
@@ -814,11 +817,13 @@ impl DesignSpec {
             input_bottom_accent_line,
             scope_tab_bottom_bar,
             row_status_rail,
+            row_card_style,
             settings_jump_bar,
             series_panel_base_width,
             series_panel_supports_resize,
             series_panel_supports_expand,
             series_panel_always_expanded,
+            series_panel_text_first,
             lock_show_brand: !lock_stealth,
             lock_show_counts: !lock_stealth,
             quick_filter_exclude_strikethrough,
@@ -871,11 +876,13 @@ pub struct ResolvedDesign {
     pub input_bottom_accent_line: bool,
     pub scope_tab_bottom_bar: bool,
     pub row_status_rail: bool,
+    pub row_card_style: bool,
     pub settings_jump_bar: bool,
     pub series_panel_base_width: f32,
     pub series_panel_supports_resize: bool,
     pub series_panel_supports_expand: bool,
     pub series_panel_always_expanded: bool,
+    pub series_panel_text_first: bool,
     pub lock_show_brand: bool,
     pub lock_show_counts: bool,
     pub quick_filter_exclude_strikethrough: bool,

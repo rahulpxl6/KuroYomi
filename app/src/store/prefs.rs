@@ -89,11 +89,24 @@ pub struct LibraryOptions {
     pub tracker_statuses: Vec<i64>,
     /// Saved smart filter/sort/display view presets (Mango).
     pub presets: Vec<LibraryPreset>,
+    /// Per-series chapter sort override: `(sort_mode, oldest_first)` keyed by `series_key`.
+    pub series_chapter_sorts: std::collections::BTreeMap<String, (u8, bool)>,
+    /// Per-series included scanlators keyed by `series_key`.
+    pub series_scan_include: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 impl LibraryOptions {
     pub fn series_key(source: &str, url: &str) -> String {
         format!("{source}\u{1}{url}")
+    }
+
+    /// Returns `(sort_mode, oldest_first, has_series_override)`.
+    pub fn effective_chapter_sort(&self, global_sort: u8, global_asc: bool, source: &str, url: &str) -> (u8, bool, bool) {
+        let key = Self::series_key(source, url);
+        match self.series_chapter_sorts.get(&key).copied() {
+            Some((mode, asc)) => (mode.min(3), asc, true),
+            None => (global_sort.min(3), global_asc, false),
+        }
     }
 }
 
@@ -580,6 +593,8 @@ impl Prefs {
         p.library_options.merged_sources.clear();
         p.library_options.dynamic_categories.clear();
         p.library_options.presets.clear();
+        p.library_options.series_chapter_sorts.clear();
+        p.library_options.series_scan_include.clear();
         p.hidden_categories.clear();
         p.nsfw_categories.clear();
         p.nsfw_sources.clear();

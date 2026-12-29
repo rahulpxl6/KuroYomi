@@ -1786,14 +1786,14 @@ impl Root {
     }
 
     fn open_manga(&mut self, ev: &OpenManga, window: &mut Window, cx: &mut Context<Self>) {
-        let (source, manga, cache, store) = (ev.source.clone(), ev.manga.clone(), self.cache.clone(), self.store.clone());
-        let view = cx.new(|cx| MangaView::new(source, cache, store, manga, cx));
+        let (source, cache, store, registry, manga) = (ev.source.clone(), self.cache.clone(), self.store.clone(), self.registry.clone(), ev.manga.clone());
+        let view = cx.new(|cx| MangaView::new(source, cache, store, registry, manga, cx));
         self.attach_manga(view, window, cx);
     }
 
     fn open_saved(&mut self, ev: &saved::OpenSaved, window: &mut Window, cx: &mut Context<Self>) {
-        let (source, manga, chapters, cache, store) = (ev.source.clone(), ev.manga.clone(), ev.chapters.clone(), self.cache.clone(), self.store.clone());
-        let view = cx.new(|cx| MangaView::local(source, cache, store, manga, chapters, cx));
+        let (source, cache, store, registry, manga, chapters) = (ev.source.clone(), self.cache.clone(), self.store.clone(), self.registry.clone(), ev.manga.clone(), ev.chapters.clone());
+        let view = cx.new(|cx| MangaView::local(source, cache, store, registry, manga, chapters, cx));
         self.attach_manga(view, window, cx);
     }
 

@@ -1102,14 +1102,11 @@ pub fn save_custom_cover(series_dir: &Path, source_image: &Path) -> Result<PathB
     if !lp_dir.is_dir() {
         return Err("Local series folder does not exist".into());
     }
-    if !lp_src.is_file() || !is_image(source_image) {
-        return Err("Selected file is not a supported image".into());
+    if !lp_src.is_file() {
+        return Err("Selected file does not exist".into());
     }
-    let ext = source_image
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_else(|| "jpg".into());
+    let bytes = std::fs::read(&lp_src).map_err(|e| format!("Could not read image: {e}"))?;
+    let ext = crate::images::validate_image(&bytes)?;
     let dest = series_dir.join(format!("cover.{ext}"));
     let lp_dest = long_path(&dest);
     // Skip when the chosen image is already the destination cover file.
@@ -1120,7 +1117,7 @@ pub fn save_custom_cover(series_dir: &Path, source_image: &Path) -> Result<PathB
     }
     let tmp = next_temp_path(&lp_dest, "cover");
     let _ = std::fs::remove_file(&tmp);
-    if let Err(e) = std::fs::copy(&lp_src, &tmp).and_then(|_| crate::fs_util::rename_retry(&tmp, &lp_dest)) {
+    if let Err(e) = std::fs::write(&tmp, &bytes).and_then(|_| crate::fs_util::rename_retry(&tmp, &lp_dest)) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e.to_string());
     }
@@ -1761,21 +1758,34 @@ mod tests {
         let root = std::env::temp_dir().join(format!("nano-cover-save-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
+        let encode_1x1 = |fmt: image::ImageFormat, px: [u8; 4]| {
+            let img = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(1, 1, image::Rgba(px)));
+            let mut buf = std::io::Cursor::new(Vec::new());
+            img.write_to(&mut buf, fmt).unwrap();
+            buf.into_inner()
+        };
+        let old_bytes = encode_1x1(image::ImageFormat::Jpeg, [20, 40, 60, 255]);
+        let new_bytes = encode_1x1(image::ImageFormat::Png, [200, 10, 10, 255]);
         let old = root.join("cover.jpg");
-        std::fs::write(&old, b"OLD_COVER").unwrap();
+        std::fs::write(&old, &old_bytes).unwrap();
 
         assert!(save_custom_cover(&root, &root.join("missing.png")).is_err());
-        assert_eq!(std::fs::read(&old).unwrap(), b"OLD_COVER");
+        assert_eq!(std::fs::read(&old).unwrap(), old_bytes);
+
+        let fake = root.join("fake.png");
+        std::fs::write(&fake, b"NOT_REAL_IMAGE").unwrap();
+        assert!(save_custom_cover(&root, &fake).is_err());
+        assert_eq!(std::fs::read(&old).unwrap(), old_bytes);
 
         let same = save_custom_cover(&root, &old).unwrap();
         assert_eq!(same, old);
-        assert_eq!(std::fs::read(&old).unwrap(), b"OLD_COVER");
+        assert_eq!(std::fs::read(&old).unwrap(), old_bytes);
 
         let new_src = root.join("pick.png");
-        std::fs::write(&new_src, b"NEW_COVER").unwrap();
+        std::fs::write(&new_src, &new_bytes).unwrap();
         let saved = save_custom_cover(&root, &new_src).unwrap();
         assert_eq!(saved, root.join("cover.png"));
-        assert_eq!(std::fs::read(&saved).unwrap(), b"NEW_COVER");
+        assert_eq!(std::fs::read(&saved).unwrap(), new_bytes);
         assert!(!old.exists());
         let _ = std::fs::remove_dir_all(&root);
     }

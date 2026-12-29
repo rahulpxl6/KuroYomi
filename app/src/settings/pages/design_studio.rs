@@ -52,11 +52,11 @@ fn family_wiring_status(family: Family) -> WiringStatus {
         | Family::SettingsCard
         | Family::BulkUndo
         | Family::Modals
+        | Family::SeriesPanel
         | Family::AppLock => WiringStatus::Live,
         Family::Sidebar
         | Family::Cards
         | Family::Updates
-        | Family::SeriesPanel
         | Family::Rows
         | Family::Stats
         | Family::Filters => WiringStatus::Partial,
@@ -72,8 +72,7 @@ fn partial_live_note(family: Family) -> Option<&'static str> {
         Family::Sidebar => Some("Changes active item style, soft counter badge in Auto mode, and row height. Collapsed rail width stays slim for now."),
         Family::Cards => Some("All card styles (including Overlay Title scrim) are live on Library. History and Saved currently switch framed/unframed."),
         Family::Updates => Some("A and D show sticky day headers. C switches Compact and Grouped to single-line dense rows."),
-        Family::SeriesPanel => Some("Changes side-rail resize and expand behavior. Text-first compact mode arrives later."),
-        Family::Rows => Some("Turns the left status edge on or off. Individual row cards arrive later."),
+        Family::Rows => Some("Turns the left status edge on or off across lists. Card Rows is live on chapter lists."),
         Family::Stats => Some("Switches KPI layout between boxed, divider, and compact pill strip."),
         Family::Filters => Some("Switches included genre chips between solid fill and soft wash."),
         _ => None,
@@ -185,13 +184,13 @@ fn variant_meta(family: Family, variant: Variant) -> (&'static str, &'static str
         (Family::SeriesPanel, Variant::Current) => ("Fixed Side Rail", "Classic side panel without resize or expand controls."),
         (Family::SeriesPanel, Variant::A) => ("Resizable Rail", "Side panel with a draggable edge to adjust width."),
         (Family::SeriesPanel, Variant::B) => ("Full-Width View", "Opens series details across the entire content area."),
-        (Family::SeriesPanel, Variant::C) => ("Text-First", "Planned: compact text-first rail (behaves like Fixed for now)."),
+        (Family::SeriesPanel, Variant::C) => ("Text-First", "Compact text-first editorial rail without hero cover backdrop."),
         (Family::SeriesPanel, Variant::D) => ("Resizable + Expand", "Side panel with drag-resize and an Expand button."),
 
         // 13 Rows
         (Family::Rows, Variant::Current) => ("Plain Dividers", "Simple row dividers with no left status edge."),
         (Family::Rows, Variant::A) => ("Clean Hairlines", "Quiet horizontal dividers across rows."),
-        (Family::Rows, Variant::B) => ("Card Rows", "Planned: separate rounded cards with spacing between rows."),
+        (Family::Rows, Variant::B) => ("Card Rows", "Separate rounded cards with spacing between chapter rows."),
         (Family::Rows, Variant::C) => ("Left Status Edge", "Colored left edge highlighting unread, saved, or failed rows."),
         (Family::Rows, Variant::D) => ("Dividers + Edge", "Clean dividers with a colored left status edge and status badges."),
 
@@ -3950,13 +3949,14 @@ mod tests {
                 Family::NavControls,
                 Family::Inputs,
                 Family::Palette,
+                Family::SeriesPanel,
                 Family::SettingsCard,
                 Family::BulkUndo,
                 Family::Modals,
                 Family::AppLock,
             ]
         );
-        assert!(!Family::ALL.into_iter().filter(|&f| f == Family::SeriesPanel).any(|f| family_wiring_status(f) == WiringStatus::Live));
+        assert!(Family::ALL.into_iter().filter(|&f| f == Family::SeriesPanel).all(|f| family_wiring_status(f) == WiringStatus::Live));
         assert_eq!(preview_only.len(), 3);
     }
 

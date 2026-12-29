@@ -55,6 +55,8 @@ pub struct SeriesMenu {
     pending: Option<PendingAdd>,
     store: Entity<Store>,
     open: Option<(Target, Point<Pixels>)>,
+    scanned_disk: Option<Vec<Value>>,
+    scan_gen: u64,
     menu_categories: bool,
     /// "Delete all chapters" takes a second click within `ui::CONFIRM_FOR`.
     confirm_delete: Option<Instant>,
@@ -84,6 +86,8 @@ pub fn init(store: Entity<Store>, cx: &mut App) -> Entity<SeriesMenu> {
         store,
         pending: None,
         open: None,
+        scanned_disk: None,
+        scan_gen: 0,
         menu_categories: false,
         confirm_delete: None,
         confirm_task: None,
@@ -108,7 +112,18 @@ pub fn show_with_select(source: Source, manga: Value, at: Point<Pixels>, cx: &mu
 
 fn open(target: Target, at: Point<Pixels>, cx: &mut App) {
     cx.global::<Shared>().0.clone().update(cx, |m, cx| {
+        let scan_info = if target.local.is_none() {
+            let store = m.store.read(cx);
+            store.get(&target.source.id, target.url()).map(|s| {
+                (target.source.clone(), s.title().to_string(), s.visible())
+            })
+        } else {
+            None
+        };
         m.open = Some((target, at));
+        m.scanned_disk = None;
+        m.scan_gen = m.scan_gen.wrapping_add(1);
+        let seq = m.scan_gen;
         m.menu_categories = false;
         m.submenu_anchor = None;
         m.categories_row.set(Bounds::default());
@@ -117,6 +132,36 @@ fn open(target: Target, at: Point<Pixels>, cx: &mut App) {
         m.confirm_delete = None;
         m.confirm_task = None;
         m.categories_scroll = ScrollHandle::new();
+        if let Some((base_src, title, chapters)) = scan_info
+            && !chapters.is_empty()
+        {
+            cx.spawn(async move |this, cx| {
+                let found: Vec<Value> = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let mut cache: std::collections::HashMap<String, std::collections::HashSet<String>> =
+                            std::collections::HashMap::new();
+                        chapters
+                            .into_iter()
+                            .filter(|ch| {
+                                let ch_src = base_src.for_chapter(ch);
+                                let files = cache
+                                    .entry(ch_src.id.clone())
+                                    .or_insert_with(|| crate::downloads::downloaded(&ch_src, &title));
+                                files.contains(&crate::downloads::chapter_name(ch))
+                            })
+                            .collect()
+                    })
+                    .await;
+                let _ = this.update(cx, |m, cx| {
+                    if m.scan_gen == seq && m.open.is_some() {
+                        m.scanned_disk = Some(found);
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
         cx.notify();
     });
 }
@@ -135,6 +180,8 @@ impl SeriesMenu {
     pub fn close(&mut self, cx: &mut Context<Self>) {
         self.pending = None;
         self.open = None;
+        self.scanned_disk = None;
+        self.scan_gen = self.scan_gen.wrapping_add(1);
         self.menu_categories = false;
         self.submenu_anchor = None;
         self.categories_row.set(Bounds::default());
@@ -313,11 +360,30 @@ impl SeriesMenu {
 
     fn delete(&mut self, chapters: &[Value], cx: &mut Context<Self>) {
         let Some((t, _)) = self.open.take() else { return };
-        for chapter in chapters {
-            crate::downloads::delete(&t.source, t.manga["title"].as_str().unwrap_or_default(), chapter);
-        }
-        // The Downloaded page looks at the disk again when the downloads change
-        crate::downloads::get(cx).update(cx, |_, cx| cx.notify());
+        self.scanned_disk = None;
+        self.scan_gen = self.scan_gen.wrapping_add(1);
+        let jobs: Vec<_> = chapters
+            .iter()
+            .map(|ch| (t.source.for_chapter(ch), t.manga["title"].as_str().unwrap_or_default().to_string(), ch.clone()))
+            .collect();
+        let store = self.store.clone();
+        let dl = crate::downloads::get(cx);
+        cx.spawn(async move |_, cx| {
+            cx.background_executor()
+                .spawn(async move {
+                    for (src, title, chapter) in jobs {
+                        crate::downloads::delete(&src, &title, &chapter);
+                    }
+                    crate::downloads::bump_disk_gen();
+                })
+                .await;
+            store.update(cx, |s, cx| {
+                s.bump_downloads_gen();
+                cx.notify();
+            });
+            dl.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
         cx.notify();
     }
 
@@ -537,8 +603,14 @@ impl SeriesMenu {
             None => chapters.iter().filter_map(|c| c["url"].as_str().map(String::from)).collect(),
         });
         let (all_read, all_unread) = (urls.clone(), urls);
-        let on_disk = t.local.clone().unwrap_or_default();
-        let read_on_disk: Vec<Value> = on_disk.iter().zip(&flags).filter(|(_, read)| **read).map(|(c, _)| c.clone()).collect();
+        let on_disk = t.local.clone().or_else(|| self.scanned_disk.clone()).unwrap_or_default();
+        let read_on_disk: Vec<Value> = match saved {
+            Some(s) => {
+                let d_flags = s.read_flags(&on_disk);
+                on_disk.iter().zip(d_flags).filter(|(_, read)| *read).map(|(c, _)| c.clone()).collect()
+            }
+            None => on_disk.iter().zip(&flags).filter(|(_, read)| **read).map(|(c, _)| c.clone()).collect(),
+        };
         if self.confirm_delete.is_some_and(|t| t.elapsed() >= crate::ui::CONFIRM_FOR) {
             self.confirm_delete = None;
             self.confirm_task = None;

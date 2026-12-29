@@ -992,6 +992,29 @@ fn open(bytes: &[u8]) -> Result<DynamicImage, String> {
     Ok(img)
 }
 
+fn extension_of(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0xff, 0x0a]) || bytes.starts_with(b"\x00\x00\x00\x0CJXL \x0D\x0A\x87\x0A") {
+        return Some("jxl");
+    }
+    match image::guess_format(bytes).ok()? {
+        image::ImageFormat::Png => Some("png"),
+        image::ImageFormat::Jpeg => Some("jpg"),
+        image::ImageFormat::Gif => Some("gif"),
+        image::ImageFormat::WebP => Some("webp"),
+        image::ImageFormat::Avif => Some("avif"),
+        _ => None,
+    }
+}
+
+/// Decodes the image with the same decoder the reader uses, returning its real file extension (PR #118).
+pub fn validate_image(bytes: &[u8]) -> Result<&'static str, String> {
+    let image = open(bytes)?;
+    if image.width() == 0 || image.height() == 0 {
+        return Err("not an image (empty size)".into());
+    }
+    extension_of(bytes).ok_or_else(|| "not a supported image".into())
+}
+
 fn avif_has_avis_brand(bytes: &[u8]) -> bool {
     if bytes.len() < 16 || &bytes[4..8] != b"ftyp" {
         return false;
