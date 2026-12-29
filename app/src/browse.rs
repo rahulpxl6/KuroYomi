@@ -28,6 +28,8 @@ pub struct OpenManga {
     pub manga: Value,
 }
 
+pub struct OpenSourceSettings(pub String);
+
 #[derive(Clone, Copy, PartialEq)]
 enum Listing {
     Popular,
@@ -78,6 +80,7 @@ pub struct Browse {
 }
 
 impl EventEmitter<OpenManga> for Browse {}
+impl EventEmitter<OpenSourceSettings> for Browse {}
 
 impl Browse {
     pub fn new(registry: Entity<Registry>, store: Entity<Store>, cache: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
@@ -340,39 +343,8 @@ impl Browse {
         cx.notify();
     }
 
-    pub(crate) fn set_filter(&mut self, p: Path, value: usize, cx: &mut Context<Self>) {
-        if let Some(f) = filters::get_mut(&mut self.filters, p) {
-            f["state"] = filters::next_state(f, value);
-            cx.notify();
-        }
-    }
-
-    pub(crate) fn set_filter_state(&mut self, p: Path, state: Value, cx: &mut Context<Self>) {
-        if let Some(f) = filters::get_mut(&mut self.filters, p) {
-            f["state"] = state;
-            cx.notify();
-        }
-    }
-
     fn sync_filter_texts(&mut self, cx: &mut Context<Self>) {
-        for (p, input) in &self.filter_inputs {
-            let text = input.read(cx).text.clone();
-            if let Some(f) = filters::get_mut(&mut self.filters, *p) {
-                f["state"] = json!(text);
-            }
-        }
-    }
-
-    fn apply_filters(&mut self, cx: &mut Context<Self>) {
-        self.filters_open = false;
-        self.show(Listing::Search, cx);
-    }
-
-    fn reset_filters(&mut self, cx: &mut Context<Self>) {
-        self.filters_preset_applied = false;
-        self.filters = self.filter_defaults.clone();
-        self.filter_inputs = filters::text_inputs(&self.filters, cx);
-        cx.notify();
+        filters::sync_texts(&mut self.filters, &self.filter_inputs, cx);
     }
 
     fn show(&mut self, listing: Listing, cx: &mut Context<Self>) {
@@ -666,6 +638,40 @@ impl Browse {
     }
 }
 
+impl filters::Filtered for Browse {
+    fn set_filter(&mut self, p: Path, value: usize, cx: &mut Context<Self>) {
+        if let Some(f) = filters::get_mut(&mut self.filters, p) {
+            f["state"] = filters::next_state(f, value);
+            cx.notify();
+        }
+    }
+
+    fn set_filter_state(&mut self, p: Path, state: Value, cx: &mut Context<Self>) {
+        if let Some(f) = filters::get_mut(&mut self.filters, p) {
+            f["state"] = state;
+            cx.notify();
+        }
+    }
+
+    fn apply_filters(&mut self, cx: &mut Context<Self>) {
+        self.filters_open = false;
+        self.show(Listing::Search, cx);
+    }
+
+    fn reset_filters(&mut self, cx: &mut Context<Self>) {
+        self.filters_preset_applied = false;
+        self.filters = self.filter_defaults.clone();
+        self.filter_inputs = filters::text_inputs(&self.filters, cx);
+        cx.notify();
+    }
+
+    fn close_filters(&mut self, cx: &mut Context<Self>) {
+        self.sync_filter_texts(cx);
+        self.filters_open = false;
+        cx.notify();
+    }
+}
+
 pub(crate) fn segment(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, on: bool) -> gpui::Stateful<gpui::Div> {
     let tone = if on { ui::ButtonTone::AccentText } else { ui::ButtonTone::Secondary };
     ui::action_button(id, label, tone)
@@ -711,48 +717,17 @@ impl Render for Browse {
             .collect();
         let active_filters = filters::changed_with_inputs(&self.filters, &self.filter_defaults, &live_filter_texts);
         let drawer = self.filters_open.then(|| {
-            let e_reset = cx.entity().downgrade();
-            let summary = filters::summary_bar(active_filters, move |_, _, cx| {
-                let _ = e_reset.update(cx, |this, cx| this.reset_filters(cx));
-            });
-            let body = filters::list(&self.filters, &self.filter_inputs, cx);
-            ui::drawer_shell("filters-panel", 400.)
-                .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
-                    if ev.keystroke.key == "enter"
-                        && !ev.keystroke.modifiers.modified()
-                        && this.filter_inputs.values().any(|i| {
-                            let inp = i.read(cx);
-                            inp.is_focused(window) && !inp.is_composing()
-                        })
-                    {
-                        this.apply_filters(cx);
-                        cx.stop_propagation();
-                    }
-                }))
-                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(div().px(u(24.)).pt(u(24.)).pb(u(12.)).flex().items_center().gap(u(8.)).child(div().flex_1().min_w_0().truncate().text_size(u(17.)).font_weight(FontWeight::SEMIBOLD).child("Filters")).child(
-                    ui::action_button_compact("filters-close", "Close", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
-                        this.sync_filter_texts(cx);
-                        this.filters_open = false;
-                        cx.notify();
-                    })),
-                ))
-                .when_some(summary, |d, bar| d.child(div().px(u(24.)).pb(u(12.)).child(bar)))
-                .child(div().id("filters-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.filters_scroll).px(u(24.)).pb(u(24.)).child(body))
-                .child(crate::scrollbar("browse-filters", self.filters_scroll.clone()))
-                .child(
-                    div()
-                        .px(u(24.))
-                        .py(u(16.))
-                        .border_t_1()
-                        .border_color(theme::rim())
-                        .flex()
-                        .flex_wrap()
-                        .justify_end()
-                        .gap(u(10.))
-                        .child(ui::action_button_compact("filters-reset", "Reset", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.reset_filters(cx))))
-                        .child(ui::action_button_compact("filters-apply", "Apply", ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| this.apply_filters(cx)))),
-                )
+            filters::drawer(
+                "browse-filters",
+                "Filters".into(),
+                "".into(),
+                "Apply",
+                &self.filters,
+                &self.filter_inputs,
+                &self.filters_scroll,
+                active_filters,
+                cx,
+            )
         });
 
         let refresh = self.source.is_some().then(|| {
@@ -831,6 +806,15 @@ impl Render for Browse {
         }
         if let Some(el) = self.open_site_button(cx) {
             actions.push(el.into_any_element());
+        }
+        if let Some(sid) = selected.clone().filter(|id| id != crate::local::SOURCE_ID) {
+            actions.push(
+                ui::action_button("browse-source-settings", "Settings", ui::ButtonTone::Secondary)
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(OpenSourceSettings(sid.clone()));
+                    }))
+                    .into_any_element(),
+            );
         }
         actions.push(
             crate::catalog::chip("browse-hide", "Hide in library", hide)
@@ -944,27 +928,7 @@ impl Render for Browse {
                 .into_any_element()
             })
             .children((!broken && !empty).then(|| crate::scrollbar("browse-grid", self.grid.clone())))
-            .children(drawer.map(|panel| {
-                div()
-                    .id("filters-backdrop")
-                    .absolute()
-                    .inset_0()
-                    .occlude()
-                    .bg(theme::scrim(0x50))
-                    .flex()
-                    .justify_end()
-                    .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| {
-                        this.sync_filter_texts(cx);
-                        this.filters_open = false;
-                        cx.notify();
-                    }))
-                    .on_mouse_down(gpui::MouseButton::Right, cx.listener(|this, _, _, cx| {
-                        this.sync_filter_texts(cx);
-                        this.filters_open = false;
-                        cx.notify();
-                    }))
-                    .child(panel)
-            }))
+            .children(drawer)
             .children(self.saved_open.then(|| {
                 let src_id = self.source.as_ref().map(|s| s.id.clone()).unwrap_or_default();
                 let presets = self.store.read(cx).saved_searches(&src_id);

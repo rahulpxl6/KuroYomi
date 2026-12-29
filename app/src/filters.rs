@@ -1,7 +1,6 @@
-//! A source's search filters, drawn as a side panel in Browse.
+//! A source's search filters, drawn as a side panel in Browse and Migrate.
 //! The host sends them as JSON and the same JSON goes back with each search.
 
-use crate::browse::Browse;
 use crate::design::Variant;
 use crate::input::TextInput;
 use crate::{theme, u};
@@ -14,6 +13,15 @@ use std::collections::HashMap;
 
 /// A top-level index, and an index inside its group.
 pub type Path = (usize, Option<usize>);
+
+/// A page with a filters drawer.
+pub trait Filtered: Sized + 'static {
+    fn set_filter(&mut self, p: Path, value: usize, cx: &mut Context<Self>);
+    fn set_filter_state(&mut self, p: Path, state: Value, cx: &mut Context<Self>);
+    fn apply_filters(&mut self, cx: &mut Context<Self>);
+    fn reset_filters(&mut self, cx: &mut Context<Self>);
+    fn close_filters(&mut self, cx: &mut Context<Self>);
+}
 
 pub fn get_mut(filters: &mut [Value], (i, j): Path) -> Option<&mut Value> {
     let f = filters.get_mut(i)?;
@@ -34,7 +42,7 @@ pub fn paths(filters: &[Value]) -> Vec<(Path, &Value)> {
         .collect()
 }
 
-pub fn text_inputs(filters: &[Value], cx: &mut Context<Browse>) -> HashMap<Path, Entity<TextInput>> {
+pub fn text_inputs<V: 'static>(filters: &[Value], cx: &mut Context<V>) -> HashMap<Path, Entity<TextInput>> {
     paths(filters)
         .into_iter()
         .filter(|(_, f)| f["type"] == "text")
@@ -215,13 +223,13 @@ fn exclude_pill_chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedStri
         )
 }
 
-fn switcher_row(
+fn switcher_row<V: Filtered>(
     p: Path,
     name: &str,
     active_val: u64,
     opts: &[(u64, &'static str)],
-    on_pick: impl Fn(u64, &mut Browse, &mut Context<Browse>) + 'static,
-    cx: &mut Context<Browse>,
+    on_pick: impl Fn(u64, &mut V, &mut Context<V>) + 'static,
+    cx: &mut Context<V>,
 ) -> gpui::Div {
     let r = crate::design::resolved();
     let e = cx.entity().downgrade();
@@ -304,7 +312,7 @@ fn switcher_row(
         .child(track)
 }
 
-fn tri_switcher(p: Path, name: &str, state: u64, cx: &mut Context<Browse>) -> gpui::Div {
+fn tri_switcher<V: Filtered>(p: Path, name: &str, state: u64, cx: &mut Context<V>) -> gpui::Div {
     let clamped = if state <= 2 { state } else { 0 };
     switcher_row(
         p,
@@ -318,7 +326,7 @@ fn tri_switcher(p: Path, name: &str, state: u64, cx: &mut Context<Browse>) -> gp
 
 /// Standalone boolean `Filter.CheckBox` uses an honest 2-state `Off / On` `8px` switcher
 /// because Mihon's `Filter.CheckBox` host protocol only accepts `true`/`false`.
-fn bool_switcher(p: Path, name: &str, on: bool, cx: &mut Context<Browse>) -> gpui::Div {
+fn bool_switcher<V: Filtered>(p: Path, name: &str, on: bool, cx: &mut Context<V>) -> gpui::Div {
     switcher_row(
         p,
         name,
@@ -337,10 +345,10 @@ fn id(p: Path, k: usize) -> SharedString {
     format!("f{}-{}-{k}", p.0, p.1.map_or(-1, |j| j as i64)).into()
 }
 
-fn control(p: Path, f: &Value, inputs: &HashMap<Path, Entity<TextInput>>, in_chip_group: bool, cx: &mut Context<Browse>) -> AnyElement {
+fn control<V: Filtered>(p: Path, f: &Value, inputs: &HashMap<Path, Entity<TextInput>>, in_chip_group: bool, cx: &mut Context<V>) -> AnyElement {
     let name = f["name"].as_str().unwrap_or("");
     let e = cx.entity().downgrade();
-    let set = |k: usize, _: &mut Context<Browse>| {
+    let set = |k: usize, _: &mut Context<V>| {
         let e = e.clone();
         move |_: &gpui::ClickEvent, _: &mut gpui::Window, cx: &mut gpui::App| {
             let _ = e.update(cx, |this, cx| this.set_filter(p, k, cx));
@@ -505,8 +513,125 @@ pub fn summary_bar(active: usize, on_reset: impl Fn(&gpui::ClickEvent, &mut gpui
     Some(bar)
 }
 
-pub fn list(filters: &[Value], inputs: &HashMap<Path, Entity<TextInput>>, cx: &mut Context<Browse>) -> AnyElement {
+/// Copies live `TextInput` strings back into `filters` before search or preset saving.
+pub fn sync_texts(filters: &mut [Value], inputs: &HashMap<Path, Entity<TextInput>>, cx: &gpui::App) {
+    for (p, input) in inputs {
+        if let Some(f) = get_mut(filters, *p) {
+            f["state"] = json!(input.read(cx).text);
+        }
+    }
+}
+
+pub fn list<V: Filtered>(filters: &[Value], inputs: &HashMap<Path, Entity<TextInput>>, cx: &mut Context<V>) -> AnyElement {
     div().flex().flex_col().gap(u(16.)).children(filters.iter().enumerate().map(|(i, f)| control((i, None), f, inputs, false, cx))).into_any_element()
+}
+
+/// Shared right-edge filters drawer with backdrop, `#19 D` summary bar, focus-scoped Enter apply,
+/// and Reset/Apply footer.
+#[allow(clippy::too_many_arguments)]
+pub fn drawer<V: Filtered>(
+    scrollbar_id: &'static str,
+    title: String,
+    note: SharedString,
+    apply: &'static str,
+    filters: &[Value],
+    inputs: &HashMap<Path, Entity<TextInput>>,
+    scroll: &gpui::ScrollHandle,
+    active_filters: usize,
+    cx: &mut Context<V>,
+) -> AnyElement {
+    let e_reset = cx.entity().downgrade();
+    let summary = (!filters.is_empty()).then(|| {
+        summary_bar(active_filters, move |_, _, cx| {
+            let _ = e_reset.update(cx, |this, cx| this.reset_filters(cx));
+        })
+    }).flatten();
+    let body = list(filters, inputs, cx);
+    let fields: Vec<_> = inputs.values().cloned().collect();
+    let has_filters = !filters.is_empty();
+    let panel = crate::ui::drawer_shell("filters-panel", 400.)
+        .capture_key_down(cx.listener(move |this, ev: &gpui::KeyDownEvent, window, cx| {
+            if has_filters
+                && ev.keystroke.key == "enter"
+                && !ev.keystroke.modifiers.modified()
+                && fields.iter().any(|i| {
+                    let inp = i.read(cx);
+                    inp.is_focused(window) && !inp.is_composing()
+                })
+            {
+                this.apply_filters(cx);
+                cx.stop_propagation();
+            }
+        }))
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(gpui::MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .child(
+            div()
+                .px(u(24.))
+                .pt(u(24.))
+                .pb(u(12.))
+                .flex()
+                .flex_col()
+                .gap(u(4.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(u(8.))
+                        .child(div().flex_1().min_w_0().truncate().text_size(u(17.)).font_weight(FontWeight::SEMIBOLD).child(title))
+                        .child(
+                            crate::ui::action_button_compact("filters-close", "Close", crate::ui::ButtonTone::Secondary)
+                                .on_click(cx.listener(|this, _, _, cx| this.close_filters(cx))),
+                        ),
+                )
+                .when(!note.is_empty(), |d| d.child(div().text_size(u(12.5)).text_color(rgb(theme::muted())).child(note))),
+        )
+        .when_some(summary, |d, bar| d.child(div().px(u(24.)).pb(u(12.)).child(bar)))
+        .child(
+            div()
+                .id("filters-scroll")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(scroll)
+                .px(u(24.))
+                .pb(u(24.))
+                .child(body),
+        )
+        .child(crate::scrollbar(scrollbar_id, scroll.clone()))
+        .when(has_filters, |d| {
+            d.child(
+                div()
+                    .px(u(24.))
+                    .py(u(16.))
+                    .border_t_1()
+                    .border_color(theme::rim())
+                    .flex()
+                    .flex_wrap()
+                    .justify_end()
+                    .gap(u(10.))
+                    .child(
+                        crate::ui::action_button_compact("filters-reset", "Reset", crate::ui::ButtonTone::Secondary)
+                            .on_click(cx.listener(|this, _, _, cx| this.reset_filters(cx))),
+                    )
+                    .child(
+                        crate::ui::action_button_compact("filters-apply", apply, crate::ui::ButtonTone::Primary)
+                            .on_click(cx.listener(|this, _, _, cx| this.apply_filters(cx))),
+                    ),
+            )
+        });
+    div()
+        .id("filters-backdrop")
+        .absolute()
+        .inset_0()
+        .occlude()
+        .bg(theme::scrim(0x50))
+        .flex()
+        .justify_end()
+        .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| this.close_filters(cx)))
+        .on_mouse_down(gpui::MouseButton::Right, cx.listener(|this, _, _, cx| this.close_filters(cx)))
+        .child(panel)
+        .into_any_element()
 }
 
 #[cfg(test)]

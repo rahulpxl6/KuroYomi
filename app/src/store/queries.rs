@@ -343,7 +343,7 @@ impl Store {
     }
 
 
-    pub(super) fn merge_overrides(&mut self, keep: &(String, String), donors: &[(String, String)]) {
+    pub(crate) fn merge_overrides(&mut self, keep: &(String, String), donors: &[(String, String)]) {
         let mut merged = self.overrides.get(keep).cloned().unwrap_or_default();
         let mut changed = false;
         for d_key in donors {
@@ -367,6 +367,22 @@ impl Store {
                 }
                 Err(e) => tracing::warn!(target: "store", "merge_overrides({}, {}): {e}", keep.0, keep.1),
             }
+        }
+    }
+
+    /// Copies per-series chapter sort from `from_key` to `to_key` when the target lacks one.
+    pub(crate) fn migrate_series_sort(&mut self, from_key: &(String, String), to_key: &(String, String)) {
+        if from_key == to_key {
+            return;
+        }
+        let fk = LibraryOptions::series_key(&from_key.0, &from_key.1);
+        let tk = LibraryOptions::series_key(&to_key.0, &to_key.1);
+        if !self.data.prefs.library_options.series_chapter_sorts.contains_key(&tk)
+            && let Some(&sort) = self.data.prefs.library_options.series_chapter_sorts.get(&fk)
+        {
+            self.data.prefs.library_options.series_chapter_sorts.insert(tk, sort);
+            self.meta_dirty = true;
+            self.bump_prefs_gen();
         }
     }
 

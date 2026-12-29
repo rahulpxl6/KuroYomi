@@ -136,7 +136,7 @@ pub const SLIDE: std::time::Duration = std::time::Duration::from_millis(240);
 
 struct Assets;
 
-const ICONS: [(&str, &[u8]); 52] = [
+const ICONS: [(&str, &[u8]); 53] = [
     ("icons/grid.svg", include_bytes!("../assets/icons/grid.svg")),
     ("icons/rows.svg", include_bytes!("../assets/icons/rows.svg")),
     ("icons/panorama.svg", include_bytes!("../assets/icons/panorama.svg")),
@@ -182,6 +182,7 @@ const ICONS: [(&str, &[u8]); 52] = [
     ("icons/check.svg", include_bytes!("../assets/icons/check.svg")),
     ("icons/sidebar.svg", include_bytes!("../assets/icons/sidebar.svg")),
     ("icons/download.svg", include_bytes!("../assets/icons/download.svg")),
+    ("icons/warning.svg", include_bytes!("../assets/icons/warning.svg")),
     ("icons/spy-hat.svg", include_bytes!("../assets/icons/spy-hat.svg")),
     ("icons/spy-glasses.svg", include_bytes!("../assets/icons/spy-glasses.svg")),
     ("icons/spy-lenses.svg", include_bytes!("../assets/icons/spy-lenses.svg")),
@@ -981,8 +982,14 @@ impl Root {
             }),
             cx.observe(&store, |this, _, cx| this.sync_lock_timer(cx)),
             cx.subscribe_in(&browse, window, |this, _, ev: &OpenManga, window, cx| this.open_manga(ev, window, cx)),
+            cx.subscribe(&browse, |this, _, ev: &browse::OpenSourceSettings, cx| {
+                this.open_ext_settings(&ev.0, cx);
+            }),
             cx.subscribe_in(&sources_view, window, |this, _, ev: &sources::SelectSource, window, cx| {
                 this.open_source_view(&ev.id, ev.latest, window, cx);
+            }),
+            cx.subscribe(&sources_view, |this, _, ev: &sources::OpenSourceSettings, cx| {
+                this.open_ext_settings(&ev.0, cx);
             }),
             cx.subscribe_in(&sources_view, window, |this, _, ev: &sources::MigrateSource, window, cx| {
                 this.open_mass_migrate(ev.0.clone(), window, cx);
@@ -1619,11 +1626,20 @@ impl Root {
                 let _ = b.close_overlay(cx);
             });
         }
+        if effective != Tab::Browse || self.browse_in_source || self.browse_sub != BrowseSub::Sources {
+            self.sources_view.update(cx, |s, cx| {
+                let _ = s.close_overlay(cx);
+            });
+        }
         if effective != Tab::Search {
             self.global.update(cx, |g, cx| {
                 let _ = g.close_overlay(cx);
             });
         }
+        if let Some((es, _)) = self.ext_settings.take() {
+            es.update(cx, |v, cx| v.close_with_flush(cx));
+        }
+        self.pin_menu = None;
         self.tab = effective;
         self.menu.update(cx, |m, cx| m.close(cx));
         self.library.update(cx, |l, cx| {
@@ -1894,29 +1910,7 @@ impl Root {
                 this.global.update(cx, |g, cx| g.search(query, cx));
             }
             MangaEvent::SourceSettings(source_id) => {
-                let reg = this.registry.read(cx);
-                let Some(pkg) = reg.sources.iter().find(|s| s.id == *source_id).map(|s| s.pkg.clone()) else {
-                    return;
-                };
-                let enabled = reg.enabled_languages(&pkg, this.store.read(cx));
-                let mut infos: Vec<_> = reg.sources.iter().filter(|s| s.pkg == pkg).cloned().collect();
-                infos.sort_by(|a, b| {
-                    (!enabled.contains(&a.lang))
-                        .cmp(&(!enabled.contains(&b.lang)))
-                        .then_with(|| registry::lang_sort_key(&a.lang).cmp(&registry::lang_sort_key(&b.lang)))
-                });
-                let sources: Vec<_> = infos.iter().filter_map(|s| reg.source(&s.id)).collect();
-                if sources.is_empty() {
-                    return;
-                }
-                let store = this.store.clone();
-                let view = cx.new(|cx| ext_settings::ExtSettings::new(sources, enabled, pkg, store, cx));
-                let sub = cx.subscribe(&view, |this, _, _: &ext_settings::Close, cx| {
-                    this.ext_settings = None;
-                    cx.notify();
-                });
-                this.ext_settings = Some((view, sub));
-                cx.notify();
+                this.open_ext_settings(source_id, cx);
             }
         });
         if self.manga.is_none() {
@@ -1952,12 +1946,54 @@ impl Root {
         cx.notify();
     }
 
+    fn open_ext_settings(&mut self, source_id: &str, cx: &mut Context<Self>) {
+        let site_arg = {
+            let reg = self.registry.read(cx);
+            let Some(info) = reg.sources.iter().find(|s| s.id == source_id) else {
+                return;
+            };
+            let names: Vec<_> = reg
+                .sources
+                .iter()
+                .filter(|s| s.pkg == info.pkg)
+                .map(|s| (s.lang.clone(), s.name.clone()))
+                .collect();
+            let site = extensions::site_of(&info.name);
+            let pkg = info.pkg.clone();
+            let split = !extensions::split_sites(&names).is_empty();
+            (pkg, split.then_some(site))
+        };
+        let Some(view) = ext_settings::ExtSettings::open(
+            &self.registry,
+            &self.store,
+            &site_arg.0,
+            site_arg.1.as_deref(),
+            Some(source_id),
+            cx,
+        ) else {
+            return;
+        };
+        if let Some((prev, _)) = self.ext_settings.take() {
+            prev.update(cx, |v, cx| v.close_with_flush(cx));
+        }
+        let sub = cx.subscribe(&view, |this, _, _: &ext_settings::Close, cx| {
+            this.ext_settings = None;
+            cx.notify();
+        });
+        self.ext_settings = Some((view, sub));
+        cx.notify();
+    }
+
     fn open_migrate(&mut self, series: store::Series, window: &mut Window, cx: &mut Context<Self>) {
         self.open_mass_migrate(vec![series], window, cx);
     }
 
     fn open_mass_migrate(&mut self, queue: Vec<store::Series>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(first) = queue.first().cloned() else { return };
+        if let Some((es, _)) = self.ext_settings.take() {
+            es.update(cx, |v, cx| v.close_with_flush(cx));
+        }
+        self.pin_menu = None;
         let rest: Vec<store::Series> = queue.into_iter().skip(1).collect();
         let (registry, store, cache) = (self.registry.clone(), self.store.clone(), self.cache.clone());
         let view = cx.new(|cx| migrate::Migrate::mass(first, rest, &registry, store, cache, cx));
@@ -2350,11 +2386,23 @@ impl Root {
                 }
                 if this.reader.is_some() {
                     this.close_reader(window, cx);
+                } else if this.pin_menu.take().is_some() {
+                    cx.notify();
+                } else if let Some(es) = this.ext_settings.as_ref().map(|(v, _)| v.clone()) {
+                    es.update(cx, |v, cx| v.close_with_flush(cx));
+                } else if this.shortcuts_open {
+                    this.shortcuts_open = false;
+                    cx.notify();
+                } else if this.menu.read(cx).is_open() {
+                    this.menu.update(cx, |m, cx| m.close(cx));
+                } else if let Some(mig) = this.migrate.as_ref().map(|(m, _)| m.clone()) {
+                    mig.update(cx, |m, cx| {
+                        if !m.close_overlay(cx) {
+                            m.cancel(cx);
+                        }
+                    });
                 } else if this.manga.is_some() {
                     this.close_manga(cx);
-                } else if this.migrate.is_some() {
-                    this.migrate = None;
-                    cx.notify();
                 }
             }))
             .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.touch_activity()))
@@ -2507,7 +2555,10 @@ impl Root {
                 if ev.keystroke.key != "escape" {
                     return;
                 }
-                if let Some(es) = this.ext_settings.as_ref().map(|(v, _)| v.clone()) {
+                if this.pin_menu.take().is_some() {
+                    cx.stop_propagation();
+                    cx.notify();
+                } else if let Some(es) = this.ext_settings.as_ref().map(|(v, _)| v.clone()) {
                     cx.stop_propagation();
                     es.update(cx, |v, cx| v.close_with_flush(cx));
                 } else if this.shortcuts_open {
@@ -2517,9 +2568,13 @@ impl Root {
                 } else if this.menu.read(cx).is_open() {
                     cx.stop_propagation();
                     this.menu.update(cx, |m, cx| m.close(cx));
-                } else if this.pin_menu.take().is_some() {
+                } else if let Some(mig) = this.migrate.as_ref().map(|(m, _)| m.clone()) {
                     cx.stop_propagation();
-                    cx.notify();
+                    mig.update(cx, |m, cx| {
+                        if !m.close_overlay(cx) {
+                            m.cancel(cx);
+                        }
+                    });
                 } else if let Some(manga) = this.manga.as_ref().map(|(m, _)| m.clone()) {
                     cx.stop_propagation(); // or macOS would leave full screen too
                     if !manga.update(cx, |m, cx| m.close_overlay(cx)) {

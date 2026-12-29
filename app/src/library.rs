@@ -1519,11 +1519,12 @@ impl Library {
 
     fn bulk_migrate(&mut self, cx: &mut Context<Self>) {
         let keys = self.selected.clone();
+        let show_hidden = self.show_hidden_cats;
         let list: Vec<Series> = {
             let store = self.store.read(cx);
             keys.iter()
                 .filter_map(|(src, url)| store.get(src, url))
-                .filter(|s| s.in_library)
+                .filter(|s| s.in_library && store.is_visible(crate::store::Area::Library, s, show_hidden))
                 .cloned()
                 .collect()
         };
@@ -2846,7 +2847,20 @@ impl Library {
                     .on_click(cx.listener(move |this, _, _, cx| this.check_targets(Some([retry_key.clone()].into()), cx))))
                 .child(crate::ui::action_button_compact(("move-update", i), "Migrate", crate::ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
                     this.errors.open = false;
-                    if let Some(series) = this.store.read(cx).get(&key.0, &key.1).cloned() {
+                    let show_hidden = this.show_hidden_cats;
+                    let area = if this.updates_page {
+                        crate::store::Area::Updates
+                    } else {
+                        crate::store::Area::Library
+                    };
+                    let series = {
+                        let store = this.store.read(cx);
+                        store
+                            .get(&key.0, &key.1)
+                            .filter(|s| s.in_library && store.is_visible(area, s, show_hidden))
+                            .cloned()
+                    };
+                    if let Some(series) = series {
                         cx.emit(BulkMigrate(vec![series]));
                     }
                     cx.notify();

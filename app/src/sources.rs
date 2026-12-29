@@ -25,6 +25,8 @@ pub struct SelectSource {
 
 pub struct MigrateSource(pub Vec<Series>);
 
+pub struct OpenSourceSettings(pub String);
+
 struct MigrateGroup {
     id: String,
     name: String,
@@ -92,6 +94,7 @@ pub struct SourcesView {
 
 impl EventEmitter<SelectSource> for SourcesView {}
 impl EventEmitter<MigrateSource> for SourcesView {}
+impl EventEmitter<OpenSourceSettings> for SourcesView {}
 
 fn sources_prefs_sig(store: &Store) -> u64 {
     let p = store.prefs();
@@ -447,6 +450,7 @@ impl SourcesView {
         let icon = self.source_icon(s, 36., cx);
         let id = s.id.clone();
         let id_latest = s.id.clone();
+        let id_settings = s.id.clone();
         let pkg = s.pkg.clone();
         let is_local = s.id == crate::local::SOURCE_ID;
         let lang = crate::registry::lang_label(&s.lang);
@@ -497,6 +501,7 @@ impl SourcesView {
                 div()
                     .flex_1()
                     .min_w_0()
+                    .overflow_hidden()
                     .flex()
                     .flex_col()
                     .gap(u(2.))
@@ -547,6 +552,15 @@ impl SourcesView {
                         .on_click(cx.listener(move |_, _, _, cx| {
                             cx.stop_propagation();
                             cx.emit(SelectSource { id: id_latest.clone(), latest: true });
+                        })),
+                )
+            })
+            .when(!is_local, |d| {
+                d.child(
+                    ui::action_button_compact(SharedString::from(format!("{key}-settings")), "Settings", ui::ButtonTone::Secondary)
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.stop_propagation();
+                            cx.emit(OpenSourceSettings(id_settings.clone()));
                         })),
                 )
             })
@@ -1565,7 +1579,7 @@ impl Render for SourcesView {
             self.mig_list.remeasure();
         }
         let content_w = crate::content_width(window) / z;
-        let src_cols = if content_w >= 1120. { 3usize } else if content_w >= 720. { 2usize } else { 1usize };
+        let src_cols = if content_w >= 1280. { 3usize } else if content_w >= 860. { 2usize } else { 1usize };
         if self.migrate_mode {
             return div().relative().size_full().child(self.render_migrate(src_cols, cx));
         }

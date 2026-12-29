@@ -2,11 +2,13 @@
 //! Values live in the host under `source_<id>`, where Mihon keeps them too.
 
 use crate::catalog::chip;
+use crate::extensions::site_of;
 use crate::input::{InputEvent, TextInput};
+use crate::registry::Registry;
 use crate::store::Store;
 use crate::{Source, theme, u, ui};
 use gpui::{
-    AnyElement, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    AnyElement, App, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, ParentElement,
     Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, rgb,
 };
 use serde_json::{Value, json};
@@ -21,8 +23,14 @@ pub struct ExtSettings {
     store: Entity<Store>,
     pkg: String,
     shown: Vec<String>,
+    /// True when the extension splits into multiple sites sharing one package language list.
+    shared: bool,
     prefs: Vec<Value>,
     status: SharedString,
+    /// True when any setting or language toggle was changed while the drawer was open.
+    pub changed: bool,
+    /// Optional subtitle shown beneath the drawer title.
+    pub note: SharedString,
     scroll: gpui::ScrollHandle,
     load_gen: u64,
     texts: HashMap<String, Entity<TextInput>>,
@@ -40,6 +48,67 @@ pub struct ExtSettings {
 impl EventEmitter<Close> for ExtSettings {}
 
 impl ExtSettings {
+    /// Opens settings for `pkg`, optionally narrowed to one `site` and starting on source id `at`.
+    pub fn open(
+        registry: &Entity<Registry>,
+        store: &Entity<Store>,
+        pkg: &str,
+        site: Option<&str>,
+        at: Option<&str>,
+        cx: &mut App,
+    ) -> Option<Entity<Self>> {
+        let r = registry.read(cx);
+        let shown = r.enabled_languages(pkg, store.read(cx));
+        let mut infos: Vec<_> = r
+            .sources
+            .iter()
+            .filter(|s| s.pkg == pkg && site.is_none_or(|n| site_of(&s.name) == n))
+            .cloned()
+            .collect();
+        infos.sort_by(|a, b| {
+            (!shown.contains(&a.lang))
+                .cmp(&(!shown.contains(&b.lang)))
+                .then_with(|| crate::registry::lang_sort_key(&a.lang).cmp(&crate::registry::lang_sort_key(&b.lang)))
+        });
+        let sources: Vec<_> = infos.iter().filter_map(|s| r.source(&s.id)).collect();
+        if sources.is_empty() {
+            return None;
+        }
+        let picked = sources.iter().position(|s| Some(s.id.as_str()) == at).unwrap_or(0);
+        let shared = site.is_some();
+        let (store, pkg) = (store.clone(), pkg.to_string());
+        Some(cx.new(|cx| {
+            let mut this = ExtSettings {
+                scroll: Default::default(),
+                load_gen: 0,
+                sources,
+                picked,
+                store,
+                pkg,
+                shown,
+                shared,
+                prefs: vec![],
+                status: "Loading…".into(),
+                changed: false,
+                note: "".into(),
+                texts: HashMap::new(),
+                last_saved_texts: HashMap::new(),
+                confirmed_vals: HashMap::new(),
+                write_seq: HashMap::new(),
+                next_write_seq: 0,
+                last_enabled_seq: 0,
+                saved_key: None,
+                saved_seq: 0,
+                _saved_task: None,
+                _subs: vec![],
+            };
+            this.load(cx);
+            this
+        }))
+    }
+
+    #[cfg(test)]
+    #[allow(dead_code)]
     pub fn new(sources: Vec<Source>, shown: Vec<String>, pkg: String, store: Entity<Store>, cx: &mut Context<Self>) -> Self {
         let mut this = ExtSettings {
             scroll: Default::default(),
@@ -49,8 +118,11 @@ impl ExtSettings {
             store,
             pkg,
             shown,
+            shared: false,
             prefs: vec![],
             status: "Loading…".into(),
+            changed: false,
+            note: "".into(),
             texts: HashMap::new(),
             last_saved_texts: HashMap::new(),
             confirmed_vals: HashMap::new(),
@@ -237,6 +309,7 @@ impl ExtSettings {
                             return;
                         }
                         this.confirmed_vals.insert(key.clone(), value);
+                        this.changed = true;
                         if wseq >= this.last_enabled_seq {
                             this.last_enabled_seq = wseq;
                             apply_enabled(&mut this.prefs, &reply);
@@ -400,7 +473,10 @@ impl Render for ExtSettings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let prefs = self.prefs.clone();
         let rows: Vec<AnyElement> = prefs.iter().enumerate().map(|(i, p)| self.row(i, p, cx)).collect();
-        let name = self.sources.first().map(|s| s.name.clone()).unwrap_or_default();
+        let name = self
+            .source()
+            .map(|s| if self.shared { site_of(&s.name) } else { s.name.clone() })
+            .unwrap_or_default();
         let languages = (self.sources.len() > 1).then(|| {
             div().flex().flex_wrap().gap(u(6.)).pb(u(8.)).children(self.sources.iter().enumerate().map(|(i, s)| {
                 chip(SharedString::from(format!("ext-lang-{i}")), crate::registry::lang_label(&s.lang), i == self.picked).on_click(cx.listener(move |this, _, _, cx| {
@@ -415,7 +491,7 @@ impl Render for ExtSettings {
                 }))
             }))
         });
-        let in_browse = (self.sources.len() > 1).then(|| {
+        let in_browse = (!self.shared && self.sources.len() > 1).then(|| {
             let lang = self.source().map(|s| s.lang).unwrap_or_default();
             let lang_lbl = crate::registry::lang_label(&lang);
             let on = self.shown.contains(&lang);
@@ -434,8 +510,9 @@ impl Render for ExtSettings {
                         langs.push(lang.clone());
                     }
                     // Keep at least one language or the extension disappears from Browse.
-                    if !langs.is_empty() {
+                    if !langs.is_empty() && langs != this.shown {
                         this.shown = langs.clone();
+                        this.changed = true;
                         let pkg = this.pkg.clone();
                         this.store.update(cx, |s, cx| s.set_languages(&pkg, langs, cx));
                         cx.notify();
@@ -454,9 +531,13 @@ impl Render for ExtSettings {
                     .pb(u(12.))
                     .flex()
                     .items_center()
+                    .gap(u(8.))
                     .child(div().flex_1().min_w_0().truncate().text_size(u(17.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).child(format!("{name} settings")))
                     .child(ui::action_button_compact("ext-settings-close", "Close", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.close_with_flush(cx)))),
             )
+            .when(!self.note.is_empty(), |d| {
+                d.child(div().px(u(24.)).pb(u(12.)).text_size(u(12.5)).text_color(rgb(theme::muted())).child(self.note.clone()))
+            })
             .child(
                 div()
                     .id("ext-settings-scroll")

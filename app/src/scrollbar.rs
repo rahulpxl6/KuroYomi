@@ -36,6 +36,24 @@ impl Scrolls for ScrollHandle {
     }
 }
 
+/// A scrollbar inset from the right edge so it stays clear of a fixed side panel.
+impl Scrolls for (ScrollHandle, Pixels) {
+    fn view(&self) -> Bounds<Pixels> {
+        let mut view = self.0.view();
+        view.size.width = (view.size.width - self.1).max(px(0.));
+        view
+    }
+    fn max(&self) -> Pixels {
+        self.0.max()
+    }
+    fn at(&self) -> Pixels {
+        self.0.at()
+    }
+    fn go(&self, y: Pixels) {
+        self.0.go(y);
+    }
+}
+
 impl Scrolls for UniformListScrollHandle {
     fn view(&self) -> Bounds<Pixels> {
         self.0.borrow().base_handle.view()
@@ -134,7 +152,7 @@ fn tinted_inner(id: &'static str, scroll: impl Scrolls, explicit_color: Option<u
             let (view, max) = (scroll.view(), scroll.max());
             let inset = u(4.);
             let track = (view.size.height - inset * 2.).max(px(0.));
-            if max <= px(0.) || track <= px(0.) {
+            if max <= px(0.) || track <= px(0.) || view.size.width < u(12.) {
                 if drag_key() == Some(drag_id) {
                     clear_drag();
                 }
