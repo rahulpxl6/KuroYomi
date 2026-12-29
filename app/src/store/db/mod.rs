@@ -877,9 +877,9 @@ impl Db {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .ok();
-        let day = crate::manga::ymd(at);
+        let day = crate::time::ymd(at);
         match latest {
-            Some((id, ls, lu, lc, lat)) if ls == source && lu == url && lc == chapter_url && crate::manga::ymd(lat) == day => {
+            Some((id, ls, lu, lc, lat)) if ls == source && lu == url && lc == chapter_url && crate::time::ymd(lat) == day => {
                 conn.execute(
                     "UPDATE read_events SET chapter_name = ?1, page = ?2, pages = ?3, at = ?4 WHERE id = ?5",
                     params![chapter_name, page as i64, pages as i64, at, id],

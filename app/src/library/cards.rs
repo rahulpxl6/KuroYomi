@@ -768,8 +768,8 @@ impl Library {
 
 
     pub(super) fn updates_day_header(&self, at: i64, series_n: usize, total_n: usize, unread_n: usize, sticky: bool) -> AnyElement {
-        let day = crate::manga::local_day(at);
-        let today = crate::manga::local_day(now_ms());
+        let day = crate::time::local_day(at);
+        let today = crate::time::local_day(now_ms());
         let label = if day == today {
             "TODAY".to_string()
         } else if day == today - 1 {

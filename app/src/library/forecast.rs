@@ -52,12 +52,12 @@ pub fn predict_with_status(status: Option<i64>, chapters: &[Value], today: i64) 
 /// Predicts next release using DST-aware local civil days for both chapter uploads and `today`,
 /// honoring `SeriesOverride.status` via `Store::effective_status`.
 pub fn predict_local(status: Option<i64>, chapters: &[Value], today_local_day: i64) -> Option<Forecast> {
-    predict_with_day_fn(status, chapters, today_local_day, crate::manga::local_day)
+    predict_with_day_fn(status, chapters, today_local_day, crate::time::local_day)
 }
 
 /// Returns the first civil day index of the month containing `day` (pure calendar bijection; works for local or UTC day indices).
 pub fn month_start(day: i64) -> i64 {
-    let date = crate::manga::ymd_utc(day * DAY);
+    let date = crate::time::ymd_utc(day * DAY);
     day + 1 - date.rsplit('-').next().and_then(|d| d.parse::<i64>().ok()).unwrap_or(1)
 }
 
@@ -78,7 +78,7 @@ mod tests {
     #[test]
     fn override_status_and_local_day_forecast() {
         let base_ms = 100 * DAY + 12 * 3_600_000;
-        let t0 = crate::manga::local_day(base_ms);
+        let t0 = crate::time::local_day(base_ms);
         let chapters = [100, 93, 86].map(|d| json!({"dateUpload": d * DAY + 12 * 3_600_000}));
         // Raw completed series overridden to Ongoing should forecast; Ongoing overridden to Completed/Hiatus returns None.
         assert_eq!(predict_local(Some(1), &chapters, t0 + 1), Some(Forecast { interval: 7, due: t0 + 7 }));

@@ -21,7 +21,7 @@ fn short_date_label(ms: i64) -> String {
     if ms <= 0 {
         return String::new();
     }
-    let ymd = crate::manga::ymd_utc(ms);
+    let ymd = crate::time::ymd_utc(ms);
     let mut parts = ymd.split('-');
     let (Some(y), Some(m), Some(d)) = (parts.next(), parts.next(), parts.next()) else {
         return ymd;
@@ -30,7 +30,7 @@ fn short_date_label(ms: i64) -> String {
     let mon = m.parse::<usize>().ok().and_then(|i| MONTHS.get(i.saturating_sub(1))).copied().unwrap_or(m);
     let day = d.trim_start_matches('0');
     let day = if day.is_empty() { d } else { day };
-    let now_y = crate::manga::ymd_utc(crate::store::now_ms());
+    let now_y = crate::time::ymd_utc(crate::store::now_ms());
     if now_y.starts_with(y) {
         format!("{mon} {day}")
     } else {
@@ -674,7 +674,7 @@ impl Tracking {
     }
 
     fn sync_date_box(&mut self, tracker: i64, is_start: bool, ms: i64, cx: &mut Context<Self>) {
-        let text = if ms > 0 { crate::manga::ymd_utc(ms) } else { String::new() };
+        let text = if ms > 0 { crate::time::ymd_utc(ms) } else { String::new() };
         let map = if is_start { &mut self.started_inputs } else { &mut self.finished_inputs };
         if let std::collections::hash_map::Entry::Vacant(e) = map.entry(tracker) {
             let input = cx.new(|cx| {
@@ -726,7 +726,7 @@ impl Tracking {
                 }
             }, cx);
         }
-        let text = if ms > 0 { crate::manga::ymd_utc(ms) } else { String::new() };
+        let text = if ms > 0 { crate::time::ymd_utc(ms) } else { String::new() };
         input.update(cx, |i, cx| i.set_text(text.clone(), cx));
         let map_mut = if is_start { &mut self.started_inputs } else { &mut self.finished_inputs };
         if let Some(b) = map_mut.get_mut(&tracker) {

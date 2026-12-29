@@ -1702,8 +1702,8 @@ impl Render for Library {
                             .filter_map(move |(ci, c)| Some((si, ci, c["dateUpload"].as_i64().filter(|d| *d > 0)?)))
                     })
                     .collect();
-                let today = crate::manga::local_day(now_ms());
-                self.today_count = updates.iter().filter(|u| crate::manga::local_day(u.2) == today).count();
+                let today = crate::time::local_day(now_ms());
+                self.today_count = updates.iter().filter(|u| crate::time::local_day(u.2) == today).count();
                 self.fresh_total = updates
                     .iter()
                     .filter(|(si, ci, _)| !flags_cache.get(si).and_then(|f| f.get(*ci)).copied().unwrap_or(false))
@@ -1719,7 +1719,7 @@ impl Render for Library {
                 self.read_flags = flags_cache;
                 let mut drops: Vec<Drop> = vec![];
                 for (si, ci, at) in updates {
-                    let day = crate::manga::ymd(at);
+                    let day = crate::time::ymd(at);
                     match drops.iter_mut().find(|d| d.day == day && d.series == si) {
                         Some(d) => d.chapters.push(ci),
                         None => drops.push(Drop { at, day, series: si, chapters: vec![ci] }),
@@ -2035,7 +2035,7 @@ impl Render for Library {
                     for ui in matching {
                         let (si, ci) = self.updates[ui];
                         let at = self.series[si].chapters[ci]["dateUpload"].as_i64().unwrap_or(0);
-                        let day = crate::manga::ymd(at);
+                        let day = crate::time::ymd(at);
                         if day != last_day {
                             last_day = day.clone();
                             if let Some(&di) = first_drop_by_day.get(&day) {

@@ -587,7 +587,7 @@ pub fn parse_retry_after(raw: &str, now_epoch_secs: u64) -> Option<Duration> {
     if !tz.eq_ignore_ascii_case("GMT") || hour >= 24 || min >= 60 || sec >= 60 || !(1..=31).contains(&day) {
         return None;
     }
-    let days = days_from_civil(year, mon, day as u32);
+    let days = crate::time::days_from_civil(year, mon, day as u32);
     if days < 0 {
         return None;
     }
@@ -595,17 +595,6 @@ pub fn parse_retry_after(raw: &str, now_epoch_secs: u64) -> Option<Duration> {
         .checked_mul(86_400)?
         .checked_add(hour * 3600 + min * 60 + sec)?;
     Some(Duration::from_secs(target.saturating_sub(now_epoch_secs)).min(MAX_RETRY_WAIT))
-}
-
-fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
-    let y = y - i64::from(m <= 2);
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let m = i64::from(m);
-    let d = i64::from(d);
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
 }
 
 pub fn backoff_delay(attempt: usize, retry_after: Option<Duration>) -> Duration {

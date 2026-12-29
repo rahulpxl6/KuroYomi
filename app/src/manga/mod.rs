@@ -1,0 +1,929 @@
+//! One series: details, then its chapters, in one scrolling list (some series have thousands).
+//! Chapters can be searched and filtered by scanlator, which on multi-language sources means by language too.
+
+use crate::scrollbar;
+mod actions;
+mod chapters;
+mod hero;
+mod modals;
+mod types;
+pub use types::MangaEvent;
+use chapters::{dl_has, parse_chapter_ranges, scan_downloaded_chapters, short_chapter_label};
+use crate::time::format_date;
+use types::*;
+use crate::u;
+use crate::covers::{Covers, Fetch, Folder, earliest_chapter, local_key};
+use crate::images::ImageCache;
+use crate::input::{InputEvent, TextInput, ime_hook};
+use crate::store::{ChapterProgress, Store, now_ms, scanlator_counts, visible_chapters};
+use crate::{Source, pill, theme};
+use gpui::{
+    Animation, AnimationExt, AnyElement, App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle, FontWeight, InteractiveElement,
+    IntoElement, KeyDownEvent, ListAlignment, ListState, ObjectFit, ParentElement, Point, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, canvas, div, img, list, point, prelude::FluentBuilder,
+    px, relative, rgb,
+};
+use serde_json::{Value, json};
+use std::sync::Arc;
+
+pub struct MangaView {
+    pub source: Source,
+    cache: Entity<ImageCache>,
+    store: Entity<Store>,
+    registry: Entity<crate::registry::Registry>,
+    covers: Covers,
+    /// The cover and its blurred copy.
+    backdrop: Option<(Arc<gpui::RenderImage>, Arc<gpui::RenderImage>)>,
+    /// Keeps the last rendered cover visible while a metadata refresh swaps URLs or decodes.
+    last_cover: Option<Arc<gpui::RenderImage>>,
+    /// Extracted accent tint from the cover when adaptive_accent is on.
+    adaptive_tint: Option<(Arc<gpui::RenderImage>, u32)>,
+    /// Set for a series opened from Downloaded, which can borrow its cover from disk
+    folder: Option<Folder>,
+    zoom: Option<Zoom>,
+    zoom_gen: u64,
+    cover_rev: u64,
+    /// Where the small cover is on screen.
+    thumb_at: std::rc::Rc<std::cell::Cell<Bounds<gpui::Pixels>>>,
+    pub manga: Value,
+    chapters: Arc<Vec<Value>>,
+    /// Shown from downloads alone, so only downloaded chapters list.
+    local: bool,
+    /// Hidden scanlators. Until the user picks, only the main group shows.
+    hidden: Vec<String>,
+    chosen: bool,
+    tags_open: bool,
+    desc_open: bool,
+    /// Counts toggles so each one restarts the animation, and the text's full height once drawn.
+    desc_moves: usize,
+    desc_full: std::rc::Rc<std::cell::Cell<f32>>,
+    /// `menu_closed` stops the click that closed the menu from reopening it.
+    menu: bool,
+    menu_closed: Option<std::time::Instant>,
+    /// Chapters after the scanlator filter, and the rows left after the search.
+    visible: Arc<Vec<Value>>,
+    rows: Vec<usize>,
+    ch_filter: ChapterFilter,
+    interval: Option<i64>,
+    select_mode: bool,
+    selected_urls: std::collections::BTreeSet<String>,
+    last_selected_row: Option<usize>,
+    copied_title: bool,
+    copied_title_gen: u64,
+    copied_share_gen: u64,
+    hero_more_open: bool,
+    hero_more_closed: Option<std::time::Instant>,
+    ch_sort_menu: bool,
+    ch_sort_closed: Option<std::time::Instant>,
+    search: Entity<TextInput>,
+    list: ListState,
+    /// The list caches row heights, so re-measure after a zoom change.
+    zoom_seen: f32,
+    items: Vec<Item>,
+    status: SharedString,
+    updating: bool,
+    /// The last update didn't load, so the site may want a sign-in.
+    failed: bool,
+    /// Read state of each chapter in `visible`, and the bookmarked urls, from the saved record.
+    read: Vec<bool>,
+    partial: Vec<Option<ChapterProgress>>,
+    bookmarks: std::collections::BTreeSet<String>,
+    /// `(source_id, folder_name)` pairs of chapters on disk across primary and merged sources.
+    downloaded: std::collections::HashSet<(String, String)>,
+    downloads_gen_seen: u64,
+    row_card_seen: bool,
+    /// The categories menu, and when it last closed so the click that closed it doesn't reopen it.
+    cat_menu: bool,
+    cat_closed: Option<std::time::Instant>,
+    cat_scroll: ScrollHandle,
+    scan_scroll: ScrollHandle,
+    cat_focus: FocusHandle,
+    cat_prev: Option<FocusHandle>,
+    cat_typed: Entity<TextInput>,
+    /// Forgets what was typed after a pause
+    cat_forget: Option<gpui::Task<()>>,
+    /// The chapter whose actions menu is open, and where.
+    row_menu: Option<(usize, gpui::Point<gpui::Pixels>)>,
+    /// The trackers drawer, over the panel while open.
+    tracking: Option<Entity<crate::tracking::Tracking>>,
+    /// Bumped when the store, downloads, chapters, scanlator filter or search change. The chapter rows are only
+    /// rebuilt then, since that copies every chapter.
+    data_gen: u64,
+    built: Option<u64>,
+    series_sig: u64,
+    /// The search text the rows are filtered by.
+    query: String,
+    groups: Vec<(String, usize)>,
+    desc_blocks: Vec<crate::rich::Block>,
+    dl_completed_gen: u64,
+    had_active_downloads: bool,
+    /// The download choices beside the chapter sort, and when they last closed
+    dl_menu: bool,
+    dl_closed: Option<std::time::Instant>,
+    /// How far each tracker icon's colour has filled, for the ones that have been hovered
+    link_fills: std::collections::HashMap<i64, Fill>,
+    edit_open: bool,
+    ov_title: Entity<TextInput>,
+    ov_author: Entity<TextInput>,
+    ov_artist: Entity<TextInput>,
+    ov_genre: Entity<TextInput>,
+    ov_desc: Entity<TextInput>,
+    ov_cover: Entity<TextInput>,
+    ov_status: Option<i64>,
+    ov_notes: Entity<TextInput>,
+    ov_year: Entity<TextInput>,
+    ov_month: Entity<TextInput>,
+    ov_day: Entity<TextInput>,
+    ov_pending_cover: Option<(Vec<u8>, &'static str, std::path::PathBuf)>,
+    ov_note: String,
+    merge_open: bool,
+    merge_search: Entity<TextInput>,
+    merge_scroll: ScrollHandle,
+    merge_confirm: Option<(String, String)>,
+    merge_confirm_task: Option<gpui::Task<()>>,
+    scan_search: Entity<TextInput>,
+    scan_include: std::collections::HashSet<String>,
+    dl_range_expr: Entity<TextInput>,
+    dl_range_err: String,
+    copied_share: bool,
+    recs_open: bool,
+    recs_loading: bool,
+    recs: Option<Result<Vec<crate::recs::Rec>, String>>,
+    confirm_action: Option<&'static str>,
+    confirm_task: Option<gpui::Task<()>>,
+    pub(crate) expanded: bool,
+    _subs: Vec<Subscription>,
+}
+
+impl EventEmitter<MangaEvent> for MangaView {}
+
+impl MangaView {
+    pub fn new(
+        source: Source,
+        cache: Entity<ImageCache>,
+        store: Entity<Store>,
+        registry: Entity<crate::registry::Registry>,
+        manga: Value,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::build(source, cache, store, registry, manga, None, cx)
+    }
+
+    /// A series shown from its downloads alone: no network, and only these chapters.
+    pub fn local(
+        source: Source,
+        cache: Entity<ImageCache>,
+        store: Entity<Store>,
+        registry: Entity<crate::registry::Registry>,
+        manga: Value,
+        chapters: Vec<Value>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::build(source, cache, store, registry, manga, Some(chapters), cx)
+    }
+
+    fn build(
+        source: Source,
+        cache: Entity<ImageCache>,
+        store: Entity<Store>,
+        registry: Entity<crate::registry::Registry>,
+        mut manga: Value,
+        local: Option<Vec<Value>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let is_local = local.is_some();
+        // Saved series show their stored chapters straight away until the update below lands.
+        let saved = if is_local {
+            store.read(cx).get(&source.id, manga["url"].as_str().unwrap_or_default()).cloned()
+        } else {
+            let url = manga["url"].as_str().unwrap_or_default().to_string();
+            store.update(cx, |s, _| {
+                s.ensure_chapters(&source.id, &url);
+                s.get(&source.id, &url).cloned()
+            })
+        };
+        if let Some(s) = &saved {
+            manga["url"] = s.url().into();
+        }
+        let search = cx.new(|cx| TextInput::new("Search chapters…", cx));
+        let downloads = crate::downloads::get(cx);
+        let (dl_completed_gen, had_active_downloads) = {
+            let dl = downloads.read(cx);
+            (dl.completed_gen, dl.touches_series(&source.id, manga["title"].as_str().unwrap_or_default()))
+        };
+        let cat_focus = cx.focus_handle();
+        let cat_typed = cx.new(|cx| TextInput::unseen(cat_focus.clone(), cx));
+        let subs = vec![
+            cx.observe(&cat_typed, Self::on_cat_typed),
+            cx.on_release(|this, cx| {
+                let backdrop = this.backdrop.take().map(|(_, blurred)| blurred);
+                let large = this.zoom.take().filter(|z| z.full).map(|z| z.image);
+                crate::drop_images(cx, None, backdrop.into_iter().chain(large).collect());
+            }),
+            cx.observe(&store, |this, _, cx| {
+                let (sig, dl_gen, ch_changed) = {
+                    let s = this.store.read(cx);
+                    let ch_changed = !this.local
+                        && s.get(&this.source.id, this.url())
+                            .is_some_and(|rec| !Arc::ptr_eq(&rec.chapters, &this.chapters));
+                    (this.compute_series_sig(cx), s.downloads_gen(), ch_changed)
+                };
+                if dl_gen != this.downloads_gen_seen {
+                    this.downloads_gen_seen = dl_gen;
+                    this.downloaded = this.scan_downloaded(cx);
+                }
+                if ch_changed {
+                    this.sync_chapters_from_store(cx);
+                }
+                if sig != this.series_sig {
+                    this.series_sig = sig;
+                    this.changed(cx);
+                } else {
+                    cx.notify();
+                }
+            }),
+            cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify()),
+            // The input only emits on Enter, and also notifies when just the cursor moves, so compare the text.
+            cx.observe(&search, |this, search, cx| {
+                let query = search.read(cx).text.trim().to_lowercase();
+                if query != this.query {
+                    this.query = query;
+                    this.changed(cx);
+                }
+            }),
+            cx.observe(&downloads, |this, downloads, cx| this.on_downloads(downloads, cx)),
+        ];
+        let mut subs = subs;
+        let status = if is_local {
+            String::new()
+        } else if !source.installed {
+            format!("{} isn't installed. Showing what was saved.", source.name)
+        } else {
+            String::new()
+        };
+        let chapters = local.map(Arc::new).or_else(|| saved.as_ref().map(|s| s.chapters.clone())).unwrap_or_default();
+        let downloaded = scan_downloaded_chapters(
+            &source,
+            registry.read(cx),
+            manga["title"].as_str().unwrap_or_default(),
+            &chapters,
+        );
+        let downloads_gen_seen = store.read(cx).downloads_gen();
+        let row_card_seen = crate::design::resolved().row_card_style;
+        let groups = scanlator_counts(&chapters);
+        let desc_blocks = manga["description"].as_str().filter(|t| !t.trim().is_empty()).map(crate::rich::parse).unwrap_or_default();
+        let title = manga["title"].as_str().unwrap_or_default();
+        let is_local_source = source.id == crate::local::SOURCE_ID;
+        let folder = if is_local_source {
+            let dir = std::path::PathBuf::from(manga["url"].as_str().unwrap_or_default());
+            dir.is_dir().then(|| Folder { key: local_key(&dir), chapter: earliest_chapter(&chapters), dir })
+        } else if is_local {
+            crate::downloads::series_dir(&source, title).map(|dir| Folder { key: local_key(&dir), chapter: earliest_chapter(&chapters), dir })
+        } else {
+            None
+        };
+        let plain = |ph: &str, cx: &mut Context<Self>| {
+            let ph = ph.to_string();
+            cx.new(|cx| {
+                let mut t = TextInput::new(ph, cx);
+                t.icon = false;
+                t
+            })
+        };
+        let ov_title = plain("Custom title (blank = default)", cx);
+        let ov_author = plain("Custom author", cx);
+        let ov_artist = plain("Custom artist", cx);
+        let ov_genre = plain("Custom genres (comma-separated)", cx);
+        let ov_cover = plain("Local image path (blank = default)", cx);
+        let ov_year = plain("Year", cx);
+        let ov_month = plain("Month", cx);
+        let ov_day = plain("Day", cx);
+        let ov_desc = cx.new(|cx| {
+            let mut t = TextInput::new("Custom description (blank = default)…", cx);
+            t.icon = false;
+            t.multiline = true;
+            t.lines_shown = 3;
+            t
+        });
+        let ov_notes = cx.new(|cx| {
+            let mut t = TextInput::new("Personal notes (Enter for newline)…", cx);
+            t.icon = false;
+            t.multiline = true;
+            t.lines_shown = 4;
+            t
+        });
+        let merge_search = cx.new(|cx| TextInput::new("Filter library series to merge…", cx));
+        let scan_search = cx.new(|cx| {
+            let mut t = TextInput::new("Filter scanlators…", cx);
+            t.compact = true;
+            t
+        });
+        subs.push(cx.observe(&merge_search, |_, _, cx| cx.notify()));
+        subs.push(cx.observe(&scan_search, |_, _, cx| cx.notify()));
+        let dl_range_expr = cx.new(|cx| {
+            let mut t = TextInput::new("1-10, 15, 20-", cx);
+            t.icon = false;
+            t.compact = true;
+            t
+        });
+        subs.push(cx.subscribe(&dl_range_expr, |this, _, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Submit) {
+                this.submit_download_range(cx);
+            }
+        }));
+        subs.push(cx.observe(&dl_range_expr, |this, _, cx| {
+            if !this.dl_range_err.is_empty() {
+                this.dl_range_err.clear();
+                cx.notify();
+            }
+        }));
+        let saved_scan_include: std::collections::HashSet<String> = if is_local {
+            Default::default()
+        } else {
+            let skey = crate::store::LibraryOptions::series_key(&source.id, manga["url"].as_str().unwrap_or_default());
+            store
+                .read(cx)
+                .prefs()
+                .library_options
+                .series_scan_include
+                .get(&skey)
+                .into_iter()
+                .flatten()
+                .cloned()
+                .collect()
+        };
+        let default_filter = &store.read(cx).prefs().chapter_filter;
+        let ch_filter = ChapterFilter::ALL.into_iter().find(|f| f.label() == default_filter).unwrap_or(ChapterFilter::All);
+        let mut view = MangaView {
+            folder,
+            source,
+            cache,
+            store,
+            registry,
+            covers: Covers::default(),
+            backdrop: None,
+            last_cover: None,
+            adaptive_tint: None,
+            zoom: None,
+            zoom_gen: 0,
+            cover_rev: 0,
+            thumb_at: Default::default(),
+            manga,
+            chapters,
+            hidden: if is_local { vec![] } else { saved.as_ref().map(|s| s.hidden_scanlators.clone()).unwrap_or_default() },
+            chosen: is_local || !saved_scan_include.is_empty() || saved.as_ref().is_some_and(|s| s.scanlators_chosen),
+            tags_open: false,
+            desc_open: false,
+            desc_moves: 0,
+            desc_full: Default::default(),
+            local: is_local,
+            // NANO_DEMO_MODE=series-menu opens with the scanlator menu shown (for testing).
+            menu: crate::demo_mode() == "series-menu",
+            menu_closed: None,
+            visible: Arc::default(),
+            rows: vec![],
+            ch_filter,
+            interval: None,
+            select_mode: false,
+            selected_urls: Default::default(),
+            last_selected_row: None,
+            copied_title: false,
+            copied_title_gen: 0,
+            copied_share_gen: 0,
+            hero_more_open: false,
+            hero_more_closed: None,
+            ch_sort_menu: false,
+            ch_sort_closed: None,
+            search,
+            zoom_seen: 0.,
+            list: ListState::new(0, ListAlignment::Top, u(800.)),
+            items: vec![],
+            read: vec![],
+            partial: vec![],
+            bookmarks: Default::default(),
+            row_menu: None,
+            cat_menu: false,
+            cat_closed: None,
+            cat_scroll: ScrollHandle::new(),
+            scan_scroll: ScrollHandle::new(),
+            cat_focus,
+            cat_prev: None,
+            cat_typed,
+            cat_forget: None,
+            downloaded,
+            downloads_gen_seen,
+            row_card_seen,
+            tracking: None,
+            status: status.into(),
+            data_gen: 0,
+            built: None,
+            series_sig: 0,
+            query: String::new(),
+            groups,
+            desc_blocks,
+            dl_completed_gen,
+            had_active_downloads,
+            dl_menu: false,
+            dl_closed: None,
+            link_fills: Default::default(),
+            edit_open: false,
+            ov_title,
+            ov_author,
+            ov_artist,
+            ov_genre,
+            ov_desc,
+            ov_cover,
+            ov_status: None,
+            ov_notes,
+            ov_year,
+            ov_month,
+            ov_day,
+            ov_pending_cover: None,
+            ov_note: String::new(),
+            merge_open: false,
+            merge_search,
+            merge_scroll: ScrollHandle::new(),
+            merge_confirm: None,
+            merge_confirm_task: None,
+            scan_search,
+            scan_include: saved_scan_include,
+            dl_range_expr,
+            dl_range_err: String::new(),
+            copied_share: false,
+            recs_open: false,
+            recs_loading: false,
+            recs: None,
+            confirm_action: None,
+            confirm_task: None,
+            expanded: false,
+            updating: false,
+            failed: false,
+            _subs: subs,
+        };
+        view.update(cx);
+        view
+    }
+
+}
+
+impl Render for MangaView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let cur_row_card = crate::design::resolved().row_card_style;
+        if self.zoom_seen != crate::zoom() || self.row_card_seen != cur_row_card {
+            self.zoom_seen = crate::zoom();
+            self.row_card_seen = cur_row_card;
+            self.list.remeasure();
+        }
+        if self.built != Some(self.data_gen) {
+            let mut visible = if self.chosen {
+                let mut list = visible_chapters(&self.chapters, &self.hidden);
+                if !self.scan_include.is_empty() {
+                    list.retain(|c| self.scan_include.contains(crate::store::scanlator(c)));
+                }
+                list
+            } else {
+                let saved = self.store.read(cx).get(&self.source.id, self.url());
+                let reading = saved.and_then(|s| s.progress.as_ref()).map(|p| p.chapter_url.as_str());
+                let none = Default::default();
+                let list = crate::store::default_visible_for(&self.source.id, &self.chapters, reading, saved.map_or(&none, |s| &s.marks));
+                // The menu ticks the groups that made the list
+                let shown: std::collections::HashSet<&str> = list.iter().map(crate::store::scanlator).collect();
+                self.hidden = self.groups.iter().map(|(g, _)| g).filter(|g| !shown.contains(g.as_str())).cloned().collect();
+                list
+            };
+            if self.local {
+                visible.retain(|c| self.is_ch_downloaded(c));
+            }
+            let eff_status = self.store.read(cx).effective_status(&self.source.id, self.url(), self.manga["status"].as_i64());
+            self.interval = crate::library::forecast::predict_local(eff_status, &visible,
+                crate::time::local_day(crate::store::now_ms())).map(|f| f.interval);
+            self.visible = Arc::new(visible);
+            let saved = self.store.read(cx).get(&self.source.id, self.url());
+            self.read = saved.map_or_else(|| vec![false; self.visible.len()], |s| s.read_flags(&self.visible));
+            self.partial = saved.map_or_else(
+                || vec![None; self.visible.len()],
+                |s| self.visible.iter().map(|c| s.chapter_progress_for(c)).collect(),
+            );
+            self.bookmarks = saved.map(|s| s.bookmarks.clone()).unwrap_or_default();
+            let colliding_filter = crate::store::colliding_chapter_urls(&self.source.id, &self.chapters);
+            let q_fold = crate::text_norm::fold_for_search(&self.query);
+            self.rows = (0..self.visible.len())
+                .filter(|&i| {
+                    if q_fold.is_empty() {
+                        return true;
+                    }
+                    let ch = &self.visible[i];
+                    let name = ch["name"].as_str().unwrap_or("");
+                    let scan = ch["scanlator"].as_str().unwrap_or("");
+                    let src_name = ch["_sourceName"].as_str().unwrap_or("");
+                    if crate::text_norm::fold_for_search(name).contains(&q_fold)
+                        || crate::text_norm::fold_for_search(scan).contains(&q_fold)
+                        || crate::text_norm::fold_for_search(src_name).contains(&q_fold)
+                    {
+                        return true;
+                    }
+                    if let Some(n) = crate::chapter_num::chapter_number(ch) {
+                        let ch_dot = format!("ch. {n}");
+                        let ch_sp = format!("ch {n}");
+                        let ch_tight = format!("ch{n}");
+                        let bare = format!("{n}");
+                        return ch_dot.contains(&q_fold)
+                            || ch_sp.contains(&q_fold)
+                            || ch_tight.contains(&q_fold)
+                            || bare.contains(&q_fold);
+                    }
+                    false
+                })
+                .filter(|&i| match self.ch_filter {
+                    ChapterFilter::All => true,
+                    ChapterFilter::Unread => !self.read.get(i).copied().unwrap_or(false),
+                    ChapterFilter::Read => self.read.get(i).copied().unwrap_or(false),
+                    ChapterFilter::Bookmarked => {
+                        let k = crate::store::chapter_state_key_with(&self.source.id, &self.visible[i], colliding_filter.as_ref());
+                        self.bookmarks.contains(k.as_ref())
+                    }
+                    ChapterFilter::Downloaded => self.is_downloaded(i),
+                })
+                .collect();
+            let (sort_mode, asc, _) = {
+                let p = self.store.read(cx).prefs();
+                p.library_options.effective_chapter_sort(p.library_options.chapter_sort, p.chapters_oldest_first, &self.source.id, self.url())
+            };
+            match sort_mode {
+                1 => self.rows.sort_by(|&a, &b| {
+                    let na = crate::chapter_num::chapter_number(&self.visible[a]).unwrap_or(-1.0);
+                    let nb = crate::chapter_num::chapter_number(&self.visible[b]).unwrap_or(-1.0);
+                    nb.total_cmp(&na).then_with(|| a.cmp(&b))
+                }),
+                2 => self.rows.sort_by(|&a, &b| {
+                    let da = self.visible[a]["dateUpload"].as_i64().unwrap_or(0);
+                    let db = self.visible[b]["dateUpload"].as_i64().unwrap_or(0);
+                    db.cmp(&da).then_with(|| a.cmp(&b))
+                }),
+                3 => self.rows.sort_by(|&a, &b| {
+                    let sa = self.visible[a]["name"].as_str().unwrap_or("");
+                    let sb = self.visible[b]["name"].as_str().unwrap_or("");
+                    crate::chapter_num::natural_cmp(sb, sa).then_with(|| a.cmp(&b))
+                }),
+                _ => {}
+            }
+            if asc {
+                self.rows.reverse();
+            }
+            self.built = Some(self.data_gen);
+        }
+        let mut items = vec![Item::Hero, Item::Bar, Item::Header];
+        if self.rows.is_empty() {
+            items.push(Item::Empty);
+        }
+        items.extend((0..self.rows.len()).map(Item::Row));
+        let old = self.list.item_count();
+        if old == 0 {
+            self.list.reset_with_uniform_height(items.len(), u(56.));
+        } else if items.len() != old {
+            // Only the rows changed, so keep the scroll position.
+            self.list.splice(3..old, items.len() - 3);
+            // A guess for rows not drawn yet, so the scrollbar knows how long the list is
+            self.list = self.list.clone().with_uniform_item_height(u(56.));
+        }
+        self.list.remeasure_items(0..3.min(items.len()));
+        self.items = items;
+        let this = cx.entity();
+        let menu = self.row_menu(cx);
+        let bulk_bar = self.chapter_bulk_bar(cx);
+        let big_cover = self.cover_overlay(window, cx);
+        let edit_modal = self.edit_open.then(|| {
+            let status_opts = [
+                (None, "Default"),
+                (Some(1), "Ongoing"),
+                (Some(2), "Completed"),
+                (Some(3), "Licensed"),
+                (Some(4), "Finished"),
+                (Some(5), "Cancelled"),
+                (Some(6), "Hiatus"),
+            ];
+            let field_lbl = |t: &'static str| mono(div()).text_size(u(10.5)).text_color(rgb(theme::faint())).child(t);
+            crate::ui::modal_backdrop("edit-ov-modal")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.edit_open = false;
+                    this.ov_pending_cover = None;
+                    this.confirm_action = None;
+                    this.confirm_task = None;
+                    cx.notify();
+                }))
+                .child(
+                    crate::ui::modal_shell("edit-ov-box", 420.)
+                        .max_h(u(640.))
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .child(div().text_size(u(16.)).font_weight(FontWeight::SEMIBOLD).child("Edit series info & notes"))
+                        .child(field_lbl("TITLE"))
+                        .child(self.ov_title.clone())
+                        .child(field_lbl("AUTHOR & ARTIST"))
+                        .child(div().flex().gap(u(6.)).child(div().flex_1().child(self.ov_author.clone())).child(div().flex_1().child(self.ov_artist.clone())))
+                        .child(field_lbl("GENRES"))
+                        .child(self.ov_genre.clone())
+                        .child(field_lbl("STATUS"))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap(u(4.))
+                                .children(status_opts.into_iter().enumerate().map(|(si, (val, lbl))| {
+                                    crate::ui::filter_chip_compact(("ov-st", si), lbl, self.ov_status == val).on_click(cx.listener(move |this, _, _, cx| {
+                                        this.ov_status = val;
+                                        cx.notify();
+                                    }))
+                                })),
+                        )
+                        .child(field_lbl("CUSTOM COVER IMAGE PATH"))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(u(6.))
+                                .child(div().flex_1().min_w_0().child(self.ov_cover.clone()))
+                                .child(crate::ui::action_button_compact("ov-cover-pick", "Choose…", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                                    this.pick_cover_image(cx);
+                                })))
+                                .child(crate::ui::action_button_compact("ov-cover-clear", "Clear", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                                    this.ov_cover.update(cx, |i, cx| i.clear(cx));
+                                }))),
+                        )
+                        .when(self.folder.is_some(), |d| {
+                            d.child(field_lbl("LOCAL COMICINFO.XML DATE (YEAR / MONTH / DAY)"))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(u(6.))
+                                        .child(div().flex_1().child(self.ov_year.clone()))
+                                        .child(div().flex_1().child(self.ov_month.clone()))
+                                        .child(div().flex_1().child(self.ov_day.clone()))
+                                        .child(crate::ui::action_button_compact("ov-comicinfo-save", "Save XML", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                                            this.save_local_comic_info(cx);
+                                        }))),
+                                )
+                        })
+                        .when(!self.ov_note.is_empty(), |d| {
+                            d.child(div().text_size(u(11.5)).text_color(rgb(theme::accent_text())).child(self.ov_note.clone()))
+                        })
+                        .child(field_lbl("DESCRIPTION"))
+                        .child(div().w_full().min_w_0().flex_none().child(self.ov_desc.clone()))
+                        .child(field_lbl("NOTES"))
+                        .child(div().w_full().min_w_0().flex_none().child(self.ov_notes.clone()))
+                        .child(
+                            div()
+                                .pt(u(4.))
+                                .flex()
+                                .justify_between()
+                                .gap(u(8.))
+                                .child(crate::ui::confirm_button_compact("ov-reset", "Reset", "Confirm reset?", self.confirm_action == Some("ov-reset")).on_click(cx.listener(|this, _, _, cx| {
+                                    if this.confirm_action != Some("ov-reset") {
+                                        this.arm_confirm("ov-reset", cx);
+                                        return;
+                                    }
+                                    this.confirm_action = None;
+                                    this.confirm_task = None;
+                                    this.ov_pending_cover = None;
+                                    let (src, url) = (this.source.id.clone(), this.url().to_string());
+                                    this.store.update(cx, |s, cx| s.set_override(&src, &url, crate::store::SeriesOverride::default(), cx));
+                                    this.cover_rev = this.cover_rev.wrapping_add(1);
+                                    this.edit_open = false;
+                                    cx.notify();
+                                })))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap(u(6.))
+                                        .child(crate::ui::action_button_compact("ov-cancel", "Cancel", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                                            this.edit_open = false;
+                                            this.ov_pending_cover = None;
+                                            this.confirm_action = None;
+                                            this.confirm_task = None;
+                                            cx.notify();
+                                        })))
+                                        .child(crate::ui::action_button_compact("ov-save", "Save", crate::ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| this.save_override(cx)))),
+                                ),
+                        ),
+                )
+        });
+        let merge_modal = self.merge_open.then(|| {
+            let (ps, pu) = (self.source.id.clone(), self.url().to_string());
+            let my_key = crate::store::Series::title_key(&self.display_title(cx));
+            let raw_key = crate::store::Series::title_key(self.manga["title"].as_str().unwrap_or_default());
+            let my_tracks: Vec<crate::store::Track> = self.store.read(cx)
+                .get(&ps, &pu)
+                .map(|s| s.tracks.clone())
+                .unwrap_or_default();
+            let mq = self.merge_search.read(cx).text.trim().to_string();
+            let mq_f = crate::text_norm::fold_for_search(&mq);
+            let mut candidates: Vec<(bool, String, String, String, String, usize)> = {
+                let store = self.store.read(cx);
+                let mut matched_keys: std::collections::HashSet<(String, String)> = store
+                    .matching_add(&ps, &pu, &my_key, &my_tracks)
+                    .into_iter()
+                    .map(|s| (s.source.clone(), s.url().to_string()))
+                    .collect();
+                if !raw_key.is_empty() && raw_key != my_key {
+                    for s in store.matching_add(&ps, &pu, &raw_key, &[]) {
+                        matched_keys.insert((s.source.clone(), s.url().to_string()));
+                    }
+                }
+                store
+                    .all_series()
+                    .iter()
+                    .filter(|s| s.in_library && !(s.source == ps && s.url() == pu))
+                    .filter(|s| store.is_visible(crate::store::Area::Library, s, false))
+                    .filter(|s| {
+                        let disp = store.display_title(&s.source, s.url(), s.title());
+                        mq_f.is_empty()
+                            || crate::library::fuzzy_title_hit(disp, &mq)
+                            || (disp != s.title() && crate::library::fuzzy_title_hit(s.title(), &mq))
+                            || crate::text_norm::fold_for_search(&s.source_name).contains(&mq_f)
+                    })
+                    .map(|s| {
+                        let disp = store.display_title(&s.source, s.url(), s.title());
+                        let is_match = matched_keys.contains(&(s.source.clone(), s.url().to_string()));
+                        (is_match, s.source.clone(), s.url().to_string(), disp.to_string(), s.source_name.clone(), s.chapters.len())
+                    })
+                    .collect()
+            };
+            candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| crate::chapter_num::natural_cmp(&a.3, &b.3)));
+            let hidden_n = candidates.len().saturating_sub(60);
+            crate::ui::modal_backdrop("merge-modal")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.merge_open = false;
+                    this.merge_confirm = None;
+                    cx.notify();
+                }))
+                .child(
+                    crate::ui::modal_shell("merge-box", 420.)
+                        .max_h(u(540.))
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(div().text_size(u(16.)).font_weight(FontWeight::SEMIBOLD).child("Merge another series"))
+                                .child(crate::ui::action_button_compact("merge-close", "Close", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                                    this.merge_open = false;
+                                    this.merge_confirm = None;
+                                    cx.notify();
+                                }))),
+                        )
+                        .child(div().text_size(u(12.)).text_color(rgb(theme::muted())).child("Combines chapters from another library entry into this series."))
+                        .child(self.merge_search.clone())
+                        .child(
+                            div()
+                                .id("merge-list")
+                                .track_scroll(&self.merge_scroll)
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .flex()
+                                .flex_col()
+                                .gap(u(4.))
+                                .children(candidates.into_iter().take(60).enumerate().map(|(ci, (is_match, src, url, ttl, src_name, ch_n))| {
+                                        let key = (src.clone(), url.clone());
+                                        let armed = self.merge_confirm.as_ref() == Some(&key);
+                                        let r_m = crate::design::resolved();
+                                        div()
+                                            .id(("merge-cand", ci))
+                                            .p(u(8.))
+                                            .rounded(u(r_m.radii.ctrl))
+                                            .bg(if armed { theme::wash_rgba(theme::accent()) } else { rgb(theme::bg()) })
+                                            .when(r_m.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                                                d.border_1().border_color(if armed && r_m.allows_colored_outer_ring {
+                                                    theme::with_alpha(
+                                                        theme::accent(),
+                                                        (r_m.max_accent_border_alpha * 255.).round() as u8,
+                                                    )
+                                                } else if armed {
+                                                    theme::rim_strong()
+                                                } else {
+                                                    rgb(theme::rule())
+                                                })
+                                            })
+                                            .flex()
+                                            .items_center()
+                                            .gap(u(8.))
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(rgb(theme::hover())))
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .child(div().text_size(u(13.)).font_weight(FontWeight::MEDIUM).truncate().child(ttl))
+                                                    .child(mono(div()).text_size(u(11.)).text_color(rgb(theme::faint())).child(format!("{src_name} · {ch_n} ch"))),
+                                            )
+                                            .when(is_match && !armed, |d| d.child(crate::ui::status_pill("Match", crate::ui::StatusTone::Accent)))
+                                            .when(armed, |d| d.child(crate::ui::status_pill("Click to merge", crate::ui::StatusTone::Accent)))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if this.merge_confirm.as_ref() != Some(&key) {
+                                                    this.arm_merge_confirm(key.clone(), cx);
+                                                    return;
+                                                }
+                                                let (ps, pu) = (this.source.id.clone(), this.url().to_string());
+                                                this.store.update(cx, |s, cx| {
+                                                    s.merge_series(&ps, &pu, std::slice::from_ref(&key), cx);
+                                                });
+                                                this.merge_open = false;
+                                                this.merge_confirm = None;
+                                                this.merge_confirm_task = None;
+                                                this.sync_chapters_from_store(cx);
+                                                this.changed(cx);
+                                            }))
+                                            .into_any_element()
+                                    })),
+                        )
+                        .when(hidden_n > 0, |d| {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .px(u(8.))
+                                    .py(u(4.))
+                                    .text_size(u(11.5))
+                                    .text_color(rgb(theme::muted()))
+                                    .child(format!("{hidden_n} more hidden — type to narrow the list.")),
+                            )
+                        }),
+                )
+        });
+        let top_strip = crate::ui::is_bulk_dock_top_strip(&crate::design::resolved());
+        let (top_bulk, bot_bulk) = if top_strip { (bulk_bar, None) } else { (None, bulk_bar) };
+        div()
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .children(top_bulk)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .pb(u(if self.select_mode && !top_strip { 76. } else { 24. }))
+                    .child(list(self.list.clone(), move |ix, _, cx| this.update(cx, |this, cx| this.item(ix, cx))).size_full())
+                    .child(if self.store.read(cx).prefs().adaptive_accent {
+                        crate::scrollbar::tinted("manga-chapters", self.list.clone(), self.accent_color(cx)).into_any_element()
+                    } else {
+                        crate::scrollbar::scrollbar("manga-chapters", self.list.clone()).into_any_element()
+                    })
+                    .children(bot_bulk),
+            )
+            .children(menu)
+            .children(self.tracking.clone())
+            .children(edit_modal)
+            .children(merge_modal)
+            .children(big_cover)
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn parses_smart_chapter_ranges() {
+        use super::parse_chapter_ranges;
+        let r = parse_chapter_ranges("1-10, 15, 20-").unwrap();
+        assert_eq!(r, vec![(1., 10.), (15., 15.), (20., f64::INFINITY)]);
+        assert_eq!(
+            parse_chapter_ranges("10–1, -3, 4.5, 9+").unwrap(),
+            vec![(1., 10.), (f64::NEG_INFINITY, 3.), (4.5, 4.5), (9., f64::INFINITY)]
+        );
+        assert!(parse_chapter_ranges(" ").unwrap().is_empty());
+        assert!(parse_chapter_ranges("abc").is_err());
+        assert!(parse_chapter_ranges("-").is_err());
+        assert!(parse_chapter_ranges("NaN").is_err());
+        assert!(parse_chapter_ranges("--5").is_err());
+        assert!(parse_chapter_ranges("10--5").is_err());
+        assert!(parse_chapter_ranges("+4").is_err());
+        assert!(parse_chapter_ranges("1e3").is_err());
+        assert!(parse_chapter_ranges("1-2-3").is_err());
+    }
+    #[test]
+    fn downloads_limit_available_unread_rows_in_reading_order() {
+        use super::DownloadSet::*;
+        let available = |i| (i != 28 && i != 26).then_some((i == 29, i >= 27));
+        for limit in [1, 5, 10, 25] {
+            let rows = Next(limit).select(30, available);
+            assert_eq!(rows.len(), limit);
+            assert_eq!(rows[0], 27);
+            assert!(!rows.contains(&26));
+        }
+        assert_eq!(Bookmarked.select(30, available), [29, 27]);
+        assert_eq!(Unread.select(30, available).len(), 27);
+        assert_eq!(All.select(30, available).len(), 28);
+        assert_eq!(Next(25).select(2, available), [1, 0]);
+    }
+
+    #[test]
+    fn shortens_chapter_button_labels() {
+        assert_eq!(super::short_chapter_label("Chapter 27 - Questions and Answers"), "Ch. 27");
+        assert_eq!(super::short_chapter_label("Ch. 431: First Clash"), "Ch. 431");
+        assert_eq!(super::short_chapter_label("Chapter 12.5 — Side Story"), "Ch. 12.5");
+        assert_eq!(super::short_chapter_label("Prologue"), "Prologue");
+        assert_eq!(super::short_chapter_label("Episode 4"), "Episode 4");
+    }
+}

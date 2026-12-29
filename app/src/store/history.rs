@@ -81,7 +81,7 @@ impl Store {
         if self.data.prefs.incognito || (seconds == 0 && pages == 0 && chapters == 0) {
             return;
         }
-        let day = crate::manga::ymd(now_ms());
+        let day = crate::time::ymd(now_ms());
         let key = format!("{source}\u{1}{url}");
         // Routed strictly through the single-writer actor FIFO — zero detached thread races.
         self.db.record_session(day, key, seconds, pages, chapters);

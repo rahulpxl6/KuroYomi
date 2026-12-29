@@ -407,7 +407,7 @@ impl Library {
             this.update_menu_open = false;
             this.errors.open = false;
             this.panels.calendar = true;
-            this.panels.month = month_start(crate::manga::local_day(now_ms()));
+            this.panels.month = month_start(crate::time::local_day(now_ms()));
             this.panels.day = None;
             this.predict_releases(cx);
             cx.notify();
@@ -416,7 +416,7 @@ impl Library {
 
     pub(super) fn predict_releases(&mut self, cx: &App) {
         if !self.panels.calendar { return }
-        let today = crate::manga::local_day(now_ms());
+        let today = crate::time::local_day(now_ms());
         let store = self.store.read(cx);
         let respect_hidden = self.updates_page && store.prefs().show_excluded_updates;
         let mut predictions = Vec::new();
@@ -528,7 +528,7 @@ impl Library {
     }
 
     fn calendar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let today = crate::manga::local_day(now_ms());
+        let today = crate::time::local_day(now_ms());
         let start = self.panels.month;
         let end = month_start(start + 32);
         let first = start - (start + 3).rem_euclid(7);
@@ -542,7 +542,7 @@ impl Library {
         }
         let nav = |label: &'static str, day: Option<i64>| crate::ui::action_button_compact(label, label, crate::ui::ButtonTone::Secondary)
             .on_click(cx.listener(move |this, _, _, cx| {
-                let target = day.unwrap_or_else(|| crate::manga::local_day(now_ms()));
+                let target = day.unwrap_or_else(|| crate::time::local_day(now_ms()));
                 this.panels.month = month_start(target);
                 this.panels.day = None;
                 if day.is_none() {
@@ -550,7 +550,7 @@ impl Library {
                 }
                 cx.notify();
             }));
-        let date = crate::manga::ymd_utc(start * DAY);
+        let date = crate::time::ymd_utc(start * DAY);
         let months = ["January", "February", "March", "April", "May", "June", "July", "August",
             "September", "October", "November", "December"];
         let (year_str, month_idx) = parse_ymd_year_month(&date);

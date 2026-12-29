@@ -224,7 +224,7 @@ impl Library {
         }
         self.skipped_open = false;
         self.update_menu_open = false;
-        let today = crate::manga::local_day(now_ms());
+        let today = crate::time::local_day(now_ms());
         let full = only.is_none();
         let mut smart_skipped = 0usize;
         let mut targets: Vec<UpdateTarget> = {

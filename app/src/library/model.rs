@@ -388,7 +388,7 @@ impl Library {
 
 /// "SUN 16 NOV" for a date in milliseconds (local timezone).
 pub(crate) fn day_label(ms: i64) -> String {
-    day_label_from_ymd(&crate::manga::ymd(ms), crate::manga::local_day(ms))
+    day_label_from_ymd(&crate::time::ymd(ms), crate::time::local_day(ms))
 }
 
 pub(super) fn day_label_from_ymd(ymd: &str, local_day: i64) -> String {

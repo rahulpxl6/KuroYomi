@@ -34,7 +34,7 @@ impl Reader {
                         return;
                     }
                     let fmt = if prefs.time_format.is_empty() { "24h" } else { prefs.time_format.as_str() };
-                    let now_clock = crate::manga::format_clock(now_ms(), fmt);
+                    let now_clock = crate::time::format_clock(now_ms(), fmt);
                     if now_clock != this.last_clock {
                         this.last_clock = now_clock;
                         cx.notify();
@@ -201,7 +201,7 @@ impl Reader {
         let pill_clock = if pill_mode {
             if self.last_clock.is_empty() {
                 let fmt = self.store.read(cx).prefs().time_format.clone();
-                crate::manga::format_clock(now_ms(), if fmt.is_empty() { "24h" } else { &fmt })
+                crate::time::format_clock(now_ms(), if fmt.is_empty() { "24h" } else { &fmt })
             } else {
                 self.last_clock.clone()
             }

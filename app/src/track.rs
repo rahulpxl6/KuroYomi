@@ -1710,12 +1710,12 @@ fn comick_build_push_body(t: &Track, opts: PushOpts) -> Value {
         map.insert("private".into(), json!(t.private));
     }
     if t.started > 0 {
-        map.insert("started_at".into(), json!(crate::manga::ymd_utc(t.started)));
+        map.insert("started_at".into(), json!(crate::time::ymd_utc(t.started)));
     } else if opts.started_dirty {
         map.insert("started_at".into(), Value::Null);
     }
     if t.finished > 0 {
-        map.insert("finished_at".into(), json!(crate::manga::ymd_utc(t.finished)));
+        map.insert("finished_at".into(), json!(crate::time::ymd_utc(t.finished)));
     } else if opts.finished_dirty {
         map.insert("finished_at".into(), Value::Null);
     }
@@ -1879,7 +1879,7 @@ fn mal_apply_entry(v: &Value, t: &mut Track) -> Option<TrackExtra> {
 }
 
 fn mal_build_push_fields(t: &Track, opts: PushOpts, extra: Option<&TrackExtraPatch>) -> Vec<(&'static str, String)> {
-    let date = |ms: i64| if ms == 0 { String::new() } else { crate::manga::ymd_utc(ms) };
+    let date = |ms: i64| if ms == 0 { String::new() } else { crate::time::ymd_utc(ms) };
     let (started, finished) = (date(t.started), date(t.finished));
     let mut fields = vec![
         ("status", mal_status_to(t.status).to_string()),
@@ -2162,7 +2162,7 @@ pub fn push_with_opts(login: &Login, t: &mut Track, opts: PushOpts) -> Result<()
         COMICK => return comick_push_with_opts(login, t, opts),
         _ => {}
     }
-    let date = |ms: i64| if ms == 0 { String::new() } else { crate::manga::ymd_utc(ms) };
+    let date = |ms: i64| if ms == 0 { String::new() } else { crate::time::ymd_utc(ms) };
     if t.tracker == MAL {
         let fields = mal_build_push_fields(t, opts, None);
         let refs: Vec<(&str, &str)> = fields.iter().map(|(k, v)| (*k, v.as_str())).collect();
@@ -2310,7 +2310,7 @@ fn kitsu_push(login: &Login, t: &mut Track) -> Result<(), TrackErr> {
             .and_then(|s| s.parse().ok())
             .ok_or_else(|| TrackErr::permanent("Kitsu didn't add it"))?;
     }
-    let iso = |ms: i64| if ms == 0 { Value::Null } else { json!(format!("{}T00:00:00Z", crate::manga::ymd_utc(ms))) };
+    let iso = |ms: i64| if ms == 0 { Value::Null } else { json!(format!("{}T00:00:00Z", crate::time::ymd_utc(ms))) };
     let v = graphql(
         KITSU_GRAPHQL,
         login,
@@ -2584,14 +2584,14 @@ fn mb_build_push_body(existing: Option<&Value>, t: &Track, opts: PushOpts, extra
         map.insert("rating".into(), r.clone());
     }
     if t.started > 0 {
-        map.insert("start_date".into(), json!(crate::manga::ymd_utc(t.started)));
+        map.insert("start_date".into(), json!(crate::time::ymd_utc(t.started)));
     } else if opts.started_dirty {
         map.insert("start_date".into(), Value::Null);
     } else if let Some(d) = existing.and_then(|e| e.get("start_date")).filter(|v| !v.is_null()) {
         map.insert("start_date".into(), d.clone());
     }
     if t.finished > 0 {
-        map.insert("finish_date".into(), json!(crate::manga::ymd_utc(t.finished)));
+        map.insert("finish_date".into(), json!(crate::time::ymd_utc(t.finished)));
     } else if opts.finished_dirty {
         map.insert("finish_date".into(), Value::Null);
     } else if let Some(d) = existing.and_then(|e| e.get("finish_date")).filter(|v| !v.is_null()) {
@@ -3419,7 +3419,7 @@ mod tests {
     #[test]
     fn dates_round_trip() {
         assert_eq!(ms_of("2000-02-29"), 951_782_400_000);
-        assert_eq!(crate::manga::ymd_utc(ms_of("2025-11-17")), "2025-11-17");
+        assert_eq!(crate::time::ymd_utc(ms_of("2025-11-17")), "2025-11-17");
         assert_eq!(fuzzy_ms(&json!({ "year": 2025, "month": 11, "day": 17 })), ms_of("2025-11-17"));
         assert_eq!(fuzzy_ms(&json!({ "year": null })), 0);
     }
@@ -4092,10 +4092,10 @@ mod tests {
         // UTC/TZ boundary dates (US/EU DST transitions, leap day, year boundary) must never shift a day.
         for d in ["1999-12-31", "2000-02-29", "2024-02-29", "2025-03-09", "2025-03-30", "2025-10-26", "2025-11-02", "2026-01-01"] {
             let ms = ms_of(d);
-            assert_eq!(crate::manga::ymd_utc(ms), d, "UTC round-trip shifted {d}");
+            assert_eq!(crate::time::ymd_utc(ms), d, "UTC round-trip shifted {d}");
             assert_eq!(parse_date_input(d), Some(ms), "parse_date_input failed for {d}");
             // Even at 23:59:59 UTC (next day in UTC+1..+14), ymd_utc must keep the exact civil date.
-            assert_eq!(crate::manga::ymd_utc(ms + 86_399_000), d);
+            assert_eq!(crate::time::ymd_utc(ms + 86_399_000), d);
         }
         assert_eq!(parse_date_input("2025-02-29"), None);
         assert_eq!(parse_date_input("2025-13-01"), None);

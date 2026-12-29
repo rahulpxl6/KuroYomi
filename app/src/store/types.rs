@@ -1180,7 +1180,7 @@ pub fn ago(ms: i64, now: i64) -> String {
         60..1440 => format!("{} h ago", mins / 60),
         1440..2880 => "Yesterday".into(),
         2880..10080 => format!("{} days ago", mins / 1440),
-        _ => crate::manga::ymd(ms),
+        _ => crate::time::ymd(ms),
     }
 }
 

@@ -969,7 +969,7 @@ impl Render for Reader {
                 let frac = ((last_local + 1) as f32 / seg.len as f32).clamp(0., 1.);
                 let pct = (frac * 100.).round() as usize;
                 let time_fmt = self.store.read(cx).prefs().time_format.clone();
-                let clock = crate::manga::format_clock(now_ms(), if time_fmt.is_empty() { "24h" } else { &time_fmt });
+                let clock = crate::time::format_clock(now_ms(), if time_fmt.is_empty() { "24h" } else { &time_fmt });
                 self.last_clock = clock.clone();
                 let panel_note = if self.panel_mode {
                     self.panel_boxes

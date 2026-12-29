@@ -55,6 +55,7 @@ mod stats;
 mod store;
 mod sync;
 mod theme;
+mod time;
 mod titlebar;
 mod track;
 mod tracking;

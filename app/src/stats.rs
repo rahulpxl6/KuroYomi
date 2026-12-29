@@ -265,7 +265,7 @@ pub fn parse_day_number(ymd: &str) -> Option<i64> {
 }
 
 fn day_key_from_local(today_day: i64, days_ago: i64) -> String {
-    crate::manga::ymd_utc((today_day - days_ago) * 86_400_000)
+    crate::time::ymd_utc((today_day - days_ago) * 86_400_000)
 }
 
 // Give each rated series one vote, even when linked to multiple trackers.
@@ -373,8 +373,8 @@ pub fn summarize(store: &Store, sessions: &[SessionStat], today_ms: i64) -> Summ
     category_counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| crate::chapter_num::natural_cmp(&a.0, &b.0)));
     category_counts.truncate(8);
 
-    let today_day = crate::manga::local_day(today_ms);
-    let today = crate::manga::ymd_utc(today_day * 86_400_000);
+    let today_day = crate::time::local_day(today_ms);
+    let today = crate::time::ymd_utc(today_day * 86_400_000);
     let year_label = today.get(0..4).unwrap_or("2026").to_string();
     let year_prefix = format!("{year_label}-");
     let mut total_pages_read = 0u64;
@@ -649,7 +649,7 @@ fn bar_section(title: &'static str, items: Vec<(String, usize)>, color: u32) -> 
 impl Render for StatsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = now_ms();
-        let day = crate::manga::local_day(now);
+        let day = crate::time::local_day(now);
         let need_refresh = self.snapshot_gen != self.load_gen
             || self.snapshot.as_ref().is_none_or(|(_, _, d)| *d != day);
         if need_refresh && self.loading.is_none() {
@@ -659,7 +659,7 @@ impl Render for StatsView {
                 let sessions = sessions.await;
                 let _ = this.update(cx, |this, cx| {
                     let cur_now = now_ms();
-                    let cur_day = crate::manga::local_day(cur_now);
+                    let cur_day = crate::time::local_day(cur_now);
                     let summary = summarize(this.store.read(cx), &sessions, cur_now);
                     this.snapshot = Some((summary, !sessions.is_empty(), cur_day));
                     this.snapshot_gen = seq;

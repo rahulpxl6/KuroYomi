@@ -399,9 +399,9 @@ impl History {
         self.row_days = self
             .rows
             .iter()
-            .map(|s| crate::manga::ymd(s.progress.as_ref().map_or(0, |p| p.at)))
+            .map(|s| crate::time::ymd(s.progress.as_ref().map_or(0, |p| p.at)))
             .collect();
-        self.ev_days = merged_events.iter().map(|e| crate::manga::ymd(e.at)).collect();
+        self.ev_days = merged_events.iter().map(|e| crate::time::ymd(e.at)).collect();
         self.events = merged_events;
         self.unfinished = unfinished;
         self.loaded = Some(self.data_gen);
@@ -424,17 +424,17 @@ impl History {
             let base = if (0..7 * 86_400_000).contains(&diff) {
                 ago(ms, now)
             } else {
-                crate::manga::format_date(ms, false, &p.date_format)
+                crate::time::format_date(ms, false, &p.date_format)
             };
             if p.time_format == "12h" || p.time_format == "24h" {
-                format!("{base} · {}", crate::manga::format_clock(ms, &p.time_format))
+                format!("{base} · {}", crate::time::format_clock(ms, &p.time_format))
             } else {
                 base
             }
         } else {
-            let date = crate::manga::format_date(ms, false, &p.date_format);
+            let date = crate::time::format_date(ms, false, &p.date_format);
             if p.time_format == "12h" || p.time_format == "24h" {
-                format!("{date} {}", crate::manga::format_clock(ms, &p.time_format))
+                format!("{date} {}", crate::time::format_clock(ms, &p.time_format))
             } else {
                 date
             }
@@ -442,8 +442,8 @@ impl History {
     }
 
     fn day_heading(ms: i64, now: i64) -> String {
-        let day = crate::manga::local_day(ms);
-        let today = crate::manga::local_day(now);
+        let day = crate::time::local_day(ms);
+        let today = crate::time::local_day(now);
         if day == today {
             "TODAY".into()
         } else if day == today - 1 {
