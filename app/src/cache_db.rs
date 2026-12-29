@@ -534,4 +534,38 @@ mod tests {
         assert_eq!(dl_index_remove_on(&conn, "C:/dl/A").unwrap(), 1);
         assert_eq!(dl_index_list_on(&conn).unwrap()[0].series_dir, "C:/dl/B");
     }
+
+    #[test]
+    fn dl_index_handles_10k_chapters_across_200_series() {
+        let mut conn = memory();
+        let mut rows = Vec::with_capacity(200);
+        for si in 0..200usize {
+            let names: Vec<String> = (1..=50).map(|ci| format!("Chapter {ci}")).collect();
+            rows.push(DlIndexRow {
+                series_dir: format!("C:/dl/Source_{}/Series_{si}", si % 10),
+                source_dir: format!("Source_{} (EN)", si % 10),
+                source_id: format!("src_{}", si % 10),
+                title: format!("Series {si}"),
+                chapter_count: names.len(),
+                bytes: 50 * 4_500_000,
+                names,
+                saved_json: format!(r#"{{"source_id":"src_{}"}}"#, si % 10),
+                mtime_ns: 1_700_000_000_000 + si as i64,
+            });
+        }
+        dl_index_replace_all_on(&mut conn, &rows).unwrap();
+        let listed = dl_index_list_on(&conn).unwrap();
+        assert_eq!(listed.len(), 200);
+        let total_chapters: usize = listed.iter().map(|r| r.chapter_count).sum();
+        let total_names: usize = listed.iter().map(|r| r.names.len()).sum();
+        assert_eq!((total_chapters, total_names), (10_000, 10_000));
+        let mut updated = rows[42].clone();
+        updated.chapter_count = 51;
+        updated.names.push("Chapter 51".into());
+        dl_index_upsert_on(&conn, &updated).unwrap();
+        assert_eq!(dl_index_remove_on(&conn, &rows[199].series_dir).unwrap(), 1);
+        let after = dl_index_list_on(&conn).unwrap();
+        assert_eq!(after.len(), 199);
+        assert_eq!(after.iter().map(|r| r.chapter_count).sum::<usize>(), 9_951);
+    }
 }

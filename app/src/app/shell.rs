@@ -169,6 +169,7 @@ impl Render for Root {
         } else {
             match self.tab {
                 Tab::Library | Tab::Updates => self.library.read(cx).breadcrumb_label(cx),
+                Tab::Downloads if self.downloads_sub == DownloadsSub::Downloaded => "Downloads · Offline".into(),
                 Tab::Downloads => "Downloads · Queue".into(),
                 Tab::Saved => "Downloads · Offline".into(),
                 Tab::Browse if self.browse_in_source => self
@@ -177,6 +178,7 @@ impl Render for Root {
                     .source_name()
                     .map(|n| format!("Browse · {n}"))
                     .unwrap_or_else(|| "Browse · Sources".into()),
+                Tab::Browse if self.browse_sub == BrowseSub::Extensions => "Browse · Extensions".into(),
                 Tab::Browse if self.browse_sub == BrowseSub::Migrate => "Browse · Migrate".into(),
                 Tab::Browse => "Browse · Sources".into(),
                 Tab::Extensions => "Browse · Extensions".into(),
