@@ -6,10 +6,10 @@ use crate::store::now_ms;
 use crate::theme;
 use gpui::{
     Animation, AnimationExt, AnyElement, AppContext, Context, DispatchPhase, InteractiveElement,
-    IntoElement, LineCap, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    IntoElement, LineCap, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
     ParentElement, PathBuilder, PathStyle, Pixels, Point, ScrollStrategy, SharedString,
-    StatefulInteractiveElement, StrokeOptions, Styled, Window, canvas, div, point,
-    prelude::FluentBuilder, px, relative, rgb, uniform_list,
+    StatefulInteractiveElement, StrokeOptions, Styled, StyledImage, Window, canvas, div, img,
+    point, prelude::FluentBuilder, px, relative, rgb, uniform_list,
 };
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -196,9 +196,14 @@ impl Reader {
         };
         let scrubber_bounds = self.scrubber_bounds.clone();
         let r = crate::design::resolved();
-        let pill_mode = !vertical;
-        let show_strip_toggle = !vertical && n > 1;
-        let pill_clock = if pill_mode {
+        let re_var = r.families.reader_empty;
+        let docked_bar = re_var == crate::design::Variant::B && !vertical;
+        let pill_mode = !vertical && matches!(re_var, crate::design::Variant::A | crate::design::Variant::C | crate::design::Variant::D);
+        let show_meta = !vertical && re_var != crate::design::Variant::Current;
+        let show_strip_toggle = n > 1
+            && ((re_var == crate::design::Variant::D && !vertical)
+                || re_var == crate::design::Variant::C);
+        let pill_clock = if show_meta {
             if self.last_clock.is_empty() {
                 let fmt = self.store.read(cx).prefs().time_format.clone();
                 crate::time::format_clock(now_ms(), if fmt.is_empty() { "24h" } else { &fmt })
@@ -209,17 +214,93 @@ impl Reader {
             String::new()
         };
         let filmstrip_bounds = self.filmstrip_bounds.clone();
-        let show_filmstrip = !vertical && self.filmstrip_open && n > 1;
+        let side_rail = re_var == crate::design::Variant::C;
+        let show_filmstrip = n > 1
+            && self.filmstrip_open
+            && ((re_var == crate::design::Variant::D && !vertical) || side_rail);
         if !show_filmstrip {
             filmstrip_bounds.set(None);
         }
         let max_strip_w = (self.viewport.width - crate::u(32.)).max(crate::u(120.));
-        let filmstrip = show_filmstrip.then(|| {
-            let max_tiles = 18usize;
-            let (start, end) = filmstrip_window(n, local_page, max_tiles);
+        let max_rail_h = (self.viewport.height - crate::u(140.)).max(crate::u(120.));
+        let filmstrip_tile = |li: usize, abs_page: usize, tw: f32, th: f32, cx: &mut Context<Self>| {
+            let active = li == local_page;
+            let done = li < local_page;
+            let thumb = self
+                .filmstrip_thumbs
+                .get(&self.filmstrip_key(abs_page))
+                .and_then(|p| p.first().cloned());
+            let has_thumb = thumb.is_some();
             div()
+                .id(("filmstrip-tile", li))
                 .relative()
-                .max_w(max_strip_w)
+                .flex_none()
+                .w(crate::u(tw))
+                .h(crate::u(th))
+                .rounded(crate::u(r.radii.badge))
+                .overflow_hidden()
+                .cursor_pointer()
+                .bg(if active {
+                    rgb(theme::wash())
+                } else if done {
+                    rgb(theme::hover())
+                } else {
+                    rgb(theme::surface())
+                })
+                .when_some(thumb, |d, tile| {
+                    d.child(img(tile).size_full().object_fit(ObjectFit::Cover))
+                })
+                .when(r.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                    d.border_1().border_color(if active && r.allows_colored_outer_ring {
+                        theme::with_alpha(
+                            theme::accent(),
+                            (r.max_accent_border_alpha * 255.).round() as u8,
+                        )
+                    } else if active {
+                        theme::rim_strong()
+                    } else {
+                        theme::rim()
+                    })
+                })
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .px(crate::u(2.))
+                        .py(crate::u(1.))
+                        .flex()
+                        .justify_center()
+                        .when(has_thumb, |d| d.bg(theme::with_alpha(0x000000, 0x9E)))
+                        .font_family(crate::fonts::mono())
+                        .text_size(crate::u(8.5))
+                        .text_color(rgb(if has_thumb {
+                            0xFFFFFF
+                        } else if active {
+                            theme::accent_text()
+                        } else {
+                            theme::faint()
+                        }))
+                        .child(format!("{}", li + 1)),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.jump_to_page(abs_page, window, cx);
+                    this.show_chrome(Duration::from_secs(3), cx);
+                }))
+        };
+        let filmstrip = show_filmstrip.then(|| {
+            let max_tiles = if side_rail { 12usize } else { 18usize };
+            let (start, end) = filmstrip_window(n, local_page, max_tiles);
+            let (tw, th) = if side_rail { (34., 48.) } else { (32., 46.) };
+            let tiles: Vec<AnyElement> = (start..end)
+                .map(|li| filmstrip_tile(li, seg.start + li, tw, th, cx).into_any_element())
+                .collect();
+            let shell = div()
+                .relative()
+                .when(!side_rail, |d| d.max_w(max_strip_w))
+                .when(side_rail, |d| d.max_h(max_rail_h))
                 .rounded(crate::u(r.radii.card))
                 .bg(theme::with_alpha(theme::panel_bg(), 0xE6))
                 .shadow_lg()
@@ -235,8 +316,24 @@ impl Reader {
                     .top_0()
                     .left_0()
                     .size_full(),
+                );
+            if side_rail {
+                shell.child(
+                    div()
+                        .id("scrubber-filmstrip-rail")
+                        .on_hover(cx.listener(hover_cb))
+                        .max_h_full()
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(crate::u(5.))
+                        .px(crate::u(6.))
+                        .py(crate::u(8.))
+                        .children(tiles),
                 )
-                .child(
+            } else {
+                shell.child(
                     div()
                         .id("scrubber-filmstrip")
                         .on_hover(cx.listener(hover_cb))
@@ -244,56 +341,16 @@ impl Reader {
                         .overflow_x_scroll()
                         .flex()
                         .items_center()
-                        .gap(crate::u(4.))
+                        .gap(crate::u(5.))
                         .px(crate::u(10.))
                         .py(crate::u(6.))
-                        .children((start..end).map(|li| {
-                            let abs_page = seg.start + li;
-                            let active = li == local_page;
-                            let done = li < local_page;
-                            div()
-                                .id(("filmstrip-tile", li))
-                                .flex_none()
-                                .w(crate::u(20.))
-                                .h(crate::u(28.))
-                                .rounded(crate::u(r.radii.badge))
-                                .cursor_pointer()
-                                .flex()
-                                .items_end()
-                                .justify_center()
-                                .pb(crate::u(2.))
-                                .bg(if active {
-                                    rgb(theme::wash())
-                                } else if done {
-                                    rgb(theme::hover())
-                                } else {
-                                    rgb(theme::surface())
-                                })
-                                .when(r.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
-                                    d.border_1().border_color(if active && r.allows_colored_outer_ring {
-                                        theme::with_alpha(
-                                            theme::accent(),
-                                            (r.max_accent_border_alpha * 255.).round() as u8,
-                                        )
-                                    } else if active {
-                                        theme::rim_strong()
-                                    } else {
-                                        theme::rim()
-                                    })
-                                })
-                                .font_family(crate::fonts::mono())
-                                .text_size(crate::u(8.5))
-                                .text_color(rgb(if active { theme::accent_text() } else { theme::faint() }))
-                                .child(format!("{}", li + 1))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.jump_to_page(abs_page, window, cx);
-                                    this.show_chrome(Duration::from_secs(3), cx);
-                                }))
-                        })),
+                        .children(tiles),
                 )
+            }
         });
-        let bar_bg = if pill_mode {
+        let bar_bg = if docked_bar {
+            theme::with_alpha(theme::bg(), 0xF5)
+        } else if pill_mode {
             theme::with_alpha(theme::panel_bg(), 0xE6)
         } else {
             theme::with_alpha(theme::surface(), 0xD8)
@@ -317,11 +374,26 @@ impl Reader {
             .flex()
             .items_center()
             .gap(crate::u(10.))
-            .when(pill_mode, |d| d.px(crate::u(14.)).py(crate::u(8.)).rounded(crate::u(r.radii.pill)).shadow_lg())
-            .when(!pill_mode, |d| d.p(pad).rounded(crate::u(if r.radius_scale == 0.0 { 0. } else { 20. * r.radius_scale })))
+            .when(docked_bar, |d| {
+                d.w_full()
+                    .h(crate::u(36.))
+                    .px(crate::u(16.))
+                    .justify_center()
+                    .border_t_1()
+                    .border_color(rgb(theme::line()))
+            })
+            .when(pill_mode && !docked_bar, |d| {
+                d.px(crate::u(14.)).py(crate::u(8.)).rounded(crate::u(r.radii.pill)).shadow_lg()
+            })
+            .when(!pill_mode && !docked_bar && !vertical, |d| {
+                d.px(crate::u(14.)).py(crate::u(8.)).rounded(crate::u(r.radii.card)).shadow_md()
+            })
+            .when(vertical, |d| {
+                d.p(pad).rounded(crate::u(if r.radius_scale == 0.0 { 0. } else { 20. * r.radius_scale }))
+            })
             .bg(bar_bg)
-            .map(|d| crate::ui::apply_overlay_rim_stateful(d, &r))
-            .when(pill_mode, |d| {
+            .when(!docked_bar, |d| crate::ui::apply_overlay_rim_stateful(d, &r))
+            .when(!vertical, |d| {
                 d.child(
                     div()
                         .flex_none()
@@ -332,7 +404,7 @@ impl Reader {
                 )
             })
             .child(track)
-            .when(pill_mode, |d| {
+            .when(show_meta, |d| {
                 d.child(
                     div()
                         .flex_none()
@@ -351,22 +423,92 @@ impl Reader {
                             .child(pill_clock),
                     )
                 })
-                .when(show_strip_toggle, |d| {
-                    d.child(
-                        crate::ui::filter_chip_compact("scrubber-strip-toggle", "Strip", self.filmstrip_open)
-                            .h(crate::u(22.))
-                            .px(crate::u(8.))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.filmstrip_open = !this.filmstrip_open;
-                                this.extend_chrome(cx);
-                                cx.notify();
-                            })),
-                    )
-                })
+            })
+            .when(show_strip_toggle && !vertical, |d| {
+                d.child(
+                    crate::ui::filter_chip_compact("scrubber-strip-toggle", "Strip", self.filmstrip_open)
+                        .h(crate::u(22.))
+                        .px(crate::u(8.))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.filmstrip_open = !this.filmstrip_open;
+                            this.extend_chrome(cx);
+                            cx.notify();
+                        })),
+                )
             });
         if vertical {
-            bar_inner.absolute().right(crate::u(16.)).top(crate::u(72.) - pad).bottom(crate::u(112.) - pad).into_any_element()
+            div()
+                .absolute()
+                .inset_0()
+                .child(bar_inner.absolute().right(crate::u(16.)).top(crate::u(72.) - pad).bottom(crate::u(112.) - pad))
+                .when_some(filmstrip, |d, rail| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .right(crate::u(68.))
+                            .top(crate::u(72.))
+                            .bottom(crate::u(112.))
+                            .flex()
+                            .items_center()
+                            .child(rail),
+                    )
+                })
+                .when(show_strip_toggle, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .right(crate::u(16.))
+                            .bottom(crate::u(72.))
+                            .child(
+                                crate::ui::filter_chip_compact("scrubber-strip-toggle", "Strip", self.filmstrip_open)
+                                    .h(crate::u(22.))
+                                    .px(crate::u(8.))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.filmstrip_open = !this.filmstrip_open;
+                                        this.extend_chrome(cx);
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                })
+                .into_any_element()
+        } else if docked_bar {
+            div()
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .child(bar_inner)
+                .into_any_element()
+        } else if side_rail {
+            div()
+                .absolute()
+                .inset_0()
+                .when_some(filmstrip, |d, rail| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .right(crate::u(16.))
+                            .top(crate::u(24.))
+                            .bottom(crate::u(96.))
+                            .flex()
+                            .items_center()
+                            .child(rail),
+                    )
+                })
+                .child(
+                    div()
+                        .absolute()
+                        .bottom(crate::u(84.))
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .justify_center()
+                        .child(bar_inner),
+                )
+                .into_any_element()
         } else {
             div()
                 .absolute()
@@ -721,7 +863,7 @@ impl Reader {
         div()
             .absolute()
             .right(crate::u(if paged { 28. } else { 72. }))
-            .bottom(crate::u(84.))
+            .bottom(crate::u(if crate::design::resolved().families.reader_empty == crate::design::Variant::B { 96. } else { 84. }))
             .child(
                 div()
                     .relative()
@@ -769,7 +911,7 @@ impl Reader {
         panel("keys-menu")
             .absolute()
             .right(crate::u(28.))
-            .bottom(crate::u(84.))
+            .bottom(crate::u(if crate::design::resolved().families.reader_empty == crate::design::Variant::B { 96. } else { 84. }))
             .w(crate::u(250.))
             .px(crate::u(16.))
             .py(crate::u(14.))
@@ -953,7 +1095,8 @@ pub(super) fn panel(id: &'static str) -> gpui::Stateful<gpui::Div> {
 }
 
 pub(super) fn above_bar(panel: gpui::Stateful<gpui::Div>) -> AnyElement {
-    div().absolute().bottom(crate::u(84.)).left_0().right_0().flex().justify_center().child(panel).into_any_element()
+    let bottom = if crate::design::resolved().families.reader_empty == crate::design::Variant::B { 96. } else { 84. };
+    div().absolute().bottom(crate::u(bottom)).left_0().right_0().flex().justify_center().child(panel).into_any_element()
 }
 
 pub(super) fn spinner(ix: usize, slot: Option<Arc<AtomicU8>>) -> AnyElement {
@@ -1003,7 +1146,7 @@ pub(super) fn arc(window: &mut Window, center: Point<Pixels>, r: f32, width: f32
     }
 }
 
-fn filmstrip_window(total: usize, current: usize, max_tiles: usize) -> (usize, usize) {
+pub(super) fn filmstrip_window(total: usize, current: usize, max_tiles: usize) -> (usize, usize) {
     let start = if total <= max_tiles {
         0
     } else {

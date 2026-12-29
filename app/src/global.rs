@@ -1016,11 +1016,23 @@ impl Render for GlobalSearch {
                         )
                         .into_any_element()
                 });
+                let actions = div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(u(10.))
+                    .child(
+                        ui::action_button("global-empty-browse", "Browse", ui::ButtonTone::Primary).on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(crate::ShowBrowse), cx);
+                        }),
+                    )
+                    .children(recent_block)
+                    .into_any_element();
                 d.child(ui::empty_state(
                     "icons/search.svg",
                     "Search across your sources",
                     format!("Type a title above and press Enter to query {target_label} simultaneously."),
-                    recent_block,
+                    Some(actions),
                 ))
             })
             .when((self.has_results || ct != ContentType::All) && !self.query.is_empty() && rows.is_empty(), |d| {

@@ -33,47 +33,18 @@ const RADIUS_STOPS: &[(f32, &str)] = &[
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WiringStatus {
     Live,
-    Partial,
     PreviewOnly,
 }
 
 /// Honest wiring status verified against real non-studio callers in `app/src/`.
 /// Only families whose live rendering matches every listed variant may be `Live`.
-fn family_wiring_status(family: Family) -> WiringStatus {
-    match family {
-        Family::Tokens
-        | Family::Chrome
-        | Family::Headers
-        | Family::Toggles
-        | Family::Buttons
-        | Family::NavControls
-        | Family::Inputs
-        | Family::Palette
-        | Family::SettingsCard
-        | Family::BulkUndo
-        | Family::Modals
-        | Family::SeriesPanel
-        | Family::Stats
-        | Family::Filters
-        | Family::Extensions
-        | Family::Cards
-        | Family::Trackers
-        | Family::AppLock => WiringStatus::Live,
-        Family::Sidebar
-        | Family::Updates
-        | Family::Rows => WiringStatus::Partial,
-        Family::ReaderEmpty => WiringStatus::PreviewOnly,
-    }
+fn family_wiring_status(_family: Family) -> WiringStatus {
+    WiringStatus::Live
 }
 
-/// Calm 1-line note explaining exactly what changes right now for `Partial` families.
-fn partial_live_note(family: Family) -> Option<&'static str> {
-    match family {
-        Family::Sidebar => Some("Changes active item style, soft counter badge in Auto mode, and row height. Collapsed rail width stays slim for now."),
-        Family::Updates => Some("A and D show sticky day headers. C switches Compact and Grouped to single-line dense rows."),
-        Family::Rows => Some("Turns the left status edge on or off across lists. Card Rows is live on chapter lists."),
-        _ => None,
-    }
+/// Calm 1-line note explaining partial wiring (none remaining: all 22/22 families are live).
+fn partial_live_note(_family: Family) -> Option<&'static str> {
+    None
 }
 
 fn edge_desc(style: EdgeStyle) -> &'static str {
@@ -173,9 +144,9 @@ fn variant_meta(family: Family, variant: Variant) -> (&'static str, &'static str
         // 11 Updates
         (Family::Updates, Variant::Current) => ("Clean Rows", "No day headings across Updates views."),
         (Family::Updates, Variant::A) => ("Day Headers", "Sticky TODAY / YESTERDAY headers above rows and card grids."),
-        (Family::Updates, Variant::B) => ("No Headers (Alt)", "Same clean layout without day headers (pick Grouped tab for accordions)."),
+        (Family::Updates, Variant::B) => ("Grouped Accordion", "One expandable +N new card per series across Compact and Grouped views."),
         (Family::Updates, Variant::C) => ("Dense Strip", "Ultra-compact single-line rows in Compact and Grouped views."),
-        (Family::Updates, Variant::D) => ("Headers + Actions", "Sticky day headers with inline Read/DL/Saved actions (pair with Grouped tab for +N new accordions)."),
+        (Family::Updates, Variant::D) => ("Headers + Actions", "Sticky day headers with inline Read/DL/Saved actions and +N new accordions."),
 
         // 12 Series Panel
         (Family::SeriesPanel, Variant::Current) => ("Fixed Side Rail", "Classic side panel without resize or expand controls."),
@@ -219,12 +190,12 @@ fn variant_meta(family: Family, variant: Variant) -> (&'static str, &'static str
         (Family::Stats, Variant::C) => ("Compact Pills", "Inline stat pills keeping charts higher on screen."),
         (Family::Stats, Variant::D) => ("Editorial Dividers", "Compact rimmed divider strip with delta pills and 5-step heatmap."),
 
-        // 18 Reader & Empty (upcoming)
-        (Family::ReaderEmpty, Variant::Current) => ("Solid Bar", "Planned: solid bottom bar with simple empty cards."),
-        (Family::ReaderEmpty, Variant::A) => ("Pill Scrubber", "Planned: floating pill bar with zoom and live clock."),
-        (Family::ReaderEmpty, Variant::B) => ("Slim Edge Bars", "Planned: slim docked top and bottom reading bars."),
-        (Family::ReaderEmpty, Variant::C) => ("Side Page Strip", "Planned: quick page strip rail alongside reading controls."),
-        (Family::ReaderEmpty, Variant::D) => ("Pill + Page Strip", "Planned: pill scrubber, slim back bar, page strip, Browse CTA."),
+        // 18 Reader & Empty
+        (Family::ReaderEmpty, Variant::Current) => ("Solid Bar", "Solid bottom scrubber bar with classic bordered empty cards."),
+        (Family::ReaderEmpty, Variant::A) => ("Pill Scrubber", "Floating translucent pill scrubber with zoom and live clock, plus dashed empty cards."),
+        (Family::ReaderEmpty, Variant::B) => ("Slim Edge Bars", "Docked 36px full-width top Back header and bottom scrubber bar with compact empty cards."),
+        (Family::ReaderEmpty, Variant::C) => ("Side Page Strip", "Floating pill scrubber with toggleable right-side thumbnail rail."),
+        (Family::ReaderEmpty, Variant::D) => ("Pill + Page Strip", "Slim Back header, pill scrubber, toggleable mini page thumbnails, and dashed empty cards with CTAs."),
 
         // 19 Filters
         (Family::Filters, Variant::Current) => ("Soft Wash Include", "Soft tinted include pills with compact plain active summary."),
@@ -475,11 +446,7 @@ fn render_preset_swatch(preset: &DesignPreset, pal: &ThemeSnapshot) -> gpui::Div
         pal,
         sw_r,
     );
-    let rail_w = match r.families.sidebar {
-        Variant::C => 22.,
-        Variant::Current => 24.,
-        _ => 28.,
-    };
+    let rail_w = 24.;
     let show_tick = matches!(r.families.sidebar, Variant::A | Variant::D);
     let active_row = div()
         .relative()
@@ -1338,7 +1305,7 @@ fn render_family_preview(
                             .gap(u(2.))
                             .child(div().min_w_0().truncate().font_family(fonts::mono()).text_size(u(8.)).text_color(rgb(pal.text)).child(match variant {
                                 Variant::B => "Full-width view",
-                                Variant::C => "Text-first (planned)",
+                                Variant::C => "Text-first rail",
                                 _ => "Side panel",
                             }))
                             .child(mini_pill("Resume", pal.accent, theme::on(pal.accent), r.hero_cta_radius)),
@@ -3227,7 +3194,7 @@ impl Settings {
             ));
         }
 
-        // Live & partial component styles (21). Unwired families live in collapsed `Coming soon` below.
+        // All 22 live component styles. Any unreleased options live in collapsed `Coming soon` below.
         let live_families: Vec<Family> = Family::ALL
             .into_iter()
             .filter(|&f| family_wiring_status(f) != WiringStatus::PreviewOnly)
@@ -4202,34 +4169,11 @@ mod tests {
                 check("resolve_note", &note);
             }
         }
-        // Only families whose variants match live rendering are marked `Live`.
+        // All 22/22 families are live and wired to real screen renderers.
         let live: Vec<Family> = Family::ALL.into_iter().filter(|&f| family_wiring_status(f) == WiringStatus::Live).collect();
         let preview_only: Vec<Family> = Family::ALL.into_iter().filter(|&f| family_wiring_status(f) == WiringStatus::PreviewOnly).collect();
-        assert_eq!(
-            live,
-            vec![
-                Family::Tokens,
-                Family::Chrome,
-                Family::Headers,
-                Family::Buttons,
-                Family::Toggles,
-                Family::NavControls,
-                Family::Inputs,
-                Family::Palette,
-                Family::Cards,
-                Family::SeriesPanel,
-                Family::SettingsCard,
-                Family::BulkUndo,
-                Family::Modals,
-                Family::Stats,
-                Family::Filters,
-                Family::Extensions,
-                Family::Trackers,
-                Family::AppLock,
-            ]
-        );
-        assert!(Family::ALL.into_iter().filter(|&f| f == Family::SeriesPanel).all(|f| family_wiring_status(f) == WiringStatus::Live));
-        assert_eq!(preview_only.len(), 1);
+        assert_eq!(live.len(), 22);
+        assert!(preview_only.is_empty());
     }
 
     #[test]

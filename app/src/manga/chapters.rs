@@ -649,7 +649,7 @@ impl MangaView {
                     .py(u(9.))
                     .pl(u(if is_current || r_design.row_status_rail || card_row { 12. } else { 4. }))
                     .pr(u(if card_row { 10. } else { 4. }))
-                    .when(!card_row, |d| d.border_b_1().border_color(rgb(theme::rule())))
+                    .when(!card_row, |d| d.border_b_1().border_color(rgb(if r_design.row_hairline_rule { theme::rule() } else { theme::border() })))
                     .hover(|s| s.bg(rgb(if picked { selection } else if card_row { theme::hover() } else { theme::surface() })))
                     .cursor_pointer()
                     .gap_3();

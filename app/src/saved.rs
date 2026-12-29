@@ -814,11 +814,28 @@ impl Render for Saved {
                     ),
             )
             .children((count == 0 && self.scanned).then(|| {
-                let btn = ui::action_button("saved-empty-folder", "Open folder", ui::ButtonTone::AccentText).on_click(|_, _, _| {
+                let primary_btn = if has_rows {
+                    ui::action_button("saved-empty-clear", "Clear search", ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
+                        this.search.update(cx, |t, cx| t.clear(cx));
+                        cx.notify();
+                    }))
+                } else {
+                    ui::action_button("saved-empty-browse", "Browse", ui::ButtonTone::Primary).on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(crate::ShowBrowse), cx);
+                    })
+                };
+                let folder_btn = ui::action_button("saved-empty-folder", "Open folder", ui::ButtonTone::Secondary).on_click(|_, _, _| {
                     if let Some(d) = crate::downloads::dir() {
                         crate::open_folder(&d);
                     }
                 });
+                let actions = div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_center()
+                    .gap(u(8.))
+                    .child(primary_btn)
+                    .child(folder_btn);
                 div().px(u(PAD)).child(ui::empty_state(
                     "icons/download.svg",
                     if has_rows { "No matching downloads" } else { "No downloaded chapters yet" },
@@ -827,7 +844,7 @@ impl Render for Saved {
                     } else {
                         "Right-click a chapter or click Download unread on any series page to keep it offline as folders or CBZ."
                     },
-                    Some(btn.into_any_element()),
+                    Some(actions.into_any_element()),
                 ))
             }))
             .child(

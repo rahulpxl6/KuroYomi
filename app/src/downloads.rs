@@ -2024,23 +2024,35 @@ impl gpui::Render for Downloads {
             let (top_sid, top_url) = (key.0.clone(), key.1.clone());
             let (retry_sid, retry_url) = (key.0.clone(), key.1.clone());
             let (cancel_sid, cancel_url) = (key.0.clone(), key.1.clone());
-            ui::apply_row_rail(
+            let card_row = r.row_card_style;
+            let row_border = if r.row_hairline_rule { theme::rule() } else { theme::border() };
+            let dl_base = ui::apply_row_rail(
                 div()
                     .id(("dl-row", i))
                     .relative()
                     .py(u(11.))
-                    .px(u(8.))
+                    .px(u(if card_row { 12. } else { 8. }))
                     .flex()
                     .items_center()
                     .gap(u(8.))
-                    .border_b_1()
-                    .border_color(rgb(theme::rule()))
+                    .when(card_row, |d| {
+                        d.mb(u(6.))
+                            .rounded(u(r.radii.card))
+                            .bg(rgb(if is_failed { theme::danger_wash() } else { theme::surface() }))
+                    })
+                    .when(!card_row, |d| d.border_b_1().border_color(rgb(row_border)))
                     .when(drop_target, |d| {
                         d.child(div().absolute().top_0().left_0().right_0().h(gpui::px(2.)).bg(rgb(theme::accent())))
                     }),
                 rail,
                 &r,
-            )
+            );
+            let dl_row = if card_row {
+                ui::apply_surface_rim(dl_base, &r, r.radii.card)
+            } else {
+                dl_base
+            };
+            dl_row
             .when(!is_running && !grouped, |d| {
                 d.on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, _, _, cx| {
                     if !this.group_by_source && i >= this.first_waiting_index() {
@@ -2229,7 +2241,10 @@ impl gpui::Render for Downloads {
             )
             .child(div().pt(u(20.)).children(rows))
             .when(empty, |d| {
-                let btn = button("empty-open-folder", "Open downloads folder").on_click(|_, _, cx| {
+                let browse_btn = ui::action_button("dl-empty-browse", "Browse", ui::ButtonTone::Primary).on_click(|_, window, cx| {
+                    window.dispatch_action(Box::new(crate::ShowBrowse), cx);
+                });
+                let folder_btn = button("empty-open-folder", "Open folder").on_click(|_, _, cx| {
                     if let Some(dir) = dir() {
                         cx.spawn(async move |cx| {
                             let target = dir.clone();
@@ -2243,11 +2258,18 @@ impl gpui::Render for Downloads {
                         .detach();
                     }
                 });
+                let actions = div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_center()
+                    .gap(u(8.))
+                    .child(browse_btn)
+                    .child(folder_btn);
                 d.child(ui::empty_state(
                     "icons/download.svg",
-                    "Download queue is empty",
+                    "Nothing queued",
                     "Right-click a chapter on a series page or use Download unread. Files stay in Mihon's folder layout.",
-                    Some(gpui::IntoElement::into_any_element(btn)),
+                    Some(gpui::IntoElement::into_any_element(actions)),
                 ))
             });
         div().size_full().child(page).child(crate::scrollbar("downloads-scroll", self.scroll.clone()))

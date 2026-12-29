@@ -89,9 +89,16 @@ pub struct Reader {
     pub(in crate::reader) ocr_input: Entity<TextInput>,
     pub(in crate::reader) layout_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(in crate::reader) ocr_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    pub(in crate::reader) top_bar_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(in crate::reader) bar_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(in crate::reader) scrubber_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(in crate::reader) filmstrip_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// Lazy downscaled mini page thumbnails for the filmstrip (`filmstrip_key` -> decoded `Picture`).
+    pub(in crate::reader) filmstrip_thumbs: HashMap<String, Picture>,
+    pub(in crate::reader) filmstrip_fetching: HashSet<String>,
+    pub(in crate::reader) filmstrip_missed: HashSet<String>,
+    pub(in crate::reader) filmstrip_gen: u64,
+    pub(in crate::reader) filmstrip_cancel: Arc<std::sync::atomic::AtomicU64>,
     pub(in crate::reader) pending_touches: std::cell::RefCell<Vec<String>>,
     pub(in crate::reader) touch_flush_armed: std::cell::Cell<bool>,
     pub(in crate::reader) zoom_save_gen: u64,
@@ -198,8 +205,10 @@ impl Drop for Reader {
     fn drop(&mut self) {
         self.cancel_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.preview_cancel.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let previews: Vec<_> = self.adj_previews.drain().flat_map(|(_, p)| p.to_vec()).collect();
-        crate::queue_drop_images(previews);
+        self.filmstrip_cancel.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut released: Vec<_> = self.adj_previews.drain().flat_map(|(_, p)| p.to_vec()).collect();
+        released.extend(self.filmstrip_thumbs.drain().flat_map(|(_, p)| p.to_vec()));
+        crate::queue_drop_images(released);
         page_cache::clear_incognito();
         crate::discord::clear();
     }
@@ -349,9 +358,15 @@ impl Reader {
             ocr_input,
             layout_bounds: Rc::default(),
             ocr_bounds: Rc::default(),
+            top_bar_bounds: Rc::default(),
             bar_bounds: Rc::default(),
             scrubber_bounds: Rc::default(),
             filmstrip_bounds: Rc::default(),
+            filmstrip_thumbs: HashMap::new(),
+            filmstrip_fetching: HashSet::new(),
+            filmstrip_missed: HashSet::new(),
+            filmstrip_gen: 0,
+            filmstrip_cancel: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             pending_touches: std::cell::RefCell::new(Vec::new()),
             touch_flush_armed: std::cell::Cell::new(false),
             zoom_save_gen: 0,
@@ -471,6 +486,23 @@ impl Reader {
         self.adj_fetching.clear();
         self.adj_retry_after.clear();
         let old: Vec<_> = self.adj_previews.drain().flat_map(|(_, p)| p.to_vec()).collect();
+        drop_images(cx, window, old);
+    }
+
+    pub(in crate::reader) fn filmstrip_key(&self, abs_page: usize) -> String {
+        let s = self.segment(abs_page);
+        let ch = self.chapters.get(s.chapter);
+        let url = ch.and_then(|c| c["url"].as_str()).unwrap_or_default();
+        let src = ch.map_or(self.source.id.as_str(), |c| crate::store::effective_chapter_source(&self.source.id, c));
+        format!("fs:{src}\u{1}{url}#{}", abs_page.saturating_sub(s.start))
+    }
+
+    pub(in crate::reader) fn release_filmstrip_thumbs(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        self.filmstrip_gen = self.filmstrip_gen.wrapping_add(1);
+        self.filmstrip_cancel.store(self.filmstrip_gen, std::sync::atomic::Ordering::Relaxed);
+        self.filmstrip_fetching.clear();
+        self.filmstrip_missed.clear();
+        let old: Vec<_> = self.filmstrip_thumbs.drain().flat_map(|(_, p)| p.to_vec()).collect();
         drop_images(cx, window, old);
     }
 

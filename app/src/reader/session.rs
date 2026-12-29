@@ -396,6 +396,7 @@ impl Reader {
         self.stale.clear();
         self.inflight.clear();
         self.loading.clear();
+        self.release_filmstrip_thumbs(None, cx);
         self.bump_generation();
         self.glide = 0.;
         self.strip.reset(0);

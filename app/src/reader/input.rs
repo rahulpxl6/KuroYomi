@@ -168,7 +168,8 @@ impl Reader {
 
     pub(super) fn point_in_chrome(&self, pos: Point<Pixels>) -> bool {
         any_rect_contains(
-            [
+            &[
+                self.top_bar_bounds.get(),
                 self.bar_bounds.get(),
                 self.scrubber_bounds.get(),
                 self.filmstrip_bounds.get(),
@@ -585,8 +586,8 @@ impl Reader {
     }
 }
 
-fn any_rect_contains(rects: [Option<Bounds<Pixels>>; 5], pos: Point<Pixels>) -> bool {
-    rects.into_iter().flatten().any(|b| b.contains(&pos))
+fn any_rect_contains(rects: &[Option<Bounds<Pixels>>], pos: Point<Pixels>) -> bool {
+    rects.iter().flatten().any(|b| b.contains(&pos))
 }
 
 #[cfg(test)]
@@ -598,10 +599,10 @@ mod tests {
     fn any_rect_contains_checks_present_chrome_bounds_only() {
         let bar = Bounds::new(point(px(0.), px(0.)), size(px(100.), px(40.)));
         let ocr = Bounds::new(point(px(200.), px(50.)), size(px(80.), px(120.)));
-        let rects = [Some(bar), None, None, None, Some(ocr)];
-        assert!(any_rect_contains(rects, point(px(10.), px(10.))));
-        assert!(any_rect_contains(rects, point(px(250.), px(100.))));
-        assert!(!any_rect_contains(rects, point(px(150.), px(100.))));
-        assert!(!any_rect_contains([None; 5], point(px(10.), px(10.))));
+        let rects = [Some(bar), None, None, None, None, Some(ocr)];
+        assert!(any_rect_contains(&rects, point(px(10.), px(10.))));
+        assert!(any_rect_contains(&rects, point(px(250.), px(100.))));
+        assert!(!any_rect_contains(&rects, point(px(150.), px(100.))));
+        assert!(!any_rect_contains(&[None; 6], point(px(10.), px(10.))));
     }
 }

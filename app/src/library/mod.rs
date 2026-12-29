@@ -27,7 +27,7 @@ use crate::registry::Registry;
 use crate::Source;
 use crate::segmented::Segmented;
 use crate::store::{Series, Store, ago, now_ms};
-use crate::{pill, theme, u};
+use crate::{theme, u};
 use gpui::{
     Animation, AnimationExt, AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, EventEmitter,
     FontWeight, InteractiveElement, IntoElement, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent,
@@ -826,16 +826,19 @@ impl Library {
                 .into_any_element()
             }
             Some(Item::Line(row)) => self.line(row, cx),
-            Some(Item::Empty) => div()
-                .px(u(PAD))
-                .pt(u(24.))
-                .flex()
-                .flex_col()
-                .items_start()
-                .gap_4()
-                .child(div().text_color(rgb(theme::muted())).child("Nothing saved yet. Open a series in Browse and add it to your library."))
-                .child(pill("go-browse", "Browse sources", true).on_click(cx.listener(|_, _, _, cx| cx.emit(GoBrowse))))
-                .into_any_element(),
+            Some(Item::Empty) => {
+                let browse_btn = crate::ui::action_button("go-browse", "Browse", crate::ui::ButtonTone::Primary)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(GoBrowse)));
+                div()
+                    .px(u(PAD))
+                    .child(crate::ui::empty_state(
+                        "icons/icon-folder.svg",
+                        "Nothing in your library yet",
+                        "Open a series in Browse and add it to your library.",
+                        Some(browse_btn.into_any_element()),
+                    ))
+                    .into_any_element()
+            }
             Some(Item::Row(row)) => {
                 let start = row * self.cols;
                 let end = (start + self.cols).min(self.shown.len());
@@ -1973,7 +1976,9 @@ impl Render for Library {
         let use_dense = self.updates_page
             && uv == crate::design::Variant::C
             && matches!(self.updates_view, UpdatesView::Compact | UpdatesView::Grouped);
-        let use_accordion = self.updates_page && self.updates_view == UpdatesView::Grouped;
+        let use_accordion = self.updates_page
+            && (self.updates_view == UpdatesView::Grouped
+                || (uv == crate::design::Variant::B && self.updates_view == UpdatesView::Compact));
         let use_day_headers = self.updates_page && matches!(uv, crate::design::Variant::A | crate::design::Variant::D);
         let mut updates_tall_hint = 72.;
         if self.updates_page {

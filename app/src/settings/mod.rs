@@ -2288,11 +2288,15 @@ impl Render for Settings {
             let hit_count = hits.len();
             let prefs_snap = self.store.read(cx).prefs();
             let body: AnyElement = if hits.is_empty() {
+                let clear_btn = ui::action_button("settings-empty-clear", "Clear search", ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
+                    this.search.update(cx, |t, cx| t.clear(cx));
+                    cx.notify();
+                }));
                 ui::empty_state(
                     "icons/search.svg",
                     "No matching settings",
                     format!("No settings match \"{q}\". Try searching for theme, DoH, WebDAV, Hello, AOT or CBZ."),
-                    None,
+                    Some(clear_btn.into_any_element()),
                 )
                 .into_any_element()
             } else {

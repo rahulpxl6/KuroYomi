@@ -1316,11 +1316,15 @@ impl SourcesView {
                     .flex()
                     .flex_col()
                     .when(total == 0, |d| {
+                        let clear_btn = ui::action_button("mig-entries-clear", "Clear filter", ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
+                            this.migrate_search.update(cx, |t, cx| t.set_text(String::new(), cx));
+                            cx.notify();
+                        }));
                         d.child(ui::empty_state(
                             "icons/icon-folder.svg",
                             "No matching series",
                             "Try clearing your series filter.",
-                            None,
+                            Some(clear_btn.into_any_element()),
                         ))
                     })
                     .when(total > 0, |d| {
@@ -1551,11 +1555,26 @@ impl SourcesView {
                     .flex()
                     .flex_col()
                     .when(is_empty, |d| {
+                        let cta = if self.missing_only {
+                            ui::action_button("mig-src-show-all", "Show all sources", ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
+                                this.missing_only = false;
+                                cx.notify();
+                            }))
+                        } else if !self.query.is_empty() {
+                            ui::action_button("mig-src-clear", "Clear search", ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
+                                this.search.update(cx, |t, cx| t.clear(cx));
+                                cx.notify();
+                            }))
+                        } else {
+                            ui::action_button("mig-src-browse", "Browse", ui::ButtonTone::Primary).on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(crate::ShowBrowse), cx);
+                            })
+                        };
                         d.child(ui::empty_state(
                             "icons/icon-folder.svg",
                             if self.missing_only { "No missing sources" } else { "No matching sources" },
                             if self.missing_only { "All library sources are installed." } else { "Try clearing your search filter." },
-                            None,
+                            Some(cta.into_any_element()),
                         ))
                     })
                     .when(!is_empty, |d| {
@@ -1816,11 +1835,40 @@ impl Render for SourcesView {
                     .flex()
                     .flex_col()
                     .when(empty, |d| {
+                        let cta = if !ready {
+                            None
+                        } else if !q.is_empty() {
+                            Some(
+                                ui::action_button("src-empty-clear", "Clear search", ui::ButtonTone::Primary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.search.update(cx, |t, cx| t.clear(cx));
+                                        cx.notify();
+                                    }))
+                                    .into_any_element(),
+                            )
+                        } else if has_active_cat {
+                            Some(
+                                ui::action_button("src-empty-all-cats", "All sources", ui::ButtonTone::Primary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.active_source_cat = None;
+                                        cx.notify();
+                                    }))
+                                    .into_any_element(),
+                            )
+                        } else {
+                            Some(
+                                ui::action_button("src-empty-extensions", "Browse extensions", ui::ButtonTone::Primary)
+                                    .on_click(|_, window, cx| {
+                                        window.dispatch_action(Box::new(crate::ShowExtensions), cx);
+                                    })
+                                    .into_any_element(),
+                            )
+                        };
                         d.child(ui::empty_state(
                             "icons/search.svg",
                             empty_title,
                             empty_body,
-                            None,
+                            cta,
                         ))
                     })
                     .when(!empty, |d| {

@@ -485,6 +485,8 @@ impl Reader {
                         let evicted = this.cache.update(cx, |c, _| c.insert(key, picture));
                         drop_images(cx, None, evicted);
                         this.set_size(cur_i, pic_sz, cx);
+                        let fkey = this.filmstrip_key(cur_i);
+                        this.filmstrip_missed.remove(&fkey);
                         if this.panel_mode && (cur_i == this.page || cur_i == this.page + 1) {
                             this.ensure_panels_for(cur_i, cx);
                         }
@@ -570,6 +572,110 @@ impl Reader {
         let released: Vec<_> =
             self.cache.update(cx, |c, _| keys.iter().filter_map(|k| c.remove(k)).flat_map(|p| p.to_vec()).collect());
         drop_images(cx, window, released);
+    }
+
+    /// Lazily decodes small (`<= 72x108`) filmstrip thumbnails from local/cached pages only (zero network spam).
+    pub(super) fn request_filmstrip_thumbs(&mut self, visible_pages: &[usize], cx: &mut Context<Self>) {
+        const MAX_CONCURRENT: usize = 3;
+        const MAX_CACHED: usize = 48;
+        if visible_pages.is_empty() {
+            return;
+        }
+        if self.filmstrip_thumbs.len() > MAX_CACHED {
+            let keep: HashSet<String> = visible_pages.iter().map(|&p| self.filmstrip_key(p)).collect();
+            let stale_keys: Vec<String> = self.filmstrip_thumbs.keys().filter(|k| !keep.contains(*k)).cloned().collect();
+            let released: Vec<_> = stale_keys
+                .into_iter()
+                .filter_map(|k| self.filmstrip_thumbs.remove(&k))
+                .flat_map(|p| p.to_vec())
+                .collect();
+            drop_images(cx, None, released);
+        }
+        let incognito = self.store.read(cx).prefs().incognito;
+        let fs_gen = self.filmstrip_gen;
+        for &abs_page in visible_pages {
+            if self.filmstrip_fetching.len() >= MAX_CONCURRENT {
+                break;
+            }
+            if abs_page >= self.pages.len() {
+                continue;
+            }
+            let key = self.filmstrip_key(abs_page);
+            if self.filmstrip_thumbs.contains_key(&key)
+                || self.filmstrip_fetching.contains(&key)
+                || self.filmstrip_missed.contains(&key)
+            {
+                continue;
+            }
+            let page = self.pages[abs_page].clone();
+            let cache_key = page.to_string();
+            let local_file = page["local"].as_str().map(PathBuf::from);
+            let local_arc = page["local_archive"]
+                .as_str()
+                .map(|p| (PathBuf::from(p), page["entry"].as_str().unwrap_or_default().to_string()));
+            let cancel = images::CancelToken::Shared(self.filmstrip_cancel.clone(), fs_gen);
+            self.filmstrip_fetching.insert(key.clone());
+            cx.spawn(async move |this, cx| {
+                let bytes = cx
+                    .background_executor()
+                    .spawn(async move {
+                        if let Some((archive, entry)) = local_arc {
+                            crate::local::read_page_bytes(&archive, &entry).ok()
+                        } else if let Some(file) = local_file {
+                            crate::fs_util::read_file_capped(&file, page_cache::MAX_PAGE_BYTES, "local thumb").ok()
+                        } else if incognito {
+                            page_cache::get_incognito(&cache_key)
+                        } else {
+                            page_cache::get(&cache_key)
+                        }
+                    })
+                    .await;
+                let pic = match bytes {
+                    Some(b) => images::decode_bytes_with_priority_and_dims(
+                        b,
+                        None,
+                        images::Priority::Preload,
+                        cancel,
+                        |img| {
+                            let frames = images::fit(72, 108)(img);
+                            let bands = frames
+                                .into_iter()
+                                .map(|f| images::tile_band(f, images::max_tile_dim(), images::max_tile_dim()))
+                                .collect();
+                            images::PictureData::from_bands(bands)
+                        },
+                    )
+                    .await
+                    .ok(),
+                    None => None,
+                };
+                let _ = this.update(cx, |this, cx| {
+                    this.filmstrip_fetching.remove(&key);
+                    if this.filmstrip_gen != fs_gen {
+                        if let Some(p) = pic {
+                            drop_images(cx, None, p.to_vec());
+                        }
+                        return;
+                    }
+                    match pic {
+                        Some(p) => {
+                            this.filmstrip_missed.remove(&key);
+                            if let Some(old) = this.filmstrip_thumbs.insert(key, p) {
+                                drop_images(cx, None, old.to_vec());
+                            }
+                            cx.notify();
+                        }
+                        None => {
+                            this.filmstrip_missed.insert(key);
+                            if this.filmstrip_open {
+                                cx.notify();
+                            }
+                        }
+                    }
+                });
+            })
+            .detach();
+        }
     }
 
     pub(super) fn request_adj_preview(&mut self, chapter_idx: usize, last_page: bool, cx: &mut Context<Self>) {

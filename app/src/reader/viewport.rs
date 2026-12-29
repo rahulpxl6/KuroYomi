@@ -382,6 +382,7 @@ impl Render for Reader {
             self.ocr_bounds.set(None);
         }
         if !self.chrome {
+            self.top_bar_bounds.set(None);
             self.bar_bounds.set(None);
             self.scrubber_bounds.set(None);
             self.filmstrip_bounds.set(None);
@@ -941,7 +942,12 @@ impl Render for Reader {
                 );
             }
         }
-        if self.store.read(cx).prefs().incognito {
+        let r_re = crate::design::resolved();
+        let re_var = r_re.families.reader_empty;
+        let show_top_bar = (self.chrome || self.menu.is_some())
+            && matches!(re_var, crate::design::Variant::B | crate::design::Variant::D);
+        let is_incognito = self.store.read(cx).prefs().incognito;
+        if is_incognito && !show_top_bar {
             root = root.child(
                 div()
                     .absolute()
@@ -962,6 +968,7 @@ impl Render for Reader {
             );
         }
         if !self.chrome && !self.scrubbing && self.menu.is_none() {
+            self.top_bar_bounds.set(None);
             self.bar_bounds.set(None);
             self.scrubber_bounds.set(None);
             self.filmstrip_bounds.set(None);
@@ -1023,6 +1030,19 @@ impl Render for Reader {
             self.scrubber_bounds.set(None);
             self.filmstrip_bounds.set(None);
         }
+        let vertical_seek = self.mode == Mode::Vertical && !self.store.read(cx).prefs().reader_force_horizontal_seekbar;
+        let strip_active = show_scrubber
+            && slider
+            && seg.len > 1
+            && self.filmstrip_open
+            && ((re_var == crate::design::Variant::D && !vertical_seek)
+                || re_var == crate::design::Variant::C);
+        if strip_active {
+            let max_tiles = if re_var == crate::design::Variant::C { 12usize } else { 18usize };
+            let (fs_start, fs_end) = filmstrip_window(seg.len, local_page, max_tiles);
+            let vis_pages: Vec<usize> = (seg.start + fs_start..seg.start + fs_end).collect();
+            self.request_filmstrip_thumbs(&vis_pages, cx);
+        }
         let root = root.when(show_scrubber && slider, |r| r.child(self.scrubber(cx)));
         let root = match self.menu {
             Some(Menu::Chapters) => root.child(self.chapter_list(cx)),
@@ -1039,14 +1059,129 @@ impl Render for Reader {
                 this.auto_scroll_at = Instant::now();
             }
         };
+        if !show_top_bar {
+            self.top_bar_bounds.set(None);
+        }
+        let top_clock = if show_top_bar {
+            let fmt = self.store.read(cx).prefs().time_format.clone();
+            let c = crate::time::format_clock(now_ms(), if fmt.is_empty() { "24h" } else { &fmt });
+            self.last_clock = c.clone();
+            c
+        } else {
+            String::new()
+        };
+        let docked_bottom = re_var == crate::design::Variant::B && !vertical_seek;
+        let bar_bottom = if docked_bottom { 44. } else { 24. };
         let button = |id: &'static str, on: bool| choice(id, on).h(crate::u(36.)).px(crate::u(12.));
         let divider = || div().w(px(1.)).h(crate::u(20.)).mx(crate::u(3.)).bg(rgb(theme::line()));
         let keys_fit = window.viewport_size().width - px(self.bar_right.get()) >= crate::u(28. + 38. + 12.);
         let scrolling = self.auto_scrolling;
+        let top_bar_bounds = self.top_bar_bounds.clone();
+        let top_chapter = chapter.clone();
+        let top_position = position.clone();
+        let root = root.when(show_top_bar, |r| {
+            let bar_bg = if re_var == crate::design::Variant::B {
+                rgb(theme::bg())
+            } else {
+                theme::with_alpha(theme::panel_bg(), 0xE6)
+            };
+            let meta = if top_position.is_empty() {
+                top_clock.clone()
+            } else if top_clock.is_empty() {
+                top_position.clone()
+            } else {
+                format!("{top_position} · {top_clock}")
+            };
+            let layout_on = self.menu == Some(Menu::Layout);
+            r.child(
+                div()
+                    .id("reader-top-bar")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(crate::u(36.))
+                    .px(crate::u(12.))
+                    .bg(bar_bg)
+                    .border_b_1()
+                    .border_color(rgb(theme::line()))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(crate::u(12.))
+                    .on_hover(cx.listener(hover))
+                    .child(
+                        canvas(
+                            move |b, _, _| {
+                                top_bar_bounds.set(Some(b));
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full(),
+                    )
+                    .child(
+                        crate::ui::action_button_compact("reader-top-back", "← Back", crate::ui::ButtonTone::Secondary)
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.stop_propagation();
+                                cx.emit(ReaderEvent::Close);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .gap(crate::u(10.))
+                            .child(div().min_w_0().truncate().text_size(crate::u(12.5)).font_weight(gpui::FontWeight::MEDIUM).text_color(rgb(theme::text())).child(top_chapter))
+                            .when(!meta.is_empty(), |d| {
+                                d.child(div().flex_none().font_family(crate::fonts::mono()).text_size(crate::u(11.)).text_color(rgb(theme::muted())).child(meta))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(crate::u(8.))
+                            .when(is_incognito, |d| {
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(crate::u(5.))
+                                        .px(crate::u(8.))
+                                        .py(crate::u(3.))
+                                        .rounded(crate::u(r_re.radii.badge))
+                                        .bg(rgb(theme::wash()))
+                                        .text_size(crate::u(11.))
+                                        .text_color(rgb(theme::accent_text()))
+                                        .child(crate::sidebar::spy(true, 1., rgb(theme::accent_text()), 13.))
+                                        .child("Incognito"),
+                                )
+                            })
+                            .child(
+                                crate::ui::action_button_compact(
+                                    "reader-top-layout",
+                                    "Layout",
+                                    if layout_on { crate::ui::ButtonTone::Primary } else { crate::ui::ButtonTone::Secondary },
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.toggle_menu(Menu::Layout, cx);
+                                })),
+                            ),
+                    ),
+            )
+        });
         let root = root.children(self.notice.clone().map(|n| {
             div()
                 .absolute()
-                .bottom(crate::u(28.))
+                .bottom(crate::u(bar_bottom + 4.))
                 .left(crate::u(28.))
                 .max_w(crate::u(320.))
                 .px_2()
@@ -1065,7 +1200,7 @@ impl Render for Reader {
                             .on_hover(cx.listener(hover))
                             .absolute()
                             .right(crate::u(28.))
-                            .bottom(crate::u(28.))
+                            .bottom(crate::u(bar_bottom + 4.))
                             .size(crate::u(38.))
                             .justify_center()
                             .when(self.menu != Some(Menu::Keys), |d| d.bg(rgb(theme::surface()))),
@@ -1080,7 +1215,7 @@ impl Render for Reader {
             })
             .child({
                 let r_bar = crate::design::resolved();
-                div().absolute().bottom(crate::u(24.)).left_0().right_0().flex().justify_center().child(
+                div().absolute().bottom(crate::u(bar_bottom)).left_0().right_0().flex().justify_center().child(
                     crate::ui::apply_overlay_rim_stateful(
                         div()
                             .id("bar")
@@ -1268,6 +1403,13 @@ impl Reader {
                 let has_crop = self.ocr_crop.is_some();
                 let ocr_bounds = self.ocr_bounds.clone();
                 let r_ocr = crate::design::resolved();
+                let top_offset = if (self.chrome || self.menu.is_some())
+                    && matches!(r_ocr.families.reader_empty, crate::design::Variant::B | crate::design::Variant::D)
+                {
+                    48.
+                } else {
+                    20.
+                };
                 r.child(
                     crate::ui::drawer_shell("ocr-panel", 390.)
                         .child(
@@ -1283,7 +1425,7 @@ impl Reader {
                             .size_full(),
                         )
                         .absolute()
-                        .top(crate::u(20.))
+                        .top(crate::u(top_offset))
                         .left(crate::u(20.))
                         .h_auto()
                         .max_h(self.viewport.height * 0.65)

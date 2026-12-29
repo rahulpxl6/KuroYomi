@@ -72,8 +72,8 @@ pub use app::{
     search_icon, set_custom_user_agent, u, zoom,
 };
 pub(crate) use app::{
-    Root, Tab, Tip, history_undo_banner, note_activity, open_folder, remove_history_button,
-    set_sidebar_width,
+    Root, ShowBrowse, ShowExtensions, Tab, Tip, history_undo_banner, note_activity, open_folder,
+    remove_history_button, set_sidebar_width,
 };
 pub(crate) use scrollbar::scrollbar;
 

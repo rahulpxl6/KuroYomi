@@ -721,6 +721,8 @@ impl DesignSpec {
             matches!(self.families.navcontrols, Variant::Current | Variant::B | Variant::D);
         let row_status_rail = matches!(self.families.rows, Variant::C | Variant::D);
         let row_card_style = self.families.rows == Variant::B;
+        let row_hairline_rule = matches!(self.families.rows, Variant::A | Variant::D);
+        let row_progress_px = if self.families.rows == Variant::Current { 4.0 } else { 3.0 };
         let settings_jump_bar = matches!(self.families.settings_card, Variant::A | Variant::D);
 
         // Rule 5: `#12 D` preserves core 440px Series Detail Panel & Hero intact;
@@ -818,6 +820,8 @@ impl DesignSpec {
             scope_tab_bottom_bar,
             row_status_rail,
             row_card_style,
+            row_hairline_rule,
+            row_progress_px,
             settings_jump_bar,
             series_panel_base_width,
             series_panel_supports_resize,
@@ -877,6 +881,8 @@ pub struct ResolvedDesign {
     pub scope_tab_bottom_bar: bool,
     pub row_status_rail: bool,
     pub row_card_style: bool,
+    pub row_hairline_rule: bool,
+    pub row_progress_px: f32,
     pub settings_jump_bar: bool,
     pub series_panel_base_width: f32,
     pub series_panel_supports_resize: bool,
@@ -2602,5 +2608,34 @@ mod tests {
         let (m4, is_mod4) = active_preset_summary(&purely_custom, &custom);
         assert!(m4.is_none());
         assert!(is_mod4);
+    }
+
+    #[test]
+    fn row_variants_distinguish_all_five_options() {
+        let mut s = DesignSpec::default();
+        s.families.rows = Variant::Current;
+        let r_cur = s.resolve();
+        assert!(!r_cur.row_status_rail && !r_cur.row_card_style && !r_cur.row_hairline_rule);
+        assert_eq!(r_cur.row_progress_px, 4.0);
+
+        s.families.rows = Variant::A;
+        let r_a = s.resolve();
+        assert!(!r_a.row_status_rail && !r_a.row_card_style && r_a.row_hairline_rule);
+        assert_eq!(r_a.row_progress_px, 3.0);
+
+        s.families.rows = Variant::B;
+        let r_b = s.resolve();
+        assert!(!r_b.row_status_rail && r_b.row_card_style);
+        assert_eq!(r_b.row_progress_px, 3.0);
+
+        s.families.rows = Variant::C;
+        let r_c = s.resolve();
+        assert!(r_c.row_status_rail && !r_c.row_card_style && !r_c.row_hairline_rule);
+        assert_eq!(r_c.row_progress_px, 3.0);
+
+        s.families.rows = Variant::D;
+        let r_d = s.resolve();
+        assert!(r_d.row_status_rail && !r_d.row_card_style && r_d.row_hairline_rule);
+        assert_eq!(r_d.row_progress_px, 3.0);
     }
 }

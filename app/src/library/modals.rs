@@ -473,11 +473,16 @@ impl Library {
                                 .flex_col()
                                 .gap(u(10.))
                                 .when(cards.is_empty(), |d| {
+                                    let close_btn = crate::ui::action_button("dupes-empty-close", "Close", crate::ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
+                                        this.dupes_open = false;
+                                        this.dupes_note.clear();
+                                        cx.notify();
+                                    }));
                                     d.child(crate::ui::empty_state(
                                         "icons/icon-folder.svg",
                                         "No duplicate titles left",
                                         "Every library entry has a unique normalized title and tracker ID.",
-                                        None,
+                                        Some(close_btn.into_any_element()),
                                     ))
                                 })
                                 .children(cards),

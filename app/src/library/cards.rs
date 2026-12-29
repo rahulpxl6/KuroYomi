@@ -349,23 +349,37 @@ impl Library {
         } else {
             crate::ui::RowRail::None
         };
-        let row = crate::ui::apply_row_rail(
+        let card_row = r.row_card_style;
+        let row_border = if r.row_hairline_rule { theme::rule() } else { theme::border() };
+        let row_base = crate::ui::apply_row_rail(
             div()
                 .id(("line", i))
                 .min_h(u((cov_h + 2. * pad_y).max(r.row_height_px)))
-                .px(u(pad_x))
+                .px(u(if card_row { pad_x.max(12.) } else { pad_x }))
                 .py(u(pad_y))
                 .flex()
                 .items_center()
                 .gap(u(14.))
-                .border_b_1()
-                .border_color(rgb(theme::rule()))
-                .when(selected, |d| d.bg(rgb(theme::wash())))
+                .when(card_row, |d| {
+                    d.mb(u(6.))
+                        .rounded(u(r.radii.card))
+                        .bg(rgb(if selected { theme::wash() } else { theme::surface() }))
+                })
+                .when(!card_row, |d| {
+                    d.border_b_1()
+                        .border_color(rgb(row_border))
+                        .when(selected, |d| d.bg(rgb(theme::wash())))
+                })
                 .cursor_pointer()
-                .hover(|d| d.bg(rgb(if selected { theme::wash() } else { theme::surface() }))),
+                .hover(|d| d.bg(rgb(if selected { theme::wash() } else if card_row { theme::hover() } else { theme::surface() }))),
             rail,
             &r,
-        )
+        );
+        let row = if card_row {
+            crate::ui::apply_surface_rim(row_base, &r, r.radii.card)
+        } else {
+            row_base
+        }
             .when(bulk, |d| d.child(select_box(selected)))
             .child(div().flex_none().child(cover(image, "", cov_w, cov_h, 0)))
             .child(

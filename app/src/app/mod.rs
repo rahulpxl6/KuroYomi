@@ -15,9 +15,10 @@ use crate::{
     titlebar, track, ui, update, webdav, webviews,
 };
 pub use shortcuts::{ZoomIn, ZoomOut, ZoomReset};
+pub(crate) use shortcuts::{ShowBrowse, ShowExtensions};
 use shortcuts::{
-    ApplyNetwork, ClearHostCookies, LockApp, Quit, Search, ShowBrowse, ShowDownloads,
-    ShowExtensions, ShowFeed, ShowGlobalSearch, ShowHistory, ShowLibrary, ShowSaved,
+    ApplyNetwork, ClearHostCookies, LockApp, Quit, Search, ShowDownloads,
+    ShowFeed, ShowGlobalSearch, ShowHistory, ShowLibrary, ShowSaved,
     ShowSettings, ShowShortcuts, ShowStats, ShowUpdates, ToggleSidebar,
 };
 pub(crate) use timers::note_activity;

@@ -565,7 +565,7 @@ pub fn progress_bar(frac: f32, color: u32) -> Div {
     let radius = if r.radius_scale == 0.0 { 0.0 } else { 2.0 };
     div()
         .w_full()
-        .h(u(3.))
+        .h(u(r.row_progress_px))
         .rounded(u(radius))
         .bg(rgb(theme::hover()))
         .overflow_hidden()
@@ -1944,7 +1944,19 @@ pub fn bulk_dock(id: impl Into<ElementId>) -> Stateful<Div> {
     )
 }
 
-/// Standard centered empty-state card used across Browse, Search, Queue, and Downloaded views.
+/// Computes `(dashed_border, pad_px, fill_alpha)` for `empty_state` from `families.reader_empty` and `edge_style`.
+pub fn empty_state_spec(variant: Variant, edge: EdgeStyle) -> (bool, f32, u8) {
+    let allow_border = edge != EdgeStyle::SolidFill;
+    match variant {
+        Variant::Current => (false, 28., 0xFF),
+        Variant::A => (allow_border, 28., 0x55),
+        Variant::B => (false, 20., 0xFF),
+        Variant::C => (false, 24., 0xFF),
+        Variant::D => (allow_border, 28., 0x66),
+    }
+}
+
+/// Standard centered empty-state card used across Browse, Search, Queue, Library, and Downloaded views.
 pub fn empty_state(
     icon_path: &'static str,
     title: impl Into<SharedString>,
@@ -1952,57 +1964,60 @@ pub fn empty_state(
     action: Option<AnyElement>,
 ) -> Div {
     let r = design::resolved();
-    div()
-        .w_full()
-        .pt(u(48.))
+    let (dashed, pad_px, fill_alpha) = empty_state_spec(r.families.reader_empty, r.edge_style);
+    let card_bg = if fill_alpha == 0xFF {
+        rgb(theme::surface())
+    } else {
+        theme::with_alpha(theme::surface(), fill_alpha)
+    };
+    let card = div()
+        .w(u(460.))
+        .max_w_full()
+        .p(u(pad_px))
+        .rounded(u(r.radii.card))
+        .bg(card_bg)
         .flex()
-        .justify_center()
+        .flex_col()
+        .items_center()
+        .gap(u(12.))
         .child(apply_surface_rim(
             div()
-                .w(u(460.))
-                .max_w_full()
-                .p(u(28.))
+                .size(u(44.))
                 .rounded(u(r.radii.card))
-                .bg(rgb(theme::surface()))
+                .bg(rgb(theme::bg()))
                 .flex()
-                .flex_col()
                 .items_center()
-                .gap(u(12.))
-                .child(apply_surface_rim(
-                    div()
-                        .size(u(44.))
-                        .rounded(u(r.radii.card))
-                        .bg(rgb(theme::bg()))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            gpui::svg()
-                                .path(icon_path)
-                                .size(u(20.))
-                                .text_color(rgb(theme::accent_text())),
-                        ),
-                    &r,
-                    r.radii.card,
-                ))
+                .justify_center()
                 .child(
-                    div()
-                        .text_size(u(16.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(theme::text()))
-                        .child(title.into()),
-                )
-                .child(
-                    div()
-                        .text_size(u(13.))
-                        .text_color(rgb(theme::muted()))
-                        .text_center()
-                        .child(body.into()),
-                )
-                .when_some(action, |d, el| d.child(div().pt(u(4.)).child(el))),
+                    gpui::svg()
+                        .path(icon_path)
+                        .size(u(20.))
+                        .text_color(rgb(theme::accent_text())),
+                ),
             &r,
             r.radii.card,
         ))
+        .child(
+            div()
+                .text_size(u(16.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(theme::text()))
+                .child(title.into()),
+        )
+        .child(
+            div()
+                .text_size(u(13.))
+                .text_color(rgb(theme::muted()))
+                .text_center()
+                .child(body.into()),
+        )
+        .when_some(action, |d, el| d.child(div().pt(u(4.)).child(el)));
+    let framed = if dashed {
+        card.border_1().border_dashed().border_color(rgb(theme::line()))
+    } else {
+        apply_surface_rim(card, &r, r.radii.card)
+    };
+    div().w_full().pt(u(48.)).flex().justify_center().child(framed)
 }
 
 #[cfg(test)]
@@ -2300,5 +2315,16 @@ mod tests {
         assert!(theme::contrast_ratio(theme::warning(), theme::warning_wash()) >= 4.5);
         assert!(theme::contrast_ratio(theme::info(), theme::info_wash()) >= 4.5);
         assert!(theme::contrast_ratio(0xFFFFFF, 0xC42B1C) >= 4.5);
+    }
+
+    #[test]
+    fn empty_state_spec_covers_all_variants_and_solid_fill() {
+        assert_eq!(empty_state_spec(Variant::Current, EdgeStyle::PureWash), (false, 28., 0xFF));
+        assert_eq!(empty_state_spec(Variant::A, EdgeStyle::PureWash), (true, 28., 0x55));
+        assert_eq!(empty_state_spec(Variant::A, EdgeStyle::SolidFill), (false, 28., 0x55));
+        assert_eq!(empty_state_spec(Variant::B, EdgeStyle::PureWash), (false, 20., 0xFF));
+        assert_eq!(empty_state_spec(Variant::C, EdgeStyle::PureWash), (false, 24., 0xFF));
+        assert_eq!(empty_state_spec(Variant::D, EdgeStyle::PureWash), (true, 28., 0x66));
+        assert_eq!(empty_state_spec(Variant::D, EdgeStyle::SolidFill), (false, 28., 0x66));
     }
 }
