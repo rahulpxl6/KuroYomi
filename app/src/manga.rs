@@ -486,8 +486,19 @@ impl MangaView {
                         this.desc_blocks = this.manga["description"].as_str().filter(|t| !t.trim().is_empty()).map(crate::rich::parse).unwrap_or_default();
                         let fresh = v["chapters"].as_array().cloned().unwrap_or_default();
                         let (src_id, cur_url) = (this.source.id.clone(), this.url().to_string());
-                        if this.store.update(cx, |s, cx| s.follow_rename(&src_id, &cur_url, v["siteUrl"].as_str(), &fresh, cx)) {
-                            this.manga["siteUrl"] = v["siteUrl"].clone();
+                        let saved_site = this.store.update(cx, |s, cx| {
+                            s.follow_rename(&src_id, &cur_url, v["siteUrl"].as_str(), &fresh, cx);
+                            s.get(&src_id, &cur_url).and_then(|entry| entry.site_url().map(str::to_string))
+                        });
+                        if let Some(obj) = this.manga.as_object_mut() {
+                            match saved_site {
+                                Some(site) => {
+                                    obj.insert("siteUrl".into(), site.into());
+                                }
+                                None => {
+                                    obj.remove("siteUrl");
+                                }
+                            }
                         }
                         this.chapters = Arc::new(crate::store::Store::merge_refreshed_chapters(&this.source.id, &this.chapters, fresh));
                         this.groups = scanlator_counts(&this.chapters);

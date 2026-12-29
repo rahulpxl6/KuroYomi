@@ -1192,16 +1192,15 @@ pub fn with_found_id(saved: &Value, found: &Value) -> Option<Value> {
     Some(manga)
 }
 
-/// Finds a series by its exact saved URL (preferring library/history entries) or by its recorded `siteUrl`.
+/// Finds a series by its exact saved URL (preferring library over history entries) or by its recorded `siteUrl`.
 pub(crate) fn find_series_arc(series: &[Arc<Series>], source: &str, url: &str) -> Option<usize> {
-    let exact = series.iter().position(|s| s.source == source && s.url() == url);
-    if exact.is_some_and(|ix| series[ix].in_library || series[ix].progress.is_some()) {
-        return exact;
-    }
+    let rank = |s: &Series| if s.in_library { 2u8 } else if s.progress.is_some() { 1 } else { 0 };
     series
         .iter()
-        .position(|s| s.source == source && s.site_url() == Some(url))
-        .or(exact)
+        .enumerate()
+        .filter(|(_, s)| s.source == source && (s.url() == url || s.site_url() == Some(url)))
+        .max_by_key(|(ix, s)| (rank(s), s.url() == url, std::cmp::Reverse(*ix)))
+        .map(|(ix, _)| ix)
 }
 
 fn ch_url(c: &Value) -> &str {
@@ -1237,7 +1236,7 @@ pub(crate) fn same_chapters(old: &[Value], new: &[Value]) -> bool {
     known.len() >= 3 && found * 10 >= known.len() * 9
 }
 
-fn moved_chapters(s: &Series, new: &[Value]) -> std::collections::HashMap<String, String> {
+pub(crate) fn moved_chapters(s: &Series, new: &[Value]) -> std::collections::HashMap<String, String> {
     const MONTH: i64 = 31 * 24 * 3600 * 1000;
     let listed: std::collections::HashSet<&str> = new.iter().map(ch_url).collect();
     let mut tails: std::collections::HashMap<&str, Vec<&str>> = Default::default();
@@ -1248,7 +1247,13 @@ fn moved_chapters(s: &Series, new: &[Value]) -> std::collections::HashMap<String
             releases.entry(r).or_default().push((c["dateUpload"].as_i64().unwrap_or(0), ch_url(c)));
         }
     }
-    let saved: std::collections::HashMap<&str, &Value> = s.chapters.iter().map(|c| (ch_url(c), c)).collect();
+    let is_primary = |c: &Value| c["_sourceId"].as_str().is_none_or(|x| x.is_empty() || x == s.source.as_str());
+    let saved: std::collections::HashMap<&str, &Value> = s
+        .chapters
+        .iter()
+        .filter(|c| is_primary(c))
+        .map(|c| (ch_url(c), c))
+        .collect();
     let used = s
         .marks
         .keys()
@@ -1282,7 +1287,7 @@ fn moved_chapters(s: &Series, new: &[Value]) -> std::collections::HashMap<String
     .collect()
 }
 
-fn move_chapters(s: &mut Series, new: &[Value]) {
+pub(crate) fn move_chapters(s: &mut Series, new: &[Value]) {
     let moved = moved_chapters(s, new);
     if moved.is_empty() {
         return;
@@ -1303,9 +1308,13 @@ fn move_chapters(s: &mut Series, new: &[Value]) {
     {
         p.chapter_url = to.clone();
     }
-    if s.chapters.iter().any(|c| moved.contains_key(ch_url(c))) {
+    let primary_src = s.source.clone();
+    let is_primary = |c: &Value| c["_sourceId"].as_str().is_none_or(|x| x.is_empty() || x == primary_src.as_str());
+    if s.chapters.iter().any(|c| is_primary(c) && moved.contains_key(ch_url(c))) {
         for c in Arc::make_mut(&mut s.chapters) {
-            if let Some(to) = moved.get(ch_url(c)) {
+            if is_primary(c)
+                && let Some(to) = moved.get(ch_url(c))
+            {
                 c["url"] = to.clone().into();
             }
         }

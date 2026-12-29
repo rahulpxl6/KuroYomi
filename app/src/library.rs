@@ -284,7 +284,7 @@ impl UpdatesView {
 
     fn key(self) -> &'static str {
         match self {
-            UpdatesView::Compact => "",
+            UpdatesView::Compact => "compact",
             UpdatesView::Cards => "cards",
             UpdatesView::Grouped => "grouped",
             UpdatesView::Panorama => "panorama",
@@ -550,10 +550,12 @@ pub struct Library {
     updates_filter: UpdatesFilter,
     updates_view: UpdatesView,
     updates_view_switch: Segmented,
+    updates_cols: usize,
     drop_w: f32,
     checking: Option<(usize, usize)>,
     cancel_update: Arc<std::sync::atomic::AtomicBool>,
     update_menu_open: bool,
+    update_menu_closed: Option<Instant>,
     locked: bool,
     launch_checked: bool,
     last_auto_attempt: Option<Instant>,
@@ -1056,10 +1058,12 @@ impl Library {
             updates_filter: UpdatesFilter::All,
             updates_view,
             updates_view_switch: Segmented::new(&["Compact", "Cards", "Grouped", "Panorama"], updates_view.index()),
+            updates_cols: 1,
             drop_w: 0.,
             checking: None,
             cancel_update: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             update_menu_open: false,
+            update_menu_closed: None,
             locked: false,
             launch_checked: false,
             last_auto_attempt: None,
@@ -1588,6 +1592,7 @@ impl Library {
         if self.updates_page && !on {
             self.updates_limit = UPDATES;
         }
+        self.preserve_updates_scroll = false;
         self.updates_page = on;
     }
 
@@ -1711,6 +1716,7 @@ impl Library {
                 }))
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                     this.update_menu_open = false;
+                    this.update_menu_closed = Some(Instant::now());
                     cx.notify();
                 }))
         });
@@ -1737,8 +1743,9 @@ impl Library {
                                 .text_color(rgb(if open { theme::accent_text() } else { theme::muted() })),
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
+                            let just_closed = this.update_menu_closed.is_some_and(|t| t.elapsed() < Duration::from_millis(300));
                             this.skipped_open = false;
-                            this.update_menu_open = !this.update_menu_open;
+                            this.update_menu_open = !this.update_menu_open && !just_closed;
                             cx.notify();
                         })),
                 )
@@ -1889,6 +1896,7 @@ impl Library {
         let last_notify = Arc::new(std::sync::Mutex::new(Instant::now()));
         let checked = Arc::new(std::sync::Mutex::new(Vec::new()));
         let workers = queues.lock().unwrap_or_else(|e| e.into_inner()).len().clamp(1, 4);
+        let is_retry = retry.is_some();
         cx.spawn(async move |this, cx| {
             let mut tasks = Vec::with_capacity(workers);
             for _ in 0..workers {
@@ -1919,9 +1927,11 @@ impl Library {
                                 let _ = this.update(&mut cx, |this, _| this.checking = Some((done, total)));
                                 continue;
                             }
-                            let skipped_now = {
+                            let skipped_now = if full || is_retry {
                                 let mut f = failing_all.lock().unwrap_or_else(|e| e.into_inner());
                                 Failing::skips(&mut f, &source.id, &url)
+                            } else {
+                                false
                             };
                             if skipped_now {
                                 let done = done_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
@@ -1979,7 +1989,7 @@ impl Library {
                                 Err("Source unavailable. Install its extension or migrate this series.".into())
                             };
                             let cancelled_now = cancel_flag.load(std::sync::atomic::Ordering::Relaxed);
-                            if !cancelled_now {
+                            if !cancelled_now && source.installed {
                                 let mut f = failing_all.lock().unwrap_or_else(|e| e.into_inner());
                                 Failing::note(&mut f, &source.id, &source.name, &url, result.as_ref().err().map(String::as_str));
                             }
@@ -2123,8 +2133,8 @@ impl Library {
                 failing.retain(|f| f.run >= TRIES);
                 match &retry {
                     Some(r) => {
-                        this.skipped.retain(|f| f.id != r.id);
                         if !cancelled && reached {
+                            this.skipped.retain(|f| f.id != r.id);
                             this.skipped.extend(failing);
                         }
                     }
@@ -2998,6 +3008,7 @@ impl Library {
                                     this.updates_view_switch.pick(*i);
                                     let v = [UpdatesView::Compact, UpdatesView::Cards, UpdatesView::Grouped, UpdatesView::Panorama][*i];
                                     this.updates_view = v;
+                                    this.preserve_updates_scroll = false;
                                     this.relayout = true;
                                     this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.updates_view = v.key().into()));
                                     cx.notify();
@@ -3018,6 +3029,7 @@ impl Library {
                                         ].into_iter().map(|(f, label)| {
                                             crate::ui::filter_chip(SharedString::from(format!("upd-f-{label}")), label, self.updates_filter == f).on_click(cx.listener(move |this, _, _, cx| {
                                                 this.updates_filter = f;
+                                                this.preserve_updates_scroll = false;
                                                 this.relayout = true;
                                                 cx.notify();
                                             }))
@@ -3246,7 +3258,7 @@ impl Library {
             Some(Item::Drops(indices)) => {
                 let w = self.drop_w;
                 let pano = self.updates_view == UpdatesView::Panorama;
-                let row_h = if pano { (w * 0.56).clamp(130., 210.) + 56. } else { 158. };
+                let row_h = if pano { (w * 0.56).clamp(130., 210.) + 56. } else { 164. };
                 let cards: Vec<AnyElement> = indices
                     .into_iter()
                     .map(|i| {
@@ -4579,7 +4591,12 @@ impl Library {
                 }
             }
         }
-        if pending.is_empty() { return }
+        if pending.is_empty() {
+            if full_rescan {
+                self.on_disk.clear();
+            }
+            return;
+        }
         self.disk_scan = Some(cx.spawn(async move |this, cx| {
             let entries = cx.background_executor().spawn(async move {
                 pending.into_iter().map(|(key, source)| {
@@ -5069,7 +5086,7 @@ impl Library {
         } else {
             div().into_any_element()
         };
-        let row_h = if dense { r.row_height_px.max(30.) } else { 48. };
+        let row_h = if dense { r.row_height_px.max(34.) } else { 48. };
         div()
             .w_full()
             .px(u(PAD))
@@ -5164,7 +5181,7 @@ impl Library {
             crate::ui::RowRail::None
         };
         let dl_label = if total > 1 { "DL all" } else { "DL" };
-        let row_h = if dense { r.row_height_px.max(40.) } else { 62. };
+        let row_h = if dense { r.row_height_px.max(36.) } else { 62. };
         div()
             .w_full()
             .px(u(PAD))
@@ -5187,13 +5204,19 @@ impl Library {
                 )
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(si, ev.position, cx)))
                     .when(!dense, |d| d.child(div().flex_none().child(cover(image, "", 36., 50., 0))))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().font_weight(FontWeight::SEMIBOLD).text_size(u(if dense { 13. } else { 14. })).truncate().child(title))
-                            .child(div().text_size(u(if dense { 11.5 } else { 12.5 })).text_color(rgb(theme::muted())).truncate().child(sub)),
-                    )
+                    .when(dense, |d| {
+                        d.child(div().w(u(200.)).flex_none().truncate().text_size(u(12.5)).font_weight(FontWeight::SEMIBOLD).child(title.clone()))
+                            .child(div().flex_1().min_w_0().truncate().text_size(u(12.)).text_color(rgb(theme::muted())).child(sub.clone()))
+                    })
+                    .when(!dense, |d| {
+                        d.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(div().font_weight(FontWeight::SEMIBOLD).text_size(u(14.)).truncate().child(title))
+                                .child(div().text_size(u(12.5)).text_color(rgb(theme::muted())).truncate().child(sub)),
+                        )
+                    })
                     .when(total > 1, |d| {
                         let pill_txt = if expanded {
                             "Hide".to_string()
@@ -5383,6 +5406,7 @@ impl Library {
         crate::ui::apply_overlay_rim_stateful(
             div()
                 .id(("pdrop", i))
+                .h_full()
                 .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(si, ev.position, cx)))
                 .flex()
                 .flex_col()
@@ -6265,13 +6289,17 @@ impl Render for Library {
                     }
                 }
                 updates_tall_hint = if use_dense {
-                    crate::design::resolved().row_height_px.max(40.)
+                    crate::design::resolved().row_height_px.max(36.)
                 } else {
                     62.
                 };
             } else {
                 let avail = self.width / crate::zoom() - 2. * PAD;
                 let cols = ((avail + 12.) / 380.).floor().clamp(1., 3.) as usize;
+                if width_changed && cols != self.updates_cols {
+                    self.settle = SCROLL_SETTLE;
+                }
+                self.updates_cols = cols;
                 self.drop_w = ((avail - 12. * (cols - 1) as f32) / cols as f32).max(200.);
                 if use_day_headers {
                     let mut pos = 0;
@@ -6293,7 +6321,7 @@ impl Render for Library {
                 updates_tall_hint = if self.updates_view == UpdatesView::Panorama {
                     (self.drop_w * 0.56).clamp(130., 210.) + 68.
                 } else {
-                    170.
+                    176.
                 };
             }
             if self.updates_total_available > self.updates_limit {
@@ -6633,23 +6661,26 @@ impl Render for Library {
         let top_strip = crate::ui::is_bulk_dock_top_strip(&crate::design::resolved());
         let bulk_el = (!self.updates_page).then(|| self.bulk_bar(cx)).flatten();
         let (top_bulk, bot_bulk) = if top_strip { (bulk_el, None) } else { (None, bulk_el) };
-        let top_ix = self.list.logical_scroll_top().item_ix;
+        let top = self.list.logical_scroll_top();
+        let top_ix = top.item_ix;
         if top_ix > 0 && (self.skipped_open || self.update_menu_open) {
             self.skipped_open = false;
             self.update_menu_open = false;
         }
         let sticky_day = if self.updates_page && use_day_headers {
             if top_ix > 0 && !matches!(self.items.get(top_ix), Some(Item::LoadMoreUpdates(_))) {
-                (0..top_ix.min(self.items.len()))
-                    .rev()
-                    .find_map(|ix| match self.items.get(ix) {
-                        Some(Item::Day(di)) => {
-                            let d = self.drops.get(*di)?;
-                            let (sn, total_n, unread_n) = self.day_stats.get(&d.day).copied().unwrap_or((1, d.chapters.len(), d.chapters.len()));
-                            Some(self.updates_day_header(d.at, sn, total_n, unread_n, true))
-                        }
+                let day_idx = match self.items.get(top_ix) {
+                    Some(Item::Day(di)) => (top.offset_in_item < px(-2.)).then_some(*di),
+                    _ => (0..top_ix.min(self.items.len())).rev().find_map(|ix| match self.items.get(ix) {
+                        Some(Item::Day(di)) => Some(*di),
                         _ => None,
-                    })
+                    }),
+                };
+                day_idx.and_then(|di| {
+                    let d = self.drops.get(di)?;
+                    let (sn, total_n, unread_n) = self.day_stats.get(&d.day).copied().unwrap_or((1, d.chapters.len(), d.chapters.len()));
+                    Some(self.updates_day_header(d.at, sn, total_n, unread_n, true))
+                })
             } else {
                 None
             }
@@ -6928,6 +6959,14 @@ mod tests {
         assert!(is_transient_rate_error("Service Unavailable"));
         assert!(!is_transient_rate_error("Failed to fetch https://example.com/manga/429123"));
         assert!(!is_transient_rate_error("Corrupt payload: 5030 bytes"));
+    }
+
+    #[test]
+    fn updates_view_round_trips_all_variants() {
+        assert_eq!(UpdatesView::from_key(""), UpdatesView::Grouped);
+        for v in [UpdatesView::Compact, UpdatesView::Cards, UpdatesView::Grouped, UpdatesView::Panorama] {
+            assert_eq!(UpdatesView::from_key(v.key()), v, "round-trip failed for {v:?}");
+        }
     }
 
     #[test]

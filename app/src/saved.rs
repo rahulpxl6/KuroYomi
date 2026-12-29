@@ -153,6 +153,7 @@ impl Saved {
 
     fn delete_read(&mut self, cx: &mut Context<Self>) {
         let store = self.store.read(cx);
+        let reg = self.registry.read(cx);
         let to_del: Vec<(Source, String, Value)> = self
             .rows
             .iter()
@@ -212,7 +213,7 @@ impl Saved {
                         }
                         true
                     })
-                    .map(|(ch, _)| (row.source.for_chapter(ch), title.clone(), ch.clone()))
+                    .map(|(ch, _)| (reg.source_for_chapter(&row.source, ch), title.clone(), ch.clone()))
                     .collect::<Vec<_>>();
                 let _ = s_url;
                 Some(to_keep)

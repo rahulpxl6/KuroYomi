@@ -71,7 +71,7 @@ fn partial_live_note(family: Family) -> Option<&'static str> {
     match family {
         Family::Sidebar => Some("Changes active item style, soft counter badge in Auto mode, and row height. Collapsed rail width stays slim for now."),
         Family::Cards => Some("All card styles (including Overlay Title scrim) are live on Library. History and Saved currently switch framed/unframed."),
-        Family::Updates => Some("Controls sticky day headers, dense strip layout, and grouping across Updates views. Cards and Panorama toggle day headers."),
+        Family::Updates => Some("A and D show sticky day headers. C switches Compact and Grouped to single-line dense rows."),
         Family::SeriesPanel => Some("Changes side-rail resize and expand behavior. Text-first compact mode arrives later."),
         Family::Rows => Some("Turns the left status edge on or off. Individual row cards arrive later."),
         Family::Stats => Some("Switches KPI layout between boxed, divider, and compact pill strip."),
@@ -175,11 +175,11 @@ fn variant_meta(family: Family, variant: Variant) -> (&'static str, &'static str
         (Family::Cards, Variant::D) => ("Framed + Badges", "Soft card frame with corner badges and progress bar."),
 
         // 11 Updates
-        (Family::Updates, Variant::Current) => ("Flat Rows", "Simple rows without day headings."),
+        (Family::Updates, Variant::Current) => ("Clean Rows", "No day headings across Updates views."),
         (Family::Updates, Variant::A) => ("Day Headers", "Sticky TODAY / YESTERDAY headers above rows and card grids."),
-        (Family::Updates, Variant::B) => ("Grouped Series", "Expandable +N new series accordions without day headers."),
-        (Family::Updates, Variant::C) => ("Dense Strip", "Ultra-compact single-line rows for large lists."),
-        (Family::Updates, Variant::D) => ("Grouped + Actions", "Sticky day headers, expandable +N new accordions, and inline Read/DL/Saved actions."),
+        (Family::Updates, Variant::B) => ("No Headers (Alt)", "Same clean layout without day headers (pick Grouped tab for accordions)."),
+        (Family::Updates, Variant::C) => ("Dense Strip", "Ultra-compact single-line rows in Compact and Grouped views."),
+        (Family::Updates, Variant::D) => ("Headers + Actions", "Sticky day headers with inline Read/DL/Saved actions (pair with Grouped tab for +N new accordions)."),
 
         // 12 Series Panel
         (Family::SeriesPanel, Variant::Current) => ("Fixed Side Rail", "Classic side panel without resize or expand controls."),
@@ -1302,12 +1302,10 @@ fn render_family_preview(
                             .flex()
                             .items_center()
                             .gap(u(3.))
-                            .when(matches!(variant, Variant::B | Variant::D), |d| {
+                            .when(matches!(variant, Variant::A | Variant::D), |d| {
                                 d.child(mini_pill("+3 new", pal.wash, pal.accent_text, r.inline_count_pill_radius))
                             })
-                            .when(matches!(variant, Variant::A | Variant::D), |d| {
-                                d.child(mini_pill("DL", pal.surface, pal.body, r.radii.btn))
-                            }),
+                            .child(mini_pill("DL", pal.surface, pal.body, r.radii.btn)),
                     ),
             ),
         Family::SeriesPanel => preview_box_rim(

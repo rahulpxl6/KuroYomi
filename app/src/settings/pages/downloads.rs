@@ -32,7 +32,11 @@ impl Settings {
         );
         let auto_cats_row = {
             let store_r = self.store.read(cx);
-            let library = store_r.library();
+            let library: Vec<_> = store_r
+                .library()
+                .into_iter()
+                .filter(|s| s.source != crate::local::SOURCE_ID)
+                .collect();
             let chosen_n = library.iter().filter(|s| prefs.downloads(s)).count();
             let always_n = library.iter().filter(|s| s.auto_download == Some(true)).count();
             let never_n = library.iter().filter(|s| s.auto_download == Some(false)).count();

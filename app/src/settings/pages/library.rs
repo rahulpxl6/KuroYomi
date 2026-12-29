@@ -432,7 +432,7 @@ impl Settings {
             let library = store_r.library();
             let mut sources: Vec<(String, String, usize)> = Vec::new();
             for s in &library {
-                if store_r.hides(crate::store::Area::Sources, &s.source) {
+                if s.source == crate::local::SOURCE_ID || store_r.hides(crate::store::Area::Sources, &s.source) {
                     continue;
                 }
                 match sources.iter_mut().find(|(id, ..)| *id == s.source) {
@@ -441,7 +441,10 @@ impl Settings {
                 }
             }
             for sid in &prefs.paused_sources {
-                if !store_r.hides(crate::store::Area::Sources, sid) && !sources.iter().any(|(id, ..)| id == sid) {
+                if sid != crate::local::SOURCE_ID
+                    && !store_r.hides(crate::store::Area::Sources, sid)
+                    && !sources.iter().any(|(id, ..)| id == sid)
+                {
                     sources.push((sid.clone(), sid.clone(), 0));
                 }
             }
@@ -467,14 +470,15 @@ impl Settings {
                         .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| crate::store::flip(&mut p.paused_categories, id))))
                 })
                 .collect();
-            let out_n = library.iter().filter(|s| prefs.pauses(s)).count();
-            let checked_n = library.len().saturating_sub(out_n);
-            let note = if library.is_empty() {
+            let remote_n = library.iter().filter(|s| s.source != crate::local::SOURCE_ID).count();
+            let out_n = library.iter().filter(|s| s.source != crate::local::SOURCE_ID && prefs.pauses(s)).count();
+            let checked_n = remote_n.saturating_sub(out_n);
+            let note = if remote_n == 0 {
                 "Paused sources and categories are skipped during automatic, full-library, category, and bulk checks.".to_string()
             } else if out_n == 0 {
-                format!("All {} series are included in checks. Click a source or category to pause it.", library.len())
+                format!("All {remote_n} series are included in checks. Click a source or category to pause it.")
             } else {
-                format!("{checked_n} of {} series checked, {out_n} paused.", library.len())
+                format!("{checked_n} of {remote_n} series checked, {out_n} paused.")
             };
             div()
                 .w_full()

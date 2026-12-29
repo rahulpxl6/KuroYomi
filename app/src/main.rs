@@ -370,6 +370,9 @@ fn readable(e: &str) -> String {
     if line.contains("HTTP error 429") {
         return RATE_LIMITED.into();
     }
+    if line.contains("HTTP error 503") {
+        return "HTTP error 503".into();
+    }
     // The host joins every cause with arrows, and the first says enough.
     let line = line.split(" <- ").next().unwrap_or(line);
     match line.split_once(": ") {
@@ -2502,7 +2505,11 @@ impl Root {
                     &d_spec,
                 ))
             })
-            .when_some(self.library.read(cx).checking(), |d, (done, total)| {
+            .when_some(
+                (!self.locked && self.reader.is_none() && !matches!(self.tab, Tab::Library | Tab::Updates))
+                    .then(|| self.library.read(cx).checking())
+                    .flatten(),
+                |d, (done, total)| {
                 let pct = if total > 0 { (done as f32 / total as f32).clamp(0., 1.) } else { 0. };
                 let d_spec = design::resolved();
                 d.child(ui::apply_overlay_rim_stateful(

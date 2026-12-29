@@ -249,7 +249,7 @@ pub struct Prefs {
     /// Vertical auto-scroll speed in px/s (0 = 65).
     #[serde(default)]
     pub auto_scroll_speed: u32,
-    /// Updates tab layout: "" = compact rows, "cards", or "grouped".
+    /// Updates tab layout: "compact", "cards", "grouped" (default / ""), or "panorama".
     #[serde(default)]
     pub updates_view: String,
     #[serde(default)]

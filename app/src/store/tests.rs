@@ -1739,6 +1739,29 @@ fn follow_rename_clears_unsynced_ghost_and_skips_merged_keys() {
 }
 
 #[test]
+fn moved_chapters_leaves_secondary_merged_chapters_untouched() {
+    let mut s = Series::new("p1".into(), "Primary".into(), json!({ "url": "/s", "title": "S" }));
+    s.chapters = Arc::new(vec![
+        json!({ "url": "old/ch-1", "chapterNumber": 1.0, "scanlator": "G", "dateUpload": 100 }),
+        json!({ "url": "sec/ch-1", "_sourceId": "s2", "chapterNumber": 1.0, "scanlator": "G", "dateUpload": 100 }),
+    ]);
+    let new = vec![json!({ "url": "new/ch-1", "chapterNumber": 1.0, "scanlator": "G", "dateUpload": 100 })];
+    move_chapters(&mut s, &new);
+    assert_eq!(s.chapters[0]["url"].as_str(), Some("new/ch-1"));
+    assert_eq!(s.chapters[1]["url"].as_str(), Some("sec/ch-1"));
+}
+
+#[test]
+fn find_series_arc_prefers_in_library_over_history_site_url() {
+    let mut hist = Series::new("1".into(), "S".into(), json!({ "url": "/old", "siteUrl": "/same" }));
+    hist.progress = Some(Progress { chapter_url: "/c1".into(), chapter_name: "".into(), page: 1, pages: 10, at: 5 });
+    let mut lib = Series::new("1".into(), "S".into(), json!({ "url": "/live", "siteUrl": "/same" }));
+    lib.in_library = true;
+    let series = vec![Arc::new(hist), Arc::new(lib)];
+    assert_eq!(find_series_arc(&series, "1", "/same"), Some(1));
+}
+
+#[test]
 fn category_undo_restores_paused_and_auto_download_flags() {
     let dir = std::env::temp_dir().join(format!("kuro-cat-undo-61e-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

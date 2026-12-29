@@ -144,12 +144,12 @@ impl StoreIndex {
             }
             if let Some(site) = s.site_url() {
                 let skey = (s.source.clone(), site.to_string());
-                let is_live = s.in_library || s.progress.is_some();
+                let rank = |entry: &Series| if entry.in_library { 2u8 } else if entry.progress.is_some() { 1 } else { 0 };
                 match by_site_key.get(&skey).copied() {
                     None => {
                         by_site_key.insert(skey, i);
                     }
-                    Some(prev) if is_live && !(series[prev].in_library || series[prev].progress.is_some()) => {
+                    Some(prev) if rank(s) > rank(&series[prev]) => {
                         by_site_key.insert(skey, i);
                     }
                     _ => {}
@@ -854,19 +854,17 @@ impl Store {
             let idx = self.ensure_indices();
             (idx.by_key.get(&key).copied(), idx.by_site_key.get(&key).copied())
         };
-        let is_live = |ix: usize| {
-            self.data
-                .series
-                .get(ix)
-                .is_some_and(|s| s.in_library || s.progress.is_some())
+        let rank = |ix: usize| {
+            self.data.series.get(ix).map_or(0u8, |s| {
+                if s.in_library { 2 } else if s.progress.is_some() { 1 } else { 0 }
+            })
         };
-        if exact.is_some_and(is_live) {
-            return exact;
+        match (exact, by_site) {
+            (Some(e), Some(b)) => Some(if rank(b) > rank(e) { b } else { e }),
+            (Some(e), None) => Some(e),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
         }
-        if by_site.is_some_and(is_live) {
-            return by_site;
-        }
-        exact.or(by_site)
     }
 
     pub(crate) fn db_key_at(&self, ix: usize) -> String {
@@ -1155,8 +1153,33 @@ impl Store {
         if site.is_none() && self.get(source, url).is_none_or(|s| s.site_url().is_none()) {
             return false;
         }
+        self.ensure_chapters(source, url);
         if let Some(site_url) = site.filter(|s| !s.is_empty() && *s != url) {
             self.ensure_chapters(source, site_url);
+        }
+        // Short-circuit read-only no-ops so `apply_series_edit` doesn't dirty the full DB.
+        let needs_edit = {
+            let Some(ix) = self.data.series.iter().position(|s| s.source == source && s.url() == url) else {
+                return false;
+            };
+            let s = &self.data.series[ix];
+            match site.filter(|site| !site.is_empty() && *site != url && same_chapters(&s.chapters, chapters)) {
+                None => s.site_url().is_some(),
+                Some(valid_site) => {
+                    s.site_url() != Some(valid_site)
+                        || !moved_chapters(s, chapters).is_empty()
+                        || self.data.series.iter().enumerate().any(|(o, cand)| {
+                            o != ix
+                                && cand.source == source
+                                && cand.url() == valid_site
+                                && (cand.in_library || cand.progress.is_some())
+                                && same_chapters(&cand.chapters, chapters)
+                        })
+                }
+            }
+        };
+        if !needs_edit {
+            return false;
         }
         let changed = self.apply_series_edit(|series| follow_rename_slice(series, source, url, site, chapters));
         if changed {

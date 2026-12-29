@@ -403,6 +403,9 @@ impl Library {
     }
     pub(super) fn upcoming(&self, cx: &mut Context<Self>) -> AnyElement {
         crate::ui::action_button("upcoming", "Upcoming", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+            this.skipped_open = false;
+            this.update_menu_open = false;
+            this.errors.open = false;
             this.panels.calendar = true;
             this.panels.month = month_start(crate::manga::local_day(now_ms()));
             this.panels.day = None;
