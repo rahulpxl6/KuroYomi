@@ -1556,7 +1556,10 @@ impl Root {
         self.browse_sub = BrowseSub::Sources;
         self.browse_in_source = true;
         self.browse_tabs.pick(0);
-        self.sources_view.update(cx, |s, cx| s.set_migrate_mode(false, cx));
+        self.sources_view.update(cx, |s, cx| {
+            let _ = s.close_overlay(cx);
+            s.set_migrate_mode(false, cx);
+        });
         self.browse.update(cx, |b, cx| b.search_for(id, query, cx));
     }
 
@@ -1597,6 +1600,16 @@ impl Root {
             settings.update(cx, |s, cx| {
                 s.flush_pending_inputs(cx);
                 s.close_overlay(cx);
+            });
+        }
+        if effective != Tab::Browse || !self.browse_in_source {
+            self.browse.update(cx, |b, cx| {
+                let _ = b.close_overlay(cx);
+            });
+        }
+        if effective != Tab::Search {
+            self.global.update(cx, |g, cx| {
+                let _ = g.close_overlay(cx);
             });
         }
         self.tab = effective;
@@ -2041,6 +2054,9 @@ impl Root {
                         .items_center()
                         .child(
                             ui::action_button("back-to-sources", "← Sources", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                                this.browse.update(cx, |b, cx| {
+                                    let _ = b.close_overlay(cx);
+                                });
                                 this.browse_in_source = false;
                                 cx.notify();
                             })),
@@ -2447,13 +2463,13 @@ impl Root {
                 if ev.keystroke.key != "escape" {
                     return;
                 }
-                if this.shortcuts_open {
+                if let Some(es) = this.ext_settings.as_ref().map(|(v, _)| v.clone()) {
+                    cx.stop_propagation();
+                    es.update(cx, |v, cx| v.close_with_flush(cx));
+                } else if this.shortcuts_open {
                     cx.stop_propagation();
                     this.shortcuts_open = false;
                     cx.notify();
-                } else if let Some(es) = this.ext_settings.as_ref().map(|(v, _)| v.clone()) {
-                    cx.stop_propagation();
-                    es.update(cx, |v, cx| v.close_with_flush(cx));
                 } else if this.menu.read(cx).is_open() {
                     cx.stop_propagation();
                     this.menu.update(cx, |m, cx| m.close(cx));
@@ -2468,7 +2484,7 @@ impl Root {
                 } else if (matches!(this.tab, Tab::Library | Tab::Updates) && this.library.update(cx, |l, cx| l.close_errors(cx)))
                     || (matches!(this.tab, Tab::Browse) && !this.browse_in_source && matches!(this.browse_sub, BrowseSub::Sources | BrowseSub::Migrate) && this.sources_view.update(cx, |s, cx| s.close_overlay(cx)))
                     || (matches!(this.tab, Tab::Browse) && this.browse_in_source && this.browse.update(cx, |b, cx| b.close_overlay(cx)))
-                    || (matches!(this.tab, Tab::Extensions) && this.catalog.as_ref().is_some_and(|c| c.update(cx, |c, cx| c.close_overlay(cx))))
+                    || (matches!(this.tab, Tab::Browse) && !this.browse_in_source && this.browse_sub == BrowseSub::Extensions && this.catalog.as_ref().is_some_and(|c| c.update(cx, |c, cx| c.close_overlay(cx))))
                     || (matches!(this.tab, Tab::Search) && this.global.update(cx, |g, cx| g.close_overlay(cx)))
                     || (matches!(this.tab, Tab::Settings) && this.settings.as_ref().is_some_and(|s| s.update(cx, |s, cx| s.close_overlay(cx))))
                 {

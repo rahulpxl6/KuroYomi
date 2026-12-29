@@ -734,6 +734,10 @@ impl TextInput {
         }
     }
 
+    pub fn is_focused(&self, window: &Window) -> bool {
+        self.focus.is_focused(window)
+    }
+
     pub fn is_composing(&self) -> bool {
         valid_range(&self.text, &self.marked_range).is_some()
     }

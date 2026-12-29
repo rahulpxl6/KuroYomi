@@ -101,8 +101,9 @@ impl LibraryOptions {
     }
 
     /// Trims, strips control/bidi/zero-width format chars, and clamps source category names to 64 chars.
-    pub(crate) fn clean_source_cat_name(raw: &str) -> Option<String> {
-        let cleaned: String = raw
+    /// Returns `(cleaned, was_truncated)` after stripping format/control chars.
+    pub(crate) fn clean_source_cat_name_checked(raw: &str) -> Option<(String, bool)> {
+        let stripped: String = raw
             .trim()
             .chars()
             .filter(|c| {
@@ -115,10 +116,16 @@ impl LibraryOptions {
                             | '\u{FEFF}'
                     )
             })
-            .take(64)
             .collect();
+        let trimmed_stripped = stripped.trim();
+        let truncated = trimmed_stripped.chars().count() > 64;
+        let cleaned: String = trimmed_stripped.chars().take(64).collect();
         let trimmed = cleaned.trim();
-        (!trimmed.is_empty()).then(|| trimmed.to_string())
+        (!trimmed.is_empty()).then(|| (trimmed.to_string(), truncated))
+    }
+
+    pub(crate) fn clean_source_cat_name(raw: &str) -> Option<String> {
+        Self::clean_source_cat_name_checked(raw).map(|(name, _)| name)
     }
 
     /// Returns `(sort_mode, oldest_first, has_series_override)`.

@@ -27,8 +27,10 @@ pub struct ExtSettings {
     load_gen: u64,
     texts: HashMap<String, Entity<TextInput>>,
     last_saved_texts: HashMap<String, String>,
+    confirmed_vals: HashMap<String, Value>,
     write_seq: HashMap<String, u64>,
     next_write_seq: u64,
+    last_enabled_seq: u64,
     saved_key: Option<(String, u64)>,
     saved_seq: u64,
     _saved_task: Option<gpui::Task<()>>,
@@ -51,8 +53,10 @@ impl ExtSettings {
             status: "Loading…".into(),
             texts: HashMap::new(),
             last_saved_texts: HashMap::new(),
+            confirmed_vals: HashMap::new(),
             write_seq: HashMap::new(),
             next_write_seq: 0,
+            last_enabled_seq: 0,
             saved_key: None,
             saved_seq: 0,
             _saved_task: None,
@@ -70,7 +74,9 @@ impl ExtSettings {
         self.prefs.clear();
         self.texts.clear();
         self.last_saved_texts.clear();
+        self.confirmed_vals.clear();
         self.write_seq.clear();
+        self.last_enabled_seq = 0;
         self._subs.clear();
         self.saved_key = None;
         self._saved_task = None;
@@ -138,10 +144,17 @@ impl ExtSettings {
     fn set_prefs(&mut self, list: Vec<Value>, cx: &mut Context<Self>) {
         self.texts.clear();
         self.last_saved_texts.clear();
+        self.confirmed_vals.clear();
         self.write_seq.clear();
+        self.last_enabled_seq = 0;
         self._subs.clear();
         self.saved_key = None;
         self._saved_task = None;
+        for p in &list {
+            if let Some(k) = p["key"].as_str() {
+                self.confirmed_vals.insert(k.to_string(), p["value"].clone());
+            }
+        }
         for p in list.iter().filter(|p| p["type"] == "text") {
             let key = p["key"].as_str().unwrap_or_default().to_string();
             let value = p["value"].as_str().unwrap_or_default().to_string();
@@ -179,8 +192,6 @@ impl ExtSettings {
         self.next_write_seq = self.next_write_seq.wrapping_add(1);
         let wseq = self.next_write_seq;
         self.write_seq.insert(key.clone(), wseq);
-        let prev_val = self.prefs.iter().find(|p| p["key"] == key.as_str()).map(|p| p["value"].clone());
-        let prev_text = self.last_saved_texts.get(&key).cloned();
         let sent_text = value.as_str().map(str::to_string);
         if let Some(p) = self.prefs.iter_mut().find(|p| p["key"] == key.as_str()) {
             p["value"] = value.clone();
@@ -190,7 +201,7 @@ impl ExtSettings {
         }
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = source.call(cx, "setSetting", json!({ "key": key, "value": value })).await;
+            let result = source.call(cx, "setSetting", json!({ "key": key, "value": value.clone() })).await;
             let _ = this.update(cx, |this, cx| {
                 if this.load_gen != generation || this.source().map(|s| s.id) != Some(source_id) {
                     return;
@@ -201,10 +212,11 @@ impl ExtSettings {
                         if !latest_for_key {
                             return;
                         }
-                        if let (Some(prev), Some(p)) = (&prev_val, this.prefs.iter_mut().find(|p| p["key"] == key.as_str())) {
+                        let confirmed = this.confirmed_vals.get(&key).cloned();
+                        if let (Some(prev), Some(p)) = (&confirmed, this.prefs.iter_mut().find(|p| p["key"] == key.as_str())) {
                             p["value"] = prev.clone();
                         }
-                        if let Some(pt) = prev_text {
+                        if let Some(pt) = confirmed.as_ref().and_then(|v| v.as_str()).map(str::to_string) {
                             if let Some(inp) = this.texts.get(&key) {
                                 inp.update(cx, |i, cx| {
                                     if sent_text.as_deref() == Some(i.text.as_str()) {
@@ -221,9 +233,13 @@ impl ExtSettings {
                         this.status = "The extension didn't accept that value.".into();
                     }
                     Ok(reply) => {
-                        apply_enabled(&mut this.prefs, &reply);
                         if !latest_for_key {
                             return;
+                        }
+                        this.confirmed_vals.insert(key.clone(), value);
+                        if wseq >= this.last_enabled_seq {
+                            this.last_enabled_seq = wseq;
+                            apply_enabled(&mut this.prefs, &reply);
                         }
                         this.status = "".into();
                         this.saved_seq = this.saved_seq.wrapping_add(1);
@@ -244,10 +260,11 @@ impl ExtSettings {
                         if !latest_for_key {
                             return;
                         }
-                        if let (Some(prev), Some(p)) = (&prev_val, this.prefs.iter_mut().find(|p| p["key"] == key.as_str())) {
+                        let confirmed = this.confirmed_vals.get(&key).cloned();
+                        if let (Some(prev), Some(p)) = (&confirmed, this.prefs.iter_mut().find(|p| p["key"] == key.as_str())) {
                             p["value"] = prev.clone();
                         }
-                        if let Some(pt) = prev_text {
+                        if let Some(pt) = confirmed.as_ref().and_then(|v| v.as_str()).map(str::to_string) {
                             if let Some(inp) = this.texts.get(&key) {
                                 inp.update(cx, |i, cx| {
                                     if sent_text.as_deref() == Some(i.text.as_str()) {
@@ -304,9 +321,17 @@ impl ExtSettings {
                     .gap(u(6.))
                     .child(ui::action_button_compact(("off", i), "Off", if !on { ui::ButtonTone::AccentText } else { ui::ButtonTone::Secondary }).on_click(cx.listener({
                         let k = k.clone();
-                        move |this, _, _, cx| this.set(&k, json!(false), cx)
+                        move |this, _, _, cx| {
+                            if on {
+                                this.set(&k, json!(false), cx);
+                            }
+                        }
                     })))
-                    .child(ui::action_button_compact(("on", i), "On", if on { ui::ButtonTone::AccentText } else { ui::ButtonTone::Secondary }).on_click(cx.listener(move |this, _, _, cx| this.set(&k, json!(true), cx))))
+                    .child(ui::action_button_compact(("on", i), "On", if on { ui::ButtonTone::AccentText } else { ui::ButtonTone::Secondary }).on_click(cx.listener(move |this, _, _, cx| {
+                        if !on {
+                            this.set(&k, json!(true), cx);
+                        }
+                    })))
                     .into_any_element()
             }
             "list" | "multi" => {
@@ -464,21 +489,29 @@ pub(crate) fn format_android_summary(template: &str, value: Option<&str>) -> Str
                 chars.next();
                 out.push('%');
             }
-            Some('s' | 'S') => {
+            Some(c @ ('s' | 'S')) => {
                 chars.next();
                 if let Some(v) = value {
                     out.push_str(v);
+                } else {
+                    out.push('%');
+                    out.push(c);
                 }
             }
             Some('1') => {
                 let mut look = chars.clone();
                 look.next();
-                if look.next() == Some('$') && matches!(look.next(), Some('s' | 'S')) {
+                if look.next() == Some('$')
+                    && let Some(c @ ('s' | 'S')) = look.next()
+                {
                     chars.next();
                     chars.next();
                     chars.next();
                     if let Some(v) = value {
                         out.push_str(v);
+                    } else {
+                        out.push_str("%1$");
+                        out.push(c);
                     }
                 } else {
                     out.push('%');
@@ -520,5 +553,6 @@ mod tests {
         assert_eq!(format_android_summary("100%% of %s", Some("pages")), "100% of pages");
         assert_eq!(format_android_summary("Literal %%s stays", Some("High")), "Literal %s stays");
         assert_eq!(format_android_summary("Value: %1$s", Some("50%%")), "Value: 50%%");
+        assert_eq!(format_android_summary("Unset: %1$s / %s", None), "Unset: %1$s / %s");
     }
 }

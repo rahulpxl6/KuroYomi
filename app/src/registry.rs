@@ -592,10 +592,17 @@ pub fn lang_label(code: &str) -> String {
 }
 
 /// Consistent language ordering used across Registry, Sources, and Extension Settings:
-/// Multi first, English second, alphabetical by display label, Local last.
-pub fn lang_sort_key(code: &str) -> (bool, bool, bool, String) {
+/// Multi first, English second, alphabetical by display label, Local and Unknown last.
+pub fn lang_sort_key(code: &str) -> (bool, bool, u8, String) {
     let low = code.trim().to_ascii_lowercase();
-    (low != "all", low != "en", low == "local", lang_label(code).to_lowercase())
+    let tail = if low == "local" {
+        1
+    } else if low.is_empty() {
+        2
+    } else {
+        0
+    };
+    (low != "all", low != "en", tail, lang_label(code).to_lowercase())
 }
 
 #[cfg(test)]

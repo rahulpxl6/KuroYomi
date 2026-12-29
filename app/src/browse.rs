@@ -61,6 +61,8 @@ pub struct Browse {
     filters_gen: u64,
     /// Set when a saved preset is applied while `load_filters` is in flight so defaults don't clobber it.
     filters_preset_applied: bool,
+    /// True once `load_filters` received a valid JSON array for the current source (even `[]`).
+    filters_loaded: bool,
     status: SharedString,
     card_w: f32,
     /// The source's filters, their starting values, and the text fields among them.
@@ -83,7 +85,7 @@ impl Browse {
         let listing_switch = Segmented::new(&["Popular", "Latest"], 0);
         let subs = vec![
             cx.subscribe(&search, |this, input, ev: &InputEvent, cx| {
-                if !matches!(ev, InputEvent::Submit) {
+                if !matches!(ev, InputEvent::Submit) || this.filters_open || this.saved_open {
                     return;
                 }
                 this.query = input.read(cx).text.trim().to_string();
@@ -141,6 +143,7 @@ impl Browse {
             generation: 0,
             filters_gen: 0,
             filters_preset_applied: false,
+            filters_loaded: false,
             status: "".into(),
             card_w: CARD_W,
             filters: vec![],
@@ -210,7 +213,7 @@ impl Browse {
                 .sources
                 .iter()
                 .find(|s| s.id == id)
-                .is_none_or(|s| s.supports_latest)
+                .is_some_and(|s| s.supports_latest)
     }
 
     pub fn select(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -224,7 +227,7 @@ impl Browse {
         };
         self.source = next;
         self.remember_source(id, cx);
-        if !same_source || self.filter_defaults.is_empty() {
+        if !same_source || !self.filters_loaded {
             self.load_filters(cx);
         }
         let listing = match self.listing {
@@ -265,6 +268,7 @@ impl Browse {
         self.filters_gen = self.filters_gen.wrapping_add(1);
         let fgen = self.filters_gen;
         self.filters_preset_applied = false;
+        self.filters_loaded = false;
         self.filters.clear();
         self.filter_defaults.clear();
         self.filter_inputs.clear();
@@ -274,6 +278,7 @@ impl Browse {
         self.saved_scroll.set_offset(Default::default());
         let Some(source) = self.source.clone() else { return };
         if source.id == crate::local::SOURCE_ID {
+            self.filters_loaded = true;
             return;
         }
         cx.spawn(async move |this, cx| {
@@ -284,13 +289,16 @@ impl Browse {
                 }
                 match result {
                     Ok(Value::Array(list)) => {
+                        this.filters_loaded = true;
                         this.filter_defaults = list.clone();
                         if !this.filters_preset_applied {
                             this.filter_inputs = filters::text_inputs(&list, cx);
                             this.filters = list;
                         }
                     }
-                    Ok(_) => {}
+                    Ok(_) => {
+                        this.filters_loaded = true;
+                    }
                     Err(e) => tracing::warn!(target: "browse", "filters for {}: {e}", source.name),
                 }
                 cx.notify();
@@ -361,6 +369,7 @@ impl Browse {
     }
 
     fn reset_filters(&mut self, cx: &mut Context<Self>) {
+        self.filters_preset_applied = false;
         self.filters = self.filter_defaults.clone();
         self.filter_inputs = filters::text_inputs(&self.filters, cx);
         cx.notify();
@@ -397,7 +406,7 @@ impl Browse {
                             return;
                         }
                         this.covers = Covers::default();
-                        if this.filter_defaults.is_empty() && src_id != crate::local::SOURCE_ID {
+                        if !this.filters_loaded && !this.filters_preset_applied && src_id != crate::local::SOURCE_ID {
                             this.load_filters(cx);
                         }
                         this.show(this.listing, cx);
@@ -565,6 +574,7 @@ impl Browse {
         });
         ui::series_card_frame(("card", i), &r)
             .group("browse-card")
+            .when(framed, |d| d.hover(|s| s.bg(rgb(theme::hover()))))
             .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                 if let Some(source) = this.source.clone() {
                     crate::menu::show(source, this.mangas[i].clone(), None, ev.position, cx);
@@ -638,8 +648,11 @@ impl Browse {
                     div()
                         .w_full()
                         .px(u(if framed { 2. } else { 0. }))
-                        .when(divider_a, |d| {
+                        .when(divider_a && r.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
                             d.pt(u(6.)).border_t_1().border_color(rgb(theme::rule()))
+                        })
+                        .when(divider_a && r.edge_style == crate::design::EdgeStyle::SolidFill, |d| {
+                            d.pt(u(6.))
                         })
                         .h(u(if divider_a { 44. } else { 36. }))
                         .text_size(u(13.5))
@@ -704,8 +717,14 @@ impl Render for Browse {
             });
             let body = filters::list(&self.filters, &self.filter_inputs, cx);
             ui::drawer_shell("filters-panel", 400.)
-                .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
-                    if ev.keystroke.key == "enter" && !this.filter_inputs.values().any(|i| i.read(cx).is_composing()) {
+                .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
+                    if ev.keystroke.key == "enter"
+                        && !ev.keystroke.modifiers.modified()
+                        && this.filter_inputs.values().any(|i| {
+                            let inp = i.read(cx);
+                            inp.is_focused(window) && !inp.is_composing()
+                        })
+                    {
                         this.apply_filters(cx);
                         cx.stop_propagation();
                     }
@@ -939,6 +958,11 @@ impl Render for Browse {
                         this.filters_open = false;
                         cx.notify();
                     }))
+                    .on_mouse_down(gpui::MouseButton::Right, cx.listener(|this, _, _, cx| {
+                        this.sync_filter_texts(cx);
+                        this.filters_open = false;
+                        cx.notify();
+                    }))
                     .child(panel)
             }))
             .children(self.saved_open.then(|| {
@@ -1042,8 +1066,9 @@ impl Render for Browse {
                                                 this.filters_open = false;
                                                 this.query = pq.clone();
                                                 this.search.update(cx, |i, cx| i.set_text(pq.clone(), cx));
-                                                this.filters_preset_applied = true;
-                                                this.filters = resolve_preset_filters(&pf, &this.filter_defaults);
+                                                let (next_filters, applied_preset) = resolve_preset_filters(&pf, &this.filter_defaults);
+                                                this.filters_preset_applied = applied_preset;
+                                                this.filters = next_filters;
                                                 this.filter_inputs = filters::text_inputs(&this.filters, cx);
                                                 this.show(Listing::Search, cx);
                                             }))
@@ -1063,21 +1088,39 @@ impl Render for Browse {
                         this.saved_open = false;
                         cx.notify();
                     }))
+                    .on_mouse_down(gpui::MouseButton::Right, cx.listener(|this, _, _, cx| {
+                        this.saved_open = false;
+                        cx.notify();
+                    }))
                     .child(panel)
             }))
     }
 }
 
-/// Appends unseen items by URL so shifted or repeating pages never duplicate cards or loop forever.
+/// Appends unseen items by normalized URL so shifted or repeating pages never duplicate cards or loop forever.
+/// Blank-URL entries are kept at most once per title and never count toward `new_unique` pagination progress.
 fn append_unique_mangas(existing: &mut Vec<Value>, incoming: &[Value]) -> usize {
+    fn norm(s: &str) -> &str {
+        s.trim().trim_end_matches('/')
+    }
     let mut seen: std::collections::HashSet<String> = existing
         .iter()
-        .filter_map(|m| m["url"].as_str().filter(|u| !u.is_empty()).map(str::to_string))
+        .filter_map(|m| m["url"].as_str().map(norm).filter(|u| !u.is_empty()).map(str::to_string))
+        .collect();
+    let mut seen_blank: std::collections::HashSet<String> = existing
+        .iter()
+        .filter(|m| m["url"].as_str().map(norm).unwrap_or("").is_empty())
+        .map(|m| m["title"].as_str().unwrap_or("").to_string())
         .collect();
     let mut added = 0usize;
     for item in incoming {
-        let url = item["url"].as_str().unwrap_or("");
-        if url.is_empty() || seen.insert(url.to_string()) {
+        let url = norm(item["url"].as_str().unwrap_or(""));
+        if url.is_empty() {
+            let title = item["title"].as_str().unwrap_or("").to_string();
+            if seen_blank.insert(title) {
+                existing.push(item.clone());
+            }
+        } else if seen.insert(url.to_string()) {
             existing.push(item.clone());
             added += 1;
         }
@@ -1086,11 +1129,11 @@ fn append_unique_mangas(existing: &mut Vec<Value>, incoming: &[Value]) -> usize 
 }
 
 /// Applying an empty preset `[]` clears active filters back to the source's defaults.
-fn resolve_preset_filters(preset_json: &str, defaults: &[Value]) -> Vec<Value> {
+/// Returns `(filters, applied_non_empty_preset)`.
+fn resolve_preset_filters(preset_json: &str, defaults: &[Value]) -> (Vec<Value>, bool) {
     match serde_json::from_str::<Vec<Value>>(preset_json) {
-        Ok(fs) if !fs.is_empty() => fs,
-        Ok(_) => defaults.to_vec(),
-        Err(_) => defaults.to_vec(),
+        Ok(fs) if !fs.is_empty() => (fs, true),
+        Ok(_) | Err(_) => (defaults.to_vec(), false),
     }
 }
 
@@ -1102,24 +1145,26 @@ mod tests {
     fn append_unique_mangas_deduplicates_urls_and_detects_repeating_pages() {
         let mut existing = vec![
             json!({ "url": "/a", "title": "A" }),
-            json!({ "url": "/b", "title": "B" }),
+            json!({ "url": "/b/", "title": "B" }),
         ];
-        assert_eq!(append_unique_mangas(&mut existing, &[json!({ "url": "/a" }), json!({ "url": "/b" })]), 0);
+        assert_eq!(append_unique_mangas(&mut existing, &[json!({ "url": "/a/" }), json!({ "url": " /b " })]), 0);
         assert_eq!(existing.len(), 2);
         let added = append_unique_mangas(
             &mut existing,
-            &[json!({ "url": "/b" }), json!({ "url": "/c" }), json!({ "url": "" })],
+            &[json!({ "url": "/b" }), json!({ "url": "/c" }), json!({ "url": "", "title": "Blank" })],
         );
-        assert_eq!(added, 2);
+        assert_eq!(added, 1);
+        assert_eq!(existing.len(), 4);
+        assert_eq!(append_unique_mangas(&mut existing, &[json!({ "url": "", "title": "Blank" })]), 0);
         assert_eq!(existing.len(), 4);
     }
 
     #[test]
     fn resolve_preset_filters_clears_back_to_defaults_on_empty_array() {
         let defaults = vec![json!({ "type": "checkbox", "name": "Ongoing", "state": false })];
-        assert_eq!(resolve_preset_filters("[]", &defaults), defaults);
-        assert_eq!(resolve_preset_filters("not json", &defaults), defaults);
+        assert_eq!(resolve_preset_filters("[]", &defaults), (defaults.clone(), false));
+        assert_eq!(resolve_preset_filters("not json", &defaults), (defaults.clone(), false));
         let custom = vec![json!({ "type": "checkbox", "name": "Ongoing", "state": true })];
-        assert_eq!(resolve_preset_filters(&serde_json::to_string(&custom).unwrap(), &defaults), custom);
+        assert_eq!(resolve_preset_filters(&serde_json::to_string(&custom).unwrap(), &defaults), (custom, true));
     }
 }

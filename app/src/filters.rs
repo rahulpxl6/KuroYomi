@@ -77,7 +77,9 @@ pub fn changed_with_inputs(filters: &[Value], defaults: &[Value], live_texts: &H
         };
         match b.get(p) {
             Some(y) if !is_structural(y) => {
-                let differs = if x["type"] == "text" && y["type"] == "text" {
+                let differs = if x["type"] != y["type"] {
+                    true
+                } else if x["type"] == "text" {
                     x_state.as_str().unwrap_or("") != y["state"].as_str().unwrap_or("")
                 } else {
                     x_state != &y["state"]

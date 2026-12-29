@@ -821,6 +821,7 @@ impl Feed {
             .library_options
             .source_categories
             .keys()
+            .filter(|k| !k.is_empty())
             .cloned()
             .collect();
         cat_names.sort_by(|a, b| crate::chapter_num::natural_cmp(a, b));
@@ -967,6 +968,7 @@ impl Feed {
                                     } else {
                                         entry.push(sid);
                                         entry.sort();
+                                        entry.dedup();
                                     }
                                 });
                             });

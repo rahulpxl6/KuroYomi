@@ -44,7 +44,8 @@ impl ContentType {
 }
 
 /// Best-effort content-type classifier from genre tags and explicit source-name hints.
-/// Returns `None` when a search result has no type metadata (common on uninitialized listings).
+/// Explicit origin types take precedence over format tags (`Webtoon`/`Long Strip`), and bare
+/// `"comic"` in source names is ignored so manga sites like `ComicK` or `Comic Walker` aren't misclassified.
 fn classify_content_type(manga: &Value, source_name: &str) -> Option<ContentType> {
     let mut tags: Vec<String> = Vec::new();
     match &manga["genre"] {
@@ -65,18 +66,21 @@ fn classify_content_type(manga: &Value, source_name: &str) -> Option<ContentType
         }
         _ => {}
     }
-    let has = |needles: &[&str]| tags.iter().any(|t| needles.iter().any(|n| t.contains(n)));
-    if has(&["manhwa", "webtoon", "long strip", "korean"]) {
+    let has_exact = |labels: &[&str]| tags.iter().any(|t| labels.contains(&t.as_str()));
+    if has_exact(&["manhwa", "korean", "korean comic"]) {
         return Some(ContentType::Manhwa);
     }
-    if has(&["manhua", "chinese"]) {
+    if has_exact(&["manhua", "chinese", "chinese comic"]) {
         return Some(ContentType::Manhua);
     }
-    if has(&["comic", "western", "graphic novel", "bande dessin", "franco-belgian"]) {
+    if has_exact(&["manga", "doujinshi", "4-koma", "yonkoma", "josei", "seinen", "shounen", "shoujo", "shonen", "shojo"]) {
+        return Some(ContentType::Manga);
+    }
+    if has_exact(&["comic", "comics", "western comic", "western comics", "graphic novel", "bande dessinée", "bande dessinee", "franco-belgian"]) {
         return Some(ContentType::Comics);
     }
-    if has(&["manga", "doujinshi", "4-koma", "yonkoma", "josei", "seinen", "shounen", "shoujo", "shonen", "shojo"]) {
-        return Some(ContentType::Manga);
+    if has_exact(&["webtoon", "long strip"]) {
+        return Some(ContentType::Manhwa);
     }
     let sn = source_name.to_ascii_lowercase();
     if sn.contains("manhwa") || sn.contains("webtoon") {
@@ -84,9 +88,6 @@ fn classify_content_type(manga: &Value, source_name: &str) -> Option<ContentType
     }
     if sn.contains("manhua") {
         return Some(ContentType::Manhua);
-    }
-    if sn.contains("comic") {
-        return Some(ContentType::Comics);
     }
     None
 }
@@ -141,6 +142,9 @@ impl GlobalSearch {
     fn build_merged_keys(store: &Store) -> HashSet<(String, String)> {
         let mut keys = HashSet::new();
         for (primary, list) in &store.prefs().library_options.merged_sources {
+            if list.is_empty() {
+                continue;
+            }
             if let Some((src, url)) = primary.split_once('\u{1}') {
                 keys.insert((src.to_string(), url.to_string()));
             }
@@ -196,7 +200,6 @@ impl GlobalSearch {
         self.scroll.set_offset(Default::default());
         self.v_band.set((0, 0));
         self.source_menu_open = false;
-        self.has_results = false;
         self.content_type = ContentType::All;
     }
 
@@ -258,6 +261,7 @@ impl GlobalSearch {
     pub fn search(&mut self, query: String, cx: &mut Context<Self>) {
         let query = query.trim().to_string();
         if query.is_empty() {
+            self.input.update(cx, |i, cx| i.set_text(String::new(), cx));
             self.clear_results();
             cx.notify();
             return;
@@ -526,6 +530,7 @@ impl GlobalSearch {
                             .w(u(CARD))
                             .flex_none()
                             .cursor_pointer()
+                            .when(framed, |d| d.hover(|s| s.bg(rgb(theme::hover()))))
                             .tooltip(move |_, cx| cx.new(|_| crate::Tip(title_tip.clone())).into())
                             .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                                 if let Some((s, Results::Found(items))) = this.rows.get(i)
@@ -540,7 +545,12 @@ impl GlobalSearch {
                                     div()
                                         .w_full()
                                         .px(u(if framed { 2. } else { 0. }))
-                                        .when(divider_a, |d| d.pt(u(6.)).border_t_1().border_color(rgb(theme::rule())))
+                                        .when(divider_a && r.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                                            d.pt(u(6.)).border_t_1().border_color(rgb(theme::rule()))
+                                        })
+                                        .when(divider_a && r.edge_style == crate::design::EdgeStyle::SolidFill, |d| {
+                                            d.pt(u(6.))
+                                        })
                                         .text_size(u(12.5))
                                         .font_weight(FontWeight::MEDIUM)
                                         .line_clamp(2)
@@ -680,10 +690,10 @@ impl Render for GlobalSearch {
         let card_row_h = cover_h
             + match r_design.families.cards {
                 crate::design::Variant::C => 56.,
-                crate::design::Variant::A => 105.,
-                crate::design::Variant::B => 96. + 12. * ps,
-                crate::design::Variant::D => 98. + 12. * ps,
-                crate::design::Variant::Current => 98.,
+                crate::design::Variant::A => 56. + (8. * ps).round() + 7. + 36.,
+                crate::design::Variant::B => 92. + (18. * ps).round(),
+                crate::design::Variant::D => 94. + (18. * ps).round(),
+                crate::design::Variant::Current => 90. + (8. * ps).round(),
             };
         let header_offset = 112.
             + if !self.recent.is_empty() && !self.query.is_empty() { 42. } else { 0. }
@@ -766,6 +776,7 @@ impl Render for GlobalSearch {
                         .w(u(220.))
                         .max_h(u(300.))
                         .overflow_y_scroll()
+                        .restrict_scroll_to_axis()
                         .p(u(5.))
                         .rounded(u(r_gs.radii.ctrl))
                         .bg(rgb(theme::surface()))
@@ -856,6 +867,13 @@ impl Render for GlobalSearch {
                     crate::catalog::chip(("gs-type", ti), lbl, ct == kind).on_click(cx.listener(move |this, _, _, cx| {
                         this.content_type = kind;
                         this.scroll.set_offset(Default::default());
+                        this.v_band.set((0, 0));
+                        for s in &this.shelves {
+                            s.set_offset(Default::default());
+                        }
+                        for b in &this.h_bands {
+                            b.set((0, 0));
+                        }
                         cx.notify();
                     }))
                 }))
@@ -919,6 +937,13 @@ impl Render for GlobalSearch {
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.has_results = !this.has_results;
                             this.scroll.set_offset(Default::default());
+                            this.v_band.set((0, 0));
+                            for s in &this.shelves {
+                                s.set_offset(Default::default());
+                            }
+                            for b in &this.h_bands {
+                                b.set((0, 0));
+                            }
                             cx.notify();
                         }))
                         .into_any_element(),
@@ -1023,6 +1048,10 @@ impl Render for GlobalSearch {
                         .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| {
                             this.source_menu_open = false;
                             cx.notify();
+                        }))
+                        .on_mouse_down(gpui::MouseButton::Right, cx.listener(|this, _, _, cx| {
+                            this.source_menu_open = false;
+                            cx.notify();
                         })),
                 )
             })
@@ -1045,10 +1074,14 @@ mod tests {
     fn classify_content_type_reads_genres_and_hints_honestly() {
         assert_eq!(classify_content_type(&json!({ "genre": ["Action", "Manhwa"] }), "MangaDex"), Some(ContentType::Manhwa));
         assert_eq!(classify_content_type(&json!({ "genre": "Fantasy, Long Strip" }), "Any"), Some(ContentType::Manhwa));
+        assert_eq!(classify_content_type(&json!({ "genre": ["Manhua", "Long Strip"] }), "Any"), Some(ContentType::Manhua));
+        assert_eq!(classify_content_type(&json!({ "genre": ["Manga", "Webtoon"] }), "Any"), Some(ContentType::Manga));
         assert_eq!(classify_content_type(&json!({ "genre": "Martial Arts, Manhua" }), "Any"), Some(ContentType::Manhua));
         assert_eq!(classify_content_type(&json!({ "genre": ["Graphic Novel", "Action"] }), "Any"), Some(ContentType::Comics));
         assert_eq!(classify_content_type(&json!({ "genre": ["Seinen", "Drama"] }), "Any"), Some(ContentType::Manga));
+        assert_eq!(classify_content_type(&json!({ "genre": ["Tragicomic", "Western Fantasy"] }), "Any"), None);
         assert_eq!(classify_content_type(&json!({}), "Webtoon Hub"), Some(ContentType::Manhwa));
+        assert_eq!(classify_content_type(&json!({}), "ComicK"), None);
         assert_eq!(classify_content_type(&json!({}), "MangaDex"), None);
     }
 }

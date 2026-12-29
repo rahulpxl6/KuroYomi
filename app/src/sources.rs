@@ -97,6 +97,7 @@ fn sources_prefs_sig(store: &Store) -> u64 {
     let p = store.prefs();
     let mut h = DefaultHasher::new();
     store.library_gen().hash(&mut h);
+    store.prefs_gen().hash(&mut h);
     p.pinned.hash(&mut h);
     p.library_options.source_categories.hash(&mut h);
     p.library_options.recent_sources.hash(&mut h);
@@ -115,7 +116,7 @@ fn sources_prefs_sig(store: &Store) -> u64 {
     h.finish()
 }
 
-type LangGroupKey = (bool, bool, bool, String);
+type LangGroupKey = (bool, bool, u8, String);
 type LangSourceItem = (String, String, String, bool);
 
 fn is_source_trusted(reg: &Registry, store: &Store, pkg: &str) -> bool {
@@ -257,7 +258,7 @@ impl SourcesView {
         let valid_urls: HashSet<String> = store
             .by_source(src_id)
             .into_iter()
-            .filter(|s| s.in_library && store.is_visible(Area::Library, s, false))
+            .filter(|s| s.in_library && store.is_visible(Area::Library, s, false) && !store.hides(Area::Sources, &s.source))
             .map(|s| s.url().to_string())
             .collect();
         if valid_urls.is_empty() {
@@ -269,7 +270,7 @@ impl SourcesView {
         }
         let before = self.migrate_selected.len();
         self.migrate_selected.retain(|u| valid_urls.contains(u));
-        if self.migrate_selected.len() != before {
+        if self.migrate_selected.len() != before || self.migrate_last_idx.is_some_and(|idx| idx >= valid_urls.len()) {
             self.migrate_last_idx = None;
         }
         false
@@ -277,8 +278,7 @@ impl SourcesView {
 
     fn add_source_cat(&mut self, cx: &mut Context<Self>) {
         let raw = self.source_cat_input.read(cx).text.clone();
-        let truncated = raw.trim().chars().count() > 64;
-        let Some(name) = crate::store::LibraryOptions::clean_source_cat_name(&raw) else {
+        let Some((name, truncated)) = crate::store::LibraryOptions::clean_source_cat_name_checked(&raw) else {
             self.cat_note = "Enter a valid category name.".into();
             self.cat_note_is_err = true;
             return cx.notify();
@@ -320,14 +320,15 @@ impl SourcesView {
     fn rename_source_cat(&mut self, cx: &mut Context<Self>) {
         let Some(old) = self.manage_cat.clone() else { return };
         let raw = self.cat_rename_input.read(cx).text.clone();
-        let truncated = raw.trim().chars().count() > 64;
-        let Some(next) = crate::store::LibraryOptions::clean_source_cat_name(&raw) else {
+        let Some((next, truncated)) = crate::store::LibraryOptions::clean_source_cat_name_checked(&raw) else {
             self.cat_note = "Enter a valid category name.".into();
             self.cat_note_is_err = true;
             return cx.notify();
         };
         if old == next {
             self.cat_rename_input.update(cx, |i, cx| i.set_text(next, cx));
+            self.confirm_del_cat = None;
+            self.confirm_del_task = None;
             self.cat_note.clear();
             self.cat_note_is_err = false;
             return cx.notify();
@@ -475,7 +476,7 @@ impl SourcesView {
         let row_hover_border = if r_row.edge_style == crate::design::EdgeStyle::PureWash {
             rgb(theme::line())
         } else {
-            ui::control_border_color(&r_row)
+            theme::rim_strong()
         };
         ui::extension_row_shell(false, &r_row)
             .id(key.clone())
@@ -714,7 +715,16 @@ impl SourcesView {
                                             }))),
                                     )
                                     .child({
-                                        let mut cat_names: Vec<String> = self.store.read(cx).prefs().library_options.source_categories.keys().cloned().collect();
+                                        let mut cat_names: Vec<String> = self
+                                            .store
+                                            .read(cx)
+                                            .prefs()
+                                            .library_options
+                                            .source_categories
+                                            .keys()
+                                            .filter(|k| !k.is_empty())
+                                            .cloned()
+                                            .collect();
                                         cat_names.sort_by(|a, b| crate::chapter_num::natural_cmp(a, b));
                                         let managing = self.manage_cat.clone().filter(|m| cat_names.contains(m));
                                         let (all_srcs, known_ids, reg_ready): (Vec<(String, String)>, HashSet<String>, bool) = {
@@ -729,7 +739,10 @@ impl SourcesView {
                                             .and_then(|m| self.store.read(cx).prefs().library_options.source_categories.get(m).cloned())
                                             .unwrap_or_default();
                                         let orphans: Vec<String> = if reg_ready {
-                                            assigned.iter().filter(|id| !known_ids.contains(*id)).cloned().collect()
+                                            let mut list: Vec<String> = assigned.iter().filter(|id| !known_ids.contains(*id)).cloned().collect();
+                                            list.sort();
+                                            list.dedup();
+                                            list
                                         } else {
                                             Vec::new()
                                         };
@@ -1009,7 +1022,7 @@ impl SourcesView {
             let mut list: Vec<MigrateEntry> = store
                 .by_source(&src_id)
                 .into_iter()
-                .filter(|s| s.in_library && store.is_visible(Area::Library, s, false))
+                .filter(|s| s.in_library && store.is_visible(Area::Library, s, false) && !store.hides(Area::Sources, &s.source))
                 .filter(|s| {
                     let disp = store.display_title(&s.source, s.url(), s.title());
                     q.is_empty() || disp.to_lowercase().contains(q) || s.title().to_lowercase().contains(q)
@@ -1255,7 +1268,7 @@ impl SourcesView {
                                         this.migrate_selected
                                             .iter()
                                             .filter_map(|url| store.get(&src_id_run, url))
-                                            .filter(|s| s.in_library && store.is_visible(Area::Library, s, false))
+                                            .filter(|s| s.in_library && store.is_visible(Area::Library, s, false) && !store.hides(Area::Sources, &s.source))
                                             .cloned()
                                             .collect()
                                     };
@@ -1302,7 +1315,7 @@ impl SourcesView {
         {
             let store = self.store.read(cx);
             for s in store.all_series() {
-                if s.in_library && store.is_visible(Area::Library, s, false) {
+                if s.in_library && store.is_visible(Area::Library, s, false) && !store.hides(Area::Sources, &s.source) {
                     let e = by_source.entry(s.source.clone()).or_insert_with(|| (s.source_name.clone(), 0));
                     e.1 += 1;
                 }
@@ -1319,10 +1332,22 @@ impl SourcesView {
                         return None;
                     }
                     let info = reg.sources.iter().find(|s| s.id == id);
-                    let lang = info
-                        .map(|s| crate::registry::lang_label(&s.lang))
-                        .unwrap_or_else(|| if missing { "Uninstalled".into() } else { String::new() });
-                    if !q.is_empty() && !name.to_lowercase().contains(&q) && !lang.to_lowercase().contains(&q) {
+                    let raw_lang = if id == crate::local::SOURCE_ID {
+                        "local"
+                    } else {
+                        info.map(|s| s.lang.as_str()).unwrap_or("")
+                    };
+                    let lang = if id == crate::local::SOURCE_ID {
+                        "Local".into()
+                    } else {
+                        info.map(|s| crate::registry::lang_label(&s.lang))
+                            .unwrap_or_else(|| if missing { "Uninstalled".into() } else { String::new() })
+                    };
+                    if !q.is_empty()
+                        && !name.to_lowercase().contains(&q)
+                        && !lang.to_lowercase().contains(&q)
+                        && !raw_lang.to_lowercase().contains(&q)
+                    {
                         return None;
                     }
                     let icon_url = info.and_then(|s| reg.icon_url(&s.pkg)).map(str::to_string);
@@ -1353,10 +1378,6 @@ impl SourcesView {
         for row in &mig_rows {
             for g in row {
                 g.id.hash(&mut kh);
-                g.name.hash(&mut kh);
-                g.lang.hash(&mut kh);
-                g.count.hash(&mut kh);
-                g.missing.hash(&mut kh);
             }
         }
         let next_key = kh.finish();
@@ -1386,7 +1407,7 @@ impl SourcesView {
                     let ms_hover_border = if r_ms.edge_style == crate::design::EdgeStyle::PureWash {
                         rgb(theme::line())
                     } else {
-                        ui::control_border_color(&r_ms)
+                        theme::rim_strong()
                     };
                     let card = ui::extension_row_shell(false, &r_ms)
                         .id(SharedString::from(format!("mig-src-{idx}")))
@@ -1649,16 +1670,11 @@ impl Render for SourcesView {
                     title.hash(&mut skh);
                     count.hash(&mut skh);
                 }
-                SrcItem::Row { key_prefix, sources, pinned_flags, nsfw_flags } => {
+                SrcItem::Row { key_prefix, sources, .. } => {
                     1u8.hash(&mut skh);
                     key_prefix.hash(&mut skh);
-                    pinned_flags.hash(&mut skh);
-                    nsfw_flags.hash(&mut skh);
                     for s in sources {
                         s.id.hash(&mut skh);
-                        s.name.hash(&mut skh);
-                        s.lang.hash(&mut skh);
-                        s.supports_latest.hash(&mut skh);
                     }
                 }
             }
@@ -1756,7 +1772,7 @@ impl Render for SourcesView {
                             cx.notify();
                         })))
                         .children({
-                            let mut cats: Vec<&String> = source_cats.keys().collect();
+                            let mut cats: Vec<&String> = source_cats.keys().filter(|k| !k.is_empty()).collect();
                             cats.sort_by(|a, b| crate::chapter_num::natural_cmp(a, b));
                             cats.into_iter().enumerate().map(|(ci, cname)| {
                                 let on = self.active_source_cat.as_deref() == Some(cname.as_str());
