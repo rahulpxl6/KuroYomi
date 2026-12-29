@@ -29,6 +29,8 @@ pub struct Registry {
     pub versions: std::collections::HashMap<String, String>,
     /// Originating repo index URL (or `"local"`) per package for strict store-locking.
     pub origins: std::collections::HashMap<String, String>,
+    /// Signing key hex per installed package for offline `Trusted` badge checks.
+    pub keys: std::collections::HashMap<String, String>,
     pub icons: std::collections::HashMap<String, String>,
     /// Merged extension icon lookup (index + installed icons) so the sidebar doesn't rebuild it per frame.
     icon_lookup: std::collections::HashMap<String, String>,
@@ -54,6 +56,7 @@ impl Registry {
             installed: HashSet::new(),
             versions: Default::default(),
             origins: Default::default(),
+            keys: Default::default(),
             icons: Default::default(),
             icon_lookup: Default::default(),
             local_probe: std::cell::Cell::new(None),
@@ -99,13 +102,13 @@ impl Registry {
                 async move {
                     let mut cx = cx;
                     let result = call(&host, &mut cx, "load", json!({ "jar": e.jar, "signingKey": e.key })).await;
-                    (e.pkg, e.version, e.icon, e.origin, result)
+                    (e.pkg, e.version, e.key, e.icon, e.origin, result)
                 }
             }))
             .await;
             this.update(cx, |r, cx| {
-                for (pkg, version, icon, origin, result) in loaded {
-                    apply_loaded(r, pkg, version, icon, origin, result);
+                for (pkg, version, key, icon, origin, result) in loaded {
+                    apply_loaded(r, pkg, version, key, icon, origin, result);
                 }
                 r.sources.sort_by(|a, b| crate::chapter_num::natural_cmp(&a.name, &b.name));
                 r.rebuild_icon_lookup();
@@ -229,7 +232,7 @@ impl Registry {
 
     pub fn languages(&self, pkg: &str) -> Vec<String> {
         let mut langs: Vec<String> = self.sources.iter().filter(|s| s.pkg == pkg).map(|s| s.lang.clone()).collect();
-        langs.sort_by_key(|l| (l != "all", l.clone()));
+        langs.sort_by(|a, b| lang_sort_key(a).cmp(&lang_sort_key(b)).then_with(|| a.cmp(b)));
         langs.dedup();
         langs
     }
@@ -405,6 +408,7 @@ impl Registry {
         self.installed.remove(pkg);
         self.versions.remove(pkg);
         self.origins.remove(pkg);
+        self.keys.remove(pkg);
         self.icons.remove(pkg);
         self.errors.remove(pkg);
         self.sources.retain(|s| s.pkg != pkg);
@@ -437,6 +441,7 @@ fn apply_loaded(
     r: &mut Registry,
     pkg: String,
     version: String,
+    key: String,
     icon: Option<String>,
     origin: Option<String>,
     result: Result<serde_json::Value, String>,
@@ -445,6 +450,11 @@ fn apply_loaded(
         Ok(list) => {
             r.installed.insert(pkg.clone());
             r.versions.insert(pkg.clone(), version);
+            if !key.is_empty() {
+                r.keys.insert(pkg.clone(), key);
+            } else {
+                r.keys.remove(&pkg);
+            }
             match origin {
                 Some(origin) if !origin.is_empty() => r.origins.insert(pkg.clone(), origin),
                 _ => r.origins.remove(&pkg),
@@ -468,6 +478,7 @@ fn apply_loaded(
         }
         Err(e) => {
             tracing::warn!(target: "registry", "{pkg}: {e}");
+            r.keys.remove(&pkg);
             r.status = format!("{pkg}: {}", e.lines().next().unwrap_or(&e)).into();
             r.errors.insert(pkg, e);
         }
@@ -481,12 +492,110 @@ async fn load(this: &WeakEntity<Registry>, host: &Arc<Host>, cx: &mut AsyncApp, 
     let origin = extensions::repo_for(&jar);
     let result = call(host, cx, "load", json!({ "jar": jar, "signingKey": key })).await;
     let _ = this.update(cx, |r, cx| {
-        apply_loaded(r, pkg, version, icon, origin, result);
+        apply_loaded(r, pkg, version, key, icon, origin, result);
         r.sources.sort_by(|a, b| crate::chapter_num::natural_cmp(&a.name, &b.name));
         r.rebuild_icon_lookup();
         r.rebuild_update_count();
         cx.notify();
     });
+}
+
+/// Human-readable display label for an extension or source language tag (case-insensitive).
+/// Distinct regional tags use distinct labels so separate groups never show duplicate headers.
+pub fn lang_label(code: &str) -> String {
+    let low = code.trim().to_ascii_lowercase();
+    match low.as_str() {
+        "all" => "Multi".into(),
+        "ab" => "Abkhaz".into(),
+        "af" => "Afrikaans".into(),
+        "am" => "Amharic".into(),
+        "ar" => "Arabic".into(),
+        "az" => "Azerbaijani".into(),
+        "be" => "Belarusian".into(),
+        "bg" => "Bulgarian".into(),
+        "bn" => "Bengali".into(),
+        "ca" => "Catalan".into(),
+        "ceb" => "Cebuano".into(),
+        "cs" => "Czech".into(),
+        "da" => "Danish".into(),
+        "de" => "German".into(),
+        "el" => "Greek".into(),
+        "en" => "English".into(),
+        "eo" => "Esperanto".into(),
+        "es" => "Spanish".into(),
+        "es-419" => "Spanish (Latin America)".into(),
+        "et" => "Estonian".into(),
+        "eu" => "Basque".into(),
+        "fa" => "Persian".into(),
+        "fi" => "Finnish".into(),
+        "fr" => "French".into(),
+        "ga" => "Irish".into(),
+        "gl" => "Galician".into(),
+        "gu" => "Gujarati".into(),
+        "he" | "iw" => "Hebrew".into(),
+        "hi" => "Hindi".into(),
+        "hr" => "Croatian".into(),
+        "hu" => "Hungarian".into(),
+        "id" | "in" => "Indonesian".into(),
+        "is" => "Icelandic".into(),
+        "it" => "Italian".into(),
+        "ja" => "Japanese".into(),
+        "jv" => "Javanese".into(),
+        "ka" => "Georgian".into(),
+        "kk" => "Kazakh".into(),
+        "km" => "Khmer".into(),
+        "kn" => "Kannada".into(),
+        "ko" => "Korean".into(),
+        "ku" => "Kurdish".into(),
+        "la" => "Latin".into(),
+        "lt" => "Lithuanian".into(),
+        "lv" => "Latvian".into(),
+        "mk" => "Macedonian".into(),
+        "ml" => "Malayalam".into(),
+        "mn" => "Mongolian".into(),
+        "mr" => "Marathi".into(),
+        "ms" => "Malay".into(),
+        "my" => "Burmese".into(),
+        "ne" => "Nepali".into(),
+        "nl" => "Dutch".into(),
+        "no" => "Norwegian".into(),
+        "nb" => "Norwegian (Bokmål)".into(),
+        "nn" => "Norwegian (Nynorsk)".into(),
+        "pl" => "Polish".into(),
+        "pt" => "Portuguese".into(),
+        "pt-br" => "Portuguese (Brazil)".into(),
+        "ro" => "Romanian".into(),
+        "ru" => "Russian".into(),
+        "sh" => "Serbo-Croatian".into(),
+        "sr" => "Serbian".into(),
+        "si" => "Sinhala".into(),
+        "sk" => "Slovak".into(),
+        "sl" => "Slovenian".into(),
+        "sq" => "Albanian".into(),
+        "sv" => "Swedish".into(),
+        "sw" => "Swahili".into(),
+        "ta" => "Tamil".into(),
+        "te" => "Telugu".into(),
+        "th" => "Thai".into(),
+        "tl" | "fil" => "Filipino".into(),
+        "tr" => "Turkish".into(),
+        "uk" => "Ukrainian".into(),
+        "ur" => "Urdu".into(),
+        "uz" => "Uzbek".into(),
+        "vi" => "Vietnamese".into(),
+        "zh" | "zh-hans" => "Chinese (Simplified)".into(),
+        "zh-hant" => "Chinese (Traditional)".into(),
+        "local" => "Local".into(),
+        "" => "Unknown".into(),
+        _ => code.trim().to_ascii_uppercase(),
+    }
+}
+
+/// Consistent language ordering used across Registry, Sources, and Extension Settings:
+/// Multi first, English second, alphabetical by display label, Local last.
+pub fn lang_sort_key(code: &str) -> (bool, bool, bool, String) {
+    let low = code.trim().to_ascii_lowercase();
+    (low != "all", low != "en", low == "local", lang_label(code).to_lowercase())
 }
 
 #[cfg(test)]
@@ -513,6 +622,7 @@ mod tests {
             installed: HashSet::new(),
             versions: Default::default(),
             origins: Default::default(),
+            keys: Default::default(),
             icons: Default::default(),
             icon_lookup: Default::default(),
             local_probe: std::cell::Cell::new(None),
@@ -525,16 +635,18 @@ mod tests {
             status: "".into(),
             index_errors: vec![],
         };
-        apply_loaded(&mut r, "bad.ext".into(), "1.0".into(), Some("https://i/x.png".into()), Some("https://r/index.json".into()), Err("boom".into()));
+        apply_loaded(&mut r, "bad.ext".into(), "1.0".into(), "bad-key".into(), Some("https://i/x.png".into()), Some("https://r/index.json".into()), Err("boom".into()));
         assert!(!r.installed.contains("bad.ext"));
         assert!(!r.versions.contains_key("bad.ext"));
+        assert!(!r.keys.contains_key("bad.ext"));
         assert!(!r.icons.contains_key("bad.ext"));
         assert!(!r.origins.contains_key("bad.ext"));
         assert_eq!(r.errors.get("bad.ext").map(String::as_str), Some("boom"));
 
-        apply_loaded(&mut r, "good.ext".into(), "2.0".into(), None, Some("https://r/index.json".into()), Ok(json!([{ "id": "1", "name": "Good", "lang": "en" }])));
+        apply_loaded(&mut r, "good.ext".into(), "2.0".into(), "signing-key".into(), None, Some("https://r/index.json".into()), Ok(json!([{ "id": "1", "name": "Good", "lang": "en" }])));
         assert!(r.installed.contains("good.ext"));
         assert_eq!(r.versions.get("good.ext").map(String::as_str), Some("2.0"));
+        assert_eq!(r.keys.get("good.ext").map(String::as_str), Some("signing-key"));
         assert_eq!(r.origins.get("good.ext").map(String::as_str), Some("https://r/index.json"));
 
         let mut bad_origin = Ext::orphan("good.ext", "Good", "2.9", vec!["en".into()], String::new());
@@ -569,6 +681,7 @@ mod tests {
             installed: HashSet::new(),
             versions: Default::default(),
             origins: Default::default(),
+            keys: Default::default(),
             icons: Default::default(),
             icon_lookup: Default::default(),
             local_probe: std::cell::Cell::new(None),
@@ -589,6 +702,19 @@ mod tests {
     }
 
     #[test]
+    fn lang_label_and_sort_key_are_case_insensitive_and_consistent() {
+        assert_eq!(lang_label("all"), "Multi");
+        assert_eq!(lang_label("en"), "English");
+        assert_eq!(lang_label("PT-br"), "Portuguese (Brazil)");
+        assert_eq!(lang_label("es-419"), "Spanish (Latin America)");
+        assert_eq!(lang_label("zh-hant"), "Chinese (Traditional)");
+        assert_eq!(lang_label("local"), "Local");
+        assert!(lang_sort_key("all") < lang_sort_key("en"));
+        assert!(lang_sort_key("en") < lang_sort_key("ja"));
+        assert!(lang_sort_key("ja") < lang_sort_key("local"));
+    }
+
+    #[test]
     fn source_for_chapter_uses_secondary_installed_state() {
         let (wv_tx, _wv_rx) = futures::channel::mpsc::unbounded();
         let host = Host::dummy_for_test(wv_tx);
@@ -606,6 +732,7 @@ mod tests {
             installed: HashSet::new(),
             versions: Default::default(),
             origins: Default::default(),
+            keys: Default::default(),
             icons: Default::default(),
             icon_lookup: Default::default(),
             local_probe: std::cell::Cell::new(None),

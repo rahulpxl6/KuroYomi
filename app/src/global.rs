@@ -12,11 +12,84 @@ use gpui::{
     AnyElement, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, ParentElement,
     Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder, rgb,
 };
-use std::collections::HashMap;
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
 use serde_json::{Value, json};
 
 const PAD: f32 = crate::ui::PAGE_PAD;
 const CARD: f32 = 120.;
+const CARD_GAP: f32 = 14.;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ContentType {
+    All,
+    Manga,
+    Manhwa,
+    Manhua,
+    Comics,
+}
+
+impl ContentType {
+    const ALL: [ContentType; 5] = [Self::All, Self::Manga, Self::Manhwa, Self::Manhua, Self::Comics];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "All types",
+            Self::Manga => "Manga",
+            Self::Manhwa => "Manhwa",
+            Self::Manhua => "Manhua",
+            Self::Comics => "Comics",
+        }
+    }
+}
+
+/// Best-effort content-type classifier from genre tags and explicit source-name hints.
+/// Returns `None` when a search result has no type metadata (common on uninitialized listings).
+fn classify_content_type(manga: &Value, source_name: &str) -> Option<ContentType> {
+    let mut tags: Vec<String> = Vec::new();
+    match &manga["genre"] {
+        Value::Array(arr) => {
+            for v in arr {
+                if let Some(s) = v.as_str() {
+                    tags.push(s.trim().to_ascii_lowercase());
+                }
+            }
+        }
+        Value::String(s) => {
+            for part in s.split(',') {
+                let p = part.trim().to_ascii_lowercase();
+                if !p.is_empty() {
+                    tags.push(p);
+                }
+            }
+        }
+        _ => {}
+    }
+    let has = |needles: &[&str]| tags.iter().any(|t| needles.iter().any(|n| t.contains(n)));
+    if has(&["manhwa", "webtoon", "long strip", "korean"]) {
+        return Some(ContentType::Manhwa);
+    }
+    if has(&["manhua", "chinese"]) {
+        return Some(ContentType::Manhua);
+    }
+    if has(&["comic", "western", "graphic novel", "bande dessin", "franco-belgian"]) {
+        return Some(ContentType::Comics);
+    }
+    if has(&["manga", "doujinshi", "4-koma", "yonkoma", "josei", "seinen", "shounen", "shoujo", "shonen", "shojo"]) {
+        return Some(ContentType::Manga);
+    }
+    let sn = source_name.to_ascii_lowercase();
+    if sn.contains("manhwa") || sn.contains("webtoon") {
+        return Some(ContentType::Manhwa);
+    }
+    if sn.contains("manhua") {
+        return Some(ContentType::Manhua);
+    }
+    if sn.contains("comic") {
+        return Some(ContentType::Comics);
+    }
+    None
+}
 
 enum Results {
     Loading,
@@ -34,16 +107,20 @@ pub struct GlobalSearch {
     /// Held here so the position survives the reader covering this screen
     scroll: ScrollHandle,
     shelves: Vec<ScrollHandle>,
+    v_band: Cell<(usize, usize)>,
+    h_bands: Vec<Cell<(usize, usize)>>,
     /// The arrow slide running on each row
     slides: HashMap<usize, Task<()>>,
     covers: Covers,
     /// Bumped per search so late answers from the last one are dropped.
     generation: u64,
     recent: Vec<String>,
+    merged_keys: HashSet<(String, String)>,
     pinned_only: bool,
     single_source: Option<String>,
     source_menu_open: bool,
     has_results: bool,
+    content_type: ContentType,
     _subs: Vec<Subscription>,
 }
 
@@ -61,61 +138,189 @@ fn should_record_global_search(incognito: bool, query: &str) -> bool {
 }
 
 impl GlobalSearch {
+    fn build_merged_keys(store: &Store) -> HashSet<(String, String)> {
+        let mut keys = HashSet::new();
+        for (primary, list) in &store.prefs().library_options.merged_sources {
+            if let Some((src, url)) = primary.split_once('\u{1}') {
+                keys.insert((src.to_string(), url.to_string()));
+            }
+            for m in list {
+                keys.insert((m.source.clone(), m.url.clone()));
+            }
+        }
+        keys
+    }
+
+    fn sync_scope(&mut self, cx: &mut Context<Self>) {
+        let reg = self.registry.read(cx);
+        if !reg.ready {
+            return;
+        }
+        let store = self.store.read(cx);
+        let browsable = reg.browsable(store);
+        let mut changed = false;
+        if let Some(ref sid) = self.single_source
+            && !browsable.iter().any(|s| &s.id == sid)
+        {
+            self.single_source = None;
+            changed = true;
+        }
+        if self.pinned_only {
+            let pinned = &store.prefs().pinned;
+            if !browsable.iter().any(|s| pinned.contains(&s.pkg)) {
+                self.pinned_only = false;
+                changed = true;
+            }
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    pub fn close_overlay(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.source_menu_open {
+            self.source_menu_open = false;
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    fn clear_results(&mut self) {
+        self.generation += 1;
+        self.query.clear();
+        self.rows.clear();
+        self.shelves.clear();
+        self.h_bands.clear();
+        self.slides.clear();
+        self.scroll.set_offset(Default::default());
+        self.v_band.set((0, 0));
+        self.source_menu_open = false;
+        self.has_results = false;
+        self.content_type = ContentType::All;
+    }
+
     pub fn new(registry: Entity<Registry>, store: Entity<Store>, cache: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| TextInput::new("Search every source…", cx));
-        let subs = vec![cx.subscribe(&input, |this, input, ev: &InputEvent, cx| {
-            if !matches!(ev, InputEvent::Submit) {
-                return;
-            }
-            let q = input.read(cx).text.trim().to_string();
-            this.search(q, cx);
-        }), cx.subscribe(&input, |this, _, _: &crate::input::InputCleared, cx| {
-            this.generation += 1;
-            this.query.clear();
-            this.rows.clear();
-            this.shelves.clear();
-            this.has_results = false;
-            cx.notify();
-        }), cx.observe(&store, |_, _, cx| cx.notify())];
-        let recent = store.read(cx).prefs().library_options.recent_global_searches.clone();
-        GlobalSearch { registry, store, cache, input, query: String::new(), rows: vec![], scroll: ScrollHandle::new(), shelves: vec![], slides: Default::default(), covers: Covers::default(), generation: 0, recent, pinned_only: false, single_source: None, source_menu_open: false, has_results: false, _subs: subs }
+        let subs = vec![
+            cx.subscribe(&input, |this, input, ev: &InputEvent, cx| {
+                if !matches!(ev, InputEvent::Submit) {
+                    return;
+                }
+                let q = input.read(cx).text.trim().to_string();
+                this.search(q, cx);
+            }),
+            cx.subscribe(&input, |this, _, _: &crate::input::InputCleared, cx| {
+                this.clear_results();
+                cx.notify();
+            }),
+            cx.observe(&registry, |this, _, cx| {
+                this.sync_scope(cx);
+                cx.notify();
+            }),
+            cx.observe(&store, |this, store, cx| {
+                let st = store.read(cx);
+                this.recent = st.prefs().library_options.recent_global_searches.clone();
+                this.merged_keys = Self::build_merged_keys(st);
+                this.sync_scope(cx);
+                cx.notify();
+            }),
+        ];
+        let (recent, merged_keys) = {
+            let st = store.read(cx);
+            (st.prefs().library_options.recent_global_searches.clone(), Self::build_merged_keys(st))
+        };
+        GlobalSearch {
+            registry,
+            store,
+            cache,
+            input,
+            query: String::new(),
+            rows: vec![],
+            scroll: ScrollHandle::new(),
+            shelves: vec![],
+            v_band: Cell::new((0, 0)),
+            h_bands: vec![],
+            slides: Default::default(),
+            covers: Covers::default(),
+            generation: 0,
+            recent,
+            merged_keys,
+            pinned_only: false,
+            single_source: None,
+            source_menu_open: false,
+            has_results: false,
+            content_type: ContentType::All,
+            _subs: subs,
+        }
     }
 
     pub fn search(&mut self, query: String, cx: &mut Context<Self>) {
+        let query = query.trim().to_string();
         if query.is_empty() {
+            self.clear_results();
+            cx.notify();
             return;
         }
         self.input.update(cx, |i, cx| i.set_text(query.clone(), cx));
         if should_record_global_search(self.store.read(cx).prefs().incognito, &query) {
-            self.recent.retain(|r| r != &query);
-            self.recent.insert(0, query.clone());
-            self.recent.truncate(8);
-            let saved_recent = self.recent.clone();
+            let saved_recent = {
+                let mut next = self.store.read(cx).prefs().library_options.recent_global_searches.clone();
+                next.retain(|r| r != &query);
+                next.insert(0, query.clone());
+                next.truncate(8);
+                next
+            };
+            self.recent = saved_recent.clone();
             self.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.library_options.recent_global_searches = saved_recent));
         }
         self.query = query.clone();
         self.generation += 1;
         let generation = self.generation;
-        let registry = self.registry.read(cx);
-        let store = self.store.read(cx);
-        let pinned = &store.prefs().pinned;
-        let mut sources: Vec<Source> = if let Some(ref sid) = self.single_source {
-            registry.source(sid).into_iter().collect()
-        } else {
-            registry
-                .browsable(store)
-                .iter()
-                .filter(|s| !self.pinned_only || pinned.contains(&s.pkg))
-                .filter_map(|s| registry.source(&s.id))
-                .collect()
+        let (sources, cleared_single, cleared_pinned) = {
+            let registry = self.registry.read(cx);
+            let store = self.store.read(cx);
+            let browsable = registry.browsable(store);
+            let pinned = &store.prefs().pinned;
+            let mut cleared_single = false;
+            let mut cleared_pinned = false;
+            let mut out: Vec<Source> = if let Some(ref sid) = self.single_source {
+                if browsable.iter().any(|b| &b.id == sid) {
+                    registry.source(sid).into_iter().collect()
+                } else {
+                    if registry.ready {
+                        cleared_single = true;
+                    }
+                    Vec::new()
+                }
+            } else {
+                browsable
+                    .iter()
+                    .filter(|s| !self.pinned_only || pinned.contains(&s.pkg))
+                    .filter_map(|s| registry.source(&s.id))
+                    .collect()
+            };
+            if out.is_empty() && self.pinned_only && self.single_source.is_none() {
+                if registry.ready {
+                    cleared_pinned = true;
+                }
+                out = browsable.iter().filter_map(|s| registry.source(&s.id)).collect();
+            }
+            (out, cleared_single, cleared_pinned)
         };
-        if sources.is_empty() && self.pinned_only && self.single_source.is_none() {
-            sources = registry.browsable(store).iter().filter_map(|s| registry.source(&s.id)).collect();
+        if cleared_single {
+            self.single_source = None;
+        }
+        if cleared_pinned {
+            self.pinned_only = false;
         }
         self.rows = sources.iter().map(|s| (s.clone(), Results::Loading)).collect();
         self.scroll = ScrollHandle::new();
+        self.v_band.set((0, 0));
         self.shelves = sources.iter().map(|_| ScrollHandle::new()).collect();
+        self.h_bands = sources.iter().map(|_| Cell::new((0, 0))).collect();
         self.slides.clear();
+        self.source_menu_open = false;
         // Bounded concurrency (5 workers) so large extension sets don't spike memory or get rate-limited.
         let queue = std::sync::Arc::new(std::sync::Mutex::new(
             sources.into_iter().enumerate().collect::<std::collections::VecDeque<_>>(),
@@ -166,95 +371,189 @@ impl GlobalSearch {
     }
 
     fn page(&mut self, i: usize, dir: i32, cx: &mut Context<Self>) {
-        if let Some(slide) = crate::library::page_shelf(self.shelves[i].clone(), dir, cx) {
+        let Some(handle) = self.shelves.get(i).cloned() else { return };
+        if let Some(slide) = crate::library::page_shelf(handle, dir, cx) {
             self.slides.insert(i, slide);
         }
     }
 
-    fn row(&mut self, i: usize, near_vertical: bool, view_w: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn row(&mut self, i: usize, near_vertical: bool, view_w: f32, r: &crate::design::ResolvedDesign, cx: &mut Context<Self>) -> AnyElement {
         let source = self.rows[i].0.clone();
-        let label = if source.lang.is_empty() || source.lang == "en" { source.name.clone() } else { format!("{} · {}", source.name, source.lang) };
+        let label = if source.lang.is_empty() || source.lang == "en" {
+            source.name.clone()
+        } else {
+            format!("{} · {}", source.name, crate::registry::lang_label(&source.lang))
+        };
+        let cover_w = ui::series_card_cover_w(CARD, r);
+        let cover_h = cover_w * CARD_H / CARD_W;
+        let scrim = r.families.cards == crate::design::Variant::C;
+        let framed = matches!(r.families.cards, crate::design::Variant::B | crate::design::Variant::D);
+        let divider_a = r.families.cards == crate::design::Variant::A;
+        let art_rad = if matches!(r.families.cards, crate::design::Variant::A | crate::design::Variant::B | crate::design::Variant::D) {
+            r.radii.ctrl
+        } else {
+            r.radii.card
+        };
+        let ct = self.content_type;
         let body: AnyElement = match &self.rows[i].1 {
-            Results::Loading => div().h(u(CARD * CARD_H / CARD_W)).flex().items_center().text_color(rgb(theme::faint())).child("Searching…").into_any_element(),
+            Results::Loading => div().h(u(cover_h)).flex().items_center().text_color(rgb(theme::faint())).child("Searching…").into_any_element(),
             Results::Failed(e) => div().text_size(u(13.)).text_color(rgb(theme::accent_text())).child(e.clone()).into_any_element(),
             Results::Found(list) if list.is_empty() => div().text_size(u(13.)).text_color(rgb(theme::faint())).child("Nothing found").into_any_element(),
             Results::Found(list) => {
-                let list = list.clone();
+                let matching: Vec<usize> = list
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, m)| ct == ContentType::All || classify_content_type(m, &source.name) == Some(ct))
+                    .map(|(j, _)| j)
+                    .collect();
+                if matching.is_empty() {
+                    return div().into_any_element();
+                }
+                struct CardMeta {
+                    j: usize,
+                    url: Option<String>,
+                    murl: String,
+                    raw_title: String,
+                }
+                let metas: Vec<CardMeta> = matching
+                    .into_iter()
+                    .map(|j| {
+                        let m = &list[j];
+                        CardMeta {
+                            j,
+                            url: m["thumbnailUrl"].as_str().map(str::to_string),
+                            murl: m["url"].as_str().unwrap_or_default().to_string(),
+                            raw_title: m["title"].as_str().unwrap_or("Untitled").to_string(),
+                        }
+                    })
+                    .collect();
                 let shelf_x = (-f32::from(self.shelves[i].offset().x) / crate::zoom()).max(0.);
-                let stride = CARD + 14.;
+                let stride = CARD + CARD_GAP;
                 let h_first = (shelf_x / stride).floor() as usize;
                 let h_vis = ((view_w / stride).ceil() as usize).max(4);
                 let h_lo = h_first.saturating_sub(4);
                 let h_hi = h_first + h_vis + 8;
-                let cards: Vec<AnyElement> = list
+                self.h_bands[i].set((h_lo, h_hi));
+                let cards: Vec<AnyElement> = metas
                     .into_iter()
                     .enumerate()
-                    .map(|(j, manga)| {
-                        let url = manga["thumbnailUrl"].as_str().map(str::to_string);
-                        let murl = manga["url"].as_str().unwrap_or_default();
-                        let (in_lib, is_merged, title, image) = {
+                    .map(|(pos, meta)| {
+                        let (in_lib, is_merged, title, ov_cov, ov_gen) = {
                             let st = self.store.read(cx);
-                            let in_lib = st.in_visible_library(crate::store::Area::Library, &source.id, murl);
+                            let in_lib = st.in_visible_library(crate::store::Area::Library, &source.id, &meta.murl);
                             let title = if in_lib {
-                                st.display_title(&source.id, murl, manga["title"].as_str().unwrap_or("Untitled")).to_string()
+                                st.display_title(&source.id, &meta.murl, &meta.raw_title).to_string()
                             } else {
-                                manga["title"].as_str().unwrap_or("Untitled").to_string()
+                                meta.raw_title
                             };
-                            let ov_cov = in_lib.then(|| st.override_cover(&source.id, murl)).flatten();
+                            let ov_cov = in_lib.then(|| st.override_cover(&source.id, &meta.murl)).flatten();
                             let ov_gen = st.overrides_gen();
-                            let is_merged = in_lib && {
-                                let key = crate::store::LibraryOptions::series_key(&source.id, murl);
-                                let merged = &st.prefs().library_options.merged_sources;
-                                merged.contains_key(&key)
-                                    || merged.values().any(|list| list.iter().any(|m| m.source == source.id && m.url == murl))
-                            };
-                            (in_lib, is_merged, title, (ov_cov, ov_gen))
+                            let is_merged = in_lib && self.merged_keys.contains(&(source.id.clone(), meta.murl.clone()));
+                            (in_lib, is_merged, title, ov_cov, ov_gen)
                         };
-                        let (ov_cov, ov_gen) = image;
-                        let image = if near_vertical && j >= h_lo && j <= h_hi {
-                            if let Some(path) = ov_cov {
-                                let key = format!("ovcover:{ov_gen}:{}", path.display());
-                                self.covers.get(&self.cache, Some(Fetch::File(path)), Some(&key), |g: &mut GlobalSearch| &mut g.covers, cx)
+                        let ov_key = ov_cov.as_ref().map(|p| format!("ovcover:{ov_gen}:{}", p.display()));
+                        let image = if near_vertical && pos >= h_lo && pos <= h_hi {
+                            if let (Some(path), Some(key)) = (ov_cov, ov_key.as_deref()) {
+                                self.covers.get(&self.cache, Some(Fetch::File(path)), Some(key), |g: &mut GlobalSearch| &mut g.covers, cx)
                             } else {
-                                self.covers.get(&self.cache, Some(Fetch::Cover(source.clone())), url.as_deref(), |g: &mut GlobalSearch| &mut g.covers, cx)
+                                self.covers.get(&self.cache, Some(Fetch::Cover(source.clone())), meta.url.as_deref(), |g: &mut GlobalSearch| &mut g.covers, cx)
                             }
+                        } else if let Some(key) = ov_key.as_deref() {
+                            self.covers.peek(&self.cache, Some(key), cx)
                         } else {
-                            self.covers.peek(&self.cache, url.as_deref(), cx)
+                            self.covers.peek(&self.cache, meta.url.as_deref(), cx)
                         };
-                        let source = source.clone();
-                        let (menu_source, menu_manga) = (source.clone(), manga.clone());
+                        let j = meta.j;
+                        let title_tip: SharedString = title.clone().into();
+                        let scrim_el = scrim.then(|| {
+                            let grad_top = gpui::linear_gradient(
+                                180.,
+                                gpui::linear_color_stop(gpui::rgba(0x00000000), 0.),
+                                gpui::linear_color_stop(gpui::rgba(0x000000B0), 1.),
+                            );
+                            let grad_low = gpui::linear_gradient(
+                                180.,
+                                gpui::linear_color_stop(gpui::rgba(0x00000078), 0.),
+                                gpui::linear_color_stop(gpui::rgba(0x000000E8), 1.),
+                            );
+                            div()
+                                .absolute()
+                                .bottom_0()
+                                .left_0()
+                                .right_0()
+                                .h(u(cover_h.min(82.)))
+                                .bg(grad_top)
+                                .child(div().absolute().bottom_0().left_0().right_0().h(gpui::relative(0.72)).bg(grad_low))
+                                .flex()
+                                .flex_col()
+                                .justify_end()
+                                .p(u(8.))
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .text_size(u(12.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .line_clamp(2)
+                                        .text_color(rgb(0xFAF7F2))
+                                        .child(title.clone()),
+                                )
+                        });
                         let cover_el = div()
                             .relative()
-                            .child(mark_in_library(cover(image, &title, CARD, CARD * CARD_H / CARD_W, 0), in_lib))
+                            .w(u(cover_w))
+                            .rounded(u(art_rad))
+                            .overflow_hidden()
+                            .child(mark_in_library(cover(image, &title, cover_w, cover_h, 0), in_lib))
+                            .children(scrim_el)
                             .when(is_merged, |d| {
                                 d.child(
                                     div()
                                         .absolute()
-                                        .top(u(6.))
-                                        .right(u(6.))
-                                        .px(u(6.))
+                                        .top(u(32.))
+                                        .left(u(8.))
+                                        .px(u(5.))
                                         .py(u(2.))
-                                        .rounded(u(crate::design::resolved().status_badge_radius))
+                                        .rounded(u(r.status_badge_radius))
                                         .bg(theme::with_alpha(theme::accent(), 0xE6))
                                         .font_family(crate::fonts::mono())
-                                        .text_size(u(9.5))
+                                        .text_size(u(9.))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(rgb(theme::on(theme::accent())))
                                         .child("MERGED"),
                                 )
                             });
-                        div()
-                            .id(SharedString::from(format!("g-{i}-{j}")))
+                        ui::series_card_frame(SharedString::from(format!("g-{i}-{j}")), r)
                             .w(u(CARD))
                             .flex_none()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
                             .cursor_pointer()
-                            .on_mouse_down(gpui::MouseButton::Right, move |ev, _, cx| crate::menu::show(menu_source.clone(), menu_manga.clone(), None, ev.position, cx))
+                            .tooltip(move |_, cx| cx.new(|_| crate::Tip(title_tip.clone())).into())
+                            .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                                if let Some((s, Results::Found(items))) = this.rows.get(i)
+                                    && let Some(m) = items.get(j)
+                                {
+                                    crate::menu::show(s.clone(), m.clone(), None, ev.position, cx);
+                                }
+                            }))
                             .child(cover_el)
-                            .child(div().text_size(u(12.5)).font_weight(FontWeight::MEDIUM).line_clamp(2).child(title))
-                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenManga { source: source.clone(), manga: manga.clone() })))
+                            .when(!scrim, |d| {
+                                d.child(
+                                    div()
+                                        .w_full()
+                                        .px(u(if framed { 2. } else { 0. }))
+                                        .when(divider_a, |d| d.pt(u(6.)).border_t_1().border_color(rgb(theme::rule())))
+                                        .text_size(u(12.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .line_clamp(2)
+                                        .child(title),
+                                )
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some((s, Results::Found(items))) = this.rows.get(i)
+                                    && let Some(m) = items.get(j)
+                                {
+                                    cx.emit(OpenManga { source: s.clone(), manga: m.clone() });
+                                }
+                            }))
                             .into_any_element()
                     })
                     .collect();
@@ -267,14 +566,40 @@ impl GlobalSearch {
                         cx.stop_propagation();
                     }))
                     // Centred on the cover, leaving the title below it out
-                    .h(u(CARD * CARD_H / CARD_W))
+                    .h(u(cover_h))
                 };
                 let (back, on) = (arrow(-1), arrow(1));
                 div()
                     .relative()
                     .flex()
                     .group(group.clone())
-                    .child(div().id(SharedString::from(format!("g-row-{i}"))).flex_1().min_w_0().flex().gap(u(14.)).overflow_x_scroll().restrict_scroll_to_axis().track_scroll(&self.shelves[i]).on_scroll(cx.listener(|_, _, _, cx| cx.notify())).pb(u(6.)).children(cards))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("g-row-{i}")))
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .gap(u(CARD_GAP))
+                            .overflow_x_scroll()
+                            .restrict_scroll_to_axis()
+                            .track_scroll(&self.shelves[i])
+                            .on_scroll(cx.listener(move |this, _, window, cx| {
+                                let Some(handle) = this.shelves.get(i) else { return };
+                                let vp_w = f32::from(window.viewport_size().width) / crate::zoom();
+                                let sx = (-f32::from(handle.offset().x) / crate::zoom()).max(0.);
+                                let hf = (sx / stride).floor() as usize;
+                                let hv = ((vp_w / stride).ceil() as usize).max(4);
+                                let next = (hf.saturating_sub(4), hf + hv + 8);
+                                if let Some(cell) = this.h_bands.get(i)
+                                    && cell.get() != next
+                                {
+                                    cell.set(next);
+                                    cx.notify();
+                                }
+                            }))
+                            .pb(u(6.))
+                            .children(cards),
+                    )
                     .child(back)
                     .child(on)
                     .into_any_element()
@@ -303,6 +628,7 @@ impl GlobalSearch {
 
 impl Render for GlobalSearch {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let r_design = crate::design::resolved();
         let done = self.rows.iter().filter(|(_, r)| !matches!(r, Results::Loading)).count();
         let note = if self.query.is_empty() {
             String::new()
@@ -311,10 +637,33 @@ impl Render for GlobalSearch {
         } else {
             format!("“{}” · {} sources", self.query, self.rows.len())
         };
+        let mut type_counts = [0usize; 5];
+        let mut untagged_items = 0usize;
+        for (src, res) in &self.rows {
+            if let Results::Found(list) = res {
+                for m in list {
+                    type_counts[0] += 1;
+                    match classify_content_type(m, &src.name) {
+                        Some(ContentType::Manga) => type_counts[1] += 1,
+                        Some(ContentType::Manhwa) => type_counts[2] += 1,
+                        Some(ContentType::Manhua) => type_counts[3] += 1,
+                        Some(ContentType::Comics) => type_counts[4] += 1,
+                        Some(ContentType::All) | None => untagged_items += 1,
+                    }
+                }
+            }
+        }
+        let ct = self.content_type;
         // Sources with results first, so the useful rows are at the top.
         let mut order: Vec<usize> = (0..self.rows.len()).collect();
-        if self.has_results {
-            order.retain(|&i| matches!(&self.rows[i].1, Results::Found(list) if !list.is_empty()));
+        if self.has_results || ct != ContentType::All {
+            order.retain(|&i| match &self.rows[i].1 {
+                Results::Found(list) => list
+                    .iter()
+                    .any(|m| ct == ContentType::All || classify_content_type(m, &self.rows[i].0.name) == Some(ct)),
+                Results::Loading => ct == ContentType::All && !self.has_results,
+                Results::Failed(_) => ct == ContentType::All && !self.has_results,
+            });
         }
         order.sort_by_key(|&i| match &self.rows[i].1 {
             Results::Found(l) if !l.is_empty() => 0,
@@ -325,13 +674,56 @@ impl Render for GlobalSearch {
         let view_h = f32::from(vp.height) / crate::zoom();
         let view_w = f32::from(vp.width) / crate::zoom();
         let scroll_y = (-f32::from(self.scroll.offset().y) / crate::zoom()).max(0.);
-        let est_row_h = 270.;
-        let r_lo = ((scroll_y / est_row_h).floor() as isize - 1).max(0) as usize;
-        let r_hi = ((scroll_y + view_h) / est_row_h).ceil() as usize + 1;
+        let cover_w = ui::series_card_cover_w(CARD, &r_design);
+        let cover_h = cover_w * CARD_H / CARD_W;
+        let ps = r_design.density_pad_scale;
+        let card_row_h = cover_h
+            + match r_design.families.cards {
+                crate::design::Variant::C => 56.,
+                crate::design::Variant::A => 105.,
+                crate::design::Variant::B => 96. + 12. * ps,
+                crate::design::Variant::D => 98. + 12. * ps,
+                crate::design::Variant::Current => 98.,
+            };
+        let header_offset = 112.
+            + if !self.recent.is_empty() && !self.query.is_empty() { 42. } else { 0. }
+            + if !self.query.is_empty() { 40. } else { 0. };
+        let mut cursor = header_offset;
+        let mut row_ranges: Vec<(f32, f32)> = Vec::with_capacity(order.len());
+        for &i in &order {
+            let h = match &self.rows[i].1 {
+                Results::Loading => cover_h + 50.,
+                Results::Failed(_) => 68.,
+                Results::Found(l) if l.is_empty() => 68.,
+                Results::Found(_) => card_row_h,
+            };
+            row_ranges.push((cursor, cursor + h));
+            cursor += h;
+        }
+        let v_margin = 460.;
+        let win_lo = (scroll_y - v_margin).max(0.);
+        let win_hi = scroll_y + view_h + v_margin;
+        let mut band_lo = usize::MAX;
+        let mut band_hi = 0usize;
+        for (pos, &(r_top, r_bot)) in row_ranges.iter().enumerate() {
+            if r_bot >= win_lo && r_top <= win_hi {
+                band_lo = band_lo.min(pos);
+                band_hi = band_hi.max(pos);
+            }
+        }
+        if band_lo == usize::MAX {
+            band_lo = 0;
+            band_hi = 0;
+        }
+        self.v_band.set((band_lo, band_hi));
         let rows: Vec<AnyElement> = order
             .into_iter()
             .enumerate()
-            .map(|(pos, i)| self.row(i, pos >= r_lo && pos <= r_hi, view_w, cx))
+            .map(|(pos, i)| {
+                let (r_top, r_bot) = row_ranges[pos];
+                let near = r_bot >= win_lo && r_top <= win_hi;
+                self.row(i, near, view_w, &r_design, cx)
+            })
             .collect();
         let recent = self.recent.clone();
         let (total_sources, pinned_count, all_src_list) = {
@@ -342,12 +734,12 @@ impl Render for GlobalSearch {
             let list: Vec<(String, String)> = all.iter().map(|s| (s.id.clone(), s.name.clone())).collect();
             (all.len(), p, list)
         };
-        let pinned_only = self.pinned_only;
-        let single_label = self
+        let effective_pinned_only = self.pinned_only && pinned_count > 0;
+        let single_name = self
             .single_source
             .as_deref()
-            .and_then(|id| all_src_list.iter().find(|(sid, _)| sid == id).map(|(_, n)| n.clone()))
-            .unwrap_or_else(|| "One source".into());
+            .and_then(|id| all_src_list.iter().find(|(sid, _)| sid == id).map(|(_, n)| n.clone()));
+        let single_label = single_name.clone().unwrap_or_else(|| "One source".into());
         let src_picker = div()
             .relative()
             .child(
@@ -381,6 +773,7 @@ impl Render for GlobalSearch {
                         .occlude(),
                     &r_gs,
                 )
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .flex()
                     .flex_col()
                     .gap(u(2.))
@@ -398,20 +791,22 @@ impl Render for GlobalSearch {
                             .hover(|s| s.bg(rgb(theme::hover())))
                             .child(sname)
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.single_source = Some(sid.clone());
-                                this.pinned_only = false;
+                                let still_valid = {
+                                    let reg = this.registry.read(cx);
+                                    reg.browsable(this.store.read(cx)).iter().any(|s| s.id == sid)
+                                };
                                 this.source_menu_open = false;
-                                let q = this.query.clone();
-                                if !q.is_empty() {
-                                    this.search(q, cx);
-                                } else {
-                                    cx.notify();
+                                if still_valid {
+                                    this.single_source = Some(sid.clone());
+                                    this.pinned_only = false;
+                                    let q = this.query.clone();
+                                    if !q.is_empty() {
+                                        this.search(q, cx);
+                                        return;
+                                    }
                                 }
+                                cx.notify();
                             }))
-                    }))
-                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                        this.source_menu_open = false;
-                        cx.notify();
                     }));
                 d.child(div().absolute().left_0().top(u(34.)).child(gpui::deferred(gpui::anchored().anchor(gpui::Anchor::TopLeft).child(menu)).with_priority(3)))
             });
@@ -419,7 +814,7 @@ impl Render for GlobalSearch {
             .flex()
             .items_center()
             .gap(u(6.))
-            .child(crate::catalog::chip("gs-scope-all", format!("All · {total_sources}"), !pinned_only && self.single_source.is_none()).on_click(cx.listener(|this, _, _, cx| {
+            .child(crate::catalog::chip("gs-scope-all", format!("All · {total_sources}"), !effective_pinned_only && self.single_source.is_none()).on_click(cx.listener(|this, _, _, cx| {
                 this.pinned_only = false;
                 this.single_source = None;
                 this.source_menu_open = false;
@@ -431,7 +826,7 @@ impl Render for GlobalSearch {
                 }
             })))
             .when(pinned_count > 0, |d| {
-                d.child(crate::catalog::chip("gs-scope-pinned", format!("Pinned · {pinned_count}"), pinned_only && self.single_source.is_none()).on_click(cx.listener(|this, _, _, cx| {
+                d.child(crate::catalog::chip("gs-scope-pinned", format!("Pinned · {pinned_count}"), effective_pinned_only && self.single_source.is_none()).on_click(cx.listener(|this, _, _, cx| {
                     this.pinned_only = true;
                     this.single_source = None;
                     this.source_menu_open = false;
@@ -444,6 +839,36 @@ impl Render for GlobalSearch {
                 })))
             })
             .child(src_picker);
+        let type_chips = (!self.query.is_empty()).then(|| {
+            div()
+                .pt(u(10.))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(u(6.))
+                .children(ContentType::ALL.into_iter().enumerate().map(|(ti, kind)| {
+                    let count = type_counts[ti];
+                    let lbl = if type_counts[0] > 0 && (kind == ContentType::All || count > 0) {
+                        format!("{} · {count}", kind.label())
+                    } else {
+                        kind.label().to_string()
+                    };
+                    crate::catalog::chip(("gs-type", ti), lbl, ct == kind).on_click(cx.listener(move |this, _, _, cx| {
+                        this.content_type = kind;
+                        this.scroll.set_offset(Default::default());
+                        cx.notify();
+                    }))
+                }))
+                .when(ct != ContentType::All && untagged_items > 0, |d| {
+                    d.child(
+                        div()
+                            .pl(u(6.))
+                            .text_size(u(11.5))
+                            .text_color(rgb(theme::faint()))
+                            .child(format!("{untagged_items} untagged result(s) hidden")),
+                    )
+                })
+        });
         let page = div()
             .id("global-search")
             .size_full()
@@ -451,7 +876,36 @@ impl Render for GlobalSearch {
             // Without this a sideways swipe over a row also moves the page up and down
             .restrict_scroll_to_axis()
             .track_scroll(&self.scroll)
-            .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
+            .on_scroll(cx.listener(move |this, _, window, cx| {
+                let mut dirty = false;
+                if this.source_menu_open {
+                    this.source_menu_open = false;
+                    dirty = true;
+                }
+                let vh = f32::from(window.viewport_size().height) / crate::zoom();
+                let sy = (-f32::from(this.scroll.offset().y) / crate::zoom()).max(0.);
+                let w_lo = (sy - v_margin).max(0.);
+                let w_hi = sy + vh + v_margin;
+                let mut n_lo = usize::MAX;
+                let mut n_hi = 0usize;
+                for (pos, &(rt, rb)) in row_ranges.iter().enumerate() {
+                    if rb >= w_lo && rt <= w_hi {
+                        n_lo = n_lo.min(pos);
+                        n_hi = n_hi.max(pos);
+                    }
+                }
+                if n_lo == usize::MAX {
+                    n_lo = 0;
+                    n_hi = 0;
+                }
+                if this.v_band.get() != (n_lo, n_hi) {
+                    this.v_band.set((n_lo, n_hi));
+                    dirty = true;
+                }
+                if dirty {
+                    cx.notify();
+                }
+            }))
             .px(u(PAD))
             .pt(u(28.))
             .pb(u(40.))
@@ -477,15 +931,27 @@ impl Render for GlobalSearch {
                         .pt(u(12.))
                         .flex()
                         .flex_wrap()
+                        .items_center()
                         .gap(u(6.))
                         .children(recent.clone().into_iter().enumerate().map(|(ri, rq)| {
                             let q_click = rq.clone();
                             crate::catalog::chip(("g-recent", ri), rq, self.query == q_click).on_click(cx.listener(move |this, _, _, cx| this.search(q_click.clone(), cx)))
-                        })),
+                        }))
+                        .child(
+                            ui::action_button_compact("g-recent-clear", "Clear recents", ui::ButtonTone::Ghost)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.recent.clear();
+                                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.library_options.recent_global_searches.clear()));
+                                    cx.notify();
+                                })),
+                        ),
                 )
             })
+            .children(type_chips)
             .when(self.query.is_empty(), |d| {
-                let target_label = if pinned_only && pinned_count > 0 {
+                let target_label = if let Some(name) = single_name {
+                    name
+                } else if effective_pinned_only {
                     format!("{pinned_count} pinned sources")
                 } else {
                     format!("{total_sources} enabled sources")
@@ -497,7 +963,21 @@ impl Render for GlobalSearch {
                         .flex_col()
                         .items_center()
                         .gap(u(8.))
-                        .child(ui::section_label("RECENT SEARCHES", None))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(u(8.))
+                                .child(ui::section_label("RECENT SEARCHES", None))
+                                .child(
+                                    ui::action_button_compact("g-hero-recent-clear", "Clear", ui::ButtonTone::Ghost)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.recent.clear();
+                                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.library_options.recent_global_searches.clear()));
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
                         .child(
                             div()
                                 .flex()
@@ -518,23 +998,57 @@ impl Render for GlobalSearch {
                     recent_block,
                 ))
             })
-            .when(self.has_results && !self.query.is_empty() && rows.is_empty(), |d| {
-                let message = if done < self.rows.len() { "Searching…" } else { "No results. Turn off Has results to see source details." };
+            .when((self.has_results || ct != ContentType::All) && !self.query.is_empty() && rows.is_empty(), |d| {
+                let message = if done < self.rows.len() {
+                    "Searching…"
+                } else if ct != ContentType::All {
+                    "No results matched this content type. Select All types to inspect every result."
+                } else {
+                    "No results. Turn off Has results to see source details."
+                };
                 d.child(div().pt(u(24.)).text_color(rgb(theme::muted())).child(message))
             })
             .children(rows);
-        div().size_full().child(page).child(crate::scrollbar("global-scroll", self.scroll.clone()))
+        div()
+            .relative()
+            .size_full()
+            .child(page)
+            .when(self.source_menu_open, |d| {
+                d.child(
+                    div()
+                        .id("gs-src-backdrop")
+                        .absolute()
+                        .inset_0()
+                        .block_mouse_except_scroll()
+                        .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| {
+                            this.source_menu_open = false;
+                            cx.notify();
+                        })),
+                )
+            })
+            .child(crate::scrollbar("global-scroll", self.scroll.clone()))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::should_record_global_search;
+    use super::*;
 
     #[test]
     fn incognito_and_blank_queries_are_not_recorded() {
         assert!(!should_record_global_search(true, "Solo Leveling"));
         assert!(!should_record_global_search(false, "   "));
         assert!(should_record_global_search(false, "Solo Leveling"));
+    }
+
+    #[test]
+    fn classify_content_type_reads_genres_and_hints_honestly() {
+        assert_eq!(classify_content_type(&json!({ "genre": ["Action", "Manhwa"] }), "MangaDex"), Some(ContentType::Manhwa));
+        assert_eq!(classify_content_type(&json!({ "genre": "Fantasy, Long Strip" }), "Any"), Some(ContentType::Manhwa));
+        assert_eq!(classify_content_type(&json!({ "genre": "Martial Arts, Manhua" }), "Any"), Some(ContentType::Manhua));
+        assert_eq!(classify_content_type(&json!({ "genre": ["Graphic Novel", "Action"] }), "Any"), Some(ContentType::Comics));
+        assert_eq!(classify_content_type(&json!({ "genre": ["Seinen", "Drama"] }), "Any"), Some(ContentType::Manga));
+        assert_eq!(classify_content_type(&json!({}), "Webtoon Hub"), Some(ContentType::Manhwa));
+        assert_eq!(classify_content_type(&json!({}), "MangaDex"), None);
     }
 }

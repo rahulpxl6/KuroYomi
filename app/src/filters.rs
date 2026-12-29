@@ -2,6 +2,7 @@
 //! The host sends them as JSON and the same JSON goes back with each search.
 
 use crate::browse::Browse;
+use crate::design::Variant;
 use crate::input::TextInput;
 use crate::{theme, u};
 use gpui::{
@@ -115,6 +116,26 @@ pub fn next_state(f: &Value, value: usize) -> Value {
 
 use gpui::prelude::FluentBuilder;
 
+fn filter_chip_radius(r: &crate::design::ResolvedDesign) -> f32 {
+    if r.families.filters == Variant::C { r.radii.ctrl } else { r.radii.pill }
+}
+
+fn filter_chip_height(r: &crate::design::ResolvedDesign) -> f32 {
+    if r.families.filters == Variant::B { crate::ui::CHIP_H + 2. } else { crate::ui::CHIP_H }
+}
+
+fn filter_chip_px(r: &crate::design::ResolvedDesign) -> f32 {
+    match r.families.filters {
+        Variant::B => 14.,
+        Variant::C => 11.,
+        _ => 12.,
+    }
+}
+
+fn filter_chip_gap(r: &crate::design::ResolvedDesign) -> f32 {
+    if r.families.filters == Variant::B { 8. } else { 6. }
+}
+
 fn v1_pill_chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, on: bool, solid: bool, check_icon: bool) -> gpui::Stateful<gpui::Div> {
     let r = crate::design::resolved();
     let text = label.into();
@@ -123,9 +144,9 @@ fn v1_pill_chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, 
         .id(id)
         .flex_none()
         .max_w_full()
-        .h(u(crate::ui::CHIP_H))
-        .px(u(12.))
-        .rounded(u(r.radii.pill))
+        .h(u(filter_chip_height(&r)))
+        .px(u(filter_chip_px(&r)))
+        .rounded(u(filter_chip_radius(&r)))
         .flex()
         .items_center()
         .gap(u(6.))
@@ -165,9 +186,9 @@ fn exclude_pill_chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedStri
         .id(id)
         .flex_none()
         .max_w_full()
-        .h(u(crate::ui::CHIP_H))
-        .px(u(12.))
-        .rounded(u(r.radii.pill))
+        .h(u(filter_chip_height(&r)))
+        .px(u(filter_chip_px(&r)))
+        .rounded(u(filter_chip_radius(&r)))
         .flex()
         .items_center()
         .gap(u(6.))
@@ -192,27 +213,36 @@ fn exclude_pill_chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedStri
         )
 }
 
-fn tri_switcher(p: Path, name: &str, state: u64, cx: &mut Context<Browse>) -> gpui::Div {
+fn switcher_row(
+    p: Path,
+    name: &str,
+    active_val: u64,
+    opts: &[(u64, &'static str)],
+    on_pick: impl Fn(u64, &mut Browse, &mut Context<Browse>) + 'static,
+    cx: &mut Context<Browse>,
+) -> gpui::Div {
     let r = crate::design::resolved();
     let e = cx.entity().downgrade();
-    let clamped = if state <= 2 { state } else { 0 };
-    let opts: [(u64, &'static str); 3] = [(0, "Any"), (1, "In"), (2, "Out")];
+    let track_r = if r.families.filters == Variant::B { r.radii.pill } else { r.radii.ctrl };
+    let seg_r = if r.families.filters == Variant::B { r.radii.pill } else { r.radii.btn };
+    let on_pick = std::rc::Rc::new(on_pick);
     let track = div()
         .flex_none()
         .p(u(3.))
-        .rounded(u(r.radii.ctrl))
+        .rounded(u(track_r))
         .bg(theme::with_alpha(theme::text(), 0x0A))
         .flex()
         .items_center()
         .gap(u(2.))
-        .children(opts.into_iter().map(|(val, lbl)| {
-            let active = clamped == val;
+        .children(opts.iter().map(|&(val, lbl)| {
+            let active = active_val == val;
             let e = e.clone();
+            let on_pick = on_pick.clone();
             div()
                 .id(id(p, val as usize))
                 .h(u(24.))
                 .px(u(10.))
-                .rounded(u(r.radii.btn))
+                .rounded(u(seg_r))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -248,7 +278,8 @@ fn tri_switcher(p: Path, name: &str, state: u64, cx: &mut Context<Browse>) -> gp
                 })
                 .child(lbl)
                 .on_click(move |_: &gpui::ClickEvent, _: &mut gpui::Window, cx: &mut gpui::App| {
-                    let _ = e.update(cx, |this, cx| this.set_filter_state(p, json!(val), cx));
+                    let on_pick = on_pick.clone();
+                    let _ = e.update(cx, |this, cx| on_pick(val, this, cx));
                 })
         }));
     let tip: SharedString = name.to_string().into();
@@ -269,6 +300,31 @@ fn tri_switcher(p: Path, name: &str, state: u64, cx: &mut Context<Browse>) -> gp
                 .child(name.to_string()),
         )
         .child(track)
+}
+
+fn tri_switcher(p: Path, name: &str, state: u64, cx: &mut Context<Browse>) -> gpui::Div {
+    let clamped = if state <= 2 { state } else { 0 };
+    switcher_row(
+        p,
+        name,
+        clamped,
+        &[(0, "Any"), (1, "In"), (2, "Out")],
+        move |val, this, cx| this.set_filter_state(p, json!(val), cx),
+        cx,
+    )
+}
+
+/// Standalone boolean `Filter.CheckBox` uses an honest 2-state `Off / On` `8px` switcher
+/// because Mihon's `Filter.CheckBox` host protocol only accepts `true`/`false`.
+fn bool_switcher(p: Path, name: &str, on: bool, cx: &mut Context<Browse>) -> gpui::Div {
+    switcher_row(
+        p,
+        name,
+        u64::from(on),
+        &[(0, "Off"), (1, "On")],
+        move |val, this, cx| this.set_filter_state(p, json!(val == 1), cx),
+        cx,
+    )
 }
 
 fn title(name: &str) -> impl IntoElement {
@@ -302,6 +358,9 @@ fn control(p: Path, f: &Value, inputs: &HashMap<Path, Entity<TextInput>>, in_chi
         "checkbox" => {
             let r = crate::design::resolved();
             let on = f["state"].as_bool().unwrap_or(false);
+            if !in_chip_group {
+                return bool_switcher(p, name, on, cx).into_any_element();
+            }
             v1_pill_chip(id(p, 0), name.to_string(), on, r.drawer_genre_include_solid, true).on_click(set(0, cx)).into_any_element()
         }
         "tristate" => {
@@ -333,9 +392,11 @@ fn control(p: Path, f: &Value, inputs: &HashMap<Path, Entity<TextInput>>, in_chi
                     v1_pill_chip(id(p, k), label, on, false, false).on_click(set(k, cx))
                 })
                 .collect();
-            div().flex().flex_col().gap(u(8.)).child(title(name)).child(div().flex().flex_wrap().gap(u(6.)).children(chips)).into_any_element()
+            let r = crate::design::resolved();
+            div().flex().flex_col().gap(u(8.)).child(title(name)).child(div().flex().flex_wrap().gap(u(filter_chip_gap(&r))).children(chips)).into_any_element()
         }
         "group" => {
+            let r = crate::design::resolved();
             let children: Vec<Value> = f["filters"].as_array().cloned().unwrap_or_default();
             // Groups of checkboxes/tristates (genres, tags) read best as one cloud of V1 pills.
             let chips = children.iter().all(|c| matches!(c["type"].as_str(), Some("checkbox" | "tristate")));
@@ -345,7 +406,7 @@ fn control(p: Path, f: &Value, inputs: &HashMap<Path, Entity<TextInput>>, in_chi
                 .flex_col()
                 .gap(u(8.))
                 .child(title(name))
-                .child(if chips { div().flex().flex_wrap().gap(u(6.)).children(items) } else { div().flex().flex_col().gap(u(12.)).children(items) })
+                .child(if chips { div().flex().flex_wrap().gap(u(filter_chip_gap(&r))).children(items) } else { div().flex().flex_col().gap(u(12.)).children(items) })
                 .into_any_element()
         }
         _ => div().into_any_element(),
@@ -359,9 +420,45 @@ pub fn summary_bar(active: usize, on_reset: impl Fn(&gpui::ClickEvent, &mut gpui
         return None;
     }
     let noun = if active == 1 { "filter" } else { "filters" };
-    Some(
-        div()
-            .w_full()
+    let label = format!("{active} active {noun}");
+    let reset_btn = crate::ui::action_button_compact("filters-summary-reset", "Reset", crate::ui::ButtonTone::Secondary)
+        .on_click(on_reset);
+    let base = div()
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(u(8.));
+    let bar = match r.families.filters {
+        Variant::Current => base
+            .py(u(4.))
+            .border_b_1()
+            .border_color(rgb(theme::rule()))
+            .child(
+                div()
+                    .font_family(crate::fonts::mono())
+                    .text_size(u(12.))
+                    .text_color(rgb(theme::muted()))
+                    .child(label),
+            )
+            .child(reset_btn),
+        Variant::C => crate::ui::apply_surface_rim(
+            base.px(u(12.))
+                .py(u(8.))
+                .rounded(u(r.radii.ctrl))
+                .bg(rgb(theme::surface())),
+            &r,
+            r.radii.ctrl,
+        )
+        .child(
+            div()
+                .font_family(crate::fonts::mono())
+                .text_size(u(12.))
+                .text_color(rgb(theme::accent_text()))
+                .child(label),
+        )
+        .child(reset_btn),
+        Variant::D => base
             .px(u(12.))
             .py(u(8.))
             .rounded(u(r.radii.ctrl))
@@ -370,22 +467,40 @@ pub fn summary_bar(active: usize, on_reset: impl Fn(&gpui::ClickEvent, &mut gpui
             } else {
                 theme::wash_rgba(theme::accent())
             })
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(u(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(u(8.))
+                    .child(crate::ui::badge_count(active.to_string(), true))
+                    .child(
+                        div()
+                            .font_family(crate::fonts::mono())
+                            .text_size(u(12.))
+                            .text_color(rgb(theme::accent_text()))
+                            .child(format!("active {noun}")),
+                    ),
+            )
+            .child(reset_btn),
+        Variant::A | Variant::B => base
+            .px(u(12.))
+            .py(u(8.))
+            .rounded(u(if r.families.filters == Variant::B { r.radii.pill } else { r.radii.ctrl }))
+            .bg(if r.edge_style == crate::design::EdgeStyle::SolidFill {
+                rgb(theme::wash())
+            } else {
+                theme::wash_rgba(theme::accent())
+            })
             .child(
                 div()
                     .font_family(crate::fonts::mono())
                     .text_size(u(12.))
                     .text_color(rgb(theme::accent_text()))
-                    .child(format!("{active} active {noun}")),
+                    .child(label),
             )
-            .child(
-                crate::ui::action_button_compact("filters-summary-reset", "Reset", crate::ui::ButtonTone::Secondary)
-                    .on_click(on_reset),
-            ),
-    )
+            .child(reset_btn),
+    };
+    Some(bar)
 }
 
 pub fn list(filters: &[Value], inputs: &HashMap<Path, Entity<TextInput>>, cx: &mut Context<Browse>) -> AnyElement {

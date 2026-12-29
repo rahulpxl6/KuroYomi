@@ -57,6 +57,10 @@ pub struct Browse {
     failed: bool,
     /// Bumped on a source or listing change so stale pages get dropped.
     generation: u64,
+    /// Bumped on every `load_filters` call so late filter RPCs never overwrite a newer source.
+    filters_gen: u64,
+    /// Set when a saved preset is applied while `load_filters` is in flight so defaults don't clobber it.
+    filters_preset_applied: bool,
     status: SharedString,
     card_w: f32,
     /// The source's filters, their starting values, and the text fields among them.
@@ -106,6 +110,12 @@ impl Browse {
             t.icon = false;
             t
         });
+        let mut subs = subs;
+        subs.push(cx.subscribe(&save_name, |this, _, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Submit) {
+                this.save_search_preset(cx);
+            }
+        }));
         Browse {
             filters_scroll: Default::default(),
             saved_open: false,
@@ -129,6 +139,8 @@ impl Browse {
             loading: false,
             failed: false,
             generation: 0,
+            filters_gen: 0,
+            filters_preset_applied: false,
             status: "".into(),
             card_w: CARD_W,
             filters: vec![],
@@ -192,30 +204,46 @@ impl Browse {
         }));
     }
 
+    fn source_supports_latest(registry: &Registry, id: &str) -> bool {
+        id != crate::local::SOURCE_ID
+            && registry
+                .sources
+                .iter()
+                .find(|s| s.id == id)
+                .is_none_or(|s| s.supports_latest)
+    }
+
     pub fn select(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.source_id() != Some(id) {
+        let same_source = self.source_id() == Some(id);
+        if !same_source {
             self.forget_search(cx);
         }
-        self.source = self.registry.read(cx).source(id);
+        let (next, supports_latest) = {
+            let r = self.registry.read(cx);
+            (r.source(id), Self::source_supports_latest(r, id))
+        };
+        self.source = next;
         self.remember_source(id, cx);
-        self.load_filters(cx);
-        let listing = if self.listing == Listing::Search && self.query.is_empty() { Listing::Popular } else { self.listing };
+        if !same_source || self.filter_defaults.is_empty() {
+            self.load_filters(cx);
+        }
+        let listing = match self.listing {
+            Listing::Search if self.query.is_empty() => Listing::Popular,
+            Listing::Latest if !supports_latest => Listing::Popular,
+            other => other,
+        };
         self.show(listing, cx);
     }
 
     pub fn select_latest(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(next) = self.registry.read(cx).source(id) else {
+        let (next, supports_latest) = {
+            let r = self.registry.read(cx);
+            (r.source(id), Self::source_supports_latest(r, id))
+        };
+        let Some(next) = next else {
             return;
         };
         self.forget_search(cx);
-        let supports_latest = id != crate::local::SOURCE_ID
-            && self
-                .registry
-                .read(cx)
-                .sources
-                .iter()
-                .find(|s| s.id == id)
-                .is_none_or(|s| s.supports_latest);
         self.source = Some(next);
         self.remember_source(id, cx);
         self.load_filters(cx);
@@ -234,28 +262,33 @@ impl Browse {
 
     /// Searches before the filters arrive just go out unfiltered.
     fn load_filters(&mut self, cx: &mut Context<Self>) {
+        self.filters_gen = self.filters_gen.wrapping_add(1);
+        let fgen = self.filters_gen;
+        self.filters_preset_applied = false;
         self.filters.clear();
         self.filter_defaults.clear();
         self.filter_inputs.clear();
         self.filters_open = false;
+        self.saved_open = false;
+        self.filters_scroll.set_offset(Default::default());
+        self.saved_scroll.set_offset(Default::default());
         let Some(source) = self.source.clone() else { return };
         if source.id == crate::local::SOURCE_ID {
-            self.filters.clear();
-            self.filter_defaults.clear();
-            self.filter_inputs.clear();
             return;
         }
         cx.spawn(async move |this, cx| {
             let result = source.call(cx, "filters", json!({})).await;
             let _ = this.update(cx, |this, cx| {
-                if this.source.as_ref().map(|s| &s.id) != Some(&source.id) {
+                if this.filters_gen != fgen || this.source.as_ref().map(|s| &s.id) != Some(&source.id) {
                     return; // switched source meanwhile
                 }
                 match result {
                     Ok(Value::Array(list)) => {
-                        this.filter_inputs = filters::text_inputs(&list, cx);
                         this.filter_defaults = list.clone();
-                        this.filters = list;
+                        if !this.filters_preset_applied {
+                            this.filter_inputs = filters::text_inputs(&list, cx);
+                            this.filters = list;
+                        }
                     }
                     Ok(_) => {}
                     Err(e) => tracing::warn!(target: "browse", "filters for {}: {e}", source.name),
@@ -264,6 +297,39 @@ impl Browse {
             });
         })
         .detach();
+    }
+
+    /// Closes any open Browse drawer while preserving unsubmitted filter text.
+    pub fn close_overlay(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.filters_open {
+            self.sync_filter_texts(cx);
+            self.filters_open = false;
+            cx.notify();
+            return true;
+        }
+        if self.saved_open {
+            self.sync_filter_texts(cx);
+            self.saved_open = false;
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    fn save_search_preset(&mut self, cx: &mut Context<Self>) {
+        let Some(src) = self.source.as_ref().map(|s| s.id.clone()) else { return };
+        self.sync_filter_texts(cx);
+        let name = self.save_name.read(cx).text.trim().to_string();
+        let name = if name.is_empty() {
+            if self.query.is_empty() { "Preset".into() } else { self.query.clone() }
+        } else {
+            name
+        };
+        let q = self.query.clone();
+        let fjson = serde_json::to_string(&self.filters).unwrap_or_else(|_| "[]".into());
+        self.store.update(cx, |s, cx| s.add_saved_search(&src, &name, &q, &fjson, cx));
+        self.save_name.update(cx, |i, cx| i.clear(cx));
+        cx.notify();
     }
 
     pub(crate) fn set_filter(&mut self, p: Path, value: usize, cx: &mut Context<Self>) {
@@ -301,9 +367,7 @@ impl Browse {
     }
 
     fn show(&mut self, listing: Listing, cx: &mut Context<Self>) {
-        if listing == Listing::Search {
-            self.sync_filter_texts(cx);
-        }
+        self.sync_filter_texts(cx);
         self.listing = listing;
         self.generation += 1;
         self.mangas.clear();
@@ -323,12 +387,20 @@ impl Browse {
             ui::action_button("open-site", "Site", ui::ButtonTone::Secondary)
                 .on_click(cx.listener(|this, _, _, cx| {
             let Some(source) = &this.source else { return };
+            let src_id = source.id.clone();
+            let generation = this.generation;
             let closed = crate::challenge::browse(cx, source);
             cx.spawn(async move |this, cx| {
                 if closed.await.is_ok() {
                     let _ = this.update(cx, |this, cx| {
-                        this.failed = false;
-                        this.load_next_page(cx);
+                        if this.source.as_ref().map(|s| s.id.as_str()) != Some(src_id.as_str()) || this.generation != generation {
+                            return;
+                        }
+                        this.covers = Covers::default();
+                        if this.filter_defaults.is_empty() && src_id != crate::local::SOURCE_ID {
+                            this.load_filters(cx);
+                        }
+                        this.show(this.listing, cx);
                     });
                 }
             })
@@ -398,11 +470,12 @@ impl Browse {
                     Ok(v) => {
                         this.page = page;
                         let batch = v["mangas"].as_array();
-                        let added = batch.map_or(0, Vec::len);
-                        this.has_next = v["hasNextPage"].as_bool().unwrap_or(false) && added > 0;
-                        if let Some(items) = batch {
-                            this.mangas.extend(items.iter().cloned());
-                        }
+                        let new_unique = if let Some(items) = batch {
+                            append_unique_mangas(&mut this.mangas, items)
+                        } else {
+                            0
+                        };
+                        this.has_next = v["hasNextPage"].as_bool().unwrap_or(false) && new_unique > 0;
                         this.filter_library(cx);
                         this.status = if this.mangas.is_empty() { "nothing found".into() } else { "".into() };
                         if let (Some(n), Some(source)) = (crate::demo(), this.source.clone())
@@ -424,6 +497,17 @@ impl Browse {
     }
 
     fn card(&mut self, i: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let r = crate::design::resolved();
+        let cover_w = ui::series_card_cover_w(self.card_w, &r);
+        let cover_h = cover_w * CARD_H / CARD_W;
+        let scrim = r.families.cards == crate::design::Variant::C;
+        let framed = matches!(r.families.cards, crate::design::Variant::B | crate::design::Variant::D);
+        let divider_a = r.families.cards == crate::design::Variant::A;
+        let art_rad = if matches!(r.families.cards, crate::design::Variant::A | crate::design::Variant::B | crate::design::Variant::D) {
+            r.radii.ctrl
+        } else {
+            r.radii.card
+        };
         let url = self.mangas[i]["thumbnailUrl"].as_str().map(str::to_string);
         let (in_lib, title, ov_cov, ov_gen) = match self.source.as_ref() {
             Some(s) => {
@@ -443,10 +527,43 @@ impl Browse {
         } else {
             self.covers.get(&self.cache, self.source.clone().map(Fetch::Cover), url.as_deref(), |b: &mut Browse| &mut b.covers, cx)
         };
+        let title_tip: SharedString = title.clone().into();
         let quick_src = self.source.clone();
         let quick_manga = self.mangas[i].clone();
-        div()
-            .id(("card", i))
+        let scrim_el = scrim.then(|| {
+            let grad_top = gpui::linear_gradient(
+                180.,
+                gpui::linear_color_stop(gpui::rgba(0x00000000), 0.),
+                gpui::linear_color_stop(gpui::rgba(0x000000B0), 1.),
+            );
+            let grad_low = gpui::linear_gradient(
+                180.,
+                gpui::linear_color_stop(gpui::rgba(0x00000078), 0.),
+                gpui::linear_color_stop(gpui::rgba(0x000000E8), 1.),
+            );
+            div()
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .h(u(cover_h.min(88.)))
+                .bg(grad_top)
+                .child(div().absolute().bottom_0().left_0().right_0().h(gpui::relative(0.72)).bg(grad_low))
+                .flex()
+                .flex_col()
+                .justify_end()
+                .p(u(8.))
+                .child(
+                    div()
+                        .w_full()
+                        .text_size(u(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .line_clamp(2)
+                        .text_color(rgb(0xFAF7F2))
+                        .child(title.clone()),
+                )
+        });
+        ui::series_card_frame(("card", i), &r)
             .group("browse-card")
             .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                 if let Some(source) = this.source.clone() {
@@ -454,10 +571,8 @@ impl Browse {
                 }
             }))
             .w(u(self.card_w))
-            .flex()
-            .flex_col()
-            .gap_2()
             .cursor_pointer()
+            .tooltip(move |_, cx| cx.new(|_| crate::Tip(title_tip.clone())).into())
             .on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(source) = this.source.clone() {
                     cx.emit(OpenManga { source, manga: this.mangas[i].clone() });
@@ -466,7 +581,11 @@ impl Browse {
             .child(
                 div()
                     .relative()
-                    .child(mark_in_library(cover(image, &title, self.card_w, self.card_w * CARD_H / CARD_W, 0), in_lib))
+                    .w(u(cover_w))
+                    .rounded(u(art_rad))
+                    .overflow_hidden()
+                    .child(mark_in_library(cover(image, &title, cover_w, cover_h, 0), in_lib))
+                    .children(scrim_el)
                     .when_some(quick_src, |d, src| {
                         d.child(
                             div()
@@ -478,10 +597,10 @@ impl Browse {
                                 .top(u(8.))
                                 .right(u(8.))
                                 .size(u(26.))
-                                .rounded(u(ui::button_radius(&crate::design::resolved(), 26.)))
+                                .rounded(u(ui::button_radius(&r, 26.)))
                                 .bg(theme::with_alpha(if in_lib { theme::accent() } else { theme::surface() }, 0xE8))
-                                .when(!in_lib && crate::design::resolved().edge_style != crate::design::EdgeStyle::SolidFill, |d| {
-                                    d.border_1().border_color(ui::control_border_color(&crate::design::resolved()))
+                                .when(!in_lib && r.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                                    d.border_1().border_color(ui::control_border_color(&r))
                                 })
                                 .flex()
                                 .items_center()
@@ -514,7 +633,23 @@ impl Browse {
                         )
                     }),
             )
-            .child(div().h(u(36.)).text_size(u(13.5)).line_height(u(18.)).font_weight(FontWeight::MEDIUM).line_clamp(2).text_ellipsis().child(title))
+            .when(!scrim, |d| {
+                d.child(
+                    div()
+                        .w_full()
+                        .px(u(if framed { 2. } else { 0. }))
+                        .when(divider_a, |d| {
+                            d.pt(u(6.)).border_t_1().border_color(rgb(theme::rule()))
+                        })
+                        .h(u(if divider_a { 44. } else { 36. }))
+                        .text_size(u(13.5))
+                        .line_height(u(18.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .line_clamp(2)
+                        .text_ellipsis()
+                        .child(title),
+                )
+            })
     }
 }
 
@@ -543,7 +678,7 @@ impl Render for Browse {
             format!("{} series", self.visible.len()).into()
         };
         let listing = self.listing;
-        let supports_latest = registry.sources.iter().find(|s| Some(&s.id) == selected.as_ref()).is_none_or(|s| s.supports_latest);
+        let supports_latest = selected.as_deref().is_some_and(|id| Self::source_supports_latest(registry, id));
         let mut options = vec![(Listing::Popular, "Popular")];
         if supports_latest {
             options.push((Listing::Latest, "Latest"));
@@ -569,12 +704,16 @@ impl Render for Browse {
             });
             let body = filters::list(&self.filters, &self.filter_inputs, cx);
             ui::drawer_shell("filters-panel", 400.)
-                .absolute()
-                .top_0()
-                .right_0()
-                .bottom_0()
+                .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
+                    if ev.keystroke.key == "enter" && !this.filter_inputs.values().any(|i| i.read(cx).is_composing()) {
+                        this.apply_filters(cx);
+                        cx.stop_propagation();
+                    }
+                }))
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(div().px(u(24.)).pt(u(24.)).pb(u(12.)).flex().items_center().gap(u(8.)).child(div().flex_1().min_w_0().truncate().text_size(u(17.)).font_weight(FontWeight::SEMIBOLD).child("Filters")).child(
                     ui::action_button_compact("filters-close", "Close", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                        this.sync_filter_texts(cx);
                         this.filters_open = false;
                         cx.notify();
                     })),
@@ -700,9 +839,11 @@ impl Render for Browse {
             actions.push(
                 segment("filters", label, self.filters_open)
                     .on_click(cx.listener(|this, _, _, cx| {
+                        this.sync_filter_texts(cx);
                         this.filters_open = !this.filters_open;
                         if this.filters_open {
                             this.saved_open = false;
+                            this.filters_scroll.set_offset(Default::default());
                         }
                         cx.notify();
                     }))
@@ -713,9 +854,11 @@ impl Render for Browse {
             actions.push(
                 segment("saved-searches", "Saved", self.saved_open)
                     .on_click(cx.listener(|this, _, _, cx| {
+                        this.sync_filter_texts(cx);
                         this.saved_open = !this.saved_open;
                         if this.saved_open {
                             this.filters_open = false;
+                            this.saved_scroll.set_offset(Default::default());
                         }
                         cx.notify();
                     }))
@@ -782,15 +925,27 @@ impl Render for Browse {
                 .into_any_element()
             })
             .children((!broken && !empty).then(|| crate::scrollbar("browse-grid", self.grid.clone())))
-            .children(drawer)
+            .children(drawer.map(|panel| {
+                div()
+                    .id("filters-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .bg(theme::scrim(0x50))
+                    .flex()
+                    .justify_end()
+                    .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| {
+                        this.sync_filter_texts(cx);
+                        this.filters_open = false;
+                        cx.notify();
+                    }))
+                    .child(panel)
+            }))
             .children(self.saved_open.then(|| {
                 let src_id = self.source.as_ref().map(|s| s.id.clone()).unwrap_or_default();
                 let presets = self.store.read(cx).saved_searches(&src_id);
-                ui::drawer_shell("saved-search-drawer", 340.)
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .right_0()
+                let panel = ui::drawer_shell("saved-search-drawer", 340.)
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         div()
                             .px(u(14.))
@@ -818,19 +973,7 @@ impl Render for Browse {
                             .gap(u(6.))
                             .child(div().flex_1().min_w_0().child(self.save_name.clone()))
                             .child(ui::action_button_compact("ss-save", "Save", ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
-                                let Some(src) = this.source.as_ref().map(|s| s.id.clone()) else { return };
-                                this.sync_filter_texts(cx);
-                                let name = this.save_name.read(cx).text.trim().to_string();
-                                let name = if name.is_empty() {
-                                    if this.query.is_empty() { "Preset".into() } else { this.query.clone() }
-                                } else {
-                                    name
-                                };
-                                let q = this.query.clone();
-                                let fjson = serde_json::to_string(&this.filters).unwrap_or_else(|_| "[]".into());
-                                this.store.update(cx, |s, cx| s.add_saved_search(&src, &name, &q, &fjson, cx));
-                                this.save_name.update(cx, |i, cx| i.clear(cx));
-                                cx.notify();
+                                this.save_search_preset(cx);
                             }))),
                     )
                     .child(
@@ -896,18 +1039,87 @@ impl Render for Browse {
                                             )
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.saved_open = false;
+                                                this.filters_open = false;
                                                 this.query = pq.clone();
                                                 this.search.update(cx, |i, cx| i.set_text(pq.clone(), cx));
-                                                if let Ok(fs) = serde_json::from_str::<Vec<Value>>(&pf) && !fs.is_empty() {
-                                                    this.filters = fs;
-                                                    this.filter_inputs = filters::text_inputs(&this.filters, cx);
-                                                }
+                                                this.filters_preset_applied = true;
+                                                this.filters = resolve_preset_filters(&pf, &this.filter_defaults);
+                                                this.filter_inputs = filters::text_inputs(&this.filters, cx);
                                                 this.show(Listing::Search, cx);
                                             }))
                                     })),
                             )
                             .child(crate::scrollbar("browse-saved-searches", self.saved_scroll.clone())),
-                    )
+                    );
+                div()
+                    .id("ss-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .bg(theme::scrim(0x50))
+                    .flex()
+                    .justify_end()
+                    .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| {
+                        this.saved_open = false;
+                        cx.notify();
+                    }))
+                    .child(panel)
             }))
+    }
+}
+
+/// Appends unseen items by URL so shifted or repeating pages never duplicate cards or loop forever.
+fn append_unique_mangas(existing: &mut Vec<Value>, incoming: &[Value]) -> usize {
+    let mut seen: std::collections::HashSet<String> = existing
+        .iter()
+        .filter_map(|m| m["url"].as_str().filter(|u| !u.is_empty()).map(str::to_string))
+        .collect();
+    let mut added = 0usize;
+    for item in incoming {
+        let url = item["url"].as_str().unwrap_or("");
+        if url.is_empty() || seen.insert(url.to_string()) {
+            existing.push(item.clone());
+            added += 1;
+        }
+    }
+    added
+}
+
+/// Applying an empty preset `[]` clears active filters back to the source's defaults.
+fn resolve_preset_filters(preset_json: &str, defaults: &[Value]) -> Vec<Value> {
+    match serde_json::from_str::<Vec<Value>>(preset_json) {
+        Ok(fs) if !fs.is_empty() => fs,
+        Ok(_) => defaults.to_vec(),
+        Err(_) => defaults.to_vec(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn append_unique_mangas_deduplicates_urls_and_detects_repeating_pages() {
+        let mut existing = vec![
+            json!({ "url": "/a", "title": "A" }),
+            json!({ "url": "/b", "title": "B" }),
+        ];
+        assert_eq!(append_unique_mangas(&mut existing, &[json!({ "url": "/a" }), json!({ "url": "/b" })]), 0);
+        assert_eq!(existing.len(), 2);
+        let added = append_unique_mangas(
+            &mut existing,
+            &[json!({ "url": "/b" }), json!({ "url": "/c" }), json!({ "url": "" })],
+        );
+        assert_eq!(added, 2);
+        assert_eq!(existing.len(), 4);
+    }
+
+    #[test]
+    fn resolve_preset_filters_clears_back_to_defaults_on_empty_array() {
+        let defaults = vec![json!({ "type": "checkbox", "name": "Ongoing", "state": false })];
+        assert_eq!(resolve_preset_filters("[]", &defaults), defaults);
+        assert_eq!(resolve_preset_filters("not json", &defaults), defaults);
+        let custom = vec![json!({ "type": "checkbox", "name": "Ongoing", "state": true })];
+        assert_eq!(resolve_preset_filters(&serde_json::to_string(&custom).unwrap(), &defaults), custom);
     }
 }

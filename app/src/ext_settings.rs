@@ -26,6 +26,12 @@ pub struct ExtSettings {
     scroll: gpui::ScrollHandle,
     load_gen: u64,
     texts: HashMap<String, Entity<TextInput>>,
+    last_saved_texts: HashMap<String, String>,
+    write_seq: HashMap<String, u64>,
+    next_write_seq: u64,
+    saved_key: Option<(String, u64)>,
+    saved_seq: u64,
+    _saved_task: Option<gpui::Task<()>>,
     _subs: Vec<Subscription>,
 }
 
@@ -33,7 +39,25 @@ impl EventEmitter<Close> for ExtSettings {}
 
 impl ExtSettings {
     pub fn new(sources: Vec<Source>, shown: Vec<String>, pkg: String, store: Entity<Store>, cx: &mut Context<Self>) -> Self {
-        let mut this = ExtSettings { scroll: Default::default(), load_gen: 0, sources, picked: 0, store, pkg, shown, prefs: vec![], status: "Loading…".into(), texts: HashMap::new(), _subs: vec![] };
+        let mut this = ExtSettings {
+            scroll: Default::default(),
+            load_gen: 0,
+            sources,
+            picked: 0,
+            store,
+            pkg,
+            shown,
+            prefs: vec![],
+            status: "Loading…".into(),
+            texts: HashMap::new(),
+            last_saved_texts: HashMap::new(),
+            write_seq: HashMap::new(),
+            next_write_seq: 0,
+            saved_key: None,
+            saved_seq: 0,
+            _saved_task: None,
+            _subs: vec![],
+        };
         this.load(cx);
         this
     }
@@ -42,13 +66,48 @@ impl ExtSettings {
         self.sources.get(self.picked).or_else(|| self.sources.first()).cloned()
     }
 
+    fn clear_fields(&mut self) {
+        self.prefs.clear();
+        self.texts.clear();
+        self.last_saved_texts.clear();
+        self.write_seq.clear();
+        self._subs.clear();
+        self.saved_key = None;
+        self._saved_task = None;
+        self.scroll.set_offset(Default::default());
+    }
+
+    fn flush_dirty_texts(&mut self, cx: &mut Context<Self>) {
+        let dirty: Vec<(String, String)> = self
+            .texts
+            .iter()
+            .filter_map(|(k, input)| {
+                let text = input.read(cx).text.clone();
+                if self.last_saved_texts.get(k).map(String::as_str) != Some(text.as_str()) {
+                    Some((k.clone(), text))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for (k, text) in dirty {
+            self.set(&k, json!(text), cx);
+        }
+    }
+
+    pub fn close_with_flush(&mut self, cx: &mut Context<Self>) {
+        self.flush_dirty_texts(cx);
+        cx.emit(Close);
+    }
+
     fn load(&mut self, cx: &mut Context<Self>) {
+        self.load_gen = self.load_gen.wrapping_add(1);
+        let generation = self.load_gen;
         let Some(source) = self.source() else {
+            self.clear_fields();
             self.status = "This extension has no sources.".into();
             return;
         };
-        self.load_gen = self.load_gen.wrapping_add(1);
-        let generation = self.load_gen;
         cx.spawn(async move |this, cx| {
             let result = source.call(cx, "settings", json!({})).await;
             let _ = this.update(cx, |this, cx| {
@@ -60,8 +119,14 @@ impl ExtSettings {
                         this.status = if list.is_empty() { "This extension has no settings.".into() } else { "".into() };
                         this.set_prefs(list, cx);
                     }
-                    Ok(_) => this.status = "This extension has no settings.".into(),
-                    Err(e) => this.status = e.into(),
+                    Ok(_) => {
+                        this.clear_fields();
+                        this.status = "This extension has no settings.".into();
+                    }
+                    Err(e) => {
+                        this.clear_fields();
+                        this.status = e.into();
+                    }
                 }
                 cx.notify();
             });
@@ -69,27 +134,37 @@ impl ExtSettings {
         .detach();
     }
 
-    /// Text fields keep what's typed between redraws, so they're made once per key and saved on Enter.
+    /// Text fields keep what's typed between redraws, saving on Enter or blur when modified.
     fn set_prefs(&mut self, list: Vec<Value>, cx: &mut Context<Self>) {
         self.texts.clear();
+        self.last_saved_texts.clear();
+        self.write_seq.clear();
         self._subs.clear();
+        self.saved_key = None;
+        self._saved_task = None;
         for p in list.iter().filter(|p| p["type"] == "text") {
             let key = p["key"].as_str().unwrap_or_default().to_string();
             let value = p["value"].as_str().unwrap_or_default().to_string();
+            let initial = value.clone();
             let input = cx.new(|cx| {
-                let mut i = TextInput::new("Press Enter to save", cx);
+                let mut i = TextInput::new("Saves on Enter or blur", cx);
                 i.text = value;
                 i.icon = false;
+                i.clear_on_escape = false;
                 i
             });
             let k = key.clone();
             self._subs.push(cx.subscribe(&input, move |this, input, ev: &InputEvent, cx| {
-                if !matches!(ev, InputEvent::Submit) {
+                if !matches!(ev, InputEvent::Submit | InputEvent::Blur) {
                     return;
                 }
                 let text = input.read(cx).text.clone();
+                if this.last_saved_texts.get(&k).map(String::as_str) == Some(text.as_str()) {
+                    return;
+                }
                 this.set(&k, json!(text), cx);
             }));
+            self.last_saved_texts.insert(key.clone(), initial);
             self.texts.insert(key, input);
         }
         self.prefs = list;
@@ -98,22 +173,97 @@ impl ExtSettings {
     /// Saves one value and updates it in place. Reloading right away can catch Kagane mid-refresh, and it drops values it can't see yet.
     fn set(&mut self, key: &str, value: Value, cx: &mut Context<Self>) {
         let Some(source) = self.source() else { return };
+        let generation = self.load_gen;
+        let source_id = source.id.clone();
         let key = key.to_string();
+        self.next_write_seq = self.next_write_seq.wrapping_add(1);
+        let wseq = self.next_write_seq;
+        self.write_seq.insert(key.clone(), wseq);
+        let prev_val = self.prefs.iter().find(|p| p["key"] == key.as_str()).map(|p| p["value"].clone());
+        let prev_text = self.last_saved_texts.get(&key).cloned();
+        let sent_text = value.as_str().map(str::to_string);
         if let Some(p) = self.prefs.iter_mut().find(|p| p["key"] == key.as_str()) {
             p["value"] = value.clone();
+        }
+        if let Some(ref s) = sent_text {
+            self.last_saved_texts.insert(key.clone(), s.clone());
         }
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = source.call(cx, "setSetting", json!({ "key": key, "value": value })).await;
             let _ = this.update(cx, |this, cx| {
-                if let Ok(reply) = &result {
-                    apply_enabled(&mut this.prefs, reply);
+                if this.load_gen != generation || this.source().map(|s| s.id) != Some(source_id) {
+                    return;
                 }
-                this.status = match result {
-                    Ok(Value::Bool(false)) => "The extension didn't accept that value.".into(),
-                    Ok(_) => "".into(),
-                    Err(e) => e.into(),
-                };
+                let latest_for_key = this.write_seq.get(&key).copied() == Some(wseq);
+                match result {
+                    Ok(Value::Bool(false)) => {
+                        if !latest_for_key {
+                            return;
+                        }
+                        if let (Some(prev), Some(p)) = (&prev_val, this.prefs.iter_mut().find(|p| p["key"] == key.as_str())) {
+                            p["value"] = prev.clone();
+                        }
+                        if let Some(pt) = prev_text {
+                            if let Some(inp) = this.texts.get(&key) {
+                                inp.update(cx, |i, cx| {
+                                    if sent_text.as_deref() == Some(i.text.as_str()) {
+                                        i.set_text(pt.clone(), cx);
+                                    }
+                                });
+                            }
+                            this.last_saved_texts.insert(key.clone(), pt);
+                        }
+                        if this.saved_key.as_ref().is_some_and(|(k, _)| k == &key) {
+                            this.saved_key = None;
+                            this._saved_task = None;
+                        }
+                        this.status = "The extension didn't accept that value.".into();
+                    }
+                    Ok(reply) => {
+                        apply_enabled(&mut this.prefs, &reply);
+                        if !latest_for_key {
+                            return;
+                        }
+                        this.status = "".into();
+                        this.saved_seq = this.saved_seq.wrapping_add(1);
+                        let seq = this.saved_seq;
+                        this.saved_key = Some((key.clone(), seq));
+                        this._saved_task = Some(cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(std::time::Duration::from_millis(2400)).await;
+                            let _ = this.update(cx, |this, cx| {
+                                if this.saved_key.as_ref().is_some_and(|(_, s)| *s == seq) {
+                                    this.saved_key = None;
+                                    this._saved_task = None;
+                                    cx.notify();
+                                }
+                            });
+                        }));
+                    }
+                    Err(e) => {
+                        if !latest_for_key {
+                            return;
+                        }
+                        if let (Some(prev), Some(p)) = (&prev_val, this.prefs.iter_mut().find(|p| p["key"] == key.as_str())) {
+                            p["value"] = prev.clone();
+                        }
+                        if let Some(pt) = prev_text {
+                            if let Some(inp) = this.texts.get(&key) {
+                                inp.update(cx, |i, cx| {
+                                    if sent_text.as_deref() == Some(i.text.as_str()) {
+                                        i.set_text(pt.clone(), cx);
+                                    }
+                                });
+                            }
+                            this.last_saved_texts.insert(key.clone(), pt);
+                        }
+                        if this.saved_key.as_ref().is_some_and(|(k, _)| k == &key) {
+                            this.saved_key = None;
+                            this._saved_task = None;
+                        }
+                        this.status = e.into();
+                    }
+                }
                 cx.notify();
             });
         })
@@ -122,23 +272,29 @@ impl ExtSettings {
 
     fn row(&self, i: usize, p: &Value, cx: &mut Context<Self>) -> AnyElement {
         let key = p["key"].as_str().unwrap_or_default().to_string();
-        let title = p["title"].as_str().unwrap_or_default().to_string();
+        let title = format_android_summary(p["title"].as_str().unwrap_or_default(), None);
         let kind = p["type"].as_str().unwrap_or_default();
         let enabled = p["enabled"].as_bool().unwrap_or(true);
+        let is_saved = self.saved_key.as_ref().is_some_and(|(k, _)| k == &key);
         let strings = |k: &str| p[k].as_array().map(|a| a.iter().map(|v| v.as_str().unwrap_or_default().to_string()).collect::<Vec<_>>()).unwrap_or_default();
-        let mut summary = p["summary"].as_str().unwrap_or_default().to_string();
+        let mut raw_summary = p["summary"].as_str().unwrap_or_default().to_string();
         if kind == "switch" {
             let alt = if p["value"].as_bool() == Some(true) { "summaryOn" } else { "summaryOff" };
-            if let Some(s) = p[alt].as_str() {
-                summary = s.to_string();
+            if let Some(s) = p[alt].as_str().filter(|s| !s.is_empty()) {
+                raw_summary = s.to_string();
             }
         }
-        // Android fills "%s" with the chosen entry's name.
-        if kind == "list" {
+        // Single-pass Android formatting: unescapes `%%` -> `%` and fills `%s`/`%1$s` without corrupting `%%s`.
+        let summary = if kind == "list" {
             let (entries, values) = (strings("entries"), strings("values"));
-            let chosen = values.iter().position(|v| Some(v.as_str()) == p["value"].as_str()).and_then(|i| entries.get(i)).cloned().unwrap_or_default();
-            summary = summary.replace("%s", &chosen);
-        }
+            let chosen = values.iter().position(|v| Some(v.as_str()) == p["value"].as_str()).and_then(|idx| entries.get(idx)).map(String::as_str);
+            format_android_summary(&raw_summary, chosen)
+        } else if kind == "text" {
+            let cur = p["value"].as_str();
+            format_android_summary(&raw_summary, cur)
+        } else {
+            format_android_summary(&raw_summary, None)
+        };
         let control: AnyElement = match kind {
             "switch" => {
                 let on = p["value"].as_bool().unwrap_or(false);
@@ -197,9 +353,18 @@ impl ExtSettings {
             .border_b_1()
             .border_color(rgb(theme::rule()))
             .when(!enabled, |d| d.opacity(0.5))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(u(8.))
+                    .child(div().min_w_0().font_weight(FontWeight::SEMIBOLD).child(title))
+                    .when(is_saved, |d| d.child(ui::status_pill("Saved", ui::StatusTone::Ok))),
+            )
             .when(!summary.is_empty(), |d| d.child(div().text_size(u(13.)).text_color(rgb(theme::muted())).child(summary)))
-            .when_some(p["message"].as_str().filter(|_| kind == "text"), |d, m| d.child(div().text_size(u(12.)).text_color(rgb(theme::faint())).child(m.to_string())))
+            .when_some(p["message"].as_str().filter(|_| kind == "text"), |d, m| {
+                d.child(div().text_size(u(12.)).text_color(rgb(theme::faint())).child(format_android_summary(m, None)))
+            })
             .when(!enabled, |d| d.child(div().text_size(u(12.)).text_color(rgb(theme::faint())).child("Not available yet. Another option may need to be on first, or browse the source once so the extension can load it.")))
             .when(enabled, |d| d.child(control))
             .into_any_element()
@@ -213,10 +378,11 @@ impl Render for ExtSettings {
         let name = self.sources.first().map(|s| s.name.clone()).unwrap_or_default();
         let languages = (self.sources.len() > 1).then(|| {
             div().flex().flex_wrap().gap(u(6.)).pb(u(8.)).children(self.sources.iter().enumerate().map(|(i, s)| {
-                chip(SharedString::from(format!("ext-lang-{i}")), s.lang.clone(), i == self.picked).on_click(cx.listener(move |this, _, _, cx| {
+                chip(SharedString::from(format!("ext-lang-{i}")), crate::registry::lang_label(&s.lang), i == self.picked).on_click(cx.listener(move |this, _, _, cx| {
                     if this.picked != i {
+                        this.flush_dirty_texts(cx);
                         this.picked = i;
-                        this.prefs.clear();
+                        this.clear_fields();
                         this.status = "Loading…".into();
                         this.load(cx);
                         cx.notify();
@@ -226,6 +392,7 @@ impl Render for ExtSettings {
         });
         let in_browse = (self.sources.len() > 1).then(|| {
             let lang = self.source().map(|s| s.lang).unwrap_or_default();
+            let lang_lbl = crate::registry::lang_label(&lang);
             let on = self.shown.contains(&lang);
             div()
                 .flex()
@@ -233,7 +400,7 @@ impl Render for ExtSettings {
                 .items_center()
                 .gap_3()
                 .pb(u(8.))
-                .child(div().text_size(u(13.)).text_color(rgb(theme::muted())).child(format!("Show {lang} in Browse")))
+                .child(div().text_size(u(13.)).text_color(rgb(theme::muted())).child(format!("Show {lang_lbl} in Browse")))
                 .child(chip("in-browse", if on { "on" } else { "off" }, on).on_click(cx.listener(move |this, _, _, cx| {
                     let mut langs = this.shown.clone();
                     if on {
@@ -263,7 +430,7 @@ impl Render for ExtSettings {
                     .flex()
                     .items_center()
                     .child(div().flex_1().min_w_0().truncate().text_size(u(17.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).child(format!("{name} settings")))
-                    .child(ui::action_button_compact("ext-settings-close", "Close", ui::ButtonTone::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(Close)))),
+                    .child(ui::action_button_compact("ext-settings-close", "Close", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.close_with_flush(cx)))),
             )
             .child(
                 div()
@@ -281,6 +448,46 @@ impl Render for ExtSettings {
             )
             .child(crate::scrollbar("ext-settings-scroll", self.scroll.clone()))
     }
+}
+
+/// Single-pass Android format-string substitution handling `%%`, `%s`, `%1$s`, and `%1$S`.
+pub(crate) fn format_android_summary(template: &str, value: Option<&str>) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut chars = template.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != '%' {
+            out.push(ch);
+            continue;
+        }
+        match chars.peek().copied() {
+            Some('%') => {
+                chars.next();
+                out.push('%');
+            }
+            Some('s' | 'S') => {
+                chars.next();
+                if let Some(v) = value {
+                    out.push_str(v);
+                }
+            }
+            Some('1') => {
+                let mut look = chars.clone();
+                look.next();
+                if look.next() == Some('$') && matches!(look.next(), Some('s' | 'S')) {
+                    chars.next();
+                    chars.next();
+                    chars.next();
+                    if let Some(v) = value {
+                        out.push_str(v);
+                    }
+                } else {
+                    out.push('%');
+                }
+            }
+            _ => out.push('%'),
+        }
+    }
+    out
 }
 
 /// A saved option can switch others on or off, so take their new state from the host's reply.
@@ -304,5 +511,14 @@ mod tests {
         assert_eq!(prefs[1]["enabled"], true);
         apply_enabled(&mut prefs, &json!(true));
         assert_eq!(prefs[1]["enabled"], true);
+    }
+
+    #[test]
+    fn format_android_summary_handles_positional_and_escaped_percents() {
+        assert_eq!(format_android_summary("Quality: %s", Some("High")), "Quality: High");
+        assert_eq!(format_android_summary("Quality: %1$s (%1$S)", Some("High")), "Quality: High (High)");
+        assert_eq!(format_android_summary("100%% of %s", Some("pages")), "100% of pages");
+        assert_eq!(format_android_summary("Literal %%s stays", Some("High")), "Literal %s stays");
+        assert_eq!(format_android_summary("Value: %1$s", Some("50%%")), "Value: 50%%");
     }
 }

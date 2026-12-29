@@ -54,12 +54,12 @@ fn family_wiring_status(family: Family) -> WiringStatus {
         | Family::Modals
         | Family::SeriesPanel
         | Family::Stats
+        | Family::Filters
         | Family::AppLock => WiringStatus::Live,
         Family::Sidebar
         | Family::Cards
         | Family::Updates
-        | Family::Rows
-        | Family::Filters => WiringStatus::Partial,
+        | Family::Rows => WiringStatus::Partial,
         Family::Extensions
         | Family::Trackers
         | Family::ReaderEmpty => WiringStatus::PreviewOnly,
@@ -70,10 +70,9 @@ fn family_wiring_status(family: Family) -> WiringStatus {
 fn partial_live_note(family: Family) -> Option<&'static str> {
     match family {
         Family::Sidebar => Some("Changes active item style, soft counter badge in Auto mode, and row height. Collapsed rail width stays slim for now."),
-        Family::Cards => Some("All card styles (including Overlay Title scrim) are live on Library, History, and Feed. Saved switches framed/unframed."),
+        Family::Cards => Some("All card styles (including Overlay Title scrim) are live on Library, History, Feed, Browse, and Global Search. Saved switches framed/unframed."),
         Family::Updates => Some("A and D show sticky day headers. C switches Compact and Grouped to single-line dense rows."),
         Family::Rows => Some("Turns the left status edge on or off across lists. Card Rows is live on chapter lists."),
-        Family::Filters => Some("Switches included genre chips between solid fill and soft wash."),
         _ => None,
     }
 }
@@ -169,7 +168,7 @@ fn variant_meta(family: Family, variant: Variant) -> (&'static str, &'static str
         (Family::Cards, Variant::Current) => ("Clean Poster", "Unframed cover art with corner badges."),
         (Family::Cards, Variant::A) => ("Clean Poster (Divider)", "Unframed cover art with a hairline-divider footer row."),
         (Family::Cards, Variant::B) => ("Framed Card", "Soft card frame wrapping cover art and metadata."),
-        (Family::Cards, Variant::C) => ("Overlay Title", "Title and metadata resting over a dark bottom gradient on Library."),
+        (Family::Cards, Variant::C) => ("Overlay Title", "Title and metadata resting over a dark bottom gradient across card views."),
         (Family::Cards, Variant::D) => ("Framed + Badges", "Soft card frame with corner badges and progress bar."),
 
         // 11 Updates
@@ -229,11 +228,11 @@ fn variant_meta(family: Family, variant: Variant) -> (&'static str, &'static str
         (Family::ReaderEmpty, Variant::D) => ("Pill + Page Strip", "Planned: pill scrubber, slim back bar, page strip, Browse CTA."),
 
         // 19 Filters
-        (Family::Filters, Variant::Current) => ("Soft Wash Include", "Included genre chips use a soft tinted background."),
-        (Family::Filters, Variant::A) => ("Solid Include", "Included genre chips use a bold solid accent fill."),
-        (Family::Filters, Variant::B) => ("Pill Include", "Bold solid include chips with wrap-friendly spacing."),
-        (Family::Filters, Variant::C) => ("Wash + 3-Way", "Soft wash include fill on drawer genre chips."),
-        (Family::Filters, Variant::D) => ("Bold Pills + Bar", "Bold solid include chips with red exclude styling."),
+        (Family::Filters, Variant::Current) => ("Soft Wash Include", "Soft tinted include pills with compact plain active summary."),
+        (Family::Filters, Variant::A) => ("Solid Include", "Solid accent include pills with full tinted active summary bar."),
+        (Family::Filters, Variant::B) => ("Pill Include", "Spacious solid include pills with rounded-pill switchers."),
+        (Family::Filters, Variant::C) => ("Wash + 3-Way", "Soft wash rounded-rect chips with 8px 3-way switchers."),
+        (Family::Filters, Variant::D) => ("Bold Pills + Bar", "Solid include pills, red exclude, 8px switchers, and summary bar."),
 
         // 20 Extensions (upcoming)
         (Family::Extensions, Variant::Current) => ("Classic Card", "Planned: standard extension card with action button."),
@@ -1705,19 +1704,92 @@ fn render_family_preview(
             } else {
                 (pal.wash, pal.accent_text)
             };
+            let chip_r = if variant == Variant::C { r.radii.ctrl } else { r.radii.pill };
+            let chip_gap = if variant == Variant::B { 5. } else { 3. };
+            let sw_r = if variant == Variant::B { r.radii.pill } else { r.radii.btn };
+            let bar = r.overrides.show_filter_summary.then(|| match variant {
+                Variant::Current => div()
+                    .w_full()
+                    .py(u(1.))
+                    .border_b_1()
+                    .border_color(rgb(pal.rule))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(div().text_size(u(7.)).text_color(rgb(pal.muted)).child("2 active"))
+                    .child(div().text_size(u(7.)).text_color(rgb(pal.muted)).child("Reset"))
+                    .into_any_element(),
+                Variant::C => preview_box_rim(
+                    div()
+                        .w_full()
+                        .px(u(5.))
+                        .py(u(2.))
+                        .rounded(u(r.radii.ctrl))
+                        .bg(rgb(pal.surface))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(div().text_size(u(7.)).text_color(rgb(pal.accent_text)).child("2 active"))
+                        .child(div().text_size(u(7.)).text_color(rgb(pal.muted)).child("Reset")),
+                    &r,
+                    pal,
+                    r.radii.ctrl,
+                )
+                .into_any_element(),
+                Variant::D => div()
+                    .w_full()
+                    .px(u(5.))
+                    .py(u(2.))
+                    .rounded(u(r.radii.ctrl))
+                    .bg(rgb(pal.wash))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(u(3.))
+                            .child(mini_pill("2", pal.accent, theme::on(pal.accent), r.radii.pill))
+                            .child(div().text_size(u(7.)).text_color(rgb(pal.accent_text)).child("active")),
+                    )
+                    .child(div().text_size(u(7.)).text_color(rgb(pal.muted)).child("Reset"))
+                    .into_any_element(),
+                Variant::A | Variant::B => div()
+                    .w_full()
+                    .px(u(5.))
+                    .py(u(2.))
+                    .rounded(u(if variant == Variant::B { r.radii.pill } else { r.radii.ctrl }))
+                    .bg(rgb(pal.wash))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(div().text_size(u(7.)).text_color(rgb(pal.accent_text)).child("2 active"))
+                    .child(div().text_size(u(7.)).text_color(rgb(pal.muted)).child("Reset"))
+                    .into_any_element(),
+            });
             div()
                 .w_full()
                 .flex()
-                .flex_wrap()
+                .flex_col()
                 .items_center()
-                .justify_center()
                 .gap(u(3.))
-                .child(mini_pill("Action", inc_bg, inc_fg, r.radii.pill))
+                .children(bar)
                 .child(
-                    mini_pill("Gore", pal.danger_wash, pal.danger_text, r.radii.pill)
-                        .when(r.drawer_genre_exclude_strikethrough, |d| d.line_through()),
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_center()
+                        .gap(u(chip_gap))
+                        .child(mini_pill("Action", inc_bg, inc_fg, chip_r))
+                        .child(
+                            mini_pill("Gore", pal.danger_wash, pal.danger_text, chip_r)
+                                .when(r.drawer_genre_exclude_strikethrough, |d| d.line_through()),
+                        )
+                        .child(mini_pill("Any/In/Out", pal.surface, pal.muted, sw_r)),
                 )
-                .child(mini_pill("Any/In/Out", pal.surface, pal.muted, r.radii.btn))
         }
         Family::Extensions => preview_box_rim(
             div()
@@ -3981,6 +4053,7 @@ mod tests {
                 Family::BulkUndo,
                 Family::Modals,
                 Family::Stats,
+                Family::Filters,
                 Family::AppLock,
             ]
         );

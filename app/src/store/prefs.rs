@@ -739,11 +739,13 @@ impl Store {
         self.data.repos.retain(|r| r.url != repo.url);
         self.data.repos.push(repo);
         self.save_meta(cx);
+        cx.notify();
     }
 
     pub fn remove_repo(&mut self, url: &str, cx: &mut Context<Self>) {
         self.data.repos.retain(|r| r.url != url);
         self.save_meta(cx);
+        cx.notify();
     }
 
 

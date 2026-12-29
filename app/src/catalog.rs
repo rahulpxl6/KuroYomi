@@ -633,6 +633,14 @@ impl Catalog {
         cx.notify();
     }
 
+    pub fn close_overlay(&mut self, cx: &mut Context<Self>) -> bool {
+        if let Some((view, _)) = &self.settings {
+            view.update(cx, |v, cx| v.close_with_flush(cx));
+            return true;
+        }
+        false
+    }
+
     fn clear_confirm(&mut self) {
         self.confirm_rm = None;
         self.confirm_task = None;
@@ -642,7 +650,11 @@ impl Catalog {
         let registry = self.registry.read(cx);
         let enabled = registry.enabled_languages(pkg, self.store.read(cx));
         let mut infos: Vec<_> = registry.sources.iter().filter(|s| s.pkg == pkg && site.is_none_or(|n| extensions::site_of(&s.name) == n)).cloned().collect();
-        infos.sort_by_key(|s| (!enabled.contains(&s.lang), s.lang.clone()));
+        infos.sort_by(|a, b| {
+            (!enabled.contains(&a.lang))
+                .cmp(&(!enabled.contains(&b.lang)))
+                .then_with(|| crate::registry::lang_sort_key(&a.lang).cmp(&crate::registry::lang_sort_key(&b.lang)))
+        });
         let sources: Vec<_> = infos.iter().filter_map(|s| registry.source(&s.id)).collect();
         if sources.is_empty() {
             return;

@@ -1538,6 +1538,10 @@ impl Root {
         self.browse_sub = BrowseSub::Sources;
         self.browse_in_source = true;
         self.browse_tabs.pick(0);
+        self.sources_view.update(cx, |s, cx| {
+            let _ = s.close_overlay(cx);
+            s.set_migrate_mode(false, cx);
+        });
         self.browse.update(cx, |b, cx| {
             if latest {
                 b.select_latest(id, cx);
@@ -1840,7 +1844,11 @@ impl Root {
                 };
                 let enabled = reg.enabled_languages(&pkg, this.store.read(cx));
                 let mut infos: Vec<_> = reg.sources.iter().filter(|s| s.pkg == pkg).cloned().collect();
-                infos.sort_by_key(|s| (!enabled.contains(&s.lang), s.lang.clone()));
+                infos.sort_by(|a, b| {
+                    (!enabled.contains(&a.lang))
+                        .cmp(&(!enabled.contains(&b.lang)))
+                        .then_with(|| registry::lang_sort_key(&a.lang).cmp(&registry::lang_sort_key(&b.lang)))
+                });
                 let sources: Vec<_> = infos.iter().filter_map(|s| reg.source(&s.id)).collect();
                 if sources.is_empty() {
                     return;
@@ -2443,6 +2451,9 @@ impl Root {
                     cx.stop_propagation();
                     this.shortcuts_open = false;
                     cx.notify();
+                } else if let Some(es) = this.ext_settings.as_ref().map(|(v, _)| v.clone()) {
+                    cx.stop_propagation();
+                    es.update(cx, |v, cx| v.close_with_flush(cx));
                 } else if this.menu.read(cx).is_open() {
                     cx.stop_propagation();
                     this.menu.update(cx, |m, cx| m.close(cx));
@@ -2455,7 +2466,10 @@ impl Root {
                         this.close_manga(cx);
                     }
                 } else if (matches!(this.tab, Tab::Library | Tab::Updates) && this.library.update(cx, |l, cx| l.close_errors(cx)))
-                    || (matches!(this.tab, Tab::Browse) && matches!(this.browse_sub, BrowseSub::Sources | BrowseSub::Migrate) && this.sources_view.update(cx, |s, cx| s.close_overlay(cx)))
+                    || (matches!(this.tab, Tab::Browse) && !this.browse_in_source && matches!(this.browse_sub, BrowseSub::Sources | BrowseSub::Migrate) && this.sources_view.update(cx, |s, cx| s.close_overlay(cx)))
+                    || (matches!(this.tab, Tab::Browse) && this.browse_in_source && this.browse.update(cx, |b, cx| b.close_overlay(cx)))
+                    || (matches!(this.tab, Tab::Extensions) && this.catalog.as_ref().is_some_and(|c| c.update(cx, |c, cx| c.close_overlay(cx))))
+                    || (matches!(this.tab, Tab::Search) && this.global.update(cx, |g, cx| g.close_overlay(cx)))
                     || (matches!(this.tab, Tab::Settings) && this.settings.as_ref().is_some_and(|s| s.update(cx, |s, cx| s.close_overlay(cx))))
                 {
                     cx.stop_propagation();
