@@ -2,7 +2,7 @@
 //! so UI writes never block on SQLite locks and async reads never stall the writer.
 
 use super::db;
-use super::{Data, ReadEvent, Series, SeriesOverride, SessionStat};
+use super::{Data, PendingTrackMutation, ReadEvent, Series, SeriesOverride, SessionStat};
 use rusqlite::Connection;
 use serde_json::Value;
 use std::path::PathBuf;
@@ -70,6 +70,15 @@ enum DbCmd {
     RemoveSavedSearch {
         id: i64,
         reply: Sender<Result<(), String>>,
+    },
+    UpsertPendingTrack(Box<PendingTrackMutation>),
+    RemovePendingTrack {
+        tracker: i64,
+        media_id: i64,
+        max_updated_at: i64,
+    },
+    ResetPendingTrackBackoff {
+        tracker: i64,
     },
     LoadChapters {
         key: String,
@@ -161,6 +170,21 @@ fn writer_loop(mut db: db::Db, rx: Receiver<DbCmd>) {
             }
             DbCmd::RemoveSavedSearch { id, reply } => {
                 let _ = reply.send(db.remove_saved_search(id).map_err(|e| e.to_string()));
+            }
+            DbCmd::UpsertPendingTrack(m) => {
+                if let Err(e) = db.upsert_pending_track_mutation(&m) {
+                    tracing::warn!(target: "track", "upsert_pending_track_mutation: {e}");
+                }
+            }
+            DbCmd::RemovePendingTrack { tracker, media_id, max_updated_at } => {
+                if let Err(e) = db.remove_pending_track_mutation(tracker, media_id, max_updated_at) {
+                    tracing::warn!(target: "track", "remove_pending_track_mutation: {e}");
+                }
+            }
+            DbCmd::ResetPendingTrackBackoff { tracker } => {
+                if let Err(e) = db.reset_pending_track_backoff(tracker) {
+                    tracing::warn!(target: "track", "reset_pending_track_backoff: {e}");
+                }
             }
             DbCmd::LoadChapters { key, reply } => {
                 let _ = reply.send(db.load_chapters_for(&key).map_err(|e| e.to_string()));
@@ -322,6 +346,18 @@ impl DbActor {
         let (reply, rx) = mpsc::channel();
         self.send(DbCmd::RemoveSavedSearch { id, reply })?;
         rx.recv().unwrap_or_else(|_| Err("database writer stopped".into()))
+    }
+
+    pub fn upsert_pending_track(&self, m: PendingTrackMutation) {
+        let _ = self.send(DbCmd::UpsertPendingTrack(Box::new(m)));
+    }
+
+    pub fn remove_pending_track(&self, tracker: i64, media_id: i64, max_updated_at: i64) {
+        let _ = self.send(DbCmd::RemovePendingTrack { tracker, media_id, max_updated_at });
+    }
+
+    pub fn reset_pending_track_backoff(&self, tracker: i64) {
+        let _ = self.send(DbCmd::ResetPendingTrackBackoff { tracker });
     }
 
     /// Loads chapters via the writer actor so `Saved.chapters` is populated and subsequent saves stay no-ops.

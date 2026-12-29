@@ -236,6 +236,10 @@ pub struct Store {
     pub(crate) sync_again: bool,
     /// The last tracker update that failed, shown on the series page.
     pub track_error: Option<String>,
+    pending_tracks: Vec<PendingTrackMutation>,
+    flushing_tracks: bool,
+    last_track_queue_seq: i64,
+    last_ok_track_seq: HashMap<(i64, i64), i64>,
     pub update: Option<crate::update::Update>,
     pub update_note: &'static str,
     history_undo: Vec<HistoryEntry>,
@@ -425,6 +429,11 @@ impl Store {
             tracing::warn!(target: "store", "load_saved_searches: {e}");
             Default::default()
         });
+        let pending_tracks = db.load_pending_track_mutations().unwrap_or_else(|e| {
+            tracing::warn!(target: "track", "load_pending_track_mutations: {e}");
+            Default::default()
+        });
+        let last_track_queue_seq = pending_tracks.iter().map(|m| m.updated_at).max().unwrap_or(0);
         crate::net::set_redact_logs(!data.prefs.allow_unredacted_logs);
         crate::net::configure(
             &data.prefs.doh_provider,
@@ -478,6 +487,10 @@ impl Store {
             sync_again: false,
             sync_status: SyncStatus::Idle,
             track_error: None,
+            pending_tracks,
+            flushing_tracks: false,
+            last_track_queue_seq,
+            last_ok_track_seq: HashMap::new(),
             update: None,
             update_note: "",
             history_undo: vec![],

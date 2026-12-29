@@ -77,4 +77,17 @@ CREATE TABLE IF NOT EXISTS series_overrides (
 CREATE TABLE IF NOT EXISTS saved_searches (
     id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, name TEXT NOT NULL, query TEXT NOT NULL, filters_json TEXT NOT NULL, created_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS saved_searches_source_at ON saved_searches(source, created_at DESC);
+CREATE TABLE IF NOT EXISTS pending_track_mutations (
+    tracker INTEGER NOT NULL,
+    media_id INTEGER NOT NULL,
+    series_source TEXT NOT NULL,
+    series_url TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    dirty_flags INTEGER NOT NULL DEFAULT 0,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (tracker, media_id)
+) WITHOUT ROWID;
 ";

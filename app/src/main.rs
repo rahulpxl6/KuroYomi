@@ -1038,9 +1038,15 @@ impl Root {
             async move |this, cx| {
                 cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
                 let (repos, skip_refresh) = cx.update(|cx| {
-                    let repos = store.read(cx).repos().to_vec();
+                    let (repos, due_tracks) = {
+                        let s = store.read(cx);
+                        (s.repos().to_vec(), s.has_due_track_mutations(store::now_ms()))
+                    };
                     let has_catalog = this.read_with(cx, |r, _| r.catalog.is_some()).unwrap_or(false);
-                    update::check(store, false, cx);
+                    update::check(store.clone(), false, cx);
+                    if due_tracks {
+                        store.update(cx, |s, cx| s.flush_track_queue(cx));
+                    }
                     (repos, has_catalog)
                 });
                 if !repos.is_empty() && !skip_refresh {
@@ -1144,6 +1150,9 @@ impl Root {
                         }
                         if up_h > 0 && up_elapsed.is_some_and(|d| d >= (up_h as i64) * 3_600_000) {
                             library.update(cx, |l, cx| l.refresh_scheduled(cx));
+                        }
+                        if store.read(cx).has_due_track_mutations(now) {
+                            store.update(cx, |s, cx| s.flush_track_queue(cx));
                         }
                         if wd_auto
                             && !wd_url.trim().is_empty()

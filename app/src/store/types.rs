@@ -507,6 +507,22 @@ pub struct Track {
     pub private: bool,
 }
 
+/// Durable offline tracker update queued in `library.db`, coalesced per `(tracker, media_id)`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PendingTrackMutation {
+    pub tracker: i64,
+    pub media_id: i64,
+    pub series_source: String,
+    pub series_url: String,
+    pub track: Track,
+    pub dirty_flags: u32,
+    pub attempts: u32,
+    pub next_attempt_at: i64,
+    pub last_error: String,
+    /// Strictly monotonic per-process/DB timestamp guard so an older flush never deletes a newer edit.
+    pub updated_at: i64,
+}
+
 /// A library shelf. All fields except id are Mihon's backup fields.
 /// Id is used internally but order is sent for backup and syncing.
 /// So phones and Nano agree on them through sync.

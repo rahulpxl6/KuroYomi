@@ -1648,3 +1648,83 @@ use std::collections::BTreeMap;
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn pending_track_mutations_coalesce_dirty_flags_and_guard_delete() {
+        let d = dir("pending-tracks");
+        let path = d.join("library.db");
+        let mut db = Db::new(path.clone());
+
+        let t1 = Track { tracker: 7, media_id: 55, last_read: 5., score: 0., status: 0, ..Track::default() };
+        db.upsert_pending_track_mutation(&PendingTrackMutation {
+            tracker: 7,
+            media_id: 55,
+            series_source: "s".into(),
+            series_url: "/u".into(),
+            track: t1,
+            dirty_flags: crate::track::PushOpts::BIT_SCORE,
+            attempts: 1,
+            next_attempt_at: 1000,
+            last_error: "offline".into(),
+            updated_at: 100,
+        })
+        .unwrap();
+
+        // Newer update without BIT_SCORE must preserve BIT_SCORE via bitwise OR and advance payload.
+        let t2 = Track { tracker: 7, media_id: 55, last_read: 9., score: 0., status: 0, ..Track::default() };
+        db.upsert_pending_track_mutation(&PendingTrackMutation {
+            tracker: 7,
+            media_id: 55,
+            series_source: "s".into(),
+            series_url: "/u".into(),
+            track: t2,
+            dirty_flags: 0,
+            attempts: 2,
+            next_attempt_at: 2000,
+            last_error: "429".into(),
+            updated_at: 200,
+        })
+        .unwrap();
+
+        // Stale update (updated_at 150 < 200) must union dirty_flags without downgrading payload.
+        let stale = Track { tracker: 7, media_id: 55, last_read: 1., score: 0., status: 0, ..Track::default() };
+        db.upsert_pending_track_mutation(&PendingTrackMutation {
+            tracker: 7,
+            media_id: 55,
+            series_source: "s".into(),
+            series_url: "/u".into(),
+            track: stale,
+            dirty_flags: crate::track::PushOpts::BIT_PRIVATE,
+            attempts: 9,
+            next_attempt_at: 9999,
+            last_error: "stale".into(),
+            updated_at: 150,
+        })
+        .unwrap();
+
+        let loaded = db.load_pending_track_mutations().unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].track.last_read, 9.);
+        assert_eq!(
+            loaded[0].dirty_flags,
+            crate::track::PushOpts::BIT_SCORE | crate::track::PushOpts::BIT_PRIVATE
+        );
+        assert_eq!(loaded[0].updated_at, 200);
+        assert_eq!(loaded[0].attempts, 2);
+
+        // Older remove (max_updated_at 150 < 200) must NOT delete newer queued mutation.
+        db.remove_pending_track_mutation(7, 55, 150).unwrap();
+        assert_eq!(db.load_pending_track_mutations().unwrap().len(), 1);
+
+        // Reset backoff clears attempts and next_attempt_at for the tracker.
+        db.reset_pending_track_backoff(7).unwrap();
+        let after_reset = db.load_pending_track_mutations().unwrap();
+        assert_eq!((after_reset[0].attempts, after_reset[0].next_attempt_at), (0, 0));
+
+        // Exact/newer remove clears it.
+        db.remove_pending_track_mutation(7, 55, 200).unwrap();
+        assert!(db.load_pending_track_mutations().unwrap().is_empty());
+
+        drop(db);
+        let _ = std::fs::remove_dir_all(&d);
+    }

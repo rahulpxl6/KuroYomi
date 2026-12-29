@@ -153,6 +153,14 @@ impl PendingInputs {
     }
 }
 
+struct CancelFlagOnDrop(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for CancelFlagOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
 /// Komikku-aligned 11-category Settings IA adapted for KuroYomi on Windows desktop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingsPage {
@@ -375,6 +383,7 @@ pub struct Settings {
     disk_dir: String,
     disk_note: String,
     signing_in: Option<i64>,
+    signin_cancel: Option<CancelFlagOnDrop>,
     track_note: String,
     login_open: Option<i64>,
     login_user: Entity<TextInput>,
@@ -859,6 +868,7 @@ impl Settings {
             disk_dir: String::new(),
             disk_note: String::new(),
             signing_in: None,
+            signin_cancel: None,
             track_note: String::new(),
             login_open: None,
             login_user,
@@ -1579,7 +1589,16 @@ impl Settings {
         }));
     }
 
+    fn cancel_sign_in(&mut self, cx: &mut Context<Self>) {
+        self.signin_cancel = None;
+        self.signin_task = None;
+        self.signing_in = None;
+        self.track_note.clear();
+        cx.notify();
+    }
+
     fn sign_in(&mut self, tracker: i64, cx: &mut Context<Self>) {
+        self.cancel_sign_in(cx);
         let (url, state, verifier) = match crate::track::login_url(tracker) {
             Ok(x) => x,
             Err(e) => {
@@ -1587,17 +1606,21 @@ impl Settings {
                 return cx.notify();
             }
         };
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancel_bg = cancel.clone();
         let (tx, rx) = futures::channel::oneshot::channel();
         std::thread::spawn(move || {
-            let _ = tx.send(crate::track::finish_login(tracker, &state, &verifier));
+            let _ = tx.send(crate::track::finish_login_cancellable(tracker, &state, &verifier, &cancel_bg));
         });
         cx.open_url(&url);
+        self.signin_cancel = Some(CancelFlagOnDrop(cancel));
         self.signing_in = Some(tracker);
         self.track_note = format!("Finish signing in to {} in your browser…", crate::track::name(tracker));
         cx.notify();
         self.signin_task = Some(cx.spawn(async move |this, cx| {
             let result = rx.await.unwrap_or_else(|_| Err("Signing in stopped.".into()));
             let _ = this.update(cx, |this, cx| {
+                this.signin_cancel = None;
                 this.signin_task = None;
                 this.signing_in = None;
                 this.track_note = match result {

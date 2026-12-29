@@ -3,7 +3,7 @@
 //! A field added to `Data`, `Series` or anything inside them has to be added here as well, or it is lost on restart.
 //! The round trip test builds every struct without `..Default::default()`, so a new field stops it compiling until it is filled in, and then it fails until it is saved.
 
-use super::{Category, ChapterProgress, Data, Progress, ReadEvent, ReaderPrefs, SavedSearch, Series, SeriesOverride, SessionStat, Track};
+use super::{Category, ChapterProgress, Data, PendingTrackMutation, Progress, ReadEvent, ReaderPrefs, SavedSearch, Series, SeriesOverride, SessionStat, Track};
 use crate::downloads::Format;
 use crate::extensions::Repo;
 use crate::sync::{Meta, Snapshot};
@@ -1204,6 +1204,107 @@ impl Db {
             return Ok(());
         }
         self.open()?.execute("DELETE FROM saved_searches WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn load_pending_track_mutations(&mut self) -> Res<Vec<PendingTrackMutation>> {
+        if !self.exists() {
+            return Ok(vec![]);
+        }
+        let conn = self.open()?;
+        let mut stmt = conn.prepare(
+            "SELECT tracker, media_id, series_source, series_url, payload_json, dirty_flags, attempts, next_attempt_at, last_error, updated_at
+             FROM pending_track_mutations ORDER BY next_attempt_at ASC, updated_at ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, i64>(5)?,
+                    r.get::<_, i64>(6)?,
+                    r.get::<_, i64>(7)?,
+                    r.get::<_, String>(8)?,
+                    r.get::<_, i64>(9)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut out = Vec::with_capacity(rows.len());
+        for (tracker, media_id, series_source, series_url, payload_json, dirty_flags, attempts, next_attempt_at, last_error, updated_at) in rows {
+            match serde_json::from_str::<Track>(&payload_json) {
+                Ok(track) => out.push(PendingTrackMutation {
+                    tracker,
+                    media_id,
+                    series_source,
+                    series_url,
+                    track,
+                    dirty_flags: dirty_flags.max(0) as u32,
+                    attempts: attempts.max(0) as u32,
+                    next_attempt_at,
+                    last_error,
+                    updated_at,
+                }),
+                Err(e) => {
+                    tracing::warn!(target: "track", "Skipping corrupt pending track mutation ({tracker}, {media_id}): {e}");
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn upsert_pending_track_mutation(&mut self, m: &PendingTrackMutation) -> Res<()> {
+        let payload = serde_json::to_string(&m.track)?;
+        let conn = self.open()?;
+        conn.execute(
+            "INSERT INTO pending_track_mutations(tracker, media_id, series_source, series_url, payload_json, dirty_flags, attempts, next_attempt_at, last_error, updated_at)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT(tracker, media_id) DO UPDATE SET
+                 series_source = CASE WHEN excluded.updated_at >= pending_track_mutations.updated_at THEN excluded.series_source ELSE pending_track_mutations.series_source END,
+                 series_url = CASE WHEN excluded.updated_at >= pending_track_mutations.updated_at THEN excluded.series_url ELSE pending_track_mutations.series_url END,
+                 payload_json = CASE WHEN excluded.updated_at >= pending_track_mutations.updated_at THEN excluded.payload_json ELSE pending_track_mutations.payload_json END,
+                 dirty_flags = pending_track_mutations.dirty_flags | excluded.dirty_flags,
+                 attempts = CASE WHEN excluded.updated_at >= pending_track_mutations.updated_at THEN excluded.attempts ELSE pending_track_mutations.attempts END,
+                 next_attempt_at = CASE WHEN excluded.updated_at >= pending_track_mutations.updated_at THEN excluded.next_attempt_at ELSE pending_track_mutations.next_attempt_at END,
+                 last_error = CASE WHEN excluded.updated_at >= pending_track_mutations.updated_at THEN excluded.last_error ELSE pending_track_mutations.last_error END,
+                 updated_at = MAX(pending_track_mutations.updated_at, excluded.updated_at)",
+            params![
+                m.tracker,
+                m.media_id,
+                m.series_source,
+                m.series_url,
+                payload,
+                m.dirty_flags as i64,
+                m.attempts as i64,
+                m.next_attempt_at,
+                m.last_error,
+                m.updated_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_pending_track_mutation(&mut self, tracker: i64, media_id: i64, max_updated_at: i64) -> Res<()> {
+        if !self.exists() {
+            return Ok(());
+        }
+        self.open()?.execute(
+            "DELETE FROM pending_track_mutations WHERE tracker = ?1 AND media_id = ?2 AND updated_at <= ?3",
+            params![tracker, media_id, max_updated_at],
+        )?;
+        Ok(())
+    }
+
+    pub fn reset_pending_track_backoff(&mut self, tracker: i64) -> Res<()> {
+        if !self.exists() {
+            return Ok(());
+        }
+        self.open()?.execute(
+            "UPDATE pending_track_mutations SET attempts = 0, next_attempt_at = 0 WHERE tracker = ?1",
+            params![tracker],
+        )?;
         Ok(())
     }
 }

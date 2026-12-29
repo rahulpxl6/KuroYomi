@@ -24,6 +24,12 @@ pub struct Tracking {
     scores: HashMap<i64, (Entity<TextInput>, String)>,
     /// The tracker being searched, and what it found.
     searching: Option<i64>,
+    search_query: String,
+    search_page: u32,
+    search_cursor: Option<String>,
+    search_has_next: bool,
+    search_loading: bool,
+    search_gen: u64,
     results: Vec<Found>,
     cache: Entity<ImageCache>,
     covers: Covers,
@@ -74,14 +80,34 @@ impl Tracking {
                             current.score_format = format;
                         }
                         if s.login(tracker) != Some(&current) {
-                            s.set_login(tracker, Some(current), cx);
+                            s.update_login_tokens(tracker, current, cx);
                         }
                     });
                 });
             })
             .detach();
         }
-        Tracking { scroll: Default::default(), store, key, title, query, chapters: HashMap::new(), scores: HashMap::new(), searching: None, results: vec![], cache, covers: Covers::default(), status: "".into(), _subs: subs }
+        Tracking {
+            scroll: Default::default(),
+            store,
+            key,
+            title,
+            query,
+            chapters: HashMap::new(),
+            scores: HashMap::new(),
+            searching: None,
+            search_query: String::new(),
+            search_page: 1,
+            search_cursor: None,
+            search_has_next: false,
+            search_loading: false,
+            search_gen: 0,
+            results: vec![],
+            cache,
+            covers: Covers::default(),
+            status: "".into(),
+            _subs: subs,
+        }
     }
 
     fn track(&self, tracker: i64, cx: &Context<Self>) -> Option<Track> {
@@ -90,27 +116,71 @@ impl Tracking {
     }
 
     fn search(&mut self, tracker: i64, cx: &mut Context<Self>) {
-        let Some(login) = self.store.read(cx).login(tracker).cloned() else { return };
         let query = self.query.read(cx).text.trim().to_string();
         self.searching = Some(tracker);
+        self.search_query = query;
+        self.search_page = 1;
+        self.search_cursor = None;
+        self.search_has_next = false;
         self.results.clear();
-        self.status = "Searching…".into();
+        self.run_search_page(tracker, 1, None, false, cx);
+    }
+
+    fn load_more_search(&mut self, tracker: i64, cx: &mut Context<Self>) {
+        if self.search_loading || !self.search_has_next {
+            return;
+        }
+        let next_page = self.search_page.saturating_add(1);
+        let cursor = self.search_cursor.clone();
+        self.run_search_page(tracker, next_page, cursor, true, cx);
+    }
+
+    fn run_search_page(
+        &mut self,
+        tracker: i64,
+        page: u32,
+        cursor: Option<String>,
+        append: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(login) = self.store.read(cx).login(tracker).cloned() else { return };
+        let query = self.search_query.clone();
+        self.search_gen = self.search_gen.wrapping_add(1);
+        let search_seq = self.search_gen;
+        self.search_loading = true;
+        self.status = if append { "Loading more…".into() } else { "Searching…".into() };
         cx.notify();
         cx.spawn(async move |this, cx| {
             let (fresh, result) = cx
                 .background_executor()
-                .spawn(async move { track::signed_in(tracker, login, |l| track::search(tracker, l, &query)) })
+                .spawn(async move {
+                    track::signed_in(tracker, login, |l| {
+                        track::search_page(tracker, l, &query, page, cursor.as_deref())
+                    })
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if let Some(l) = fresh {
-                    this.store.update(cx, |s, cx| s.set_login(tracker, Some(l), cx));
+                    this.store.update(cx, |s, cx| s.update_login_tokens(tracker, l, cx));
                 }
+                if this.search_gen != search_seq || this.searching != Some(tracker) {
+                    return;
+                }
+                this.search_loading = false;
                 match result {
-                    Ok(found) => {
-                        this.status = if found.is_empty() { "Nothing found. Try another title.".into() } else { "".into() };
-                        this.results = found;
+                    Ok(pg) => {
+                        this.search_page = page;
+                        this.search_cursor = pg.next_cursor;
+                        this.search_has_next = pg.has_next;
+                        if append {
+                            this.results.extend(pg.items);
+                            this.status = "".into();
+                        } else {
+                            this.status = if pg.items.is_empty() { "Nothing found. Try another title.".into() } else { "".into() };
+                            this.results = pg.items;
+                        }
                     }
-                    Err(e) => this.status = e.into(),
+                    Err(e) => this.status = e.message.into(),
                 }
                 cx.notify();
             });
@@ -125,23 +195,32 @@ impl Tracking {
         cx.notify();
         let key = self.key.clone();
         cx.spawn(async move |this, cx| {
-            let (fresh, result) = cx
+            let (fresh, partial, result) = cx
                 .background_executor()
-                .spawn(async move { track::signed_in(tracker, login, |l| track::bind(tracker, l, &found, read)) })
+                .spawn(async move { track::signed_in_bind(tracker, login, &found, read) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if let Some(l) = fresh {
-                    this.store.update(cx, |s, cx| s.set_login(tracker, Some(l), cx));
+                    this.store.update(cx, |s, cx| s.update_login_tokens(tracker, l, cx));
                 }
                 match result {
                     Ok(t) => {
                         this.store.update(cx, |s, cx| s.put_track(&key, t, cx));
                         this.searching = None;
+                        this.search_has_next = false;
+                        this.search_cursor = None;
+                        this.search_loading = false;
+                        this.search_gen = this.search_gen.wrapping_add(1);
                         this.results.clear();
                         this.status = "".into();
                         crate::sync::run(this.store.clone(), cx);
                     }
-                    Err(e) => this.status = e.into(),
+                    Err(e) => {
+                        if let Some(p) = partial {
+                            this.store.update(cx, |s, cx| s.put_track(&key, p, cx));
+                        }
+                        this.status = e.message.into();
+                    }
                 }
                 cx.notify();
             });
@@ -150,49 +229,67 @@ impl Tracking {
     }
 
     /// Edits a linked entry here and on the site.
-    fn change(&mut self, t: Track, f: impl FnOnce(&mut Track), cx: &mut Context<Self>) {
+    fn change(&mut self, t: Track, opts: track::PushOpts, f: impl FnOnce(&mut Track), cx: &mut Context<Self>) {
         let mut t = self.track(t.tracker, cx).unwrap_or(t);
         f(&mut t);
         let key = self.key.clone();
-        self.store.update(cx, |s, cx| s.push_track(key, t, cx));
+        self.store.update(cx, |s, cx| s.push_track_opts(key, t, opts, cx));
         crate::sync::run(self.store.clone(), cx);
     }
 
     /// Pulls the latest remote progress for one linked tracker and optionally advances local read marks.
     fn refresh_tracker(&mut self, tracker: i64, cx: &mut Context<Self>) {
-        let (Some(mut t), Some(login)) = (self.track(tracker, cx), self.store.read(cx).login(tracker).cloned()) else { return };
+        let (Some(initial), Some(login)) = (self.track(tracker, cx), self.store.read(cx).login(tracker).cloned()) else { return };
+        if self.store.read(cx).has_pending_track(tracker, initial.media_id) {
+            self.status = format!("{} has unsent offline updates; retrying before refresh.", track::name(tracker)).into();
+            self.store.update(cx, |s, cx| s.flush_track_queue(cx));
+            cx.notify();
+            return;
+        }
         self.status = format!("Refreshing {}…", track::name(tracker)).into();
         cx.notify();
         let key = self.key.clone();
         cx.spawn(async move |this, cx| {
+            let mut fetched = initial.clone();
             let (fresh, result) = cx
                 .background_executor()
                 .spawn(async move {
-                    track::signed_in(tracker, login, move |l| {
-                        let found = track::fetch_progress(l, &mut t)?;
-                        Ok(found.map(|()| t))
+                    track::signed_in(tracker, login, |l| {
+                        let found = track::fetch_progress(l, &mut fetched)?;
+                        Ok(found.map(|()| fetched.clone()))
                     })
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if let Some(l) = fresh {
-                    this.store.update(cx, |s, cx| s.set_login(tracker, Some(l), cx));
+                    this.store.update(cx, |s, cx| s.update_login_tokens(tracker, l, cx));
                 }
                 match result {
                     Ok(Some(remote)) => {
+                        let mut skipped = false;
                         this.store.update(cx, |s, cx| {
-                            s.put_track(&key, remote, cx);
-                            if s.prefs().track_two_way_sync {
-                                s.sync_tracks_to_local(&key.0, &key.1, cx);
+                            let current = s.get(&key.0, &key.1).and_then(|x| x.tracks.iter().find(|t| t.tracker == tracker));
+                            let pending = s.has_pending_track(tracker, initial.media_id);
+                            if track::should_apply_remote_track(&initial, current, pending) {
+                                s.put_track(&key, remote, cx);
+                                if s.prefs().track_two_way_sync {
+                                    s.sync_tracks_to_local(&key.0, &key.1, cx);
+                                }
+                            } else {
+                                skipped = true;
                             }
                         });
-                        this.status = format!("Refreshed {}.", track::name(tracker)).into();
+                        this.status = if skipped {
+                            format!("Skipped {} refresh to keep newer local changes.", track::name(tracker)).into()
+                        } else {
+                            format!("Refreshed {}.", track::name(tracker)).into()
+                        };
                     }
                     Ok(None) => {
                         this.status = format!("Not found on {} list.", track::name(tracker)).into();
                     }
                     Err(e) => {
-                        this.status = e.into();
+                        this.status = e.message.into();
                     }
                 }
                 cx.notify();
@@ -227,7 +324,7 @@ impl Tracking {
         let (Some(t), Some(input)) = (self.track(tracker, cx), self.chapters.get(&tracker).map(|(i, _)| i.clone())) else { return };
         let n = input.read(cx).text.trim().parse::<u32>().map_or(t.last_read as i64, i64::from);
         if n != t.last_read as i64 {
-            self.change(t, |t| t.last_read = n as f32, cx);
+            self.change(t, track::PushOpts::default(), |t| t.last_read = n as f32, cx);
         }
         let text = n.to_string();
         input.update(cx, |i, cx| i.set_text(text.clone(), cx));
@@ -283,7 +380,7 @@ impl Tracking {
         let raw = input.read(cx).text.clone();
         let score = scale.parse_range(&raw).unwrap_or(t.score);
         if (score - t.score).abs() > 1e-4 {
-            self.change(t, |t| t.score = score, cx);
+            self.change(t, track::PushOpts { score_dirty: true, ..Default::default() }, |t| t.score = score, cx);
         }
         let text = scale.format_range(score);
         input.update(cx, |i, cx| i.set_text(text.clone(), cx));
@@ -304,7 +401,7 @@ impl Tracking {
         let statuses = track::statuses(t.tracker).into_iter().map(|(value, label)| {
             let t = t.clone();
             ui::filter_chip_compact(id("status", value), label, t.status == value)
-                .on_click(cx.listener(move |this, _, _, cx| this.change(t.clone(), |t| t.status = value, cx)))
+                .on_click(cx.listener(move |this, _, _, cx| this.change(t.clone(), track::PushOpts::default(), |t| t.status = value, cx)))
         });
         let scale = self.score_scale(t.tracker, cx);
         let fmt = self.store.read(cx).login(t.tracker).map(|l| l.score_format.as_str()).unwrap_or("");
@@ -341,7 +438,9 @@ impl Tracking {
                     } else {
                         ui::filter_chip_compact(id("score", i as i64), label, on)
                     };
-                    base.on_click(cx.listener(move |this, _, _, cx| this.change(t.clone(), |t| t.score = value, cx)))
+                    base.on_click(cx.listener(move |this, _, _, cx| {
+                        this.change(t.clone(), track::PushOpts { score_dirty: true, ..Default::default() }, |t| t.score = value, cx)
+                    }))
                 });
                 div().flex().flex_wrap().gap(u(6.)).children(chips).into_any_element()
             }
@@ -350,12 +449,16 @@ impl Tracking {
                 let score_step = |name: &'static str, label: &'static str, dir: i32, t: &Track| {
                     let (t, scale) = (t.clone(), scale.clone());
                     ui::action_button_compact(id(name, 0), label, ui::ButtonTone::Secondary)
-                        .on_click(cx.listener(move |this, _, _, cx| this.change(t.clone(), |t| t.score = scale.step_range(t.score, dir), cx)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.change(t.clone(), track::PushOpts { score_dirty: true, ..Default::default() }, |t| t.score = scale.step_range(t.score, dir), cx)
+                        }))
                 };
                 let clear = (t.score > 0.).then(|| {
                     let t = t.clone();
                     ui::action_button_compact(id("score-clear", 0), "Clear", ui::ButtonTone::Ghost)
-                        .on_click(cx.listener(move |this, _, _, cx| this.change(t.clone(), |t| t.score = 0., cx)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.change(t.clone(), track::PushOpts { score_dirty: true, ..Default::default() }, |t| t.score = 0., cx)
+                        }))
                 });
                 div()
                     .flex()
@@ -373,7 +476,7 @@ impl Tracking {
         let step = |name: &'static str, label: &'static str, by: i64, t: &Track| {
             let t = t.clone();
             ui::action_button_compact(id(name, 0), label, ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
-                this.change(t.clone(), |t| t.last_read = (t.last_read as i64 + by).max(0) as f32, cx)
+                this.change(t.clone(), track::PushOpts::default(), |t| t.last_read = (t.last_read as i64 + by).max(0) as f32, cx)
             }))
         };
         let (url, tracker) = (t.url.clone(), t.tracker);
@@ -497,19 +600,36 @@ impl Tracking {
                     .child(div().flex_1().min_w_0().child(self.query.clone()))
                     .child(ui::action_button_compact(SharedString::from(format!("cancel-{tracker}")), "Cancel", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                         this.searching = None;
+                        this.search_has_next = false;
+                        this.search_cursor = None;
+                        this.search_loading = false;
+                        this.search_gen = this.search_gen.wrapping_add(1);
                         this.results.clear();
                         this.status = "".into();
                         cx.notify();
                     }))),
             )
             .children(rows)
+            .when(self.search_has_next && !self.results.is_empty(), |d| {
+                d.child(
+                    ui::action_button_compact(
+                        SharedString::from(format!("load-more-{tracker}")),
+                        if self.search_loading { "Loading…" } else { "Load more" },
+                        ui::ButtonTone::Secondary,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.load_more_search(tracker, cx))),
+                )
+            })
             .into_any_element()
     }
 }
 
 impl Render for Tracking {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let error = self.store.read(cx).track_error.clone();
+        let (error, queued) = {
+            let s = self.store.read(cx);
+            (s.track_error.clone(), s.pending_track_count())
+        };
         for tracker in track::TRACKERS.into_iter().filter(|t| track::configured(*t)) {
             if let Some(t) = self.track(tracker, cx) {
                 self.sync_box(&t, cx);
@@ -583,6 +703,14 @@ impl Render for Tracking {
                     .px(u(24.))
                     .pb(u(24.))
                     .when(!self.status.is_empty(), |d| d.child(div().py(u(8.)).text_size(u(13.)).text_color(rgb(theme::accent_text())).child(self.status.clone())))
+                    .when(queued > 0, |d| {
+                        let label = if queued == 1 {
+                            "1 tracker update queued for retry.".to_string()
+                        } else {
+                            format!("{queued} tracker updates queued for retry.")
+                        };
+                        d.child(div().py(u(6.)).text_size(u(12.5)).text_color(rgb(theme::warning())).child(label))
+                    })
                     .when_some(error, |d, e| d.child(div().py(u(8.)).text_size(u(13.)).text_color(rgb(theme::accent_text())).child(e)))
                     .children(sections)
                     .child(div().pt(u(14.)).text_size(u(12.)).text_color(rgb(theme::faint())).child(

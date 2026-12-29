@@ -35,6 +35,10 @@ impl Settings {
                             std::thread::spawn(move || crate::track::revoke(tracker, &login));
                         }
                     })),
+                    None if waiting && !crate::track::uses_password(tracker) && !crate::track::uses_token(tracker) => {
+                        ui::action_button_compact(("tracker-abort", tracker as usize), "Cancel", ButtonTone::Secondary)
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel_sign_in(cx)))
+                    }
                     None => ui::action_button_compact(("tracker-in", tracker as usize), "Sign in", ButtonTone::Primary).on_click(cx.listener(move |this, _, window, cx| {
                         if crate::track::uses_password(tracker) {
                             this.login_open = Some(tracker);
