@@ -1090,9 +1090,9 @@ impl Reader {
                     s.chapters = chapters;
                 }
                 let saved_prog: Vec<(String, crate::store::ChapterProgress)> = if preserve_pos {
-                    unmarked_keys
+                    s.chapter_progress
                         .iter()
-                        .filter_map(|k| s.chapter_progress.get(k).cloned().map(|p| (k.clone(), p)))
+                        .map(|(k, p)| (k.clone(), *p))
                         .collect()
                 } else {
                     Vec::new()
@@ -1157,27 +1157,31 @@ mod tests {
     }
 
     #[test]
-    fn mark_chapters_preserve_snapshot_restores_progress_for_marked_keys() {
+    fn mark_chapters_preserve_snapshot_restores_progress_for_marked_and_duplicate_keys() {
         let mut s = crate::store::Series::new("src".into(), "Src".into(), json!({ "url": "/m" }));
-        s.chapters = std::sync::Arc::new(vec![json!({ "url": "/c1", "name": "Ch 1" })]);
+        s.chapters = std::sync::Arc::new(vec![
+            json!({ "url": "/c1-a", "name": "Ch 1", "chapter_number": 1.0, "scanlator": "Group A" }),
+            json!({ "url": "/c1-b", "name": "Ch 1", "chapter_number": 1.0, "scanlator": "Group B" }),
+        ]);
         s.set_progress(crate::store::Progress {
-            chapter_url: "/c1".into(),
+            chapter_url: "/c1-a".into(),
             chapter_name: "Ch 1".into(),
             page: 7,
             pages: 10,
             at: 1,
         });
-        let keys = vec!["/c1".to_string()];
-        let saved: Vec<_> = keys
-            .iter()
-            .filter_map(|k| s.chapter_progress.get(k).cloned().map(|p| (k.clone(), p)))
-            .collect();
-        s.mark_chapters(&keys, true, false);
+        s.chapter_progress.insert(
+            "/c1-b".into(),
+            crate::store::ChapterProgress { page: 4, pages: 10 },
+        );
+        let saved: Vec<_> = s.chapter_progress.iter().map(|(k, p)| (k.clone(), *p)).collect();
+        s.mark_chapters(&["/c1-a".to_string()], true, true);
         assert!(s.chapter_progress.is_empty());
         for (k, p) in saved {
             s.chapter_progress.insert(k, p);
         }
-        assert_eq!(s.resume_page_with("/c1", true), 7);
-        assert_eq!(s.resume_page_with("/c1", false), 0);
+        assert_eq!(s.resume_page_with("/c1-a", true), 7);
+        assert_eq!(s.resume_page_with("/c1-b", true), 4);
+        assert_eq!(s.resume_page_with("/c1-a", false), 0);
     }
 }

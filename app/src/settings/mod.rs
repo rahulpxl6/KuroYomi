@@ -449,6 +449,7 @@ pub struct Settings {
     reauth_pin: Entity<TextInput>,
     reauth_note: String,
     reauth_busy: bool,
+    reauth_gen: u64,
     pre_restore_backup: Option<(std::path::PathBuf, bool)>,
     restore_undo_task: Option<Task<()>>,
     hello_status: Option<crate::security::HelloAvailability>,
@@ -952,6 +953,7 @@ impl Settings {
             reauth_pin,
             reauth_note: String::new(),
             reauth_busy: false,
+            reauth_gen: 0,
             pre_restore_backup: None,
             restore_undo_task: None,
             hello_status: None,
@@ -2116,6 +2118,7 @@ impl Settings {
     }
 
     pub(in crate::settings) fn cancel_reauth(&mut self, cx: &mut Context<Self>) {
+        self.reauth_gen = self.reauth_gen.wrapping_add(1);
         self.reauth_action = None;
         self.reauth_note.clear();
         self.reauth_busy = false;
@@ -2142,6 +2145,7 @@ impl Settings {
             self.apply_security_action(action, cx);
             return;
         }
+        self.reauth_gen = self.reauth_gen.wrapping_add(1);
         self.reauth_pin.update(cx, |i, cx| i.clear(cx));
         self.reauth_note.clear();
         self.reauth_action = Some(action);
@@ -2220,6 +2224,8 @@ impl Settings {
             return cx.notify();
         }
         let entered = self.reauth_pin.read(cx).text.clone();
+        self.reauth_gen = self.reauth_gen.wrapping_add(1);
+        let req_gen = self.reauth_gen;
         self.reauth_busy = true;
         self.reauth_note = "Verifying…".into();
         cx.notify();
@@ -2233,10 +2239,10 @@ impl Settings {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.reauth_busy = false;
-                if this.reauth_action.as_ref() != Some(&action) {
+                if this.reauth_gen != req_gen || this.reauth_action.as_ref() != Some(&action) {
                     return;
                 }
+                this.reauth_busy = false;
                 if ok {
                     this.store.update(cx, |s, cx| {
                         s.set_lock_state(0, 0);
@@ -2269,6 +2275,8 @@ impl Settings {
             return;
         }
         let Some(action) = self.reauth_action.clone() else { return };
+        self.reauth_gen = self.reauth_gen.wrapping_add(1);
+        let req_gen = self.reauth_gen;
         self.reauth_busy = true;
         self.reauth_note = "Waiting for Windows Hello…".into();
         cx.notify();
@@ -2280,10 +2288,10 @@ impl Settings {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.reauth_busy = false;
-                if this.reauth_action.as_ref() != Some(&action) {
+                if this.reauth_gen != req_gen || this.reauth_action.as_ref() != Some(&action) {
                     return;
                 }
+                this.reauth_busy = false;
                 match res {
                     crate::security::HelloResult::Verified => {
                         this.store.update(cx, |s, _| s.set_lock_state(0, 0));

@@ -224,6 +224,7 @@ impl Root {
                             i.set_secret(!i.secret);
                             cx.notify();
                         });
+                        cx.notify();
                     })),
                 )
         });

@@ -266,7 +266,7 @@ impl Root {
                 let p = this.store.read(cx).prefs().clone();
                 apply_network_prefs(&this.host_handle, &p, cx);
             }))
-            .on_action(cx.listener(|this, _: &ClearHostCookies, _, cx| this.clear_host_cookies(cx)))
+            .on_action(cx.listener(|this, _: &ClearHostCookies, _, cx| if !this.locked { this.clear_host_cookies(cx) }))
             .on_mouse_down(gpui::MouseButton::Navigate(gpui::NavigationDirection::Back), cx.listener(|this, _, window, cx| {
                 this.touch_activity();
                 if this.locked {
@@ -340,6 +340,7 @@ impl Root {
                         if this.check.is_some() {
                             cx.stop_propagation();
                             this.check = None;
+                            this.check_sub = None;
                             cx.notify();
                         } else if this.ext_check.is_some() {
                             cx.stop_propagation();
@@ -472,6 +473,7 @@ impl Root {
                 if this.check.is_some() {
                     cx.stop_propagation();
                     this.check = None;
+                    this.check_sub = None;
                     cx.notify();
                 } else if this.ext_check.is_some() {
                     cx.stop_propagation();

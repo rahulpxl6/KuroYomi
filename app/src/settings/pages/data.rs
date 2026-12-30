@@ -624,7 +624,7 @@ impl Settings {
                     .items_center()
                     .gap(u(8.))
                     .child(ui::action_button_compact("wd-upload", if self.webdav_task.is_some() { "Busy…" } else { "Upload backup" }, ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
-                        if this.webdav_task.is_some() || this.restore_undo_task.is_some() {
+                        if this.webdav_task.is_some() || this.gdrive_task.is_some() || this.restore_undo_task.is_some() {
                             return;
                         }
                         this.flush_pending_inputs(cx);
@@ -686,7 +686,7 @@ impl Settings {
                     })))
                     .child({
                         let armed = self.confirm_maint == Some("wd-restore");
-                        let busy = self.webdav_task.is_some() || self.restore_undo_task.is_some();
+                        let busy = self.webdav_task.is_some() || self.gdrive_task.is_some() || self.restore_undo_task.is_some();
                         ui::action_button_compact(
                             "wd-restore",
                             if busy {
@@ -699,7 +699,7 @@ impl Settings {
                             if armed && !busy { ButtonTone::DangerSolid } else { ButtonTone::Secondary },
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
-                            if this.webdav_task.is_some() || this.restore_undo_task.is_some() {
+                            if this.webdav_task.is_some() || this.gdrive_task.is_some() || this.restore_undo_task.is_some() {
                                 return;
                             }
                             if this.confirm_maint != Some("wd-restore") {
@@ -720,7 +720,7 @@ impl Settings {
                             let p = this.store.read(cx).prefs().clone();
                             let url_sent = p.webdav_url.clone();
                             let (pre_snap, pre_dir, _) = this.store.read(cx).prepare_auto_backup_snapshot();
-                            this.webdav_note = "Saving safety backup & downloading…".into();
+                            this.webdav_note = "Downloading backup (safety copy saved before restore)…".into();
                             cx.notify();
                             this.webdav_task = Some(cx.spawn(async move |this, cx| {
                                 let _wd_guard = wd_guard;
@@ -809,7 +809,7 @@ impl Settings {
                     .child(div().flex_1().min_w(u(260.)).child(self.gdrive_token_input.clone()))
                     .child(ui::action_button_compact("gd-oauth-help", "Get token", ButtonTone::Secondary).on_click(|_, _, cx| cx.open_url(crate::gdrive::OAUTH_HELP_URL)))
                     .child(ui::action_button_compact("gd-upload", if self.gdrive_task.is_some() { "Busy…" } else { "Upload" }, ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
-                        if this.gdrive_task.is_some() || this.restore_undo_task.is_some() {
+                        if this.gdrive_task.is_some() || this.webdav_task.is_some() || this.restore_undo_task.is_some() {
                             return;
                         }
                         this.flush_pending_inputs(cx);
@@ -831,7 +831,7 @@ impl Settings {
                     })))
                     .child({
                         let armed = self.confirm_maint == Some("gd-restore");
-                        let busy = self.gdrive_task.is_some() || self.restore_undo_task.is_some();
+                        let busy = self.gdrive_task.is_some() || self.webdav_task.is_some() || self.restore_undo_task.is_some();
                         ui::action_button_compact(
                             "gd-restore",
                             if busy {
@@ -844,7 +844,7 @@ impl Settings {
                             if armed && !busy { ButtonTone::DangerSolid } else { ButtonTone::Secondary },
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
-                            if this.gdrive_task.is_some() || this.restore_undo_task.is_some() {
+                            if this.gdrive_task.is_some() || this.webdav_task.is_some() || this.restore_undo_task.is_some() {
                                 return;
                             }
                             if this.confirm_maint != Some("gd-restore") {
@@ -859,7 +859,7 @@ impl Settings {
                             this.flush_pending_inputs(cx);
                             let tok = this.store.read(cx).prefs().gdrive_token.clone();
                             let (pre_snap, pre_dir, _) = this.store.read(cx).prepare_auto_backup_snapshot();
-                            this.gdrive_note = "Saving safety backup & downloading…".into();
+                            this.gdrive_note = "Downloading backup (safety copy saved before restore)…".into();
                             cx.notify();
                             this.gdrive_task = Some(cx.spawn(async move |this, cx| {
                                 let res = cx.background_executor().spawn(async move {

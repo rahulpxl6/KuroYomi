@@ -558,11 +558,12 @@ impl ExtSettings {
                             .tooltip(move |_, cx| {
                                 cx.new(|_| crate::Tip(if hidden { "Show value" } else { "Hide value" }.into())).into()
                             })
-                            .on_click(cx.listener(move |_, _, _, cx| {
+                            .on_click(cx.listener(move |_this, _, _, cx| {
                                 inp_toggle.update(cx, |inp, cx| {
                                     inp.set_secret(!inp.secret);
                                     cx.notify();
                                 });
+                                cx.notify();
                             })),
                         )
                         .into_any_element()

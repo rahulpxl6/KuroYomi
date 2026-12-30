@@ -105,7 +105,7 @@ fn is_tracker_or_ad_base(base: &str) -> bool {
 }
 
 fn is_sso_redirect_url(url: &str, host: &str) -> bool {
-    let sub_match = ["login.", "auth.", "sso.", "oauth.", "accounts.", "id.", "signin."]
+    let sub_match = ["login.", "auth.", "sso.", "oauth.", "accounts.", "signin."]
         .iter()
         .any(|p| host.starts_with(p));
     if sub_match {
@@ -120,7 +120,7 @@ fn is_sso_redirect_url(url: &str, host: &str) -> bool {
         .next()
         .unwrap_or("")
         .to_ascii_lowercase();
-    ["oauth", "auth", "login", "sso", "signin", "callback"]
+    ["oauth", "auth", "login", "sso", "signin"]
         .iter()
         .any(|seg| path.split('/').any(|s| s == *seg))
 }
@@ -154,7 +154,9 @@ fn filter_site_cookies(cookies: &[wry::cookie::Cookie<'static>], target_url: &st
     if let Some((scheme, host)) = url_scheme_and_host(target_url) {
         default_scheme = scheme;
         target_base = registrable_domain(&host);
-        allowed_bases.insert(target_base.clone());
+        if !target_base.is_empty() {
+            allowed_bases.insert(target_base.clone());
+        }
     }
     // Only allow visited redirect bases when they are first-party or look like an SSO/auth hop (never ads/trackers).
     for u in visited_urls {
@@ -416,11 +418,16 @@ fn open(
             }
             return;
         }
+        let init_bounds = if root.locked {
+            bounds(-10000., 0., 1., 1.)
+        } else {
+            rect(crate::titlebar::viewport(window))
+        };
         let built = crate::webviews::with_context(|context| {
             let mut builder = crate::webviews::harden_builder(crate::webviews::builder(context))
                 .with_incognito(incognito)
                 .with_url(&url)
-                .with_bounds(rect(crate::titlebar::viewport(window)));
+                .with_bounds(init_bounds);
             if !user_agent.is_empty() {
                 builder = builder.with_user_agent(&user_agent);
             }
@@ -455,6 +462,12 @@ fn open(
             *err_cb.lock().unwrap_or_else(|e| e.into_inner()) = Some(msg);
         });
         let check = cx.new(|cx| Check::new(Rc::new(webview), host, url, user_agent, title, mode, incognito, err_slot, root_weak, store, locks, window, cx));
+        if root.locked {
+            check.update(cx, |c, _| c.set_locked_hidden(true));
+        }
+        if let Some((_, ec, _)) = root.ext_check.as_ref() {
+            ec.update(cx, |c, _| c.set_locked_hidden(true));
+        }
         root.check_sub = Some(cx.observe(&check, |_, _, cx| cx.notify()));
         root.check = Some(check);
         cx.notify();
@@ -469,10 +482,14 @@ pub fn sync_extension(cx: &mut App, shown: Option<(i64, Rc<wry::WebView>, Arc<Ho
         if root.ext_check.as_ref().map(|c| c.0) == shown.as_ref().map(|s| s.0) {
             return;
         }
+        let suppress = root.locked || root.check.is_some();
         root.ext_check = shown.map(|(id, webview, host, incog)| {
             let (root_weak, store) = (cx.weak_entity(), root.store.clone());
             let err_slot = Arc::new(Mutex::new(None));
             let check = cx.new(|cx| Check::new(webview, host, String::new(), String::new(), "Verify to continue", Mode::Extension, incog, err_slot, root_weak, store, Vec::new(), window, cx));
+            if suppress {
+                check.update(cx, |c, _| c.set_locked_hidden(true));
+            }
             let sub = cx.observe(&check, |_, _, cx| cx.notify());
             (id, check, sub)
         });
@@ -933,7 +950,7 @@ impl Check {
             } else {
                 let _ = self.webview.set_bounds(bounds(-10000., 0., 1., 1.));
             }
-        } else {
+        } else if self.shown && !self.solved {
             #[cfg(not(target_os = "linux"))]
             if let Some(crop) = &self.crop {
                 crop.set_visible(true);
@@ -971,8 +988,11 @@ impl Render for Check {
         let err_msg = self.load_error.clone();
         let err_h = if err_msg.is_some() { f32::from(u(40.)) } else { 0. };
         let page = (w, (h - head - err_h).max(1.));
-        let app_locked = self.root.read_with(cx, |r, _| r.locked).unwrap_or(false);
-        if app_locked {
+        let app_suppressed = self
+            .root
+            .read_with(cx, |r, _| r.locked || (self.extension && r.check.is_some()))
+            .unwrap_or(false);
+        if app_suppressed {
             self.set_locked_hidden(true);
             self.place([-10000., 0., w, (h - head - err_h).max(1.)], (0., 0.), page);
             return div().into_any_element();
@@ -1033,8 +1053,23 @@ impl Render for Check {
                                         .flex_col()
                                         .gap(u(1.))
                                         .child(div().text_size(u(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).truncate().child(self.title))
-                                        .child(div().text_size(u(11.)).text_color(rgb(theme::muted())).truncate().child("Click the checkbox · Esc or click outside to close")),
+                                        .child(
+                                            div()
+                                                .text_size(u(11.))
+                                                .text_color(rgb(if err_msg.is_some() { theme::danger_text() } else { theme::muted() }))
+                                                .truncate()
+                                                .child(err_msg.clone().unwrap_or_else(|| "Click the checkbox · Esc or click outside to close".into())),
+                                        ),
                                 )
+                                .when(err_msg.is_some() && !self.url.is_empty(), |bar| {
+                                    bar.child(ui::action_button_compact("check-crop-retry", "Retry", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                                        if crate::webviews::is_allowed_webview_url(&this.url) {
+                                            this.load_error = None;
+                                            let _ = this.webview.load_url(&this.url);
+                                            cx.notify();
+                                        }
+                                    })))
+                                })
                                 .child(ui::action_button_compact("check-crop-close", "Close", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.close(cx)))),
                         );
                     #[cfg(target_os = "linux")]
@@ -1277,13 +1312,27 @@ mod tests {
     fn site_cookie_filter_blocks_non_sso_and_tracker_redirects() {
         let c_ad = wry::cookie::Cookie::build(("uid", "1")).domain("doubleclick.net").path("/").secure(true).build();
         let c_random = wry::cookie::Cookie::build(("ad", "2")).domain("tracker.randomads.xyz").path("/").secure(true).build();
+        let c_id = wry::cookie::Cookie::build(("loc", "3")).domain("id.randomads.org").path("/").secure(true).build();
+        let c_cb = wry::cookie::Cookie::build(("px", "4")).domain("pixel.randomads.org").path("/").secure(true).build();
+        let c_sso = wry::cookie::Cookie::build(("sid", "5")).domain("accounts.example-auth.org").path("/").secure(true).build();
         let c_target = wry::cookie::Cookie::build(("cf_clearance", "ok")).domain("example.com").path("/").secure(true).build();
         let visited = vec![
             "https://ads.doubleclick.net/pixel".into(),
             "https://tracker.randomads.xyz/redir".into(),
+            "https://id.randomads.org/manga".into(),
+            "https://pixel.randomads.org/callback".into(),
+            "https://accounts.example-auth.org/signin".into(),
         ];
-        let groups = filter_site_cookies(&[c_ad, c_random, c_target], "https://example.com/ch1", &visited);
+        let groups = filter_site_cookies(
+            &[c_ad, c_random, c_id, c_cb, c_sso, c_target],
+            "https://example.com/ch1",
+            &visited,
+        );
         let urls: Vec<&str> = groups.iter().map(|(u, _)| u.as_str()).collect();
-        assert_eq!(urls, vec!["https://example.com/"]);
+        assert!(urls.contains(&"https://example.com/"));
+        assert!(urls.contains(&"https://accounts.example-auth.org/"));
+        assert!(!urls.contains(&"https://doubleclick.net/"));
+        assert!(!urls.contains(&"https://randomads.xyz/"));
+        assert!(!urls.contains(&"https://randomads.org/"));
     }
 }

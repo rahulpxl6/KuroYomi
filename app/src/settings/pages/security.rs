@@ -87,6 +87,7 @@ impl Settings {
                                             i.set_secret(!i.secret);
                                             cx.notify();
                                         });
+                                        cx.notify();
                                     })),
                                 )
                                 .child(
@@ -149,6 +150,7 @@ impl Settings {
                                 i.set_secret(!i.secret);
                                 cx.notify();
                             });
+                            cx.notify();
                         })),
                     )
                     .child(ui::action_button_compact("pin-save", if pin_set { "Update PIN" } else { "Set PIN" }, ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| this.set_pin(cx))))
