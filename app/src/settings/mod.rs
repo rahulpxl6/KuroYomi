@@ -1255,6 +1255,12 @@ impl Settings {
 
     fn go_to(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
         self.flush_pending_inputs(cx);
+        if self.page == SettingsPage::Tracking && page != SettingsPage::Tracking {
+            self.clear_login_inputs(cx);
+            if self.signing_in.is_none() {
+                self.login_open = None;
+            }
+        }
         self.page = page;
         self.design_studio_open = false;
         self.reset_design_studio_transient(cx);
@@ -1459,6 +1465,12 @@ impl Settings {
             cx.notify();
             return true;
         }
+        if self.login_open.is_some() && self.signing_in.is_none() {
+            self.login_open = None;
+            self.clear_login_inputs(cx);
+            cx.notify();
+            return true;
+        }
         false
     }
 
@@ -1582,9 +1594,9 @@ impl Settings {
                 this.track_note = match result {
                     Ok(login) => {
                         this.store.update(cx, |s, cx| s.set_login(tracker, Some(login), cx));
-                        this.login_open = None;
-                        for input in [&this.login_user, &this.login_pass] {
-                            input.update(cx, |i, cx| i.clear(cx));
+                        if this.login_open == Some(tracker) {
+                            this.login_open = None;
+                            this.clear_login_inputs(cx);
                         }
                         String::new()
                     }
@@ -1599,6 +1611,7 @@ impl Settings {
         self.signin_cancel = None;
         self.signin_task = None;
         self.signing_in = None;
+        self.login_open = None;
         self.clear_login_inputs(cx);
         self.track_note.clear();
         cx.notify();

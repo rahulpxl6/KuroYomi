@@ -647,7 +647,12 @@ impl Render for MangaView {
                                 })))
                                 .child(crate::ui::action_button_compact("ov-cover-clear", "Clear", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                                     this.ov_pending_cover = None;
-                                    this.ov_note.clear();
+                                    if this.ov_note.starts_with("Validated ")
+                                        || this.ov_note.starts_with("Invalid cover")
+                                        || this.ov_note.starts_with("Couldn't save local cover")
+                                    {
+                                        this.ov_note.clear();
+                                    }
                                     this.ov_cover.update(cx, |i, cx| i.clear(cx));
                                     cx.notify();
                                 }))),

@@ -463,16 +463,16 @@ impl MangaView {
         let menu = crate::ui::context_menu_shell("chapter-actions")
             .w(u(230.))
             .child(item("mark", if read { "Mark as unread".into() } else { "Mark as read".into() }).on_click(cx.listener(move |this, _, _, cx| {
+                this.row_menu = None;
                 if this.visible_index_for_key(&k_mark).is_none() {
-                    this.row_menu = None;
                     return cx.notify();
                 }
                 this.mark(std::slice::from_ref(&k_mark), !read, cx);
             })))
             .when(older > 0, |d| {
                 d.child(item("mark-older", format!("Mark the {older} before it as read")).on_click(cx.listener(move |this, _, _, cx| {
+                    this.row_menu = None;
                     let Some(idx) = this.visible_index_for_key(&k_older) else {
-                        this.row_menu = None;
                         return cx.notify();
                     };
                     let keys: Vec<String> = (idx + 1..this.visible.len()).map(|j| this.state_key_of(j)).collect();
@@ -480,8 +480,8 @@ impl MangaView {
                 })))
             })
             .child(item("bookmark", if bookmarked { "Remove bookmark".into() } else { "Bookmark".into() }).on_click(cx.listener(move |this, _, _, cx| {
+                this.row_menu = None;
                 if this.visible_index_for_key(&k_bm).is_none() {
-                    this.row_menu = None;
                     return cx.notify();
                 }
                 this.edit(cx, |s| s.toggle_bookmark(&k_bm));
@@ -800,18 +800,30 @@ impl MangaView {
                                             .size(u(14.))
                                             .text_color(rgb(theme::muted())),
                                     )
-                                    .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
-                                        cx.stop_propagation();
-                                        let key = this.state_key_of(i);
-                                        this.row_menu = if this.row_menu.as_ref().is_some_and(|(m, _)| m == &key) { None } else { Some((key, ev.position())) };
-                                        cx.notify();
+                                    .on_click(cx.listener({
+                                        let row_key_more = ch_key.clone();
+                                        move |this, ev: &gpui::ClickEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            if this.visible_index_for_key(&row_key_more).is_none() {
+                                                this.row_menu = None;
+                                                return cx.notify();
+                                            }
+                                            this.row_menu = if this.row_menu.as_ref().is_some_and(|(m, _)| m == &row_key_more) {
+                                                None
+                                            } else {
+                                                Some((row_key_more.clone(), ev.position()))
+                                            };
+                                            cx.notify();
+                                        }
                                     })),
                             )
-                            .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
-                                if !this.select_mode {
-                                    let key = this.state_key_of(i);
-                                    this.row_menu = Some((key, ev.position));
-                                    cx.notify();
+                            .on_mouse_down(gpui::MouseButton::Right, cx.listener({
+                                let row_key_ctx = ch_key.clone();
+                                move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                                    if !this.select_mode && this.visible_index_for_key(&row_key_ctx).is_some() {
+                                        this.row_menu = Some((row_key_ctx.clone(), ev.position));
+                                        cx.notify();
+                                    }
                                 }
                             }))
                             .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {

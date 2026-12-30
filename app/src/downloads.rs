@@ -952,30 +952,70 @@ fn delete_staging_in_dir(dir: &Path, chapter: &Value) {
 }
 
 pub fn delete(source: &Source, title: &str, chapter: &Value) {
-    if let Some(dir) = series_dir(source, title) {
-        let budget = chapter_byte_budget(&dir);
-        let mut names = vec![chapter_name_in(chapter, budget)];
-        let legacy = chapter_name(chapter);
-        if legacy != names[0] {
-            names.push(legacy);
-        }
-        for name in names {
-            let cbz = dir.join(format!("{name}.cbz"));
-            let zip = dir.join(format!("{name}.zip"));
-            crate::local::release_cached_archives(Some(&cbz));
-            crate::local::release_cached_archives(Some(&zip));
-            let _ = std::fs::remove_dir_all(crate::fs_util::long_path(&dir.join(&name)));
-            let _ = std::fs::remove_dir_all(crate::fs_util::long_path(&dir.join(format!("{name}{TMP}"))));
-            let _ = std::fs::remove_file(crate::fs_util::long_path(&cbz));
-            let _ = std::fs::remove_file(crate::fs_util::long_path(&zip));
-            let _ = std::fs::remove_file(crate::fs_util::long_path(&dir.join(format!("{name}.cbz.part"))));
-            let _ = std::fs::remove_file(crate::fs_util::long_path(&dir.join(format!("{name}.zip.part"))));
-        }
-        let remaining = chapter_names(&dir);
-        prune_sidecar_in_dir(&dir, &remaining);
-        refresh_index_for_series(&dir);
+    let _ = delete_checked(source, title, chapter);
+}
+
+/// Deletes a chapter folder/archive and staging files, returning `true` when the series folder existed
+/// and every matching target path was removed (or already absent).
+pub fn delete_checked(source: &Source, title: &str, chapter: &Value) -> bool {
+    let Some(dir) = series_dir(source, title) else {
+        tracing::warn!(target: "downloads", "cannot resolve series dir for '{}' ({})", title, source.id);
+        return false;
+    };
+    delete_chapter_in_dir(&dir, chapter)
+}
+
+/// Deletes a chapter directly inside the known series folder `dir`, pruning `nano.json` and updating `cache.db`.
+pub fn delete_chapter_in_dir(dir: &Path, chapter: &Value) -> bool {
+    if !crate::fs_util::long_path(dir).is_dir() {
+        tracing::warn!(target: "downloads", "series dir missing during delete: {}", dir.display());
+        return false;
     }
+    let ok = delete_in_dir(dir, chapter);
+    let remaining = chapter_names(dir);
+    prune_sidecar_in_dir(dir, &remaining);
+    refresh_index_for_series(dir);
     DISK_GEN.fetch_add(1, Ordering::Relaxed);
+    ok
+}
+
+fn delete_in_dir(dir: &Path, chapter: &Value) -> bool {
+    let budget = chapter_byte_budget(dir);
+    let mut names = vec![chapter_name_in(chapter, budget)];
+    let legacy = chapter_name(chapter);
+    if legacy != names[0] {
+        names.push(legacy);
+    }
+    let remove_dir = |p: &Path| match std::fs::remove_dir_all(crate::fs_util::long_path(p)) {
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        Err(e) => {
+            tracing::warn!(target: "downloads", "failed removing directory {}: {e}", p.display());
+            false
+        }
+    };
+    let remove_file = |p: &Path| match std::fs::remove_file(crate::fs_util::long_path(p)) {
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        Err(e) => {
+            tracing::warn!(target: "downloads", "failed removing file {}: {e}", p.display());
+            false
+        }
+    };
+    let mut ok = true;
+    for name in names {
+        let cbz = dir.join(format!("{name}.cbz"));
+        let zip = dir.join(format!("{name}.zip"));
+        crate::local::release_cached_archives(Some(&cbz));
+        crate::local::release_cached_archives(Some(&zip));
+        ok &= remove_dir(&dir.join(&name));
+        ok &= remove_dir(&dir.join(format!("{name}{TMP}")));
+        ok &= remove_file(&cbz);
+        ok &= remove_file(&zip);
+        ok &= remove_file(&dir.join(format!("{name}.cbz.part")));
+        ok &= remove_file(&dir.join(format!("{name}.zip.part")));
+    }
+    ok
 }
 
 /// Removes an entire downloaded series folder when opting in to auto-delete on library removal.
@@ -1288,6 +1328,7 @@ pub fn clear_all_in(root: &Path) -> (usize, usize) {
                 || crate::fs_util::long_path(&series.join(SIDECAR)).is_file()
             {
                 touched = true;
+                release_archives_in_dir(&series);
                 match std::fs::remove_dir_all(crate::fs_util::long_path(&series)) {
                     Ok(()) => removed += 1,
                     Err(e) => {
@@ -1394,8 +1435,9 @@ pub struct Downloads {
     drag_over: Option<usize>,
     /// Set when a running chapter is cancelled; slot remains accounted for until its task exits.
     cancelled: HashSet<JobKey>,
-    /// Jobs currently undergoing background on-disk deduplication before entering `queue`.
-    pending_check: HashSet<JobKey>,
+    /// Jobs currently undergoing background on-disk deduplication before entering `queue` (key -> generation token).
+    pending_check: HashMap<JobKey, u64>,
+    pending_seq: u64,
     space_warning: Option<String>,
     store: Option<Entity<crate::store::Store>>,
 }
@@ -1417,11 +1459,21 @@ pub fn init(cx: &mut App) {
         drag_from: None,
         drag_over: None,
         cancelled: HashSet::new(),
-        pending_check: HashSet::new(),
+        pending_check: HashMap::new(),
+        pending_seq: 0,
         space_warning: None,
         store: None,
     });
     cx.set_global(Shared(entity));
+}
+
+fn should_accept_pending(pending: &mut HashMap<JobKey, u64>, key: &JobKey, tok: u64) -> bool {
+    if pending.get(key) == Some(&tok) {
+        pending.remove(key);
+        true
+    } else {
+        false
+    }
 }
 
 impl Downloads {
@@ -1565,25 +1617,28 @@ impl Downloads {
         let mut to_check = Vec::new();
         for job in jobs {
             let key = job.key();
-            if existing.contains(&key) || !self.pending_check.insert(key) {
+            if existing.contains(&key) || self.pending_check.contains_key(&key) {
                 continue;
             }
-            to_check.push(job);
+            self.pending_seq = self.pending_seq.wrapping_add(1);
+            let tok = self.pending_seq;
+            self.pending_check.insert(key, tok);
+            to_check.push((tok, job));
         }
         if to_check.is_empty() {
             return;
         }
         // Check disk off the UI thread so already-saved chapters never flash Queued -> Running(0,1).
         cx.spawn(async move |this, cx| {
-            let (checked_keys, missing): (Vec<JobKey>, Vec<Job>) = cx
+            let (checked_keys, missing) = cx
                 .background_executor()
                 .spawn(async move {
                     let mut checked_keys = Vec::with_capacity(to_check.len());
                     let mut missing = Vec::new();
                     let mut dir_cache: HashMap<PathBuf, (usize, HashSet<String>)> = HashMap::new();
-                    for job in to_check {
+                    for (tok, job) in to_check {
                         let key = job.key();
-                        checked_keys.push(key);
+                        checked_keys.push((key, tok));
                         let saved = series_dir(&job.source, &job.title).is_some_and(|dir| {
                             let (budget, names) = dir_cache
                                 .entry(dir.clone())
@@ -1598,14 +1653,18 @@ impl Downloads {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                for key in checked_keys {
-                    this.pending_check.remove(&key);
+                // Only enqueue jobs whose pending_check token was not cancelled or superseded while scanning disk.
+                let mut still_pending: HashSet<JobKey> = HashSet::new();
+                for (key, tok) in checked_keys {
+                    if should_accept_pending(&mut this.pending_check, &key, tok) {
+                        still_pending.insert(key);
+                    }
                 }
                 let mut waiting: HashSet<JobKey> = this.queue.iter().map(Job::key).collect();
                 let mut added = 0usize;
                 for job in missing {
                     let key = job.key();
-                    if !waiting.insert(key.clone()) {
+                    if !still_pending.contains(&key) || !waiting.insert(key.clone()) {
                         continue;
                     }
                     this.states.insert(key, State::Queued);
@@ -1646,6 +1705,7 @@ impl Downloads {
 
     pub fn cancel_key(&mut self, source_id: &str, url: &str, cx: &mut Context<Self>) {
         let key = (source_id.to_owned(), url.to_owned());
+        self.pending_check.remove(&key);
         if let Some(i) = self.queue.iter().position(|j| j.key() == key) {
             if self.is_running(&key) {
                 // Keep State::Running until the worker exits so `next()` never overshoots CONCURRENCY.
@@ -1664,6 +1724,7 @@ impl Downloads {
     }
 
     pub fn cancel_all(&mut self, cx: &mut Context<Self>) {
+        self.pending_check.clear();
         let mut kept = VecDeque::new();
         let queue = std::mem::take(&mut self.queue);
         for job in queue {
@@ -2658,5 +2719,36 @@ mod tests {
         let have = HashSet::from([matched_chapter_name(&on_disk, 20, &ch).unwrap().to_lowercase()]);
         let rest: Vec<&String> = on_disk.iter().filter(|n| !have.contains(&n.to_lowercase())).collect();
         assert!(rest.is_empty(), "legacy chapter must not appear twice: {rest:?}");
+    }
+
+    #[test]
+    fn delete_in_dir_removes_finished_and_staging_and_reports_success() {
+        let root = std::env::temp_dir().join(format!("nano-dl-delete-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let ch = json!({ "name": "Chapter 7" });
+        std::fs::create_dir_all(root.join("Chapter 7")).unwrap();
+        std::fs::create_dir_all(root.join(format!("Chapter 7{TMP}"))).unwrap();
+        std::fs::write(root.join("Chapter 7").join("001.jpg"), b"ok").unwrap();
+        std::fs::write(root.join("Chapter 7.cbz"), b"zip").unwrap();
+        std::fs::write(root.join("Chapter 7.cbz.part"), b"part").unwrap();
+        assert!(delete_chapter_in_dir(&root, &ch));
+        assert!(!root.join("Chapter 7").exists());
+        assert!(!root.join(format!("Chapter 7{TMP}")).exists());
+        assert!(!root.join("Chapter 7.cbz").exists());
+        assert!(!root.join("Chapter 7.cbz.part").exists());
+        assert!(!delete_chapter_in_dir(&root.join("missing"), &ch), "missing series dir must report failure");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pending_check_token_helper_rejects_cancelled_or_superseded_entries() {
+        let k1 = ("src".to_string(), "/ch1".to_string());
+        let k2 = ("src".to_string(), "/ch2".to_string());
+        let mut pending = HashMap::from([(k1.clone(), 2u64)]);
+        assert!(!should_accept_pending(&mut pending, &k1, 1), "stale token must be rejected");
+        assert_eq!(pending.get(&k1), Some(&2u64), "stale rejection must keep newer token");
+        assert!(!should_accept_pending(&mut pending, &k2, 1), "cancelled key must be rejected");
+        assert!(should_accept_pending(&mut pending, &k1, 2), "matching token must be accepted");
+        assert!(!pending.contains_key(&k1), "accepted key must be removed from pending");
     }
 }

@@ -590,6 +590,22 @@ impl Tracking {
         }
     }
 
+    fn commit_all_inputs(&mut self, cx: &mut Context<Self>) {
+        for tracker in self.chapters.keys().copied().collect::<Vec<_>>() {
+            self.commit_chapters(tracker, cx);
+        }
+        for tracker in self.scores.keys().copied().collect::<Vec<_>>() {
+            self.commit_score(tracker, cx);
+        }
+        for tracker in self.started_inputs.keys().copied().collect::<Vec<_>>() {
+            self.commit_date(tracker, true, cx);
+        }
+        for tracker in self.finished_inputs.keys().copied().collect::<Vec<_>>() {
+            self.commit_date(tracker, false, cx);
+        }
+        self.editing_chapter = None;
+    }
+
     fn commit_chapters(&mut self, tracker: i64, cx: &mut Context<Self>) {
         let (Some(t), Some(input)) = (self.track(tracker, cx), self.chapters.get(&tracker).map(|(i, _)| i.clone())) else { return };
         let raw = input.read(cx).text.clone();
@@ -1528,19 +1544,7 @@ impl Render for Tracking {
         let drawer = ui::drawer_shell("tracking", 460.)
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
-                for tracker in this.chapters.keys().copied().collect::<Vec<_>>() {
-                    this.commit_chapters(tracker, cx);
-                }
-                for tracker in this.scores.keys().copied().collect::<Vec<_>>() {
-                    this.commit_score(tracker, cx);
-                }
-                for tracker in this.started_inputs.keys().copied().collect::<Vec<_>>() {
-                    this.commit_date(tracker, true, cx);
-                }
-                for tracker in this.finished_inputs.keys().copied().collect::<Vec<_>>() {
-                    this.commit_date(tracker, false, cx);
-                }
-                this.editing_chapter = None;
+                this.commit_all_inputs(cx);
             }))
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(
@@ -1586,7 +1590,10 @@ impl Render for Tracking {
             .bg(theme::scrim(0x70))
             .flex()
             .justify_end()
-            .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(Close)))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                this.commit_all_inputs(cx);
+                cx.emit(Close);
+            }))
             .child(drawer)
     }
 }

@@ -31,6 +31,10 @@ impl Settings {
                     Some(_) => ui::action_button_compact(("tracker-out", tracker as usize), "Sign out", ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
                         let old = this.store.read(cx).login(tracker).cloned();
                         this.store.update(cx, |s, cx| s.set_login(tracker, None, cx));
+                        if this.login_open == Some(tracker) {
+                            this.login_open = None;
+                            this.clear_login_inputs(cx);
+                        }
                         if let Some(login) = old {
                             cx.spawn(async move |this, cx| {
                                 let res = cx.background_executor().spawn(async move { crate::track::revoke(tracker, &login) }).await;
@@ -49,6 +53,9 @@ impl Settings {
                             .on_click(cx.listener(|this, _, _, cx| this.cancel_sign_in(cx)))
                     }
                     None => ui::action_button_compact(("tracker-in", tracker as usize), "Sign in", ButtonTone::Primary).on_click(cx.listener(move |this, _, window, cx| {
+                        if this.signing_in.is_some() {
+                            return;
+                        }
                         if crate::track::uses_password(tracker) {
                             this.clear_login_inputs(cx);
                             this.login_open = Some(tracker);

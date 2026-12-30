@@ -140,6 +140,7 @@ fn open(target: Target, at: Point<Pixels>, cx: &mut App) {
         m.categories_list.set(Bounds::default());
         m.categories_on_right.set(true);
         m.confirm_delete = None;
+        m.confirm_read = None;
         m.confirm_task = None;
         m.categories_scroll = ScrollHandle::new();
         if let Some((title, jobs)) = scan_info
@@ -639,6 +640,11 @@ impl SeriesMenu {
         };
         if self.confirm_delete.is_some_and(|t| t.elapsed() >= crate::ui::CONFIRM_FOR) {
             self.confirm_delete = None;
+        }
+        if self.confirm_read.is_some_and(|t| t.elapsed() >= crate::ui::CONFIRM_FOR) {
+            self.confirm_read = None;
+        }
+        if self.confirm_delete.is_none() && self.confirm_read.is_none() {
             self.confirm_task = None;
         }
         let confirm = self.confirm_delete.is_some();

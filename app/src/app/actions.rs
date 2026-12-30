@@ -105,7 +105,7 @@ impl Root {
         {
             settings.update(cx, |s, cx| {
                 s.flush_pending_inputs(cx);
-                s.close_overlay(cx);
+                while s.close_overlay(cx) {}
             });
         }
         if effective != Tab::Browse || !self.browse_in_source {

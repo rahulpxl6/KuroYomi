@@ -144,6 +144,8 @@ impl Saved {
     fn clear_confirm(&mut self) {
         self.confirm_all = None;
         self.confirm_task = None;
+        self.confirm_read = None;
+        self.confirm_read_task = None;
     }
 
     /// Debounces rapid download completions/deletes into a single `cache.db` index refresh.
@@ -248,7 +250,7 @@ impl Saved {
         self.clear_confirm();
         let dl = crate::downloads::get(cx).read(cx);
         let q = self.query.clone();
-        let (to_del, skipped_active): (Vec<(Source, String, Value)>, usize) = {
+        let (to_del, skipped_active): (Vec<(std::path::PathBuf, Value)>, usize) = {
             let store = self.store.read(cx);
             let reg = self.registry.read(cx);
             let mut to_del = Vec::new();
@@ -259,7 +261,6 @@ impl Saved {
                     continue;
                 }
                 let Some(s) = store.get(&row.source.id, s_url) else { continue };
-                let title = row.manga["title"].as_str().unwrap_or_default().to_string();
                 let flags = s.read_flags(&row.chapters);
                 for (ch, read) in row.chapters.iter().zip(flags) {
                     if !read || row.source.id == crate::local::SOURCE_ID {
@@ -307,7 +308,7 @@ impl Saved {
                         skipped += 1;
                         continue;
                     }
-                    to_del.push((ch_src, title.clone(), ch.clone()));
+                    to_del.push((row.folder.dir.clone(), ch.clone()));
                 }
             }
             (to_del, skipped)
@@ -324,21 +325,35 @@ impl Saved {
             return;
         }
         let count = to_del.len();
-        self.notice = if skipped_active > 0 {
-            Some(format!("Deleting {count} read {} ({skipped_active} skipped with active downloads).", if count == 1 { "chapter" } else { "chapters" }))
+        self.notice = Some(if skipped_active > 0 {
+            format!("Deleting {count} read {} ({skipped_active} skipped with active downloads)…", if count == 1 { "chapter" } else { "chapters" })
         } else {
-            Some(format!("Deleted {count} read {}.", if count == 1 { "chapter" } else { "chapters" }))
-        };
+            format!("Deleting {count} read {}…", if count == 1 { "chapter" } else { "chapters" })
+        });
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let (tx, rx) = futures::channel::oneshot::channel();
             crate::store::spawn_bg("dl-delete", move || {
-                for (src, title, ch) in to_del {
-                    crate::downloads::delete(&src, &title, &ch);
+                let mut ok = 0usize;
+                let mut failed = 0usize;
+                for (dir, ch) in to_del {
+                    if crate::downloads::delete_chapter_in_dir(&dir, &ch) {
+                        ok += 1;
+                    } else {
+                        failed += 1;
+                    }
                 }
-                let _ = tx.send(());
+                let _ = tx.send((ok, failed));
             });
-            let _ = rx.await;
+            let (ok, failed) = rx.await.unwrap_or((0, count));
             let _ = this.update(cx, |this, cx| {
+                let word = |n: usize| if n == 1 { "chapter" } else { "chapters" };
+                this.notice = Some(match (failed, skipped_active) {
+                    (0, 0) => format!("Deleted {ok} read {}.", word(ok)),
+                    (0, s) => format!("Deleted {ok} read {} ({s} skipped with active downloads).", word(ok)),
+                    (f, 0) => format!("Deleted {ok} of {count} read {} ({f} failed — files may be in use).", word(count)),
+                    (f, s) => format!("Deleted {ok} of {count} read {} ({f} failed, {s} skipped with active downloads).", word(count)),
+                });
                 crate::downloads::bump_disk_gen();
                 this.rescan(cx);
             });
