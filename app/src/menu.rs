@@ -59,8 +59,9 @@ pub struct SeriesMenu {
     scanned_disk: Option<Vec<Value>>,
     scan_gen: u64,
     menu_categories: bool,
-    /// "Delete all chapters" takes a second click within `ui::CONFIRM_FOR`.
+    /// "Delete all chapters" / "Delete read chapters" take a second click within `ui::CONFIRM_FOR`.
     confirm_delete: Option<Instant>,
+    confirm_read: Option<Instant>,
     confirm_task: Option<gpui::Task<()>>,
     categories_scroll: ScrollHandle,
     duplicate_scroll: ScrollHandle,
@@ -92,6 +93,7 @@ pub fn init(store: Entity<Store>, registry: Entity<crate::registry::Registry>, c
         scan_gen: 0,
         menu_categories: false,
         confirm_delete: None,
+        confirm_read: None,
         confirm_task: None,
         categories_scroll: ScrollHandle::new(),
         duplicate_scroll: ScrollHandle::new(),
@@ -195,6 +197,7 @@ impl SeriesMenu {
         self.categories_list.set(Bounds::default());
         self.categories_on_right.set(true);
         self.confirm_delete = None;
+        self.confirm_read = None;
         self.confirm_task = None;
         cx.notify();
     }
@@ -376,10 +379,19 @@ impl SeriesMenu {
             .map(|s| s.title().to_string())
             .unwrap_or_else(|| t.manga["title"].as_str().unwrap_or_default().to_string());
         let reg = self.registry.read(cx);
+        let dl_state = crate::downloads::get(cx).read(cx);
         let jobs: Vec<_> = chapters
             .iter()
-            .map(|ch| (reg.source_for_chapter(&t.source, ch), title.clone(), ch.clone()))
+            .filter_map(|ch| {
+                let src = reg.source_for_chapter(&t.source, ch);
+                let cu = ch["url"].as_str().unwrap_or_default();
+                (!dl_state.has_job(&src.id, cu)).then(|| (src, title.clone(), ch.clone()))
+            })
             .collect();
+        if jobs.is_empty() {
+            cx.notify();
+            return;
+        }
         let store = self.store.clone();
         let dl = crate::downloads::get(cx);
         cx.spawn(async move |_, cx| {
@@ -727,9 +739,40 @@ impl SeriesMenu {
             })
             .when(any_categories, |d| d.child(rule()).child(categories_row))
             .when(!on_disk.is_empty(), |d| {
+                let confirm_rd = self.confirm_read.is_some_and(|t| t.elapsed() <= crate::ui::CONFIRM_FOR);
                 d.child(rule())
                     .when(!read_on_disk.is_empty(), |d| {
-                        d.child(item("delete-read", "Delete read chapters", true).on_click(cx.listener(move |this, _, _, cx| this.delete(&read_on_disk, cx))))
+                        d.child(
+                            item("delete-read", if confirm_rd { "Click again to delete read" } else { "Delete read chapters" }, true)
+                                .when(confirm_rd, |d| {
+                                    let fill = theme::danger();
+                                    let fg = theme::on(fill);
+                                    d.bg(rgb(fill))
+                                        .text_color(rgb(fg))
+                                        .hover(move |s| s.bg(rgb(ui::hover_solid(fill, fg))).text_color(rgb(fg)))
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if this.confirm_read.take().is_some_and(|t| t.elapsed() <= crate::ui::CONFIRM_FOR) {
+                                        this.confirm_task = None;
+                                        this.delete(&read_on_disk, cx);
+                                    } else {
+                                        this.confirm_delete = None;
+                                        let armed = Instant::now();
+                                        this.confirm_read = Some(armed);
+                                        this.confirm_task = Some(cx.spawn(async move |this, cx| {
+                                            cx.background_executor().timer(crate::ui::CONFIRM_FOR).await;
+                                            let _ = this.update(cx, |this, cx| {
+                                                if this.confirm_read == Some(armed) {
+                                                    this.confirm_read = None;
+                                                    this.confirm_task = None;
+                                                    cx.notify();
+                                                }
+                                            });
+                                        }));
+                                        cx.notify();
+                                    }
+                                })),
+                        )
                     })
                     .child(item("delete-all", if confirm { "Click again to delete all" } else { "Delete all chapters" }, true)
                         .when(confirm, |d| {
@@ -744,6 +787,7 @@ impl SeriesMenu {
                             this.confirm_task = None;
                             this.delete(&on_disk, cx);
                         } else {
+                            this.confirm_read = None;
                             let armed = Instant::now();
                             this.confirm_delete = Some(armed);
                             this.confirm_task = Some(cx.spawn(async move |this, cx| {

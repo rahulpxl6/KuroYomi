@@ -281,6 +281,8 @@ impl MangaView {
             Some(State::Queued) => Some(crate::ui::status_pill("Queued", crate::ui::StatusTone::Neutral).into_any_element()),
             Some(State::Failed(err)) => {
                 let msg = if err.trim().is_empty() { "Download failed".to_string() } else { err };
+                let retry_sid = sid.to_owned();
+                let retry_url = self.url_of(i);
                 Some(
                     div()
                         .id(("dl-retry", i))
@@ -288,9 +290,9 @@ impl MangaView {
                         .cursor_pointer()
                         .child(crate::ui::status_pill("Retry", crate::ui::StatusTone::Danger))
                         .tooltip(move |_, cx| cx.new(|_| crate::Tip(msg.clone().into())).into())
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_click(cx.listener(move |_, _, _, cx| {
                             cx.stop_propagation();
-                            this.download(vec![i], cx);
+                            crate::downloads::get(cx).update(cx, |d, cx| d.retry_key(&retry_sid, &retry_url, cx));
                         }))
                         .into_any_element(),
                 )
@@ -434,9 +436,13 @@ impl MangaView {
     }
 
     pub(super) fn row_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (i, at) = self.row_menu?;
+        let (key, at) = self.row_menu.clone()?;
+        let Some(i) = self.visible_index_for_key(&key) else {
+            self.row_menu = None;
+            return None;
+        };
         let read = self.read.get(i).copied().unwrap_or(false);
-        let bookmarked = self.bookmarks.contains(&self.state_key_of(i));
+        let bookmarked = self.bookmarks.contains(&key);
         let older = self.visible.len().saturating_sub(i + 1);
         let r_menu = crate::design::resolved();
         let item_h = crate::ui::context_item_height(&r_menu);
@@ -453,35 +459,50 @@ impl MangaView {
                 .hover(|s| s.bg(rgb(theme::hover())))
                 .child(label)
         };
+        let (k_mark, k_older, k_bm, k_dl) = (key.clone(), key.clone(), key.clone(), key.clone());
         let menu = crate::ui::context_menu_shell("chapter-actions")
             .w(u(230.))
             .child(item("mark", if read { "Mark as unread".into() } else { "Mark as read".into() }).on_click(cx.listener(move |this, _, _, cx| {
-                let key = this.state_key_of(i);
-                this.mark(&[key], !read, cx);
+                if this.visible_index_for_key(&k_mark).is_none() {
+                    this.row_menu = None;
+                    return cx.notify();
+                }
+                this.mark(std::slice::from_ref(&k_mark), !read, cx);
             })))
             .when(older > 0, |d| {
                 d.child(item("mark-older", format!("Mark the {older} before it as read")).on_click(cx.listener(move |this, _, _, cx| {
-                    let keys: Vec<String> = (i + 1..this.visible.len()).map(|j| this.state_key_of(j)).collect();
+                    let Some(idx) = this.visible_index_for_key(&k_older) else {
+                        this.row_menu = None;
+                        return cx.notify();
+                    };
+                    let keys: Vec<String> = (idx + 1..this.visible.len()).map(|j| this.state_key_of(j)).collect();
                     this.mark(&keys, true, cx);
                 })))
             })
             .child(item("bookmark", if bookmarked { "Remove bookmark".into() } else { "Bookmark".into() }).on_click(cx.listener(move |this, _, _, cx| {
-                let key = this.state_key_of(i);
-                this.edit(cx, |s| s.toggle_bookmark(&key));
+                if this.visible_index_for_key(&k_bm).is_none() {
+                    this.row_menu = None;
+                    return cx.notify();
+                }
+                this.edit(cx, |s| s.toggle_bookmark(&k_bm));
             })))
             .map(|d| {
                 let url = self.url_of(i);
                 let sid = crate::store::effective_chapter_source(&self.source.id, &self.visible[i]).to_owned();
                 if crate::downloads::get(cx).read(cx).has_job(&sid, &url) {
+                    let (cancel_sid, cancel_url) = (sid.clone(), url.clone());
                     d.child(item("cancel-download", "Cancel download".into()).on_click(cx.listener(move |this, _, _, cx| {
-                        let url = this.url_of(i);
-                        let sid = crate::store::effective_chapter_source(&this.source.id, &this.visible[i]).to_owned();
-                        crate::downloads::get(cx).update(cx, |d, cx| d.cancel_key(&sid, &url, cx));
+                        crate::downloads::get(cx).update(cx, |d, cx| d.cancel_key(&cancel_sid, &cancel_url, cx));
                         this.row_menu = None;
                     })))
                 } else if self.is_downloaded(i) {
+                    let k_del = k_dl.clone();
                     d.child(item("delete-download", "Delete download".into()).on_click(cx.listener(move |this, _, _, cx| {
-                        let job = this.job(i, cx);
+                        let Some(idx) = this.visible_index_for_key(&k_del) else {
+                            this.row_menu = None;
+                            return cx.notify();
+                        };
+                        let job = this.job(idx, cx);
                         this.row_menu = None;
                         cx.spawn(async move |this, cx| {
                             let (tx, rx) = futures::channel::oneshot::channel();
@@ -498,7 +519,13 @@ impl MangaView {
                         }).detach();
                     })))
                 } else if self.registry.read(cx).source_for_chapter(&self.source, &self.visible[i]).installed {
-                    d.child(item("download", "Download".into()).on_click(cx.listener(move |this, _, _, cx| this.download(vec![i], cx))))
+                    d.child(item("download", "Download".into()).on_click(cx.listener(move |this, _, _, cx| {
+                        let Some(idx) = this.visible_index_for_key(&k_dl) else {
+                            this.row_menu = None;
+                            return cx.notify();
+                        };
+                        this.download(vec![idx], cx);
+                    })))
                 } else {
                     d
                 }
@@ -597,7 +624,7 @@ impl MangaView {
                     .is_some_and(|p| p.chapter_url == ch_key);
                 let ch_sid = crate::store::effective_chapter_source(&self.source.id, ch);
                 let can_dl = self.registry.read(cx).source_for_chapter(&self.source, ch).installed && !self.local && !self.is_downloaded(i) && !crate::downloads::get(cx).read(cx).has_job(ch_sid, &ch_url);
-                let open = self.row_menu.is_some_and(|(m, _)| m == i);
+                let open = self.row_menu.as_ref().is_some_and(|(m, _)| m == &ch_key);
                 let selecting = self.select_mode;
                 let picked = selecting && self.selected_urls.contains(&ch_key);
                 let accent = self.accent_color(cx);
@@ -775,13 +802,15 @@ impl MangaView {
                                     )
                                     .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
                                         cx.stop_propagation();
-                                        this.row_menu = if this.row_menu.is_some_and(|(m, _)| m == i) { None } else { Some((i, ev.position())) };
+                                        let key = this.state_key_of(i);
+                                        this.row_menu = if this.row_menu.as_ref().is_some_and(|(m, _)| m == &key) { None } else { Some((key, ev.position())) };
                                         cx.notify();
                                     })),
                             )
                             .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                                 if !this.select_mode {
-                                    this.row_menu = Some((i, ev.position));
+                                    let key = this.state_key_of(i);
+                                    this.row_menu = Some((key, ev.position));
                                     cx.notify();
                                 }
                             }))

@@ -1448,6 +1448,12 @@ impl Settings {
         crate::sync::run(self.store.clone(), cx);
     }
 
+    pub(in crate::settings) fn clear_login_inputs(&mut self, cx: &mut Context<Self>) {
+        for input in [&self.login_user, &self.login_pass] {
+            input.update(cx, |i, cx| i.clear(cx));
+        }
+    }
+
     pub fn close_overlay(&mut self, cx: &mut Context<Self>) -> bool {
         if self.editing_cat.take().is_some() {
             cx.notify();
@@ -1593,6 +1599,7 @@ impl Settings {
         self.signin_cancel = None;
         self.signin_task = None;
         self.signing_in = None;
+        self.clear_login_inputs(cx);
         self.track_note.clear();
         cx.notify();
     }

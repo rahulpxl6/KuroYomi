@@ -102,8 +102,8 @@ pub struct MangaView {
     cat_typed: Entity<TextInput>,
     /// Forgets what was typed after a pause
     cat_forget: Option<gpui::Task<()>>,
-    /// The chapter whose actions menu is open, and where.
-    row_menu: Option<(usize, gpui::Point<gpui::Pixels>)>,
+    /// The chapter whose actions menu is open (keyed by stable chapter state key), and where.
+    row_menu: Option<(String, gpui::Point<gpui::Pixels>)>,
     /// The trackers drawer, over the panel while open.
     tracking: Option<Entity<crate::tracking::Tracking>>,
     /// Bumped when the store, downloads, chapters, scanlator filter or search change. The chapter rows are only
@@ -646,7 +646,10 @@ impl Render for MangaView {
                                     this.pick_cover_image(cx);
                                 })))
                                 .child(crate::ui::action_button_compact("ov-cover-clear", "Clear", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                                    this.ov_pending_cover = None;
+                                    this.ov_note.clear();
                                     this.ov_cover.update(cx, |i, cx| i.clear(cx));
+                                    cx.notify();
                                 }))),
                         )
                         .when(self.folder.is_some(), |d| {

@@ -161,6 +161,13 @@ impl MangaView {
         crate::store::chapter_state_key_with(&self.source.id, ch, colliding.as_ref()).into_owned()
     }
 
+    pub(super) fn visible_index_for_key(&self, key: &str) -> Option<usize> {
+        let colliding = crate::store::colliding_chapter_urls(&self.source.id, &self.chapters);
+        self.visible.iter().position(|ch| {
+            crate::store::chapter_state_key_with(&self.source.id, ch, colliding.as_ref()) == key
+        })
+    }
+
     pub(super) fn share_link(&mut self, cx: &mut Context<Self>) {
         let (source, manga, title) = (self.source.clone(), self.manga.clone(), self.display_title(cx));
         let fallback_url = {

@@ -50,6 +50,7 @@ impl Settings {
                     }
                     None => ui::action_button_compact(("tracker-in", tracker as usize), "Sign in", ButtonTone::Primary).on_click(cx.listener(move |this, _, window, cx| {
                         if crate::track::uses_password(tracker) {
+                            this.clear_login_inputs(cx);
                             this.login_open = Some(tracker);
                             this.track_note.clear();
                             let hint = if tracker == crate::track::KITSU { "Email" } else { "Username" };
@@ -60,6 +61,7 @@ impl Settings {
                             this.login_pass.update(cx, |i, _| i.placeholder = "Password".into());
                             cx.notify();
                         } else if crate::track::uses_token(tracker) {
+                            this.clear_login_inputs(cx);
                             this.login_open = Some(tracker);
                             this.track_note.clear();
                             this.login_pass.update(cx, |i, cx| {
@@ -68,6 +70,8 @@ impl Settings {
                             });
                             cx.notify();
                         } else {
+                            this.clear_login_inputs(cx);
+                            this.login_open = None;
                             this.sign_in(tracker, cx)
                         }
                     })),
@@ -89,6 +93,7 @@ impl Settings {
                         .child(ui::action_button_compact("tracker-submit", "Sign in", ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| this.password_sign_in(cx))))
                         .child(ui::action_button_compact("tracker-cancel", "Cancel", ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                             this.login_open = None;
+                            this.clear_login_inputs(cx);
                             cx.notify();
                         })))
                 });

@@ -56,6 +56,8 @@ pub struct Saved {
     card_w: f32,
     confirm_all: Option<std::time::Instant>,
     confirm_task: Option<gpui::Task<()>>,
+    confirm_read: Option<std::time::Instant>,
+    confirm_read_task: Option<gpui::Task<()>>,
     notice: Option<String>,
     store_gen_seen: (u64, u64, u64),
     dl_gen_seen: u64,
@@ -96,9 +98,11 @@ impl Saved {
                 let q = input.read(cx).text.trim().to_lowercase();
                 if q != this.query {
                     this.query = q;
-                    // Never carry an armed "Delete all" confirmation across filter changes.
+                    // Never carry an armed delete confirmation across filter changes.
                     this.confirm_all = None;
                     this.confirm_task = None;
+                    this.confirm_read = None;
+                    this.confirm_read_task = None;
                     cx.notify();
                 }
             }),
@@ -124,6 +128,8 @@ impl Saved {
             card_w: CARD_W,
             confirm_all: None,
             confirm_task: None,
+            confirm_read: None,
+            confirm_read_task: None,
             notice: None,
             store_gen_seen,
             dl_gen_seen,
@@ -240,75 +246,89 @@ impl Saved {
 
     fn delete_read(&mut self, cx: &mut Context<Self>) {
         self.clear_confirm();
-        let store = self.store.read(cx);
-        let reg = self.registry.read(cx);
-        let to_del: Vec<(Source, String, Value)> = self
-            .rows
-            .iter()
-            .filter_map(|row| {
+        let dl = crate::downloads::get(cx).read(cx);
+        let q = self.query.clone();
+        let (to_del, skipped_active): (Vec<(Source, String, Value)>, usize) = {
+            let store = self.store.read(cx);
+            let reg = self.registry.read(cx);
+            let mut to_del = Vec::new();
+            let mut skipped = 0usize;
+            for row in &self.rows {
                 let s_url = row.manga["url"].as_str().unwrap_or_default();
-                if !Self::row_visible(store, &row.source.id, s_url) {
-                    return None;
+                if !Self::row_visible(store, &row.source.id, s_url) || !Self::row_matches_query(store, row, &q) {
+                    continue;
                 }
-                let s = store.get(&row.source.id, s_url)?;
+                let Some(s) = store.get(&row.source.id, s_url) else { continue };
                 let title = row.manga["title"].as_str().unwrap_or_default().to_string();
                 let flags = s.read_flags(&row.chapters);
-                let to_keep = row
-                    .chapters
-                    .iter()
-                    .zip(flags)
-                    .filter(|(ch, read)| {
-                        if !*read || row.source.id == crate::local::SOURCE_ID {
-                            return false;
+                for (ch, read) in row.chapters.iter().zip(flags) {
+                    if !read || row.source.id == crate::local::SOURCE_ID {
+                        continue;
+                    }
+                    let Some(cu) = ch["url"].as_str() else { continue };
+                    let p = store.prefs();
+                    if p.auto_delete_keep_bookmarked && s.is_chapter_bookmarked(ch) {
+                        continue;
+                    }
+                    if !p.auto_delete_excluded_cats.is_empty()
+                        && s.categories.iter().any(|c| p.auto_delete_excluded_cats.contains(c))
+                    {
+                        continue;
+                    }
+                    if let Some(sec_src) = ch["_sourceId"].as_str().filter(|id| !id.is_empty()) {
+                        if sec_src == crate::local::SOURCE_ID {
+                            continue;
                         }
-                        let Some(cu) = ch["url"].as_str() else { return false };
-                        let p = store.prefs();
-                        if p.auto_delete_keep_bookmarked && s.is_chapter_bookmarked(ch) {
-                            return false;
-                        }
-                        if !p.auto_delete_excluded_cats.is_empty()
-                            && s.categories.iter().any(|c| p.auto_delete_excluded_cats.contains(c))
+                        if let Some(sec_url) = ch["_mangaUrl"].as_str()
+                            && let Some(sec) = store.get(sec_src, sec_url)
                         {
-                            return false;
-                        }
-                        if let Some(sec_src) = ch["_sourceId"].as_str().filter(|id| !id.is_empty()) {
-                            if sec_src == crate::local::SOURCE_ID {
-                                return false;
+                            if p.auto_delete_keep_bookmarked {
+                                let sec_bm = sec
+                                    .chapters
+                                    .iter()
+                                    .find(|c| {
+                                        c["url"].as_str() == Some(cu)
+                                            && crate::store::effective_chapter_source(&sec.source, c) == sec_src
+                                    })
+                                    .map_or_else(|| sec.bookmarks.contains(cu), |c| sec.is_chapter_bookmarked(c));
+                                if sec_bm {
+                                    continue;
+                                }
                             }
-                            if let Some(sec_url) = ch["_mangaUrl"].as_str()
-                                && let Some(sec) = store.get(sec_src, sec_url)
+                            if !p.auto_delete_excluded_cats.is_empty()
+                                && sec.categories.iter().any(|c| p.auto_delete_excluded_cats.contains(c))
                             {
-                                if p.auto_delete_keep_bookmarked {
-                                    let sec_bm = sec
-                                        .chapters
-                                        .iter()
-                                        .find(|c| {
-                                            c["url"].as_str() == Some(cu)
-                                                && crate::store::effective_chapter_source(&sec.source, c) == sec_src
-                                        })
-                                        .map_or_else(|| sec.bookmarks.contains(cu), |c| sec.is_chapter_bookmarked(c));
-                                    if sec_bm {
-                                        return false;
-                                    }
-                                }
-                                if !p.auto_delete_excluded_cats.is_empty()
-                                    && sec.categories.iter().any(|c| p.auto_delete_excluded_cats.contains(c))
-                                {
-                                    return false;
-                                }
+                                continue;
                             }
                         }
-                        true
-                    })
-                    .map(|(ch, _)| (reg.source_for_chapter(&row.source, ch), title.clone(), ch.clone()))
-                    .collect::<Vec<_>>();
-                Some(to_keep)
-            })
-            .flatten()
-            .collect();
+                    }
+                    let ch_src = reg.source_for_chapter(&row.source, ch);
+                    if dl.has_job(&ch_src.id, cu) {
+                        skipped += 1;
+                        continue;
+                    }
+                    to_del.push((ch_src, title.clone(), ch.clone()));
+                }
+            }
+            (to_del, skipped)
+        };
         if to_del.is_empty() {
+            self.notice = Some(if skipped_active > 0 {
+                format!("No read chapters deleted ({skipped_active} skipped with active downloads).")
+            } else if !q.is_empty() {
+                "No read chapters match the current filter.".into()
+            } else {
+                "No read chapters to delete.".into()
+            });
+            cx.notify();
             return;
         }
+        let count = to_del.len();
+        self.notice = if skipped_active > 0 {
+            Some(format!("Deleting {count} read {} ({skipped_active} skipped with active downloads).", if count == 1 { "chapter" } else { "chapters" }))
+        } else {
+            Some(format!("Deleted {count} read {}.", if count == 1 { "chapter" } else { "chapters" }))
+        };
         cx.spawn(async move |this, cx| {
             let (tx, rx) = futures::channel::oneshot::channel();
             crate::store::spawn_bg("dl-delete", move || {
@@ -364,6 +384,7 @@ impl Saved {
             let (tx, rx) = futures::channel::oneshot::channel();
             crate::store::spawn_bg("dl-delete-all", move || {
                 for dir in dirs {
+                    crate::downloads::release_archives_in_dir(&dir);
                     let lp = crate::fs_util::long_path(&dir);
                     if std::fs::remove_dir_all(&lp).is_ok() {
                         let _ = crate::cache_db::dl_index_remove(&crate::downloads::index_key(&dir));
@@ -434,11 +455,10 @@ impl Saved {
         let mut have = HashSet::new();
         let mut chapters: Vec<Value> = known
             .filter(|c| {
-                if !crate::downloads::contains_chapter(&found.names, ch_budget, c) {
+                let Some(matched) = crate::downloads::matched_chapter_name(&found.names, ch_budget, c) else {
                     return false;
-                }
-                let k = crate::downloads::chapter_name_in(c, ch_budget).to_lowercase();
-                have.insert(k)
+                };
+                have.insert(matched.to_lowercase())
             })
             .collect();
         let mut rest: Vec<&String> = found
@@ -640,9 +660,11 @@ impl Saved {
                         .child(ui::progress_bar(frac, theme::accent())),
                 )
             });
+        let row_key = row.folder.key.clone();
+        let row_key_click = row_key.clone();
         ui::series_card_frame(("saved", i), &r)
             .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
-                let row = &this.rows[i];
+                let Some(row) = this.rows.iter().find(|r| r.folder.key == row_key) else { return };
                 crate::menu::show(row.source.clone(), row.manga.clone(), Some(row.chapters.clone()), ev.position, cx);
             }))
             .w(u(w))
@@ -677,7 +699,7 @@ impl Saved {
                 )
             })
             .on_click(cx.listener(move |this, _, _, cx| {
-                let row = &this.rows[i];
+                let Some(row) = this.rows.iter().find(|r| r.folder.key == row_key_click) else { return };
                 cx.emit(OpenSaved { source: row.source.clone(), manga: row.manga.clone(), chapters: row.chapters.clone() });
             }))
             .into_any_element()
@@ -729,7 +751,12 @@ impl Render for Saved {
             self.confirm_all = None;
             self.confirm_task = None;
         }
+        if !has_rows || self.confirm_read.is_some_and(|t| t.elapsed() > crate::ui::CONFIRM_FOR) {
+            self.confirm_read = None;
+            self.confirm_read_task = None;
+        }
         let confirming = self.confirm_all.is_some();
+        let confirming_read = self.confirm_read.is_some();
         let notice = self.notice.clone();
         let delete_label = if self.query.is_empty() { "Delete all" } else { "Delete shown" };
         div()
@@ -786,8 +813,29 @@ impl Render for Saved {
                                         }
                                     }))
                             })
-                            .children(has_rows.then(|| {
-                                ui::action_button("saved-del-read", "Delete read", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.delete_read(cx)))
+                            .children((count > 0).then(|| {
+                                ui::confirm_button("saved-del-read", "Delete read", "Click again", confirming_read).on_click(cx.listener(|this, _, _, cx| {
+                                    if this.confirm_read.take().is_some_and(|t| t.elapsed() <= crate::ui::CONFIRM_FOR) {
+                                        this.confirm_read_task = None;
+                                        this.delete_read(cx);
+                                    } else {
+                                        this.confirm_all = None;
+                                        this.confirm_task = None;
+                                        let armed = std::time::Instant::now();
+                                        this.confirm_read = Some(armed);
+                                        this.confirm_read_task = Some(cx.spawn(async move |this, cx| {
+                                            cx.background_executor().timer(crate::ui::CONFIRM_FOR).await;
+                                            let _ = this.update(cx, |this, cx| {
+                                                if this.confirm_read == Some(armed) {
+                                                    this.confirm_read = None;
+                                                    this.confirm_read_task = None;
+                                                    cx.notify();
+                                                }
+                                            });
+                                        }));
+                                        cx.notify();
+                                    }
+                                }))
                             }))
                             .children((count > 0).then(|| {
                                 ui::confirm_button("saved-del-all", delete_label, "Click again", confirming).on_click(cx.listener(|this, _, _, cx| {
@@ -795,6 +843,8 @@ impl Render for Saved {
                                         this.confirm_task = None;
                                         this.delete_all(cx);
                                     } else {
+                                        this.confirm_read = None;
+                                        this.confirm_read_task = None;
                                         let armed = std::time::Instant::now();
                                         this.confirm_all = Some(armed);
                                         this.confirm_task = Some(cx.spawn(async move |this, cx| {

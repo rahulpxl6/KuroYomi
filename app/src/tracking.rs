@@ -1525,9 +1525,9 @@ impl Render for Tracking {
                     .into_any_element()
             })
             .collect();
-        ui::drawer_shell("tracking", 460.)
-            .w_full()
+        let drawer = ui::drawer_shell("tracking", 460.)
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
                 for tracker in this.chapters.keys().copied().collect::<Vec<_>>() {
                     this.commit_chapters(tracker, cx);
                 }
@@ -1542,11 +1542,7 @@ impl Render for Tracking {
                 }
                 this.editing_chapter = None;
             }))
-            .absolute()
-            .top_0()
-            .right_0()
-            .bottom_0()
-            .left_0()
+            .on_click(|_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .px(u(24.))
@@ -1581,7 +1577,17 @@ impl Render for Tracking {
                         "Chapters you read here update your list there. Tracking syncs with your phone through SyncYomi.",
                     )),
             )
-            .child(crate::scrollbar("tracking-scroll", self.scroll.clone()))
+            .child(crate::scrollbar("tracking-scroll", self.scroll.clone()));
+        div()
+            .id("tracking-overlay")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(theme::scrim(0x70))
+            .flex()
+            .justify_end()
+            .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(Close)))
+            .child(drawer)
     }
 }
 

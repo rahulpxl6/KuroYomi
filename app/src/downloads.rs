@@ -471,19 +471,27 @@ pub fn chapter_name(chapter: &Value) -> String {
     chapter_name_in(chapter, MAX_NAME_BYTES)
 }
 
-/// Checks whether `on_disk` contains `chapter` under either its path-budgeted name or unbudgeted legacy name (case-insensitively for NTFS).
-pub fn contains_chapter(on_disk: &HashSet<String>, budget: usize, chapter: &Value) -> bool {
+/// Returns the exact entry name in `on_disk` matching `chapter` under either its path-budgeted name or legacy name (case-insensitively for NTFS).
+pub fn matched_chapter_name(on_disk: &HashSet<String>, budget: usize, chapter: &Value) -> Option<String> {
     let budgeted = chapter_name_in(chapter, budget);
+    if on_disk.contains(&budgeted) {
+        return Some(budgeted);
+    }
     let legacy = chapter_name(chapter);
-    if on_disk.contains(&budgeted) || on_disk.contains(&legacy) {
-        return true;
+    if on_disk.contains(&legacy) {
+        return Some(legacy);
     }
     let b_low = case_key(&budgeted);
     let l_low = case_key(&legacy);
-    on_disk.iter().any(|n| {
+    on_disk.iter().find(|n| {
         let k = case_key(n);
         k == b_low || k == l_low
-    })
+    }).cloned()
+}
+
+/// Checks whether `on_disk` contains `chapter` under either its path-budgeted name or unbudgeted legacy name (case-insensitively for NTFS).
+pub fn contains_chapter(on_disk: &HashSet<String>, budget: usize, chapter: &Value) -> bool {
+    matched_chapter_name(on_disk, budget, chapter).is_some()
 }
 
 fn dir_has_image(dir: &Path) -> bool {
@@ -910,6 +918,39 @@ fn prune_sidecar_in_dir(dir: &Path, remaining_names: &HashSet<String>) {
     }
 }
 
+/// Releases cached ZIP file handles for any `.cbz`/`.zip` directly inside `dir` so Windows allows deletion.
+pub fn release_archives_in_dir(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(crate::fs_util::long_path(dir)) else { return };
+    for e in entries.flatten() {
+        let p = e.path();
+        if p.is_file() && is_archive(&p) {
+            crate::local::release_cached_archives(Some(&p));
+        }
+    }
+}
+
+/// Removes only in-progress staging artifacts (`_tmp`, `.cbz.part`, `.zip.part`) for a cancelled chapter,
+/// never deleting an already-finished chapter folder or archive on disk.
+pub fn delete_staging(source: &Source, title: &str, chapter: &Value) {
+    if let Some(dir) = series_dir(source, title) {
+        delete_staging_in_dir(&dir, chapter);
+    }
+}
+
+fn delete_staging_in_dir(dir: &Path, chapter: &Value) {
+    let budget = chapter_byte_budget(dir);
+    let mut names = vec![chapter_name_in(chapter, budget)];
+    let legacy = chapter_name(chapter);
+    if legacy != names[0] {
+        names.push(legacy);
+    }
+    for name in names {
+        let _ = std::fs::remove_dir_all(crate::fs_util::long_path(&dir.join(format!("{name}{TMP}"))));
+        let _ = std::fs::remove_file(crate::fs_util::long_path(&dir.join(format!("{name}.cbz.part"))));
+        let _ = std::fs::remove_file(crate::fs_util::long_path(&dir.join(format!("{name}.zip.part"))));
+    }
+}
+
 pub fn delete(source: &Source, title: &str, chapter: &Value) {
     if let Some(dir) = series_dir(source, title) {
         let budget = chapter_byte_budget(&dir);
@@ -919,10 +960,14 @@ pub fn delete(source: &Source, title: &str, chapter: &Value) {
             names.push(legacy);
         }
         for name in names {
+            let cbz = dir.join(format!("{name}.cbz"));
+            let zip = dir.join(format!("{name}.zip"));
+            crate::local::release_cached_archives(Some(&cbz));
+            crate::local::release_cached_archives(Some(&zip));
             let _ = std::fs::remove_dir_all(crate::fs_util::long_path(&dir.join(&name)));
             let _ = std::fs::remove_dir_all(crate::fs_util::long_path(&dir.join(format!("{name}{TMP}"))));
-            let _ = std::fs::remove_file(crate::fs_util::long_path(&dir.join(format!("{name}.cbz"))));
-            let _ = std::fs::remove_file(crate::fs_util::long_path(&dir.join(format!("{name}.zip"))));
+            let _ = std::fs::remove_file(crate::fs_util::long_path(&cbz));
+            let _ = std::fs::remove_file(crate::fs_util::long_path(&zip));
             let _ = std::fs::remove_file(crate::fs_util::long_path(&dir.join(format!("{name}.cbz.part"))));
             let _ = std::fs::remove_file(crate::fs_util::long_path(&dir.join(format!("{name}.zip.part"))));
         }
@@ -987,6 +1032,7 @@ fn delete_series_by_name_in(root: &Path, source_id: &str, source_name: &str, tit
         if !should_delete {
             continue;
         }
+        release_archives_in_dir(&sdir);
         if std::fs::remove_dir_all(crate::fs_util::long_path(&sdir)).is_ok() {
             let _ = crate::cache_db::dl_index_remove(&index_key(&sdir));
             removed = true;
@@ -1348,6 +1394,8 @@ pub struct Downloads {
     drag_over: Option<usize>,
     /// Set when a running chapter is cancelled; slot remains accounted for until its task exits.
     cancelled: HashSet<JobKey>,
+    /// Jobs currently undergoing background on-disk deduplication before entering `queue`.
+    pending_check: HashSet<JobKey>,
     space_warning: Option<String>,
     store: Option<Entity<crate::store::Store>>,
 }
@@ -1369,6 +1417,7 @@ pub fn init(cx: &mut App) {
         drag_from: None,
         drag_over: None,
         cancelled: HashSet::new(),
+        pending_check: HashSet::new(),
         space_warning: None,
         store: None,
     });
@@ -1512,41 +1561,87 @@ impl Downloads {
     }
 
     pub fn enqueue(&mut self, jobs: Vec<Job>, cx: &mut Context<Self>) {
-        let mut waiting: HashSet<JobKey> = self.queue.iter().map(Job::key).collect();
-        let mut added = 0usize;
+        let existing: HashSet<JobKey> = self.queue.iter().map(Job::key).collect();
+        let mut to_check = Vec::new();
         for job in jobs {
             let key = job.key();
-            if !waiting.insert(key.clone()) {
+            if existing.contains(&key) || !self.pending_check.insert(key) {
                 continue;
             }
-            self.states.insert(key, State::Queued);
-            self.queue.push_back(job);
-            added += 1;
+            to_check.push(job);
         }
-        if added >= 2
-            && let Some(root) = dir()
-        {
-            let active_queued = self
-                .states
-                .values()
-                .filter(|s| matches!(s, State::Queued | State::Running(_, _)))
-                .count();
-            cx.spawn(async move |this, cx| {
-                let err = cx
-                    .background_executor()
-                    .spawn(async move { check_disk_space(&root, active_queued).err() })
-                    .await;
-                let _ = this.update(cx, |this, cx| {
-                    if this.space_warning != err {
-                        this.space_warning = err;
-                        cx.notify();
+        if to_check.is_empty() {
+            return;
+        }
+        // Check disk off the UI thread so already-saved chapters never flash Queued -> Running(0,1).
+        cx.spawn(async move |this, cx| {
+            let (checked_keys, missing): (Vec<JobKey>, Vec<Job>) = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut checked_keys = Vec::with_capacity(to_check.len());
+                    let mut missing = Vec::new();
+                    let mut dir_cache: HashMap<PathBuf, (usize, HashSet<String>)> = HashMap::new();
+                    for job in to_check {
+                        let key = job.key();
+                        checked_keys.push(key);
+                        let saved = series_dir(&job.source, &job.title).is_some_and(|dir| {
+                            let (budget, names) = dir_cache
+                                .entry(dir.clone())
+                                .or_insert_with(|| (chapter_byte_budget(&dir), chapter_names(&dir)));
+                            contains_chapter(names, *budget, &job.chapter)
+                        });
+                        if !saved {
+                            missing.push(job);
+                        }
                     }
-                });
-            })
-            .detach();
-        }
-        cx.notify();
-        self.next(cx);
+                    (checked_keys, missing)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                for key in checked_keys {
+                    this.pending_check.remove(&key);
+                }
+                let mut waiting: HashSet<JobKey> = this.queue.iter().map(Job::key).collect();
+                let mut added = 0usize;
+                for job in missing {
+                    let key = job.key();
+                    if !waiting.insert(key.clone()) {
+                        continue;
+                    }
+                    this.states.insert(key, State::Queued);
+                    this.queue.push_back(job);
+                    added += 1;
+                }
+                if added == 0 {
+                    return;
+                }
+                if added >= 2
+                    && let Some(root) = dir()
+                {
+                    let active_queued = this
+                        .states
+                        .values()
+                        .filter(|s| matches!(s, State::Queued | State::Running(_, _)))
+                        .count();
+                    cx.spawn(async move |this, cx| {
+                        let err = cx
+                            .background_executor()
+                            .spawn(async move { check_disk_space(&root, active_queued).err() })
+                            .await;
+                        let _ = this.update(cx, |this, cx| {
+                            if this.space_warning != err {
+                                this.space_warning = err;
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .detach();
+                }
+                cx.notify();
+                this.next(cx);
+            });
+        })
+        .detach();
     }
 
     pub fn cancel_key(&mut self, source_id: &str, url: &str, cx: &mut Context<Self>) {
@@ -1697,7 +1792,8 @@ impl Downloads {
                         cx.spawn(async move |this, cx| {
                             cx.background_executor()
                                 .spawn(async move {
-                                    delete(&del_job.source, &del_job.title, &del_job.chapter);
+                                    // Remove staging artifacts only; never wipe an already-finished chapter/CBZ.
+                                    delete_staging(&del_job.source, &del_job.title, &del_job.chapter);
                                 })
                                 .await;
                             let _ = this.update(cx, |_, cx| cx.notify());
@@ -1705,12 +1801,16 @@ impl Downloads {
                         .detach();
                     } else {
                         match result {
-                            Ok(completed_name) => {
+                            Ok(DownloadOutcome::Downloaded(completed_name)) => {
                                 this.queue.retain(|j| j.key() != key);
                                 this.states.remove(&key);
                                 this.completed_gen += 1;
                                 DISK_GEN.fetch_add(1, Ordering::Relaxed);
                                 this.last_completed = Some((job.source.id.clone(), job.title.clone(), completed_name));
+                            }
+                            Ok(DownloadOutcome::AlreadyPresent) => {
+                                this.queue.retain(|j| j.key() != key);
+                                this.states.remove(&key);
                             }
                             Err(e) => {
                                 if let Some(i) = this.queue.iter().position(|j| j.key() == key) {
@@ -1766,17 +1866,22 @@ where
     }
 }
 
-async fn download(job: &Job, this: &gpui::WeakEntity<Downloads>, cx: &mut AsyncApp) -> Result<String, String> {
+enum DownloadOutcome {
+    Downloaded(String),
+    AlreadyPresent,
+}
+
+async fn download(job: &Job, this: &gpui::WeakEntity<Downloads>, cx: &mut AsyncApp) -> Result<DownloadOutcome, String> {
     let key = job.key();
     let prep_job = job.clone();
     let (dir, name, tmp, already_done, existing_stems) = cx
         .background_executor()
         .spawn(async move {
             let dir = series_dir(&prep_job.source, &prep_job.title).ok_or_else(|| "No downloads folder".to_string())?;
-            let name = chapter_name_in(&prep_job.chapter, chapter_byte_budget(&dir));
+            let budget = chapter_byte_budget(&dir);
+            let name = chapter_name_in(&prep_job.chapter, budget);
             let names = chapter_names(&dir);
-            let name_low = case_key(&name);
-            let already_done = names.iter().any(|n| case_key(n) == name_low);
+            let already_done = contains_chapter(&names, budget, &prep_job.chapter);
             if already_done {
                 return Ok::<_, String>((dir, name, PathBuf::new(), true, HashSet::new()));
             }
@@ -1808,7 +1913,7 @@ async fn download(job: &Job, this: &gpui::WeakEntity<Downloads>, cx: &mut AsyncA
         return Err("Cancelled".into());
     }
     if already_done {
-        return Ok(name);
+        return Ok(DownloadOutcome::AlreadyPresent);
     }
 
     let source = job.source.for_chapter(&job.chapter);
@@ -1968,7 +2073,7 @@ async fn download(job: &Job, this: &gpui::WeakEntity<Downloads>, cx: &mut AsyncA
             Ok::<_, String>(())
         })
         .await?;
-    Ok(name)
+    Ok(DownloadOutcome::Downloaded(name))
 }
 
 impl gpui::Render for Downloads {
@@ -2513,5 +2618,45 @@ mod tests {
         assert_eq!(index_key(Path::new(r"\\?\c:/downloads/Solo")), r"C:\downloads\Solo");
         assert_eq!(index_key(Path::new(r"\\?\UNC\server\share\Solo")), r"\\server\share\Solo");
         assert_eq!(index_key(Path::new(r"d:\dl\Solo")), r"D:\dl\Solo");
+    }
+
+    #[test]
+    fn delete_staging_spares_finished_folders_and_archives() {
+        let root = std::env::temp_dir().join(format!("nano-dl-staging-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let ch1 = json!({ "name": "Chapter 1" });
+        let ch2 = json!({ "name": "Chapter 2" });
+        let done_dir = root.join("Chapter 1");
+        let tmp_dir = root.join(format!("Chapter 1{TMP}"));
+        std::fs::create_dir_all(&done_dir).unwrap();
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        std::fs::write(done_dir.join("001.jpg"), b"done").unwrap();
+        std::fs::write(tmp_dir.join("001.jpg"), b"part").unwrap();
+        std::fs::write(root.join("Chapter 2.cbz"), b"zip").unwrap();
+        std::fs::write(root.join("Chapter 2.cbz.part"), b"part").unwrap();
+
+        delete_staging_in_dir(&root, &ch1);
+        assert!(!tmp_dir.exists(), "staging _tmp folder must be removed on cancel");
+        assert!(done_dir.join("001.jpg").is_file(), "finished chapter folder must survive cancel");
+
+        delete_staging_in_dir(&root, &ch2);
+        assert!(!root.join("Chapter 2.cbz.part").exists(), "staging .cbz.part must be removed on cancel");
+        assert!(root.join("Chapter 2.cbz").is_file(), "finished .cbz must survive cancel");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn matched_chapter_name_resolves_legacy_names_without_double_count() {
+        let ch = json!({ "name": "A Very Long Legacy Chapter Name That Exceeds Budget" });
+        let legacy = chapter_name(&ch);
+        let budgeted = chapter_name_in(&ch, 20);
+        assert_ne!(legacy, budgeted);
+        let on_disk = HashSet::from([legacy.clone()]);
+        assert_eq!(matched_chapter_name(&on_disk, 20, &ch), Some(legacy.clone()));
+        assert!(contains_chapter(&on_disk, 20, &ch));
+        // Inserting matched name into `have` prevents Saved::resolve from appending `legacy` twice.
+        let have = HashSet::from([matched_chapter_name(&on_disk, 20, &ch).unwrap().to_lowercase()]);
+        let rest: Vec<&String> = on_disk.iter().filter(|n| !have.contains(&n.to_lowercase())).collect();
+        assert!(rest.is_empty(), "legacy chapter must not appear twice: {rest:?}");
     }
 }
