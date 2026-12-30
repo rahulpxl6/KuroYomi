@@ -455,7 +455,7 @@ impl ExtSettings {
         .detach();
     }
 
-    fn row(&self, i: usize, p: &Value, cx: &mut Context<Self>) -> AnyElement {
+    fn row(&self, p: &Value, cx: &mut Context<Self>) -> AnyElement {
         let key = p["key"].as_str().unwrap_or_default().to_string();
         let title = format_android_summary(p["title"].as_str().unwrap_or_default(), None);
         let kind = p["type"].as_str().unwrap_or_default();
@@ -492,7 +492,7 @@ impl ExtSettings {
                 div()
                     .flex()
                     .gap(u(6.))
-                    .child(ui::action_button_compact(("off", i), "Off", if !on { ui::ButtonTone::AccentText } else { ui::ButtonTone::Secondary }).on_click(cx.listener({
+                    .child(ui::action_button_compact(SharedString::from(format!("off-{key}")), "Off", if !on { ui::ButtonTone::AccentText } else { ui::ButtonTone::Secondary }).on_click(cx.listener({
                         let k = k.clone();
                         move |this, _, _, cx| {
                             if on {
@@ -500,7 +500,7 @@ impl ExtSettings {
                             }
                         }
                     })))
-                    .child(ui::action_button_compact(("on", i), "On", if on { ui::ButtonTone::AccentText } else { ui::ButtonTone::Secondary }).on_click(cx.listener(move |this, _, _, cx| {
+                    .child(ui::action_button_compact(SharedString::from(format!("on-{key}")), "On", if on { ui::ButtonTone::AccentText } else { ui::ButtonTone::Secondary }).on_click(cx.listener(move |this, _, _, cx| {
                         if !on {
                             this.set(&k, json!(true), cx);
                         }
@@ -518,10 +518,10 @@ impl ExtSettings {
                     .flex()
                     .flex_wrap()
                     .gap(u(6.))
-                    .children(entries.into_iter().zip(values).enumerate().map(|(j, (name, value))| {
+                    .children(entries.into_iter().zip(values).map(|(name, value)| {
                         let on = chosen.contains(&value);
                         let (k, chosen) = (key.clone(), chosen.clone());
-                        chip(SharedString::from(format!("opt-{i}-{j}")), name, on).on_click(cx.listener(move |this, _, _, cx| {
+                        chip(SharedString::from(format!("opt-{key}-{value}")), name, on).on_click(cx.listener(move |this, _, _, cx| {
                             if multi {
                                 let mut set = chosen.clone();
                                 if on {
@@ -602,14 +602,14 @@ impl ExtSettings {
 impl Render for ExtSettings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let prefs = self.prefs.clone();
-        let rows: Vec<AnyElement> = prefs.iter().enumerate().map(|(i, p)| self.row(i, p, cx)).collect();
+        let rows: Vec<AnyElement> = prefs.iter().map(|p| self.row(p, cx)).collect();
         let name = self
             .source()
             .map(|s| if self.shared { site_of(&s.name) } else { s.name.clone() })
             .unwrap_or_default();
         let languages = (self.sources.len() > 1).then(|| {
             div().flex().flex_wrap().gap(u(6.)).pb(u(8.)).children(self.sources.iter().enumerate().map(|(i, s)| {
-                chip(SharedString::from(format!("ext-lang-{i}")), crate::registry::lang_label(&s.lang), i == self.picked).on_click(cx.listener(move |this, _, _, cx| {
+                chip(SharedString::from(format!("ext-lang-{}", s.id)), crate::registry::lang_label(&s.lang), i == self.picked).on_click(cx.listener(move |this, _, _, cx| {
                     if this.picked != i {
                         this.flush_dirty_texts(cx);
                         this.picked = i;
@@ -677,7 +677,14 @@ impl Render for ExtSettings {
                     .pb(u(24.))
                     .children(languages)
                     .children(in_browse)
-                    .when(!self.status.is_empty(), |d| d.child(div().py(u(10.)).text_size(u(13.)).text_color(rgb(theme::accent_text())).child(self.status.clone())))
+                    .when(!self.status.is_empty(), |d| {
+                        let color = match crate::settings::classify_note_tone(&self.status) {
+                            crate::settings::NoteTone::Error => theme::danger_text(),
+                            crate::settings::NoteTone::Warn => theme::warning(),
+                            crate::settings::NoteTone::Info => theme::muted(),
+                        };
+                        d.child(div().py(u(10.)).text_size(u(13.)).text_color(rgb(color)).child(self.status.clone()))
+                    })
                     .children(rows),
             )
             .child(crate::scrollbar("ext-settings-scroll", self.scroll.clone()));

@@ -116,6 +116,8 @@ pub struct Library {
     category: Option<i64>,
     dynamic_cat: Option<i64>,
     smart_open: bool,
+    smart_scroll: ScrollHandle,
+    presets_scroll: ScrollHandle,
     smart_name: Entity<TextInput>,
     smart_query: Entity<TextInput>,
     smart_err: String,
@@ -469,6 +471,8 @@ impl Library {
             bulk_mode: false,
             selected: BTreeSet::new(),
             last_selected: None,
+            smart_scroll: ScrollHandle::new(),
+            presets_scroll: ScrollHandle::new(),
             bulk_cat_open: false,
             bulk_cat_scroll: ScrollHandle::new(),
             bulk_confirm: None,
@@ -508,7 +512,7 @@ impl Library {
     }
 
     pub(crate) fn bulk_dock_active(&self) -> bool {
-        self.bulk_mode
+        self.bulk_mode && !self.updates_page
     }
 
     pub fn new_total(&self) -> usize {
@@ -2315,7 +2319,15 @@ impl Render for Library {
                 .child(
                     crate::ui::modal_shell("pin-dialog", 340.)
                         .on_click(|_, _, cx| cx.stop_propagation())
-                        .child(div().text_size(u(16.)).font_weight(FontWeight::SEMIBOLD).child("Unlock hidden categories"))
+                        .child(crate::ui::modal_header(
+                            "Unlock hidden categories",
+                            "pin-header-close",
+                            cx.listener(|this, _, _, cx| {
+                                this.pin_open = false;
+                                this.pin_err.clear();
+                                cx.notify();
+                            }),
+                        ))
                         .child(self.pin_input.clone())
                         .when(!self.pin_err.is_empty(), |d| {
                             let busy = self.pin_err == "Verifying…" || self.pin_err == "Waiting for Windows Hello…";
@@ -2368,19 +2380,35 @@ impl Render for Library {
                         .child(div().font_family(crate::fonts::mono()).text_size(u(10.5)).text_color(rgb(theme::faint())).child("QUERY"))
                         .child(self.smart_query.clone())
                         .when(!self.smart_err.is_empty(), |d| d.child(div().text_size(u(12.)).text_color(rgb(theme::danger_text())).child(self.smart_err.clone())))
+                        .when(existing.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .py(u(14.))
+                                    .border_t_1()
+                                    .border_color(rgb(theme::rule()))
+                                    .text_size(u(12.5))
+                                    .text_color(rgb(theme::muted()))
+                                    .child("No smart categories yet. Enter a name and query above to create one."),
+                            )
+                        })
                         .when(!existing.is_empty(), |d| {
                             d.child(
                                 div()
-                                    .id("smart-list")
-                                    .max_h(u(260.))
-                                    .overflow_y_scroll()
+                                    .relative()
                                     .pt(u(6.))
                                     .border_t_1()
                                     .border_color(rgb(theme::rule()))
-                                    .flex()
-                                    .flex_col()
-                                    .gap(u(6.))
-                                    .children(existing.into_iter().map(|dc| {
+                                    .child(
+                                        div()
+                                            .id("smart-list")
+                                            .track_scroll(&self.smart_scroll)
+                                            .max_h(u(260.))
+                                            .overflow_y_scroll()
+                                            .pr(u(14.))
+                                            .flex()
+                                            .flex_col()
+                                            .gap(u(6.))
+                                            .children(existing.into_iter().map(|dc| {
                                         let del_id = dc.id;
                                         div()
                                             .flex()
@@ -2422,6 +2450,8 @@ impl Render for Library {
                                                 cx.notify();
                                             })))
                                     })),
+                                    )
+                                    .child(crate::scrollbar("library-smart", self.smart_scroll.clone())),
                             )
                         })
                         .child(
@@ -2430,11 +2460,6 @@ impl Render for Library {
                                 .flex()
                                 .justify_end()
                                 .gap(u(8.))
-                                .child(crate::ui::action_button("smart-cancel", "Close", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
-                                    this.smart_open = false;
-                                    this.smart_err.clear();
-                                    cx.notify();
-                                })))
                                 .child(crate::ui::action_button("smart-save", "Add category", crate::ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
                                     this.save_smart_category(cx);
                                 }))),
@@ -2465,19 +2490,35 @@ impl Render for Library {
                         .child(div().font_family(crate::fonts::mono()).text_size(u(10.5)).text_color(rgb(theme::faint())).child("PRESET NAME"))
                         .child(self.preset_name.clone())
                         .when(!self.preset_err.is_empty(), |d| d.child(div().text_size(u(12.)).text_color(rgb(theme::danger_text())).child(self.preset_err.clone())))
+                        .when(existing.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .py(u(14.))
+                                    .border_t_1()
+                                    .border_color(rgb(theme::rule()))
+                                    .text_size(u(12.5))
+                                    .text_color(rgb(theme::muted()))
+                                    .child("No saved view presets yet. Name the active view above to save it."),
+                            )
+                        })
                         .when(!existing.is_empty(), |d| {
                             d.child(
                                 div()
-                                    .id("presets-list")
-                                    .max_h(u(260.))
-                                    .overflow_y_scroll()
+                                    .relative()
                                     .pt(u(6.))
                                     .border_t_1()
                                     .border_color(rgb(theme::rule()))
-                                    .flex()
-                                    .flex_col()
-                                    .gap(u(6.))
-                                    .children(existing.into_iter().map(|pr| {
+                                    .child(
+                                        div()
+                                            .id("presets-list")
+                                            .track_scroll(&self.presets_scroll)
+                                            .max_h(u(260.))
+                                            .overflow_y_scroll()
+                                            .pr(u(14.))
+                                            .flex()
+                                            .flex_col()
+                                            .gap(u(6.))
+                                            .children(existing.into_iter().map(|pr| {
                                         let del_id = pr.id;
                                         let apply_pr = pr.clone();
                                         let mut parts = vec![
@@ -2522,6 +2563,8 @@ impl Render for Library {
                                                 cx.notify();
                                             })))
                                     })),
+                                    )
+                                    .child(crate::scrollbar("library-presets", self.presets_scroll.clone())),
                             )
                         })
                         .child(
@@ -2530,11 +2573,6 @@ impl Render for Library {
                                 .flex()
                                 .justify_end()
                                 .gap(u(8.))
-                                .child(crate::ui::action_button("presets-cancel", "Close", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
-                                    this.presets_open = false;
-                                    this.preset_err.clear();
-                                    cx.notify();
-                                })))
                                 .child(crate::ui::action_button("presets-save", "Save current view", crate::ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
                                     this.save_view_preset(cx);
                                 }))),

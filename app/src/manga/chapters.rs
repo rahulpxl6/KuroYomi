@@ -1190,9 +1190,9 @@ impl MangaView {
         let exc_n = self.hidden.len();
         let label = match (inc_n, exc_n) {
             (0, 0) => "All scanlators".to_string(),
-            (i, 0) => format!("+ {i} included"),
-            (0, e) => format!("− {e} excluded"),
-            (i, e) => format!("+{i} / −{e}"),
+            (i, 0) => format!("{i} included"),
+            (0, e) => format!("{e} excluded"),
+            (i, e) => format!("+{i} / -{e}"),
         };
         let scan_active = inc_n > 0 || exc_n > 0;
         let r_scan = crate::design::resolved();
@@ -1259,8 +1259,8 @@ impl MangaView {
                         .justify_center()
                         .text_size(u(11.))
                         .font_weight(FontWeight::BOLD)
-                        .when(state > 0, |d| d.bg(rgb(fill_color)).when(r_sc.edge_style != crate::design::EdgeStyle::SolidFill, |d| d.border_color(theme::rim())).text_color(rgb(fill_fg)).child("+"))
-                        .when(state < 0, |d| d.bg(theme::wash_rgba(theme::danger())).when(r_sc.edge_style != crate::design::EdgeStyle::SolidFill, |d| d.border_color(theme::rim())).text_color(rgb(theme::danger_text())).child("−"))
+                        .when(state > 0, |d| d.bg(rgb(fill_color)).when(r_sc.edge_style != crate::design::EdgeStyle::SolidFill, |d| d.border_color(theme::rim())).child(crate::ui::plus_icon(9., fill_fg)))
+                        .when(state < 0, |d| d.bg(theme::wash_rgba(theme::danger())).when(r_sc.edge_style != crate::design::EdgeStyle::SolidFill, |d| d.border_color(theme::rim())).child(crate::ui::minus_icon(9., theme::danger_text())))
                         .when(state == 0, |d| d.when(r_sc.edge_style != crate::design::EdgeStyle::SolidFill, |d| d.border_color(rgb(theme::line())))),
                 )
                 .child(div().flex_1().min_w_0().truncate().text_size(u(13.)).child(name))
@@ -1276,7 +1276,7 @@ impl MangaView {
                 .gap(u(8.))
                 .border_b_1()
                 .border_color(rgb(theme::rule()))
-                .child(div().text_size(u(11.)).text_color(rgb(theme::muted())).child("Click: + Include  →  − Exclude  →  Off"))
+                .child(div().text_size(u(11.)).text_color(rgb(theme::muted())).child("Click: Include, then Exclude, then Off"))
                 .child(
                     div()
                         .id("sc-clear")

@@ -21,6 +21,7 @@ pub(crate) mod schema;
 mod storage;
 
 use primitives::*;
+pub(crate) use primitives::{NoteTone, classify_note_tone};
 
 pub enum SettingsEvent {
     ClearCovers,
@@ -1209,6 +1210,24 @@ impl Settings {
         }));
     }
 
+    fn has_armed_confirm(&self) -> bool {
+        self.confirm_maint.is_some()
+            || self.confirm_del_cat.is_some()
+            || self.confirm_del_theme.is_some()
+            || self.confirm_design_reset
+            || self.confirm_design_presets_reset
+            || self.confirm_design_preset_delete.is_some()
+            || self.confirm_secret.is_some()
+            || self.confirm_bucket.is_some()
+            || self.revoke_armed.is_some()
+    }
+
+    fn has_armed_design_confirm(&self) -> bool {
+        self.confirm_design_reset
+            || self.confirm_design_presets_reset
+            || self.confirm_design_preset_delete.is_some()
+    }
+
     fn clear_confirms(&mut self) {
         self.confirm_maint = None;
         self.confirm_del_cat = None;
@@ -1541,6 +1560,11 @@ impl Settings {
             return true;
         }
         if self.design_studio_open {
+            if self.has_armed_design_confirm() {
+                self.clear_confirms();
+                cx.notify();
+                return true;
+            }
             self.design_studio_open = false;
             self.reset_design_studio_transient(cx);
             cx.notify();
@@ -1575,7 +1599,7 @@ impl Settings {
             cx.notify();
             return true;
         }
-        if self.confirm_maint.is_some() {
+        if self.has_armed_confirm() {
             self.clear_confirms();
             cx.notify();
             return true;
@@ -2664,8 +2688,7 @@ impl Render for Settings {
             } else {
                 card(
                     hits.into_iter()
-                        .enumerate()
-                        .map(|(hi, entry)| {
+                        .map(|entry| {
                             let cond_met = entry.condition.is_met(prefs_snap);
                             let cond_badge = (!cond_met).then(|| entry.condition.badge_label()).flatten();
                             let jump_lbl = (!cond_met).then(|| entry.condition.jump_pill_label()).flatten();
@@ -2722,7 +2745,7 @@ impl Render for Settings {
                                         .when_some(jump_lbl, |d, lbl| {
                                             d.child(
                                                 ui::action_button_compact(
-                                                    ("set-hit-jump", hi),
+                                                    SharedString::from(format!("set-hit-jump-{}", entry.id)),
                                                     format!("{lbl} & jump"),
                                                     ButtonTone::AccentText,
                                                 )

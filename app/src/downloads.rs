@@ -2399,8 +2399,14 @@ impl gpui::Render for Downloads {
                         .py(u(8.))
                         .rounded(u(crate::design::resolved().radii.ctrl))
                         .bg(rgb(theme::warning_wash()))
-                        .border_1()
-                        .border_color(theme::with_alpha(theme::warning(), 0x55))
+                        .when(crate::design::resolved().edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                            let r_w = crate::design::resolved();
+                            d.border_1().border_color(if r_w.allows_colored_outer_ring {
+                                theme::with_alpha(theme::warning(), 0x55)
+                            } else {
+                                ui::control_border_color(&r_w)
+                            })
+                        })
                         .flex()
                         .items_center()
                         .gap(u(10.))

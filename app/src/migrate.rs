@@ -1949,7 +1949,7 @@ fn quiet(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, on: boo
         .flex_none()
         .h(u(26.))
         .px(u(10.))
-        .rounded(u(13.))
+        .rounded(u(crate::design::resolved().radii.pill))
         .flex()
         .items_center()
         .text_size(u(12.5))
@@ -2139,6 +2139,7 @@ impl Render for Migrate {
                         .enumerate()
                         .map(|(r, m)| {
                             let title = m["title"].as_str().unwrap_or("Untitled").to_string();
+                            let m_key = m["url"].as_str().unwrap_or_default();
                             let url = m["thumbnailUrl"].as_str().map(str::to_string);
                             let image = self.covers.get(
                                 &self.cache,
@@ -2148,8 +2149,9 @@ impl Render for Migrate {
                                 cx,
                             );
                             let on = picked == Some((t, r));
+                            let pick_key = if m_key.is_empty() { format!("{r}") } else { m_key.to_string() };
                             div()
-                                .id(SharedString::from(format!("m-pick-{src_id}-{r}")))
+                                .id(SharedString::from(format!("m-pick-{src_id}-{pick_key}")))
                                 .flex_none()
                                 .flex()
                                 .flex_col()
@@ -2174,7 +2176,7 @@ impl Render for Migrate {
                                 .child(cover(image, &title, w, h, 0))
                                 .child(
                                     div()
-                                        .id(SharedString::from(format!("m-cand-title-{src_id}-{r}")))
+                                        .id(SharedString::from(format!("m-cand-title-{src_id}-{pick_key}")))
                                         .w(u(w))
                                         .text_size(u(12.5))
                                         .line_clamp(2)

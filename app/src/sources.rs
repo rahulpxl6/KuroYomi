@@ -630,7 +630,7 @@ impl SourcesView {
                     .map(|l| l.iter().any(|x| x == &s.lang))
                     .unwrap_or_else(|| {
                         let avail = langs_cache.entry(s.pkg.clone()).or_insert_with(|| reg.languages(&s.pkg));
-                        if avail.iter().any(|x| x == "en") { s.lang == "en" } else { true }
+                        if avail.iter().any(|x| x.eq_ignore_ascii_case("en")) { s.lang.eq_ignore_ascii_case("en") } else { true }
                     });
                 by_lang
                     .entry(crate::registry::lang_sort_key(&s.lang))
@@ -799,10 +799,10 @@ impl SourcesView {
                                             })
                                             .when(!cat_names.is_empty(), |d| {
                                                 d.child(
-                                                    div().flex().flex_wrap().gap(u(4.)).children(cat_names.iter().enumerate().map(|(ci, cname)| {
+                                                    div().flex().flex_wrap().gap(u(4.)).children(cat_names.iter().map(|cname| {
                                                         let on = managing.as_deref() == Some(cname.as_str());
                                                         let cname_c = cname.clone();
-                                                        ui::filter_chip_compact(("sf-cat-pick", ci), cname.clone(), on).on_click(cx.listener(move |this, _, _, cx| {
+                                                        ui::filter_chip_compact(SharedString::from(format!("sf-cat-pick-{cname}")), cname.clone(), on).on_click(cx.listener(move |this, _, _, cx| {
                                                             if on {
                                                                 this.manage_cat = None;
                                                             } else {
@@ -881,10 +881,10 @@ impl SourcesView {
                                                                 .child(assign_label),
                                                         )
                                                         .child(
-                                                            div().flex().flex_wrap().gap(u(4.)).children(all_srcs.into_iter().enumerate().map(|(si, (src_id, sname))| {
+                                                            div().flex().flex_wrap().gap(u(4.)).children(all_srcs.into_iter().map(|(src_id, sname)| {
                                                                 let has = assigned.contains(&src_id);
                                                                 let cat_key = mname.clone();
-                                                                ui::filter_chip_compact(("sf-cat-src", si), sname, has).on_click(cx.listener(move |this, _, _, cx| {
+                                                                ui::filter_chip_compact(SharedString::from(format!("sf-cat-src-{src_id}")), sname, has).on_click(cx.listener(move |this, _, _, cx| {
                                                                     let cat_key = cat_key.clone();
                                                                     let src_id = src_id.clone();
                                                                     this.store.update(cx, |s, cx| {
@@ -938,11 +938,11 @@ impl SourcesView {
                                     .pl(u(12.))
                                     .pr(u(16.))
                                     .py(u(8.))
-                                    .children(ordered_langs.drain(..).enumerate().map(|(li, (label, items))| {
+                                    .children(ordered_langs.drain(..).map(|(label, items)| {
                         let all_on = items.iter().all(|(_, _, _, on)| *on);
                         let count = items.len();
                         let pkgs_lg: Vec<(String, String)> = items.iter().map(|(pkg, _, lg, _)| (pkg.clone(), lg.clone())).collect();
-                        let master_id = SharedString::from(format!("sf-all-{li}"));
+                        let master_id = SharedString::from(format!("sf-all-{label}"));
                         div()
                             .pb(u(12.))
                             .child(
@@ -986,9 +986,9 @@ impl SourcesView {
                                             })),
                                     ),
                             )
-                            .children(items.into_iter().enumerate().map(|(idx, (pkg, name, lg, enabled))| {
+                            .children(items.into_iter().map(|(pkg, name, lg, enabled)| {
                                 div()
-                                    .id(SharedString::from(format!("sf-{lg}-{idx}-{pkg}")))
+                                    .id(SharedString::from(format!("sf-{lg}-{pkg}")))
                                     .px(u(10.))
                                     .py(u(7.))
                                     .rounded(u(crate::design::resolved().radii.btn))
@@ -1428,7 +1428,6 @@ impl SourcesView {
                         let g = &this.mig_rows[ri][ci];
                         (g.id.clone(), g.name.clone(), g.missing, g.icon_url.clone(), g.lang.clone(), g.count)
                     };
-                    let idx = ri * src_cols + ci;
                     let icon = this.covers.get(&this.cache, Some(Fetch::Icon), icon_url.as_deref(), |v: &mut SourcesView| &mut v.covers, cx);
                     let initial = name.chars().next().unwrap_or('?').to_uppercase().to_string();
                     let src_name = name.clone();
@@ -1441,7 +1440,7 @@ impl SourcesView {
                         theme::rim_strong()
                     };
                     let card = ui::extension_row_shell(false, &r_ms)
-                        .id(SharedString::from(format!("mig-src-{idx}")))
+                        .id(SharedString::from(format!("mig-src-{id}")))
                         .min_h(u(if ms_dense { 44. } else { 62. }))
                         .py(u(if ms_dense { 5. } else { 8. }))
                         .px(u(12.))
@@ -1491,7 +1490,7 @@ impl SourcesView {
                                 .child({
                                     let tip: SharedString = name.clone().into();
                                     div()
-                                        .id(("mig-src-name", idx))
+                                        .id(SharedString::from(format!("mig-src-name-{id}")))
                                         .text_size(u(14.))
                                         .font_weight(FontWeight::MEDIUM)
                                         .truncate()
@@ -1714,9 +1713,9 @@ impl Render for SourcesView {
                     .push(i);
             }
         }
-        for (li, (label, mut idxs)) in by_lang.into_values().enumerate() {
+        for (label, mut idxs) in by_lang.into_values() {
             idxs.sort_by(|&a, &b| crate::chapter_num::natural_cmp(&all[a].name, &all[b].name));
-            push_section(&mut src_items, label.into(), &format!("lg-{li}"), &idxs);
+            push_section(&mut src_items, label.clone().into(), &format!("lg-{label}"), &idxs);
         }
 
         let mut skh = DefaultHasher::new();
@@ -1783,8 +1782,8 @@ impl Render for SourcesView {
                     Extracted::Row(key_prefix, items) => {
                         let taken = items.len();
                         let mut row = div().w_full().px(u(ui::PAGE_PAD)).pb(u(8.)).flex().gap(u(8.));
-                        for (ci, (s, is_pinned, nsfw_flag, lc)) in items.into_iter().enumerate() {
-                            let card = this.source_row(format!("{key_prefix}-{ci}").into(), &s, is_pinned, nsfw_flag, lc, cx);
+                        for (s, is_pinned, nsfw_flag, lc) in items {
+                            let card = this.source_row(SharedString::from(format!("{key_prefix}-{}", s.id)), &s, is_pinned, nsfw_flag, lc, cx);
                             row = row.child(div().flex_1().min_w_0().child(card));
                         }
                         for _ in taken..src_cols {
@@ -1836,7 +1835,7 @@ impl Render for SourcesView {
                             cats.into_iter().map(|cname| {
                                 let on = self.active_source_cat.as_deref() == Some(cname.as_str());
                                 let cname_c = cname.clone();
-                                let tab_id = SharedString::from(format!("src-cat-{cname}"));
+                                let tab_id = SharedString::from(format!("src-cat-item-{cname}"));
                                 ui::scope_tab(tab_id, cname.clone(), None, on).on_click(cx.listener(move |this, _, _, cx| {
                                     this.active_source_cat = if on { None } else { Some(cname_c.clone()) };
                                     cx.notify();

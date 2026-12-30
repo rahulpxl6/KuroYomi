@@ -309,31 +309,29 @@ pub(crate) fn solid_fill_control_bg() -> gpui::Rgba {
     }
 }
 
-/// Shared `#10 C` cover bottom gradient scrim (replaces copy-pasted hex stops across cards/grids).
+/// Shared `#10 C` cover bottom gradient scrim (overlapping bottom-anchored layers, zero seam).
 pub fn cover_scrim_overlay() -> Div {
     div()
         .absolute()
-        .inset_0()
-        .flex()
-        .flex_col()
-        .justify_end()
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .h(gpui::relative(0.58))
+        .bg(gpui::linear_gradient(
+            180.,
+            gpui::linear_color_stop(gpui::rgba(0x00000000), 0.),
+            gpui::linear_color_stop(gpui::rgba(0x000000B0), 1.),
+        ))
         .child(
             div()
-                .w_full()
-                .h(gpui::relative(0.62))
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .h(gpui::relative(0.72))
                 .bg(gpui::linear_gradient(
                     180.,
                     gpui::linear_color_stop(gpui::rgba(0x00000000), 0.),
-                    gpui::linear_color_stop(gpui::rgba(0x000000B0), 1.),
-                )),
-        )
-        .child(
-            div()
-                .w_full()
-                .h(gpui::relative(0.32))
-                .bg(gpui::linear_gradient(
-                    180.,
-                    gpui::linear_color_stop(gpui::rgba(0x00000078), 0.),
                     gpui::linear_color_stop(gpui::rgba(0x000000E8), 1.),
                 )),
         )
@@ -1071,6 +1069,7 @@ fn button_sized(
     let rad = button_radius(&r, h);
     let legacy_danger = tone == ButtonTone::Danger && r.families.buttons == Variant::Current;
     let (bg, hover_bg, fg, weight) = button_colors(tone, &r);
+    let label_str = label.into();
     let base = div()
         .id(id)
         .flex_none()
@@ -1102,7 +1101,9 @@ fn button_sized(
                 }
             })
         })
-        .child(div().min_w_0().truncate().child(label.into()));
+        .when(!label_str.is_empty(), |d| {
+            d.child(div().min_w_0().truncate().child(label_str))
+        });
     apply_state_preserving_fill(base, state, &r)
 }
 
@@ -1265,6 +1266,9 @@ fn chip_sized(
         })
         .when(!on, |d| {
             d.text_color(rgb(theme::muted()))
+                .when(r.edge_style == EdgeStyle::SolidFill, |d| {
+                    d.bg(solid_fill_control_bg())
+                })
                 .when(r.edge_style != EdgeStyle::SolidFill, |d| {
                     d.border_1().border_color(control_border_color(&r))
                 })
@@ -1623,7 +1627,6 @@ pub fn pill(id: &'static str, label: impl Into<SharedString>, primary: bool) -> 
     }
 }
 
-/// Standard monospace keyboard shortcut cap (`Ctrl K`, `Esc`, etc.).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ChevronDir {
     Down,
@@ -1686,6 +1689,7 @@ pub fn plus_icon(sz: f32, color: u32) -> Div {
         )
 }
 
+/// Standard monospace keyboard shortcut cap (`Ctrl K`, `Esc`, etc.).
 pub fn kbd(label: impl Into<SharedString>) -> Div {
     let r = design::resolved();
     let rad = if r.radius_scale == 0.0 { 0.0 } else { (5.0 * r.radius_scale).clamp(2.0, 8.0) };

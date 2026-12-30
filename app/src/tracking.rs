@@ -254,7 +254,11 @@ impl Tracking {
                         this.search_cursor = pg.next_cursor;
                         this.search_has_next = pg.has_next;
                         if append {
-                            this.results.extend(pg.items);
+                            for item in pg.items {
+                                if !this.results.iter().any(|existing| existing.id == item.id) {
+                                    this.results.push(item);
+                                }
+                            }
                             this.status = "".into();
                         } else {
                             this.status = if pg.items.is_empty() { "Nothing found. Try another title.".into() } else { "".into() };
@@ -1609,10 +1613,11 @@ impl Render for Tracking {
                     .px(u(24.))
                     .pt(u(24.))
                     .pb(u(8.))
-                    .flex()
-                    .items_center()
-                    .child(div().flex_1().min_w_0().truncate().text_size(u(17.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).child("Tracking"))
-                    .child(ui::action_button_compact("tracking-close", "Close", ui::ButtonTone::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(Close)))),
+                    .child(ui::modal_header(
+                        "Tracking",
+                        "tracking-close",
+                        cx.listener(|_, _, _, cx| cx.emit(Close)),
+                    )),
             )
             .child(
                 div()
@@ -1623,7 +1628,14 @@ impl Render for Tracking {
                     .overflow_y_scroll()
                     .px(u(24.))
                     .pb(u(24.))
-                    .when(!self.status.is_empty(), |d| d.child(div().py(u(8.)).text_size(u(13.)).text_color(rgb(if self.status.to_ascii_lowercase().contains("error") || self.status.to_ascii_lowercase().contains("failed") || self.status.to_ascii_lowercase().contains("couldn't") || self.status.to_ascii_lowercase().contains("denied") { theme::danger_text() } else { theme::muted() })).child(self.status.clone())))
+                    .when(!self.status.is_empty(), |d| {
+                        let color = match crate::settings::classify_note_tone(&self.status) {
+                            crate::settings::NoteTone::Error => theme::danger_text(),
+                            crate::settings::NoteTone::Warn => theme::warning(),
+                            crate::settings::NoteTone::Info => theme::muted(),
+                        };
+                        d.child(div().py(u(8.)).text_size(u(13.)).text_color(rgb(color)).child(self.status.clone()))
+                    })
                     .when(queued > 0, |d| {
                         let label = if queued == 1 {
                             "1 tracker update queued for retry.".to_string()

@@ -582,6 +582,45 @@ fn render_preset_swatch(preset: &DesignPreset, pal: &ThemeSnapshot) -> gpui::Div
     frame.child(rail).child(main)
 }
 
+fn studio_card_chrome(
+    id: impl Into<gpui::ElementId>,
+    rad: f32,
+    active: bool,
+    idle_bg: u32,
+    resolved: &ResolvedDesign,
+    interactive: bool,
+) -> gpui::Stateful<gpui::Div> {
+    let base = div()
+        .id(id)
+        .relative()
+        .rounded(u(rad))
+        .bg(if active { theme::wash_rgba(theme::accent()) } else { rgb(idle_bg) })
+        .when(resolved.edge_style == EdgeStyle::ElevatedDot, |d| d.shadow_sm())
+        .when(resolved.edge_style != EdgeStyle::SolidFill, |d| {
+            d.border_1().border_color(if active && resolved.allows_colored_outer_ring {
+                theme::with_alpha(theme::accent(), (resolved.max_accent_border_alpha * 255.).round() as u8)
+            } else if active || resolved.edge_style == EdgeStyle::TopSpecular {
+                theme::rim_strong()
+            } else {
+                ui::control_border_color(resolved)
+            })
+        })
+        .when(resolved.edge_style == EdgeStyle::TopSpecular, |d| {
+            d.child(ui::top_specular_bar_inset(resolved, theme::is_light(), rad))
+        });
+    if interactive {
+        base.cursor_pointer()
+            .when(resolved.edge_style != EdgeStyle::SolidFill, |d| {
+                d.hover(|s| s.border_color(theme::rim_strong()))
+            })
+            .when(resolved.edge_style == EdgeStyle::SolidFill, |d| {
+                d.hover(|s| s.bg(rgb(theme::hover())))
+            })
+    } else {
+        base
+    }
+}
+
 fn preview_box_rim(d: gpui::Div, r: &ResolvedDesign, pal: &ThemeSnapshot, corner_radius: f32) -> gpui::Div {
     match r.edge_style {
         EdgeStyle::PureWash => d.border_1().border_color(pal.rim()),
@@ -2471,15 +2510,14 @@ impl Settings {
             .child(choice_group(
                 PREVIEW_PALETTES
                     .iter()
-                    .enumerate()
-                    .map(|(i, &(id, lbl))| {
+                    .map(|&(id, lbl)| {
                         let on = self.design_preview_palette == id;
                         let tip: SharedString = if id.is_empty() {
                             "Preview mini-cards with your active app theme".into()
                         } else {
                             format!("Preview mini-cards on {lbl} only (your app theme stays unchanged)").into()
                         };
-                        choice_item(("ds-pal", i), lbl, on)
+                        choice_item(SharedString::from(format!("ds-pal-{}", if id.is_empty() { "active" } else { id })), lbl, on)
                             .h(u(24.))
                             .px(u(8.))
                             .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into())
@@ -2645,38 +2683,21 @@ impl Settings {
                             let (edge_chip, meta_chip) = preset_meta_chips(&preset);
                             let preset_click = preset.clone();
                             let tip: SharedString = format!("{} — {}", preset.name, preset.description).into();
-                            div()
-                                .id(SharedString::from(format!("ds-preset:{}", preset.id)))
-                                .relative()
+                            studio_card_chrome(
+                                SharedString::from(format!("ds-preset:{}", preset.id)),
+                                resolved.radii.card,
+                                is_active,
+                                theme::bg(),
+                                &resolved,
+                                true,
+                            )
                                 .flex_1()
                                 .min_w(u(168.))
                                 .max_w_full()
                                 .p(u(10.))
-                                .rounded(u(resolved.radii.card))
-                                .bg(if is_active { theme::wash_rgba(theme::accent()) } else { rgb(theme::bg()) })
-                                .when(resolved.edge_style == EdgeStyle::ElevatedDot, |d| d.shadow_sm())
-                                .when(resolved.edge_style != EdgeStyle::SolidFill, |d| {
-                                    d.border_1().border_color(if is_active && resolved.allows_colored_outer_ring {
-                                        theme::with_alpha(theme::accent(), (resolved.max_accent_border_alpha * 255.).round() as u8)
-                                    } else if is_active || resolved.edge_style == EdgeStyle::TopSpecular {
-                                        theme::rim_strong()
-                                    } else {
-                                        rgb(theme::line())
-                                    })
-                                })
-                                .when(resolved.edge_style == EdgeStyle::TopSpecular, |d| {
-                                    d.child(ui::top_specular_bar_inset(&resolved, theme::is_light(), resolved.radii.card))
-                                })
                                 .flex()
                                 .flex_col()
                                 .gap(u(8.))
-                                .cursor_pointer()
-                                .when(resolved.edge_style != EdgeStyle::SolidFill, |d| {
-                                    d.hover(|s| s.border_color(theme::rim_strong()))
-                                })
-                                .when(resolved.edge_style == EdgeStyle::SolidFill, |d| {
-                                    d.hover(|s| s.bg(rgb(theme::hover())))
-                                })
                                 .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into())
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.apply_design_preset(&preset_click, cx);
@@ -2762,27 +2783,17 @@ impl Settings {
                     } else {
                         format!("{} — {}", preset.name, preset.description).into()
                     };
-                    let row_card = div()
+                    let row_card = studio_card_chrome(
                         // Colon delimiter cannot appear in validated preset IDs, preventing ElementId collisions.
-                        .id(SharedString::from(format!("ds-cpreset:row:{}", preset.id)))
-                        .relative()
-                        .w_full()
-                        .p(u(10.))
-                        .rounded(u(resolved.radii.ctrl))
-                        .bg(if is_active { theme::wash_rgba(theme::accent()) } else { rgb(theme::surface()) })
-                        .when(resolved.edge_style == EdgeStyle::ElevatedDot, |d| d.shadow_sm())
-                        .when(resolved.edge_style != EdgeStyle::SolidFill, |d| {
-                            d.border_1().border_color(if is_active && resolved.allows_colored_outer_ring {
-                                theme::with_alpha(theme::accent(), (resolved.max_accent_border_alpha * 255.).round() as u8)
-                            } else if is_active || resolved.edge_style == EdgeStyle::TopSpecular {
-                                theme::rim_strong()
-                            } else {
-                                rgb(theme::border())
-                            })
-                        })
-                        .when(resolved.edge_style == EdgeStyle::TopSpecular, |d| {
-                            d.child(ui::top_specular_bar_inset(&resolved, theme::is_light(), resolved.radii.ctrl))
-                        });
+                        SharedString::from(format!("ds-cpreset:row:{}", preset.id)),
+                        resolved.radii.ctrl,
+                        is_active,
+                        theme::surface(),
+                        &resolved,
+                        false,
+                    )
+                    .w_full()
+                    .p(u(10.));
                     if is_renaming {
                         row_card
                             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
@@ -3148,38 +3159,21 @@ impl Settings {
                                 s
                             };
                             let tip: SharedString = format!("{} — {}", style.label(), edge_desc(style)).into();
-                            div()
-                                .id(SharedString::from(format!("ds-edge-{}", style.code())))
-                                .relative()
+                            studio_card_chrome(
+                                SharedString::from(format!("ds-edge-{}", style.code())),
+                                resolved.radii.card,
+                                on,
+                                theme::bg(),
+                                &resolved,
+                                true,
+                            )
                                 .flex_1()
                                 .min_w(u(168.))
                                 .max_w_full()
                                 .p(u(10.))
-                                .rounded(u(resolved.radii.card))
-                                .bg(if on { theme::wash_rgba(theme::accent()) } else { rgb(theme::bg()) })
-                                .when(resolved.edge_style == EdgeStyle::ElevatedDot, |d| d.shadow_sm())
-                                .when(resolved.edge_style != EdgeStyle::SolidFill, |d| {
-                                    d.border_1().border_color(if on && resolved.allows_colored_outer_ring {
-                                        theme::with_alpha(theme::accent(), (resolved.max_accent_border_alpha * 255.).round() as u8)
-                                    } else if on || resolved.edge_style == EdgeStyle::TopSpecular {
-                                        theme::rim_strong()
-                                    } else {
-                                        rgb(theme::line())
-                                    })
-                                })
-                                .when(resolved.edge_style == EdgeStyle::TopSpecular, |d| {
-                                    d.child(ui::top_specular_bar_inset(&resolved, theme::is_light(), resolved.radii.card))
-                                })
                                 .flex()
                                 .flex_col()
                                 .gap(u(8.))
-                                .cursor_pointer()
-                                .when(resolved.edge_style != EdgeStyle::SolidFill, |d| {
-                                    d.hover(|s| s.border_color(theme::rim_strong()))
-                                })
-                                .when(resolved.edge_style == EdgeStyle::SolidFill, |d| {
-                                    d.hover(|s| s.bg(rgb(theme::hover())))
-                                })
                                 .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into())
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.apply_design_spec(next_spec.clone(), false, cx);
@@ -3235,8 +3229,7 @@ impl Settings {
 
         let mut group_tabs: Vec<AnyElement> = active_groups
             .iter()
-            .enumerate()
-            .map(|(i, &grp)| {
+            .map(|&grp| {
                 let on = q.is_empty() && !self.design_show_all && active_group == grp;
                 let short = match grp {
                     FamilyGroup::Foundation => "Chrome",
@@ -3245,7 +3238,7 @@ impl Settings {
                     FamilyGroup::Overlays => "Overlays",
                     FamilyGroup::Domain => "Filters & Lock",
                 };
-                choice_item(("ds-grp", i), short, on)
+                choice_item(SharedString::from(format!("ds-grp-{}", grp.label().to_ascii_lowercase().replace(' ', "-"))), short, on)
                     .tooltip(move |_, cx| cx.new(|_| crate::Tip(grp.label().into())).into())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.clear_design_preset_rename(cx);
@@ -3305,37 +3298,20 @@ impl Settings {
                             s
                         };
                         let tip: SharedString = format!("{} — {}", v_name, v_desc).into();
-                        div()
-                            .id(SharedString::from(format!("ds-{}-{}", family.key(), var.short_code())))
-                            .relative()
+                        studio_card_chrome(
+                            SharedString::from(format!("ds-{}-{}", family.key(), var.short_code())),
+                            resolved.radii.ctrl,
+                            on,
+                            theme::surface(),
+                            &resolved,
+                            true,
+                        )
                             .when(full_width, |d| d.w_full())
                             .when(!full_width, |d| d.flex_1().min_w(u(144.)).max_w_full())
                             .p(u(9.))
-                            .rounded(u(resolved.radii.ctrl))
-                            .bg(if on { theme::wash_rgba(theme::accent()) } else { rgb(theme::surface()) })
-                            .when(resolved.edge_style == EdgeStyle::ElevatedDot, |d| d.shadow_sm())
-                            .when(resolved.edge_style != EdgeStyle::SolidFill, |d| {
-                                d.border_1().border_color(if on && resolved.allows_colored_outer_ring {
-                                    theme::with_alpha(theme::accent(), (resolved.max_accent_border_alpha * 255.).round() as u8)
-                                } else if on || resolved.edge_style == EdgeStyle::TopSpecular {
-                                    theme::rim_strong()
-                                } else {
-                                    rgb(theme::border())
-                                })
-                            })
-                            .when(resolved.edge_style == EdgeStyle::TopSpecular, |d| {
-                                d.child(ui::top_specular_bar_inset(&resolved, theme::is_light(), resolved.radii.ctrl))
-                            })
                             .flex()
                             .flex_col()
                             .gap(u(6.))
-                            .cursor_pointer()
-                            .when(resolved.edge_style != EdgeStyle::SolidFill, |d| {
-                                d.hover(|s| s.border_color(theme::rim_strong()))
-                            })
-                            .when(resolved.edge_style == EdgeStyle::SolidFill, |d| {
-                                d.hover(|s| s.bg(rgb(theme::hover())))
-                            })
                             .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.apply_design_spec(next_spec.clone(), false, cx);
@@ -3480,15 +3456,14 @@ impl Settings {
             };
             let mut rad_items: Vec<AnyElement> = RADIUS_STOPS
                 .iter()
-                .enumerate()
-                .map(|(i, &(val, lbl))| {
+                .map(|&(val, lbl)| {
                     let on = (active_scale - val).abs() <= 1e-4;
                     let next = {
                         let mut s = spec.clone();
                         s.overrides.radius_scale = val;
                         s
                     };
-                    choice_item(("ds-rad", i), lbl, on)
+                    choice_item(SharedString::from(format!("ds-rad-{lbl}")), lbl, on)
                         .on_click(cx.listener(move |this, _, _, cx| this.apply_design_spec(next.clone(), false, cx)))
                         .into_any_element()
                 })
@@ -3551,10 +3526,9 @@ impl Settings {
                     .child(choice_group(
                         [HeroCtaShape::Crisp6px, HeroCtaShape::FullPill]
                             .into_iter()
-                            .enumerate()
-                            .map(|(i, v)| {
+                            .map(|v| {
                                 let next = { let mut s = spec.clone(); s.overrides.hero_cta_shape = v; s };
-                                choice_item(("ds-hero-cta", i), v.label(), spec.overrides.hero_cta_shape == v)
+                                choice_item(SharedString::from(format!("ds-hero-cta-{}", v.label())), v.label(), spec.overrides.hero_cta_shape == v)
                                     .on_click(cx.listener(move |this, _, _, cx| this.apply_design_spec(next.clone(), false, cx)))
                                     .into_any_element()
                             })
@@ -3579,10 +3553,9 @@ impl Settings {
                     .child(choice_group(
                         [BadgeShape::Crisp4px, BadgeShape::FullPill]
                             .into_iter()
-                            .enumerate()
-                            .map(|(i, v)| {
+                            .map(|v| {
                                 let next = { let mut s = spec.clone(); s.overrides.badge_shape = v; s };
-                                choice_item(("ds-badge-sh", i), v.label(), spec.overrides.badge_shape == v)
+                                choice_item(SharedString::from(format!("ds-badge-sh-{}", v.label())), v.label(), spec.overrides.badge_shape == v)
                                     .on_click(cx.listener(move |this, _, _, cx| this.apply_design_spec(next.clone(), false, cx)))
                                     .into_any_element()
                             })
@@ -3607,10 +3580,9 @@ impl Settings {
                     .child(choice_group(
                         [SidebarCounterStyle::Auto, SidebarCounterStyle::SolidPill, SidebarCounterStyle::QuietWash, SidebarCounterStyle::Dot]
                             .into_iter()
-                            .enumerate()
-                            .map(|(i, v)| {
+                            .map(|v| {
                                 let next = { let mut s = spec.clone(); s.overrides.sidebar_counter_style = v; s };
-                                choice_item(("ds-sb-cnt", i), v.label(), spec.overrides.sidebar_counter_style == v)
+                                choice_item(SharedString::from(format!("ds-sb-cnt-{}", v.label())), v.label(), spec.overrides.sidebar_counter_style == v)
                                     .on_click(cx.listener(move |this, _, _, cx| this.apply_design_spec(next.clone(), false, cx)))
                                     .into_any_element()
                             })
@@ -3638,10 +3610,9 @@ impl Settings {
                     .child(choice_group(
                         [Density::Compact, Density::Comfortable, Density::Spacious]
                             .into_iter()
-                            .enumerate()
-                            .map(|(i, v)| {
+                            .map(|v| {
                                 let next = { let mut s = spec.clone(); s.overrides.density = v; s };
-                                choice_item(("ds-density", i), v.label(), spec.overrides.density == v)
+                                choice_item(SharedString::from(format!("ds-density-{}", v.label())), v.label(), spec.overrides.density == v)
                                     .on_click(cx.listener(move |this, _, _, cx| this.apply_design_spec(next.clone(), false, cx)))
                                     .into_any_element()
                             })

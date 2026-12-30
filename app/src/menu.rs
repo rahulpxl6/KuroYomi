@@ -204,6 +204,8 @@ impl SeriesMenu {
         self.scan_gen = self.scan_gen.wrapping_add(1);
         self.menu_categories = false;
         self.submenu_anchor = None;
+        self.focused_idx = None;
+        self.pending_focus = false;
         self.categories_row.set(Bounds::default());
         self.categories_list.set(Bounds::default());
         self.categories_on_right.set(true);
@@ -502,8 +504,8 @@ impl SeriesMenu {
             [one] => format!("Removed {} from library.", store.display_title(&one.source, one.url(), one.title())),
             many => format!("Removed {} series from library.", many.len()),
         };
-        let bottom = self.undo_bottom.get().max(if crate::update::pending(store).is_some() { 76. } else { 24. });
-        let undo_gen = store.library_undo().len();
+        let bottom = self.undo_bottom.get().max(24.);
+        let undo_seq = store.library_undo_seq();
         let (undo, dismiss) = (self.store.clone(), self.store.clone());
         let r = crate::design::resolved();
         let undo_btn = ui::action_button_compact("library-undo-button", "Undo", ui::ButtonTone::AccentText)
@@ -541,7 +543,7 @@ impl SeriesMenu {
                 .child(ui::undo_banner(
                     "library",
                     message,
-                    Some((gpui::SharedString::from(format!("library-undo-cd-{undo_gen}")), std::time::Duration::from_secs(10))),
+                    Some((gpui::SharedString::from(format!("library-undo-cd-{undo_seq}")), crate::store::UNDO_FOR)),
                     undo_btn,
                     dismiss_btn,
                 ))
@@ -572,32 +574,13 @@ impl SeriesMenu {
                     }
                 })))
         });
-        let r_mod = crate::design::resolved();
         let panel = ui::modal_shell("duplicate-panel", 460.)
             .on_click(|_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(u(10.))
-                    .child(div().min_w_0().truncate().text_size(u(19.)).font_weight(gpui::FontWeight::SEMIBOLD).child("Possible duplicates"))
-                    .child(
-                        if ui::modal_uses_esc_cap(&r_mod) {
-                            div()
-                                .id("duplicate-esc")
-                                .flex_none()
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
-                                .child(ui::kbd("Esc"))
-                                .into_any_element()
-                        } else {
-                            ui::icon_button_compact("duplicate-close", "icons/close.svg", ui::ButtonTone::Ghost, ui::ControlState::Normal)
-                                .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
-                                .into_any_element()
-                        },
-                    ),
-            )
+            .child(ui::modal_header(
+                "Possible duplicates",
+                "duplicate-close",
+                cx.listener(|this, _, _, cx| this.close(cx)),
+            ))
             .child(div().text_color(rgb(theme::muted())).line_clamp(2).text_ellipsis().child(format!("Adding {} from {}",
                 self.store.read(cx).display_title(
                     &pending.target.source.id,
@@ -819,7 +802,13 @@ impl SeriesMenu {
                         cx.notify();
                     }
                     "escape" => {
-                        this.close(cx);
+                        if this.menu_categories {
+                            this.menu_categories = false;
+                            this.submenu_anchor = None;
+                            cx.notify();
+                        } else {
+                            this.close(cx);
+                        }
                         cx.stop_propagation();
                     }
                     "enter" => {
@@ -917,7 +906,7 @@ impl SeriesMenu {
             })
             .when(has_chapters, |d| {
                 d.child(rule())
-                    .when(unread, |d| d.child(item("mark-read", "icons/check.svg", "Mark all as read", Some("R"), false, MenuCmd::MarkRead).on_click(cx.listener(move |this, _, _, cx| this.mark_all(&all_read, true, cx)))))
+                    .when(unread, |d| d.child(item("mark-read", "icons/check.svg", "Mark all as read", None, false, MenuCmd::MarkRead).on_click(cx.listener(move |this, _, _, cx| this.mark_all(&all_read, true, cx)))))
                     .when(any_read, |d| d.child(item("mark-unread", "icons/circle.svg", "Mark all as unread", None, false, MenuCmd::MarkUnread).on_click(cx.listener(move |this, _, _, cx| this.mark_all(&all_unread, false, cx)))))
             })
             .when(any_categories, |d| d.child(rule()).child(categories_row))
@@ -996,7 +985,7 @@ impl SeriesMenu {
             })
             .map(|d| {
                 if in_library {
-                    d.child(item("remove", "icons/close.svg", "Remove from library", Some("Del"), true, MenuCmd::Remove).on_click(cx.listener(|this, _, _, cx| {
+                    d.child(item("remove", "icons/close.svg", "Remove from library", None, true, MenuCmd::Remove).on_click(cx.listener(|this, _, _, cx| {
                         let Some((t, _)) = this.open.take() else { return };
                         this.store.update(cx, |store, cx| store.remove_from_library(&t.source.id, t.url(), cx));
                         crate::sync::run(this.store.clone(), cx);

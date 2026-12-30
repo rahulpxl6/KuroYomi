@@ -666,7 +666,7 @@ impl Library {
                                     }),
                             )
                         })
-                        .child(div().w_full().text_size(u(12.5)).font_weight(FontWeight::SEMIBOLD).line_clamp(2).text_ellipsis().text_color(rgb(crate::ui::COVER_SCRIM_TEXT)).child(title.clone()))
+                        .child(div().w_full().line_height(u(16.)).text_size(u(12.5)).font_weight(FontWeight::SEMIBOLD).line_clamp(2).text_ellipsis().text_color(rgb(crate::ui::COVER_SCRIM_TEXT)).child(title.clone()))
                         .when(scrim && !self.cards.hide_subtitle, |d| {
                             d.child(
                                 div()
@@ -677,7 +677,7 @@ impl Library {
                                     .gap(u(6.))
                                     .font_family(crate::fonts::mono())
                                     .text_size(u(10.5))
-                                    .child(div().flex_none().text_color(gpui::rgba(0xFAF7F2CC)).child(meta_left.clone()))
+                                    .child(div().flex_none().text_color(theme::with_alpha(crate::ui::COVER_SCRIM_TEXT, 0xCC)).child(meta_left.clone()))
                                     .child(div().min_w_0().truncate().text_color(rgb(scrim_accent)).child(source_name.clone())),
                             )
                         }),
@@ -845,27 +845,32 @@ impl Library {
             div().into_any_element()
         };
         let row_h = if dense { r.row_height_px.max(34.) } else { 48. };
+        let row_inner = crate::ui::apply_row_rail(
+            div()
+                .id(("upd-row", u_ix))
+                .h(u(row_h))
+                .px(u(10.))
+                .flex()
+                .items_center()
+                .gap(u(if dense { 10. } else { 12. }))
+                .when(r.row_card_style, |d| {
+                    d.mb(u(6.)).rounded(u(r.radii.card)).bg(rgb(theme::surface()))
+                })
+                .when(!r.row_card_style && r.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                    d.border_b_1().border_color(rgb(if r.row_hairline_rule { theme::rule() } else { theme::border() }))
+                })
+                .when(read, |d| d.opacity(0.55))
+                .cursor_pointer()
+                .hover(|d| d.bg(rgb(if r.row_card_style { theme::hover() } else { theme::surface() }))),
+            rail,
+            &r,
+        );
+        let row_el = if r.row_card_style { crate::ui::apply_surface_rim(row_inner, &r, r.radii.card) } else { row_inner };
         div()
             .w_full()
             .px(u(PAD))
             .child(
-                crate::ui::apply_row_rail(
-                    div()
-                        .id(("upd-row", u_ix))
-                        .h(u(row_h))
-                        .px(u(10.))
-                        .flex()
-                        .items_center()
-                        .gap(u(if dense { 10. } else { 12. }))
-                        .when(r.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
-                            d.border_b_1().border_color(rgb(if r.row_hairline_rule { theme::rule() } else { theme::border() }))
-                        })
-                        .when(read, |d| d.opacity(0.55))
-                        .cursor_pointer()
-                        .hover(|d| d.bg(rgb(theme::surface()))),
-                    rail,
-                    &r,
-                )
+                row_el
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(si, ev.position, cx)))
                     .child(div().flex_none().size(u(6.)).rounded(u(r.radii.pill)).bg(rgb(if read { theme::line() } else if saved { theme::success() } else { theme::accent() })))
                     .when(!dense, |d| d.child(div().flex_none().child(cover(image, "", 28., 40., 0))))
@@ -941,27 +946,32 @@ impl Library {
         };
         let dl_label = if total > 1 { "DL all" } else { "DL" };
         let row_h = if dense { r.row_height_px.max(36.) } else { 62. };
+        let row_inner = crate::ui::apply_row_rail(
+            div()
+                .id(("gdrop", gi))
+                .h(u(row_h))
+                .px(u(12.))
+                .flex()
+                .items_center()
+                .gap(u(if dense { 10. } else { 12. }))
+                .when(r.row_card_style, |d| {
+                    d.mb(u(6.)).rounded(u(r.radii.card)).bg(rgb(theme::surface()))
+                })
+                .when(!r.row_card_style && r.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                    d.border_b_1().border_color(rgb(if r.row_hairline_rule { theme::rule() } else { theme::border() }))
+                })
+                .when(fresh_n == 0, |d| d.opacity(0.65))
+                .cursor_pointer()
+                .hover(|d| d.bg(rgb(if r.row_card_style { theme::hover() } else { theme::surface() }))),
+            rail,
+            &r,
+        );
+        let row_el = if r.row_card_style { crate::ui::apply_surface_rim(row_inner, &r, r.radii.card) } else { row_inner };
         div()
             .w_full()
             .px(u(PAD))
             .child(
-                crate::ui::apply_row_rail(
-                    div()
-                        .id(("gdrop", gi))
-                        .h(u(row_h))
-                        .px(u(12.))
-                        .flex()
-                        .items_center()
-                        .gap(u(if dense { 10. } else { 12. }))
-                        .when(r.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
-                            d.border_b_1().border_color(rgb(if r.row_hairline_rule { theme::rule() } else { theme::border() }))
-                        })
-                        .when(fresh_n == 0, |d| d.opacity(0.65))
-                        .cursor_pointer()
-                        .hover(|d| d.bg(rgb(theme::surface()))),
-                    rail,
-                    &r,
-                )
+                row_el
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(si, ev.position, cx)))
                     .when(!dense, |d| d.child(div().flex_none().child(cover(image, "", 36., 50., 0))))
                     .when(dense, |d| {
@@ -1085,7 +1095,7 @@ impl Library {
         };
         let r = crate::design::resolved();
         let dense = r.families.updates == crate::design::Variant::C && self.updates_view == UpdatesView::Grouped;
-        let row = crate::ui::apply_row_rail(
+        let row_inner = crate::ui::apply_row_rail(
             div()
                 .id(SharedString::from(format!("gsub-{gi}-{ci}")))
                 .h(u(if dense { 34. } else { 40. }))
@@ -1094,16 +1104,22 @@ impl Library {
                 .flex()
                 .items_center()
                 .gap(u(10.))
-                .bg(theme::with_alpha(theme::surface(), 0x80))
-                .when(r.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
-                    d.border_b_1().border_color(rgb(if r.row_hairline_rule { theme::rule() } else { theme::border() }))
+                .when(r.row_card_style, |d| {
+                    d.mb(u(4.)).rounded(u(r.radii.ctrl)).bg(theme::with_alpha(theme::surface(), 0xA6))
+                })
+                .when(!r.row_card_style, |d| {
+                    d.bg(theme::with_alpha(theme::surface(), 0x80))
+                        .when(r.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                            d.border_b_1().border_color(rgb(if r.row_hairline_rule { theme::rule() } else { theme::border() }))
+                        })
                 })
                 .when(read, |d| d.opacity(0.55))
                 .cursor_pointer()
                 .hover(|d| d.bg(rgb(theme::hover()))),
             if read { crate::ui::RowRail::None } else if saved { crate::ui::RowRail::Saved } else { crate::ui::RowRail::Unread },
             &r,
-        )
+        );
+        let row = (if r.row_card_style { crate::ui::apply_surface_rim(row_inner, &r, r.radii.ctrl) } else { row_inner })
             .child(div().flex_none().size(u(5.)).rounded(u(r.radii.pill)).bg(rgb(if read { theme::line() } else if saved { theme::success() } else { theme::accent() })))
             .child(div().flex_1().min_w_0().truncate().text_size(u(12.5)).text_color(rgb(theme::body())).child(ch_name))
             .child(div().w(u(76.)).flex_none().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child(when))
@@ -1212,15 +1228,15 @@ impl Library {
                             .left_0()
                             .right_0()
                             .bottom_0()
+                            .child(crate::ui::panorama_scrim_overlay())
                             .px(u(12.))
                             .pt(u(16.))
                             .pb(u(10.))
-                            .bg(gpui::rgba(0x0B0B0CCC))
                             .flex()
                             .flex_col()
                             .gap(u(2.))
-                            .child(div().truncate().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(0xFFFFFF)).child(title))
-                            .child(div().truncate().text_size(u(11.5)).text_color(gpui::rgba(0xFFFFFFDD)).child(src_name)),
+                            .child(div().relative().truncate().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(crate::ui::COVER_SCRIM_TEXT)).child(title))
+                            .child(div().relative().truncate().text_size(u(11.5)).text_color(theme::with_alpha(crate::ui::COVER_SCRIM_TEXT, 0xDD)).child(src_name)),
                     ),
             )
             .child(

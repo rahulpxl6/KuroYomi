@@ -97,6 +97,9 @@ impl Root {
                 cx.notify();
             }),
             cx.observe(&store, |this, _, cx| this.sync_lock_timer(cx)),
+            cx.observe(&library, |_, _, cx| cx.notify()),
+            cx.observe(&browse, |_, _, cx| cx.notify()),
+            cx.observe(&sources_view, |_, _, cx| cx.notify()),
             cx.subscribe_in(&browse, window, |this, _, ev: &OpenManga, window, cx| this.open_manga(ev, window, cx)),
             cx.subscribe(&browse, |this, _, ev: &browse::OpenSourceSettings, cx| {
                 this.open_ext_settings(&ev.0, cx);

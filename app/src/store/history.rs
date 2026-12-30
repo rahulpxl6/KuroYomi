@@ -100,6 +100,10 @@ impl Store {
         &self.library_undo
     }
 
+    pub fn library_undo_seq(&self) -> u64 {
+        self.library_undo_seq
+    }
+
     pub fn remove_from_library(&mut self, source: &str, url: &str, cx: &mut Context<Self>) {
         self.remove_many_from_library(&[(source.to_string(), url.to_string())], cx);
     }
@@ -179,6 +183,7 @@ impl Store {
         self.save_soon(cx);
         cx.notify();
         self.library_undo.extend(removed_snapshots);
+        self.library_undo_seq = self.library_undo_seq.wrapping_add(1);
         let stamp = Instant::now();
         self.library_undo_at = stamp;
         cx.spawn(async move |this, cx| {

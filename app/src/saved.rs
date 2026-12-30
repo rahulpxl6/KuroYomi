@@ -623,6 +623,7 @@ impl Saved {
                         .child(
                             div()
                                 .w_full()
+                                .line_height(u(16.))
                                 .text_size(u(12.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .line_clamp(2)
@@ -639,7 +640,7 @@ impl Saved {
                                 .gap(u(6.))
                                 .font_family(crate::fonts::mono())
                                 .text_size(u(10.5))
-                                .child(div().flex_none().text_color(gpui::rgba(0xFAF7F2CC)).child(meta_left.clone()))
+                                .child(div().flex_none().text_color(theme::with_alpha(crate::ui::COVER_SCRIM_TEXT, 0xCC)).child(meta_left.clone()))
                                 .child(div().min_w_0().truncate().text_color(rgb(scrim_accent)).child(source_name.clone())),
                         ),
                 )
@@ -766,8 +767,14 @@ impl Render for Saved {
                         .py(u(8.))
                         .rounded(u(crate::design::resolved().radii.ctrl))
                         .bg(rgb(theme::warning_wash()))
-                        .border_1()
-                        .border_color(theme::with_alpha(theme::warning(), 0x55))
+                        .when(crate::design::resolved().edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                            let r_n = crate::design::resolved();
+                            d.border_1().border_color(if r_n.allows_colored_outer_ring {
+                                theme::with_alpha(theme::warning(), 0x55)
+                            } else {
+                                ui::control_border_color(&r_n)
+                            })
+                        })
                         .flex()
                         .items_center()
                         .gap(u(8.))
@@ -871,6 +878,7 @@ impl Render for Saved {
                 };
                 let folder_btn = ui::action_button("saved-empty-folder", "Open folder", ui::ButtonTone::Secondary).on_click(|_, _, _| {
                     if let Some(d) = crate::downloads::dir() {
+                        let _ = std::fs::create_dir_all(&d);
                         crate::open_folder(&d);
                     }
                 });

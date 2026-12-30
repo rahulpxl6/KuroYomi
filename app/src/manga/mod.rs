@@ -619,13 +619,27 @@ impl Render for MangaView {
                     div()
                         .relative()
                         .max_w_full()
+                        .max_h_full()
+                        .flex()
+                        .flex_col()
+                        .min_h_0()
                         .child(
                             crate::ui::modal_shell("edit-ov-box", 420.)
                                 .max_h(u(640.))
                                 .pr(u(18.))
                                 .track_scroll(&self.edit_ov_scroll)
                                 .on_click(|_, _, cx| cx.stop_propagation())
-                        .child(div().text_size(u(16.)).font_weight(FontWeight::SEMIBOLD).child("Edit series info & notes"))
+                        .child(crate::ui::modal_header(
+                            "Edit series info & notes",
+                            "edit-ov-close",
+                            cx.listener(|this, _, _, cx| {
+                                this.edit_open = false;
+                                this.ov_pending_cover = None;
+                                this.confirm_action = None;
+                                this.confirm_task = None;
+                                cx.notify();
+                            }),
+                        ))
                         .child(field_lbl("TITLE"))
                         .child(self.ov_title.clone())
                         .child(field_lbl("AUTHOR & ARTIST"))
@@ -722,10 +736,10 @@ impl Render for MangaView {
                                         })))
                                         .child(crate::ui::action_button_compact("ov-save", "Save", crate::ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| this.save_override(cx)))),
                                 ),
+                        ),
                         )
                         .child(crate::scrollbar("manga-edit-ov", self.edit_ov_scroll.clone())),
-                ),
-            )
+                )
         });
         let merge_modal = self.merge_open.then(|| {
             let (ps, pu) = (self.source.id.clone(), self.url().to_string());
@@ -780,18 +794,15 @@ impl Render for MangaView {
                     crate::ui::modal_shell("merge-box", 420.)
                         .max_h(u(540.))
                         .on_click(|_, _, cx| cx.stop_propagation())
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(div().text_size(u(16.)).font_weight(FontWeight::SEMIBOLD).child("Merge another series"))
-                                .child(crate::ui::action_button_compact("merge-close", "Close", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
-                                    this.merge_open = false;
-                                    this.merge_confirm = None;
-                                    cx.notify();
-                                }))),
-                        )
+                        .child(crate::ui::modal_header(
+                            "Merge another series",
+                            "merge-close",
+                            cx.listener(|this, _, _, cx| {
+                                this.merge_open = false;
+                                this.merge_confirm = None;
+                                cx.notify();
+                            }),
+                        ))
                         .child(div().text_size(u(12.)).text_color(rgb(theme::muted())).child("Combines chapters from another library entry into this series."))
                         .child(self.merge_search.clone())
                         .child(

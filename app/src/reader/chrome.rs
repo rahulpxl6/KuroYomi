@@ -134,7 +134,7 @@ impl Reader {
             } else {
                 format!("{}", local_page + 1)
             };
-            let l = div().absolute().font_family(crate::fonts::mono()).text_size(crate::u(12.)).text_color(rgb(theme::text())).bg(rgb(theme::surface())).px_1().rounded(crate::u(4.)).whitespace_nowrap().child(text);
+            let l = div().absolute().font_family(crate::fonts::mono()).text_size(crate::u(12.)).text_color(rgb(theme::text())).bg(rgb(theme::surface())).px_1().rounded(crate::u(crate::design::resolved().radii.badge)).whitespace_nowrap().child(text);
             if vertical { l.right(crate::u(30.)).top(at_frac(active_frac)).mt(crate::u(-9.)) } else { l.bottom(crate::u(22.)).left(if is_v_mode { at_frac(active_frac) } else { at(local_page) }).ml(crate::u(-12.)) }
         });
 
@@ -257,10 +257,8 @@ impl Reader {
                             theme::accent(),
                             (r.max_accent_border_alpha * 255.).round() as u8,
                         )
-                    } else if active {
-                        theme::rim_strong()
                     } else {
-                        theme::rim()
+                        crate::ui::control_border_color(&r)
                     })
                 })
                 .child(
@@ -390,7 +388,7 @@ impl Reader {
                 d.px(crate::u(14.)).py(crate::u(8.)).rounded(crate::u(r.radii.card)).shadow_md()
             })
             .when(vertical, |d| {
-                d.p(pad).rounded(crate::u(if r.radius_scale == 0.0 { 0. } else { 20. * r.radius_scale }))
+                d.p(pad).rounded(crate::u(r.radii.card))
             })
             .bg(bar_bg)
             .when(!docked_bar, |d| crate::ui::apply_overlay_rim_stateful(d, &r))
@@ -655,7 +653,7 @@ impl Reader {
             .children(["Layout", "Colour", "Controls"].into_iter().enumerate().map(|(ti, lbl)| {
                 let on = tab == ti;
                 div()
-                    .id(SharedString::from(format!("ltab-{ti}")))
+                    .id(SharedString::from(format!("ltab-{lbl}")))
                     .flex_1()
                     .py(crate::u(5.))
                     .rounded(crate::u((r_opt.radii.ctrl - 2.).max(0.)))
@@ -985,7 +983,7 @@ impl Reader {
                             .flex()
                             .items_center()
                             .gap(crate::u(8.))
-                            .rounded(crate::u(6.))
+                            .rounded(crate::u(crate::design::resolved().radii.btn))
                             .cursor_pointer()
                             .text_size(crate::u(13.))
                             .when(on, |d| d.bg(rgb(theme::hover())).text_color(rgb(theme::text())).font_weight(gpui::FontWeight::SEMIBOLD))

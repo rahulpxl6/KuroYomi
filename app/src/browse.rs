@@ -493,6 +493,7 @@ impl Browse {
         } else {
             r.radii.card
         };
+        let murl_id = self.mangas[i]["url"].as_str().filter(|s| !s.is_empty()).map_or_else(|| format!("{i}"), str::to_string);
         let url = self.mangas[i]["thumbnailUrl"].as_str().map(str::to_string);
         let (in_lib, title, ov_cov, ov_gen) = match self.source.as_ref() {
             Some(s) => {
@@ -535,7 +536,7 @@ impl Browse {
                         .child(title.clone()),
                 )
         });
-        ui::series_card_frame(("card", i), &r)
+        ui::series_card_frame(SharedString::from(format!("card-{murl_id}")), &r)
             .group("browse-card")
             .when(framed, |d| d.hover(|s| s.bg(rgb(theme::hover()))))
             .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
@@ -562,7 +563,7 @@ impl Browse {
                     .when_some(quick_src, |d, src| {
                         d.child(
                             div()
-                                .id(("quick-add", i))
+                                .id(SharedString::from(format!("quick-add-{murl_id}")))
                                 .invisible()
                                 .when(in_lib, |b| b.visible())
                                 .group_hover("browse-card", |s| s.visible())

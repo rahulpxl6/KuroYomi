@@ -218,6 +218,11 @@ impl Root {
             cx.defer(webviews::cancel_shown);
             return true;
         }
+        if self.shortcuts_open {
+            self.shortcuts_open = false;
+            cx.notify();
+            return true;
+        }
         if let Some((reader, _)) = self.reader.as_ref().map(|(r, s)| (r.clone(), s)) {
             if !reader.update(cx, |r, cx| r.close_top_overlay(window, cx)) {
                 self.close_reader(window, cx);
@@ -234,11 +239,6 @@ impl Root {
         }
         if let Some(es) = self.ext_settings.as_ref().map(|(v, _)| v.clone()) {
             es.update(cx, |v, cx| v.close_with_flush(cx));
-            return true;
-        }
-        if self.shortcuts_open {
-            self.shortcuts_open = false;
-            cx.notify();
             return true;
         }
         if self.menu.read(cx).is_open() {
@@ -296,18 +296,9 @@ impl Root {
                 self.focus.focus(window, cx);
             }
         }
-        let undo_bottom = {
-            let (app_banner, lib_checking, _) = self.bottom_right_flags(cx);
-            let mut b = 24. + self.bulk_dock_bottom_inset(cx);
-            if app_banner {
-                b += 52.;
-            }
-            if lib_checking {
-                b += 60.;
-            }
-            b
-        };
-        self.menu.read(cx).set_undo_bottom(undo_bottom);
+        let overlays = self.bottom_overlay_layout(cx);
+        self.banner.read(cx).set_layout(overlays.app_banner_bottom, !overlays.show_app_banner);
+        self.menu.read(cx).set_undo_bottom(overlays.undo_bottom);
         let root = div()
             .relative()
             .size_full()
@@ -379,7 +370,7 @@ impl Root {
                         let dx = (start_x - f32::from(ev.position.x)) / z;
                         let vp_w = f32::from(titlebar::viewport(window).width) / z;
                         let d_drag = design::resolved();
-                        let sidebar_w = if this.store.read(cx).prefs().sidebar_collapsed {
+                        let sidebar_w = if sidebar::effective_collapsed(window, this.store.read(cx).prefs().sidebar_collapsed) {
                             d_drag.sidebar_width_rail
                         } else {
                             d_drag.sidebar_width_wide
@@ -414,6 +405,10 @@ impl Root {
                         } else if this.ext_check.is_some() {
                             cx.stop_propagation();
                             cx.defer(webviews::cancel_shown);
+                        } else if this.shortcuts_open {
+                            cx.stop_propagation();
+                            this.shortcuts_open = false;
+                            cx.notify();
                         }
                     }
                 }))
@@ -452,7 +447,7 @@ impl Root {
         }
         let vp_w = f32::from(titlebar::viewport(window).width) / zoom().max(0.5);
         // Derive settled sidebar width directly so `SeriesPanel` never lags 1 frame behind preset switches.
-        let sidebar_w = if self.store.read(cx).prefs().sidebar_collapsed {
+        let sidebar_w = if sidebar::effective_collapsed(window, self.store.read(cx).prefs().sidebar_collapsed) {
             d_spec.sidebar_width_rail
         } else {
             d_spec.sidebar_width_wide
@@ -551,7 +546,7 @@ impl Root {
                     .h_full()
                     .child(screen)
                     .when_some(
-                        (!self.locked && self.reader.is_none() && !self.any_right_drawer_open(cx))
+                        (!self.locked && self.reader.is_none() && !overlays.hide_for_drawer)
                             .then(|| self.legacy_data_notice.clone())
                             .flatten(),
                         |d, note| {
@@ -597,25 +592,10 @@ impl Root {
             .children(panel)
             .children((!self.checking(cx)).then(|| self.banner.clone()))
             .when_some(
-                {
-                    let on_extensions = self.tab == Tab::Browse && self.browse_sub == BrowseSub::Extensions && !self.browse_in_source;
-                    let prefs = self.store.read(cx).prefs();
-                    if self.locked || self.reader.is_some() || on_extensions || prefs.ext_update_banner_off || self.checking(cx) || self.any_right_drawer_open(cx) {
-                        None
-                    } else {
-                        let (ext_updates, sig) = self.registry.read(cx).visible_update_summary(self.store.read(cx));
-                        let (app_banner, lib_checking, _) = self.bottom_right_flags(cx);
-                        let mut bottom = 24. + self.bulk_dock_bottom_inset(cx);
-                        if app_banner {
-                            bottom += 48.;
-                        }
-                        if lib_checking {
-                            bottom += 60.;
-                        }
-                        (ext_updates > 0 && !sig.is_empty() && sig != prefs.dismissed_ext_update)
-                            .then_some((ext_updates, sig, bottom))
-                    }
-                },
+                overlays.show_ext_banner.then(|| {
+                    let (ext_updates, sig) = self.registry.read(cx).visible_update_summary(self.store.read(cx));
+                    (ext_updates, sig, overlays.ext_banner_bottom)
+                }),
                 |d, (count, sig, bottom)| {
                     let d_spec = design::resolved();
                     let label = if count == 1 {
@@ -684,54 +664,19 @@ impl Root {
                     )
                 },
             )
-            .when_some(self.legacy_data_notice.clone(), |d, note| {
-                let d_spec = design::resolved();
-                d.child(ui::apply_overlay_rim_stateful(
-                    div()
-                        .id("legacy-data-notice")
-                        .absolute()
-                        .left(u(20.))
-                        .bottom(u(20.))
-                        .max_w(u(480.))
-                        .px(u(14.))
-                        .py(u(10.))
-                        .rounded(u(d_spec.radii.ctrl))
-                        .bg(rgb(theme::surface()))
-                        .shadow_lg()
-                        .flex()
-                        .items_center()
-                        .gap(u(12.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(u(12.))
-                                .text_color(rgb(theme::body()))
-                                .child(note),
-                        )
-                        .child(
-                            ui::action_button("legacy-data-dismiss", "Dismiss", ui::ButtonTone::Secondary)
-                                .h(u(26.))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.legacy_data_notice = None;
-                                    cx.notify();
-                                })),
-                        ),
-                    &d_spec,
-                ))
-            })
             .when_some(
-                (!self.locked && self.reader.is_none() && !matches!(self.tab, Tab::Library | Tab::Updates) && !self.any_right_drawer_open(cx))
+                overlays
+                    .show_lib_pill
                     .then(|| self.library.read(cx).checking())
                     .flatten(),
                 |d, (done, total)| {
                 let pct = if total > 0 { (done as f32 / total as f32).clamp(0., 1.) } else { 0. };
-                let (app_banner, _, _) = self.bottom_right_flags(cx);
-                let pill_bottom = (if app_banner { 72. } else { 20. }) + self.bulk_dock_bottom_inset(cx);
+                let pill_bottom = overlays.lib_pill_bottom;
                 let d_spec = design::resolved();
                 d.child(ui::apply_overlay_rim_stateful(
                     div()
                         .id("global-update-pill")
+                        .occlude()
                         .absolute()
                         .right(u(20.))
                         .bottom(u(pill_bottom))

@@ -764,6 +764,18 @@ pub(crate) struct Root {
     _subs: Vec<Subscription>,
 }
 
+pub(super) struct BottomOverlays {
+    pub(super) hide_for_drawer: bool,
+    pub(super) show_app_banner: bool,
+    pub(super) app_banner_bottom: f32,
+    pub(super) show_lib_pill: bool,
+    pub(super) lib_pill_bottom: f32,
+    pub(super) undo_bottom: f32,
+    pub(super) show_ext_banner: bool,
+    pub(super) ext_banner_bottom: f32,
+    pub(super) toast_bottom: f32,
+}
+
 
 pub(crate) fn apply_network_prefs(host: &Arc<Host>, prefs: &store::Prefs, cx: &mut App) {
     net::configure(

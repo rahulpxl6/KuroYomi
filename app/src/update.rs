@@ -407,19 +407,34 @@ pub fn pending(s: &Store) -> Option<Update> {
 /// The pill over the window's corner while a newer release waits.
 pub struct Banner {
     store: Entity<Store>,
+    bottom_px: std::cell::Cell<f32>,
+    hidden: std::cell::Cell<bool>,
     _sub: Subscription,
 }
 
 impl Banner {
     pub fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
         let sub = cx.observe(&store, |_, _, cx| cx.notify());
-        Banner { store, _sub: sub }
+        Banner {
+            store,
+            bottom_px: std::cell::Cell::new(24.),
+            hidden: std::cell::Cell::new(false),
+            _sub: sub,
+        }
+    }
+
+    pub(crate) fn set_layout(&self, bottom_px: f32, hidden: bool) {
+        self.bottom_px.set(bottom_px);
+        self.hidden.set(hidden);
     }
 }
 
 impl Render for Banner {
     #[allow(refining_impl_trait)]
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.hidden.get() {
+            return div().into_any_element();
+        }
         let s = self.store.read(cx);
         let Some(update) = pending(s) else { return div().into_any_element() };
         let (version, url) = (update.version.clone(), update.url.clone());
@@ -430,7 +445,7 @@ impl Render for Banner {
                 .id("update-banner")
                 .occlude()
                 .absolute()
-                .bottom(u(24.))
+                .bottom(u(self.bottom_px.get()))
                 .right(u(24.))
                 .h(u(40.))
                 .pl(u(16.))

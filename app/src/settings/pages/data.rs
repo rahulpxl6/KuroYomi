@@ -1017,7 +1017,7 @@ impl Settings {
                         .gap(u(8.))
                         .child({
                             let tip: SharedString = lbl.clone().into();
-                            let lbl_id = SharedString::from(format!("json-lbl-{lbl}"));
+                            let lbl_id = SharedString::from(format!("json-lbl-{key}"));
                             div()
                                 .id(lbl_id)
                                 .min_w_0()
@@ -1029,7 +1029,7 @@ impl Settings {
                         })
                         .child(
                             ui::action_button_compact(
-                                SharedString::from(format!("json-clear-one-{lbl}")),
+                                SharedString::from(format!("json-clear-one-{key}")),
                                 if armed { "Confirm?" } else { "Reset to default" },
                                 if armed { ButtonTone::DangerSolid } else { ButtonTone::Danger },
                             )

@@ -572,6 +572,7 @@ impl History {
                         .id(("history-scrim-title", i))
                         .self_start()
                         .max_w_full()
+                        .line_height(u(16.))
                         .text_size(u(12.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .line_clamp(2)
@@ -591,7 +592,7 @@ impl History {
                         .truncate()
                         .font_family(crate::fonts::mono())
                         .text_size(u(10.))
-                        .text_color(gpui::rgba(0xFAF7F2CC))
+                        .text_color(theme::with_alpha(crate::ui::COVER_SCRIM_TEXT, 0xCC))
                         .tooltip(move |_, cx| cx.new(|_| crate::Tip(scrim_tip.clone().into())).into())
                         .child(scrim_meta.clone()),
                 )

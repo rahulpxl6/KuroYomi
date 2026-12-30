@@ -410,30 +410,17 @@ impl Library {
                                 .gap(u(10.))
                                 .child(
                                     div()
-                                        .font_family(crate::fonts::display())
-                                        .font_weight(FontWeight::EXTRA_BOLD)
-                                        .text_size(u(22.))
-                                        .text_color(rgb(theme::text()))
-                                        .child("DUPLICATES"),
-                                )
-                                .child(
-                                    div()
-                                        .font_family(crate::fonts::mono())
-                                        .text_size(u(12.))
-                                        .text_color(rgb(theme::muted()))
-                                        .child(format!("{} groups · {total_entries} entries", groups.len())),
-                                )
-                                .child(
-                                    div()
-                                        .id("dupes-close")
-                                        .ml_auto()
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.dupes_open = false;
-                                            this.dupes_note.clear();
-                                            cx.notify();
-                                        }))
-                                        .child(crate::ui::kbd("Esc")),
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(crate::ui::modal_header(
+                                            format!("Duplicates · {} groups · {total_entries} entries", groups.len()),
+                                            "dupes-close",
+                                            cx.listener(|this, _, _, cx| {
+                                                this.dupes_open = false;
+                                                this.dupes_note.clear();
+                                                cx.notify();
+                                            }),
+                                        )),
                                 ),
                         )
                         .child(

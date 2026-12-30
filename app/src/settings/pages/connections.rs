@@ -149,7 +149,7 @@ impl Settings {
                                     .children(rows)
                                     .into_any_element()
                             }
-                            Err(e) => note_line(&e).into_any_element(),
+                            Err(e) => error_line(&e).into_any_element(),
                         };
                         let json_lbl = if self.qr_copied == Some("json") { "Copied!" } else { "Copy pairing JSON" };
                         let uri_lbl = if self.qr_copied == Some("uri") { "Copied!" } else { "Copy URI" };

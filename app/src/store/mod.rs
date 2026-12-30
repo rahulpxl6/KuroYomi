@@ -217,6 +217,7 @@ pub struct Store {
     /// What was just removed from the library, for Undo, and when
     library_undo: Vec<Series>,
     library_undo_at: Instant,
+    library_undo_seq: u64,
     data: Data,
     saving: bool,
     dirty: bool,
@@ -471,6 +472,7 @@ impl Store {
             history_undo_gen: 0,
             library_undo: vec![],
             library_undo_at: Instant::now(),
+            library_undo_seq: 0,
             path,
             db: actor::DbActor::spawn(db),
             data,

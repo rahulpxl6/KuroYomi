@@ -283,14 +283,14 @@ pub(super) fn label(title: impl Into<SharedString>, note: impl Into<SharedString
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum NoteTone {
+pub(crate) enum NoteTone {
     Info,
     Warn,
     Error,
 }
 
-pub(super) fn classify_note_tone(text: &str) -> NoteTone {
-    let low = text.to_ascii_lowercase();
+pub(crate) fn classify_note_tone(text: &str) -> NoteTone {
+    let low = text.replace('\u{2019}', "'").to_ascii_lowercase();
     let is_err = [
         "error",
         "couldn't",
@@ -315,6 +315,14 @@ pub(super) fn classify_note_tone(text: &str) -> NoteTone {
         "missing ",
         "expired",
         "timed out",
+        "must be",
+        "must include",
+        "already exists",
+        "enter a ",
+        "enter a valid",
+        "use yyyy-mm-dd",
+        "requires https",
+        "in use by",
     ]
     .iter()
     .any(|n| low.contains(n));
@@ -330,6 +338,8 @@ pub(super) fn classify_note_tone(text: &str) -> NoteTone {
         "paused",
         "insecure",
         "plain http",
+        "queued for retry",
+        "unsent offline",
     ]
     .iter()
     .any(|n| low.contains(n));
@@ -589,8 +599,12 @@ mod tests {
     fn classify_note_tone_separates_error_warn_and_info() {
         assert_eq!(classify_note_tone("Request failed: HTTP 401 unauthorized"), NoteTone::Error);
         assert_eq!(classify_note_tone("Wrong PIN entered"), NoteTone::Error);
+        assert_eq!(classify_note_tone("Couldn\u{2019}t download Inter"), NoteTone::Error);
+        assert_eq!(classify_note_tone("Custom DoH requires https://"), NoteTone::Error);
+        assert_eq!(classify_note_tone("Enter a valid chapter number"), NoteTone::Error);
         assert_eq!(classify_note_tone("Click again to confirm reset"), NoteTone::Warn);
         assert_eq!(classify_note_tone("Plain HTTP repos are insecure"), NoteTone::Warn);
+        assert_eq!(classify_note_tone("2 unsent offline updates"), NoteTone::Warn);
         assert_eq!(classify_note_tone("Saved changes to disk."), NoteTone::Info);
     }
 }

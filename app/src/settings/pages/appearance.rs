@@ -59,7 +59,7 @@ impl Settings {
                             } else if on {
                                 theme::rim_strong()
                             } else {
-                                rgb(theme::line())
+                                ui::control_border_color(&r_design)
                             })
                         })
                         .bg(rgb(t.bg))
@@ -67,7 +67,12 @@ impl Settings {
                         .flex_col()
                         .gap(u(10.))
                         .cursor_pointer()
-                        .hover(|s| s.border_color(theme::rim_strong()))
+                        .when(r_design.edge_style != design::EdgeStyle::SolidFill, |d| {
+                            d.hover(|s| s.border_color(theme::rim_strong()))
+                        })
+                        .when(r_design.edge_style == design::EdgeStyle::SolidFill, |d| {
+                            d.hover(|s| s.bg(rgb(theme::hover())))
+                        })
                         .tooltip(move |_, cx| cx.new(|_| crate::Tip(theme_tip.clone())).into())
                         .on_click(cx.listener(move |this, _, _, cx| this.apply_theme(id, &cur_accent, cx)))
                         .child(
@@ -91,10 +96,10 @@ impl Settings {
                                         .flex()
                                         .flex_col()
                                         .gap(u(6.))
-                                        .child(div().h(u(5.)).w(u(12.)).rounded(u(if r_design.radius_scale == 0.0 { 0. } else { 2.5 * r_design.radius_scale })).bg(rgb(t.accent)))
-                                        .child(div().h(u(4.)).w_full().rounded(u(if r_design.radius_scale == 0.0 { 0. } else { 2. * r_design.radius_scale })).bg(rgb(t.line)))
-                                        .child(div().h(u(4.)).w(u(13.)).rounded(u(if r_design.radius_scale == 0.0 { 0. } else { 2. * r_design.radius_scale })).bg(rgb(t.border)))
-                                        .child(div().h(u(4.)).w(u(11.)).rounded(u(if r_design.radius_scale == 0.0 { 0. } else { 2. * r_design.radius_scale })).bg(rgb(t.border))),
+                                        .child(div().h(u(5.)).w(u(12.)).rounded(u(r_design.radii.badge.min(2.5))).bg(rgb(t.accent)))
+                                        .child(div().h(u(4.)).w_full().rounded(u(r_design.radii.badge.min(2.))).bg(rgb(t.line)))
+                                        .child(div().h(u(4.)).w(u(13.)).rounded(u(r_design.radii.badge.min(2.))).bg(rgb(t.border)))
+                                        .child(div().h(u(4.)).w(u(11.)).rounded(u(r_design.radii.badge.min(2.))).bg(rgb(t.border))),
                                 )
                                 .child(
                                     div()
@@ -110,17 +115,17 @@ impl Settings {
                                                 .items_center()
                                                 .justify_between()
                                                 .gap(u(6.))
-                                                .child(div().h(u(6.)).w(u(48.)).rounded(u(if r_design.radius_scale == 0.0 { 0. } else { 3. * r_design.radius_scale })).bg(rgb(t.accent)))
-                                                .child(div().h(u(5.)).w(u(22.)).rounded(u(if r_design.radius_scale == 0.0 { 0. } else { 2.5 * r_design.radius_scale })).bg(rgb(t.line))),
+                                                .child(div().h(u(6.)).w(u(48.)).rounded(u(r_design.radii.badge.min(3.))).bg(rgb(t.accent)))
+                                                .child(div().h(u(5.)).w(u(22.)).rounded(u(r_design.radii.badge.min(2.5))).bg(rgb(t.line))),
                                         )
                                         .child(
                                             div()
                                                 .flex_1()
                                                 .flex()
                                                 .gap(u(5.))
-                                                .child(div().h_full().flex_1().rounded(u(if r_design.radius_scale == 0.0 { 0. } else { 4. * r_design.radius_scale })).bg(rgb(t.surface)).border_1().border_color(rgb(t.border)))
-                                                .child(div().h_full().flex_1().rounded(u(if r_design.radius_scale == 0.0 { 0. } else { 4. * r_design.radius_scale })).bg(rgb(t.surface)).border_1().border_color(rgb(t.border)))
-                                                .child(div().h_full().flex_1().rounded(u(if r_design.radius_scale == 0.0 { 0. } else { 4. * r_design.radius_scale })).bg(rgb(t.surface)).border_1().border_color(rgb(t.border))),
+                                                .child(div().h_full().flex_1().rounded(u(r_design.radii.badge)).bg(rgb(t.surface)).border_1().border_color(rgb(t.border)))
+                                                .child(div().h_full().flex_1().rounded(u(r_design.radii.badge)).bg(rgb(t.surface)).border_1().border_color(rgb(t.border)))
+                                                .child(div().h_full().flex_1().rounded(u(r_design.radii.badge)).bg(rgb(t.surface)).border_1().border_color(rgb(t.border))),
                                         ),
                                 ),
                         )
@@ -175,7 +180,7 @@ impl Settings {
                         } else if on {
                             theme::rim_strong()
                         } else {
-                            rgb(theme::line())
+                            ui::control_border_color(&r_design)
                         })
                     })
                     .bg(rgb(t.bg))
@@ -371,7 +376,7 @@ impl Settings {
                                     d.child(
                                         div()
                                             .size(u(9.))
-                                            .rounded(u(if r_design.radius_scale == 0.0 { 0. } else { 2.5 * r_design.radius_scale }))
+                                            .rounded(u(r_design.radii.badge.min(2.5)))
                                             .bg(rgb(c))
                                             .when(r_design.edge_style != design::EdgeStyle::SolidFill, |d| {
                                                 d.border_1().border_color(ui::control_border_color(&r_design))
@@ -588,7 +593,7 @@ impl Settings {
                         .flex_col()
                         .gap(u(8.))
                         .child(note_line(&format!(
-                            "Couldn’t download {name} ({why}). Put its .ttf files in {}, then reopen this list.",
+                            "Couldn't download {name} ({why}). Put its .ttf files in {}, then reopen this list.",
                             fonts::folder()
                         )))
                         .child(
@@ -715,7 +720,7 @@ impl Settings {
                     .child(
                         div()
                             .size(u(96.))
-                            .rounded(u(if r_design.radius_scale == 0.0 { 0. } else { 20. * r_design.radius_scale }))
+                            .rounded(u(r_design.radii.card))
                             .bg(rgb(theme::surface()))
                             .when(r_design.edge_style != design::EdgeStyle::SolidFill, |d| {
                                 d.border_1().border_color(ui::control_border_color(&r_design))
@@ -911,7 +916,7 @@ impl Settings {
                 let preview_el = if pstyle == crate::app_icon::IconStyle::GlyphOnly {
                     div()
                         .size(u(76.))
-                        .rounded(u(if r_design.radius_scale == 0.0 { 0. } else { 16. * r_design.radius_scale }))
+                        .rounded(u(r_design.radii.card))
                         .when(r_design.edge_style != design::EdgeStyle::SolidFill, |d| {
                             d.border_1().border_color(ui::control_border_color(&r_design))
                         })
@@ -943,7 +948,7 @@ impl Settings {
                         } else if selected {
                             theme::rim_strong()
                         } else {
-                            rgb(theme::line())
+                            ui::control_border_color(&r_design)
                         })
                     })
                     .bg(if selected { theme::wash_rgba(theme::accent()) } else { rgb(theme::bg()) })
@@ -952,7 +957,12 @@ impl Settings {
                     .items_center()
                     .gap(u(8.))
                     .cursor_pointer()
-                    .hover(|s| s.border_color(theme::rim_strong()))
+                    .when(r_design.edge_style != design::EdgeStyle::SolidFill, |d| {
+                        d.hover(|s| s.border_color(theme::rim_strong()))
+                    })
+                    .when(r_design.edge_style == design::EdgeStyle::SolidFill, |d| {
+                        d.hover(|s| s.bg(rgb(theme::hover())))
+                    })
                     .tooltip(move |_, cx| cx.new(|_| crate::Tip(style_tip.clone())).into())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.app_icon_shape = pstyle.pref_key().into()));
@@ -1011,14 +1021,14 @@ impl Settings {
                     .w(u(82.))
                     .max_w_full()
                     .p(u(7.))
-                    .rounded(u(if r_design.radius_scale == 0.0 { 0. } else { 10. * r_design.radius_scale }))
+                    .rounded(u(r_design.radii.ctrl))
                     .when(r_design.edge_style != design::EdgeStyle::SolidFill, |d| {
                         d.border_1().border_color(if selected && r_design.allows_colored_outer_ring {
                             theme::with_alpha(theme::accent(), (r_design.max_accent_border_alpha * 255.).round() as u8)
                         } else if selected {
                             theme::rim_strong()
                         } else {
-                            rgb(theme::line())
+                            ui::control_border_color(&r_design)
                         })
                     })
                     .bg(if selected { theme::wash_rgba(theme::accent()) } else { rgb(theme::bg()) })
@@ -1027,7 +1037,12 @@ impl Settings {
                     .items_center()
                     .gap(u(4.))
                     .cursor_pointer()
-                    .hover(|s| s.border_color(theme::rim_strong()))
+                    .when(r_design.edge_style != design::EdgeStyle::SolidFill, |d| {
+                        d.hover(|s| s.border_color(theme::rim_strong()))
+                    })
+                    .when(r_design.edge_style == design::EdgeStyle::SolidFill, |d| {
+                        d.hover(|s| s.bg(rgb(theme::hover())))
+                    })
                     .tooltip(move |_, cx| cx.new(|_| crate::Tip(glyph_tip.clone())).into())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.store.update(cx, |s, cx| {

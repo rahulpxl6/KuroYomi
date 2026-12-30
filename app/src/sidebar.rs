@@ -14,7 +14,12 @@ use gpui::{
 
 pub const WIDE: f32 = 232.;
 /// Under this logical viewport height the sources section would shrink below two rows.
-const SHORT: f32 = 620.;
+const SHORT: f32 = 740.;
+
+pub(crate) fn effective_collapsed(window: &Window, pref_collapsed: bool) -> bool {
+    let logical_vp_w = f32::from(titlebar::viewport(window).width) / zoom().max(0.5);
+    pref_collapsed || logical_vp_w < 860.
+}
 
 fn is_short_sidebar(vp_h_px: f32, zoom: f32) -> bool {
     vp_h_px < SHORT * zoom.max(0.01)
@@ -359,8 +364,7 @@ impl Root {
 
     pub(crate) fn sidebar(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pref_narrow = self.store.read(cx).prefs().sidebar_collapsed;
-        let logical_vp_w = f32::from(titlebar::viewport(window).width) / zoom().max(0.5);
-        let narrow = pref_narrow || logical_vp_w < 860.;
+        let narrow = effective_collapsed(window, pref_narrow);
         let in_screen = self.migrate.is_none();
         let sources = self.registry.read(cx).browsable(self.store.read(cx));
         let urls: Vec<Option<String>> = {
@@ -858,8 +862,8 @@ mod tests {
     #[test]
     fn short_sidebar_threshold_scales_with_zoom() {
         assert!(is_short_sidebar(600., 1.0));
-        assert!(!is_short_sidebar(620., 1.0));
-        assert!(is_short_sidebar(860., 1.5));
-        assert!(!is_short_sidebar(940., 1.5));
+        assert!(!is_short_sidebar(740., 1.0));
+        assert!(is_short_sidebar(940., 1.5));
+        assert!(!is_short_sidebar(1120., 1.5));
     }
 }

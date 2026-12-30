@@ -153,6 +153,7 @@ impl Root {
                 self._subs.push(cx.subscribe_in(&catalog, window, |this, _, ev: &catalog::BrowseSource, window, cx| {
                     this.open_source_view(&ev.0, false, window, cx);
                 }));
+                self._subs.push(cx.observe(&catalog, |_, _, cx| cx.notify()));
                 self.catalog = Some(catalog);
             }
             Tab::History if self.history.is_none() => {
@@ -301,22 +302,62 @@ impl Root {
         .detach();
     }
 
-    pub(super) fn bottom_right_flags(&self, cx: &App) -> (bool, bool, bool) {
-        let on_extensions = self.tab == Tab::Browse && self.browse_sub == BrowseSub::Extensions && !self.browse_in_source;
+    /// Single coordinator for all bottom-right transient overlays (`update::Banner`, `global-update-pill`,
+    /// `ext-update-banner`, `library-undo`, `app-toast`).
+    pub(super) fn bottom_overlay_layout(&self, cx: &App) -> BottomOverlays {
+        let hide_for_drawer = self.any_right_drawer_open(cx);
         let checking_app = self.checking(cx);
-        let app_banner = !checking_app && update::pending(self.store.read(cx)).is_some();
-        let lib_checking = !self.locked
+        let on_extensions = self.tab == Tab::Browse && self.browse_sub == BrowseSub::Extensions && !self.browse_in_source;
+        let bulk = self.bulk_dock_bottom_inset(cx);
+        let prefs = self.store.read(cx).prefs();
+
+        let show_app_banner = !self.locked && self.reader.is_none() && !hide_for_drawer && !checking_app && update::pending(self.store.read(cx)).is_some();
+        let show_lib_pill = !self.locked
             && self.reader.is_none()
+            && !hide_for_drawer
             && !matches!(self.tab, Tab::Library | Tab::Updates)
             && self.library.read(cx).checking().is_some();
-        let prefs = self.store.read(cx).prefs();
-        let ext_banner = if self.locked || self.reader.is_some() || on_extensions || prefs.ext_update_banner_off || checking_app {
-            false
-        } else {
-            let (ext_updates, sig) = self.registry.read(cx).visible_update_summary(self.store.read(cx));
-            ext_updates > 0 && !sig.is_empty() && sig != prefs.dismissed_ext_update
-        };
-        (app_banner, lib_checking, ext_banner)
+        let show_undo = !self.locked && self.reader.is_none() && !hide_for_drawer && !self.store.read(cx).library_undo().is_empty();
+        let show_ext_banner = !self.locked
+            && self.reader.is_none()
+            && !hide_for_drawer
+            && !on_extensions
+            && !prefs.ext_update_banner_off
+            && !checking_app
+            && {
+                let (ext_updates, sig) = self.registry.read(cx).visible_update_summary(self.store.read(cx));
+                ext_updates > 0 && !sig.is_empty() && sig != prefs.dismissed_ext_update
+            };
+
+        let mut y = 20. + bulk;
+        let app_banner_bottom = y + 4.;
+        if show_app_banner {
+            y += 52.;
+        }
+        let lib_pill_bottom = y;
+        if show_lib_pill {
+            y += 60.;
+        }
+        let undo_bottom = y + 4.;
+        if show_undo {
+            y += 58.;
+        }
+        let ext_banner_bottom = y + 4.;
+        if show_ext_banner {
+            y += 48.;
+        }
+        let toast_bottom = y;
+        BottomOverlays {
+            hide_for_drawer,
+            show_app_banner,
+            app_banner_bottom,
+            show_lib_pill,
+            lib_pill_bottom,
+            undo_bottom,
+            show_ext_banner,
+            ext_banner_bottom,
+            toast_bottom,
+        }
     }
 
     pub(super) fn any_right_drawer_open(&self, cx: &App) -> bool {
@@ -350,20 +391,8 @@ impl Root {
             return None;
         }
         let (note, is_err, seq) = self.toast.clone()?;
-        let (app_banner, lib_checking, ext_banner) = self.bottom_right_flags(cx);
-        let mut bottom_px = 20. + self.bulk_dock_bottom_inset(cx);
-        if !self.store.read(cx).library_undo().is_empty() {
-            bottom_px += 58.;
-        }
-        if app_banner {
-            bottom_px += 52.;
-        }
-        if lib_checking {
-            bottom_px += 60.;
-        }
-        if ext_banner {
-            bottom_px += 48.;
-        }
+        let layout = self.bottom_overlay_layout(cx);
+        let bottom_px = layout.toast_bottom;
         let tone = if is_err { ui::ToastTone::Error } else { ui::ToastTone::Neutral };
         let dismiss = ui::action_button_compact("app-toast-dismiss", "Dismiss", ui::ButtonTone::Secondary)
             .h(u(24.))

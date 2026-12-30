@@ -416,7 +416,9 @@ impl Root {
             ("Settings · Advanced", Go::SettingsPage(crate::settings::SettingsPage::Advanced), String::new()),
             ("Settings · About", Go::SettingsPage(crate::settings::SettingsPage::About), String::new()),
         ];
-        out.extend(pages.into_iter().filter(|(l, _, _)| hit(l)).map(|(l, go, hint)| Entry {
+        out.extend(pages.into_iter().filter(|(l, go, _)| {
+            hit(l) || (matches!(go, Go::Tab(Tab::Saved)) && hit("Saved"))
+        }).map(|(l, go, hint)| Entry {
             group: "PAGES",
             label: l.into(),
             subtitle: None,
@@ -517,6 +519,7 @@ impl Root {
             }
             Go::Tab(tab) => self.show(tab, window, cx),
             Go::BrowseSub(sub) => {
+                self.show(Tab::Browse, window, cx);
                 self.browse_in_source = false;
                 self.browse_sub = sub;
                 let idx = match sub {
@@ -526,7 +529,7 @@ impl Root {
                 };
                 self.browse_tabs.pick(idx);
                 self.sources_view.update(cx, |s, cx| s.set_migrate_mode(sub == BrowseSub::Migrate, cx));
-                self.show(Tab::Browse, window, cx);
+                cx.notify();
             }
             Go::SettingsPage(page) => {
                 self.show(Tab::Settings, window, cx);

@@ -514,7 +514,7 @@ impl GlobalSearch {
                                         .child("MERGED"),
                                 )
                             });
-                        ui::series_card_frame(SharedString::from(format!("g-{i}-{j}")), r)
+                        ui::series_card_frame(SharedString::from(format!("g-{}-{}", source.id, if meta.murl.is_empty() { j.to_string() } else { meta.murl.clone() })), r)
                             .w(u(CARD))
                             .flex_none()
                             .cursor_pointer()
@@ -556,10 +556,11 @@ impl GlobalSearch {
                             .into_any_element()
                     })
                     .collect();
-                let group = SharedString::from(format!("g-shelf-{i}"));
+                let card_count = cards.len();
+                let group = SharedString::from(format!("g-shelf-{}", source.id));
                 let arrow = |dir: i32| {
                     let left = dir < 0;
-                    let id = SharedString::from(format!("g-arrow-{i}-{dir}"));
+                    let id = SharedString::from(format!("g-arrow-{}-{dir}", source.id));
                     crate::library::shelf_arrow(id, if left { "‹" } else { "›" }, left, group.clone(), cx.listener(move |this, _, _, cx| {
                         this.page(i, dir, cx);
                         cx.stop_propagation();
@@ -574,7 +575,7 @@ impl GlobalSearch {
                     .group(group.clone())
                     .child(
                         div()
-                            .id(SharedString::from(format!("g-row-{i}")))
+                            .id(SharedString::from(format!("g-row-{}", source.id)))
                             .flex_1()
                             .min_w_0()
                             .flex()
@@ -601,13 +602,33 @@ impl GlobalSearch {
                     )
                     .child(back)
                     .child(on)
+                    .when(card_count >= 3, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .right_0()
+                                .h(u(cover_h))
+                                .w(u(34.))
+                                .bg(gpui::linear_gradient(
+                                    90.,
+                                    gpui::linear_color_stop(theme::with_alpha(theme::bg(), 0x00), 0.),
+                                    gpui::linear_color_stop(theme::with_alpha(theme::bg(), 0xE6), 1.),
+                                ))
+                                .flex()
+                                .items_center()
+                                .justify_end()
+                                .pr(u(4.))
+                                .child(crate::ui::chevron_icon(14., theme::muted(), crate::ui::ChevronDir::Right)),
+                        )
+                    })
                     .into_any_element()
             }
         };
         let see_all = matches!(&self.rows[i].1, Results::Found(l) if !l.is_empty()).then(|| {
             let (source_id, query) = (source.id.clone(), self.query.clone());
             div()
-                .id(SharedString::from(format!("g-all-{i}")))
+                .id(SharedString::from(format!("g-all-{}", source.id)))
                 .cursor_pointer()
                 .text_color(rgb(theme::accent_text()))
                 .hover(|s| s.text_color(rgb(theme::text())))
@@ -854,7 +875,7 @@ impl Render for GlobalSearch {
                     } else {
                         kind.label().to_string()
                     };
-                    crate::catalog::chip(("gs-type", ti), lbl, ct == kind).on_click(cx.listener(move |this, _, _, cx| {
+                    crate::catalog::chip(SharedString::from(format!("gs-type-{}", kind.label())), lbl, ct == kind).on_click(cx.listener(move |this, _, _, cx| {
                         this.content_type = kind;
                         this.scroll.set_offset(Default::default());
                         this.v_band.set((0, 0));
@@ -948,9 +969,9 @@ impl Render for GlobalSearch {
                         .flex_wrap()
                         .items_center()
                         .gap(u(6.))
-                        .children(recent.clone().into_iter().enumerate().map(|(ri, rq)| {
+                        .children(recent.clone().into_iter().map(|rq| {
                             let q_click = rq.clone();
-                            crate::catalog::chip(("g-recent", ri), rq, self.query == q_click).on_click(cx.listener(move |this, _, _, cx| this.search(q_click.clone(), cx)))
+                            crate::catalog::chip(SharedString::from(format!("g-recent-rq-{rq}")), rq, self.query == q_click).on_click(cx.listener(move |this, _, _, cx| this.search(q_click.clone(), cx)))
                         }))
                         .child(
                             ui::action_button_compact("g-recent-clear", "Clear recents", ui::ButtonTone::Ghost)
@@ -1001,7 +1022,7 @@ impl Render for GlobalSearch {
                                 .gap(u(6.))
                                 .children(recent.into_iter().map(|rq| {
                                     let q_click = rq.clone();
-                                    crate::catalog::chip(SharedString::from(format!("g-hero-recent-{rq}")), rq, false).on_click(cx.listener(move |this, _, _, cx| this.search(q_click.clone(), cx)))
+                                    crate::catalog::chip(SharedString::from(format!("g-hero-rq-{rq}")), rq, false).on_click(cx.listener(move |this, _, _, cx| this.search(q_click.clone(), cx)))
                                 })),
                         )
                         .into_any_element()

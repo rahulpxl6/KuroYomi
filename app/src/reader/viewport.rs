@@ -179,7 +179,7 @@ impl Reader {
                 let label: SharedString = if self.next_loading {
                     "Loading next chapter…".into()
                 } else if next.is_some() {
-                    "Load next chapter →".into()
+                    "Load next chapter".into()
                 } else {
                     "You're on the latest chapter".into()
                 };
@@ -204,7 +204,7 @@ impl Reader {
                     })
                     .when_some(self.next_failed.clone(), |d, err| {
                         let skip_to = next.filter(|_| self.next_empty).and_then(|i| self.adjacent(i, true, cx));
-                        d.child(div().text_size(crate::u(12.)).text_color(rgb(theme::accent_text())).child(err))
+                        d.child(div().text_size(crate::u(12.)).text_color(rgb(theme::danger_text())).child(err))
                             .child(
                                 div()
                                     .flex()
@@ -217,10 +217,17 @@ impl Reader {
                                         cx.notify();
                                     })))
                                     .when_some(skip_to, |d, target| {
-                                        d.child(pill("skip-next-chapter", "Skip chapter →", true).on_click(cx.listener(move |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.open_chapter(target, 0, cx);
-                                        })))
+                                        d.child(
+                                            pill("skip-next-chapter", "Skip chapter", true)
+                                                .flex()
+                                                .items_center()
+                                                .gap(crate::u(6.))
+                                                .child(crate::ui::chevron_icon(12., theme::on(theme::accent()), crate::ui::ChevronDir::Right))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.open_chapter(target, 0, cx);
+                                                })),
+                                        )
                                     }),
                             )
                     })
@@ -1016,7 +1023,7 @@ impl Render for Reader {
                     .gap(crate::u(7.))
                     .px(crate::u(10.))
                     .py(crate::u(5.))
-                    .rounded(crate::u(7.))
+                    .rounded(crate::u(crate::design::resolved().radii.btn))
                     .bg(rgb(theme::wash()))
                     .text_size(crate::u(12.))
                     .font_weight(gpui::FontWeight::MEDIUM)
@@ -1248,7 +1255,7 @@ impl Render for Reader {
                 .max_w(crate::u(320.))
                 .px_2()
                 .py_1()
-                .rounded(crate::u(4.))
+                .rounded(crate::u(crate::design::resolved().radii.badge))
                 .bg(rgb(theme::surface()))
                 .text_size(crate::u(12.))
                 .text_color(rgb(theme::accent_text()))
@@ -1600,7 +1607,7 @@ impl Reader {
                             d.child(
                                 div()
                                     .p(crate::u(8.))
-                                    .rounded(crate::u(8.))
+                                    .rounded(crate::u(crate::design::resolved().radii.ctrl))
                                     .bg(theme::with_alpha(theme::accent(), 0x22))
                                     .text_size(crate::u(11.5))
                                     .text_color(rgb(theme::accent_text()))
@@ -1616,10 +1623,10 @@ impl Reader {
                                     .max_h(crate::u(220.))
                                     .overflow_y_scroll()
                                     .p(crate::u(8.))
-                                    .rounded(crate::u(8.))
+                                    .rounded(crate::u(crate::design::resolved().radii.ctrl))
                                     .bg(rgb(theme::bg()))
                                     .text_size(crate::u(13.))
-                                    .text_color(rgb(if self.ocr_err.is_empty() { theme::text() } else { theme::accent_text() }))
+                                    .text_color(rgb(if self.ocr_err.is_empty() { theme::text() } else { theme::danger_text() }))
                                     .child(if self.ocr_loading {
                                         "Running Windows Media OCR…".to_string()
                                     } else {

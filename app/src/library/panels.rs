@@ -20,6 +20,7 @@ pub(super) struct Panels {
     predictions: Vec<(i64, usize)>,
     batch_scroll: gpui::ScrollHandle,
     migrate_src_scroll: gpui::ScrollHandle,
+    calendar_scroll: gpui::UniformListScrollHandle,
 }
 
 impl Panels {
@@ -457,12 +458,13 @@ impl Library {
         let drawer = crate::ui::drawer_shell_min("library-panel", if calendar { 820. } else { 460. }, calendar.then_some(680.))
             .p(u(22.)).gap(u(16.))
             .on_click(|_, _, cx| cx.stop_propagation())
-            .child(div().flex().items_center().justify_between()
-                .child(div().font_weight(FontWeight::SEMIBOLD).text_size(u(18.))
-                    .child(if calendar { "Upcoming" } else if batch { "Batch add" } else { "Migrate by source" }))
-                .child(crate::ui::action_button_compact("close-panel", "Close", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+            .child(crate::ui::modal_header(
+                if calendar { "Upcoming" } else if batch { "Batch add" } else { "Migrate by source" },
+                "close-panel",
+                cx.listener(|this, _, _, cx| {
                     this.close_errors(cx);
-                }))))
+                }),
+            ))
             .child(content);
         Some(div().id("library-overlay").absolute().inset_0().occlude().bg(theme::scrim(0x70))
             .flex().justify_end().on_click(cx.listener(|this, _, _, cx| { this.close_errors(cx); }))
@@ -471,6 +473,7 @@ impl Library {
 
     fn batch_add_panel(&self, cx: &mut Context<Self>) -> AnyElement {
         div()
+            .flex_1()
             .flex()
             .flex_col()
             .gap(u(12.))
@@ -610,9 +613,18 @@ impl Library {
             }))))
             .child(div().pt(u(8.)).text_size(u(12.)).text_color(rgb(theme::muted()))
                 .child("Next release estimates from recent upload intervals. Select a date to filter."));
-        let rows = div().flex_1().min_w_0().when(entries.is_empty(), |d| d.child("No predicted releases this month."))
-            .when(!entries.is_empty(), |d| d.child(gpui::uniform_list(("calendar-list", self.panels.day.map_or(0usize, |d| (d - start + 1).max(1) as usize)), entries.len(),
-                cx.processor(move |this, range: std::ops::Range<usize>, _, cx| range.map(|r| {
+        let rows = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .when(entries.is_empty(), |d| d.child("No predicted releases this month."))
+            .when(!entries.is_empty(), |d| {
+                d.child(
+                    gpui::uniform_list(
+                        ("calendar-list", self.panels.day.map_or(0usize, |d| (d - start + 1).max(1) as usize)),
+                        entries.len(),
+                        cx.processor(move |this, range: std::ops::Range<usize>, _, cx| range.map(|r| {
                     let (day, i) = entries[r];
                     let image = this.cover_of(i, cx);
                     let title = {
@@ -633,7 +645,7 @@ impl Library {
                         };
                         format!("{month} {} · {when} [{}]", day - start + 1, counts[&day])
                     };
-                    div().id(("release", i)).h(u(84.)).cursor_pointer().rounded(u(crate::design::resolved().radii.ctrl)).px(u(8.))
+                    div().id(("release", i)).h(u(84.)).cursor_pointer().rounded(u(crate::design::resolved().radii.ctrl)).px(u(8.)).pr(u(18.))
                         .hover(|d| d.bg(rgb(theme::hover())))
                         .child(div().h(u(22.)).text_size(u(12.)).text_color(rgb(theme::accent_text())).child(heading))
                         .child(div().flex().items_center().gap(u(10.)).child(art)
@@ -644,7 +656,13 @@ impl Library {
                             this.panels.close();
                             this.open(i, cx);
                         }))
-                }).collect::<Vec<_>>())).size_full()));
+                }).collect::<Vec<_>>()),
+                    )
+                    .track_scroll(&self.panels.calendar_scroll)
+                    .size_full(),
+                )
+                .child(crate::scrollbar("library-calendar", self.panels.calendar_scroll.clone()))
+            });
         div().flex().flex_1().min_h_0().gap(u(20.)).child(grid).child(rows).into_any_element()
     }
 
@@ -664,7 +682,7 @@ impl Library {
             let cb = if self.panels.by_count { b.2.len() } else { 0 };
             cb.cmp(&ca).then_with(|| crate::chapter_num::natural_cmp(&a.0, &b.0))
         });
-        div().flex().flex_col().gap(u(12.)).min_h_0().child(div().flex().gap(u(8.))
+        div().flex_1().flex().flex_col().gap(u(12.)).min_h_0().child(div().flex().gap(u(8.))
             .child(crate::ui::filter_chip_compact("missing", "Missing only", self.panels.missing).on_click(cx.listener(|this, _, _, cx| {
                 this.panels.missing = !this.panels.missing;
                 cx.notify();

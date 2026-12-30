@@ -1176,7 +1176,7 @@ impl Render for Feed {
                         .children(cat_names.into_iter().map(|cname| {
                             let on = self.filter_category.as_deref() == Some(cname.as_str());
                             let cname_c = cname.clone();
-                            let id = SharedString::from(format!("feed-scat-{cname}"));
+                            let id = SharedString::from(format!("feed-scat-item-{cname}"));
                             ui::scope_tab(id, format!("#{cname}"), None, on).on_click(cx.listener(move |this, _, _, cx| {
                                 this.filter_source = None;
                                 this.filter_category = if on { None } else { Some(cname_c.clone()) };
@@ -1185,7 +1185,7 @@ impl Render for Feed {
                         }))
                         .children(source_chips.into_iter().map(|(sid, sname)| {
                             let on = self.filter_source.as_deref() == Some(sid.as_str());
-                            let id = SharedString::from(format!("feed-src-{sid}"));
+                            let id = SharedString::from(format!("feed-src-item-{sid}"));
                             ui::scope_tab(id, sname, None, on).on_click(cx.listener(move |this, _, _, cx| {
                                 this.filter_source = if on { None } else { Some(sid.clone()) };
                                 cx.notify();
