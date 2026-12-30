@@ -1214,7 +1214,15 @@ impl TextInput {
                 cx.notify();
                 return;
             }
-            _ => return,
+            _ => {
+                // Never call stop_propagation() on printable keys (including space): Windows GPUI skips
+                // TranslateMessage/WM_CHAR when keydown returns handled. Parent views guard single-key
+                // shortcuts via input focus checks; only single-line up/down arrows are consumed here.
+                if should_stop_input_key_propagation(k.key.as_str(), cmd, k.modifiers.alt, k.modifiers.platform) {
+                    cx.stop_propagation();
+                }
+                return;
+            }
         }
         if edited && let Some(snap) = before {
             self.push_undo_snapshot(snap);
@@ -1232,6 +1240,10 @@ impl TextInput {
         cx.stop_propagation();
         cx.notify();
     }
+}
+
+fn should_stop_input_key_propagation(key: &str, cmd: bool, alt: bool, platform: bool) -> bool {
+    !cmd && !alt && !platform && matches!(key, "up" | "down")
 }
 
 impl EntityInputHandler for TextInput {
@@ -2380,5 +2392,17 @@ mod tests {
         assert_eq!(st.buf().marked_text_range(), None);
         assert!(st.buf().replace_text_in_range(None, "y"));
         assert_eq!(st.text, "xy");
+    }
+
+    #[test]
+    fn input_key_propagation_keeps_wm_char_alive_while_stopping_arrows() {
+        for key in ["up", "down"] {
+            assert!(should_stop_input_key_propagation(key, false, false, false), "{key} must stay inside input");
+        }
+        for key in ["v", "o", "b", "f", "a", "space", "-", "0", "escape", "tab", "f11"] {
+            assert!(!should_stop_input_key_propagation(key, false, false, false), "{key} must propagate for WM_CHAR/parent guards");
+        }
+        assert!(!should_stop_input_key_propagation("up", true, false, false));
+        assert!(!should_stop_input_key_propagation("down", false, true, false));
     }
 }

@@ -284,7 +284,7 @@ impl Root {
         .detach();
     }
 
-    pub(super) fn show_toast(&mut self, msg: String, is_error: bool, cx: &mut Context<Self>) {
+    pub(crate) fn show_toast(&mut self, msg: String, is_error: bool, cx: &mut Context<Self>) {
         self.toast_seq = self.toast_seq.wrapping_add(1);
         let seq = self.toast_seq;
         self.toast = Some((msg, is_error, seq));

@@ -6,7 +6,7 @@ use crate::{theme, u, ui};
 use futures::channel::oneshot;
 use gpui::{
     App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Render, Size,
-    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, WindowHandle, div, px, rgb,
+    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, WindowHandle, div, prelude::FluentBuilder, px, rgb,
 };
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -61,13 +61,21 @@ fn registrable_domain(host: &str) -> String {
     if labels.len() <= 2 {
         return labels.join(".");
     }
+    const MULTI_SUFFIX_3: &[&str] = &["s3.amazonaws.com"];
+    if labels.len() >= 4 {
+        let tail3 = format!("{}.{}.{}", labels[labels.len() - 3], labels[labels.len() - 2], labels[labels.len() - 1]);
+        if MULTI_SUFFIX_3.contains(&tail3.as_str()) {
+            return labels[labels.len() - 4..].join(".");
+        }
+    }
     let tail2 = format!("{}.{}", labels[labels.len() - 2], labels[labels.len() - 1]);
     const MULTI_TLD: &[&str] = &[
-        "co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "net.au", "org.au",
-        "co.jp", "ne.jp", "or.jp", "com.br", "com.mx", "co.kr", "co.in",
-        "com.tw", "com.hk", "co.nz", "co.za", "co.id", "com.sg", "com.ar",
-        "com.tr", "com.vn", "co.th", "com.ph", "com.my", "com.pe", "com.co",
-        "pages.dev", "github.io", "workers.dev", "netlify.app", "vercel.app",
+        "co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "net.au", "org.au", "gov.au", "edu.au",
+        "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp", "lg.jp", "ed.jp",
+        "com.br", "com.mx", "co.kr", "co.in", "com.tw", "com.hk", "co.nz", "co.za",
+        "co.id", "com.sg", "com.ar", "com.tr", "com.vn", "co.th", "com.ph", "com.my",
+        "com.pe", "com.co", "com.ua", "org.ua", "net.ua", "com.pl", "net.pl", "org.pl",
+        "eu.org", "pages.dev", "github.io", "workers.dev", "netlify.app", "vercel.app",
         "blogspot.com", "wordpress.com",
     ];
     if MULTI_TLD.contains(&tail2.as_str()) && labels.len() >= 3 {
@@ -75,6 +83,46 @@ fn registrable_domain(host: &str) -> String {
     } else {
         tail2
     }
+}
+
+fn is_tracker_or_ad_base(base: &str) -> bool {
+    matches!(
+        base,
+        "cloudflare.com"
+            | "challenges.cloudflare.com"
+            | "doubleclick.net"
+            | "googlesyndication.com"
+            | "google-analytics.com"
+            | "googletagmanager.com"
+            | "googleadservices.com"
+            | "facebook.net"
+            | "scorecardresearch.com"
+            | "taboola.com"
+            | "outbrain.com"
+            | "criteo.com"
+            | "adnxs.com"
+    )
+}
+
+fn is_sso_redirect_url(url: &str, host: &str) -> bool {
+    let sub_match = ["login.", "auth.", "sso.", "oauth.", "accounts.", "id.", "signin."]
+        .iter()
+        .any(|p| host.starts_with(p));
+    if sub_match {
+        return true;
+    }
+    let path = url
+        .split_once("://")
+        .map_or(url, |(_, r)| r)
+        .split_once('/')
+        .map_or("", |(_, p)| p)
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    ["oauth", "auth", "login", "sso", "signin", "callback"]
+        .iter()
+        .any(|seg| path.split('/').any(|s| s == *seg))
 }
 
 fn url_scheme_and_host(url: &str) -> Option<(String, String)> {
@@ -102,14 +150,17 @@ fn url_scheme_and_host(url: &str) -> Option<(String, String)> {
 fn filter_site_cookies(cookies: &[wry::cookie::Cookie<'static>], target_url: &str, visited_urls: &[String]) -> Vec<(String, Vec<String>)> {
     let mut allowed_bases: HashSet<String> = HashSet::new();
     let mut default_scheme = "https".to_string();
+    let mut target_base = String::new();
     if let Some((scheme, host)) = url_scheme_and_host(target_url) {
         default_scheme = scheme;
-        allowed_bases.insert(registrable_domain(&host));
+        target_base = registrable_domain(&host);
+        allowed_bases.insert(target_base.clone());
     }
+    // Only allow visited redirect bases when they are first-party or look like an SSO/auth hop (never ads/trackers).
     for u in visited_urls {
         if let Some((_, host)) = url_scheme_and_host(u) {
             let base = registrable_domain(&host);
-            if base != "cloudflare.com" && base != "challenges.cloudflare.com" {
+            if !is_tracker_or_ad_base(&base) && (base == target_base || is_sso_redirect_url(u, &host)) {
                 allowed_bases.insert(base);
             }
         }
@@ -146,10 +197,14 @@ fn filter_site_cookies(cookies: &[wry::cookie::Cookie<'static>], target_url: &st
 }
 
 const PAGE_STATE_JS: &str = r#"(() => {
-  const challenge = /just a moment|attention required|un instant|checking your browser/i.test(document.title || '')
-    || !!document.querySelector('#challenge-form, #challenge-running, #challenge-stage, #cf-challenge-running, #cf-please-wait, .cf-browser-verification, [name="cf-turnstile-response"]');
+  const title = (document.title || '').toLowerCase();
+  const text = (document.body?.innerText || '').trim();
+  const textLow = text.slice(0, 1200).toLowerCase();
+  const challenge = /just a moment|attention required|un instant|checking your browser|ddos-guard|access denied|verifying you are human|please verify|error 10(15|20)|sucuri website firewall|incapsula incident/.test(title)
+    || /checking your browser before accessing|verify you are human|enable javascript and cookies to continue|ddos protection by|ray id:|error code 1020|error code 1015/.test(textLow)
+    || !!document.querySelector('#challenge-form, #challenge-running, #challenge-stage, #cf-challenge-running, #cf-please-wait, #cf-error-details, .cf-browser-verification, [name="cf-turnstile-response"], .g-recaptcha, .h-captcha, #ddos-guard, [data-sitekey]');
   if (challenge) return 'challenge';
-  if (document.readyState === 'complete' && !!document.body && document.body.innerText.trim().length > 0) return 'passed';
+  if (document.readyState === 'complete' && text.length > 0) return 'passed';
   return 'loading';
 })()"#;
 
@@ -200,6 +255,11 @@ pub struct Check {
     crop: Option<crate::webviews::native::Crop>,
     webview: Rc<wry::WebView>,
     extension: bool,
+    sign_in: bool,
+    incognito: bool,
+    muted: bool,
+    url: String,
+    load_error: Option<String>,
     title: &'static str,
     shown: bool,
     waiting: bool,
@@ -225,7 +285,9 @@ pub struct Check {
 
 impl Drop for Check {
     fn drop(&mut self) {
-        if let Some((ref target_url, ref last_arc, ref visited_arc)) = self.sign_in_snapshot {
+        if !self.incognito
+            && let Some((ref target_url, ref last_arc, ref visited_arc)) = self.sign_in_snapshot
+        {
             let visited = visited_arc.lock().unwrap_or_else(|e| e.into_inner()).clone();
             let snap = collect_scoped_cookies(&self.webview, target_url, &visited);
             if !snap.is_empty() {
@@ -332,8 +394,31 @@ fn open(
         return;
     };
     let _ = main.update(cx, |root, window, cx| {
+        if !matches!(mode, Mode::Extension) && !crate::webviews::is_allowed_webview_url(&url) {
+            tracing::warn!(target: "challenge", "blocked disallowed url scheme for verification");
+            match mode {
+                Mode::Check(tx) => {
+                    let _ = tx.send(Err("Only HTTP and HTTPS site URLs can be opened.".into()));
+                }
+                Mode::SignIn(_done) => {
+                    root.show_toast("Couldn't open site: only HTTP/HTTPS links are allowed.".into(), true, cx);
+                }
+                Mode::Extension => {}
+            }
+            return;
+        }
+        let incognito = root.store.read(cx).prefs().incognito;
+        if incognito && matches!(mode, Mode::Check(_)) {
+            if let Mode::Check(tx) = mode {
+                let _ = tx.send(Err("Verification cookies aren't saved in Incognito mode. Turn off Incognito to verify this site.".into()));
+            }
+            return;
+        }
         let built = crate::webviews::with_context(|context| {
-            let mut builder = crate::webviews::builder(context).with_url(&url).with_bounds(rect(crate::titlebar::viewport(window)));
+            let mut builder = crate::webviews::harden_builder(crate::webviews::builder(context))
+                .with_incognito(incognito)
+                .with_url(&url)
+                .with_bounds(rect(crate::titlebar::viewport(window)));
             if !user_agent.is_empty() {
                 builder = builder.with_user_agent(&user_agent);
             }
@@ -353,7 +438,7 @@ fn open(
                         let _ = tx.send(Err(format!("System WebView is unavailable: {e}")));
                     }
                     Mode::SignIn(_done) => {
-                        // Drop `done` without sending so callers don't reload after open failure.
+                        root.show_toast(format!("Couldn't open sign-in window: {e}"), true, cx);
                     }
                     Mode::Extension => {}
                 }
@@ -362,7 +447,12 @@ fn open(
         };
         let root_weak = cx.weak_entity();
         let store = root.store.clone();
-        let check = cx.new(|cx| Check::new(Rc::new(webview), host, url, user_agent, title, mode, root_weak, store, locks, window, cx));
+        let err_slot: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let err_cb = err_slot.clone();
+        crate::webviews::native::attach_error_handlers(&webview, move |msg, _fatal| {
+            *err_cb.lock().unwrap_or_else(|e| e.into_inner()) = Some(msg);
+        });
+        let check = cx.new(|cx| Check::new(Rc::new(webview), host, url, user_agent, title, mode, incognito, err_slot, root_weak, store, locks, window, cx));
         root.check_sub = Some(cx.observe(&check, |_, _, cx| cx.notify()));
         root.check = Some(check);
         cx.notify();
@@ -371,15 +461,16 @@ fn open(
 
 /// Shows the extension view that wants a tap, or takes it down.
 #[cfg(not(target_os = "linux"))]
-pub fn sync_extension(cx: &mut App, shown: Option<(i64, Rc<wry::WebView>, Arc<Host>)>) {
+pub fn sync_extension(cx: &mut App, shown: Option<(i64, Rc<wry::WebView>, Arc<Host>, bool)>) {
     let Some(main) = main_window(cx) else { return };
     let _ = main.update(cx, |root, window, cx| {
         if root.ext_check.as_ref().map(|c| c.0) == shown.as_ref().map(|s| s.0) {
             return;
         }
-        root.ext_check = shown.map(|(id, webview, host)| {
+        root.ext_check = shown.map(|(id, webview, host, incog)| {
             let (root_weak, store) = (cx.weak_entity(), root.store.clone());
-            let check = cx.new(|cx| Check::new(webview, host, String::new(), String::new(), "Verify to continue", Mode::Extension, root_weak, store, Vec::new(), window, cx));
+            let err_slot = Arc::new(Mutex::new(None));
+            let check = cx.new(|cx| Check::new(webview, host, String::new(), String::new(), "Verify to continue", Mode::Extension, incog, err_slot, root_weak, store, Vec::new(), window, cx));
             let sub = cx.observe(&check, |_, _, cx| cx.notify());
             (id, check, sub)
         });
@@ -400,6 +491,8 @@ impl Check {
         user_agent: String,
         title: &'static str,
         mode: Mode,
+        incognito: bool,
+        err_slot: Arc<Mutex<Option<String>>>,
         root: WeakEntity<crate::Root>,
         store: Entity<Store>,
         locks: Vec<async_lock::MutexGuardArc<()>>,
@@ -428,7 +521,8 @@ impl Check {
 
         let visited_shared = Arc::new(Mutex::new(vec![url.clone()]));
         let last_shared = Arc::new(Mutex::new(Vec::<wry::cookie::Cookie<'static>>::new()));
-        let sign_in_snapshot = sign_in.then(|| (url.clone(), last_shared.clone(), visited_shared.clone()));
+        let sign_in_snapshot = (sign_in && !incognito).then(|| (url.clone(), last_shared.clone(), visited_shared.clone()));
+        let check_url = url.clone();
 
         // An extension watches its own page, so there are no cookies to wait for.
         let visited_task = visited_shared.clone();
@@ -501,6 +595,15 @@ impl Check {
                     }
                     return;
                 }
+                if let Some(err) = err_slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                    let _ = this.update(cx, |this: &mut Check, cx| {
+                        this.load_error = Some(err);
+                        if !this.solved {
+                            this.shown = true;
+                        }
+                        cx.notify();
+                    });
+                }
                 // Clone the Rc out of Check so cookies_for_url runs without holding a GPUI Entity borrow.
                 let Ok((wv_rc, current_url)) = this.update(cx, |this: &mut Check, _| {
                     (this.webview.clone(), this.webview.url().ok())
@@ -508,7 +611,7 @@ impl Check {
                     break;
                 };
                 if let Some(cur) = current_url
-                    && cur.starts_with("http")
+                    && crate::webviews::url_has_http_scheme(&cur)
                 {
                     let mut v = visited_task.lock().unwrap_or_else(|e| e.into_inner());
                     if !v.iter().any(|u| u == &cur) && v.len() < 16 {
@@ -517,24 +620,26 @@ impl Check {
                 }
                 let visited_urls = visited_task.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 if sign_in {
-                    sign_in_tick = sign_in_tick.wrapping_add(1);
-                    if sign_in_tick == 1 || sign_in_tick.is_multiple_of(3) {
-                        let snap = collect_scoped_cookies(&wv_rc, &url, &visited_urls);
-                        *last_task.lock().unwrap_or_else(|e| e.into_inner()) = snap;
-                    }
-                    if agent.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
-                        let agent_cb = agent.clone();
-                        crate::webviews::read_page(&wv_rc, "navigator.userAgent", move |r| {
-                            if let Ok(ua) = serde_json::from_str::<String>(&r)
-                                && !ua.is_empty()
-                            {
-                                *agent_cb.lock().unwrap_or_else(|e| e.into_inner()) = ua;
-                            }
-                        });
+                    if !incognito {
+                        sign_in_tick = sign_in_tick.wrapping_add(1);
+                        if sign_in_tick == 1 || sign_in_tick.is_multiple_of(3) {
+                            let snap = collect_scoped_cookies(&wv_rc, &url, &visited_urls);
+                            *last_task.lock().unwrap_or_else(|e| e.into_inner()) = snap;
+                        }
+                        if agent.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+                            let agent_cb = agent.clone();
+                            crate::webviews::read_page(&wv_rc, "navigator.userAgent", move |r| {
+                                if let Ok(ua) = serde_json::from_str::<String>(&r)
+                                    && !ua.is_empty()
+                                {
+                                    *agent_cb.lock().unwrap_or_else(|e| e.into_inner()) = ua;
+                                }
+                            });
+                        }
                     }
                     continue;
                 }
-                let all_cookies = collect_scoped_cookies(&wv_rc, &url, &visited_urls);
+                let all_cookies = collect_scoped_cookies(&wv_rc, &url, &[]);
                 let url_cookies = all_cookies
                     .iter()
                     .filter(|c| {
@@ -604,7 +709,8 @@ impl Check {
                 if passed_agent.is_empty() {
                     continue;
                 }
-                let groups = filter_site_cookies(&all_cookies, &url, &visited_urls);
+                // Automated challenges only export cookies for the target site itself (no ad/tracker redirects).
+                let groups = filter_site_cookies(&all_cookies, &url, &[]);
                 let mut ok = true;
                 for (cookie_url, header_values) in groups {
                     if host.set_cookies(&cookie_url, header_values).await.is_err() {
@@ -623,15 +729,17 @@ impl Check {
             if let Some(tx) = tx.take() {
                 let _ = tx.send(Err("Verification was cancelled".into()));
             }
-            // Closing the panel ends a sign-in, so hand over its final snapshot (including Check::drop capture).
-            let final_cookies = last_task.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            let final_visited = visited_task.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            for (cookie_url, header_values) in filter_site_cookies(&final_cookies, &url, &final_visited) {
-                let _ = host.set_cookies(&cookie_url, header_values).await;
-            }
-            let signed_in_agent = agent.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            if !signed_in_agent.is_empty() {
-                let _ = host.call("setUserAgent", serde_json::json!({ "url": url, "userAgent": signed_in_agent })).await;
+            // Closing the panel ends a sign-in, so hand over its final snapshot (never in Incognito).
+            if !incognito {
+                let final_cookies = last_task.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let final_visited = visited_task.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                for (cookie_url, header_values) in filter_site_cookies(&final_cookies, &url, &final_visited) {
+                    let _ = host.set_cookies(&cookie_url, header_values).await;
+                }
+                let signed_in_agent = agent.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                if !signed_in_agent.is_empty() {
+                    let _ = host.call("setUserAgent", serde_json::json!({ "url": url, "userAgent": signed_in_agent })).await;
+                }
             }
             if let Some(done) = signed_in {
                 let _ = done.send(());
@@ -649,6 +757,11 @@ impl Check {
         Check {
             webview,
             extension,
+            sign_in,
+            incognito,
+            muted: true,
+            url: check_url,
+            load_error: None,
             title,
             shown: sign_in,
             waiting: false,
@@ -838,7 +951,9 @@ impl Render for Check {
             let closed = self.closed.clone();
             crate::webviews::native::present(&self.webview, self.title, move || closed.store(true, Ordering::Relaxed));
         }
-        let page = (w, h - head);
+        let err_msg = self.load_error.clone();
+        let err_h = if err_msg.is_some() { f32::from(u(40.)) } else { 0. };
+        let page = (w, (h - head - err_h).max(1.));
         let cropped = self.cropped();
         if self.shown && !self.solved {
             match cropped {
@@ -847,23 +962,56 @@ impl Render for Check {
                     let box_x = left + (f32::from(view.width) - aw) / 2.;
                     let box_y = top + (f32::from(view.height) - ah) / 2.;
                     self.place([box_x.round(), box_y.round(), aw, ah], (ax, ay), page);
-                    // Only a dim behind it, and a click there closes it.
+                    let tip_top = (box_y - top - f32::from(u(54.))).max(f32::from(u(16.)));
+                    let card_w = aw.max(f32::from(u(280.))).min((f32::from(view.width) - f32::from(u(32.))).max(f32::from(u(200.))));
+                    let tip_left = ((f32::from(view.width) - card_w) / 2.).max(f32::from(u(16.)));
+                    // Dim behind the cropped widget with compact guidance and Close button.
                     let outside = div()
                         .id("check-outside")
                         .occlude()
                         .absolute()
                         .inset_0()
                         .bg(theme::scrim(0xCC))
-                        .on_click(cx.listener(|this, _, _, cx| this.close(cx)));
+                        .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
+                        .child(
+                            crate::ui::apply_overlay_rim_stateful(
+                                div()
+                                    .id("check-crop-bar")
+                                    .absolute()
+                                    .left(px(tip_left))
+                                    .top(px(tip_top))
+                                    .w(px(card_w))
+                                    .px(u(12.))
+                                    .py(u(8.))
+                                    .rounded(u(crate::design::resolved().radii.card))
+                                    .bg(rgb(theme::surface()))
+                                    .flex()
+                                    .items_center()
+                                    .gap(u(10.))
+                                    .on_click(|_, _, cx| cx.stop_propagation()),
+                                &crate::design::resolved(),
+                            )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(u(1.))
+                                        .child(div().text_size(u(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).truncate().child(self.title))
+                                        .child(div().text_size(u(11.)).text_color(rgb(theme::muted())).truncate().child("Click the checkbox · Esc or click outside to close")),
+                                )
+                                .child(ui::action_button_compact("check-crop-close", "Close", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.close(cx)))),
+                        );
                     #[cfg(target_os = "linux")]
                     let outside = outside.child(self.drawn_widget((box_x.round(), box_y.round()), (left, top), [ax, ay, aw, ah], cx));
                     return outside.into_any_element();
                 }
-                None => self.place([left + x, top + y + head, w, h - head], (0., 0.), page),
+                None => self.place([left + x, top + y + head + err_h, w, (h - head - err_h).max(1.)], (0., 0.), page),
             }
         } else {
             // Off to the side at full size so the page lays out normally.
-            self.place([-10000., 0., w, h - head], (0., 0.), page);
+            self.place([-10000., 0., w, (h - head - err_h).max(1.)], (0., 0.), page);
             if !self.waiting || self.solved {
                 return div().into_any_element();
             }
@@ -895,6 +1043,9 @@ impl Render for Check {
                 })))
                 .into_any_element();
         }
+        let muted_now = self.muted;
+        let show_mute = self.sign_in;
+        let show_incog = self.incognito;
         div()
             .id("check-scrim")
             .occlude()
@@ -904,9 +1055,11 @@ impl Render for Check {
             .flex()
             .items_center()
             .justify_center()
+            .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
             .child(
                 crate::ui::apply_overlay_rim_stateful(
                     div()
+                        .id("check-card")
                         .w(px(w))
                         .h(px(h))
                         .flex()
@@ -914,7 +1067,8 @@ impl Render for Check {
                         .bg(rgb(theme::surface()))
                         .rounded(u(crate::design::resolved().radii.card))
                         .shadow_lg()
-                        .overflow_hidden(),
+                        .overflow_hidden()
+                        .on_click(|_, _, cx| cx.stop_propagation()),
                     &crate::design::resolved(),
                 )
                     .child(
@@ -924,11 +1078,48 @@ impl Render for Check {
                             .px(u(20.))
                             .flex()
                             .items_center()
+                            .gap(u(8.))
                             .border_b_1()
                             .border_color(rgb(theme::rule()))
                             .child(div().flex_1().min_w_0().truncate().text_size(u(16.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).child(self.title))
+                            .when(show_incog, |d| d.child(ui::status_pill("Incognito · session only", ui::StatusTone::Neutral)))
+                            .when(show_mute, |d| {
+                                d.child(ui::action_button_compact(
+                                    "check-mute",
+                                    if muted_now { "Unmute" } else { "Mute" },
+                                    ui::ButtonTone::Secondary,
+                                ).on_click(cx.listener(|this, _, _, cx| {
+                                    this.muted = !this.muted;
+                                    crate::webviews::native::set_muted(&this.webview, this.muted);
+                                    cx.notify();
+                                })))
+                            })
                             .child(ui::action_button_compact("check-close", "Close", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.close(cx)))),
-                    ),
+                    )
+                    .when_some(err_msg, |d, msg| {
+                        d.child(
+                            div()
+                                .h(px(err_h))
+                                .flex_none()
+                                .px(u(20.))
+                                .bg(rgb(theme::danger_wash()))
+                                .border_b_1()
+                                .border_color(theme::with_alpha(theme::danger(), 0x55))
+                                .flex()
+                                .items_center()
+                                .gap(u(10.))
+                                .child(div().flex_1().min_w_0().truncate().text_size(u(12.5)).text_color(rgb(theme::danger_text())).child(msg))
+                                .when(!self.url.is_empty(), |r| {
+                                    r.child(ui::action_button_compact("check-retry", "Retry", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                                        if crate::webviews::is_allowed_webview_url(&this.url) {
+                                            this.load_error = None;
+                                            let _ = this.webview.load_url(&this.url);
+                                            cx.notify();
+                                        }
+                                    })))
+                                }),
+                        )
+                    }),
             )
             .into_any_element()
     }
@@ -942,12 +1133,16 @@ fn bounds(x: f32, y: f32, w: f32, h: f32) -> wry::Rect {
 }
 
 fn collect_scoped_cookies(wv: &wry::WebView, target_url: &str, visited_urls: &[String]) -> Vec<wry::cookie::Cookie<'static>> {
+    let target_base = url_scheme_and_host(target_url).map(|(_, h)| registrable_domain(&h)).unwrap_or_default();
     let mut query_urls: Vec<(String, String)> = Vec::new();
     let mut seen_urls: HashSet<String> = HashSet::new();
-    let mut add_url_and_base = |u: &str| {
+    let mut add_url_and_base = |u: &str, is_target: bool| {
         if let Some((scheme, host)) = url_scheme_and_host(u) {
             let base = registrable_domain(&host);
-            if base == "cloudflare.com" {
+            if is_tracker_or_ad_base(&base) {
+                return;
+            }
+            if !is_target && base != target_base && !is_sso_redirect_url(u, &host) {
                 return;
             }
             let h_fmt = if host.contains(':') && !host.starts_with('[') { format!("[{host}]") } else { host.clone() };
@@ -967,9 +1162,9 @@ fn collect_scoped_cookies(wv: &wry::WebView, target_url: &str, visited_urls: &[S
             }
         }
     };
-    add_url_and_base(target_url);
+    add_url_and_base(target_url, true);
     for u in visited_urls {
-        add_url_and_base(u);
+        add_url_and_base(u, false);
     }
     let mut seen: HashSet<(String, String, String)> = HashSet::new();
     let mut out = Vec::new();
@@ -1032,5 +1227,29 @@ mod tests {
         assert!(urls.contains(&"https://login.partner.org/"));
         assert!(!urls.contains(&"https://evil.co.uk/"));
         assert!(!urls.contains(&"https://cloudflare.com/"));
+    }
+
+    #[test]
+    fn registrable_domain_covers_extended_multi_tlds_and_s3() {
+        assert_eq!(registrable_domain("sub.example.com.ua"), "example.com.ua");
+        assert_eq!(registrable_domain("cdn.site.com.pl"), "site.com.pl");
+        assert_eq!(registrable_domain("lib.u-tokyo.ac.jp"), "u-tokyo.ac.jp");
+        assert_eq!(registrable_domain("portal.example.gov.au"), "example.gov.au");
+        assert_eq!(registrable_domain("reader.demo.eu.org"), "demo.eu.org");
+        assert_eq!(registrable_domain("bucket.s3.amazonaws.com"), "bucket.s3.amazonaws.com");
+    }
+
+    #[test]
+    fn site_cookie_filter_blocks_non_sso_and_tracker_redirects() {
+        let c_ad = wry::cookie::Cookie::build(("uid", "1")).domain("doubleclick.net").path("/").secure(true).build();
+        let c_random = wry::cookie::Cookie::build(("ad", "2")).domain("tracker.randomads.xyz").path("/").secure(true).build();
+        let c_target = wry::cookie::Cookie::build(("cf_clearance", "ok")).domain("example.com").path("/").secure(true).build();
+        let visited = vec![
+            "https://ads.doubleclick.net/pixel".into(),
+            "https://tracker.randomads.xyz/redir".into(),
+        ];
+        let groups = filter_site_cookies(&[c_ad, c_random, c_target], "https://example.com/ch1", &visited);
+        let urls: Vec<&str> = groups.iter().map(|(u, _)| u.as_str()).collect();
+        assert_eq!(urls, vec!["https://example.com/"]);
     }
 }

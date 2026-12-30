@@ -17,7 +17,50 @@ use std::sync::{Arc, LazyLock, OnceLock};
 
 static CLEARING_COOKIES: AtomicBool = AtomicBool::new(false);
 static COOKIE_EPOCH: AtomicU64 = AtomicU64::new(0);
+static INCOGNITO: AtomicBool = AtomicBool::new(false);
 static CREATE_LOCK: LazyLock<Arc<async_lock::Mutex<()>>> = LazyLock::new(|| Arc::new(async_lock::Mutex::new(())));
+
+/// Mirrors app Incognito mode so newly created WebViews use ephemeral storage and never sync cookies to the host.
+pub fn set_incognito(on: bool) {
+    INCOGNITO.store(on, Ordering::Release);
+}
+
+pub fn is_incognito() -> bool {
+    INCOGNITO.load(Ordering::Acquire)
+}
+
+/// Returns `true` only for `http://` and `https://` URLs with a non-empty authority/tail.
+pub(crate) fn url_has_http_scheme(url: &str) -> bool {
+    let Some((scheme, rest)) = url.trim().split_once("://") else { return false };
+    let s = scheme.to_ascii_lowercase();
+    (s == "http" || s == "https") && !rest.trim().is_empty()
+}
+
+/// Scheme allowlist for WebView top-level loads and navigations (`http://`, `https://`, and `about:blank`).
+pub(crate) fn is_allowed_webview_url(url: &str) -> bool {
+    let u = url.trim();
+    u.eq_ignore_ascii_case("about:blank") || url_has_http_scheme(u)
+}
+
+/// Attaches navigation allowlist, download blocking, and popup blocking handlers to every WebView.
+pub(crate) fn harden_builder<'a>(builder: wry::WebViewBuilder<'a>) -> wry::WebViewBuilder<'a> {
+    builder
+        .with_navigation_handler(|url| {
+            let allow = is_allowed_webview_url(&url);
+            if !allow {
+                tracing::warn!(target: "webviews", "blocked disallowed webview navigation: {}", truncate(&url, 120));
+            }
+            allow
+        })
+        .with_download_started_handler(|url, _path| {
+            tracing::warn!(target: "webviews", "blocked webview download: {}", truncate(&url, 120));
+            false
+        })
+        .with_new_window_req_handler(|url, _features| {
+            tracing::warn!(target: "webviews", "blocked webview popup: {}", truncate(&url, 120));
+            wry::NewWindowResponse::Deny
+        })
+}
 
 /// Serializes WebView construction so Windows `wait_with_pump` never re-enters `WEB_CONTEXT.borrow_mut()`.
 pub fn create_lock() -> Arc<async_lock::Mutex<()>> {
@@ -288,7 +331,10 @@ fn run_post_cookie_op_unlocked(op: PostCookieOp) -> Option<PostCookieResult> {
 
 fn apply_post_cookie_op(host: &mut WebViewHost, res: Option<PostCookieResult>) {
     let Some(PostCookieResult { view, epoch, snap, seed, send_closed }) = res else { return };
-    if COOKIE_EPOCH.load(Ordering::Acquire) == epoch && !CLEARING_COOKIES.load(Ordering::Acquire) {
+    if !host.incognito_views.contains(&view)
+        && COOKIE_EPOCH.load(Ordering::Acquire) == epoch
+        && !CLEARING_COOKIES.load(Ordering::Acquire)
+    {
         for c in seed {
             let (key, val) = cookie_key_of(&c, "");
             host.known_cookies.insert(key, val);
@@ -321,6 +367,8 @@ thread_local! {
 pub struct WebViewHost {
     host: Arc<Host>,
     views: HashMap<i64, Rc<wry::WebView>>,
+    /// Views created while Incognito mode was on: never seeded from host cookies and never synced back.
+    incognito_views: std::collections::HashSet<i64>,
     /// The view shown to the user (a captcha to tap), if any. The window is only visible then.
     presented: Option<i64>,
     /// Cookies the views already had or have handed to the host (bounded LRU to stop echo loops).
@@ -618,12 +666,16 @@ impl WebViewHost {
                 } else if wake_rx.next().await.is_none() {
                     break;
                 }
-                if CLEARING_COOKIES.load(Ordering::Acquire) {
+                if CLEARING_COOKIES.load(Ordering::Acquire) || is_incognito() {
                     continue;
                 }
                 let epoch = COOKIE_EPOCH.load(Ordering::Acquire);
                 let Ok(views) = this.update(cx, |this: &mut Self, _| {
-                    this.views.iter().map(|(&id, wv)| (id, wv.clone())).collect::<Vec<_>>()
+                    this.views
+                        .iter()
+                        .filter(|(id, _)| !this.incognito_views.contains(id))
+                        .map(|(&id, wv)| (id, wv.clone()))
+                        .collect::<Vec<_>>()
                 }) else {
                     break;
                 };
@@ -639,6 +691,7 @@ impl WebViewHost {
                         if CLEARING_COOKIES.load(Ordering::Acquire)
                             || COOKIE_EPOCH.load(Ordering::Acquire) != epoch
                             || !this.views.contains_key(&view_id)
+                            || this.incognito_views.contains(&view_id)
                         {
                             return Vec::new();
                         }
@@ -660,7 +713,15 @@ impl WebViewHost {
             }
         })
         .detach();
-        WebViewHost { host, views: HashMap::new(), presented: None, known_cookies: CookieCache::default(), cookie_wake, cookie_tx }
+        WebViewHost {
+            host,
+            views: HashMap::new(),
+            incognito_views: std::collections::HashSet::new(),
+            presented: None,
+            known_cookies: CookieCache::default(),
+            cookie_wake,
+            cookie_tx,
+        }
     }
 
     fn event(&self, view: i64, kind: &str, mut fields: Value) {
@@ -670,15 +731,18 @@ impl WebViewHost {
     }
 
     #[cfg(not(target_os = "linux"))]
-    fn shown(&self) -> Option<(i64, Rc<wry::WebView>, Arc<Host>)> {
+    fn shown(&self) -> Option<(i64, Rc<wry::WebView>, Arc<Host>, bool)> {
         let id = self.presented?;
-        Some((id, self.views.get(&id)?.clone(), self.host.clone()))
+        Some((id, self.views.get(&id)?.clone(), self.host.clone(), self.incognito_views.contains(&id)))
     }
 
     fn cancel_presented(&mut self) -> PostCookieOp {
         let post = if let Some(view) = self.presented.take() {
             COOKIE_EPOCH.fetch_add(1, Ordering::Release);
-            if let Some(wv) = self.views.get(&view).cloned() {
+            if self.incognito_views.contains(&view) {
+                let _ = self.cookie_tx.unbounded_send(CookieQueueItem::Notify { view, kind: "presentClosed", fields: json!({}) });
+                PostCookieOp::None
+            } else if let Some(wv) = self.views.get(&view).cloned() {
                 PostCookieOp::Sync { view, wv, send_closed: true }
             } else {
                 let _ = self.cookie_tx.unbounded_send(CookieQueueItem::Notify { view, kind: "presentClosed", fields: json!({}) });
@@ -708,6 +772,7 @@ impl WebViewHost {
         let op = s("wv");
         if op == "create" {
             if let Some(old) = self.views.remove(&view) {
+                self.incognito_views.remove(&view);
                 COOKIE_EPOCH.fetch_add(1, Ordering::Release);
                 if self.presented == Some(view) {
                     self.presented = None;
@@ -729,13 +794,18 @@ impl WebViewHost {
                 self.event(view, "gone", json!({ "crashed": false }));
                 return (false, PostCookieOp::None);
             }
-            match self.build(view, msg["width"].as_f64().unwrap_or(411.), msg["height"].as_f64().unwrap_or(891.), window) {
+            let incognito = is_incognito();
+            match self.build(view, msg["width"].as_f64().unwrap_or(411.), msg["height"].as_f64().unwrap_or(891.), incognito, window) {
                 Ok(wv) => {
                     if self.views.is_empty() && self.presented.is_none() {
                         native::hide_window(&wv);
                     }
                     let rc = Rc::new(wv);
                     self.views.insert(view, rc.clone());
+                    if incognito {
+                        self.incognito_views.insert(view);
+                        return (false, PostCookieOp::None);
+                    }
                     return (false, PostCookieOp::Seed { view, wv: rc });
                 }
                 Err(e) => {
@@ -746,12 +816,12 @@ impl WebViewHost {
             return (false, PostCookieOp::None);
         }
         if op == "cookies" {
-            if CLEARING_COOKIES.load(Ordering::Acquire) {
+            if CLEARING_COOKIES.load(Ordering::Acquire) || is_incognito() {
                 return (false, PostCookieOp::None);
             }
             COOKIE_EPOCH.fetch_add(1, Ordering::Release);
-            // WebKit's cookie store is shared by every view, so any view will do.
-            if let Some(wv) = self.views.values().next() {
+            // WebKit's cookie store is shared by every non-incognito view.
+            if let Some((_, wv)) = self.views.iter().find(|(id, _)| !self.incognito_views.contains(id)) {
                 let url = s("url");
                 let host = cookie_host_from_url(&url).unwrap_or_default();
                 for raw in msg["cookies"].as_array().into_iter().flatten().filter_map(|c| c.as_str()) {
@@ -781,6 +851,7 @@ impl WebViewHost {
         }
         if op == "destroy" {
             COOKIE_EPOCH.fetch_add(1, Ordering::Release);
+            let was_incog = self.incognito_views.remove(&view);
             let removed = self.views.remove(&view);
             native::cleanup(view);
             let post = if let Some(wv) = removed {
@@ -790,7 +861,7 @@ impl WebViewHost {
                 let _ = wv.load_url("about:blank");
                 #[cfg(target_os = "linux")]
                 native::close(&wv);
-                PostCookieOp::Sync { view, wv, send_closed: false }
+                if was_incog { PostCookieOp::None } else { PostCookieOp::Sync { view, wv, send_closed: false } }
             } else {
                 PostCookieOp::None
             };
@@ -806,7 +877,11 @@ impl WebViewHost {
                 return (false, PostCookieOp::None);
             }
             COOKIE_EPOCH.fetch_add(1, Ordering::Release);
-            let post = self.views.get(&view).cloned().map_or(PostCookieOp::None, |wv| PostCookieOp::Sync { view, wv, send_closed: false });
+            let post = if self.incognito_views.contains(&view) {
+                PostCookieOp::None
+            } else {
+                self.views.get(&view).cloned().map_or(PostCookieOp::None, |wv| PostCookieOp::Sync { view, wv, send_closed: false })
+            };
             self.presented = None;
             self.hide_window();
             return (true, post);
@@ -887,6 +962,11 @@ impl WebViewHost {
                 }
             }
             "load" => {
+                let url = s("url");
+                if !is_allowed_webview_url(&url) {
+                    tracing::warn!(target: "webviews", "refusing disallowed webview load url: {}", truncate(&url, 120));
+                    return (false, PostCookieOp::None);
+                }
                 let mut headers = wry::http::HeaderMap::new();
                 if let Some(map) = msg["headers"].as_object() {
                     for (k, v) in map {
@@ -897,7 +977,6 @@ impl WebViewHost {
                         }
                     }
                 }
-                let url = s("url");
                 let _ = if headers.is_empty() { wv.load_url(&url) } else { wv.load_url_with_headers(&url, headers) };
             }
             "loadHtml" => native::load_html(view, wv, &s("html"), &s("baseUrl"), msg["mimeType"].as_str()),
@@ -975,12 +1054,14 @@ impl WebViewHost {
         native::add_script(wv, js);
     }
 
-    fn build(&self, view: i64, width: f64, height: f64, _window: Option<&mut Window>) -> wry::Result<wry::WebView> {
+    fn build(&self, view: i64, width: f64, height: f64, incognito: bool, _window: Option<&mut Window>) -> wry::Result<wry::WebView> {
         let ipc_host = self.host.clone();
         let load_host = self.host.clone();
+        let err_host = self.host.clone();
         let cookie_wake = self.cookie_wake.clone();
         with_context(|context| {
-            let b = builder(context)
+            let b = harden_builder(builder(context))
+                .with_incognito(incognito)
                 .with_bounds(rect(width, height))
                 .with_initialization_script_for_main_only(BOOTSTRAP, false)
                 .with_ipc_handler(move |req| {
@@ -998,7 +1079,9 @@ impl WebViewHost {
                     let kind = match event {
                         wry::PageLoadEvent::Started => "pageStarted",
                         wry::PageLoadEvent::Finished => {
-                            let _ = cookie_wake.unbounded_send(());
+                            if !incognito {
+                                let _ = cookie_wake.unbounded_send(());
+                            }
                             "pageFinished"
                         }
                     };
@@ -1011,6 +1094,12 @@ impl WebViewHost {
             #[cfg(not(target_os = "linux"))]
             let wv = b.build_as_child(_window.expect("the host window"))?;
             native::keep_running_hidden(&wv);
+            native::attach_error_handlers(&wv, move |msg, fatal| {
+                tracing::warn!(target: "webviews", "view {view}: {msg}");
+                if fatal {
+                    err_host.notify(&json!({ "wvEvent": "gone", "view": view, "crashed": true }));
+                }
+            });
             native::prepare_image_blocker();
             Ok(wv)
         })
@@ -1222,7 +1311,6 @@ pub(crate) mod native {
         }
     }
 
-    /// Stops WebKit throttling hidden views or pausing covered pages and mutes audio via private API when present.
     pub fn keep_running_hidden(wv: &WebView) {
         let wk = wv.webview();
         unsafe {
@@ -1234,14 +1322,23 @@ pub(crate) mod native {
             } else {
                 tracing::debug!(target: "webviews", "no occlusion switch in this WebKit");
             }
+        }
+        set_muted(wv, true);
+    }
+
+    pub fn set_muted(wv: &WebView, muted: bool) {
+        let wk = wv.webview();
+        unsafe {
             let mute_sel = objc2::sel!(_setPageMuted:);
             let can_mute: bool = objc2::msg_send![&*wk, respondsToSelector: mute_sel];
             if can_mute {
                 // _WKMediaMutedState is NSUInteger (_WKMediaAudioMuted = 1), not BOOL.
-                let _: () = objc2::msg_send![&*wk, _setPageMuted: 1usize];
+                let _: () = objc2::msg_send![&*wk, _setPageMuted: usize::from(muted)];
             }
         }
     }
+
+    pub fn attach_error_handlers(_: &WebView, _: impl Fn(String, bool) + 'static) {}
 
     /// Runs `js` at document start in every frame of every later page.
     pub fn add_script(wv: &WebView, js: &str) {
@@ -1302,7 +1399,10 @@ pub(crate) mod native {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, LazyLock, Mutex};
     use webview2_com::Microsoft::Web::WebView2::Win32::*;
-    use webview2_com::{CallDevToolsProtocolMethodCompletedHandler, ClearBrowsingDataCompletedHandler, WebResourceRequestedEventHandler};
+    use webview2_com::{
+        CallDevToolsProtocolMethodCompletedHandler, ClearBrowsingDataCompletedHandler,
+        NavigationCompletedEventHandler, ProcessFailedEventHandler, WebResourceRequestedEventHandler,
+    };
     use windows::Win32::Foundation::{HWND, RECT};
     use windows::Win32::Graphics::Gdi::{CreateRectRgn, SetWindowRgn};
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -1769,8 +1869,9 @@ pub(crate) mod native {
     }
 
     /// Chromium otherwise slows or pauses pages in a hidden or covered window.
-    /// Mute audio at the engine level so maintenance pages or embeds never play sound.
-    pub const BROWSER_ARGS: &str = "--mute-audio --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion \
+    /// Keep SmartScreen enabled and avoid global `--mute-audio` so interactive sign-in can unmute when needed
+    /// (individual views still default to muted via `SetIsMuted(true)`).
+    pub const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,CalculateNativeWinOcclusion \
         --disable-background-timer-throttling --disable-backgrounding-occluded-windows --disable-renderer-backgrounding";
 
     /// The host claims Mac Safari by default, which Turnstile rejects next to Chromium's real platform.
@@ -1885,11 +1986,68 @@ pub(crate) mod native {
 
     pub fn keep_running_hidden(wv: &WebView) {
         let _ = unsafe { wv.controller().SetIsVisible(true) };
+        set_muted(wv, true);
+    }
+
+    pub fn set_muted(wv: &WebView, muted: bool) {
         unsafe {
             if let Ok(wv8) = wv.webview().cast::<ICoreWebView2_8>() {
-                let _ = wv8.SetIsMuted(true);
+                let _ = wv8.SetIsMuted(muted);
             }
         }
+    }
+
+    /// Watches renderer crashes and failed navigations so views report actionable errors instead of hanging.
+    pub fn attach_error_handlers(wv: &WebView, on_error: impl Fn(String, bool) + 'static) {
+        let on_error = Arc::new(on_error);
+        let on_proc = on_error.clone();
+        let proc_handler = ProcessFailedEventHandler::create(Box::new(move |_, args| {
+            let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
+            if let Some(args) = args {
+                let _ = unsafe { args.ProcessFailedKind(&mut kind) };
+            }
+            let fatal = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED
+                || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
+                || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE;
+            let msg = if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE {
+                "Page stopped responding."
+            } else {
+                "Browser process crashed."
+            };
+            on_proc(msg.to_string(), fatal);
+            Ok(())
+        }));
+        let mut tok = 0i64;
+        let _ = unsafe { wv.webview().add_ProcessFailed(&proc_handler, &mut tok) };
+
+        let on_nav = on_error;
+        let nav_handler = NavigationCompletedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            let mut ok = windows::core::BOOL(1);
+            if unsafe { args.IsSuccess(&mut ok) }.is_ok() && !ok.as_bool() {
+                let mut status = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
+                let _ = unsafe { args.WebErrorStatus(&mut status) };
+                if status != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
+                    let msg = match status {
+                        COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED => "Could not resolve site address.",
+                        COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED
+                        | COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET
+                        | COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED
+                        | COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT => "Network connection failed.",
+                        COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT => "Site took too long to respond.",
+                        COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_COMMON_NAME_IS_INCORRECT
+                        | COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_EXPIRED
+                        | COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID
+                        | COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_REVOKED => "Secure connection (TLS) failed.",
+                        _ => "Page failed to load.",
+                    };
+                    on_nav(msg.to_string(), false);
+                }
+            }
+            Ok(())
+        }));
+        let mut nav_tok = 0i64;
+        let _ = unsafe { wv.webview().add_NavigationCompleted(&nav_handler, &mut nav_tok) };
     }
 
     /// Runs `js` at document start in every frame of every later page.
@@ -2181,8 +2339,14 @@ pub(crate) mod native {
     pub fn show_window(_: &WebView) {}
 
     pub fn keep_running_hidden(wv: &WebView) {
-        wv.webview().set_is_muted(true);
+        set_muted(wv, true);
     }
+
+    pub fn set_muted(wv: &WebView, muted: bool) {
+        wv.webview().set_is_muted(muted);
+    }
+
+    pub fn attach_error_handlers(_: &WebView, _: impl Fn(String, bool) + 'static) {}
 
     /// Runs at the start of every page, in every frame.
     pub fn add_script(wv: &WebView, js: &str) {
@@ -2592,5 +2756,18 @@ mod tests {
         let mut inv3 = false;
         assert_eq!(super::parse_cdp_eval(r#"{"code":-32000,"message":"top"}"#, || inv3 = true), "null");
         assert!(inv3);
+    }
+
+    #[test]
+    fn allowed_webview_url_blocks_dangerous_schemes() {
+        assert!(super::is_allowed_webview_url("https://example.com/manga"));
+        assert!(super::is_allowed_webview_url("http://127.0.0.1:8080/page"));
+        assert!(super::is_allowed_webview_url("about:blank"));
+        assert!(super::is_allowed_webview_url("ABOUT:BLANK"));
+        assert!(!super::is_allowed_webview_url("javascript:alert(1)"));
+        assert!(!super::is_allowed_webview_url("file:///C:/Windows/win.ini"));
+        assert!(!super::is_allowed_webview_url("data:text/html,<script>alert(1)</script>"));
+        assert!(!super::is_allowed_webview_url("ms-settings:privacy"));
+        assert!(!super::is_allowed_webview_url("https://"));
     }
 }

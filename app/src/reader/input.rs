@@ -254,6 +254,10 @@ impl Reader {
                 self.split_step = true;
                 self.pan = point(0., 0.);
                 self.shown = (usize::MAX, 0);
+                self.inflight.clear();
+                self.warming.clear();
+                self.loading.clear();
+                self.bump_generation();
                 self.sync(Some(window), cx);
                 return cx.notify();
             } else if delta < 0 && self.split_step {
@@ -263,6 +267,10 @@ impl Reader {
                 self.split_step = false;
                 self.pan = point(0., 0.);
                 self.shown = (usize::MAX, 0);
+                self.inflight.clear();
+                self.warming.clear();
+                self.loading.clear();
+                self.bump_generation();
                 self.sync(Some(window), cx);
                 return cx.notify();
             }
@@ -481,7 +489,23 @@ impl Reader {
                 self.pw_for_next = false;
                 self.pw_error.clear();
                 self.pw_input.update(cx, |t, cx| t.clear(cx));
+                window.focus(&self.focus, cx);
+                cx.stop_propagation();
                 cx.notify();
+            }
+            return;
+        }
+        let chapter_search_focused = self.chapter_search.read(cx).is_focused(window);
+        let ocr_input_focused = self.ocr_input.read(cx).is_focused(window);
+        if chapter_search_focused || ocr_input_focused {
+            if ev.keystroke.key == "escape" {
+                if chapter_search_focused {
+                    self.toggle_menu(Menu::Chapters, cx);
+                } else {
+                    self.close_ocr_drawer(cx);
+                }
+                window.focus(&self.focus, cx);
+                cx.stop_propagation();
             }
             return;
         }

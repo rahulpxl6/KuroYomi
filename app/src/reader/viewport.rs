@@ -590,6 +590,14 @@ impl Render for Reader {
                         let page = self.page;
                         let failed = self.failed.contains(&page);
                         let slot = self.inflight.contains(&page).then(|| self.loading.get(&page).cloned()).flatten();
+                        let ch = self.chapter;
+                        let next_ch = self.adjacent(ch, true, cx);
+                        let show_spinner = if len == 0 { self.chapter_loading } else { !failed };
+                        let text_col = if len == 0 && self.chapter_error {
+                            theme::danger_text()
+                        } else {
+                            theme::muted()
+                        };
                         div()
                             .size_full()
                             .flex()
@@ -597,29 +605,58 @@ impl Render for Reader {
                             .gap(crate::u(16.))
                             .items_center()
                             .justify_center()
-                            .text_color(rgb(theme::muted()))
-                            .child(if len > 0 && !failed { spinner(page, slot) } else { div().child(self.status.clone()).into_any_element() })
+                            .px(crate::u(24.))
+                            .text_color(rgb(text_col))
+                            .child(if show_spinner { spinner(page, slot) } else { div().child(self.status.clone()).into_any_element() })
                             .when(len > 0 && failed, |d| {
                                 d.child(pill("retry", "Retry", false).on_click(cx.listener(move |this, _, _, cx| this.retry_page(page, cx))))
+                            })
+                            .when(len == 0 && !self.chapter_loading && !self.chapters.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .justify_center()
+                                        .gap(crate::u(8.))
+                                        .child(pill("retry-ch", "Retry", false).on_click(cx.listener(move |this, _, _, cx| this.open_chapter(ch, 0, cx))))
+                                        .when_some(next_ch, |row, ni| {
+                                            row.child(pill("skip-ch", "Next chapter", false).on_click(cx.listener(move |this, _, _, cx| this.open_chapter(ni, 0, cx))))
+                                        }),
+                                )
                             })
                             .into_any_element()
                     }
                 }
             }
-            Mode::Vertical if len == 0 => div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .gap(crate::u(14.))
-                .items_center()
-                .justify_center()
-                .text_color(rgb(theme::muted()))
-                .child(if self.status.starts_with("Loading") { spinner(0, None) } else { div().child(self.status.clone()).into_any_element() })
-                .when(!self.status.starts_with("Loading") && !self.chapters.is_empty(), |d| {
-                    let ch = self.chapter;
-                    d.child(pill("retry-ch", "Retry", false).on_click(cx.listener(move |this, _, _, cx| this.open_chapter(ch, 0, cx))))
-                })
-                .into_any_element(),
+            Mode::Vertical if len == 0 => {
+                let ch = self.chapter;
+                let next_ch = self.adjacent(ch, true, cx);
+                let text_col = if self.chapter_error { theme::danger_text() } else { theme::muted() };
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .gap(crate::u(14.))
+                    .items_center()
+                    .justify_center()
+                    .px(crate::u(24.))
+                    .text_color(rgb(text_col))
+                    .child(if self.chapter_loading { spinner(0, None) } else { div().child(self.status.clone()).into_any_element() })
+                    .when(!self.chapter_loading && !self.chapters.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .justify_center()
+                                .gap(crate::u(8.))
+                                .child(pill("retry-ch", "Retry", false).on_click(cx.listener(move |this, _, _, cx| this.open_chapter(ch, 0, cx))))
+                                .when_some(next_ch, |row, ni| {
+                                    row.child(pill("skip-ch", "Next chapter", false).on_click(cx.listener(move |this, _, _, cx| this.open_chapter(ni, 0, cx))))
+                                }),
+                        )
+                    })
+                    .into_any_element()
+            }
             Mode::Vertical => {
                 let this = cx.entity();
                 div()
@@ -655,9 +692,10 @@ impl Render for Reader {
                 if phase == DispatchPhase::Capture
                     && bounds.contains(&ev.position)
                     && e.read_with(cx, |r, _| {
-                        r.menu != Some(Menu::Chapters)
-                            && r.layout_bounds.get().is_none_or(|b| !b.contains(&ev.position))
-                            && r.ocr_bounds.get().is_none_or(|b| !b.contains(&ev.position))
+                        r.pw_archive.is_none()
+                            && r.menu != Some(Menu::Chapters)
+                            && r.menu != Some(Menu::Keys)
+                            && !r.point_in_chrome(ev.position)
                     })
                     .unwrap_or(false)
                 {
@@ -1580,6 +1618,7 @@ impl Reader {
                     .to_string();
                 let err_msg = self.pw_error.clone();
                 let remember = self.pw_remember;
+                let is_incognito = self.store.read(cx).prefs().incognito;
                 let r = crate::design::resolved();
                 d.child(
                     div()
@@ -1641,7 +1680,11 @@ impl Reader {
                                             div()
                                                 .text_size(crate::u(12.5))
                                                 .text_color(rgb(theme::body()))
-                                                .child("Remember for this archive (DPAPI encrypted)"),
+                                                .child(if is_incognito {
+                                                    "Remember for this session (not saved in Incognito)"
+                                                } else {
+                                                    "Remember for this archive (DPAPI encrypted)"
+                                                }),
                                         ),
                                 )
                                 .child(

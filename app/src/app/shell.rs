@@ -308,11 +308,23 @@ impl Root {
         if let Some((reader, _)) = &self.reader {
             glide::stop(); // Reader runs its own glide & zoom handling.
             return root
-                .capture_key_down(cx.listener(|this, _, _, _| this.touch_activity()))
+                .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
+                    this.touch_activity();
+                    if ev.keystroke.key == "escape" {
+                        if this.check.is_some() {
+                            cx.stop_propagation();
+                            this.check = None;
+                            cx.notify();
+                        } else if this.ext_check.is_some() {
+                            cx.stop_propagation();
+                            cx.defer(webviews::cancel_shown);
+                        }
+                    }
+                }))
                 .child(reader.clone())
                 .children(self.shortcuts_modal(cx))
                 .children(self.check.clone())
-                .children(self.ext_check.as_ref().map(|c| c.1.clone()))
+                .children(self.check.is_none().then(|| self.ext_check.as_ref().map(|c| c.1.clone())).flatten())
                 .children(self.lock_overlay(window, cx))
                 .children(self.render_toast(cx));
         }
@@ -429,7 +441,14 @@ impl Root {
                 if ev.keystroke.key != "escape" {
                     return;
                 }
-                if this.pin_menu.take().is_some() {
+                if this.check.is_some() {
+                    cx.stop_propagation();
+                    this.check = None;
+                    cx.notify();
+                } else if this.ext_check.is_some() {
+                    cx.stop_propagation();
+                    cx.defer(webviews::cancel_shown);
+                } else if this.pin_menu.take().is_some() {
                     cx.stop_propagation();
                     cx.notify();
                 } else if let Some(es) = this.ext_settings.as_ref().map(|(v, _)| v.clone()) {
@@ -666,7 +685,7 @@ impl Root {
             .children(self.palette(window, cx))
             .children(self.shortcuts_modal(cx))
             .children(self.check.clone())
-            .children(self.ext_check.as_ref().map(|c| c.1.clone()))
+            .children(self.check.is_none().then(|| self.ext_check.as_ref().map(|c| c.1.clone())).flatten())
             .children(self.lock_overlay(window, cx))
             .children(self.render_toast(cx))
     }

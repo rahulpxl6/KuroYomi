@@ -801,8 +801,10 @@ impl Store {
         if !was_incognito && self.data.prefs.incognito {
             self.flush_read_event();
             crate::discord::clear();
+            crate::webviews::set_incognito(true);
         } else if was_incognito && !self.data.prefs.incognito {
             crate::page_cache::clear_incognito();
+            crate::webviews::set_incognito(false);
         }
         let after = (
             &self.data.prefs.nsfw,

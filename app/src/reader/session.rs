@@ -11,6 +11,9 @@ use std::time::{Duration, Instant};
 
 impl Reader {
     pub(super) fn persist_series_zoom(&self, zoom: Option<f32>, cx: &mut Context<Self>) {
+        if self.store.read(cx).prefs().incognito {
+            return;
+        }
         let (source, manga, chapters) = (self.source.clone(), self.manga.clone(), self.chapters.clone());
         let url = manga["url"].as_str().unwrap_or_default();
         // Never turn a transient browse/non-library series into a permanent DB entry just from zooming.
@@ -52,6 +55,9 @@ impl Reader {
 
     pub(super) fn save_layout_pref(&self, cx: &mut Context<Self>, global: impl FnOnce(&mut crate::store::Prefs), local: impl FnOnce(&mut ReaderPrefs)) {
         if self.per_series {
+            if self.store.read(cx).prefs().incognito {
+                return;
+            }
             let (source, manga, chapters) = (self.source.clone(), self.manga.clone(), self.chapters.clone());
             self.store.update(cx, |store, cx| {
                 store.update(&source.id, &source.name, &manga, cx, |s| {
@@ -70,6 +76,12 @@ impl Reader {
     pub(super) fn toggle_per_series(&mut self, cx: &mut Context<Self>) {
         let on = !self.per_series;
         self.per_series = on;
+        if self.store.read(cx).prefs().incognito {
+            self.notice = Some("Per-series layout applies to this session in Incognito.".into());
+            self.show_chrome(Duration::from_secs(2), cx);
+            cx.notify();
+            return;
+        }
         let (source, manga, chapters) = (self.source.clone(), self.manga.clone(), self.chapters.clone());
         let zoom = self.own_zoom;
         let snapshot = if on {
@@ -159,6 +171,11 @@ impl Reader {
     }
 
     pub(super) fn toggle_bookmark_chapter(&mut self, cx: &mut Context<Self>) {
+        if self.store.read(cx).prefs().incognito {
+            self.notice = Some("Bookmarks aren't saved in Incognito mode.".into());
+            self.show_chrome(Duration::from_secs(2), cx);
+            return;
+        }
         let Some(ch) = self.chapters.get(self.chapter).cloned() else { return };
         if ch["url"].as_str().is_none_or(str::is_empty) {
             return;
@@ -401,11 +418,15 @@ impl Reader {
         self.glide = 0.;
         self.strip.reset(0);
         self.status = "Loading chapter…".into();
+        self.chapter_loading = true;
+        self.chapter_error = false;
         cx.notify();
         let generation = self.generation;
         let source = self.source.clone();
         let Some(chapter) = self.chapters.get(index).cloned() else {
             self.status = "No chapters".into();
+            self.chapter_loading = false;
+            self.chapter_error = true;
             cx.notify();
             return;
         };
@@ -486,6 +507,8 @@ impl Reader {
                         }];
                         if this.pages.is_empty() {
                             this.status = "This chapter has no pages".into();
+                            this.chapter_loading = false;
+                            this.chapter_error = false;
                         } else {
                             // Turning back into a chapter lands on the same pair as reading forward
                             this.page = if start == usize::MAX && this.mode == Mode::Paged && this.effective_double_page() {
@@ -498,11 +521,17 @@ impl Reader {
                                 this.strip.scroll_to(ListOffset { item_ix: this.strip_pos(this.page), offset_in_item: px(0.) });
                             }
                             this.status = "Loading page…".into();
+                            this.chapter_loading = false;
+                            this.chapter_error = false;
                             this.sync(None, cx);
                             this.download_ahead(cx);
                         }
                     }
-                    Err(e) => this.status = e.into(),
+                    Err(e) => {
+                        this.chapter_loading = false;
+                        this.chapter_error = true;
+                        this.status = e.into();
+                    }
                 }
                 cx.notify();
             });
@@ -570,6 +599,9 @@ impl Reader {
 
     pub(super) fn forget_archive_password(&mut self, arc: &std::path::Path, cx: &mut Context<Self>) {
         crate::downloads::set_archive_password(arc, "");
+        if self.store.read(cx).prefs().incognito {
+            return;
+        }
         let key = crate::downloads::archive_key(arc);
         if self.store.read(cx).prefs().cbz_archive_passwords.contains_key(&key) {
             self.store.update(cx, |s, cx| {
@@ -590,6 +622,9 @@ impl Reader {
             && !pw.is_empty()
         {
             self.pw_for_next = false;
+            if self.store.read(cx).prefs().incognito {
+                return;
+            }
             let key = crate::downloads::archive_key(&pending_arc);
             self.store.update(cx, |s, cx| {
                 s.edit_prefs(cx, |p| {
@@ -616,8 +651,8 @@ impl Reader {
         } else {
             self.chapter
         };
-        // Only persist the password after decryption actually succeeds so typos are never saved.
-        if remember && !pw.is_empty() {
+        // Only persist the password after decryption actually succeeds so typos are never saved (and never in Incognito).
+        if remember && !pw.is_empty() && !self.store.read(cx).prefs().incognito {
             self.pw_pending_save = Some((target_ch, arc, pw));
         } else {
             self.pw_pending_save = None;
@@ -944,7 +979,7 @@ impl Reader {
                 if finished && !was_read && !progress.chapter_url.is_empty() {
                     s.mark_chapters(std::slice::from_ref(&progress.chapter_url), true, duplicates);
                 }
-                if preserve_pos && was_read {
+                if preserve_pos && (was_read || finished) {
                     s.chapter_progress.insert(
                         progress.chapter_url.clone(),
                         crate::store::ChapterProgress { page: local_page, pages: seg.len },
@@ -1034,9 +1069,11 @@ impl Reader {
             return;
         }
         let unmarked_keys: Vec<String> = unmarked.iter().map(|(k, _)| k.clone()).collect();
+        self.session_chapters += unmarked_keys.len() as u64;
         let (source, manga, chapters) = (self.source.clone(), self.manga.clone(), self.chapters.clone());
         let to_delete: Vec<(crate::Source, Value)> = self.store.update(cx, |store, cx| {
             let duplicates = store.prefs().mark_duplicates_read;
+            let preserve_pos = store.prefs().preserve_position_on_read;
             let url = manga["url"].as_str().unwrap_or_default();
             let del_list: Vec<(crate::Source, Value)> = unmarked
                 .iter()
@@ -1047,7 +1084,18 @@ impl Reader {
                 if s.chapters.is_empty() {
                     s.chapters = chapters;
                 }
+                let saved_prog: Vec<(String, crate::store::ChapterProgress)> = if preserve_pos {
+                    unmarked_keys
+                        .iter()
+                        .filter_map(|k| s.chapter_progress.get(k).cloned().map(|p| (k.clone(), p)))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 s.mark_chapters(&unmarked_keys, true, duplicates);
+                for (k, p) in saved_prog {
+                    s.chapter_progress.insert(k, p);
+                }
             });
             del_list
         });
@@ -1101,5 +1149,30 @@ mod tests {
         assert_eq!(filter_chapter_indices(&chapters, "café"), vec![1]);
         assert_eq!(filter_chapter_indices(&chapters, "chapter"), vec![1, 3]);
         assert!(filter_chapter_indices(&chapters, "epilogue").is_empty());
+    }
+
+    #[test]
+    fn mark_chapters_preserve_snapshot_restores_progress_for_marked_keys() {
+        let mut s = crate::store::Series::new("src".into(), "Src".into(), json!({ "url": "/m" }));
+        s.chapters = std::sync::Arc::new(vec![json!({ "url": "/c1", "name": "Ch 1" })]);
+        s.set_progress(crate::store::Progress {
+            chapter_url: "/c1".into(),
+            chapter_name: "Ch 1".into(),
+            page: 7,
+            pages: 10,
+            at: 1,
+        });
+        let keys = vec!["/c1".to_string()];
+        let saved: Vec<_> = keys
+            .iter()
+            .filter_map(|k| s.chapter_progress.get(k).cloned().map(|p| (k.clone(), p)))
+            .collect();
+        s.mark_chapters(&keys, true, false);
+        assert!(s.chapter_progress.is_empty());
+        for (k, p) in saved {
+            s.chapter_progress.insert(k, p);
+        }
+        assert_eq!(s.resume_page_with("/c1", true), 7);
+        assert_eq!(s.resume_page_with("/c1", false), 0);
     }
 }
