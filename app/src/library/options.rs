@@ -63,7 +63,7 @@ impl Group {
             Some(2) => "Completed",
             Some(3) => "Licensed",
             Some(4) => "Publishing finished",
-            Some(5) => "Cancelled",
+            Some(5) => "Canceled",
             Some(6) => "Hiatus",
             _ => "Unknown",
         }
@@ -261,7 +261,7 @@ impl Library {
                         .on_mouse_move(cx.listener(move |this, ev: &gpui::MouseMoveEvent, _, cx| {
                             if ev.dragging() { this.columns(n, cx) }
                         })))))
-                .child(toggle("Continue reading", self.cards.resume_button, |o| o.resume_button = !o.resume_button)))
+                .child(toggle("Cover play button", self.cards.resume_button, |o| o.resume_button = !o.resume_button)))
             .child(toggle("Hide subtitle", self.cards.hide_subtitle, |o| o.hide_subtitle = !o.hide_subtitle))
             .child(crate::ui::filter_chip_compact("separate-views", "Per-category sort, filter & display", separate)
                 .on_click(cx.listener(move |this, _, _, cx| {

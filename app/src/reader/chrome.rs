@@ -650,7 +650,7 @@ impl Reader {
             .p(crate::u(3.))
             .rounded(crate::u(r_opt.radii.ctrl))
             .bg(theme::with_alpha(theme::bg(), 0x80))
-            .children(["Layout", "Colour", "Controls"].into_iter().enumerate().map(|(ti, lbl)| {
+            .children(["Layout", "Color", "Controls"].into_iter().enumerate().map(|(ti, lbl)| {
                 let on = tab == ti;
                 div()
                     .id(SharedString::from(format!("ltab-{lbl}")))
@@ -690,7 +690,7 @@ impl Reader {
         });
         let warm_opts = (tint_now == "warm").then(|| {
             let eff = if self.warm_strength == 0 { 28 } else { self.warm_strength };
-            options().children([(18u32, "Light"), (28, "Soft"), (40, "Med"), (52, "Strong")].map(|(v, lbl)| {
+            options().children([(18u32, "Light"), (28, "Soft"), (40, "Medium"), (52, "Strong")].map(|(v, lbl)| {
                 option(SharedString::from(format!("ws-{v}")), lbl, eff == v).on_click(cx.listener(move |this, _, _, cx| this.set_warm_strength(v, cx)))
             }))
         });
@@ -735,7 +735,7 @@ impl Reader {
                 this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_force_horizontal_seekbar = false));
                 cx.notify();
             })))
-            .child(option("hs-on", "Horiz", force_h_seek).on_click(cx.listener(|this, _, _, cx| {
+            .child(option("hs-on", "Horizontal", force_h_seek).on_click(cx.listener(|this, _, _, cx| {
                 this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.reader_force_horizontal_seekbar = true));
                 cx.notify();
             })));
@@ -784,7 +784,7 @@ impl Reader {
             1 => vec![
                 row("Background", "", bg_opts).into_any_element(),
                 row("Brightness", "", brightness).into_any_element(),
-                row("Colour filter", "", tints).into_any_element(),
+                row("Color filter", "", tints).into_any_element(),
             ]
             .into_iter()
             .chain(warm_opts.map(|o| row("Warm strength", "", o).into_any_element()))
@@ -824,7 +824,7 @@ impl Reader {
                     rows.push(row("Width", "", o).into_any_element());
                 }
                 if let Some(o) = pad_opts {
-                    rows.push(row("Side pad", "", o).into_any_element());
+                    rows.push(row("Side padding", "", o).into_any_element());
                 }
                 if let Some(o) = gaps {
                     rows.push(row("Gap", "G", o).into_any_element());

@@ -141,7 +141,7 @@ impl Settings {
             .flex()
             .flex_col()
             .gap(u(10.))
-            .child(label("Self-hosted server (connection test preview)", "Preview connectivity test for Komga, Kavita, or Suwayomi-Server (credentials encrypted with Windows DPAPI). Full browsing and progress sync are not built yet."))
+            .child(label("Self-hosted server", "Connection test for Komga, Kavita, or Suwayomi-Server (credentials stored encrypted on this PC). Full browsing and progress sync are not built yet."))
             .child(
                 choice_group(
                     [crate::selfhosted::ServerKind::Komga, crate::selfhosted::ServerKind::Kavita, crate::selfhosted::ServerKind::Suwayomi]
@@ -184,7 +184,7 @@ impl Settings {
             .flex()
             .flex_col()
             .gap(u(8.))
-            .child(label("MangaDex auto-renew auth", "Optional personal OAuth refresh token auto-renewed at launch and before expiry (encrypted with DPAPI)."))
+            .child(label("MangaDex auto-renew auth", "Optional personal OAuth refresh token renewed at launch and before expiry (stored encrypted on this PC)."))
             .child(
                 div()
                     .flex()
@@ -239,13 +239,13 @@ impl Settings {
             .when(!self.md_note.is_empty(), |d| d.child(note_line(&self.md_note)));
 
         vec![
-            section("Tracking services", format!("Link a series from its page under Tracking. Chapters read in {} sync automatically.", ui::APP_NAME), self.tracked_row(schema::ids::TRK_SERVICES, tracking)),
-            section("Sync behaviour", "", many(vec![
+            section("Tracking services", format!("Link a series from its page under Tracking. Chapters read in {} sync automatically. For MangaDex sign-in, see Source accounts below.", ui::APP_NAME), self.tracked_row(schema::ids::TRK_SERVICES, tracking)),
+            section("Sync behavior", "", many(vec![
                 self.tracked_row(schema::ids::TRK_AUTO_LINK, auto_link),
                 self.tracked_row(schema::ids::TRK_MARK_READ, track_mark),
                 self.tracked_row(schema::ids::TRK_TWO_WAY, track_sync),
             ])),
-            section("Enhanced self-hosted tracking (preview)", "Connection test preview only — full Komga, Kavita, and Suwayomi-Server clients are not implemented yet.", one(self.tracked_row(schema::ids::TRK_SELF_HOSTED, selfhosted_card))),
+            section("Enhanced self-hosted tracking", "Preview — connection testing only; full Komga, Kavita, and Suwayomi-Server clients are not implemented yet.", one(self.tracked_row(schema::ids::TRK_SELF_HOSTED, selfhosted_card))),
             section("Source accounts", "", one(self.tracked_row(schema::ids::TRK_MANGADEX_RT, mangadex_auth))),
         ]
     }

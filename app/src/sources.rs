@@ -658,7 +658,7 @@ impl SourcesView {
                     .items_center()
                     .justify_between()
                     .gap(u(6.))
-                    .child(div().min_w_0().truncate().text_size(u(16.)).font_weight(FontWeight::SEMIBOLD).child("Enabled sources"))
+                    .child(div().min_w_0().truncate().text_size(u(16.)).font_weight(FontWeight::SEMIBOLD).child("Manage sources"))
                     .child(ui::action_button_compact("sf-close", "Close", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                         this.filter_open = false;
                         this.clear_cat_drawer_state();
@@ -1751,7 +1751,7 @@ impl Render for SourcesView {
         } else if !q.is_empty() {
             ("No sources match", "Try clearing your search filter.".to_string())
         } else if has_active_cat {
-            ("No sources in this category", "Add sources via Sources filter or pick another category.".to_string())
+            ("No sources in this category", "Add sources via Manage sources or pick another category.".to_string())
         } else {
             ("No sources installed", "Open the Extensions tab above to add a repo and install sources.".to_string())
         };
@@ -1812,7 +1812,7 @@ impl Render for SourcesView {
                     .items_center()
                     .gap(u(10.))
                     .child(div().flex_1().min_w(u(160.)).max_w_full().child(self.search.clone()))
-                    .child(ui::action_button("src-filter-btn", "Sources filter", if self.filter_open { ui::ButtonTone::AccentText } else { ui::ButtonTone::Secondary }).on_click(cx.listener(|this, _, _, cx| {
+                    .child(ui::action_button("src-filter-btn", "Manage sources", if self.filter_open { ui::ButtonTone::AccentText } else { ui::ButtonTone::Secondary }).on_click(cx.listener(|this, _, _, cx| {
                         this.filter_open = true;
                         cx.notify();
                     }))),

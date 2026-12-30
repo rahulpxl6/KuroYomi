@@ -312,8 +312,8 @@ impl Display {
 
     pub(super) fn label(self) -> &'static str {
         match self {
-            Display::Comfortable => "Comfortable",
-            Display::Compact => "Compact",
+            Display::Comfortable => "Standard",
+            Display::Compact => "Dense",
             Display::Cover => "Cover only",
             Display::Panorama => "Panorama",
             Display::List => "List",

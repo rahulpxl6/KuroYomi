@@ -684,7 +684,7 @@ impl Render for Browse {
         let note: SharedString = if !registry.ready {
             registry.status.clone()
         } else if self.source.is_none() {
-            "no sources installed — add some in Extensions".into()
+            "No sources installed — add one in Extensions".into()
         } else if !self.status.is_empty() && !self.failed {
             self.status.clone()
         } else {

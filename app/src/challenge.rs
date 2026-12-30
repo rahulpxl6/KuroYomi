@@ -589,7 +589,7 @@ impl Check {
                         break;
                     }
                     if let Some(tx) = tx.take() {
-                        let _ = tx.send(Err("Verification was cancelled".into()));
+                        let _ = tx.send(Err("Verification was canceled".into()));
                     }
                     return;
                 }
@@ -746,7 +746,7 @@ impl Check {
                 return;
             }
             if let Some(tx) = tx.take() {
-                let _ = tx.send(Err("Verification was cancelled".into()));
+                let _ = tx.send(Err("Verification was canceled".into()));
             }
             // Closing the panel ends a sign-in, so hand over its final snapshot (never in Incognito).
             if !incognito {

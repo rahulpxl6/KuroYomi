@@ -95,7 +95,7 @@ pub const SLIDE: std::time::Duration = std::time::Duration::from_millis(240);
 
 struct Assets;
 
-const ICONS: [(&str, &[u8]); 53] = [
+const ICONS: [(&str, &[u8]); 54] = [
     ("icons/grid.svg", include_bytes!("../../assets/icons/grid.svg")),
     ("icons/rows.svg", include_bytes!("../../assets/icons/rows.svg")),
     ("icons/panorama.svg", include_bytes!("../../assets/icons/panorama.svg")),
@@ -110,6 +110,7 @@ const ICONS: [(&str, &[u8]); 53] = [
     ("icons/grip.svg", include_bytes!("../../assets/icons/grip.svg")),
     ("icons/more.svg", include_bytes!("../../assets/icons/more.svg")),
     ("icons/copy.svg", include_bytes!("../../assets/icons/copy.svg")),
+    ("icons/external-link.svg", include_bytes!("../../assets/icons/external-link.svg")),
     ("icons/play.svg", include_bytes!("../../assets/icons/play.svg")),
     ("icons/sparkle.svg", include_bytes!("../../assets/icons/sparkle.svg")),
     ("icons/star.svg", include_bytes!("../../assets/icons/star.svg")),
@@ -118,7 +119,7 @@ const ICONS: [(&str, &[u8]); 53] = [
     ("icons/tracker-comick-color.svg", include_bytes!("../../assets/icons/tracker-comick-color.svg")),
     ("icons/tracker-hikka-color.svg", include_bytes!("../../assets/icons/tracker-hikka-color.svg")),
     ("icons/tracker-kitsu-color.svg", include_bytes!("../../assets/icons/tracker-kitsu-color.svg")),
-    ("icons/tracker-mangabaka-color.png", include_bytes!("../../assets/icons/tracker-mangabaka-color.png")),
+    ("icons/tracker-mangabaka-color.svg", include_bytes!("../../assets/icons/tracker-mangabaka-color.svg")),
     ("icons/tracker-mangaupdates-color.svg", include_bytes!("../../assets/icons/tracker-mangaupdates-color.svg")),
     ("icons/tracker-myanimelist-color.svg", include_bytes!("../../assets/icons/tracker-myanimelist-color.svg")),
     ("icons/tracker-shikimori-color.svg", include_bytes!("../../assets/icons/tracker-shikimori-color.svg")),
@@ -127,7 +128,7 @@ const ICONS: [(&str, &[u8]); 53] = [
     ("icons/tracker-comick.svg", include_bytes!("../../assets/icons/tracker-comick.svg")),
     ("icons/tracker-hikka.svg", include_bytes!("../../assets/icons/tracker-hikka.svg")),
     ("icons/tracker-kitsu.svg", include_bytes!("../../assets/icons/tracker-kitsu.svg")),
-    ("icons/tracker-mangabaka.png", include_bytes!("../../assets/icons/tracker-mangabaka.png")),
+    ("icons/tracker-mangabaka.svg", include_bytes!("../../assets/icons/tracker-mangabaka.svg")),
     ("icons/tracker-mangaupdates.svg", include_bytes!("../../assets/icons/tracker-mangaupdates.svg")),
     ("icons/tracker-myanimelist.svg", include_bytes!("../../assets/icons/tracker-myanimelist.svg")),
     ("icons/tracker-shikimori.svg", include_bytes!("../../assets/icons/tracker-shikimori.svg")),
@@ -485,7 +486,7 @@ async fn call_raw_inner(host: &Arc<Host>, cx: &mut AsyncApp, op: &str, params: V
                 },
                 Ok(Ok(false)) => Err("Verification could not apply site cookies or user agent".into()),
                 Ok(Err(msg)) => Err(msg),
-                Err(_) => Err("Verification was cancelled".into()),
+                Err(_) => Err("Verification was canceled".into()),
             }
         }
         other => other.map_err(|e| e.to_string()),
@@ -502,7 +503,7 @@ mod tests {
     fn errors_read_like_sentences() {
         assert_eq!(super::readable("eu.kanade.tachiyomi.network.HttpException: HTTP error 503\n\tat x"), "HTTP error 503");
         assert!(super::readable("eu.kanade.tachiyomi.network.HttpException: HTTP error 429").starts_with("The site is limiting"));
-        assert_eq!(super::readable("Verification was cancelled"), "Verification was cancelled");
+        assert_eq!(super::readable("Verification was canceled"), "Verification was canceled");
         assert_eq!(super::readable("java.io.IOException: no luck <- java.io.IOException: no luck"), "no luck");
     }
 
@@ -657,7 +658,7 @@ impl Tab {
             Tab::Feed => "Feed",
             Tab::Search => "Global Search",
             Tab::Downloads => "Downloads",
-            Tab::Saved => "Downloaded",
+            Tab::Saved => "Offline",
             Tab::Browse => "Browse",
             Tab::Extensions => "Extensions",
             Tab::History => "History",

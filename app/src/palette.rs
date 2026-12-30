@@ -392,7 +392,7 @@ impl Root {
             ("Library", Go::Tab(Tab::Library), if variant == design::Variant::Current { String::new() } else { cmd("1") }),
             ("Updates", Go::Tab(Tab::Updates), if variant == design::Variant::Current { String::new() } else { cmd("2") }),
             ("History", Go::Tab(Tab::History), if variant == design::Variant::Current { String::new() } else { cmd("3") }),
-            ("Downloaded", Go::Tab(Tab::Saved), if variant == design::Variant::Current { String::new() } else { cmd("4") }),
+            ("Offline", Go::Tab(Tab::Saved), if variant == design::Variant::Current { String::new() } else { cmd("4") }),
             ("Browse", Go::Tab(Tab::Browse), cmd("5")),
             ("Sources", Go::BrowseSub(BrowseSub::Sources), String::new()),
             ("Migrate", Go::BrowseSub(BrowseSub::Migrate), String::new()),
@@ -417,7 +417,7 @@ impl Root {
             ("Settings · About", Go::SettingsPage(crate::settings::SettingsPage::About), String::new()),
         ];
         out.extend(pages.into_iter().filter(|(l, go, _)| {
-            hit(l) || (matches!(go, Go::Tab(Tab::Saved)) && hit("Saved"))
+            hit(l) || (matches!(go, Go::Tab(Tab::Saved)) && (hit("Saved") || hit("Downloaded")))
         }).map(|(l, go, hint)| Entry {
             group: "PAGES",
             label: l.into(),

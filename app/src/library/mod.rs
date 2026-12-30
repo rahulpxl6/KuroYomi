@@ -1553,7 +1553,7 @@ impl Library {
                     .flex()
                     .flex_col()
                     .gap(u(4.))
-                    .child(div().font_family(crate::fonts::mono()).text_size(u(10.5)).text_color(rgb(theme::faint())).child("LAYOUT"))
+                    .child(div().font_family(crate::fonts::mono()).text_size(u(10.5)).text_color(rgb(theme::faint())).child("CARD LAYOUT"))
                     .child(
                         div().flex().flex_wrap().gap(u(4.)).children(Display::ALL.map(|d| {
                             crate::ui::filter_chip_compact(SharedString::from(format!("disp-{}", d.key())), d.label(), d == current)
@@ -2523,7 +2523,7 @@ impl Render for Library {
                                         let apply_pr = pr.clone();
                                         let mut parts = vec![
                                             Sort::from_key(&pr.sort).label().to_string(),
-                                            if pr.reversed { "rev" } else { "std" }.into(),
+                                            if pr.reversed { "reversed" } else { "normal" }.into(),
                                             Display::from_key(&pr.display).label().into(),
                                             CardSize::from_key(&pr.size).label().into(),
                                         ];
@@ -2534,7 +2534,7 @@ impl Render for Library {
                                             parts.push("OR".into());
                                         }
                                         if !pr.tracker_statuses.is_empty() {
-                                            parts.push(format!("{} trk", pr.tracker_statuses.len()));
+                                            parts.push(format!("{} tracked", pr.tracker_statuses.len()));
                                         }
                                         if !pr.query.is_empty() {
                                             parts.push(format!("\"{}\"", pr.query));

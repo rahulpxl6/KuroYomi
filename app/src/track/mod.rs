@@ -708,7 +708,7 @@ pub fn icons(tracker: i64) -> (&'static str, &'static str) {
         SHIKIMORI => ("icons/tracker-shikimori.svg", "icons/tracker-shikimori-color.svg"),
         BANGUMI => ("icons/tracker-bangumi.svg", "icons/tracker-bangumi-color.svg"),
         HIKKA => ("icons/tracker-hikka.svg", "icons/tracker-hikka-color.svg"),
-        MANGABAKA => ("icons/tracker-mangabaka.png", "icons/tracker-mangabaka-color.png"),
+        MANGABAKA => ("icons/tracker-mangabaka.svg", "icons/tracker-mangabaka-color.svg"),
         COMICK => ("icons/tracker-comick.svg", "icons/tracker-comick-color.svg"),
         _ => ("icons/tracker-mangaupdates.svg", "icons/tracker-mangaupdates-color.svg"),
     }

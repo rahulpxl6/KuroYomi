@@ -513,7 +513,7 @@ impl Migrate {
         self.debounce_task = None;
         if self.pending.take().is_some() {
             self.busy = false;
-            self.status = "Cancelled.".into();
+            self.status = "Canceled.".into();
             cx.notify();
             return;
         }

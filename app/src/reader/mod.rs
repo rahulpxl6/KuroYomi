@@ -218,7 +218,7 @@ impl Drop for Reader {
 
 
 impl Reader {
-    #[allow(clippy::too_many_arguments, reason = "Reader::new keeps call site stable across L4.2.7 split")]
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         source: Source,
         cache: Entity<ImageCache>,

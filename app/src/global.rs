@@ -894,7 +894,7 @@ impl Render for GlobalSearch {
                             .pl(u(6.))
                             .text_size(u(11.5))
                             .text_color(rgb(theme::faint()))
-                            .child(format!("{untagged_items} untagged result(s) hidden")),
+                            .child(format!("{untagged_items} untagged {} hidden", if untagged_items == 1 { "result" } else { "results" })),
                     )
                 })
         });
@@ -974,7 +974,7 @@ impl Render for GlobalSearch {
                             crate::catalog::chip(SharedString::from(format!("g-recent-rq-{rq}")), rq, self.query == q_click).on_click(cx.listener(move |this, _, _, cx| this.search(q_click.clone(), cx)))
                         }))
                         .child(
-                            ui::action_button_compact("g-recent-clear", "Clear recents", ui::ButtonTone::Ghost)
+                            ui::action_button_compact("g-recent-clear", "Clear", ui::ButtonTone::Ghost)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.recent.clear();
                                     this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.library_options.recent_global_searches.clear()));

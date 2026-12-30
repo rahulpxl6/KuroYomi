@@ -349,7 +349,7 @@ pub fn verify_windows_hello(message: &str, hwnd: Option<isize>) -> HelloResult {
                 let op = if let Some(raw) = hwnd.filter(|&h| h != 0) {
                     let owner = HWND(raw as *mut _);
                     if !windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(owner)).as_bool() {
-                        crate::diag::record(1, "hello", "Owner HWND is no longer valid; cancelling Windows Hello prompt.");
+                        crate::diag::record(1, "hello", "Owner HWND is no longer valid; canceling Windows Hello prompt.");
                         return Ok(None);
                     }
                     let interop: IUserConsentVerifierInterop = windows::core::factory::<UserConsentVerifier, IUserConsentVerifierInterop>()?;

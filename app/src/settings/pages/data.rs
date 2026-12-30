@@ -321,7 +321,7 @@ impl Settings {
                 },
                 if aot_armed && !aot_clearing { ButtonTone::DangerSolid } else { ButtonTone::Secondary },
             )
-            .tooltip(|_, cx| cx.new(|_| crate::Tip("Removes cached JDK 25 AOT files in host/host-cache/ (rebuilt automatically on next launch)".into())).into())
+            .tooltip(|_, cx| cx.new(|_| crate::Tip("Removes cached startup files (rebuilt automatically on next launch)".into())).into())
             .on_click(cx.listener(move |this, _, _, cx| {
                 if this.storage_clear_task.is_some() || this.clearing_cookies {
                     this.disk_note = "Wait for the active storage cleanup to finish.".into();
@@ -331,14 +331,14 @@ impl Settings {
                     this.clear_confirms();
                     this.confirm_bucket = Some(storage::StorageBucket::HostAot);
                     this.arm_confirm_timer(cx);
-                    this.disk_note = "Click again to remove host/host-cache/*.aot files (retrained automatically next launch).".into();
+                    this.disk_note = "Click again to remove startup cache files (rebuilt automatically next launch).".into();
                     return cx.notify();
                 }
                 this.confirm_bucket = None;
                 this.confirm_task = None;
                 this.clearing_bucket = Some(storage::StorageBucket::HostAot);
                 let dir_bg = aot_data_dir.clone();
-                this.disk_note = "Removing host/host-cache/*.aot files…".into();
+                this.disk_note = "Removing startup cache files…".into();
                 this.invalidate_storage();
                 this.storage_clear_task = Some(cx.spawn(async move |this, cx| {
                     let (removed, locked) = cx
@@ -349,9 +349,9 @@ impl Settings {
                         this.storage_clear_task = None;
                         this.clearing_bucket = None;
                         this.disk_note = if locked > 0 {
-                            format!("Removed {removed} AOT file(s); {locked} in use by the active extension host — restart to finish clearing.")
+                            format!("Removed {removed} startup cache {}; {locked} in use by the active extension host — restart to finish clearing.", if removed == 1 { "file" } else { "files" })
                         } else {
-                            format!("Removed {removed} AOT cache file(s).")
+                            format!("Removed {removed} startup cache {}.", if removed == 1 { "file" } else { "files" })
                         };
                         this.invalidate_storage();
                         cx.notify();
@@ -367,12 +367,12 @@ impl Settings {
                 .unwrap_or_else(|| "Main library database · read-only here for safety".into());
             let cache_note = usage
                 .as_ref()
-                .map(|u| format!("Rebuildable indexes & LRU tracking · {}", storage::format_db_note(u.cache_db)))
-                .unwrap_or_else(|| "Rebuildable indexes & LRU tracking".into());
+                .map(|u| format!("Rebuildable download and image indexes · {}", storage::format_db_note(u.cache_db)))
+                .unwrap_or_else(|| "Rebuildable download and image indexes".into());
             let aot_note = usage
                 .as_ref()
-                .map(|u| format!("{} JVM AOT archive(s) in host/host-cache/", u.host_aot.archives))
-                .unwrap_or_else(|| "JVM AOT startup caches in host/host-cache/".into());
+                .map(|u| format!("{} startup cache {} (rebuilt automatically)", u.host_aot.archives, if u.host_aot.archives == 1 { "file" } else { "files" }))
+                .unwrap_or_else(|| "Extension host startup caches".into());
 
             div()
                 .w_full()
@@ -799,7 +799,7 @@ impl Settings {
             .flex()
             .flex_col()
             .gap(u(10.))
-            .child(label("Google Drive backup", "Uses appDataFolder with your own OAuth access token (stored encrypted with Windows DPAPI)."))
+            .child(label("Google Drive backup", "Stores backups in your private Google Drive app folder using your personal access token (saved encrypted on this PC)."))
             .child(
                 div()
                     .flex()

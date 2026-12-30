@@ -119,6 +119,7 @@ impl Settings {
             })
             .when(!self.ds_note.is_empty(), |d| d.child(note_line(&self.ds_note)));
 
+        let proxy_hidden = self.proxy_input.read(cx).secret;
         let proxy_row = div()
             .w_full()
             .py(u(14.))
@@ -139,12 +140,36 @@ impl Settings {
                             .flex_wrap()
                             .items_center()
                             .gap(u(8.))
-                            .child(div().w(u(300.)).max_w_full().child(self.proxy_input.clone()))
+                            .child(div().w(u(320.)).max_w_full().child(self.proxy_input.clone()))
+                            .child(
+                                ui::icon_button(
+                                    "proxy-eye",
+                                    if proxy_hidden { "icons/eye.svg" } else { "icons/eye-off.svg" },
+                                    ButtonTone::Secondary,
+                                    ui::ControlState::Normal,
+                                )
+                                .size(u(ui::CTRL_H))
+                                .tooltip(move |_, cx| {
+                                    cx.new(|_| crate::Tip(if proxy_hidden { "Show proxy URL" } else { "Hide proxy URL" }.into())).into()
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.proxy_input.update(cx, |i, cx| {
+                                        i.set_secret(!i.secret);
+                                        cx.notify();
+                                    });
+                                    cx.notify();
+                                })),
+                            )
                             .child(ui::action_button_compact("proxy-apply-btn", "Apply", ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| this.apply_proxy_network(cx)))),
                     ),
             )
             .when(insecure_http_url(&self.proxy_input.read(cx).text), |d| {
-                d.child(warn_line("Warning: plain http:// remote proxy credentials are blocked unless opted in below."))
+                d.child(self.insecure_http_banner(
+                    "proxy-allow-http",
+                    "Warning: plain http:// remote proxy credentials are blocked until opted in.",
+                    prefs.allow_insecure_http,
+                    cx,
+                ))
             })
             .when_some(crate::net::proxy_error(), |d, err| d.child(warn_line(&err)))
             .when(!self.proxy_note.is_empty() && crate::net::proxy_error().is_none(), |d| d.child(note_line(&self.proxy_note)));

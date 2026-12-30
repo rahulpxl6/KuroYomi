@@ -52,7 +52,7 @@ impl Settings {
                                     .child(div().font_family(fonts::display()).font_weight(FontWeight::EXTRA_BOLD).text_size(u(24.)).child(ui::APP_NAME_UPPER))
                                     .child(div().font_family(fonts::mono()).text_size(u(12.)).text_color(rgb(theme::accent_text())).child(version_subtitle())),
                             )
-                            .child(div().text_size(u(13.)).text_color(rgb(theme::muted())).child(format!("KuroYomi · Desktop manga & manhwa reader · {lib_count} series · MPL-2.0 · Forked from NanoYomi"))),
+                            .child(div().text_size(u(13.)).text_color(rgb(theme::muted())).child(format!("{} · Desktop manga & manhwa reader · {lib_count} series · MPL-2.0 · Forked from NanoYomi", ui::APP_NAME))),
                     ),
             )
             .child(
@@ -186,27 +186,62 @@ impl Settings {
             ))
         };
 
-        let shortcuts_row = row(
-            "Keyboard shortcuts & data",
-            data_dir.display().to_string(),
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(u(8.))
-                .child(ui::kbd(ui::shortcut_label(&[ui::ShortcutMod::CmdOrCtrl], ",")))
-                .child(ui::kbd(ui::shortcut_label(&[ui::ShortcutMod::CmdOrCtrl], "K")))
-                .child(ui::kbd(ui::shortcut_label(&[ui::ShortcutMod::CmdOrCtrl], "/")))
-                .child(ui::action_button_compact("about-shortcuts", "View shortcuts", ButtonTone::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::OpenShortcuts))))
-                .child(
-                    ui::action_button_compact("about-data", "Open data folder", ButtonTone::Secondary)
-                        .tooltip({
-                            let tip: SharedString = format!("Open {}", data_dir.display()).into();
-                            move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into()
-                        })
-                        .on_click(move |_, _, _| crate::open_folder(&data_dir)),
-                ),
-        );
+        let data_path = data_dir.display().to_string();
+        let data_path_copy = data_path.clone();
+        let data_dir_open = data_dir.clone();
+        let shortcuts_row = div()
+            .w_full()
+            .py(u(14.))
+            .flex()
+            .flex_col()
+            .gap(u(10.))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(u(10.))
+                    .child(label("Keyboard shortcuts & data", "App settings, database, and caches live in your data folder."))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(u(6.))
+                            .child(ui::action_button_compact("about-shortcuts", "View shortcuts", ButtonTone::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::OpenShortcuts))))
+                            .child(ui::action_button_compact("about-data-copy", "Copy path", ButtonTone::Secondary).on_click(move |_, _, cx| {
+                                cx.write_clipboard(gpui::ClipboardKind::Standard, gpui::ClipboardItem::new_string(data_path_copy.clone()));
+                            }))
+                            .child(
+                                ui::action_button_compact("about-data", "Open data folder", ButtonTone::Secondary)
+                                    .tooltip({
+                                        let tip: SharedString = format!("Open {data_path}").into();
+                                        move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into()
+                                    })
+                                    .on_click(move |_, _, _| crate::open_folder(&data_dir_open)),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .id("about-data-path")
+                    .w_full()
+                    .min_w_0()
+                    .px(u(10.))
+                    .py(u(6.))
+                    .rounded(u(crate::design::resolved().radii.btn))
+                    .bg(rgb(theme::bg()))
+                    .font_family(fonts::mono())
+                    .text_size(u(12.))
+                    .text_color(rgb(theme::muted()))
+                    .truncate()
+                    .tooltip({
+                        let tip: SharedString = data_path.clone().into();
+                        move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into()
+                    })
+                    .child(data_path),
+            );
 
         vec![
             one(self.tracked_row(schema::ids::ABOUT_HERO, hero)),

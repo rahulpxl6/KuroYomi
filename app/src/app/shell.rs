@@ -114,11 +114,11 @@ impl Root {
 
     fn downloads_shell(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let (active, failed) = downloads::get(cx).read(cx).counts();
-        let note = match (self.downloads_sub, active, failed) {
-            (DownloadsSub::Queue, 0, 0) => "nothing queued".into(),
-            (DownloadsSub::Queue, a, 0) => format!("{a} in queue"),
-            (DownloadsSub::Queue, a, f) => format!("{a} in queue · {f} failed"),
-            (DownloadsSub::Downloaded, _, _) => "offline library".into(),
+        let on_queue = self.downloads_sub == DownloadsSub::Queue;
+        let note = match (self.downloads_sub, active) {
+            (DownloadsSub::Queue, 0) => None,
+            (DownloadsSub::Queue, a) => Some(format!("{a} in queue").into()),
+            (DownloadsSub::Downloaded, _) => None,
         };
         let body: AnyElement = match self.downloads_sub {
             DownloadsSub::Queue => downloads::get(cx).into_any_element(),
@@ -142,8 +142,8 @@ impl Root {
                     .pt(u(ui::TOP_PAD))
                     .child(ui::page_header_bar(
                         "Downloads",
-                        (failed > 0).then(|| (format!("{failed} failed").into(), ui::StatusTone::Danger)),
-                        Some(note.into()),
+                        (on_queue && failed > 0).then(|| (format!("{failed} failed").into(), ui::StatusTone::Danger)),
+                        note,
                         vec![tabs],
                     )),
             )

@@ -78,7 +78,7 @@ impl EventEmitter<OpenSaved> for Saved {}
 impl Saved {
     pub fn new(store: Entity<Store>, registry: Entity<Registry>, cache: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
         let downloads = crate::downloads::get(cx);
-        let search = cx.new(|cx| TextInput::new("Search downloaded…", cx));
+        let search = cx.new(|cx| TextInput::new("Search offline…", cx));
         let subs = vec![
             cx.observe(&downloads, |this, _, cx| this.schedule_rescan(cx)),
             cx.observe(&store, |this, store, cx| {
@@ -163,14 +163,15 @@ impl Saved {
         }));
     }
 
-    /// Loads downloaded series from `cache.db`'s index off the main thread, reconciling disk once at startup.
+    /// Loads downloaded series from `cache.db`'s index plus local library archives off the main thread.
     pub fn rescan(&mut self, cx: &mut Context<Self>) {
         self.rescan_gen = self.rescan_gen.wrapping_add(1);
         let gen_id = self.rescan_gen;
+        let local_dir = self.store.read(cx).local_dir();
         cx.spawn(async move |this, cx| {
-            let (found, needs_reconcile) = cx
+            let (found, local_found, needs_reconcile) = cx
                 .background_executor()
-                .spawn(async {
+                .spawn(async move {
                     let (items, reconcile) = crate::downloads::scan_cached();
                     let mapped: Vec<(String, u64, bool, crate::downloads::Found)> = items
                         .into_iter()
@@ -179,17 +180,20 @@ impl Saved {
                             (local_key(&f.dir), f.bytes, has_arc, f)
                         })
                         .collect();
-                    (mapped, reconcile)
+                    let locals = scan_local_series(&local_dir);
+                    (mapped, locals, reconcile)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.rescan_gen != gen_id {
                     return;
                 }
-                this.rows = found
+                let mut rows: Vec<Row> = found
                     .into_iter()
                     .map(|(key, bytes, has_arc, f)| this.resolve(f, key, bytes, has_arc, cx))
                     .collect();
+                rows.extend(local_found.into_iter().filter_map(|lf| this.resolve_local(lf, cx)));
+                this.rows = rows;
                 this.scanned = true;
                 cx.notify();
                 if needs_reconcile {
@@ -201,27 +205,32 @@ impl Saved {
     }
 
     fn reconcile_disk(&mut self, gen_id: u64, cx: &mut Context<Self>) {
+        let local_dir = self.store.read(cx).local_dir();
         cx.spawn(async move |this, cx| {
-            let mapped = cx
+            let (mapped, local_found) = cx
                 .background_executor()
-                .spawn(async {
-                    crate::downloads::refresh_index_all()
+                .spawn(async move {
+                    let mapped = crate::downloads::refresh_index_all()
                         .into_iter()
                         .map(|f| {
                             let has_arc = folder_has_archive(&f.dir);
                             (local_key(&f.dir), f.bytes, has_arc, f)
                         })
-                        .collect::<Vec<_>>()
+                        .collect::<Vec<_>>();
+                    let locals = scan_local_series(&local_dir);
+                    (mapped, locals)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.rescan_gen != gen_id {
                     return;
                 }
-                this.rows = mapped
+                let mut rows: Vec<Row> = mapped
                     .into_iter()
                     .map(|(key, bytes, has_arc, f)| this.resolve(f, key, bytes, has_arc, cx))
                     .collect();
+                rows.extend(local_found.into_iter().filter_map(|lf| this.resolve_local(lf, cx)));
+                this.rows = rows;
                 cx.notify();
             });
         })
@@ -364,13 +373,18 @@ impl Saved {
     fn delete_all(&mut self, cx: &mut Context<Self>) {
         let dl = crate::downloads::get(cx).read(cx);
         let q = self.query.clone();
-        let (dirs, skipped_active): (Vec<std::path::PathBuf>, usize) = {
+        let (dirs, skipped_active, skipped_local): (Vec<std::path::PathBuf>, usize, usize) = {
             let store = self.store.read(cx);
             let mut dirs = Vec::new();
             let mut skipped = 0usize;
+            let mut skipped_local = 0usize;
             for r in &self.rows {
                 let s_url = r.manga["url"].as_str().unwrap_or_default();
                 if !Self::row_visible(store, &r.source.id, s_url) || !Self::row_matches_query(store, r, &q) {
+                    continue;
+                }
+                if r.source.id == crate::local::SOURCE_ID {
+                    skipped_local += 1;
                     continue;
                 }
                 let raw_title = r.manga["title"].as_str().unwrap_or_default();
@@ -380,17 +394,24 @@ impl Saved {
                 }
                 dirs.push(r.folder.dir.clone());
             }
-            (dirs, skipped)
+            (dirs, skipped, skipped_local)
         };
+        let mut parts: Vec<String> = Vec::new();
         if skipped_active > 0 {
-            self.notice = Some(if skipped_active == 1 {
-                "Skipped 1 series with an active download.".into()
+            parts.push(if skipped_active == 1 {
+                "1 series with an active download".into()
             } else {
-                format!("Skipped {skipped_active} series with active downloads.")
+                format!("{skipped_active} series with active downloads")
             });
-        } else {
-            self.notice = None;
         }
+        if skipped_local > 0 {
+            parts.push(if skipped_local == 1 {
+                "1 local library series (kept in local/)".into()
+            } else {
+                format!("{skipped_local} local library series (kept in local/)")
+            });
+        }
+        self.notice = (!parts.is_empty()).then(|| format!("Skipped {}.", parts.join(" and ")));
         if dirs.is_empty() {
             cx.notify();
             return;
@@ -417,6 +438,23 @@ impl Saved {
             });
         })
         .detach();
+    }
+
+    fn resolve_local(&self, found: LocalFound, cx: &Context<Self>) -> Option<Row> {
+        let source = self.registry.read(cx).source(crate::local::SOURCE_ID)?;
+        let folder = Folder {
+            chapter: earliest_chapter(&found.chapters),
+            key: local_key(&found.dir),
+            dir: found.dir,
+        };
+        Some(Row {
+            source,
+            manga: found.manga,
+            chapters: found.chapters,
+            folder,
+            bytes: found.bytes,
+            has_archive: found.has_archive,
+        })
     }
 
     /// Pairs a folder on disk with its source and series details using sidecar `source_id`, registry lookup, or exact base-name matching.
@@ -734,7 +772,7 @@ impl Render for Saved {
         let chapters: usize = self.shown.iter().map(|&i| self.rows[i].chapters.len()).sum();
         let total_bytes: u64 = self.shown.iter().map(|&i| self.rows[i].bytes).sum();
         let note = if count > 0 {
-            format!("{count} series · {chapters} chapters · {}", format_bytes(total_bytes))
+            format!("{count} series · {chapters} {} · {}", if chapters == 1 { "chapter" } else { "chapters" }, format_bytes(total_bytes))
         } else {
             String::new()
         };
@@ -808,7 +846,7 @@ impl Render for Saved {
                                         this.sort = [SortBy::Title, SortBy::Chapters, SortBy::Size][*i];
                                         cx.notify();
                                     })))
-                                    .child(ui::action_button("saved-open", "Folder", ui::ButtonTone::Secondary).on_click(|_, _, _| {
+                                    .child(ui::action_button("saved-open", "Open folder", ui::ButtonTone::Secondary).on_click(|_, _, _| {
                                         if let Some(d) = crate::downloads::dir() {
                                             let _ = std::fs::create_dir_all(&d);
                                             crate::open_folder(&d);
@@ -891,11 +929,11 @@ impl Render for Saved {
                     .child(folder_btn);
                 div().px(u(PAD)).child(ui::empty_state(
                     "icons/download.svg",
-                    if has_rows { "No matching downloads" } else { "No downloaded chapters yet" },
+                    if has_rows { "No matching offline series" } else { "No offline series yet" },
                     if has_rows {
-                        "Try clearing your search filter to see all saved series."
+                        "Try clearing your search filter to see all offline series."
                     } else {
-                        "Right-click a chapter or click Download unread on any series page to keep it offline as folders or CBZ."
+                        "Right-click a chapter, click DL, then Unread on a series page, or place CBZ folders in local/ to read offline."
                     },
                     Some(actions.into_any_element()),
                 ))
@@ -918,6 +956,52 @@ impl Render for Saved {
             )
             .child(crate::scrollbar("saved-grid", self.grid.clone()))
     }
+}
+
+struct LocalFound {
+    manga: Value,
+    chapters: Vec<Value>,
+    dir: std::path::PathBuf,
+    bytes: u64,
+    has_archive: bool,
+}
+
+fn dir_size_capped(dir: &std::path::Path, depth: usize) -> u64 {
+    if depth == 0 {
+        return 0;
+    }
+    let Ok(entries) = std::fs::read_dir(crate::fs_util::long_path(dir)) else { return 0 };
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else { continue };
+        if ft.is_symlink() {
+            continue;
+        }
+        let p = entry.path();
+        if ft.is_file() {
+            total = total.saturating_add(entry.metadata().map(|m| m.len()).unwrap_or(0));
+        } else if ft.is_dir() {
+            total = total.saturating_add(dir_size_capped(&p, depth - 1));
+        }
+    }
+    total
+}
+
+fn scan_local_series(local_dir: &std::path::Path) -> Vec<LocalFound> {
+    crate::local::list_series(local_dir)
+        .into_iter()
+        .filter_map(|manga| {
+            let dir_str = manga["url"].as_str()?;
+            let dir = std::path::PathBuf::from(dir_str);
+            let chapters = crate::local::chapters(&dir);
+            if chapters.is_empty() {
+                return None;
+            }
+            let has_archive = folder_has_archive(&dir);
+            let bytes = dir_size_capped(&dir, 6);
+            Some(LocalFound { manga, chapters, dir, bytes, has_archive })
+        })
+        .collect()
 }
 
 fn folder_has_archive(dir: &std::path::Path) -> bool {
@@ -1022,5 +1106,24 @@ fn row_visible_hides_nsfw_and_hidden_category_downloads() {
     assert!(!Saved::row_visible(&store, "nsfw-src", "/nsrc"));
     assert!(Saved::row_visible(&store, "safe", "/untracked"));
     assert!(!Saved::row_visible(&store, "nsfw-src", "/untracked"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn scan_local_series_includes_archives_and_skips_empty_folders() {
+    let dir = std::env::temp_dir().join(format!("kuro-saved-local-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let with_cbz = dir.join("Alpha Manga");
+    let empty_dir = dir.join("Empty Folder");
+    std::fs::create_dir_all(&with_cbz).unwrap();
+    std::fs::create_dir_all(&empty_dir).unwrap();
+    std::fs::write(with_cbz.join("Chapter 1.cbz"), b"abcd1234").unwrap();
+
+    let found = scan_local_series(&dir);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].manga["title"].as_str(), Some("Alpha Manga"));
+    assert_eq!(found[0].chapters.len(), 1);
+    assert!(found[0].has_archive);
+    assert_eq!(found[0].bytes, 8);
     let _ = std::fs::remove_dir_all(&dir);
 }

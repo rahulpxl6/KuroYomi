@@ -294,13 +294,13 @@ fn incognito(on: bool, narrow: bool) -> gpui::Stateful<gpui::Div> {
             .rounded(u((22. - 15. * spread) * design::resolved().radius_scale.clamp(0., 1.5)))
             .bg(rgb(theme::wash()));
         let caption = div().h(u(13.)).overflow_hidden().font_family(crate::fonts::mono()).text_size(u(10.5)).line_height(u(13.)).text_color(tint(theme::faint(), theme::body())).child(
-            div().relative().top(u(-13. * t)).child(div().h(u(13.)).child("saving history")).child(div().h(u(13.)).child("history paused")),
+            div().relative().top(u(-13. * t)).child(div().h(u(13.)).child("History on")).child(div().h(u(13.)).child("History paused")),
         );
         let color = tint(theme::faint(), theme::accent_text());
         d.child(wash)
             .when(!narrow, |d| {
                 d.child(div().relative().flex_none().w(u(26.)).font_family(crate::fonts::cjk()).text_size(u(11.)).text_color(color).child("秘密")).child(
-                    div().relative().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().line_height(u(17.)).font_weight(FontWeight::MEDIUM).text_color(tint(theme::body(), theme::text())).child("Incognito").child(caption.font_weight(FontWeight::NORMAL)),
+                    div().relative().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().line_height(u(17.)).font_weight(FontWeight::MEDIUM).text_color(tint(theme::body(), theme::text())).child(if on { "Incognito · On" } else { "Incognito · Off" }).child(caption.font_weight(FontWeight::NORMAL)),
                 )
             })
             .child(spy(on, t, color, 22.))

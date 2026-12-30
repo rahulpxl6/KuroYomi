@@ -1261,7 +1261,7 @@ impl Catalog {
                 crate::ui::action_button_compact(id, "Testing…", crate::ui::ButtonTone::Secondary).opacity(0.6)
             } else {
                 crate::ui::action_button_compact(id, "Test", crate::ui::ButtonTone::Secondary)
-                    .tooltip(|_, cx| cx.new(|_| crate::Tip("Test filters → popular → update → pages".into())).into())
+                    .tooltip(|_, cx| cx.new(|_| crate::Tip("Test source filters, popular, latest, and pages".into())).into())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.registry.update(cx, |r, cx| r.test_source(sid.clone(), cx));
                     }))
@@ -1269,7 +1269,7 @@ impl Catalog {
         });
         let (pkg_settings, site_settings) = (e.pkg.clone(), e.site.clone());
         let settings = has_sources.then(|| {
-            let label = if matches!(variant, Variant::C | Variant::D) { "Opts" } else { "Settings" };
+            let label = "Settings";
             crate::ui::action_button_compact(
                 SharedString::from(format!("{id_prefix}-set")),
                 label,
@@ -2243,8 +2243,8 @@ impl Render for Catalog {
         let repos = self.store.read(cx).repos().len();
         let note = match repos {
             0 => "no repos yet".into(),
-            1 => format!("{} available in 1 repo", self.index_len),
-            n => format!("{} available in {n} repos", self.index_len),
+            1 => format!("{} available in 1 repo", crate::stats::fmt_num(self.index_len as u64)),
+            n => format!("{} available in {n} repos", crate::stats::fmt_num(self.index_len as u64)),
         };
         let this = cx.entity();
         let on_repos = self.tabs.selected == 1;

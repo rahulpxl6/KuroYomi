@@ -248,7 +248,7 @@ impl SettingsPage {
 
     pub fn description(self) -> &'static str {
         match self {
-            Self::Appearance => "Themes, accent colours, series page layout, timestamps and fonts.",
+            Self::Appearance => "Themes, accent colors, series page layout, timestamps, and fonts.",
             Self::Library => "Startup view, cover badges, categories and global update rules.",
             Self::Reader => "Default reading mode, image scaling, tap zones, controls and OCR.",
             Self::Downloads => "Download location, CBZ format, concurrency and automatic cleanup.",
@@ -456,6 +456,7 @@ pub struct Settings {
     hello_status: Option<crate::security::HelloAvailability>,
     hello_note: String,
     cbz_pw_input: Entity<TextInput>,
+    dl_note: String,
     gdrive_token_input: Entity<TextInput>,
     gdrive_note: String,
     sh_url_input: Entity<TextInput>,
@@ -768,7 +769,7 @@ impl Settings {
         }).detach();
         cx.subscribe(&cbz_pw_input, |this, _, _: &InputEvent, cx| this.flush_pending_inputs(cx)).detach();
 
-        let gdrive_token_input = plain("OAuth access token (drive.appdata scope)", &p_init.gdrive_token, cx);
+        let gdrive_token_input = plain("Google Drive access token (appData scope)", &p_init.gdrive_token, cx);
         gdrive_token_input.update(cx, |i, _| i.secret = true);
         cx.observe(&gdrive_token_input, |this, input, cx| {
             if input.read(cx).is_composing() { return }
@@ -814,7 +815,7 @@ impl Settings {
             InputEvent::Blur => this.flush_pending_inputs(cx),
         }).detach();
 
-        let proxy_input = plain("http://127.0.0.1:8080 or socks5h://host:1080", &p_init.proxy_url, cx);
+        let proxy_input = plain("http://host:8080 or socks5h://host:1080", &p_init.proxy_url, cx);
         proxy_input.update(cx, |i, _| i.secret = true);
         cx.observe(&proxy_input, |this, input, cx| {
             if input.read(cx).is_composing() { return }
@@ -961,6 +962,7 @@ impl Settings {
             hello_status: None,
             hello_note: String::new(),
             cbz_pw_input,
+            dl_note: String::new(),
             gdrive_token_input,
             gdrive_note: String::new(),
             sh_url_input,
@@ -2064,15 +2066,15 @@ impl Settings {
             return cx.notify();
         }
         let Some(bg) = theme::parse_hex_color(&self.custom_bg.read(cx).text) else {
-            self.custom_note = "Background must be a 6-digit hex colour like #10141E.".into();
+            self.custom_note = "Background must be a 6-digit hex color like #10141E.".into();
             return cx.notify();
         };
         let Some(surface) = theme::parse_hex_color(&self.custom_surface.read(cx).text) else {
-            self.custom_note = "Surface must be a 6-digit hex colour like #192030.".into();
+            self.custom_note = "Surface must be a 6-digit hex color like #192030.".into();
             return cx.notify();
         };
         let Some(accent) = theme::parse_hex_color(&self.custom_accent.read(cx).text) else {
-            self.custom_note = "Accent must be a 6-digit hex colour like #4C9BFF.".into();
+            self.custom_note = "Accent must be a 6-digit hex color like #4C9BFF.".into();
             return cx.notify();
         };
         let slug = theme::slugify_theme_id(&name);
@@ -2863,7 +2865,7 @@ impl Render for Settings {
         let health_banner = (dpapi_n > 0 || json_n > 0).then(|| {
             let mut parts = Vec::new();
             if dpapi_n > 0 {
-                parts.push(format!("{dpapi_n} unreadable encrypted secret(s)"));
+                parts.push(format!("{dpapi_n} unreadable saved {}", if dpapi_n == 1 { "credential" } else { "credentials" }));
             }
             if json_n > 0 {
                 parts.push(format!("{json_n} corrupt JSON setting(s)"));

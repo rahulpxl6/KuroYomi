@@ -205,7 +205,7 @@ impl MangaView {
             Some(2) => Some(("Completed", crate::ui::StatusTone::Info)),
             Some(3) => Some(("Licensed", crate::ui::StatusTone::Neutral)),
             Some(4) => Some(("Finished", crate::ui::StatusTone::Info)),
-            Some(5) => Some(("Cancelled", crate::ui::StatusTone::Danger)),
+            Some(5) => Some(("Canceled", crate::ui::StatusTone::Danger)),
             Some(6) => Some(("Hiatus", crate::ui::StatusTone::Warn)),
             _ => None,
         };
@@ -322,7 +322,7 @@ impl MangaView {
                 })));
             }
             if self.failed && !self.source.base_url.is_empty() {
-                panel = panel.child(menu_item("open-site".into(), "icons/search.svg", "Open site".into(), false).on_click(cx.listener(|this, _, _, cx| {
+                panel = panel.child(menu_item("open-site".into(), "icons/search.svg", "Open source site".into(), false).on_click(cx.listener(|this, _, _, cx| {
                     this.hero_more_open = false;
                     this.open_site(cx);
                 })));
@@ -783,7 +783,12 @@ impl MangaView {
                                 .gap(u(6.))
                                 .when(in_library, |row| row.child(self.categories_button(cx)))
                                 .when_some(self.interval, |row, n| {
-                                    row.child(mono(div()).text_size(u(11.5)).text_color(rgb(accent_text)).child(format!("≈ {n} {}", if n == 1 { "day" } else { "days" })))
+                                    row.child(
+                                        div()
+                                            .id("hero-interval")
+                                            .child(mono(div()).text_size(u(11.5)).text_color(rgb(accent_text)).child(format!("≈ {n} {}", if n == 1 { "day" } else { "days" })))
+                                            .tooltip(|_, cx| cx.new(|_| crate::Tip("Estimated days between new chapters".into())).into()),
+                                    )
                                 })
                                 .when(self.copied_share, |row| {
                                     row.child(crate::ui::status_pill("Copied link", crate::ui::StatusTone::Ok))
@@ -879,7 +884,7 @@ impl MangaView {
                                 "FINISHED" => "Finished",
                                 "RELEASING" => "Ongoing",
                                 "HIATUS" => "Hiatus",
-                                "CANCELLED" => "Cancelled",
+                                "CANCELLED" => "Canceled",
                                 other => other,
                             };
                             let mut meta_parts: Vec<String> = Vec::new();
@@ -938,7 +943,7 @@ impl MangaView {
                                             .items_center()
                                             .justify_center()
                                             .hover(|s| s.bg(rgb(theme::surface())))
-                                            .child(div().text_size(u(12.5)).text_color(rgb(theme::muted())).child("↗"))
+                                            .child(gpui::svg().path("icons/external-link.svg").size(u(12.5)).text_color(rgb(theme::muted())))
                                             .tooltip(|_, cx| cx.new(|_| crate::Tip("Open on AniList".into())).into())
                                             .on_click(move |_, _, cx| {
                                                 cx.stop_propagation();

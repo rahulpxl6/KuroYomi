@@ -346,7 +346,7 @@ fn status_to_xml(status: i64) -> Option<&'static str> {
         2 => Some("Completed"),
         3 => Some("Licensed"),
         4 => Some("Publishing Finished"),
-        5 => Some("Cancelled"),
+        5 => Some("Canceled"),
         6 => Some("Hiatus"),
         _ => None,
     }

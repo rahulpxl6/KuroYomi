@@ -1476,7 +1476,7 @@ impl Reader {
                 let mdbg = crate::ocr::mdbg_url(&text);
                 let anki_label = match self.ocr_anki {
                     Some(v) => format!("AnkiConnect v{v} online"),
-                    None => "Yomitan / AnkiConnect offline".into(),
+                    None => "Dictionary & Anki helper offline".into(),
                 };
                 let lang_badge = if self.ocr_used_lang.is_empty() {
                     String::new()
@@ -1727,7 +1727,7 @@ impl Reader {
                                                 .child(if is_incognito {
                                                     "Remember for this session (not saved in Incognito)"
                                                 } else {
-                                                    "Remember for this archive (DPAPI encrypted)"
+                                                    "Remember for this archive (saved encrypted on this PC)"
                                                 }),
                                         ),
                                 )

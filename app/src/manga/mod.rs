@@ -603,7 +603,7 @@ impl Render for MangaView {
                 (Some(2), "Completed"),
                 (Some(3), "Licensed"),
                 (Some(4), "Finished"),
-                (Some(5), "Cancelled"),
+                (Some(5), "Canceled"),
                 (Some(6), "Hiatus"),
             ];
             let field_lbl = |t: &'static str| mono(div()).text_size(u(10.5)).text_color(rgb(theme::faint())).child(t);

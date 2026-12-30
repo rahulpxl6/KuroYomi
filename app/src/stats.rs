@@ -173,7 +173,7 @@ fn heatmap_color(level: usize) -> gpui::Rgba {
     }
 }
 
-fn fmt_num(n: u64) -> String {
+pub(crate) fn fmt_num(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::with_capacity(s.len() + s.len() / 3);
     for (i, ch) in s.chars().rev().enumerate() {
@@ -375,7 +375,7 @@ pub fn summarize(store: &Store, sessions: &[SessionStat], today_ms: i64) -> Summ
 
     let today_day = crate::time::local_day(today_ms);
     let today = crate::time::ymd_utc(today_day * 86_400_000);
-    let year_label = today.get(0..4).unwrap_or("2026").to_string();
+    let year_label = today.get(0..4).unwrap_or("—").to_string();
     let year_prefix = format!("{year_label}-");
     let mut total_pages_read = 0u64;
     let mut total_seconds = 0u64;
@@ -482,9 +482,11 @@ pub fn summarize(store: &Store, sessions: &[SessionStat], today_ms: i64) -> Summ
             let val = daily_activity.get(&key).copied().unwrap_or(0);
             let level = heatmap_level(val, max_day);
             let tip = if val == 0 {
-                format!("{key} · no activity")
+                format!("{key} · no reading logged")
+            } else if val == 1 {
+                format!("{key} · 1 chapter/page read")
             } else {
-                format!("{key} · {} activity", fmt_num(val))
+                format!("{key} · {} chapters/pages read", fmt_num(val))
             };
             cells.push(Some((w * 7 + dow as usize, tip, level)));
         }
@@ -528,7 +530,7 @@ pub fn summarize(store: &Store, sessions: &[SessionStat], today_ms: i64) -> Summ
             ("Ongoing", status_map[0]),
             ("Completed", status_map[1]),
             ("Hiatus", status_map[2]),
-            ("Cancelled", status_map[3]),
+            ("Canceled", status_map[3]),
             ("Unknown", status_map[4]),
         ],
         category_counts,
@@ -798,7 +800,8 @@ impl Render for StatsView {
         let top_genre = summary.year_top_genre.clone().unwrap_or_else(|| "—".into());
         let top_source = summary.year_top_source.clone().unwrap_or_else(|| "—".into());
         let recap_text = format!(
-            "KuroYomi {} Year in Review\n• Library: {} series ({} completed)\n• Chapters read: {} ({} in {})\n• Pages read: {} ({} in {})\n• Time read in {}: {} ({} active days)\n• Longest streak in {}: {}d\n• Top genre in {}: {}\n• Top source in {}: {}",
+            "{} {} Year in Review\n• Library: {} series ({} completed)\n• Chapters read: {} ({} in {})\n• Pages read: {} ({} in {})\n• Time read in {}: {} ({} active days)\n• Longest streak in {}: {}d\n• Top genre in {}: {}\n• Top source in {}: {}",
+            crate::ui::APP_NAME,
             summary.year_label,
             fmt_num(summary.series_count as u64),
             fmt_num(summary.completed_series as u64),
@@ -934,7 +937,7 @@ impl Render for StatsView {
                         kpi("SERIES", fmt_num(summary.series_count as u64), series_sub, None, false),
                         kpi("CHAPTERS READ", fmt_num(summary.total_chapters_read as u64), "marked complete".into(), year_delta, false),
                         kpi("COMPLETION", format!("{completion_pct}%"), comp_sub, None, true),
-                        kpi("PAGES READ", fmt_num(summary.total_pages_read), if has_sessions { "tracked in sessions".into() } else { "starts tracking on read".into() }, None, false),
+                        kpi("PAGES READ", fmt_num(summary.total_pages_read), if has_sessions { "from reading history".into() } else { "starts tracking on read".into() }, None, false),
                         kpi("READING TIME", format_duration(summary.total_seconds), "active reader time".into(), None, true),
                         kpi("DOWNLOADED", dl_val, dl_sub, None, false),
                     ]))

@@ -268,7 +268,11 @@ impl MangaView {
                 } else {
                     format!("{done}")
                 };
-                let tip = format!("{done}/{total} pages");
+                let tip = if total > 0 {
+                    format!("{done}/{total} pages")
+                } else {
+                    format!("{done} {}", if done == 1 { "page" } else { "pages" })
+                };
                 let run_id = SharedString::from(format!("dl-run-{sid}-{}", self.url_of(i)));
                 Some(
                     div()

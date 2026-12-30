@@ -109,7 +109,7 @@ pub fn finish_login_cancellable(tracker: i64, state: &str, verifier: &str, cance
     let params = wait_for_redirect_cancellable(tracker, cancel)?;
     let get = |k: &str| params.iter().find(|(a, _)| a == k).map(|(_, v)| v.clone()).unwrap_or_default();
     if !get("error").is_empty() {
-        return Err(if get("error") == "access_denied" { "Signing in was cancelled.".into() } else { format!("{} said: {}", name(tracker), get("error")) });
+        return Err(if get("error") == "access_denied" { "Signing in was canceled.".into() } else { format!("{} said: {}", name(tracker), get("error")) });
     }
     if !state_matches(state, &get("state")) {
         return Err("The sign-in reply didn't match. Try again.".into());
@@ -175,12 +175,12 @@ pub fn finish_login_cancellable(tracker: i64, state: &str, verifier: &str, cance
 /// Serves the redirect page for up to five minutes on both loopback addresses, stopping immediately when `cancel` is set.
 fn wait_for_redirect_cancellable(tracker: i64, cancel: &AtomicBool) -> Result<Vec<(String, String)>, String> {
     if cancel.load(Ordering::Acquire) {
-        return Err("Signing in was cancelled.".into());
+        return Err("Signing in was canceled.".into());
     }
     let mut listeners: Vec<TcpListener> = Vec::new();
     for attempt in 0..7 {
         if cancel.load(Ordering::Acquire) {
-            return Err("Signing in was cancelled.".into());
+            return Err("Signing in was canceled.".into());
         }
         listeners = ["127.0.0.1", "[::1]"].iter().filter_map(|h| TcpListener::bind(format!("{h}:{PORT}")).ok()).collect();
         if !listeners.is_empty() {
@@ -199,7 +199,7 @@ fn wait_for_redirect_cancellable(tracker: i64, cancel: &AtomicBool) -> Result<Ve
     let deadline = Instant::now() + Duration::from_secs(300);
     while Instant::now() < deadline {
         if cancel.load(Ordering::Acquire) {
-            return Err("Signing in was cancelled.".into());
+            return Err("Signing in was canceled.".into());
         }
         for l in &listeners {
             let Ok((stream, _)) = l.accept() else { continue };

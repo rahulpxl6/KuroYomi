@@ -1914,7 +1914,7 @@ where
                     return Err("Took too long to download".into());
                 }
                 if this.read_with(&wcx, |d, _| d.cancelled.contains(&key)).unwrap_or(true) {
-                    return Err("Cancelled".into());
+                    return Err("Canceled".into());
                 }
                 wcx.background_executor().timer(std::time::Duration::from_millis(250)).await;
             }
@@ -1971,7 +1971,7 @@ async fn download(job: &Job, this: &gpui::WeakEntity<Downloads>, cx: &mut AsyncA
         .await?;
 
     if this.read_with(cx, |d, _| d.cancelled.contains(&key)).unwrap_or(true) {
-        return Err("Cancelled".into());
+        return Err("Canceled".into());
     }
     if already_done {
         return Ok(DownloadOutcome::AlreadyPresent);
@@ -2013,7 +2013,7 @@ async fn download(job: &Job, this: &gpui::WeakEntity<Downloads>, cx: &mut AsyncA
                 if wthis.read_with(&wcx, |d, _| d.cancelled.contains(&wkey)).unwrap_or(true) {
                     let mut g = werr.lock().unwrap_or_else(|e| e.into_inner());
                     if g.is_none() {
-                        *g = Some("Cancelled".into());
+                        *g = Some("Canceled".into());
                     }
                     break;
                 }
@@ -2023,7 +2023,7 @@ async fn download(job: &Job, this: &gpui::WeakEntity<Downloads>, cx: &mut AsyncA
                 if wthis.read_with(&wcx, |d, _| d.cancelled.contains(&wkey)).unwrap_or(true) {
                     let mut g = werr.lock().unwrap_or_else(|e| e.into_inner());
                     if g.is_none() {
-                        *g = Some("Cancelled".into());
+                        *g = Some("Canceled".into());
                     }
                     break;
                 }
@@ -2041,7 +2041,7 @@ async fn download(job: &Job, this: &gpui::WeakEntity<Downloads>, cx: &mut AsyncA
                         {
                             let mut g = werr.lock().unwrap_or_else(|e| e.into_inner());
                             if g.is_none() {
-                                *g = Some("Cancelled".into());
+                                *g = Some("Canceled".into());
                             }
                             aborted = true;
                             break;
@@ -2111,7 +2111,7 @@ async fn download(job: &Job, this: &gpui::WeakEntity<Downloads>, cx: &mut AsyncA
         return Err(err);
     }
     if this.read_with(cx, |d, _| d.cancelled.contains(&key)).unwrap_or(true) {
-        return Err("Cancelled".into());
+        return Err("Canceled".into());
     }
     let finish_job = job.clone();
     let finish_name = name.clone();
@@ -2168,7 +2168,7 @@ impl gpui::Render for Downloads {
                 State::Queued => ui::RowRail::None,
             };
             let (pill_label, pill_tone, detail_text, fraction, color) = match &state {
-                _ if is_cancelling => ("Cancelling".to_string(), ui::StatusTone::Neutral, "Stopping current request…".to_string(), 0., theme::faint()),
+                _ if is_cancelling => ("Canceling".to_string(), ui::StatusTone::Neutral, "Stopping current request…".to_string(), 0., theme::faint()),
                 State::Queued if this.paused => ("Paused".to_string(), ui::StatusTone::Neutral, "Paused".to_string(), 0., theme::faint()),
                 State::Queued => ("Waiting".to_string(), ui::StatusTone::Neutral, "Waiting".to_string(), 0., theme::faint()),
                 State::Running(d, n) if this.paused => {
@@ -2482,7 +2482,7 @@ impl gpui::Render for Downloads {
                 d.child(ui::empty_state(
                     "icons/download.svg",
                     "Nothing queued",
-                    "Right-click a chapter on a series page or use Download unread. Files stay in Mihon's folder layout.",
+                    "Right-click a chapter on a series page or click DL, then Unread to save chapters offline as folders or CBZ.",
                     Some(gpui::IntoElement::into_any_element(actions)),
                 ))
             });

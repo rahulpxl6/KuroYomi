@@ -140,8 +140,8 @@ impl Settings {
         );
 
         let reader_bg = row(
-            "Background colour",
-            "Canvas colour behind pages. Auto samples the edge colour of each page.",
+            "Background color",
+            "Canvas color behind pages. Auto samples the edge color of each page.",
             choice_group(
                 crate::reader::READER_BGS
                     .into_iter()
@@ -233,7 +233,7 @@ impl Settings {
             ),
         );
         let reader_tint = row(
-            "Colour filter",
+            "Color filter",
             "Warm eye-comfort overlay, grayscale, or inverted pages.",
             choice_group(
                 crate::reader::READER_TINTS
@@ -496,9 +496,9 @@ impl Settings {
 
         vec![
             section("Reading mode & layout", "", many(layout_rows)),
-            section("Display & colour", "", many(display_rows)),
+            section("Display & color", "", many(display_rows)),
             section("Navigation & zoom", "", many(nav_rows)),
-            section("Behaviour, toolbar & OCR", "", many(behavior_rows)),
+            section("Behavior, toolbar & OCR", "", many(behavior_rows)),
         ]
     }
 

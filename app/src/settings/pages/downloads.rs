@@ -101,33 +101,56 @@ impl Settings {
                     .collect(),
             ),
         );
-        let location = row(
-            "Downloads folder",
-            format!("{folder}. Chapters already downloaded stay where they are."),
-            div()
-                .flex()
-                .gap(u(6.))
-                .child(
-                    ui::action_button_compact("folder-open", "Open", ButtonTone::Secondary)
-                        .tooltip({
-                            let tip: SharedString = format!("Open {folder}").into();
-                            move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into()
-                        })
-                        .on_click(|_, _, _| {
-                            if let Some(d) = crate::downloads::dir() {
-                                crate::open_folder(&d);
-                            }
-                        }),
-                )
-                .child(ui::action_button_compact("folder-change", "Change", ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.pick_downloads(cx))))
-                .children(custom.then(|| {
-                    let store = self.store.clone();
-                    ui::action_button_compact("folder-reset", "Default", ButtonTone::Secondary).on_click(move |_, _, cx| set_downloads(&store, cx, |p| p.download_dir.clear()))
-                })),
-        );
+        let location = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(row(
+                "Downloads folder",
+                format!("{folder}. Chapters already downloaded stay where they are."),
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(u(6.))
+                    .child(
+                        ui::action_button_compact("folder-open", "Open folder", ButtonTone::Secondary)
+                            .tooltip({
+                                let tip: SharedString = format!("Open {folder}").into();
+                                move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into()
+                            })
+                            .on_click(|_, _, _| {
+                                if let Some(d) = crate::downloads::dir() {
+                                    crate::open_folder(&d);
+                                }
+                            }),
+                    )
+                    .child(ui::action_button_compact("folder-change", "Change", ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.pick_downloads(cx))))
+                    .child(
+                        ui::action_button_compact("dl-reindex", "Reindex", ButtonTone::Secondary)
+                            .tooltip(|_, cx| cx.new(|_| crate::Tip("Rescan downloaded folders and archives on disk".into())).into())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.dl_note = "Reindexing downloads…".into();
+                                cx.notify();
+                                cx.spawn(async move |this, cx| {
+                                    let count = cx.background_executor().spawn(async { crate::downloads::reindex() }).await;
+                                    let _ = this.update(cx, |this, cx| {
+                                        crate::downloads::get(cx).update(cx, |_, cx| cx.notify());
+                                        this.dl_note = format!("Reindexed downloads: {count} {} found on disk.", if count == 1 { "chapter" } else { "chapters" });
+                                        cx.notify();
+                                    });
+                                })
+                                .detach();
+                            })),
+                    )
+                    .children(custom.then(|| {
+                        let store = self.store.clone();
+                        ui::action_button_compact("folder-reset", "Default", ButtonTone::Secondary).on_click(move |_, _, cx| set_downloads(&store, cx, |p| p.download_dir.clear()))
+                    })),
+            ))
+            .when(!self.dl_note.is_empty(), |d| d.child(div().pb(u(10.)).child(note_line(&self.dl_note))));
         let kind = row(
             "Download format",
-            "Pages keeps a folder of images (Mihon layout). CBZ packs one archive per chapter.",
+            "Pages saves a folder of images per chapter. CBZ packs one archive per chapter.",
             choice_group(vec![
                 choice_item("format-pages", "Pages", format == crate::downloads::Format::Pages)
                     .on_click({ let s = self.store.clone(); move |_, _, cx| set_downloads(&s, cx, |p| p.download_format = crate::downloads::Format::Pages) })
@@ -138,38 +161,34 @@ impl Settings {
             ]),
         );
         let remembered_pw_n = prefs.cbz_archive_passwords.len();
-        let cbz_pw_row = div()
-            .w_full()
-            .py(u(14.))
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_4()
-            .child(label(
-                "CBZ archive password",
-                "Optional AES-256 password for newly downloaded and opened CBZ files (stored encrypted with DPAPI).",
-            ))
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(u(8.))
-                    .child(div().w(u(240.)).max_w_full().child(self.cbz_pw_input.clone()))
-                    .when(remembered_pw_n > 0, |d| {
-                        let store = self.store.clone();
-                        let lbl = format!("Clear saved ({remembered_pw_n})");
-                        d.child(
-                            ui::action_button_compact("cbz-pw-clear-saved", lbl, ButtonTone::Secondary).on_click(
-                                move |_, _, cx| {
-                                    crate::downloads::set_archive_passwords(&Default::default());
-                                    store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.cbz_archive_passwords.clear()));
-                                },
-                            ),
-                        )
-                    }),
-            );
+        let cbz_pw_set = !prefs.cbz_password.is_empty();
+        let cbz_pw_row = row(
+            "CBZ archive password",
+            "Optional AES-256 password for newly downloaded and opened CBZ files (saved encrypted on this PC).",
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(u(8.))
+                .child(div().w(u(220.)).max_w_full().child(self.cbz_pw_input.clone()))
+                .child(status(
+                    "cbz-pw-status",
+                    if cbz_pw_set { "Saved" } else { "Off" },
+                    if cbz_pw_set { theme::success() } else { theme::faint() },
+                ))
+                .when(remembered_pw_n > 0, |d| {
+                    let store = self.store.clone();
+                    let lbl = format!("Clear saved ({remembered_pw_n})");
+                    d.child(
+                        ui::action_button_compact("cbz-pw-clear-saved", lbl, ButtonTone::Secondary).on_click(
+                            move |_, _, cx| {
+                                crate::downloads::set_archive_passwords(&Default::default());
+                                store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.cbz_archive_passwords.clear()));
+                            },
+                        ),
+                    )
+                }),
+        );
 
         let concurrency_row = row(
             "Parallel chapter downloads",
@@ -231,7 +250,7 @@ impl Settings {
             ),
         );
         let page_conc_row = row(
-            "Concurrent page downloads",
+            "Parallel page downloads",
             "How many pages inside each chapter download at once.",
             choice_group(
                 [1u32, 2, 3]
@@ -262,7 +281,7 @@ impl Settings {
         );
         let group_src_row = row(
             "Group queue by source",
-            "Show download queue entries grouped under uppercase source headers.",
+            "Group download queue entries under source headings.",
             div().child(ui::toggle_switch("dl-group-src-sw", prefs.download_group_by_source, None).on_click({
                 let store = self.store.clone();
                 let next = !prefs.download_group_by_source;
@@ -276,7 +295,7 @@ impl Settings {
         let auto_delete_row = self.toggle_row("adel-sw", "Auto-delete read chapters", "Remove downloaded files automatically after you finish reading them.", prefs.auto_delete_read, |p, v| p.auto_delete_read = v);
         let del_manual_row = self.toggle_row("adel-man-sw", "Delete after manual mark read", "Remove downloaded chapters when you mark them read from a list.", prefs.auto_delete_on_manual_mark, |p, v| p.auto_delete_on_manual_mark = v);
         let auto_delete_keep_row = self.toggle_row("adel-keep-sw", "Keep bookmarked chapters", "Skip auto-deletion when a chapter is bookmarked.", prefs.auto_delete_keep_bookmarked, |p, v| p.auto_delete_keep_bookmarked = v);
-        let auto_del_remove_row = self.toggle_row("adel-rm-sw", "Auto-delete on library removal", "Delete downloads after a library removal commits past Undo.", prefs.auto_delete_on_remove, |p, v| p.auto_delete_on_remove = v);
+        let auto_del_remove_row = self.toggle_row("adel-rm-sw", "Auto-delete on library removal", "Delete downloads after you remove a series from your library and Undo expires.", prefs.auto_delete_on_remove, |p, v| p.auto_delete_on_remove = v);
         let all_cats = self.store.read(cx).categories();
         let excl_cats = prefs.auto_delete_excluded_cats.clone();
         let excluded_cats_row = Some(row(

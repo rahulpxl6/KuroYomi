@@ -423,7 +423,7 @@ impl Settings {
         let launch_check = self.toggle_row(
             "launch-check-sw",
             "Check for updates on startup",
-            "Automatically look for new chapters once after extensions load when KuroYomi opens.",
+            format!("Automatically look for new chapters once after extensions load when {} opens.", ui::APP_NAME),
             !prefs.launch_check_off,
             |p, v| p.launch_check_off = !v,
         );

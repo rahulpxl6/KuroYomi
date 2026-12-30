@@ -198,9 +198,9 @@ impl Root {
         };
         let count_line = show_counts.then(|| {
             if series_count == 1 {
-                "Locked · 1 series".to_string()
+                "1 series".to_string()
             } else {
-                format!("Locked · {series_count} series")
+                format!("{series_count} series")
             }
         });
         let status_dot = if self.lock_busy { theme::warning() } else { theme::danger() };
@@ -219,6 +219,9 @@ impl Root {
                         ui::ControlState::Normal,
                     )
                     .size(u(ui::CTRL_H))
+                    .tooltip(move |_, cx| {
+                        cx.new(|_| crate::Tip(if pin_hidden { "Show PIN" } else { "Hide PIN" }.into())).into()
+                    })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.lock_pin.update(cx, |i, cx| {
                             i.set_secret(!i.secret);
@@ -407,9 +410,16 @@ impl Root {
                                     row.child(
                                         ui::filter_chip_compact(
                                             "lock-stealth",
-                                            if stealth { "Stealth on" } else if variant == design::Variant::D { "Stealth optional" } else { "Stealth" },
+                                            if stealth { "Privacy mode on" } else { "Privacy mode" },
                                             stealth,
                                         )
+                                        .tooltip(move |_, cx| {
+                                            cx.new(|_| crate::Tip(if stealth {
+                                                "Shows neutral lock screen without app branding or counts"
+                                            } else {
+                                                "Hide app branding and library counts while locked"
+                                            }.into())).into()
+                                        })
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             if design::last_fatal() {
                                                 this.show_toast(

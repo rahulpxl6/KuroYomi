@@ -449,7 +449,7 @@ impl Root {
             browse_in_source: false,
             downloads_sub: DownloadsSub::Queue,
             browse_tabs: segmented::Segmented::new(&["Sources", "Extensions", "Migrate"], 0),
-            downloads_tabs: segmented::Segmented::new(&["Queue", "Downloaded"], 0),
+            downloads_tabs: segmented::Segmented::new(&["Queue", "Offline"], 0),
             library,
             browse,
             sources_view,

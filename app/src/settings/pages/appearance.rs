@@ -271,7 +271,7 @@ impl Settings {
         let pure_black_on = prefs.pure_black;
         let pure_black_row = row(
             "Pure black dark mode",
-            "Use true black (#000000) backgrounds with any dark theme while keeping its accent and text colours.",
+            "Use true black (#000000) backgrounds with any dark theme while keeping its accent and text colors.",
             div().child(ui::toggle_switch("pure-black-sw", pure_black_on, None).on_click(cx.listener(move |this, _, _, cx| {
                 let next = !pure_black_on;
                 let (t, a) = this.store.update(cx, |s, cx| {
@@ -309,7 +309,7 @@ impl Settings {
             .flex()
             .flex_col()
             .gap(u(10.))
-            .child(label("Accent colour", "Override the active theme's highlight colour."))
+            .child(label("Accent color", "Override the active theme's highlight color."))
             .children(accent_rows);
 
         let custom_editor = div()
@@ -325,7 +325,7 @@ impl Settings {
                     .items_center()
                     .justify_between()
                     .gap(u(10.))
-                    .child(label("Custom theme creator", "Build, export, or import your own colour palette."))
+                    .child(label("Custom theme creator", "Build, export, or import your own color palette."))
                     .child(
                         div()
                             .flex()
@@ -443,7 +443,7 @@ impl Settings {
         let adaptive_row = self.toggle_row(
             "adaptive-sw",
             "Cover-adaptive accent",
-            "Tint each series page’s buttons and links with a colour sampled from its cover.",
+            "Tint each series page’s buttons and links with a color sampled from its cover.",
             prefs.adaptive_accent,
             |p, v| p.adaptive_accent = v,
         );
@@ -1100,7 +1100,7 @@ impl Settings {
             "Keep the signature KuroYomi Electric Violet palette, or tint the logo to match your active app accent."
         };
         let icon_color_row = row(
-            "Icon accent colour",
+            "Icon accent color",
             icon_color_note,
             div()
                 .when(active_is_violet, |d| d.opacity(0.6))
@@ -1205,7 +1205,7 @@ impl Settings {
             .when_some(design::last_error(), |d, msg| d.child(warn_line(&msg)));
 
         vec![
-            section("Theme & colours", "", many(vec![
+            section("Theme & colors", "", many(vec![
                 self.tracked_row(schema::ids::APP_THEME, theme_picker),
                 self.tracked_row(schema::ids::APP_PURE_BLACK, pure_black_row),
                 self.tracked_row(schema::ids::APP_ACCENT, accent_picker),

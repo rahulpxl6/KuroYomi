@@ -95,7 +95,7 @@ fn variant_meta(family: Family, variant: Variant) -> (&'static str, &'static str
         (Family::Headers, Variant::D) => ("Balanced Header", "Stacked subtitle, inline actions, count badge, and rule."),
 
         // 05 Buttons
-        (Family::Buttons, Variant::Current) => ("Full Pill (Legacy Danger)", "Rounded pills; idle Delete stays neutral and shifts accent on hover."),
+        (Family::Buttons, Variant::Current) => ("Full Pill (Neutral Danger)", "Rounded pills; idle Delete stays neutral and shifts accent on hover."),
         (Family::Buttons, Variant::A) => ("Full Pill + Red Danger", "Rounded pills with soft red Delete styling."),
         (Family::Buttons, Variant::B) => ("Crisp (6px) + Solid Danger", "Tight 6px corners with solid red Delete buttons."),
         (Family::Buttons, Variant::C) => ("Rounded (8px)", "Soft 8px corners; main Resume button follows its setting."),
@@ -3600,7 +3600,7 @@ impl Settings {
             ov_rows.push(labelled_row(
                 label(
                     "Layout density",
-                    "Adjusts sidebar width and sidebar row height to fit more or feel roomier.",
+                    "Adjusts app-wide row height, spacing, and sidebar width to fit more or feel roomier.",
                 ),
                 div()
                     .flex()
@@ -3663,7 +3663,7 @@ impl Settings {
             "app_lock_stealth",
             "ds-ov-stealth",
             "App Lock privacy mode",
-            "Hide KuroYomi branding on the lock screen for extra privacy.",
+            "Hide app branding and library count on the lock screen for extra privacy.",
             spec.overrides.app_lock_stealth,
             def_ov.app_lock_stealth,
             |s, v| s.overrides.app_lock_stealth = v,
@@ -4026,7 +4026,7 @@ mod tests {
         assert_eq!(format_custom_radius_label(1.4999), "Custom 1.4999x");
         assert_eq!(format_custom_radius_label(0.83), "Custom 0.83x");
 
-        assert!(override_matches_query("grayscale_text", "Grayscale text anti-aliasing", "cleartype", "cleartype"));
+        assert!(override_matches_query("grayscale_text", "Grayscale text smoothing", "cleartype", "cleartype"));
         assert!(!override_matches_query("density", "Layout density", "compact", "nonexistent"));
         assert!(radius_override_matches_query("0x"));
         assert!(radius_override_matches_query("1.0x"));

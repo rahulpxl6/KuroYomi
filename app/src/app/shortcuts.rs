@@ -18,7 +18,7 @@ impl Root {
         let cmd_shift = |k: &str| ui::shortcut_label(&[ui::ShortcutMod::CmdOrCtrl, ui::ShortcutMod::Shift], k);
         let rows: Vec<(&str, String)> = vec![
             ("Library / Updates / History", format!("{} / 2 / 3", cmd("1"))),
-            ("Downloaded / Browse / Downloads", format!("{} / 5 / 6", cmd("4"))),
+            ("Offline / Browse / Downloads", format!("{} / 5 / 6", cmd("4"))),
             ("Extensions / Statistics / Feed", format!("{} / 8 / 9", cmd("7"))),
             ("Global Search", cmd_shift("F")),
             ("Command palette", cmd("K")),

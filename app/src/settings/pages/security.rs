@@ -125,7 +125,7 @@ impl Settings {
             .gap(u(12.))
             .child(label(
                 "App Lock, Privacy PIN & Windows Hello",
-                "Hardened PBKDF2-HMAC-SHA256 PIN, Windows DPAPI encryption for stored secrets, and biometric/PIN unlock.",
+                "Protected local PIN, encrypted saved credentials, and biometric/PIN unlock.",
             ))
             .child(
                 div()
@@ -190,13 +190,13 @@ impl Settings {
                         cx.notify();
                         this.hello_test_task = Some(cx.spawn(async move |this, cx| {
                             let res = cx.background_executor().spawn(async move {
-                                crate::security::verify_windows_hello("Verify Windows Hello for KuroYomi", hwnd)
+                                crate::security::verify_windows_hello(&format!("Verify Windows Hello for {}", ui::APP_NAME), hwnd)
                             }).await;
                             let _ = this.update(cx, |this, cx| {
                                 this.hello_test_task = None;
                                 this.hello_note = match res {
                                     crate::security::HelloResult::Verified => "Windows Hello verified.".into(),
-                                    crate::security::HelloResult::Cancelled => "Cancelled.".into(),
+                                    crate::security::HelloResult::Cancelled => "Canceled.".into(),
                                     crate::security::HelloResult::Failed(e) => e,
                                 };
                                 cx.notify();
@@ -238,7 +238,7 @@ impl Settings {
         let cbz_status = row(
             "CBZ archive encryption",
             if cbz_set {
-                "AES-256 CBZ password is configured and encrypted with Windows DPAPI."
+                "AES-256 CBZ password is configured and encrypted on this PC."
             } else {
                 "No CBZ archive password set. Configure one under Downloads / Location & format."
             },
@@ -260,7 +260,7 @@ impl Settings {
         let clearing_cookies = self.clearing_cookies;
         let clear_cookies_row = row(
             "Cookies & WebView data",
-            "Wipes extension host cookies, per-site User-Agents, browser-only hosts, OkHttp cache and WebView2 data.",
+            "Clears source cookies, custom site settings, browser-only site records, network cache, and embedded browser data.",
             div()
                 .flex()
                 .flex_wrap()
@@ -327,8 +327,8 @@ impl Settings {
                         .justify_between()
                         .gap(u(10.))
                         .child(label(
-                            "Unreadable encrypted entries (DPAPI)",
-                            "These secrets could not be decrypted on this Windows account. Their raw ciphertext is kept safely until you re-enter or explicitly clear them.",
+                            "Unreadable saved credentials",
+                            "These saved entries could not be unlocked on this Windows account. They are kept safely until you re-enter or clear them.",
                         ))
                         .child(
                             ui::action_button_compact(

@@ -27,7 +27,7 @@ fn status_name(code: Option<i64>) -> &'static str {
         Some(2) => "Completed",
         Some(3) => "Licensed",
         Some(4) => "Publishing finished",
-        Some(5) => "Cancelled",
+        Some(5) => "Canceled",
         Some(6) => "Hiatus",
         _ => "Unknown",
     }

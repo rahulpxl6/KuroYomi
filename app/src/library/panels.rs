@@ -398,7 +398,7 @@ impl Library {
                 this.panels.batch_cancel.store(false, std::sync::atomic::Ordering::Relaxed);
                 if this.panels.batch_gen == run_gen {
                     this.panels.batch_status = if cancelled {
-                        format!("Cancelled after {processed} of {total} (added {added} · skipped {skipped} · {missing} unresolved)")
+                        format!("Canceled after {processed} of {total} (added {added} · skipped {skipped} · {missing} unresolved)")
                     } else {
                         format!("Added {added} · skipped {skipped} · {missing} unresolved")
                     };
@@ -496,7 +496,7 @@ impl Library {
                     .when(self.panels.batch_running, |d| {
                         d.child(crate::ui::action_button_compact("batch-cancel", "Cancel", crate::ui::ButtonTone::Danger).on_click(cx.listener(|this, _, _, cx| {
                             this.panels.batch_cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-                            this.panels.batch_status = "Cancelling…".into();
+                            this.panels.batch_status = "Canceling…".into();
                             cx.notify();
                         })))
                     })
@@ -605,7 +605,7 @@ impl Library {
                         })
                         .child((day - start + 1).to_string())
                         .when(n > 0, |d| d.cursor_pointer()
-                            .child(div().text_color(rgb(theme::accent_text())).text_size(u(11.)).child(format!("[{n}]")))
+                            .child(div().text_color(rgb(theme::accent_text())).text_size(u(11.)).child(format!("{n}")))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.panels.day = (!selected).then_some(day);
                                 cx.notify();

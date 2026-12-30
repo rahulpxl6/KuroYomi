@@ -380,7 +380,7 @@ impl Library {
                                 crate::ui::action_button_compact(SharedString::from(format!("dupe-merge-{gi}")), "Merge & keep", crate::ui::ButtonTone::Primary)
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let count = this.store.update(cx, |s, cx| s.merge_duplicate_group(&keep_for_merge, &all_keys, cx));
-                                        this.dupes_note = format!("Merged {count} duplicate(s) into kept entry for \"{title_for_merge}\". Downloads were untouched.");
+                                        this.dupes_note = format!("Merged {count} {} into kept entry for \"{title_for_merge}\". Downloads were untouched.", if count == 1 { "duplicate" } else { "duplicates" });
                                         this.relayout = true;
                                         cx.notify();
                                     })),
