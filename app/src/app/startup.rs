@@ -9,7 +9,6 @@ impl Root {
         let store = cx.new(|_| store);
         sync::run(store.clone(), cx);
         set_zoom(store.read(cx).zoom());
-        app_icon::apply_to_window(window);
         downloads::apply(&store.read(cx).prefs().download_dir, store.read(cx).prefs().download_format);
         downloads::set_concurrency(store.read(cx).prefs().download_concurrency);
         downloads::set_page_concurrency(store.read(cx).prefs().download_page_concurrency);
@@ -401,7 +400,8 @@ impl Root {
         });
         let lock_pin = cx.new(|cx| {
             let mut i = input::TextInput::new("Enter App Lock PIN", cx);
-            i.secret = true;
+            i.set_secret(true);
+            i.set_sensitive(true);
             i.icon = false;
             i
         });
@@ -410,10 +410,31 @@ impl Root {
                 this.unlock_with_pin(cx);
             }
         }).detach();
-        let start_locked = {
-            let p = store.read(cx).prefs();
-            p.app_lock_enabled && can_lock_app(&p.privacy_pin_hash, p.app_lock_hello)
+        let (start_locked, saved_lock_failures, saved_lock_retry_at) = {
+            let s = store.read(cx);
+            let p = s.prefs();
+            let locked = p.app_lock_enabled && can_lock_app(&p.privacy_pin_hash, p.app_lock_hello);
+            let (failures, retry_at_ms) = s.lock_state();
+            let retry_at = if retry_at_ms > 0 {
+                let now = store::now_ms();
+                let rem_ms = retry_at_ms.saturating_sub(now).clamp(0, 300_000) as u64;
+                (rem_ms > 0).then(|| std::time::Instant::now() + std::time::Duration::from_millis(rem_ms))
+            } else {
+                None
+            };
+            (locked, failures, retry_at)
         };
+        if start_locked {
+            discord::clear();
+            if !design::resolved().lock_show_brand {
+                window.set_window_title("Locked");
+                app_icon::apply_neutral_to_window(window);
+            } else {
+                app_icon::apply_to_window(window);
+            }
+        } else {
+            app_icon::apply_to_window(window);
+        }
         library.update(cx, |l, cx| l.set_locked(start_locked, cx));
         let hello_auto = start_locked && store.read(cx).prefs().app_lock_hello;
         let mut root = Root {
@@ -464,8 +485,10 @@ impl Root {
             lock_pin,
             lock_err: String::new(),
             lock_busy: false,
-            lock_failures: 0,
-            lock_retry_at: None,
+            lock_failures: saved_lock_failures,
+            lock_retry_at: saved_lock_retry_at,
+            pending_lock_focus: start_locked,
+            stealth_chrome_applied: Some(start_locked && !design::resolved().lock_show_brand),
             legacy_data_notice: LEGACY_FALLBACK_NOTE.get().cloned(),
             toast: None,
             toast_seq: 0,

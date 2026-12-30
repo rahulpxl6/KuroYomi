@@ -3922,6 +3922,19 @@ impl Settings {
                                                 is_error: true,
                                             });
                                             cx.notify();
+                                        } else if raw.len() > design::MAX_IMPORT_JSON_BYTES {
+                                            let msg = format!(
+                                                "Style code is too large (maximum {} KB).",
+                                                design::MAX_IMPORT_JSON_BYTES / 1024
+                                            );
+                                            this.design_note_is_import = true;
+                                            this.design_note_tone = DesignNoteTone::Error;
+                                            this.design_note = msg.clone();
+                                            cx.emit(SettingsEvent::Toast {
+                                                message: msg,
+                                                is_error: true,
+                                            });
+                                            cx.notify();
                                         } else {
                                             this.import_design_json_inner(&raw, false, cx);
                                         }

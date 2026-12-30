@@ -6,7 +6,7 @@ pub(super) fn can_lock_app(pin_hash: &str, hello_enabled: bool) -> bool {
     !pin_hash.is_empty() || hello_enabled
 }
 
-pub(super) fn lock_backoff_secs(failures: u32) -> u64 {
+pub(crate) fn lock_backoff_secs(failures: u32) -> u64 {
     if failures < 4 {
         0
     } else {
@@ -15,6 +15,52 @@ pub(super) fn lock_backoff_secs(failures: u32) -> u64 {
 }
 
 impl Root {
+    pub(super) fn enter_lock(&mut self, cx: &mut Context<Self>) {
+        self.locked = true;
+        self.pending_lock_focus = true;
+        self.lock_err.clear();
+        let (failures, retry_at_ms) = self.store.read(cx).lock_state();
+        self.lock_failures = failures;
+        self.lock_retry_at = if retry_at_ms > 0 {
+            let rem_ms = retry_at_ms.saturating_sub(store::now_ms()).clamp(0, 300_000) as u64;
+            (rem_ms > 0).then(|| std::time::Instant::now() + std::time::Duration::from_millis(rem_ms))
+        } else {
+            None
+        };
+        crate::discord::clear();
+        if let Some((reader, _)) = self.reader.as_ref() {
+            reader.update(cx, |r, _| r.pause_auto_scroll());
+        }
+        if let Some(check) = self.check.as_ref() {
+            check.update(cx, |c, _| c.set_locked_hidden(true));
+        }
+        if let Some((_, check, _)) = self.ext_check.as_ref() {
+            check.update(cx, |c, _| c.set_locked_hidden(true));
+        }
+        self.library.update(cx, |l, cx| l.set_locked(true, cx));
+        cx.notify();
+    }
+
+    pub(super) fn finish_unlock(&mut self, cx: &mut Context<Self>) {
+        self.locked = false;
+        self.pending_lock_focus = false;
+        self.lock_failures = 0;
+        self.lock_retry_at = None;
+        self.store.update(cx, |s, _| s.set_lock_state(0, 0));
+        self.lock_err.clear();
+        self.last_activity = std::time::Instant::now();
+        note_activity();
+        self.lock_pin.update(cx, |i, cx| i.clear(cx));
+        if let Some(check) = self.check.as_ref() {
+            check.update(cx, |c, _| c.set_locked_hidden(false));
+        }
+        if let Some((_, check, _)) = self.ext_check.as_ref() {
+            check.update(cx, |c, _| c.set_locked_hidden(false));
+        }
+        self.library.update(cx, |l, cx| l.set_locked(false, cx));
+        cx.notify();
+    }
+
     pub(super) fn unlock_with_pin(&mut self, cx: &mut Context<Self>) {
         if self.lock_busy {
             return;
@@ -50,22 +96,21 @@ impl Root {
                     if let Some(hash) = upgraded {
                         this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.privacy_pin_hash = hash));
                     }
-                    this.locked = false;
-                    this.lock_failures = 0;
-                    this.lock_retry_at = None;
-                    this.lock_err.clear();
-                    this.last_activity = std::time::Instant::now();
-                    this.lock_pin.update(cx, |i, cx| i.clear(cx));
-                    this.library.update(cx, |l, cx| l.set_locked(false, cx));
+                    this.finish_unlock(cx);
                 } else {
                     this.lock_failures = this.lock_failures.saturating_add(1);
                     let wait = lock_backoff_secs(this.lock_failures);
-                    if wait > 0 {
+                    let retry_at_ms = if wait > 0 {
                         this.lock_retry_at = Some(std::time::Instant::now() + std::time::Duration::from_secs(wait));
                         this.lock_err = format!("Incorrect PIN. Try again in {wait}s.");
+                        store::now_ms().saturating_add((wait * 1000) as i64)
                     } else {
+                        this.lock_retry_at = None;
                         this.lock_err = "Incorrect PIN.".into();
-                    }
+                        0
+                    };
+                    let failures = this.lock_failures;
+                    this.store.update(cx, |s, _| s.set_lock_state(failures, retry_at_ms));
                 }
                 cx.notify();
             });
@@ -87,16 +132,11 @@ impl Root {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.lock_busy = false;
+                if !this.locked {
+                    return;
+                }
                 match res {
-                    security::HelloResult::Verified => {
-                        this.locked = false;
-                        this.lock_failures = 0;
-                        this.lock_retry_at = None;
-                        this.lock_err.clear();
-                        this.last_activity = std::time::Instant::now();
-                        this.lock_pin.update(cx, |i, cx| i.clear(cx));
-                        this.library.update(cx, |l, cx| l.set_locked(false, cx));
-                    }
+                    security::HelloResult::Verified => this.finish_unlock(cx),
                     security::HelloResult::Cancelled => this.lock_err.clear(),
                     security::HelloResult::Failed(e) => this.lock_err = e,
                 }
@@ -110,10 +150,7 @@ impl Root {
     pub(super) fn lock_if_configured(&mut self, cx: &mut Context<Self>) {
         let p = self.store.read(cx).prefs();
         if can_lock_app(&p.privacy_pin_hash, p.app_lock_hello) {
-            self.locked = true;
-            self.lock_err.clear();
-            self.library.update(cx, |l, cx| l.set_locked(true, cx));
-            cx.notify();
+            self.enter_lock(cx);
         }
     }
 

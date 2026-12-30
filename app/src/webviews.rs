@@ -1265,6 +1265,10 @@ pub(crate) mod native {
             }
         }
 
+        pub fn set_visible(&self, visible: bool) {
+            self.frame.setHidden(!visible);
+        }
+
         /// Shows `frame` of the window, with the page's top left `offset` points above and left of it.
         pub fn place(&self, wv: &WebView, frame: [f32; 4], offset: (f32, f32), page: (f32, f32)) {
             let [x, y, width, height] = frame.map(f64::from);
@@ -1540,6 +1544,15 @@ pub(crate) mod native {
 
         pub fn give_keys_back(&self) {
             let _ = unsafe { SetFocus(Some(self.app)) };
+        }
+
+        pub fn set_visible(&self, visible: bool) {
+            unsafe {
+                let _ = self.controller.SetIsVisible(visible);
+                if !self.view.0.is_null() && IsWindow(Some(self.view)).as_bool() {
+                    let _ = ShowWindow(self.view, if visible { SW_SHOWNOACTIVATE } else { SW_HIDE });
+                }
+            }
         }
 
         /// Shows `frame` of the window, with the page's top left `offset` points above and left of it.

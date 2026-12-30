@@ -392,8 +392,14 @@ pub fn summarize(store: &Store, sessions: &[SessionStat], today_ms: i64) -> Summ
         };
         let series = store.get(src, url);
         let visible = match series {
-            Some(s) => store.is_visible(crate::store::Area::Library, s, false),
-            None => !store.hides(crate::store::Area::Library, src),
+            Some(s) => {
+                store.is_visible(crate::store::Area::Library, s, false)
+                    && store.is_visible(crate::store::Area::History, s, false)
+            }
+            None => {
+                !store.hides(crate::store::Area::Library, src)
+                    && !store.hides(crate::store::Area::History, src)
+            }
         };
         if !visible {
             continue;
@@ -690,7 +696,9 @@ impl Render for StatsView {
                 for info in &reg.sources {
                     lang_by_id.insert(info.id.clone(), info.lang.clone());
                     let key = dir_key(&info.name, &info.lang);
-                    if store.hides(crate::store::Area::Downloaded, &info.id) {
+                    if store.hides(crate::store::Area::Downloaded, &info.id)
+                        || store.hides(crate::store::Area::Library, &info.id)
+                    {
                         hidden_dirs.insert(key);
                         hidden_ids.insert(info.id.clone());
                     } else {
@@ -704,7 +712,9 @@ impl Render for StatsView {
                     } else {
                         None
                     };
-                    if store.hides(crate::store::Area::Downloaded, &s.source) {
+                    if store.hides(crate::store::Area::Downloaded, &s.source)
+                        || store.hides(crate::store::Area::Library, &s.source)
+                    {
                         hidden_ids.insert(s.source.clone());
                         if let Some(ref d) = sdir {
                             hidden_dirs.insert(d.clone());
@@ -712,7 +722,9 @@ impl Render for StatsView {
                             bare_names.push(s.source_name.clone());
                         }
                     }
-                    if !store.is_visible(crate::store::Area::Downloaded, s, false) {
+                    if !store.is_visible(crate::store::Area::Downloaded, s, false)
+                        || !store.is_visible(crate::store::Area::Library, s, false)
+                    {
                         let t_key = crate::downloads::valid_name(s.title(), 240).to_lowercase();
                         if let Some(d) = sdir {
                             pairs.insert((d, t_key));
@@ -1310,5 +1322,38 @@ fn summarize_filters_hidden_sessions_and_scopes_year_in_review() {
     assert!(parse_day_number("2026-13-01").is_none());
     assert!(parse_day_number("2026-01-32").is_none());
     assert!(parse_day_number("2026-01-01-extra").is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn summarize_excludes_sessions_hidden_only_by_nsfw_history() {
+    let dir = std::env::temp_dir().join(format!("kuro-stats-nsfw-hist-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut store = Store::load(dir.join("library.json"));
+    let mut s_ok = crate::store::Series::new(
+        "clean".into(),
+        "Clean".into(),
+        serde_json::json!({ "url": "/a", "title": "A" }),
+    );
+    s_ok.in_library = true;
+    let mut s_nsfw = crate::store::Series::new(
+        "adult".into(),
+        "Adult".into(),
+        serde_json::json!({ "url": "/b", "title": "B" }),
+    );
+    s_nsfw.in_library = true;
+    store.test_setup(vec![], vec![s_ok, s_nsfw], |p| {
+        p.nsfw_sources = vec!["adult".into()];
+        p.nsfw.library = false;
+        p.nsfw.history = true;
+    });
+    let sessions = vec![
+        SessionStat { day: "2026-12-01".into(), series_key: "clean\u{1}/a".into(), seconds: 120, pages: 10, chapters: 1 },
+        SessionStat { day: "2026-12-01".into(), series_key: "adult\u{1}/b".into(), seconds: 600, pages: 50, chapters: 5 },
+    ];
+    let sum = summarize(&store, &sessions, 1_796_083_200_000i64);
+    assert_eq!(sum.total_pages_read, 10);
+    assert_eq!(sum.total_seconds, 120);
+    assert_eq!(sum.year_pages, 10);
     let _ = std::fs::remove_dir_all(&dir);
 }

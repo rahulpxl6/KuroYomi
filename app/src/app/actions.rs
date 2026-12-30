@@ -320,6 +320,9 @@ impl Root {
     }
 
     pub(super) fn render_toast(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        if self.locked {
+            return None;
+        }
         let (note, is_err, seq) = self.toast.clone()?;
         let (app_banner, lib_checking, ext_banner) = self.bottom_right_flags(cx);
         let mut bottom_px = 20.;

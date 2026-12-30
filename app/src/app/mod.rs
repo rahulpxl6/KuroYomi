@@ -24,6 +24,7 @@ use shortcuts::{
 pub(crate) use timers::note_activity;
 use timers::{elapsed_since_ms, is_window_minimized};
 use lock::can_lock_app;
+pub(crate) use lock::lock_backoff_secs;
 
 use crate::browse::{Browse, OpenManga};
 use crate::catalog::Catalog;
@@ -739,13 +740,15 @@ pub(crate) struct Root {
     pub(crate) icons: covers::Covers,
     pub(crate) palette_covers: covers::Covers,
     /// App Lock state (launch + optional idle auto-lock with PIN / Windows Hello).
-    locked: bool,
+    pub(crate) locked: bool,
     last_activity: std::time::Instant,
     lock_pin: Entity<input::TextInput>,
     lock_err: String,
     lock_busy: bool,
     lock_failures: u32,
     lock_retry_at: Option<std::time::Instant>,
+    pending_lock_focus: bool,
+    stealth_chrome_applied: Option<bool>,
     legacy_data_notice: Option<String>,
     toast: Option<(String, bool, u64)>,
     toast_seq: u64,

@@ -276,6 +276,8 @@ pub struct Check {
     widget: Option<[f32; 4]>,
     /// Ticked, so it hides while the page finishes.
     solved: bool,
+    /// Suppressed while App Lock is active so native child HWNDs never paint above the lock screen.
+    locked_hidden: bool,
     /// Shared final-snapshot slot for `SignIn` so closing between ticks keeps latest cookies.
     sign_in_snapshot: Option<SignInSnapshot>,
     /// Keeps per-host / single-slot UI locks alive until the panel finishes closing.
@@ -776,6 +778,7 @@ impl Check {
             picture: None,
             widget: None,
             solved: false,
+            locked_hidden: false,
             sign_in_snapshot,
             _locks: locks,
             _sub: sub,
@@ -916,6 +919,28 @@ impl Check {
         });
     }
 
+    pub(crate) fn set_locked_hidden(&mut self, hidden: bool) {
+        if self.locked_hidden == hidden {
+            return;
+        }
+        self.locked_hidden = hidden;
+        if hidden {
+            #[cfg(target_os = "linux")]
+            crate::webviews::native::hide_window(&self.webview);
+            #[cfg(not(target_os = "linux"))]
+            if let Some(crop) = &self.crop {
+                crop.set_visible(false);
+            } else {
+                let _ = self.webview.set_bounds(bounds(-10000., 0., 1., 1.));
+            }
+        } else {
+            #[cfg(not(target_os = "linux"))]
+            if let Some(crop) = &self.crop {
+                crop.set_visible(true);
+            }
+        }
+    }
+
     /// Shows `frame` of the window, with the page's top left `offset` points above and left of it.
     fn place(&self, frame: [f32; 4], offset: (f32, f32), page: (f32, f32)) {
         let [x, y, w, h] = frame;
@@ -943,6 +968,18 @@ impl Render for Check {
         let (x, y, w, h) = panel(crate::titlebar::viewport(window));
         let (left, top) = crate::titlebar::origin(window);
         let head = f32::from(u(56.));
+        let err_msg = self.load_error.clone();
+        let err_h = if err_msg.is_some() { f32::from(u(40.)) } else { 0. };
+        let page = (w, (h - head - err_h).max(1.));
+        let app_locked = self.root.read_with(cx, |r, _| r.locked).unwrap_or(false);
+        if app_locked {
+            self.set_locked_hidden(true);
+            self.place([-10000., 0., w, (h - head - err_h).max(1.)], (0., 0.), page);
+            return div().into_any_element();
+        }
+        if self.locked_hidden {
+            self.set_locked_hidden(false);
+        }
         // Without a checkbox it still needs a window.
         #[cfg(target_os = "linux")]
         if !self.shown || self.solved || self.widget.is_some() {
@@ -951,9 +988,6 @@ impl Render for Check {
             let closed = self.closed.clone();
             crate::webviews::native::present(&self.webview, self.title, move || closed.store(true, Ordering::Relaxed));
         }
-        let err_msg = self.load_error.clone();
-        let err_h = if err_msg.is_some() { f32::from(u(40.)) } else { 0. };
-        let page = (w, (h - head - err_h).max(1.));
         let cropped = self.cropped();
         if self.shown && !self.solved {
             match cropped {

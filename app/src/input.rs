@@ -28,6 +28,7 @@ pub struct TabComplete;
 
 const MAX_UNDO: usize = 128;
 const MAX_UNDO_BYTES: usize = 2 * 1024 * 1024;
+const MAX_PASTE_BYTES: usize = 256 * 1024;
 
 fn map_shown_byte(text: &str, secret: bool, multiline: bool, byte_offset: usize) -> usize {
     let clamped = clamp_char_boundary(text, byte_offset);
@@ -278,6 +279,7 @@ struct InputBuf<'a> {
     numeric: bool,
     decimal: bool,
     secret: bool,
+    sensitive: bool,
     multiline: bool,
     read_only: bool,
 }
@@ -354,7 +356,7 @@ impl InputBuf<'_> {
     }
 
     fn text_for_range(&self, range_utf16: Range<usize>, adjusted_range: &mut Option<Range<usize>>) -> Option<String> {
-        if self.secret {
+        if self.secret || self.sensitive {
             return None;
         }
         let range = range_from_utf16(self.text, &range_utf16);
@@ -569,6 +571,10 @@ pub struct TextInput {
     pub compact: bool,
     /// Shows dots instead of the text, for passwords.
     pub secret: bool,
+    /// Keeps copy, cut, undo/redo, and OS IME/accessibility reads disabled even when `secret` is temporarily revealed.
+    pub sensitive: bool,
+    /// Optional byte cap applied to clipboard paste operations.
+    pub max_paste_bytes: Option<usize>,
     /// Allows selection & copying while blocking all edits.
     pub read_only: bool,
     /// When true, `Tab` emits `TabComplete` instead of leaving the field.
@@ -620,6 +626,8 @@ impl TextInput {
             decimal: false,
             compact: false,
             secret: false,
+            sensitive: false,
+            max_paste_bytes: None,
             read_only: false,
             accept_tab: false,
             multiline: false,
@@ -696,7 +704,7 @@ impl TextInput {
     }
 
     pub fn clear(&mut self, cx: &mut Context<Self>) {
-        let before = (!self.text.is_empty()).then(|| (self.text.clone(), self.caret(), self.anchor));
+        let before = (!self.text.is_empty() && !self.is_sensitive()).then(|| (self.text.clone(), self.caret(), self.anchor));
         self.text.clear();
         self.cursor = 0;
         self.anchor = None;
@@ -726,11 +734,32 @@ impl TextInput {
         cx.notify();
     }
 
+    pub fn is_sensitive(&self) -> bool {
+        self.secret || self.sensitive
+    }
+
+    pub fn set_sensitive(&mut self, sensitive: bool) {
+        self.sensitive = sensitive;
+        if sensitive {
+            self.undo.clear();
+            self.redo.clear();
+        }
+    }
+
     pub fn set_secret(&mut self, secret: bool) {
         self.secret = secret;
         if secret {
             self.undo.clear();
             self.redo.clear();
+        }
+    }
+
+    fn cap_paste_text<'a>(&self, raw: &'a str) -> &'a str {
+        let limit = self.max_paste_bytes.unwrap_or(MAX_PASTE_BYTES).min(MAX_PASTE_BYTES);
+        if raw.len() <= limit {
+            raw
+        } else {
+            &raw[..clamp_char_boundary(raw, limit)]
         }
     }
 
@@ -743,7 +772,7 @@ impl TextInput {
     }
 
     fn push_undo_snapshot(&mut self, snap: (String, usize, Option<usize>)) {
-        if self.secret || self.read_only || snap.0 == self.text {
+        if self.is_sensitive() || self.read_only || snap.0 == self.text {
             return;
         }
         if self.undo.last().is_none_or(|last| last.0 != snap.0) {
@@ -765,6 +794,7 @@ impl TextInput {
             numeric: self.numeric,
             decimal: self.decimal,
             secret: self.secret,
+            sensitive: self.sensitive,
             multiline: self.multiline,
             read_only: self.read_only,
         }
@@ -1153,7 +1183,7 @@ impl TextInput {
                 }
             }
             ("c", true, false) | ("insert", true, false) => {
-                if !self.secret
+                if !self.is_sensitive()
                     && let Some((a, b)) = self.selection()
                 {
                     cx.write_clipboard(ClipboardKind::Standard, ClipboardItem::new_string(self.text[a..b].to_string()));
@@ -1162,7 +1192,7 @@ impl TextInput {
                 return;
             }
             ("x", true, false) if !self.read_only => {
-                if !self.secret
+                if !self.is_sensitive()
                     && let Some((a, b)) = self.selection()
                 {
                     cx.write_clipboard(ClipboardKind::Standard, ClipboardItem::new_string(self.text[a..b].to_string()));
@@ -1175,12 +1205,13 @@ impl TextInput {
             }
             ("v", true, false) | ("insert", false, true) if !self.read_only => {
                 if let Some(t) = cx.read_clipboard(ClipboardKind::Standard).and_then(|c| c.text()) {
-                    self.replace_text_in_range(None, &t, window, cx);
+                    let capped = self.cap_paste_text(&t).to_string();
+                    self.replace_text_in_range(None, &capped, window, cx);
                 }
                 cx.stop_propagation();
                 return;
             }
-            ("z", true, false) if !self.read_only && !self.secret => {
+            ("z", true, false) if !self.read_only && !self.is_sensitive() => {
                 let Some((text, cursor, anchor)) = self.undo.pop() else {
                     cx.stop_propagation();
                     return;
@@ -1197,7 +1228,7 @@ impl TextInput {
                 cx.notify();
                 return;
             }
-            ("y", true, false) | ("z", true, true) if !self.read_only && !self.secret => {
+            ("y", true, false) | ("z", true, true) if !self.read_only && !self.is_sensitive() => {
                 let Some((text, cursor, anchor)) = self.redo.pop() else {
                     cx.stop_propagation();
                     return;
@@ -1291,7 +1322,8 @@ impl EntityInputHandler for TextInput {
 
     fn paste(&mut self, item: ClipboardItem, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = item.text() {
-            self.replace_text_in_range(None, &text, window, cx);
+            let capped = self.cap_paste_text(&text).to_string();
+            self.replace_text_in_range(None, &capped, window, cx);
         }
     }
 
@@ -1299,7 +1331,8 @@ impl EntityInputHandler for TextInput {
         if self.read_only {
             return;
         }
-        let snap = (!self.secret).then(|| (self.text.clone(), self.caret(), self.anchor));
+        crate::note_activity();
+        let snap = (!self.is_sensitive()).then(|| (self.text.clone(), self.caret(), self.anchor));
         if self.buf().replace_text_in_range(range, text) {
             if let Some(s) = snap {
                 self.push_undo_snapshot(s);
@@ -1323,7 +1356,7 @@ impl EntityInputHandler for TextInput {
         if self.read_only {
             return;
         }
-        let snap = (self.marked_range.is_none() && !self.secret).then(|| (self.text.clone(), self.caret(), self.anchor));
+        let snap = (self.marked_range.is_none() && !self.is_sensitive()).then(|| (self.text.clone(), self.caret(), self.anchor));
         if self.buf().replace_and_mark_text_in_range(range, new_text, new_selected_range) {
             if let Some(s) = snap {
                 self.push_undo_snapshot(s);
@@ -2215,6 +2248,7 @@ mod tests {
                 numeric: self.numeric,
                 decimal: self.decimal,
                 secret: self.secret,
+                sensitive: false,
                 multiline: self.multiline,
                 read_only: self.read_only,
             }
@@ -2404,5 +2438,21 @@ mod tests {
         }
         assert!(!should_stop_input_key_propagation("up", true, false, false));
         assert!(!should_stop_input_key_propagation("down", false, true, false));
+    }
+
+    #[test]
+    fn sensitive_blocks_text_for_range_even_when_unmasked_and_paste_caps_utf8() {
+        let mut st = TestState::new("123456");
+        st.secret = false;
+        let mut adjusted = None;
+        assert_eq!(st.buf().text_for_range(0..6, &mut adjusted).as_deref(), Some("123456"));
+        let mut sensitive_buf = st.buf();
+        sensitive_buf.sensitive = true;
+        assert_eq!(sensitive_buf.text_for_range(0..6, &mut adjusted), None);
+
+        // Multi-byte boundary clamp never splits a UTF-8 char.
+        let sample = "あいうえお";
+        let cut = clamp_char_boundary(sample, 7);
+        assert_eq!(&sample[..cut], "あい");
     }
 }

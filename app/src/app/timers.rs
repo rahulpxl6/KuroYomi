@@ -65,10 +65,7 @@ impl Root {
                     if p.app_lock_enabled && p.app_lock_idle_mins > 0 && can_lock_app(&p.privacy_pin_hash, p.app_lock_hello) {
                         let limit = std::time::Duration::from_secs(p.app_lock_idle_mins as u64 * 60);
                         if idle_elapsed(this.last_activity) >= limit {
-                            this.locked = true;
-                            this.lock_err.clear();
-                            this.library.update(cx, |l, cx| l.set_locked(true, cx));
-                            cx.notify();
+                            this.enter_lock(cx);
                         }
                     }
                 });

@@ -39,8 +39,14 @@ enum DbCmd {
         ids: Vec<i64>,
         reply: Sender<Result<Vec<ReadEvent>, String>>,
     },
-    SnapshotAndClearReadEvents {
+    SnapshotAndClearReadEventsScoped {
+        hidden_sources: std::collections::HashSet<String>,
+        hidden_series: std::collections::HashSet<(String, String)>,
         reply: Sender<Result<Vec<ReadEvent>, String>>,
+    },
+    SaveLockState {
+        failures: u32,
+        retry_at_ms: i64,
     },
     RestoreReadEvents {
         events: Vec<ReadEvent>,
@@ -147,8 +153,16 @@ fn writer_loop(mut db: db::Db, rx: Receiver<DbCmd>) {
             DbCmd::SnapshotAndDeleteReadEvents { ids, reply } => {
                 let _ = reply.send(db.snapshot_and_delete_read_events(&ids).map_err(|e| e.to_string()));
             }
-            DbCmd::SnapshotAndClearReadEvents { reply } => {
-                let _ = reply.send(db.snapshot_and_clear_read_events().map_err(|e| e.to_string()));
+            DbCmd::SnapshotAndClearReadEventsScoped { hidden_sources, hidden_series, reply } => {
+                let _ = reply.send(
+                    db.snapshot_and_clear_read_events_scoped(&hidden_sources, &hidden_series)
+                        .map_err(|e| e.to_string()),
+                );
+            }
+            DbCmd::SaveLockState { failures, retry_at_ms } => {
+                if let Err(e) = db.save_lock_state(failures, retry_at_ms) {
+                    tracing::warn!(target: "store", "save_lock_state: {e}");
+                }
             }
             DbCmd::RestoreReadEvents { events, reply } => {
                 let _ = reply.send(db.restore_read_events(&events).map_err(|e| e.to_string()));
@@ -306,10 +320,23 @@ impl DbActor {
         rx.recv().unwrap_or_else(|_| Err("database writer stopped".into()))
     }
 
+    #[cfg(test)]
     pub fn snapshot_and_clear_read_events(&self) -> Result<Vec<ReadEvent>, String> {
+        self.snapshot_and_clear_read_events_scoped(std::collections::HashSet::new(), std::collections::HashSet::new())
+    }
+
+    pub fn snapshot_and_clear_read_events_scoped(
+        &self,
+        hidden_sources: std::collections::HashSet<String>,
+        hidden_series: std::collections::HashSet<(String, String)>,
+    ) -> Result<Vec<ReadEvent>, String> {
         let (reply, rx) = mpsc::channel();
-        self.send(DbCmd::SnapshotAndClearReadEvents { reply })?;
+        self.send(DbCmd::SnapshotAndClearReadEventsScoped { hidden_sources, hidden_series, reply })?;
         rx.recv().unwrap_or_else(|_| Err("database writer stopped".into()))
+    }
+
+    pub fn save_lock_state(&self, failures: u32, retry_at_ms: i64) {
+        let _ = self.send(DbCmd::SaveLockState { failures, retry_at_ms });
     }
 
     pub fn restore_read_events(&self, events: Vec<ReadEvent>) -> Result<(), String> {

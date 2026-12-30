@@ -158,6 +158,17 @@ impl Render for Root {
         set_scale_factor(window.scale_factor());
         app_icon::drain_dropped_images(window, cx);
         drain_pending_image_drops(window, cx);
+        let stealth_lock = self.locked && !design::resolved().lock_show_brand;
+        if self.stealth_chrome_applied != Some(stealth_lock) {
+            self.stealth_chrome_applied = Some(stealth_lock);
+            if stealth_lock {
+                window.set_window_title("Locked");
+                app_icon::apply_neutral_to_window(window);
+            } else {
+                window.set_window_title(ui::APP_NAME);
+                app_icon::apply_to_window(window);
+            }
+        }
         let title = if self.locked {
             if design::resolved().lock_show_brand {
                 "Locked".into()
@@ -191,13 +202,21 @@ impl Render for Root {
             }
         };
         let page = self.page(window, cx);
-        titlebar::wrap_with_title(page, (!title.is_empty()).then_some(title.as_str()), window)
+        titlebar::wrap_with_title_stealth(page, (!title.is_empty()).then_some(title.as_str()), stealth_lock, window)
     }
 }
 
 impl Root {
     fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         window.set_rem_size(u(16.));
+        if self.locked && self.pending_lock_focus {
+            self.pending_lock_focus = false;
+            if !self.store.read(cx).prefs().privacy_pin_hash.is_empty() {
+                self.lock_pin.update(cx, |i, cx| i.focus(window, cx));
+            } else {
+                self.focus.focus(window, cx);
+            }
+        }
         let root = div()
             .relative()
             .size_full()
@@ -249,6 +268,7 @@ impl Root {
             }))
             .on_action(cx.listener(|this, _: &ClearHostCookies, _, cx| this.clear_host_cookies(cx)))
             .on_mouse_down(gpui::MouseButton::Navigate(gpui::NavigationDirection::Back), cx.listener(|this, _, window, cx| {
+                this.touch_activity();
                 if this.locked {
                     return;
                 }
@@ -276,6 +296,8 @@ impl Root {
                     }
                 }
             }))
+            .on_mouse_down(gpui::MouseButton::Navigate(gpui::NavigationDirection::Forward), cx.listener(|this, _, _, _| this.touch_activity()))
+            .on_mouse_down(gpui::MouseButton::Middle, cx.listener(|this, _, _, _| this.touch_activity()))
             .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.touch_activity()))
             .on_mouse_down(gpui::MouseButton::Right, cx.listener(|this, _, _, _| this.touch_activity()))
             .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, window, cx| {
@@ -307,9 +329,13 @@ impl Root {
             .on_scroll(cx.listener(|this, _, _, _| this.touch_activity()));
         if let Some((reader, _)) = &self.reader {
             glide::stop(); // Reader runs its own glide & zoom handling.
+            let locked = self.locked;
             return root
                 .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
                     this.touch_activity();
+                    if this.locked {
+                        return;
+                    }
                     if ev.keystroke.key == "escape" {
                         if this.check.is_some() {
                             cx.stop_propagation();
@@ -321,8 +347,8 @@ impl Root {
                         }
                     }
                 }))
-                .child(reader.clone())
-                .children(self.shortcuts_modal(cx))
+                .when(!locked, |d| d.child(reader.clone()))
+                .when(!locked, |d| d.children(self.shortcuts_modal(cx)))
                 .children(self.check.clone())
                 .children(self.check.is_none().then(|| self.ext_check.as_ref().map(|c| c.1.clone())).flatten())
                 .children(self.lock_overlay(window, cx))
@@ -431,13 +457,15 @@ impl Root {
             glide::stop();
         }
         root.track_focus(&self.focus)
+            .capture_key_down(cx.listener(|this, _, _, _| {
+                this.touch_activity();
+            }))
             .child(glide::catcher(move |cx| locked || library.read(cx).dial_open(cx)))
             .child(self.sidebar(window, cx))
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
                 if this.locked {
                     return;
                 }
-                this.touch_activity();
                 if ev.keystroke.key != "escape" {
                     return;
                 }

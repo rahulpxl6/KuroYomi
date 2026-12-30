@@ -623,7 +623,10 @@ impl Settings {
                     .flex_wrap()
                     .items_center()
                     .gap(u(8.))
-                    .child(ui::action_button_compact("wd-upload", "Upload backup", ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
+                    .child(ui::action_button_compact("wd-upload", if self.webdav_task.is_some() { "Busy…" } else { "Upload backup" }, ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
+                        if this.webdav_task.is_some() || this.restore_undo_task.is_some() {
+                            return;
+                        }
                         this.flush_pending_inputs(cx);
                         let Some(wd_guard) = crate::webdav::try_acquire_sync() else {
                             this.webdav_note = "WebDAV sync already in progress.".into();
@@ -681,64 +684,109 @@ impl Settings {
                             });
                         }));
                     })))
-                    .child(ui::action_button_compact("wd-restore", "Restore backup", ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
-                        this.flush_pending_inputs(cx);
-                        let Some(wd_guard) = crate::webdav::try_acquire_sync() else {
-                            this.webdav_note = "WebDAV sync already in progress.".into();
+                    .child({
+                        let armed = self.confirm_maint == Some("wd-restore");
+                        let busy = self.webdav_task.is_some() || self.restore_undo_task.is_some();
+                        ui::action_button_compact(
+                            "wd-restore",
+                            if busy {
+                                "Busy…"
+                            } else if armed {
+                                "Confirm restore?"
+                            } else {
+                                "Restore backup"
+                            },
+                            if armed && !busy { ButtonTone::DangerSolid } else { ButtonTone::Secondary },
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if this.webdav_task.is_some() || this.restore_undo_task.is_some() {
+                                return;
+                            }
+                            if this.confirm_maint != Some("wd-restore") {
+                                this.clear_confirms();
+                                this.confirm_maint = Some("wd-restore");
+                                this.arm_confirm_timer(cx);
+                                this.webdav_note = "Click again to replace your library from WebDAV (a local safety backup will be saved first).".into();
+                                return cx.notify();
+                            }
+                            this.confirm_maint = None;
+                            this.confirm_task = None;
+                            this.flush_pending_inputs(cx);
+                            let Some(wd_guard) = crate::webdav::try_acquire_sync() else {
+                                this.webdav_note = "WebDAV sync already in progress.".into();
+                                cx.notify();
+                                return;
+                            };
+                            let p = this.store.read(cx).prefs().clone();
+                            let url_sent = p.webdav_url.clone();
+                            let (pre_snap, pre_dir, _) = this.store.read(cx).prepare_auto_backup_snapshot();
+                            this.webdav_note = "Saving safety backup & downloading…".into();
                             cx.notify();
-                            return;
-                        };
-                        let p = this.store.read(cx).prefs().clone();
-                        let url_sent = p.webdav_url.clone();
-                        this.webdav_note = "Downloading…".into();
-                        cx.notify();
-                        this.webdav_task = Some(cx.spawn(async move |this, cx| {
-                            let _wd_guard = wd_guard;
-                            let res = cx.background_executor().spawn(async move {
-                                crate::webdav::download_with_meta(&p.webdav_url, &p.webdav_user, &p.webdav_pass)
-                            }).await;
-                            let _ = this.update(cx, |this, cx| {
-                                this.webdav_task = None;
-                                let ok = match res {
-                                    Ok(Some(dl)) => {
-                                        let tok = dl.version.token().unwrap_or_default().to_owned();
-                                        let fmt = if dl.is_json { "JSON" } else { "tachibk" };
-                                        match this.store.update(cx, |s, cx| s.restore(dl.bytes, cx)) {
-                                            Ok(n) => {
-                                                let now = crate::store::now_ms();
-                                                this.store.update(cx, |s, cx| {
-                                                    if s.prefs().webdav_url == url_sent {
-                                                        s.edit_prefs(cx, |p| {
-                                                            p.webdav_last_sync = now;
-                                                            p.webdav_last_etag = tok;
-                                                        });
-                                                    }
-                                                });
-                                                this.webdav_note = format!("Restored {n} series ({fmt}) from WebDAV.");
-                                                true
-                                            }
-                                            Err(e) => {
-                                                this.webdav_note = e;
-                                                false
+                            this.webdav_task = Some(cx.spawn(async move |this, cx| {
+                                let _wd_guard = wd_guard;
+                                let res = cx.background_executor().spawn(async move {
+                                    let Some(dl) = crate::webdav::download_with_meta(&p.webdav_url, &p.webdav_user, &p.webdav_pass)? else {
+                                        return Ok::<_, String>(None);
+                                    };
+                                    let (pre_bytes, _) = pre_snap.build_tachibk()?;
+                                    let saved_path = crate::store::Store::write_pre_restore_backup(pre_bytes, pre_dir)?;
+                                    Ok(Some((saved_path, dl)))
+                                }).await;
+                                let _ = this.update(cx, |this, cx| {
+                                    this.webdav_task = None;
+                                    let ok = match res {
+                                        Ok(Some((saved_path, dl))) => {
+                                            let tok = dl.version.token().unwrap_or_default().to_owned();
+                                            let fmt = if dl.is_json { "JSON" } else { "tachibk" };
+                                            let fname = saved_path
+                                                .file_name()
+                                                .and_then(|s| s.to_str())
+                                                .unwrap_or("safety backup")
+                                                .to_string();
+                                            match this.store.update(cx, |s, cx| s.restore(dl.bytes, cx)) {
+                                                Ok(n) => {
+                                                    let now = crate::store::now_ms();
+                                                    this.store.update(cx, |s, cx| {
+                                                        if s.prefs().webdav_url == url_sent {
+                                                            s.edit_prefs(cx, |p| {
+                                                                p.webdav_last_sync = now;
+                                                                p.webdav_last_etag = tok;
+                                                            });
+                                                        }
+                                                    });
+                                                    this.pre_restore_backup = Some((saved_path, false));
+                                                    this.webdav_note = format!("Restored {n} series ({fmt}) from WebDAV. Safety backup saved: {fname}.");
+                                                    true
+                                                }
+                                                Err(e) => {
+                                                    this.webdav_note = e;
+                                                    false
+                                                }
                                             }
                                         }
+                                        Ok(None) => {
+                                            this.webdav_note = "No backup file found on WebDAV (HTTP 404).".into();
+                                            false
+                                        }
+                                        Err(e) => {
+                                            this.webdav_note = e;
+                                            false
+                                        }
+                                    };
+                                    if ok {
+                                        crate::sync::run(this.store.clone(), cx);
                                     }
-                                    Ok(None) => {
-                                        this.webdav_note = "No backup file found on WebDAV (HTTP 404).".into();
-                                        false
-                                    }
-                                    Err(e) => {
-                                        this.webdav_note = e;
-                                        false
-                                    }
-                                };
-                                if ok {
-                                    crate::sync::run(this.store.clone(), cx);
-                                }
-                                cx.notify();
-                            });
-                        }));
-                    })))
+                                    cx.notify();
+                                });
+                            }));
+                        }))
+                    })
+                    .when(self.pre_restore_backup.as_ref().is_some_and(|(_, gd)| !*gd), |d| {
+                        d.child(
+                            ui::action_button_compact("wd-restore-undo", "Undo restore", ButtonTone::Secondary)
+                                .on_click(cx.listener(|this, _, _, cx| this.undo_last_restore(cx))),
+                        )
+                    })
                     .child(ui::toggle_switch("wd-auto-sync", prefs.webdav_auto_sync, Some("Continuous sync (15m)".into())).on_click(cx.listener(|this, _, _, cx| {
                         this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.webdav_auto_sync = !p.webdav_auto_sync));
                     }))),
@@ -760,7 +808,10 @@ impl Settings {
                     .gap(u(8.))
                     .child(div().flex_1().min_w(u(260.)).child(self.gdrive_token_input.clone()))
                     .child(ui::action_button_compact("gd-oauth-help", "Get token", ButtonTone::Secondary).on_click(|_, _, cx| cx.open_url(crate::gdrive::OAUTH_HELP_URL)))
-                    .child(ui::action_button_compact("gd-upload", "Upload", ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
+                    .child(ui::action_button_compact("gd-upload", if self.gdrive_task.is_some() { "Busy…" } else { "Upload" }, ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
+                        if this.gdrive_task.is_some() || this.restore_undo_task.is_some() {
+                            return;
+                        }
                         this.flush_pending_inputs(cx);
                         let tok = this.store.read(cx).prefs().gdrive_token.clone();
                         let snap = this.store.read(cx).backup_snapshot();
@@ -778,26 +829,85 @@ impl Settings {
                             });
                         }));
                     })))
-                    .child(ui::action_button_compact("gd-restore", "Restore", ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
-                        this.flush_pending_inputs(cx);
-                        let tok = this.store.read(cx).prefs().gdrive_token.clone();
-                        this.gdrive_note = "Downloading…".into();
-                        cx.notify();
-                        this.gdrive_task = Some(cx.spawn(async move |this, cx| {
-                            let res = cx.background_executor().spawn(async move { crate::gdrive::download(&tok) }).await;
-                            let _ = this.update(cx, |this, cx| {
-                                this.gdrive_task = None;
-                                let ok = match res.and_then(|b| this.store.update(cx, |s, cx| s.restore(b, cx))) {
-                                    Ok(n) => { this.gdrive_note = format!("Restored {n} series from Google Drive."); true }
-                                    Err(e) => { this.gdrive_note = e; false }
-                                };
-                                if ok {
-                                    crate::sync::run(this.store.clone(), cx);
-                                }
-                                cx.notify();
-                            });
-                        }));
-                    }))),
+                    .child({
+                        let armed = self.confirm_maint == Some("gd-restore");
+                        let busy = self.gdrive_task.is_some() || self.restore_undo_task.is_some();
+                        ui::action_button_compact(
+                            "gd-restore",
+                            if busy {
+                                "Busy…"
+                            } else if armed {
+                                "Confirm restore?"
+                            } else {
+                                "Restore"
+                            },
+                            if armed && !busy { ButtonTone::DangerSolid } else { ButtonTone::Secondary },
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if this.gdrive_task.is_some() || this.restore_undo_task.is_some() {
+                                return;
+                            }
+                            if this.confirm_maint != Some("gd-restore") {
+                                this.clear_confirms();
+                                this.confirm_maint = Some("gd-restore");
+                                this.arm_confirm_timer(cx);
+                                this.gdrive_note = "Click again to replace your library from Google Drive (a local safety backup will be saved first).".into();
+                                return cx.notify();
+                            }
+                            this.confirm_maint = None;
+                            this.confirm_task = None;
+                            this.flush_pending_inputs(cx);
+                            let tok = this.store.read(cx).prefs().gdrive_token.clone();
+                            let (pre_snap, pre_dir, _) = this.store.read(cx).prepare_auto_backup_snapshot();
+                            this.gdrive_note = "Saving safety backup & downloading…".into();
+                            cx.notify();
+                            this.gdrive_task = Some(cx.spawn(async move |this, cx| {
+                                let res = cx.background_executor().spawn(async move {
+                                    let dl = crate::gdrive::download(&tok)?;
+                                    let (pre_bytes, _) = pre_snap.build_tachibk()?;
+                                    let saved_path = crate::store::Store::write_pre_restore_backup(pre_bytes, pre_dir)?;
+                                    Ok::<_, String>((saved_path, dl))
+                                }).await;
+                                let _ = this.update(cx, |this, cx| {
+                                    this.gdrive_task = None;
+                                    let ok = match res {
+                                        Ok((saved_path, b)) => {
+                                            let fname = saved_path
+                                                .file_name()
+                                                .and_then(|s| s.to_str())
+                                                .unwrap_or("safety backup")
+                                                .to_string();
+                                            match this.store.update(cx, |s, cx| s.restore(b, cx)) {
+                                                Ok(n) => {
+                                                    this.pre_restore_backup = Some((saved_path, true));
+                                                    this.gdrive_note = format!("Restored {n} series from Google Drive. Safety backup saved: {fname}.");
+                                                    true
+                                                }
+                                                Err(e) => {
+                                                    this.gdrive_note = e;
+                                                    false
+                                                }
+                                            }
+                                        }
+                                        Err(e) => {
+                                            this.gdrive_note = e;
+                                            false
+                                        }
+                                    };
+                                    if ok {
+                                        crate::sync::run(this.store.clone(), cx);
+                                    }
+                                    cx.notify();
+                                });
+                            }));
+                        }))
+                    })
+                    .when(self.pre_restore_backup.as_ref().is_some_and(|(_, gd)| *gd), |d| {
+                        d.child(
+                            ui::action_button_compact("gd-restore-undo", "Undo restore", ButtonTone::Secondary)
+                                .on_click(cx.listener(|this, _, _, cx| this.undo_last_restore(cx))),
+                        )
+                    }),
             )
             .when(!self.gdrive_note.is_empty(), |d| d.child(note_line(&self.gdrive_note)));
 

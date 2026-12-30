@@ -15,6 +15,7 @@ pub const SCHEMA_VERSION: u32 = 1;
 pub const DEFAULT_PRESET_ID: &str = "kuroyomi_default";
 pub const CUSTOM_PRESET_MAX: usize = 64;
 pub const PRESET_NAME_MAX_CHARS: usize = 48;
+pub const MAX_IMPORT_JSON_BYTES: usize = 64 * 1024;
 
 /// Unified 5-tier base radii (§4D Conflict Resolution Rule 1).
 pub const R_BADGE_BASE: f32 = 4.0;
@@ -1067,10 +1068,16 @@ pub fn export_current_json() -> String {
     to_json(&current())
 }
 
-/// Validates JSON pasted/imported by the user (rejects empty, corrupt, non-object, or unsupported version).
+/// Validates JSON pasted/imported by the user (rejects empty, oversized, corrupt, non-object, or unsupported version).
 pub fn validate_import_json(json: &str) -> Result<(DesignSpec, Vec<String>), String> {
     if json.trim().is_empty() {
         return Err("Style code is empty.".to_string());
+    }
+    if json.len() > MAX_IMPORT_JSON_BYTES {
+        return Err(format!(
+            "Style code is too large (maximum {} KB).",
+            MAX_IMPORT_JSON_BYTES / 1024
+        ));
     }
     from_json_lenient(json)
 }
@@ -1818,6 +1825,12 @@ fn parse_f32_field(
 /// - Preserves valid fields when sibling fields have unknown enum variants or wrong types.
 /// - Ignores unknown keys cleanly while reporting them in the returned warnings vector.
 pub fn from_json_lenient(json: &str) -> Result<(DesignSpec, Vec<String>), String> {
+    if json.len() > MAX_IMPORT_JSON_BYTES {
+        return Err(format!(
+            "Style code is too large (maximum {} KB).",
+            MAX_IMPORT_JSON_BYTES / 1024
+        ));
+    }
     let value: Value = serde_json::from_str(json).map_err(|e| format!("Invalid style code ({e})."))?;
     let Some(root) = value.as_object() else {
         return Err("Style code must represent a single style object.".to_string());
@@ -2637,5 +2650,13 @@ mod tests {
         let r_d = s.resolve();
         assert!(r_d.row_status_rail && !r_d.row_card_style && r_d.row_hairline_rule);
         assert_eq!(r_d.row_progress_px, 3.0);
+    }
+
+    #[test]
+    fn oversized_import_json_is_rejected_before_parsing() {
+        let huge = format!(r#"{{"version":1,"pad":"{}"}}"#, "x".repeat(MAX_IMPORT_JSON_BYTES));
+        assert!(huge.len() > MAX_IMPORT_JSON_BYTES);
+        assert!(validate_import_json(&huge).unwrap_err().contains("maximum 64 KB"));
+        assert!(from_json_lenient(&huge).unwrap_err().contains("maximum 64 KB"));
     }
 }

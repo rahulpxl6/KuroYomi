@@ -23,6 +23,99 @@ impl Settings {
         let hello_av = self.hello_status.unwrap_or(crate::security::HelloAvailability::Checking);
         let idle_mins = prefs.app_lock_idle_mins;
 
+        let pin_hidden = self.pin_input.read(cx).secret;
+        let reauth_pin_hidden = self.reauth_pin.read(cx).secret;
+        let reauth_panel = self.reauth_action.clone().map(|pending| {
+            let remove_disarms = matches!(pending, PendingSecurityAction::RemovePin)
+                && prefs.app_lock_enabled
+                && !prefs.app_lock_hello;
+            let hello_off_disarms = matches!(pending, PendingSecurityAction::SetAppLockHello(false))
+                && prefs.app_lock_enabled
+                && !pin_set;
+            div()
+                .w_full()
+                .p(u(12.))
+                .rounded(u(crate::design::resolved().radii.ctrl))
+                .bg(rgb(theme::warning_wash()))
+                .flex()
+                .flex_col()
+                .gap(u(8.))
+                .child(
+                    div()
+                        .text_size(u(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(theme::warning()))
+                        .child(format!("Verify your identity to {}", pending.label())),
+                )
+                .when(remove_disarms, |d| {
+                    d.child(
+                        div()
+                            .text_size(u(12.))
+                            .text_color(rgb(theme::muted()))
+                            .child("Windows Hello is off, so removing your PIN will also turn off App Lock on launch."),
+                    )
+                })
+                .when(hello_off_disarms, |d| {
+                    d.child(
+                        div()
+                            .text_size(u(12.))
+                            .text_color(rgb(theme::muted()))
+                            .child("No PIN is set, so disabling Windows Hello will also turn off App Lock on launch."),
+                    )
+                })
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(u(8.))
+                        .when(pin_set, |row| {
+                            row.child(div().w(u(190.)).max_w_full().child(self.reauth_pin.clone()))
+                                .child(
+                                    ui::icon_button(
+                                        "reauth-pin-eye",
+                                        if reauth_pin_hidden { "icons/eye.svg" } else { "icons/eye-off.svg" },
+                                        ButtonTone::Secondary,
+                                        ui::ControlState::Normal,
+                                    )
+                                    .size(u(ui::CTRL_H))
+                                    .tooltip(move |_, cx| {
+                                        cx.new(|_| crate::Tip(if reauth_pin_hidden { "Show PIN" } else { "Hide PIN" }.into())).into()
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.reauth_pin.update(cx, |i, cx| {
+                                            i.set_secret(!i.secret);
+                                            cx.notify();
+                                        });
+                                    })),
+                                )
+                                .child(
+                                    ui::action_button_compact("reauth-verify-pin", "Verify & apply", ButtonTone::Primary)
+                                        .on_click(cx.listener(|this, _, _, cx| this.verify_reauth_with_pin(cx))),
+                                )
+                        })
+                        .when(prefs.app_lock_hello, |row| {
+                            row.child(
+                                ui::action_button_compact("reauth-hello", "Use Windows Hello", ButtonTone::Secondary)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        let hwnd = crate::security::window_hwnd(window);
+                                        this.verify_reauth_with_hello(hwnd, cx);
+                                    })),
+                            )
+                        })
+                        .child(
+                            ui::action_button_compact("reauth-cancel", "Cancel", ButtonTone::Secondary)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if !this.reauth_busy {
+                                        this.cancel_reauth(cx);
+                                        cx.notify();
+                                    }
+                                })),
+                        ),
+                )
+                .when(!self.reauth_note.is_empty(), |d| d.child(note_line(&self.reauth_note)))
+        });
+
         let lock_card = div()
             .w_full()
             .py(u(14.))
@@ -40,28 +133,30 @@ impl Settings {
                     .items_center()
                     .gap(u(8.))
                     .child(div().w(u(200.)).max_w_full().child(self.pin_input.clone()))
+                    .child(
+                        ui::icon_button(
+                            "pin-input-eye",
+                            if pin_hidden { "icons/eye.svg" } else { "icons/eye-off.svg" },
+                            ButtonTone::Secondary,
+                            ui::ControlState::Normal,
+                        )
+                        .size(u(ui::CTRL_H))
+                        .tooltip(move |_, cx| {
+                            cx.new(|_| crate::Tip(if pin_hidden { "Show PIN" } else { "Hide PIN" }.into())).into()
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.pin_input.update(cx, |i, cx| {
+                                i.set_secret(!i.secret);
+                                cx.notify();
+                            });
+                        })),
+                    )
                     .child(ui::action_button_compact("pin-save", if pin_set { "Update PIN" } else { "Set PIN" }, ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| this.set_pin(cx))))
                     .children(pin_set.then(|| {
-                        let armed = self.confirm_maint == Some("pin-clear");
-                        ui::action_button_compact(
-                            "pin-clear",
-                            if armed { "Confirm remove?" } else { "Remove PIN" },
-                            if armed { ButtonTone::DangerSolid } else { ButtonTone::Danger },
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if this.confirm_maint != Some("pin-clear") {
-                                this.clear_confirms();
-                                this.confirm_maint = Some("pin-clear");
-                                this.arm_confirm_timer(cx);
-                                this.pin_note = "Click again to remove your Privacy PIN.".into();
-                                return cx.notify();
-                            }
-                            this.confirm_maint = None;
-                            this.confirm_task = None;
-                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.privacy_pin_hash.clear()));
-                            this.pin_note = "Privacy PIN removed.".into();
-                            cx.notify();
-                        }))
+                        ui::action_button_compact("pin-clear", "Remove PIN", ButtonTone::Danger)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.request_security_action(PendingSecurityAction::RemovePin, cx);
+                            }))
                     }))
                     .when(pin_set || prefs.app_lock_hello, |d| {
                         d.child(ui::action_button_compact("lock-now-btn", "Lock now", ButtonTone::Secondary).on_click(cx.listener(|_, _, _, cx| {
@@ -69,6 +164,7 @@ impl Settings {
                         })))
                     }),
             )
+            .children(reauth_panel)
             .child(
                 div()
                     .flex()
@@ -76,12 +172,17 @@ impl Settings {
                     .items_center()
                     .gap(u(10.))
                     .child(ui::toggle_switch("app-lock-sw", prefs.app_lock_enabled, Some("Lock app on launch".into())).on_click(cx.listener(|this, _, _, cx| {
-                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.app_lock_enabled = !p.app_lock_enabled));
+                        let next = !this.store.read(cx).prefs().app_lock_enabled;
+                        this.request_security_action(PendingSecurityAction::SetAppLockEnabled(next), cx);
                     })))
                     .child(ui::toggle_switch("app-hello-sw", prefs.app_lock_hello, Some("Use Windows Hello".into())).on_click(cx.listener(|this, _, _, cx| {
-                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.app_lock_hello = !p.app_lock_hello));
+                        let next = !this.store.read(cx).prefs().app_lock_hello;
+                        this.request_security_action(PendingSecurityAction::SetAppLockHello(next), cx);
                     })))
                     .child(ui::action_button_compact("hello-test-btn", "Test Windows Hello", ButtonTone::Secondary).on_click(cx.listener(|this, _, window, cx| {
+                        if this.reauth_busy || this.hello_test_task.is_some() {
+                            return;
+                        }
                         let hwnd = crate::security::window_hwnd(window);
                         this.hello_note = "Checking Windows Hello…".into();
                         cx.notify();

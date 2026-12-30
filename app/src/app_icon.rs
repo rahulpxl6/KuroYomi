@@ -1063,6 +1063,7 @@ struct IconReq {
     style: IconStyle,
     glyph: usize,
     accent: Option<u32>,
+    stealth: bool,
 }
 
 #[cfg(windows)]
@@ -1112,8 +1113,16 @@ fn icon_worker_tx() -> Option<&'static std::sync::mpsc::Sender<IconReq>> {
                         let dpi = GetDpiForWindow(hwnd).max(96);
                         let big_px = (GetSystemMetricsForDpi(SM_CXICON, dpi).max(32) as u32).clamp(32, 256);
                         let small_px = (GetSystemMetricsForDpi(SM_CXSMICON, dpi).max(16) as u32).clamp(16, 64);
-                        let big = make_hicon(big_px, req.mode, req.style, req.glyph, req.accent);
-                        let small = make_hicon(small_px, req.mode, req.style, req.glyph, req.accent);
+                        let big = if req.stealth {
+                            make_neutral_hicon(big_px)
+                        } else {
+                            make_hicon(big_px, req.mode, req.style, req.glyph, req.accent)
+                        };
+                        let small = if req.stealth {
+                            make_neutral_hicon(small_px)
+                        } else {
+                            make_hicon(small_px, req.mode, req.style, req.glyph, req.accent)
+                        };
                         if !IsWindow(Some(hwnd)).as_bool() {
                             if let Some(h) = big { let _ = DestroyIcon(h); }
                             if let Some(h) = small { let _ = DestroyIcon(h); }
@@ -1155,11 +1164,93 @@ pub fn apply_to_window(window: &gpui::Window) {
                 style: active_style(),
                 glyph: active_glyph_index(),
                 accent: active_accent_override(),
+                stealth: false,
             });
         }
     }
     #[cfg(not(windows))]
     let _ = window;
+}
+
+/// Replaces the live taskbar/Alt+Tab/titlebar icon with a neutral unbranded padlock icon during Stealth App Lock.
+pub fn apply_neutral_to_window(window: &gpui::Window) {
+    #[cfg(windows)]
+    {
+        let Some(raw_hwnd) = crate::security::window_hwnd(window) else { return };
+        if let Some(tx) = icon_worker_tx() {
+            let _ = tx.send(IconReq {
+                raw_hwnd,
+                mode: IconMode::Obsidian,
+                style: IconStyle::GlyphOnly,
+                glyph: 0,
+                accent: None,
+                stealth: true,
+            });
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = window;
+}
+
+#[cfg(windows)]
+fn render_neutral_bgra(size: u32) -> Vec<u8> {
+    let s = size as f32;
+    let mut px = vec![0u8; (size * size * 4) as usize];
+    let pad = s * 0.1;
+    let r = s * 0.22;
+    let half = s * 0.5;
+    let box_half = half - pad;
+    let body_top = s * 0.46;
+    let body_bot = s * 0.78;
+    let body_l = s * 0.28;
+    let body_r = s * 0.72;
+    let body_rad = s * 0.06;
+    let shackle_cy = s * 0.44;
+    let shackle_ro = s * 0.155;
+    let shackle_ri = s * 0.095;
+    for y in 0..size {
+        for x in 0..size {
+            let fx = x as f32 + 0.5;
+            let fy = y as f32 + 0.5;
+            let qx = (fx - half).abs() - (box_half - r);
+            let qy = (fy - half).abs() - (box_half - r);
+            let outside = (qx.max(0.).hypot(qy.max(0.)) + qx.max(qy).min(0.)) - r;
+            let bg_a = (0.5 - outside).clamp(0., 1.);
+            if bg_a <= 0. {
+                continue;
+            }
+            let b_qx = (fx - half).abs() - ((body_r - body_l) * 0.5 - body_rad);
+            let b_qy = (fy - (body_top + body_bot) * 0.5).abs() - ((body_bot - body_top) * 0.5 - body_rad);
+            let body_d = (b_qx.max(0.).hypot(b_qy.max(0.)) + b_qx.max(b_qy).min(0.)) - body_rad;
+            let in_body = (0.5 - body_d).clamp(0., 1.);
+            let in_shackle = if fy <= body_top + s * 0.04 {
+                let d = (fx - half).hypot(fy - shackle_cy);
+                let ring = (d - shackle_ri).min(shackle_ro - d);
+                (ring + 0.5).clamp(0., 1.)
+            } else {
+                0.
+            };
+            let fg = in_body.max(in_shackle);
+            // Neutral slate square with muted light-gray padlock glyph (no brand kanji or accent).
+            let (br, bg, bb) = (44.0f32, 46.0f32, 51.0f32);
+            let (fr, f_g, fb) = (176.0f32, 180.0f32, 188.0f32);
+            let cr = br + (fr - br) * fg;
+            let cg = bg + (f_g - bg) * fg;
+            let cb = bb + (fb - bb) * fg;
+            let i = ((y * size + x) * 4) as usize;
+            px[i] = cb.round() as u8;
+            px[i + 1] = cg.round() as u8;
+            px[i + 2] = cr.round() as u8;
+            px[i + 3] = (bg_a * 255.).round() as u8;
+        }
+    }
+    px
+}
+
+#[cfg(windows)]
+fn make_neutral_hicon(size: u32) -> Option<windows::Win32::UI::WindowsAndMessaging::HICON> {
+    let pixels = render_neutral_bgra(size);
+    hicon_from_bgra(size, pixels)
 }
 
 #[cfg(windows)]
@@ -1170,12 +1261,20 @@ fn make_hicon(
     glyph: usize,
     accent: Option<u32>,
 ) -> Option<windows::Win32::UI::WindowsAndMessaging::HICON> {
+    let pixels = render_bgra(size, mode, style, glyph, accent);
+    hicon_from_bgra(size, pixels)
+}
+
+#[cfg(windows)]
+fn hicon_from_bgra(
+    size: u32,
+    mut pixels: Vec<u8>,
+) -> Option<windows::Win32::UI::WindowsAndMessaging::HICON> {
     use windows::Win32::Graphics::Gdi::{
         BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS, DeleteObject,
     };
     use windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, HICON, ICONINFO};
 
-    let mut pixels = render_bgra(size, mode, style, glyph, accent);
     premultiply_bgra(&mut pixels);
     let bi = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {

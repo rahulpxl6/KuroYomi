@@ -108,6 +108,27 @@ fn custom_doh_note(url: &str) -> String {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::settings) enum PendingSecurityAction {
+    SetPin(String),
+    RemovePin,
+    SetAppLockEnabled(bool),
+    SetAppLockHello(bool),
+}
+
+impl PendingSecurityAction {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::SetPin(_) => "update your Privacy PIN",
+            Self::RemovePin => "remove your Privacy PIN",
+            Self::SetAppLockEnabled(false) => "disable App Lock on launch",
+            Self::SetAppLockEnabled(true) => "enable App Lock on launch",
+            Self::SetAppLockHello(false) => "disable Windows Hello unlock",
+            Self::SetAppLockHello(true) => "enable Windows Hello unlock",
+        }
+    }
+}
+
 #[derive(Default)]
 struct PendingInputs {
     sync_host: bool,
@@ -424,6 +445,12 @@ pub struct Settings {
     design_note_is_import: bool,
     pin_input: Entity<TextInput>,
     pin_note: String,
+    reauth_action: Option<PendingSecurityAction>,
+    reauth_pin: Entity<TextInput>,
+    reauth_note: String,
+    reauth_busy: bool,
+    pre_restore_backup: Option<(std::path::PathBuf, bool)>,
+    restore_undo_task: Option<Task<()>>,
     hello_status: Option<crate::security::HelloAvailability>,
     hello_note: String,
     cbz_pw_input: Entity<TextInput>,
@@ -712,9 +739,21 @@ impl Settings {
         .detach();
 
         let pin_input = plain("Enter PIN", "", cx);
-        pin_input.update(cx, |i, _| i.secret = true);
+        pin_input.update(cx, |i, _| {
+            i.set_secret(true);
+            i.set_sensitive(true);
+        });
         cx.subscribe(&pin_input, |this, _, ev: &InputEvent, cx| {
             if matches!(ev, InputEvent::Submit) { this.set_pin(cx); }
+        }).detach();
+
+        let reauth_pin = plain("Current PIN", "", cx);
+        reauth_pin.update(cx, |i, _| {
+            i.set_secret(true);
+            i.set_sensitive(true);
+        });
+        cx.subscribe(&reauth_pin, |this, _, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Submit) { this.verify_reauth_with_pin(cx); }
         }).detach();
 
         let cbz_pw_input = plain("Optional CBZ AES-256 password", &p_init.cbz_password, cx);
@@ -909,6 +948,12 @@ impl Settings {
             design_note_is_import: false,
             pin_input,
             pin_note: String::new(),
+            reauth_action: None,
+            reauth_pin,
+            reauth_note: String::new(),
+            reauth_busy: false,
+            pre_restore_backup: None,
+            restore_undo_task: None,
             hello_status: None,
             hello_note: String::new(),
             cbz_pw_input,
@@ -1149,6 +1194,12 @@ impl Settings {
                 if this.maint_note.starts_with("Click again") {
                     this.maint_note.clear();
                 }
+                if this.webdav_note.starts_with("Click again") {
+                    this.webdav_note.clear();
+                }
+                if this.gdrive_note.starts_with("Click again") {
+                    this.gdrive_note.clear();
+                }
                 cx.notify();
             });
         }));
@@ -1260,6 +1311,10 @@ impl Settings {
             if self.signing_in.is_none() {
                 self.login_open = None;
             }
+        }
+        if self.page == SettingsPage::Security && page != SettingsPage::Security {
+            self.cancel_reauth(cx);
+            self.pin_input.update(cx, |i, cx| i.clear(cx));
         }
         self.page = page;
         self.design_studio_open = false;
@@ -1468,6 +1523,11 @@ impl Settings {
         if self.login_open.is_some() && self.signing_in.is_none() {
             self.login_open = None;
             self.clear_login_inputs(cx);
+            cx.notify();
+            return true;
+        }
+        if self.reauth_action.is_some() && !self.reauth_busy {
+            self.cancel_reauth(cx);
             cx.notify();
             return true;
         }
@@ -2050,23 +2110,239 @@ impl Settings {
         cx.refresh_windows();
     }
 
+    fn requires_security_reauth(&self, cx: &gpui::App) -> bool {
+        let p = self.store.read(cx).prefs();
+        !p.privacy_pin_hash.is_empty() || p.app_lock_hello
+    }
+
+    pub(in crate::settings) fn cancel_reauth(&mut self, cx: &mut Context<Self>) {
+        self.reauth_action = None;
+        self.reauth_note.clear();
+        self.reauth_busy = false;
+        self.reauth_pin.update(cx, |i, cx| i.clear(cx));
+    }
+
+    pub(in crate::settings) fn request_security_action(
+        &mut self,
+        action: PendingSecurityAction,
+        cx: &mut Context<Self>,
+    ) {
+        if self.reauth_busy {
+            return;
+        }
+        let needs_reauth = match &action {
+            PendingSecurityAction::SetPin(_) => self.requires_security_reauth(cx),
+            PendingSecurityAction::RemovePin => self.requires_security_reauth(cx),
+            PendingSecurityAction::SetAppLockEnabled(false) => self.requires_security_reauth(cx),
+            PendingSecurityAction::SetAppLockHello(false) => self.requires_security_reauth(cx),
+            PendingSecurityAction::SetAppLockEnabled(true)
+            | PendingSecurityAction::SetAppLockHello(true) => false,
+        };
+        if !needs_reauth {
+            self.apply_security_action(action, cx);
+            return;
+        }
+        self.reauth_pin.update(cx, |i, cx| i.clear(cx));
+        self.reauth_note.clear();
+        self.reauth_action = Some(action);
+        self.pin_note.clear();
+        cx.notify();
+    }
+
+    fn apply_security_action(&mut self, action: PendingSecurityAction, cx: &mut Context<Self>) {
+        match action {
+            PendingSecurityAction::SetPin(pin) => {
+                let hash = match crate::security::try_pin_hash(&pin) {
+                    Ok(h) => h,
+                    Err(e) => {
+                        self.pin_note = e.into();
+                        return cx.notify();
+                    }
+                };
+                self.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.privacy_pin_hash = hash));
+                self.pin_input.update(cx, |i, cx| i.clear(cx));
+                self.pin_note = "Privacy PIN saved.".into();
+            }
+            PendingSecurityAction::RemovePin => {
+                let hello_on = self.store.read(cx).prefs().app_lock_hello;
+                let was_armed = self.store.read(cx).prefs().app_lock_enabled;
+                self.store.update(cx, |s, cx| {
+                    s.edit_prefs(cx, |p| {
+                        p.privacy_pin_hash.clear();
+                        if !p.app_lock_hello {
+                            p.app_lock_enabled = false;
+                        }
+                    })
+                });
+                self.pin_note = if was_armed && !hello_on {
+                    "Privacy PIN removed. App Lock on launch was turned off because Windows Hello is disabled.".into()
+                } else {
+                    "Privacy PIN removed.".into()
+                };
+            }
+            PendingSecurityAction::SetAppLockEnabled(val) => {
+                self.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.app_lock_enabled = val));
+            }
+            PendingSecurityAction::SetAppLockHello(val) => {
+                let has_pin = !self.store.read(cx).prefs().privacy_pin_hash.is_empty();
+                let was_armed = self.store.read(cx).prefs().app_lock_enabled;
+                self.store.update(cx, |s, cx| {
+                    s.edit_prefs(cx, |p| {
+                        p.app_lock_hello = val;
+                        if !val && p.privacy_pin_hash.is_empty() {
+                            p.app_lock_enabled = false;
+                        }
+                    })
+                });
+                if !val && was_armed && !has_pin {
+                    self.pin_note = "Windows Hello disabled. App Lock on launch was turned off because no PIN is set.".into();
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub(in crate::settings) fn verify_reauth_with_pin(&mut self, cx: &mut Context<Self>) {
+        if self.reauth_busy {
+            return;
+        }
+        let Some(action) = self.reauth_action.clone() else { return };
+        let expected = self.store.read(cx).prefs().privacy_pin_hash.clone();
+        if expected.is_empty() {
+            self.reauth_note = "Use Windows Hello to confirm this change.".into();
+            return cx.notify();
+        }
+        let (cur_failures, retry_at_ms) = self.store.read(cx).lock_state();
+        let now_ms = crate::store::now_ms();
+        if retry_at_ms > now_ms {
+            let rem_secs = ((retry_at_ms.saturating_sub(now_ms).min(300_000) + 999) / 1000).max(1);
+            self.reauth_note = format!("Too many wrong attempts. Try again in {rem_secs}s.");
+            return cx.notify();
+        }
+        let entered = self.reauth_pin.read(cx).text.clone();
+        self.reauth_busy = true;
+        self.reauth_note = "Verifying…".into();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let (ok, upgraded) = cx
+                .background_executor()
+                .spawn(async move {
+                    let (ok, needs_rehash) = crate::store::verify_pin(&entered, &expected);
+                    let upgraded = (ok && needs_rehash).then(|| crate::security::try_pin_hash(&entered).ok()).flatten();
+                    (ok, upgraded)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.reauth_busy = false;
+                if this.reauth_action.as_ref() != Some(&action) {
+                    return;
+                }
+                if ok {
+                    this.store.update(cx, |s, cx| {
+                        s.set_lock_state(0, 0);
+                        if let Some(hash) = upgraded {
+                            s.edit_prefs(cx, |p| p.privacy_pin_hash = hash);
+                        }
+                    });
+                    this.cancel_reauth(cx);
+                    this.apply_security_action(action, cx);
+                } else {
+                    let failures = cur_failures.saturating_add(1);
+                    let wait = crate::app::lock_backoff_secs(failures);
+                    let next_retry = if wait > 0 {
+                        this.reauth_note = format!("Incorrect PIN. Try again in {wait}s.");
+                        crate::store::now_ms().saturating_add((wait * 1000) as i64)
+                    } else {
+                        this.reauth_note = "Incorrect PIN.".into();
+                        0
+                    };
+                    this.store.update(cx, |s, _| s.set_lock_state(failures, next_retry));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(in crate::settings) fn verify_reauth_with_hello(&mut self, hwnd: Option<isize>, cx: &mut Context<Self>) {
+        if self.reauth_busy || self.hello_test_task.is_some() {
+            return;
+        }
+        let Some(action) = self.reauth_action.clone() else { return };
+        self.reauth_busy = true;
+        self.reauth_note = "Waiting for Windows Hello…".into();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::security::verify_windows_hello("Confirm App Lock security change", hwnd)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.reauth_busy = false;
+                if this.reauth_action.as_ref() != Some(&action) {
+                    return;
+                }
+                match res {
+                    crate::security::HelloResult::Verified => {
+                        this.store.update(cx, |s, _| s.set_lock_state(0, 0));
+                        this.cancel_reauth(cx);
+                        this.apply_security_action(action, cx);
+                    }
+                    crate::security::HelloResult::Cancelled => {
+                        this.reauth_note.clear();
+                        cx.notify();
+                    }
+                    crate::security::HelloResult::Failed(e) => {
+                        this.reauth_note = e;
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(in crate::settings) fn undo_last_restore(&mut self, cx: &mut Context<Self>) {
+        if self.restore_undo_task.is_some() || self.webdav_task.is_some() || self.gdrive_task.is_some() {
+            return;
+        }
+        let Some((path, from_gdrive)) = self.pre_restore_backup.clone() else { return };
+        if from_gdrive {
+            self.gdrive_note = "Restoring safety backup…".into();
+        } else {
+            self.webdav_note = "Restoring safety backup…".into();
+        }
+        cx.notify();
+        self.restore_undo_task = Some(cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { std::fs::read(&path).map_err(|e| e.to_string()) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.restore_undo_task = None;
+                let msg = match res.and_then(|bytes| this.store.update(cx, |s, cx| s.restore(bytes, cx))) {
+                    Ok(n) => {
+                        this.pre_restore_backup = None;
+                        format!("Reverted restore ({n} series restored from safety backup).")
+                    }
+                    Err(e) => format!("Couldn't restore safety backup: {e}"),
+                };
+                if from_gdrive {
+                    this.gdrive_note = msg;
+                } else {
+                    this.webdav_note = msg;
+                }
+                cx.notify();
+            });
+        }));
+    }
+
     fn set_pin(&mut self, cx: &mut Context<Self>) {
         let pin = self.pin_input.read(cx).text.trim().to_string();
-        if pin.len() < 4 {
+        if pin.chars().count() < 4 {
             self.pin_note = "Use at least 4 characters for the PIN.".into();
             return cx.notify();
         }
-        let hash = match crate::security::try_pin_hash(&pin) {
-            Ok(h) => h,
-            Err(e) => {
-                self.pin_note = e.into();
-                return cx.notify();
-            }
-        };
-        self.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.privacy_pin_hash = hash));
-        self.pin_input.update(cx, |i, cx| i.clear(cx));
-        self.pin_note = "Privacy PIN saved.".into();
-        cx.notify();
+        self.request_security_action(PendingSecurityAction::SetPin(pin), cx);
     }
 
     fn sync_now(&mut self, cx: &mut Context<Self>) {

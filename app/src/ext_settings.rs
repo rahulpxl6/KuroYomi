@@ -16,6 +16,39 @@ use std::collections::HashMap;
 
 pub struct Close;
 
+fn is_secret_pref(p: &Value) -> bool {
+    if p["secret"].as_bool() == Some(true) {
+        return true;
+    }
+    let key = p["key"].as_str().unwrap_or_default().to_ascii_lowercase();
+    let title = p["title"].as_str().unwrap_or_default().to_ascii_lowercase();
+    let hay = format!("{key} {title}");
+    for needle in [
+        "password",
+        "passwd",
+        "passphrase",
+        "api_key",
+        "apikey",
+        "api key",
+        "secret",
+        "access_token",
+        "refresh_token",
+        "auth_token",
+        "bearer",
+        "cookie",
+        "webhook",
+        "client_secret",
+        "private_key",
+        "authorization",
+    ] {
+        if hay.contains(needle) {
+            return true;
+        }
+    }
+    hay.split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|w| matches!(w, "token" | "jwt" | "pin" | "pass"))
+}
+
 pub struct ExtSettings {
     /// One per language the extension offers. Each keeps its own settings.
     sources: Vec<Source>,
@@ -34,6 +67,7 @@ pub struct ExtSettings {
     scroll: gpui::ScrollHandle,
     load_gen: u64,
     texts: HashMap<String, Entity<TextInput>>,
+    secret_keys: std::collections::HashSet<String>,
     last_saved_texts: HashMap<String, String>,
     confirmed_vals: HashMap<String, Value>,
     confirmed_seq: HashMap<String, u64>,
@@ -95,6 +129,7 @@ impl ExtSettings {
                 changed: false,
                 note: "".into(),
                 texts: HashMap::new(),
+                secret_keys: std::collections::HashSet::new(),
                 last_saved_texts: HashMap::new(),
                 confirmed_vals: HashMap::new(),
                 confirmed_seq: HashMap::new(),
@@ -130,6 +165,7 @@ impl ExtSettings {
             changed: false,
             note: "".into(),
             texts: HashMap::new(),
+            secret_keys: std::collections::HashSet::new(),
             last_saved_texts: HashMap::new(),
             confirmed_vals: HashMap::new(),
             confirmed_seq: HashMap::new(),
@@ -154,6 +190,7 @@ impl ExtSettings {
     fn clear_fields(&mut self) {
         self.prefs.clear();
         self.texts.clear();
+        self.secret_keys.clear();
         self.last_saved_texts.clear();
         self.confirmed_vals.clear();
         self.confirmed_seq.clear();
@@ -236,6 +273,7 @@ impl ExtSettings {
     /// Text fields keep what's typed between redraws, saving on Enter or blur when modified.
     fn set_prefs(&mut self, list: Vec<Value>, cx: &mut Context<Self>) {
         self.texts.clear();
+        self.secret_keys.clear();
         self.last_saved_texts.clear();
         self.confirmed_vals.clear();
         self.confirmed_seq.clear();
@@ -252,12 +290,20 @@ impl ExtSettings {
         for p in list.iter().filter(|p| p["type"] == "text") {
             let key = p["key"].as_str().unwrap_or_default().to_string();
             let value = p["value"].as_str().unwrap_or_default().to_string();
+            let secret = is_secret_pref(p);
+            if secret {
+                self.secret_keys.insert(key.clone());
+            }
             let initial = value.clone();
             let input = cx.new(|cx| {
                 let mut i = TextInput::new("Saves on Enter or blur", cx);
                 i.text = value;
                 i.icon = false;
                 i.clear_on_escape = false;
+                if secret {
+                    i.set_secret(true);
+                    i.set_sensitive(true);
+                }
                 i
             });
             let k = key.clone();
@@ -429,7 +475,12 @@ impl ExtSettings {
             let chosen = values.iter().position(|v| Some(v.as_str()) == p["value"].as_str()).and_then(|idx| entries.get(idx)).map(String::as_str);
             format_android_summary(&raw_summary, chosen)
         } else if kind == "text" {
-            let cur = p["value"].as_str();
+            let is_secret = is_secret_pref(p) || self.secret_keys.contains(&key);
+            let cur = if is_secret {
+                p["value"].as_str().filter(|s| !s.is_empty()).map(|_| "••••••••")
+            } else {
+                p["value"].as_str()
+            };
             format_android_summary(&raw_summary, cur)
         } else {
             format_android_summary(&raw_summary, None)
@@ -487,6 +538,35 @@ impl ExtSettings {
                     .into_any_element()
             }
             "text" => match self.texts.get(&key) {
+                Some(input) if self.secret_keys.contains(&key) => {
+                    let hidden = input.read(cx).secret;
+                    let inp_toggle = input.clone();
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap(u(6.))
+                        .child(div().flex_1().min_w_0().child(input.clone()))
+                        .child(
+                            ui::icon_button(
+                                SharedString::from(format!("ext-secret-eye-{key}")),
+                                if hidden { "icons/eye.svg" } else { "icons/eye-off.svg" },
+                                ui::ButtonTone::Secondary,
+                                ui::ControlState::Normal,
+                            )
+                            .size(u(ui::CTRL_H))
+                            .tooltip(move |_, cx| {
+                                cx.new(|_| crate::Tip(if hidden { "Show value" } else { "Hide value" }.into())).into()
+                            })
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                inp_toggle.update(cx, |inp, cx| {
+                                    inp.set_secret(!inp.secret);
+                                    cx.notify();
+                                });
+                            })),
+                        )
+                        .into_any_element()
+                }
                 Some(input) => input.clone().into_any_element(),
                 None => div().into_any_element(),
             },
@@ -693,5 +773,17 @@ mod tests {
         assert_eq!(format_android_summary("Literal %%s stays", Some("High")), "Literal %s stays");
         assert_eq!(format_android_summary("Value: %1$s", Some("50%%")), "Value: 50%%");
         assert_eq!(format_android_summary("Unset: %1$s / %s", None), "Unset: %1$s / %s");
+    }
+
+    #[test]
+    fn secret_pref_detection_masks_credentials_without_false_positives() {
+        assert!(is_secret_pref(&json!({ "key": "custom", "title": "Misc", "secret": true })));
+        assert!(is_secret_pref(&json!({ "key": "api_key", "title": "Key" })));
+        assert!(is_secret_pref(&json!({ "key": "user_passwd", "title": "Login" })));
+        assert!(is_secret_pref(&json!({ "key": "x", "title": "Session Cookie" })));
+        assert!(is_secret_pref(&json!({ "key": "auth_token", "title": "Auth" })));
+        assert!(!is_secret_pref(&json!({ "key": "image_quality", "title": "Image quality" })));
+        assert!(!is_secret_pref(&json!({ "key": "mirror_url", "title": "Mirror domain" })));
+        assert!(!is_secret_pref(&json!({ "key": "chapter_order", "title": "Bypass cache" })));
     }
 }

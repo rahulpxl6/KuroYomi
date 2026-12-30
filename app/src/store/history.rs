@@ -285,11 +285,33 @@ impl Store {
         cx.notify();
     }
 
-    /// Clears reading progress and Timeline events, keeping snapshots of both for Undo.
+    /// Clears visible reading progress and Timeline events, keeping hidden/NSFW/PIN-locked rows untouched and snapshotting deleted rows for Undo.
     /// Returns `false` (leaving series progress untouched) if snapshotting/clearing Timeline events fails.
     pub fn clear_history(&mut self, cx: &mut Context<Self>) -> bool {
         self.flush_read_event();
-        let events = match self.db.snapshot_and_clear_read_events() {
+        let mut hidden_sources = std::collections::HashSet::new();
+        let mut hidden_series = std::collections::HashSet::new();
+        for s in &self.data.series {
+            if self.hides(Area::History, &s.source) {
+                hidden_sources.insert(s.source.clone());
+            }
+            if !self.is_visible(Area::History, s, false) {
+                hidden_series.insert((s.source.clone(), s.url().to_string()));
+            }
+        }
+        for src in &self.data.prefs.nsfw_sources {
+            if self.hides(Area::History, src) {
+                hidden_sources.insert(src.clone());
+            }
+        }
+        if self.data.prefs.nsfw.mixed {
+            for src in &self.data.prefs.mixed_sources {
+                if self.hides(Area::History, src) {
+                    hidden_sources.insert(src.clone());
+                }
+            }
+        }
+        let events = match self.db.snapshot_and_clear_read_events_scoped(hidden_sources.clone(), hidden_series.clone()) {
             Ok(snap) => snap,
             Err(e) => {
                 tracing::error!(target: "store", "could not snapshot/clear read events: {e}");
@@ -297,7 +319,17 @@ impl Store {
             }
         };
         let at = now_ms();
-        let cleared = self.edit_series(cx, |series| clear_all_progress(series, at));
+        let cleared: Vec<_> = self.edit_series(cx, |series| {
+            series
+                .iter_mut()
+                .filter(|s| {
+                    s.progress.is_some()
+                        && !hidden_sources.contains(&s.source)
+                        && !hidden_series.contains(&(s.source.clone(), s.url().to_string()))
+                })
+                .filter_map(|s| take_history_entry(Arc::make_mut(s), at))
+                .collect()
+        });
         let any = !cleared.is_empty() || !events.is_empty();
         self.history_undo.extend(cleared);
         self.history_events_undo.extend(events);
@@ -417,6 +449,7 @@ pub(crate) fn clear_progress_for(
         .and_then(|s| take_history_entry(Arc::make_mut(s), at))
 }
 
+#[cfg(test)]
 pub(crate) fn clear_all_progress(series: &mut [Arc<Series>], at: i64) -> Vec<HistoryEntry> {
     series
         .iter_mut()

@@ -249,6 +249,7 @@ pub struct Store {
     overrides: HashMap<(String, String), SeriesOverride>,
     saved_searches: Vec<SavedSearch>,
     preserved_keys: Vec<String>,
+    lock_state: (u32, i64),
 }
 
 fn remove_wal_files(db_path: &Path) {
@@ -462,6 +463,7 @@ impl Store {
             tracing::warn!(target: "design", "{e}");
         }
         let preserved_keys = db.preserved_secret_keys();
+        let lock_state = db.load_lock_state();
         Store {
             indices: RefCell::new(None),
             view_models: RefCell::new(None),
@@ -500,7 +502,18 @@ impl Store {
             overrides,
             saved_searches,
             preserved_keys,
+            lock_state,
         }
+    }
+
+    pub fn lock_state(&self) -> (u32, i64) {
+        self.lock_state
+    }
+
+    pub fn set_lock_state(&mut self, failures: u32, retry_at_ms: i64) {
+        let clamped = (failures, retry_at_ms.max(0));
+        self.lock_state = clamped;
+        self.db.save_lock_state(clamped.0, clamped.1);
     }
 
     pub fn preserved_dpapi_keys(&self) -> Vec<String> {
@@ -858,6 +871,17 @@ impl Store {
             for (_, old) in files.into_iter().skip(keep) {
                 let _ = std::fs::remove_file(old);
             }
+        }
+        Ok(dest)
+    }
+
+    /// Writes a timestamped safety backup before a cloud restore without pruning user auto-backups.
+    pub fn write_pre_restore_backup(bytes: Vec<u8>, dir: PathBuf) -> Result<PathBuf, String> {
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let secs = now_ms() / 1000;
+        let dest = dir.join(format!("kuroyomi-pre-restore-{secs}.tachibk"));
+        if let Err(e) = crate::fs_util::atomic_write(&dest, bytes) {
+            return Err(format!("{}: {e}", dest.display()));
         }
         Ok(dest)
     }

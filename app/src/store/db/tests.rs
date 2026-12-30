@@ -1746,3 +1746,53 @@ use std::collections::BTreeMap;
         drop(db);
         let _ = std::fs::remove_dir_all(&d);
     }
+
+    #[test]
+    fn lock_state_persists_across_db_reopen() {
+        let d = dir("lock-state");
+        let path = d.join("library.db");
+        {
+            let mut db = Db::new(path.clone());
+            db.save(Data::default()).unwrap();
+            assert_eq!(db.load_lock_state(), (0, 0));
+            db.save_lock_state(5, 1_900_000_000_000).unwrap();
+            assert_eq!(db.load_lock_state(), (5, 1_900_000_000_000));
+        }
+        {
+            let mut db = Db::new(path);
+            assert_eq!(db.load_lock_state(), (5, 1_900_000_000_000));
+            db.save_lock_state(0, 0).unwrap();
+            assert_eq!(db.load_lock_state(), (0, 0));
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn scoped_clear_read_events_preserves_hidden_sources_and_series() {
+        let d = dir("scoped-clear-events");
+        let path = d.join("library.db");
+        let mut db = Db::new(path);
+        db.save(Data::default()).unwrap();
+        db.record_read_event("ok", "/s1", "/c1", "Ch 1", 1, 10, 100).unwrap();
+        db.record_read_event("ok", "/hidden_s", "/c1", "Ch 1", 1, 10, 200).unwrap();
+        db.record_read_event("nsfw", "/s2", "/c1", "Ch 1", 1, 10, 300).unwrap();
+
+        let hidden_sources = std::collections::HashSet::from(["nsfw".to_string()]);
+        let hidden_series = std::collections::HashSet::from([("ok".to_string(), "/hidden_s".to_string())]);
+        let deleted = db
+            .snapshot_and_clear_read_events_scoped(&hidden_sources, &hidden_series)
+            .unwrap();
+        assert_eq!(deleted.len(), 1);
+        assert_eq!(deleted[0].source, "ok");
+        assert_eq!(deleted[0].url, "/s1");
+
+        let remaining = db.read_events(10).unwrap();
+        assert_eq!(remaining.len(), 2);
+        let keys: std::collections::BTreeSet<_> = remaining.into_iter().map(|e| (e.source, e.url)).collect();
+        assert_eq!(
+            keys,
+            std::collections::BTreeSet::from([("nsfw".into(), "/s2".into()), ("ok".into(), "/hidden_s".into())])
+        );
+        drop(db);
+        let _ = std::fs::remove_dir_all(&d);
+    }

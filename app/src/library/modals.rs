@@ -4,7 +4,7 @@ use super::*;
 
 impl Library {
     pub(super) fn submit_pin(&mut self, cx: &mut Context<Self>) {
-        if self.pin_err == "Verifying…" {
+        if self.pin_err == "Verifying…" || self.pin_err == "Waiting for Windows Hello…" {
             return;
         }
         let entered = self.pin_input.read(cx).text.clone();
@@ -44,6 +44,9 @@ impl Library {
     }
 
     pub(super) fn unlock_hidden_with_hello(&mut self, hwnd: Option<isize>, cx: &mut Context<Self>) {
+        if self.pin_err == "Waiting for Windows Hello…" || self.pin_err == "Verifying…" {
+            return;
+        }
         self.pin_err = "Waiting for Windows Hello…".into();
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -54,6 +57,9 @@ impl Library {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                if !this.pin_open {
+                    return;
+                }
                 match res {
                     crate::security::HelloResult::Verified => {
                         this.pin_open = false;

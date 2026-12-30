@@ -60,10 +60,10 @@ pub fn origin(window: &Window) -> (f32, f32) {
 }
 
 pub fn wrap(page: Div, window: &mut Window) -> AnyElement {
-    wrap_with_title(page, None, window)
+    wrap_with_title_stealth(page, None, false, window)
 }
 
-pub fn wrap_with_title(page: Div, subtitle: Option<&str>, window: &mut Window) -> AnyElement {
+pub fn wrap_with_title_stealth(page: Div, subtitle: Option<&str>, stealth: bool, window: &mut Window) -> AnyElement {
     if cfg!(target_os = "macos") {
         return page.into_any_element();
     }
@@ -74,25 +74,26 @@ pub fn wrap_with_title(page: Div, subtitle: Option<&str>, window: &mut Window) -
         .flex()
         .flex_col()
         .bg(rgb(theme::bg()))
-        .children(show.then(|| bar(subtitle, window)))
+        .children(show.then(|| bar(subtitle, stealth, window)))
         .child(div().relative().flex_1().min_h_0().child(page));
     let Some(tiling) = tiling else { return body.into_any_element() };
     window.set_client_inset(px(SHADOW));
     frame(body, tiling)
 }
 
-fn bar(subtitle: Option<&str>, window: &Window) -> Stateful<Div> {
+fn bar(subtitle: Option<&str>, stealth: bool, window: &Window) -> Stateful<Div> {
     let linux = !cfg!(windows);
     let maximized = window.is_maximized();
     let r = design::resolved();
-    let show_mark = matches!(
-        r.families.chrome,
-        design::Variant::A | design::Variant::B | design::Variant::C | design::Variant::D
-    );
+    let show_mark = !stealth
+        && matches!(
+            r.families.chrome,
+            design::Variant::A | design::Variant::B | design::Variant::C | design::Variant::D
+        );
     let flush = r.families.chrome == design::Variant::B;
     let center_title = r.families.chrome == design::Variant::C;
     let center_crumb = r.families.chrome == design::Variant::D;
-    let crumb = subtitle.filter(|s| !s.is_empty());
+    let crumb = (!stealth).then(|| subtitle.filter(|s| !s.is_empty())).flatten();
     let height = bar_height_px();
     let mark = || {
         div()
@@ -120,7 +121,9 @@ fn bar(subtitle: Option<&str>, window: &Window) -> Stateful<Div> {
         })
         .text_size(crate::u(11.5))
         .text_color(rgb(theme::muted()));
-    if center_title {
+    if stealth {
+        drag = drag.child(div().flex_none().text_color(rgb(theme::faint())).child("Locked"));
+    } else if center_title {
         drag = drag
             .child(div().flex_1().min_w(crate::u(20.)).flex().items_center().child(mark()))
             .child(

@@ -160,6 +160,11 @@ impl Reader {
         cx.notify();
     }
 
+    pub(crate) fn pause_auto_scroll(&mut self) {
+        self.auto_scrolling = false;
+        self.auto_scroll_acc = 0.;
+    }
+
     pub(super) fn toggle_auto_scroll(&mut self, cx: &mut Context<Self>) {
         if self.mode != Mode::Vertical {
             return;

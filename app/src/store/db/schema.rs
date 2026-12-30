@@ -90,4 +90,9 @@ CREATE TABLE IF NOT EXISTS pending_track_mutations (
     updated_at INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (tracker, media_id)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS app_lock_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    failures INTEGER NOT NULL DEFAULT 0,
+    retry_at_ms INTEGER NOT NULL DEFAULT 0
+);
 ";

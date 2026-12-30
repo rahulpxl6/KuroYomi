@@ -990,7 +990,12 @@ impl Db {
         Ok(out)
     }
 
-    pub fn snapshot_and_clear_read_events(&mut self) -> Res<Vec<ReadEvent>> {
+    /// Atomically snapshots and deletes only visible `read_events`, leaving hidden/NSFW/PIN-locked rows untouched.
+    pub fn snapshot_and_clear_read_events_scoped(
+        &mut self,
+        hidden_sources: &std::collections::HashSet<String>,
+        hidden_series: &std::collections::HashSet<(String, String)>,
+    ) -> Res<Vec<ReadEvent>> {
         if !self.exists() {
             return Ok(vec![]);
         }
@@ -1011,11 +1016,56 @@ impl Db {
                     })
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
-            tx.execute("DELETE FROM read_events", [])?;
-            rows
+            if hidden_sources.is_empty() && hidden_series.is_empty() {
+                tx.execute("DELETE FROM read_events", [])?;
+                rows
+            } else {
+                let mut del = tx.prepare("DELETE FROM read_events WHERE id = ?1")?;
+                let mut kept_deleted = Vec::new();
+                for ev in rows {
+                    let is_hidden = hidden_sources.contains(&ev.source)
+                        || hidden_series.contains(&(ev.source.clone(), ev.url.clone()));
+                    if !is_hidden {
+                        del.execute(params![ev.id])?;
+                        kept_deleted.push(ev);
+                    }
+                }
+                kept_deleted
+            }
         };
         tx.commit()?;
         Ok(out)
+    }
+
+    pub fn load_lock_state(&mut self) -> (u32, i64) {
+        if !self.exists() {
+            return (0, 0);
+        }
+        let Ok(conn) = self.open() else { return (0, 0) };
+        let _ = conn.execute(
+            "CREATE TABLE IF NOT EXISTS app_lock_state (id INTEGER PRIMARY KEY CHECK (id = 1), failures INTEGER NOT NULL DEFAULT 0, retry_at_ms INTEGER NOT NULL DEFAULT 0)",
+            [],
+        );
+        conn.query_row(
+            "SELECT failures, retry_at_ms FROM app_lock_state WHERE id = 1",
+            [],
+            |r| Ok((r.get::<_, i64>(0)?.max(0) as u32, r.get::<_, i64>(1)?.max(0))),
+        )
+        .unwrap_or((0, 0))
+    }
+
+    pub fn save_lock_state(&mut self, failures: u32, retry_at_ms: i64) -> Res<()> {
+        let conn = self.open()?;
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS app_lock_state (id INTEGER PRIMARY KEY CHECK (id = 1), failures INTEGER NOT NULL DEFAULT 0, retry_at_ms INTEGER NOT NULL DEFAULT 0)",
+            [],
+        )?;
+        conn.execute(
+            "INSERT INTO app_lock_state (id, failures, retry_at_ms) VALUES (1, ?1, ?2)
+             ON CONFLICT(id) DO UPDATE SET failures = excluded.failures, retry_at_ms = excluded.retry_at_ms",
+            params![failures as i64, retry_at_ms.max(0)],
+        )?;
+        Ok(())
     }
 
     pub fn restore_read_events(&mut self, events: &[ReadEvent]) -> Res<()> {

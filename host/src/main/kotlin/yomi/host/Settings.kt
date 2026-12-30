@@ -96,6 +96,31 @@ private fun hydrateCurrentValue(pref: Preference, p: SharedPreferences): Any? {
     }
 }
 
+private fun isLikelySecretPreference(key: String, title: String): Boolean {
+    val hay = "${key.lowercase()} ${title.lowercase()}"
+    val needles = listOf(
+        "password",
+        "passwd",
+        "passphrase",
+        "api_key",
+        "apikey",
+        "api key",
+        "secret",
+        "access_token",
+        "refresh_token",
+        "auth_token",
+        "bearer",
+        "cookie",
+        "webhook",
+        "client_secret",
+        "private_key",
+        "authorization",
+    )
+    if (needles.any { it in hay }) return true
+    val words = hay.split(Regex("[^a-z0-9]+"))
+    return words.any { it == "token" || it == "jwt" || it == "pin" || it == "pass" }
+}
+
 /** The source's settings and their current values, for the app to draw. */
 fun settingsOf(source: Source): JsonElement {
     val p = prefs(source)
@@ -139,6 +164,9 @@ fun settingsOf(source: Source): JsonElement {
                 is EditTextPreference -> {
                     put("type", "text")
                     put("value", current as? String ?: "")
+                    if (isLikelySecretPreference(key, pref.title?.toString().orEmpty())) {
+                        put("secret", true)
+                    }
                     pref.dialogMessage?.let { put("message", it.toString()) }
                 }
                 is SeekBarPreference -> {

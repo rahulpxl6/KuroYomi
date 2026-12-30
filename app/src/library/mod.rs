@@ -328,7 +328,8 @@ impl Library {
         let cards = prefs.library_options.cards.clone();
         let pin_input = cx.new(|cx| {
             let mut i = TextInput::new("Enter privacy PIN", cx);
-            i.secret = true;
+            i.set_secret(true);
+            i.set_sensitive(true);
             i.icon = false;
             i
         });
@@ -2306,7 +2307,10 @@ impl Render for Library {
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .child(div().text_size(u(16.)).font_weight(FontWeight::SEMIBOLD).child("Unlock hidden categories"))
                         .child(self.pin_input.clone())
-                        .when(!self.pin_err.is_empty(), |d| d.child(div().text_size(u(12.)).text_color(rgb(theme::accent_text())).child(self.pin_err.clone())))
+                        .when(!self.pin_err.is_empty(), |d| {
+                            let busy = self.pin_err == "Verifying…" || self.pin_err == "Waiting for Windows Hello…";
+                            d.child(div().text_size(u(12.)).text_color(rgb(if busy { theme::muted() } else { theme::danger_text() })).child(self.pin_err.clone()))
+                        })
                         .child(
                             div()
                                 .flex()

@@ -289,7 +289,16 @@ impl Library {
         }
         let n = self.selected.len();
         let top_strip = crate::ui::is_bulk_dock_top_strip(&crate::design::resolved());
-        let all_cats = self.store.read(cx).categories();
+        let all_cats: Vec<_> = {
+            let store = self.store.read(cx);
+            let hidden = &store.prefs().hidden_categories;
+            store
+                .categories()
+                .into_iter()
+                .filter(|c| !store.hides_category(c.id) && (self.show_hidden_cats || !hidden.contains(&c.id)))
+                .collect()
+        };
+        let has_cats = !all_cats.is_empty();
         let cat_menu = self.bulk_cat_open.then(|| {
             let rows = all_cats.into_iter().map(|c| {
                 let id = c.id;
@@ -331,7 +340,6 @@ impl Library {
         })
         .map(|menu| gpui::deferred(menu).with_priority(2));
         let has_sel = n > 0;
-        let has_cats = !self.store.read(cx).categories().is_empty();
         let dock = crate::ui::bulk_dock("bulk-bar")
                         .child(div().px(u(6.)).font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(theme::accent_text())).child(format!("{n} selected")))
                         .child(crate::ui::action_button_compact("bulk-all", "Select all", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
