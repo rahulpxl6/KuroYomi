@@ -15,11 +15,11 @@ use crate::{
     titlebar, track, ui, update, webdav, webviews,
 };
 pub use shortcuts::{ZoomIn, ZoomOut, ZoomReset};
-pub(crate) use shortcuts::{ShowBrowse, ShowExtensions};
+pub(crate) use shortcuts::{ShowBrowse, ShowExtensions, ShowSettings};
 use shortcuts::{
     ApplyNetwork, ClearHostCookies, LockApp, Quit, Search, ShowDownloads,
     ShowFeed, ShowGlobalSearch, ShowHistory, ShowLibrary, ShowSaved,
-    ShowSettings, ShowShortcuts, ShowStats, ShowUpdates, ToggleSidebar,
+    ShowShortcuts, ShowStats, ShowUpdates, ToggleSidebar,
 };
 pub(crate) use timers::note_activity;
 use timers::{elapsed_since_ms, is_window_minimized};
@@ -678,7 +678,7 @@ pub(crate) fn open_folder(path: &std::path::Path) {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum BrowseSub {
+pub(crate) enum BrowseSub {
     Sources,
     Extensions,
     Migrate,
@@ -695,14 +695,14 @@ pub(crate) struct Root {
     pub(crate) store: Entity<Store>,
     pub(crate) registry: Entity<Registry>,
     pub(crate) tab: Tab,
-    browse_sub: BrowseSub,
+    pub(crate) browse_sub: BrowseSub,
     pub(crate) browse_in_source: bool,
     downloads_sub: DownloadsSub,
-    browse_tabs: segmented::Segmented,
+    pub(crate) browse_tabs: segmented::Segmented,
     downloads_tabs: segmented::Segmented,
     pub(crate) library: Entity<Library>,
     pub(crate) browse: Entity<Browse>,
-    sources_view: Entity<sources::SourcesView>,
+    pub(crate) sources_view: Entity<sources::SourcesView>,
     pub(crate) global: Entity<global::GlobalSearch>,
     catalog: Option<Entity<Catalog>>,
     history: Option<Entity<History>>,
@@ -716,6 +716,7 @@ pub(crate) struct Root {
     menu: Entity<menu::SeriesMenu>,
     pub(crate) palette: Option<palette::Palette>,
     shortcuts_open: bool,
+    shortcuts_scroll: gpui::ScrollHandle,
     /// A site check or sign-in shown over the window.
     pub(crate) check: Option<Entity<challenge::Check>>,
     pub(crate) check_sub: Option<Subscription>,

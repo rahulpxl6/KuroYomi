@@ -207,6 +207,85 @@ impl Render for Root {
 }
 
 impl Root {
+    pub(crate) fn close_top_overlay(&mut self, from_escape: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.check.is_some() {
+            self.check = None;
+            self.check_sub = None;
+            cx.notify();
+            return true;
+        }
+        if self.ext_check.is_some() {
+            cx.defer(webviews::cancel_shown);
+            return true;
+        }
+        if let Some((reader, _)) = self.reader.as_ref().map(|(r, s)| (r.clone(), s)) {
+            if !reader.update(cx, |r, cx| r.close_top_overlay(window, cx)) {
+                self.close_reader(window, cx);
+            }
+            return true;
+        }
+        if self.pin_menu.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        if self.palette.is_some() {
+            self.close_palette(window, cx);
+            return true;
+        }
+        if let Some(es) = self.ext_settings.as_ref().map(|(v, _)| v.clone()) {
+            es.update(cx, |v, cx| v.close_with_flush(cx));
+            return true;
+        }
+        if self.shortcuts_open {
+            self.shortcuts_open = false;
+            cx.notify();
+            return true;
+        }
+        if self.menu.read(cx).is_open() {
+            self.menu.update(cx, |m, cx| m.close(cx));
+            return true;
+        }
+        if let Some(mig) = self.migrate.as_ref().map(|(m, _)| m.clone()) {
+            mig.update(cx, |m, cx| {
+                if !m.close_overlay(cx) {
+                    m.cancel(cx);
+                }
+            });
+            return true;
+        }
+        if let Some(manga) = self.manga.as_ref().map(|(m, _)| m.clone()) {
+            if !manga.update(cx, |m, cx| m.close_overlay(cx)) {
+                if self.panel_expanded {
+                    self.panel_expanded = false;
+                    manga.update(cx, |mv, cx| {
+                        mv.expanded = false;
+                        cx.notify();
+                    });
+                    self.panel_moves += 1;
+                    cx.notify();
+                } else {
+                    self.close_manga(cx);
+                }
+            }
+            return true;
+        }
+        if (matches!(self.tab, Tab::Library | Tab::Updates) && self.library.update(cx, |l, cx| l.close_errors(cx)))
+            || (matches!(self.tab, Tab::Browse) && !self.browse_in_source && matches!(self.browse_sub, BrowseSub::Sources | BrowseSub::Migrate) && self.sources_view.update(cx, |s, cx| s.close_overlay(cx)))
+            || (matches!(self.tab, Tab::Browse) && self.browse_in_source && self.browse.update(cx, |b, cx| b.close_overlay(cx)))
+            || (matches!(self.tab, Tab::Browse) && !self.browse_in_source && self.browse_sub == BrowseSub::Extensions && self.catalog.as_ref().is_some_and(|c| c.update(cx, |c, cx| c.close_overlay(cx))))
+            || (matches!(self.tab, Tab::Search) && self.global.update(cx, |g, cx| g.close_overlay(cx)))
+            || (matches!(self.tab, Tab::Settings) && self.settings.as_ref().is_some_and(|s| s.update(cx, |s, cx| s.close_overlay(cx))))
+        {
+            return true;
+        }
+        if from_escape && !cfg!(target_os = "macos") && window.is_fullscreen() && !self.checking(cx) {
+            // macOS handles Escape out of fullscreen natively.
+            window.toggle_fullscreen();
+            return true;
+        }
+        false
+    }
+
     fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         window.set_rem_size(u(16.));
         if self.locked && self.pending_lock_focus {
@@ -217,6 +296,18 @@ impl Root {
                 self.focus.focus(window, cx);
             }
         }
+        let undo_bottom = {
+            let (app_banner, lib_checking, _) = self.bottom_right_flags(cx);
+            let mut b = 24. + self.bulk_dock_bottom_inset(cx);
+            if app_banner {
+                b += 52.;
+            }
+            if lib_checking {
+                b += 60.;
+            }
+            b
+        };
+        self.menu.read(cx).set_undo_bottom(undo_bottom);
         let root = div()
             .relative()
             .size_full()
@@ -272,29 +363,7 @@ impl Root {
                 if this.locked {
                     return;
                 }
-                if this.reader.is_some() {
-                    this.close_reader(window, cx);
-                } else if this.pin_menu.take().is_some() {
-                    cx.notify();
-                } else if let Some(es) = this.ext_settings.as_ref().map(|(v, _)| v.clone()) {
-                    es.update(cx, |v, cx| v.close_with_flush(cx));
-                } else if this.shortcuts_open {
-                    this.shortcuts_open = false;
-                    cx.notify();
-                } else if this.menu.read(cx).is_open() {
-                    this.menu.update(cx, |m, cx| m.close(cx));
-                } else if let Some(mig) = this.migrate.as_ref().map(|(m, _)| m.clone()) {
-                    mig.update(cx, |m, cx| {
-                        if !m.close_overlay(cx) {
-                            m.cancel(cx);
-                        }
-                    });
-                } else if let Some((manga, _)) = this.manga.as_ref() {
-                    let manga = manga.clone();
-                    if !manga.update(cx, |m, cx| m.close_overlay(cx)) {
-                        this.close_manga(cx);
-                    }
-                }
+                let _ = this.close_top_overlay(false, window, cx);
             }))
             .on_mouse_down(gpui::MouseButton::Navigate(gpui::NavigationDirection::Forward), cx.listener(|this, _, _, _| this.touch_activity()))
             .on_mouse_down(gpui::MouseButton::Middle, cx.listener(|this, _, _, _| this.touch_activity()))
@@ -470,66 +539,73 @@ impl Root {
                 if ev.keystroke.key != "escape" {
                     return;
                 }
-                if this.check.is_some() {
+                if this.close_top_overlay(true, window, cx) {
                     cx.stop_propagation();
-                    this.check = None;
-                    this.check_sub = None;
-                    cx.notify();
-                } else if this.ext_check.is_some() {
-                    cx.stop_propagation();
-                    cx.defer(webviews::cancel_shown);
-                } else if this.pin_menu.take().is_some() {
-                    cx.stop_propagation();
-                    cx.notify();
-                } else if let Some(es) = this.ext_settings.as_ref().map(|(v, _)| v.clone()) {
-                    cx.stop_propagation();
-                    es.update(cx, |v, cx| v.close_with_flush(cx));
-                } else if this.shortcuts_open {
-                    cx.stop_propagation();
-                    this.shortcuts_open = false;
-                    cx.notify();
-                } else if this.menu.read(cx).is_open() {
-                    cx.stop_propagation();
-                    this.menu.update(cx, |m, cx| m.close(cx));
-                } else if let Some(mig) = this.migrate.as_ref().map(|(m, _)| m.clone()) {
-                    cx.stop_propagation();
-                    mig.update(cx, |m, cx| {
-                        if !m.close_overlay(cx) {
-                            m.cancel(cx);
-                        }
-                    });
-                } else if let Some(manga) = this.manga.as_ref().map(|(m, _)| m.clone()) {
-                    cx.stop_propagation(); // or macOS would leave full screen too
-                    if !manga.update(cx, |m, cx| m.close_overlay(cx)) {
-                        this.close_manga(cx);
-                    }
-                } else if (matches!(this.tab, Tab::Library | Tab::Updates) && this.library.update(cx, |l, cx| l.close_errors(cx)))
-                    || (matches!(this.tab, Tab::Browse) && !this.browse_in_source && matches!(this.browse_sub, BrowseSub::Sources | BrowseSub::Migrate) && this.sources_view.update(cx, |s, cx| s.close_overlay(cx)))
-                    || (matches!(this.tab, Tab::Browse) && this.browse_in_source && this.browse.update(cx, |b, cx| b.close_overlay(cx)))
-                    || (matches!(this.tab, Tab::Browse) && !this.browse_in_source && this.browse_sub == BrowseSub::Extensions && this.catalog.as_ref().is_some_and(|c| c.update(cx, |c, cx| c.close_overlay(cx))))
-                    || (matches!(this.tab, Tab::Search) && this.global.update(cx, |g, cx| g.close_overlay(cx)))
-                    || (matches!(this.tab, Tab::Settings) && this.settings.as_ref().is_some_and(|s| s.update(cx, |s, cx| s.close_overlay(cx))))
-                {
-                    cx.stop_propagation();
-                } else if !cfg!(target_os = "macos") && window.is_fullscreen() && !this.checking(cx) {
-                    // macOS handles Escape out of fullscreen natively.
-                    cx.stop_propagation();
-                    window.toggle_fullscreen();
                 }
             }))
-            .child(div().flex_1().min_w_0().h_full().child(screen))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(screen)
+                    .when_some(
+                        (!self.locked && self.reader.is_none() && !self.any_right_drawer_open(cx))
+                            .then(|| self.legacy_data_notice.clone())
+                            .flatten(),
+                        |d, note| {
+                            let d_spec = design::resolved();
+                            let bottom = 20. + self.bulk_dock_bottom_inset(cx);
+                            d.child(ui::apply_overlay_rim_stateful(
+                                div()
+                                    .id("legacy-data-notice")
+                                    .occlude()
+                                    .absolute()
+                                    .left(u(20.))
+                                    .bottom(u(bottom))
+                                    .max_w(u(480.))
+                                    .px(u(14.))
+                                    .py(u(10.))
+                                    .rounded(u(d_spec.radii.ctrl))
+                                    .bg(rgb(theme::surface()))
+                                    .shadow_lg()
+                                    .flex()
+                                    .items_center()
+                                    .gap(u(12.))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_size(u(12.))
+                                            .text_color(rgb(theme::body()))
+                                            .child(note),
+                                    )
+                                    .child(
+                                        ui::action_button("legacy-data-dismiss", "Dismiss", ui::ButtonTone::Secondary)
+                                            .h(u(26.))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.legacy_data_notice = None;
+                                                cx.notify();
+                                            })),
+                                    ),
+                                &d_spec,
+                            ))
+                        },
+                    ),
+            )
             .children(panel)
             .children((!self.checking(cx)).then(|| self.banner.clone()))
             .when_some(
                 {
                     let on_extensions = self.tab == Tab::Browse && self.browse_sub == BrowseSub::Extensions && !self.browse_in_source;
                     let prefs = self.store.read(cx).prefs();
-                    if self.locked || self.reader.is_some() || on_extensions || prefs.ext_update_banner_off || self.checking(cx) {
+                    if self.locked || self.reader.is_some() || on_extensions || prefs.ext_update_banner_off || self.checking(cx) || self.any_right_drawer_open(cx) {
                         None
                     } else {
                         let (ext_updates, sig) = self.registry.read(cx).visible_update_summary(self.store.read(cx));
                         let (app_banner, lib_checking, _) = self.bottom_right_flags(cx);
-                        let mut bottom = 24.;
+                        let mut bottom = 24. + self.bulk_dock_bottom_inset(cx);
                         if app_banner {
                             bottom += 48.;
                         }
@@ -645,13 +721,13 @@ impl Root {
                 ))
             })
             .when_some(
-                (!self.locked && self.reader.is_none() && !matches!(self.tab, Tab::Library | Tab::Updates))
+                (!self.locked && self.reader.is_none() && !matches!(self.tab, Tab::Library | Tab::Updates) && !self.any_right_drawer_open(cx))
                     .then(|| self.library.read(cx).checking())
                     .flatten(),
                 |d, (done, total)| {
                 let pct = if total > 0 { (done as f32 / total as f32).clamp(0., 1.) } else { 0. };
                 let (app_banner, _, _) = self.bottom_right_flags(cx);
-                let pill_bottom = if app_banner { 72. } else { 20. };
+                let pill_bottom = (if app_banner { 72. } else { 20. }) + self.bulk_dock_bottom_inset(cx);
                 let d_spec = design::resolved();
                 d.child(ui::apply_overlay_rim_stateful(
                     div()

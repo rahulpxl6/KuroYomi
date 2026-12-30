@@ -1235,7 +1235,18 @@ impl Migrate {
                     .child(caption(source.name.to_uppercase(), theme::text()))
             }
             None => half()
-                .child(div().w(u(w)).h(u(h)).rounded(u(4.)).border_1().border_dashed().border_color(rgb(theme::line())))
+                .child(
+                    div()
+                        .w(u(w))
+                        .h(u(h))
+                        .rounded(u(design::resolved().radii.badge))
+                        .when(design::resolved().edge_style != design::EdgeStyle::SolidFill, |d| {
+                            d.border_1().border_dashed().border_color(ui::control_border_color(&design::resolved()))
+                        })
+                        .when(design::resolved().edge_style == design::EdgeStyle::SolidFill, |d| {
+                            d.bg(ui::solid_fill_control_bg())
+                        }),
+                )
                 .child(caption("NOT PICKED".into(), theme::faint())),
         };
         let (good, title, why) = self.summary(with_chapters);
@@ -1285,9 +1296,27 @@ impl Migrate {
         let panel_r = r.radii.card.max(8.);
         ui::apply_surface_rim(
             div()
-                .id("compare")
+                .id("compare-wrap")
                 .occlude()
+                .absolute()
+                .top(u(16.))
+                .right(u(40.))
+                .bottom(u(16.))
+                .w(u(SIDE))
+                .rounded(u(panel_r))
+                .bg(rgb(theme::panel_bg()))
+                .overflow_hidden(),
+            &r,
+            panel_r,
+        )
+        .child(
+            div()
+                .id("compare")
                 .track_scroll(&self.side_scroll)
+                .size_full()
+                .overflow_y_scroll()
+                .p(u(16.))
+                .pr(u(22.))
                 // Scroll the main list beneath only when the compare card reaches an edge.
                 .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, window, cx| {
                     let dy = f32::from(ev.delta.pixel_delta(window.line_height(), crate::titlebar::viewport(window)).y);
@@ -1301,39 +1330,29 @@ impl Migrate {
                         cx.stop_propagation();
                     }
                 }))
-                .absolute()
-                .top(u(16.))
-                .right(u(40.))
-                .bottom(u(16.))
-                .w(u(SIDE))
-                .overflow_y_scroll()
-                .p(u(16.))
-                .rounded(u(panel_r))
-                .bg(rgb(theme::panel_bg())),
-            &r,
-            panel_r,
-        )
-        .child(div().flex().gap(u(12.)).child(before).child(after))
-        .child(
-            div()
-                .pt(u(12.))
-                .pb(u(14.))
-                .flex()
-                .gap(u(10.))
-                .children(good.map(|g| div().pt(u(3.)).child(mark(g))))
+                .child(div().flex().gap(u(12.)).child(before).child(after))
                 .child(
                     div()
-                        .flex_1()
-                        .min_w_0()
+                        .pt(u(12.))
+                        .pb(u(14.))
                         .flex()
-                        .flex_col()
-                        .gap(u(4.))
-                        .child(div().font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).child(title))
-                        .when(!why.is_empty(), |d| d.child(div().text_size(u(13.)).text_color(rgb(theme::muted())).child(why)))
-                        .children(self.retry("compare-again", cx).map(|b| div().pt(u(6.)).flex().child(b))),
-                ),
+                        .gap(u(10.))
+                        .children(good.map(|g| div().pt(u(3.)).child(mark(g))))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(u(4.))
+                                .child(div().font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).child(title))
+                                .when(!why.is_empty(), |d| d.child(div().text_size(u(13.)).text_color(rgb(theme::muted())).child(why)))
+                                .children(self.retry("compare-again", cx).map(|b| div().pt(u(6.)).flex().child(b))),
+                        ),
+                )
+                .children(facts),
         )
-        .children(facts)
+        .child(crate::scrollbar("migrate-compare", self.side_scroll.clone()))
         .into_any_element()
     }
 
@@ -2153,7 +2172,19 @@ impl Render for Migrate {
                                 })
                                 .on_click(cx.listener(move |this, _, _, cx| this.pick(t, r, cx)))
                                 .child(cover(image, &title, w, h, 0))
-                                .child(div().w(u(w)).text_size(u(12.5)).line_clamp(2).child(title))
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("m-cand-title-{src_id}-{r}")))
+                                        .w(u(w))
+                                        .text_size(u(12.5))
+                                        .line_clamp(2)
+                                        .text_ellipsis()
+                                        .tooltip({
+                                            let tip = title.clone();
+                                            move |_, cx| cx.new(|_| crate::Tip(tip.clone().into())).into()
+                                        })
+                                        .child(title),
+                                )
                                 .into_any_element()
                         })
                         .collect();

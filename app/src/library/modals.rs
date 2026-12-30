@@ -470,15 +470,23 @@ impl Library {
                         })
                         .child(
                             div()
-                                .id("dupes-scroll")
+                                .relative()
                                 .flex_1()
                                 .min_h_0()
-                                .overflow_y_scroll()
-                                .track_scroll(&self.dupes_scroll)
                                 .flex()
                                 .flex_col()
-                                .gap(u(10.))
-                                .when(cards.is_empty(), |d| {
+                                .child(
+                                    div()
+                                        .id("dupes-scroll")
+                                        .flex_1()
+                                        .min_h_0()
+                                        .overflow_y_scroll()
+                                        .pr(u(14.))
+                                        .track_scroll(&self.dupes_scroll)
+                                        .flex()
+                                        .flex_col()
+                                        .gap(u(10.))
+                                        .when(cards.is_empty(), |d| {
                                     let close_btn = crate::ui::action_button("dupes-empty-close", "Close", crate::ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
                                         this.dupes_open = false;
                                         this.dupes_note.clear();
@@ -487,11 +495,13 @@ impl Library {
                                     d.child(crate::ui::empty_state(
                                         "icons/icon-folder.svg",
                                         "No duplicate titles left",
-                                        "Every library entry has a unique normalized title and tracker ID.",
+                                        "Every library series has a unique title and tracker match.",
                                         Some(close_btn.into_any_element()),
                                     ))
                                 })
                                 .children(cards),
+                                )
+                                .child(crate::scrollbar("library-dupes", self.dupes_scroll.clone())),
                         )
                 )
                 .into_any_element(),

@@ -593,24 +593,10 @@ impl Feed {
                         let (open_src, open_manga) = (source.clone(), manga.clone());
                         let (menu_src, menu_manga) = (source.clone(), manga.clone());
                         let scrim_el = scrim.then(|| {
-                            let grad_top = gpui::linear_gradient(
-                                180.,
-                                gpui::linear_color_stop(gpui::rgba(0x00000000), 0.),
-                                gpui::linear_color_stop(gpui::rgba(0x000000B0), 1.),
-                            );
-                            let grad_low = gpui::linear_gradient(
-                                180.,
-                                gpui::linear_color_stop(gpui::rgba(0x00000078), 0.),
-                                gpui::linear_color_stop(gpui::rgba(0x000000E8), 1.),
-                            );
                             div()
                                 .absolute()
-                                .bottom_0()
-                                .left_0()
-                                .right_0()
-                                .h(u(cover_h.min(82.)))
-                                .bg(grad_top)
-                                .child(div().absolute().bottom_0().left_0().right_0().h(gpui::relative(0.72)).bg(grad_low))
+                                .inset_0()
+                                .child(crate::ui::cover_scrim_overlay())
                                 .flex()
                                 .flex_col()
                                 .justify_end()
@@ -619,9 +605,11 @@ impl Feed {
                                     div()
                                         .w_full()
                                         .text_size(u(12.))
+                                        .line_height(u(16.))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .line_clamp(2)
-                                        .text_color(rgb(0xFAF7F2))
+                                        .text_ellipsis()
+                                        .text_color(rgb(crate::ui::COVER_SCRIM_TEXT))
                                         .child(title.clone()),
                                 )
                         });
@@ -1185,18 +1173,20 @@ impl Render for Feed {
                             this.filter_category = None;
                             cx.notify();
                         })))
-                        .children(cat_names.into_iter().enumerate().map(|(ci, cname)| {
+                        .children(cat_names.into_iter().map(|cname| {
                             let on = self.filter_category.as_deref() == Some(cname.as_str());
                             let cname_c = cname.clone();
-                            ui::scope_tab(("feed-scat", ci), format!("#{cname}"), None, on).on_click(cx.listener(move |this, _, _, cx| {
+                            let id = SharedString::from(format!("feed-scat-{cname}"));
+                            ui::scope_tab(id, format!("#{cname}"), None, on).on_click(cx.listener(move |this, _, _, cx| {
                                 this.filter_source = None;
                                 this.filter_category = if on { None } else { Some(cname_c.clone()) };
                                 cx.notify();
                             }))
                         }))
-                        .children(source_chips.into_iter().enumerate().map(|(ci, (sid, sname))| {
+                        .children(source_chips.into_iter().map(|(sid, sname)| {
                             let on = self.filter_source.as_deref() == Some(sid.as_str());
-                            ui::scope_tab(("feed-src", ci), sname, None, on).on_click(cx.listener(move |this, _, _, cx| {
+                            let id = SharedString::from(format!("feed-src-{sid}"));
+                            ui::scope_tab(id, sname, None, on).on_click(cx.listener(move |this, _, _, cx| {
                                 this.filter_source = if on { None } else { Some(sid.clone()) };
                                 cx.notify();
                             }))
@@ -1221,10 +1211,10 @@ impl Render for Feed {
                     (
                         "icons/search.svg",
                         "All sources are currently filtered out",
-                        "Check your enabled languages, sites, or NSFW filters in Settings / Sources.",
-                        ui::action_button("feed-empty-browse", "Browse", ui::ButtonTone::Primary)
+                        "Check your enabled languages, sites, or NSFW filters in Settings or Sources.",
+                        ui::action_button("feed-empty-settings", "Open Settings", ui::ButtonTone::Primary)
                             .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(crate::ShowBrowse), cx);
+                                window.dispatch_action(Box::new(crate::ShowSettings), cx);
                             })
                             .into_any_element(),
                     )
@@ -1232,7 +1222,7 @@ impl Render for Feed {
                     (
                         "icons/icon-folder.svg",
                         "Nothing in your Feed yet",
-                        "Install extensions in Browse / Extensions to pull latest releases from all your sources here.",
+                        "Install extensions to pull latest releases from your sources here.",
                         ui::action_button("feed-empty-ext", "Browse extensions", ui::ButtonTone::Primary)
                             .on_click(|_, window, cx| {
                                 window.dispatch_action(Box::new(crate::ShowExtensions), cx);

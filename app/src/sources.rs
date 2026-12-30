@@ -394,6 +394,10 @@ impl SourcesView {
         }
     }
 
+    pub(crate) fn has_open_drawer(&self) -> bool {
+        self.filter_open
+    }
+
     pub fn close_overlay(&mut self, cx: &mut Context<Self>) -> bool {
         if self.filter_open {
             self.filter_open = false;
@@ -1117,7 +1121,7 @@ impl SourcesView {
                             .child(
                                 ui::apply_surface_rim(
                                     div()
-                                        .id(SharedString::from(format!("mig-entry-{idx}")))
+                                        .id(SharedString::from(format!("mig-entry-{row_url}")))
                                         .h(u(64.))
                                         .px(u(12.))
                                         .rounded(u(r_d.radii.card))
@@ -1170,7 +1174,7 @@ impl SourcesView {
                                         .gap(u(2.))
                                         .child(
                                             div()
-                                                .id(SharedString::from(format!("mig-entry-title-{idx}")))
+                                                .id(SharedString::from(format!("mig-entry-title-{row_url}")))
                                                 .text_size(u(13.5))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(rgb(theme::text()))
@@ -1180,7 +1184,7 @@ impl SourcesView {
                                         )
                                         .child(
                                             div()
-                                                .id(SharedString::from(format!("mig-entry-meta-{idx}")))
+                                                .id(SharedString::from(format!("mig-entry-meta-{row_url}")))
                                                 .font_family(crate::fonts::mono())
                                                 .text_size(u(11.))
                                                 .text_color(rgb(theme::muted()))
@@ -1317,6 +1321,7 @@ impl SourcesView {
                     .flex_col()
                     .when(total == 0, |d| {
                         let clear_btn = ui::action_button("mig-entries-clear", "Clear filter", ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
+                            this.migrate_query.clear();
                             this.migrate_search.update(cx, |t, cx| t.set_text(String::new(), cx));
                             cx.notify();
                         }));
@@ -1572,8 +1577,20 @@ impl SourcesView {
                         };
                         d.child(ui::empty_state(
                             "icons/icon-folder.svg",
-                            if self.missing_only { "No missing sources" } else { "No matching sources" },
-                            if self.missing_only { "All library sources are installed." } else { "Try clearing your search filter." },
+                            if self.missing_only {
+                                "No missing sources"
+                            } else if self.query.is_empty() {
+                                "No library sources yet"
+                            } else {
+                                "No matching sources"
+                            },
+                            if self.missing_only {
+                                "All library sources are installed."
+                            } else if self.query.is_empty() {
+                                "Add series from Browse to migrate them between sources."
+                            } else {
+                                "Try clearing your search filter."
+                            },
                             Some(cta.into_any_element()),
                         ))
                     })
@@ -1816,10 +1833,11 @@ impl Render for SourcesView {
                         .children({
                             let mut cats: Vec<&String> = source_cats.keys().filter(|k| !k.is_empty()).collect();
                             cats.sort_by(|a, b| crate::chapter_num::natural_cmp(a, b));
-                            cats.into_iter().enumerate().map(|(ci, cname)| {
+                            cats.into_iter().map(|cname| {
                                 let on = self.active_source_cat.as_deref() == Some(cname.as_str());
                                 let cname_c = cname.clone();
-                                ui::scope_tab(("src-cat", ci), cname.clone(), None, on).on_click(cx.listener(move |this, _, _, cx| {
+                                let tab_id = SharedString::from(format!("src-cat-{cname}"));
+                                ui::scope_tab(tab_id, cname.clone(), None, on).on_click(cx.listener(move |this, _, _, cx| {
                                     this.active_source_cat = if on { None } else { Some(cname_c.clone()) };
                                     cx.notify();
                                 }))

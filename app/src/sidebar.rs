@@ -358,7 +358,9 @@ impl Root {
     }
 
     pub(crate) fn sidebar(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let narrow = self.store.read(cx).prefs().sidebar_collapsed;
+        let pref_narrow = self.store.read(cx).prefs().sidebar_collapsed;
+        let logical_vp_w = f32::from(titlebar::viewport(window).width) / zoom().max(0.5);
+        let narrow = pref_narrow || logical_vp_w < 860.;
         let in_screen = self.migrate.is_none();
         let sources = self.registry.read(cx).browsable(self.store.read(cx));
         let urls: Vec<Option<String>> = {
@@ -376,9 +378,11 @@ impl Root {
         let downloads_badge = {
             let (active, failed) = crate::downloads::get(cx).read(cx).counts();
             if active > 0 {
-                Some((SharedString::from(active.to_string()), theme::accent()))
+                let label = if active > 99 { "99+".into() } else { active.to_string() };
+                Some((SharedString::from(label), theme::accent()))
             } else if failed > 0 {
-                Some((SharedString::from(format!("!{failed}")), theme::warning()))
+                let label = if failed > 99 { "!99+".into() } else { format!("!{failed}") };
+                Some((SharedString::from(label), theme::warning()))
             } else {
                 None
             }
@@ -487,7 +491,11 @@ impl Root {
                     }
                     (false, None) => div().flex_none().size(u(6.)).rounded(u(design::resolved().radii.pill)).bg(rgb(if on { theme::accent() } else { theme::line() })).into_any_element(),
                 };
-                let name = if s.lang.is_empty() || s.lang == "all" || s.lang == "en" || s.lang == "local" { s.name.clone() } else { format!("{} · {}", s.name, s.lang) };
+                let name = if s.lang.is_empty() || s.lang.eq_ignore_ascii_case("all") || s.lang.eq_ignore_ascii_case("en") || s.lang.eq_ignore_ascii_case("local") {
+                    s.name.clone()
+                } else {
+                    format!("{} · {}", s.name, crate::registry::lang_label(&s.lang))
+                };
                 let id = s.id.clone();
                 let name: SharedString = name.into();
                 let (grab, target, ids) = (s.id.clone(), s.id.clone(), order.clone());

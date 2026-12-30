@@ -36,11 +36,11 @@ impl Settings {
         let start_chips: Vec<_> = std::iter::once(fixed("", "Library"))
             .chain(categories.iter().filter(|c| !cat_hidden(c.id)).map(|c| (c.id.to_string(), c.name.clone())))
             .chain([fixed("updates", "Updates"), fixed("history", "History")])
-            .enumerate()
-            .map(|(i, (value, label))| {
+            .map(|(value, label)| {
                 let (on, store) = (start_on == value, self.store.clone());
                 let tip: SharedString = label.clone().into();
-                choice_item(("start-on", i), label, on)
+                let id = SharedString::from(format!("start-on-{value}"));
+                choice_item(id, label, on)
                     .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into())
                     .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.start_on = value.clone())))
                     .into_any_element()

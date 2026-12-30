@@ -1,7 +1,7 @@
 //! ⌘K / Ctrl+K: jump to a series in your library, a source, or a page, or search the current source.
 
 use crate::input::{InputEvent, TextInput};
-use crate::{Root, Tab, browse, covers, design, store, sync, theme, u};
+use crate::{Root, Tab, app::BrowseSub, browse, covers, design, store, sync, theme, u};
 use gpui::{
     Animation, AnimationExt, AnyElement, App, AppContext, Context, Entity, FontWeight,
     InteractiveElement, IntoElement, ListAlignment, ListState, ParentElement,
@@ -14,6 +14,10 @@ enum Go {
     Series(String, String),
     Source(String),
     Tab(Tab),
+    BrowseSub(BrowseSub),
+    SettingsPage(crate::settings::SettingsPage),
+    DesignStudio,
+    LogoStudio,
     Search(String),
     SearchAll(String),
     Sync,
@@ -389,12 +393,28 @@ impl Root {
             ("Updates", Go::Tab(Tab::Updates), if variant == design::Variant::Current { String::new() } else { cmd("2") }),
             ("History", Go::Tab(Tab::History), if variant == design::Variant::Current { String::new() } else { cmd("3") }),
             ("Downloaded", Go::Tab(Tab::Saved), if variant == design::Variant::Current { String::new() } else { cmd("4") }),
+            ("Browse", Go::Tab(Tab::Browse), cmd("5")),
+            ("Sources", Go::BrowseSub(BrowseSub::Sources), String::new()),
+            ("Migrate", Go::BrowseSub(BrowseSub::Migrate), String::new()),
             ("Downloads", Go::Tab(Tab::Downloads), if variant == design::Variant::Current { String::new() } else { cmd("6") }),
             ("Extensions", Go::Tab(Tab::Extensions), if variant == design::Variant::Current { String::new() } else { cmd("7") }),
             ("Statistics", Go::Tab(Tab::Stats), cmd("8")),
             ("Feed", Go::Tab(Tab::Feed), cmd("9")),
             ("Global search", Go::Tab(Tab::Search), cmd_shift("F")),
             ("Settings", Go::Tab(Tab::Settings), cmd(",")),
+            ("Design Studio", Go::DesignStudio, String::new()),
+            ("Logo Studio", Go::LogoStudio, String::new()),
+            ("Settings · Appearance", Go::SettingsPage(crate::settings::SettingsPage::Appearance), String::new()),
+            ("Settings · Library", Go::SettingsPage(crate::settings::SettingsPage::Library), String::new()),
+            ("Settings · Reader", Go::SettingsPage(crate::settings::SettingsPage::Reader), String::new()),
+            ("Settings · Downloads", Go::SettingsPage(crate::settings::SettingsPage::Downloads), String::new()),
+            ("Settings · Tracking", Go::SettingsPage(crate::settings::SettingsPage::Tracking), String::new()),
+            ("Settings · Connections", Go::SettingsPage(crate::settings::SettingsPage::Connections), String::new()),
+            ("Settings · Browse", Go::SettingsPage(crate::settings::SettingsPage::Browse), String::new()),
+            ("Settings · Data & storage", Go::SettingsPage(crate::settings::SettingsPage::DataStorage), String::new()),
+            ("Settings · Security & privacy", Go::SettingsPage(crate::settings::SettingsPage::Security), String::new()),
+            ("Settings · Advanced", Go::SettingsPage(crate::settings::SettingsPage::Advanced), String::new()),
+            ("Settings · About", Go::SettingsPage(crate::settings::SettingsPage::About), String::new()),
         ];
         out.extend(pages.into_iter().filter(|(l, _, _)| hit(l)).map(|(l, go, hint)| Entry {
             group: "PAGES",
@@ -408,7 +428,11 @@ impl Root {
             group: "SOURCES",
             label: format!("Browse {}", s.name),
             subtitle: None,
-            hint: s.lang.clone(),
+            hint: if s.lang.is_empty() || s.lang.eq_ignore_ascii_case("all") {
+                String::new()
+            } else {
+                crate::registry::lang_label(&s.lang)
+            },
             cover: None,
             go: Go::Source(s.id.clone()),
         }));
@@ -492,6 +516,36 @@ impl Root {
                 self.browse.update(cx, |b, cx| b.select(&id, cx));
             }
             Go::Tab(tab) => self.show(tab, window, cx),
+            Go::BrowseSub(sub) => {
+                self.browse_in_source = false;
+                self.browse_sub = sub;
+                let idx = match sub {
+                    BrowseSub::Sources => 0,
+                    BrowseSub::Extensions => 1,
+                    BrowseSub::Migrate => 2,
+                };
+                self.browse_tabs.pick(idx);
+                self.sources_view.update(cx, |s, cx| s.set_migrate_mode(sub == BrowseSub::Migrate, cx));
+                self.show(Tab::Browse, window, cx);
+            }
+            Go::SettingsPage(page) => {
+                self.show(Tab::Settings, window, cx);
+                if let Some(s) = self.settings.clone() {
+                    s.update(cx, |s, cx| s.open_page(page, cx));
+                }
+            }
+            Go::DesignStudio => {
+                self.show(Tab::Settings, window, cx);
+                if let Some(s) = self.settings.clone() {
+                    s.update(cx, |s, cx| s.open_design_studio(cx));
+                }
+            }
+            Go::LogoStudio => {
+                self.show(Tab::Settings, window, cx);
+                if let Some(s) = self.settings.clone() {
+                    s.update(cx, |s, cx| s.open_page(crate::settings::SettingsPage::Appearance, cx));
+                }
+            }
             Go::Sync => sync::run(self.store.clone(), cx),
             Go::ToggleIncognito => {
                 self.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.incognito = !p.incognito));

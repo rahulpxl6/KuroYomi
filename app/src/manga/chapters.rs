@@ -269,9 +269,10 @@ impl MangaView {
                     format!("{done}")
                 };
                 let tip = format!("{done}/{total} pages");
+                let run_id = SharedString::from(format!("dl-run-{sid}-{}", self.url_of(i)));
                 Some(
                     div()
-                        .id(("dl-run", i))
+                        .id(run_id)
                         .flex_none()
                         .child(crate::ui::status_pill(lbl, crate::ui::StatusTone::Accent))
                         .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone().into())).into())
@@ -283,9 +284,10 @@ impl MangaView {
                 let msg = if err.trim().is_empty() { "Download failed".to_string() } else { err };
                 let retry_sid = sid.to_owned();
                 let retry_url = self.url_of(i);
+                let retry_id = SharedString::from(format!("dl-retry-{sid}-{}", self.url_of(i)));
                 Some(
                     div()
-                        .id(("dl-retry", i))
+                        .id(retry_id)
                         .flex_none()
                         .cursor_pointer()
                         .child(crate::ui::status_pill("Retry", crate::ui::StatusTone::Danger))
@@ -297,7 +299,24 @@ impl MangaView {
                         .into_any_element(),
                 )
             }
-            None if self.is_downloaded(i) => Some(crate::ui::status_pill("✓ Saved", crate::ui::StatusTone::Ok).into_any_element()),
+            None if self.is_downloaded(i) => Some(
+                div()
+                    .flex_none()
+                    .px(u(7.))
+                    .h(u(20.))
+                    .rounded(u(crate::design::resolved().radii.badge))
+                    .bg(rgb(theme::success_wash()))
+                    .flex()
+                    .items_center()
+                    .gap(u(4.))
+                    .font_family(crate::fonts::mono())
+                    .text_size(u(10.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(theme::success()))
+                    .child(gpui::svg().path("icons/check.svg").size(u(10.)).text_color(rgb(theme::success())))
+                    .child("Saved")
+                    .into_any_element(),
+            ),
             None => None,
         }
     }
@@ -1022,12 +1041,20 @@ impl MangaView {
             .text_size(u(12.))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(theme::hover())))
+            .gap(u(4.))
             .child(if sort_mode == 3 {
-                if oldest_first { "A→Z" } else { "Z→A" }
+                if oldest_first { "A-Z" } else { "Z-A" }
             } else if oldest_first {
-                "Asc ↑"
+                "Asc"
             } else {
-                "Desc ↓"
+                "Desc"
+            })
+            .when(sort_mode != 3, |d| {
+                d.child(crate::ui::chevron_icon(
+                    10.,
+                    theme::body(),
+                    if oldest_first { crate::ui::ChevronDir::Up } else { crate::ui::ChevronDir::Down },
+                ))
             })
             .on_click(cx.listener(move |this, _, _, cx| {
                 if !this.local {
@@ -1294,6 +1321,7 @@ impl MangaView {
                 .w(u(280.))
                 .max_h(u(360.))
                 .overflow_y_scroll()
+                .pr(u(14.))
                 .py(u(6.))
                 .rounded(u(r_sl.radii.ctrl))
                 .bg(rgb(theme::surface()))

@@ -481,6 +481,39 @@ impl Reader {
     }
 
 
+    pub(crate) fn close_top_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.pw_archive.is_some() {
+            self.pw_archive = None;
+            self.pw_pending_save = None;
+            self.pw_for_next = false;
+            self.pw_error.clear();
+            self.pw_input.update(cx, |t, cx| t.clear(cx));
+            window.focus(&self.focus, cx);
+            cx.notify();
+            return true;
+        }
+        if self.ocr_selecting {
+            self.ocr_selecting = false;
+            self.ocr_drag = None;
+            cx.notify();
+            return true;
+        }
+        if self.ocr_open {
+            self.close_ocr_drawer(cx);
+            return true;
+        }
+        if self.auto_scrolling {
+            self.auto_scrolling = false;
+            cx.notify();
+            return true;
+        }
+        if let Some(menu) = self.menu {
+            self.toggle_menu(menu, cx);
+            return true;
+        }
+        false
+    }
+
     pub(super) fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.pw_archive.is_some() {
             if ev.keystroke.key == "escape" {

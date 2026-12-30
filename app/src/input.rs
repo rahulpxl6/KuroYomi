@@ -1008,6 +1008,7 @@ impl TextInput {
                     self.scroll_x = 0.;
                     self.scroll_y = 0.;
                     edited = true;
+                    cx.emit(InputCleared);
                 } else {
                     // Let parent modals, palettes, or drawers handle Escape when empty/read-only.
                     return;

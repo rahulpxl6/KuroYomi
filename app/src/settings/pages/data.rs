@@ -79,7 +79,7 @@ impl Settings {
                             .flex()
                             .items_center()
                             .gap(u(8.))
-                            .child(div().flex_none().size(u(8.)).rounded(u(if r_ds.radius_scale == 0.0 { 0. } else { 2. })).bg(rgb(color)))
+                            .child(div().flex_none().size(u(8.)).rounded(u(r_ds.radii.badge.min(2.))).bg(rgb(color)))
                             .child(
                                 div()
                                     .flex_1()
@@ -1000,7 +1000,7 @@ impl Settings {
                             })),
                         ),
                 )
-                .children(json_keys.into_iter().enumerate().map(|(i, key)| {
+                .children(json_keys.into_iter().map(|key| {
                     let confirm_key = format!("json:{key}");
                     let armed = self.confirm_secret.as_deref() == Some(confirm_key.as_str());
                     let lbl = crate::store::preserved_label(&key);
@@ -1017,18 +1017,19 @@ impl Settings {
                         .gap(u(8.))
                         .child({
                             let tip: SharedString = lbl.clone().into();
+                            let lbl_id = SharedString::from(format!("json-lbl-{lbl}"));
                             div()
-                                .id(("json-lbl", i))
+                                .id(lbl_id)
                                 .min_w_0()
                                 .truncate()
                                 .text_size(u(12.5))
                                 .text_color(rgb(theme::warning()))
                                 .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into())
-                                .child(lbl)
+                                .child(lbl.clone())
                         })
                         .child(
                             ui::action_button_compact(
-                                ("json-clear-one", i),
+                                SharedString::from(format!("json-clear-one-{lbl}")),
                                 if armed { "Confirm?" } else { "Reset to default" },
                                 if armed { ButtonTone::DangerSolid } else { ButtonTone::Danger },
                             )

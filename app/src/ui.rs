@@ -13,7 +13,7 @@ use crate::design::{self, EdgeStyle, ResolvedDesign, Variant};
 use crate::{fonts, theme, u};
 use gpui::{
     Animation, AnimationExt, AnyElement, AppContext, Div, ElementId, FontWeight, InteractiveElement,
-    ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, div,
+    IntoElement, ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, div,
     prelude::FluentBuilder, rgb,
 };
 use std::time::Duration;
@@ -300,6 +300,53 @@ pub fn hover_solid(fill: u32, fg: u32) -> u32 {
     }
 }
 
+/// Subtle tonal step for borderless `V3 SolidFill` controls so they read cleanly on both `bg()` and `panel_bg()`.
+pub(crate) fn solid_fill_control_bg() -> gpui::Rgba {
+    if theme::is_light() {
+        theme::with_alpha(theme::text(), 0x10)
+    } else {
+        theme::with_alpha(theme::text(), 0x13)
+    }
+}
+
+/// Shared `#10 C` cover bottom gradient scrim (replaces copy-pasted hex stops across cards/grids).
+pub fn cover_scrim_overlay() -> Div {
+    div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .flex_col()
+        .justify_end()
+        .child(
+            div()
+                .w_full()
+                .h(gpui::relative(0.62))
+                .bg(gpui::linear_gradient(
+                    180.,
+                    gpui::linear_color_stop(gpui::rgba(0x00000000), 0.),
+                    gpui::linear_color_stop(gpui::rgba(0x000000B0), 1.),
+                )),
+        )
+        .child(
+            div()
+                .w_full()
+                .h(gpui::relative(0.32))
+                .bg(gpui::linear_gradient(
+                    180.,
+                    gpui::linear_color_stop(gpui::rgba(0x00000078), 0.),
+                    gpui::linear_color_stop(gpui::rgba(0x000000E8), 1.),
+                )),
+        )
+}
+
+/// High-contrast warm-white text token over dark cover scrims.
+pub const COVER_SCRIM_TEXT: u32 = 0xFAF7F2;
+
+/// Shared panorama / banner dark scrim overlay (`#10 Panorama`).
+pub fn panorama_scrim_overlay() -> Div {
+    div().absolute().inset_0().bg(gpui::rgba(0x0B0B0CCC))
+}
+
 fn button_colors(tone: ButtonTone, r: &ResolvedDesign) -> (gpui::Rgba, gpui::Rgba, u32, FontWeight) {
     match tone {
         ButtonTone::Primary => {
@@ -314,7 +361,11 @@ fn button_colors(tone: ButtonTone, r: &ResolvedDesign) -> (gpui::Rgba, gpui::Rgb
             (rgb(fill), rgb(hover_solid(fill, fg)), fg, FontWeight::MEDIUM)
         }
         ButtonTone::Secondary => (
-            rgb(theme::surface()),
+            if r.edge_style == EdgeStyle::SolidFill {
+                solid_fill_control_bg()
+            } else {
+                rgb(theme::surface())
+            },
             rgb(theme::hover()),
             theme::body(),
             FontWeight::NORMAL,
@@ -1164,8 +1215,10 @@ pub fn filter_chip_tristate(id: impl Into<ElementId>, label: impl Into<SharedStr
                 })
         })
         .when(state == 0, |d| {
+            let solid = r.edge_style == EdgeStyle::SolidFill;
             d.text_color(rgb(fg))
-                .when(r.edge_style != EdgeStyle::SolidFill, |d| {
+                .when(solid, |d| d.bg(solid_fill_control_bg()))
+                .when(!solid, |d| {
                     d.border_1().border_color(control_border_color(&r))
                 })
                 .hover(|s| s.bg(rgb(theme::hover())).text_color(rgb(theme::text())))
@@ -1341,7 +1394,11 @@ pub fn toggle_switch(id: impl Into<ElementId>, on: bool, label: Option<SharedStr
             let solid = r.edge_style == EdgeStyle::SolidFill;
             d.p(u(if solid { 3. } else { 2. }))
                 .justify_start()
-                .bg(rgb(theme::surface()))
+                .bg(if solid {
+                    solid_fill_control_bg()
+                } else {
+                    rgb(theme::surface())
+                })
                 .when(!solid, |d| {
                     d.border_1().border_color(if r.edge_style == EdgeStyle::NeutralHairline {
                         rgb(theme::line())
@@ -1567,6 +1624,68 @@ pub fn pill(id: &'static str, label: impl Into<SharedString>, primary: bool) -> 
 }
 
 /// Standard monospace keyboard shortcut cap (`Ctrl K`, `Esc`, etc.).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ChevronDir {
+    Down,
+    Up,
+    Left,
+    Right,
+}
+
+/// Bundled `icons/chevron.svg` rotated cleanly (`Down` = native orientation).
+pub fn chevron_icon(sz: f32, color: u32, dir: ChevronDir) -> gpui::Svg {
+    let rad = match dir {
+        ChevronDir::Down => 0.,
+        ChevronDir::Up => std::f32::consts::PI,
+        ChevronDir::Left => std::f32::consts::FRAC_PI_2,
+        ChevronDir::Right => -std::f32::consts::FRAC_PI_2,
+    };
+    let s = gpui::svg()
+        .path("icons/chevron.svg")
+        .flex_none()
+        .size(u(sz))
+        .text_color(rgb(color));
+    if rad == 0. {
+        s
+    } else {
+        s.with_transformation(gpui::Transformation::rotate(gpui::radians(rad)))
+    }
+}
+
+/// Crisp geometric minus bar (avoids Unicode fallback font mismatches).
+pub fn minus_icon(sz: f32, color: u32) -> Div {
+    let stroke = (sz * 0.16).max(1.25);
+    div()
+        .flex_none()
+        .size(u(sz))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(div().w(u(sz * 0.78)).h(u(stroke)).rounded(u(stroke * 0.5)).bg(rgb(color)))
+}
+
+/// Crisp geometric plus cross (avoids Unicode fallback font mismatches).
+pub fn plus_icon(sz: f32, color: u32) -> Div {
+    let stroke = (sz * 0.16).max(1.25);
+    let len = sz * 0.78;
+    div()
+        .relative()
+        .flex_none()
+        .size(u(sz))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(div().w(u(len)).h(u(stroke)).rounded(u(stroke * 0.5)).bg(rgb(color)))
+        .child(
+            div()
+                .absolute()
+                .w(u(stroke))
+                .h(u(len))
+                .rounded(u(stroke * 0.5))
+                .bg(rgb(color)),
+        )
+}
+
 pub fn kbd(label: impl Into<SharedString>) -> Div {
     let r = design::resolved();
     let rad = if r.radius_scale == 0.0 { 0.0 } else { (5.0 * r.radius_scale).clamp(2.0, 8.0) };
@@ -1652,8 +1771,19 @@ pub fn modal_shell(id: impl Into<ElementId>, width_px: f32) -> Stateful<Div> {
 
 /// Non-blocking right-anchored sheet drawer (`#16`: narrower in `C`, full `V1`–`V6` rim grammar).
 pub fn drawer_shell(id: impl Into<ElementId>, width_px: f32) -> Stateful<Div> {
+    drawer_shell_min(id, width_px, None)
+}
+
+/// Right-anchored sheet drawer with an optional minimum width floor so wide split-pane drawers
+/// (like `Upcoming` calendar) do not crush under `#16 Modals = C`.
+pub fn drawer_shell_min(id: impl Into<ElementId>, width_px: f32, min_w_px: Option<f32>) -> Stateful<Div> {
     let r = design::resolved();
-    let w = if r.families.modals == Variant::C { width_px.min(360.) } else { width_px };
+    let w = if r.families.modals == Variant::C {
+        let clamped = width_px.min(360.);
+        min_w_px.map_or(clamped, |m| clamped.max(m.min(width_px)))
+    } else {
+        width_px
+    };
     div()
         .id(id)
         .relative()
@@ -1670,6 +1800,43 @@ pub fn drawer_shell(id: impl Into<ElementId>, width_px: f32) -> Stateful<Div> {
         .flex_col()
         .when(r.edge_style == EdgeStyle::TopSpecular, |d| {
             d.child(top_specular_bar_inset(&r, theme::is_light(), 0.))
+        })
+}
+
+/// Unified modal header row with sentence-case title and `#16` `Esc` keycap or `×` close button.
+pub fn modal_header(
+    title: impl Into<SharedString>,
+    close_id: impl Into<ElementId>,
+    on_close: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> Div {
+    let r = design::resolved();
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(u(10.))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(u(18.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(theme::text()))
+                .child(title.into()),
+        )
+        .child(if modal_uses_esc_cap(&r) {
+            div()
+                .id(close_id)
+                .flex_none()
+                .cursor_pointer()
+                .on_click(on_close)
+                .child(kbd("Esc"))
+                .into_any_element()
+        } else {
+            icon_button_compact(close_id, "icons/close.svg", ButtonTone::Ghost, ControlState::Normal)
+                .on_click(on_close)
+                .into_any_element()
         })
 }
 
@@ -2002,6 +2169,7 @@ pub fn empty_state(
                 .text_size(u(16.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(theme::text()))
+                .text_center()
                 .child(title.into()),
         )
         .child(
@@ -2012,8 +2180,8 @@ pub fn empty_state(
                 .child(body.into()),
         )
         .when_some(action, |d, el| d.child(div().pt(u(4.)).child(el)));
-    let framed = if dashed {
-        card.border_1().border_dashed().border_color(rgb(theme::line()))
+    let framed = if dashed && r.edge_style != EdgeStyle::SolidFill {
+        card.border_1().border_dashed().border_color(control_border_color(&r))
     } else {
         apply_surface_rim(card, &r, r.radii.card)
     };

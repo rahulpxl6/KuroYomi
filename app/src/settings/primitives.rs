@@ -282,8 +282,83 @@ pub(super) fn label(title: impl Into<SharedString>, note: impl Into<SharedString
         .when(!note.is_empty(), |d| d.child(div().text_size(u(12.5)).text_color(rgb(theme::muted())).child(note)))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NoteTone {
+    Info,
+    Warn,
+    Error,
+}
+
+pub(super) fn classify_note_tone(text: &str) -> NoteTone {
+    let low = text.to_ascii_lowercase();
+    let is_err = [
+        "error",
+        "couldn't",
+        "could not",
+        "failed",
+        "invalid",
+        "incorrect",
+        "too many wrong",
+        "too large",
+        "http 4",
+        "http 5",
+        "http error",
+        "cannot ",
+        "unauthorized",
+        "forbidden",
+        "rejected",
+        "denied",
+        "at least 4",
+        "wrong pin",
+        "not found",
+        "clipboard is empty",
+        "missing ",
+        "expired",
+        "timed out",
+    ]
+    .iter()
+    .any(|n| low.contains(n));
+    if is_err {
+        return NoteTone::Error;
+    }
+    let is_warn = [
+        "click again",
+        "warning",
+        "unsaved",
+        "turned off",
+        "will also turn off",
+        "paused",
+        "insecure",
+        "plain http",
+    ]
+    .iter()
+    .any(|n| low.contains(n));
+    if is_warn {
+        NoteTone::Warn
+    } else {
+        NoteTone::Info
+    }
+}
+
 pub(super) fn note_line(text: &str) -> gpui::Div {
-    div().text_size(u(12.5)).text_color(rgb(theme::accent_text())).child(text.to_string())
+    let color = match classify_note_tone(text) {
+        NoteTone::Error => theme::danger_text(),
+        NoteTone::Warn => theme::warning(),
+        NoteTone::Info => theme::muted(),
+    };
+    div().text_size(u(12.5)).text_color(rgb(color)).child(text.to_string())
+}
+
+pub(super) fn error_line(text: &str) -> gpui::Div {
+    let r = crate::design::resolved();
+    div()
+        .px(u(10.))
+        .py(u(6.))
+        .rounded(u(r.radii.ctrl))
+        .bg(rgb(theme::danger_wash()))
+        .text_size(u(12.))
+        .text_color(rgb(theme::danger_text()))
+        .child(text.to_string())
 }
 
 pub(super) fn warn_line(text: &str) -> gpui::Div {
@@ -504,5 +579,19 @@ pub(super) fn checkbox(
                 )
                 .when(!nested && !note.is_empty(), |d| d.child(div().text_size(u(12.5)).text_color(rgb(theme::muted())).child(note))),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_note_tone_separates_error_warn_and_info() {
+        assert_eq!(classify_note_tone("Request failed: HTTP 401 unauthorized"), NoteTone::Error);
+        assert_eq!(classify_note_tone("Wrong PIN entered"), NoteTone::Error);
+        assert_eq!(classify_note_tone("Click again to confirm reset"), NoteTone::Warn);
+        assert_eq!(classify_note_tone("Plain HTTP repos are insecure"), NoteTone::Warn);
+        assert_eq!(classify_note_tone("Saved changes to disk."), NoteTone::Info);
+    }
 }
 

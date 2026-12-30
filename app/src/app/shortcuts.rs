@@ -46,49 +46,42 @@ impl Root {
                 .child(
                     ui::modal_shell("shortcuts-box", 520.)
                         .on_click(|_, _, cx| cx.stop_propagation())
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(u(10.))
-                                .child(div().min_w_0().truncate().font_family(fonts::display()).font_weight(FontWeight::EXTRA_BOLD).text_size(u(22.)).child("KEYBOARD SHORTCUTS"))
-                                .child(if ui::modal_uses_esc_cap(&design::resolved()) {
-                                    div()
-                                        .id("shortcuts-close")
-                                        .flex_none()
-                                        .cursor_pointer()
-                                        .child(ui::kbd("Esc"))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.shortcuts_open = false;
-                                            cx.notify();
-                                        }))
-                                        .into_any_element()
-                                } else {
-                                    ui::icon_button_compact("shortcuts-close", "icons/close.svg", ui::ButtonTone::Ghost, ui::ControlState::Normal)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.shortcuts_open = false;
-                                            cx.notify();
-                                        }))
-                                        .into_any_element()
-                                }),
-                        )
+                        .child(ui::modal_header(
+                            "Keyboard shortcuts",
+                            "shortcuts-close",
+                            cx.listener(|this, _, _, cx| {
+                                this.shortcuts_open = false;
+                                cx.notify();
+                            }),
+                        ))
                         .child(div().h(px(1.)).bg(rgb(theme::rule())))
                         .child(
                             div()
-                                .flex()
-                                .flex_col()
-                                .gap(u(7.))
-                                .children(rows.into_iter().map(|(label, key)| {
+                                .relative()
+                                .flex_1()
+                                .min_h_0()
+                                .child(
                                     div()
+                                        .id("shortcuts-scroll")
+                                        .track_scroll(&self.shortcuts_scroll)
+                                        .max_h(u(520.))
+                                        .overflow_y_scroll()
+                                        .pr(u(14.))
                                         .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap(u(12.))
-                                        .text_size(u(12.5))
-                                        .child(div().min_w_0().truncate().text_color(rgb(theme::body())).child(label))
-                                        .child(ui::kbd(key))
-                                })),
+                                        .flex_col()
+                                        .gap(u(7.))
+                                        .children(rows.into_iter().map(|(label, key)| {
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap(u(12.))
+                                                .text_size(u(12.5))
+                                                .child(div().min_w_0().truncate().text_color(rgb(theme::body())).child(label))
+                                                .child(ui::kbd(key))
+                                        })),
+                                )
+                                .child(crate::scrollbar("shortcuts-list", self.shortcuts_scroll.clone())),
                         ),
                 ),
         )

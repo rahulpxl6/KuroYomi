@@ -444,7 +444,7 @@ impl Library {
             .rounded(u(r_sb.radii.pill)).overflow_hidden().bg(rgb(theme::surface()))
             .when(r_sb.edge_style == crate::design::EdgeStyle::ElevatedDot, |d| d.shadow_sm())
             .when(r_sb.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
-                d.border_1().border_color(theme::with_alpha(theme::text(), 0x28))
+                d.border_1().border_color(crate::ui::control_border_color(&r_sb))
             })
             .flex().items_center().justify_center()
             .map(|d| match icon {
@@ -581,7 +581,7 @@ impl Library {
                                     .flex()
                                     .items_center()
                                     .bg(pill_bg)
-                                    .when(st.caught_up && r.edge_style != crate::design::EdgeStyle::SolidFill, |b| b.border_1().border_color(theme::rim()))
+                                    .when(st.caught_up && r.edge_style != crate::design::EdgeStyle::SolidFill, |b| b.border_1().border_color(crate::ui::control_border_color(&r)))
                                     .font_family(crate::fonts::mono())
                                     .text_size(u(9.5))
                                     .text_color(rgb(pill_fg))
@@ -595,7 +595,7 @@ impl Library {
                                     .py(u(2.))
                                     .rounded(u(r.status_badge_radius))
                                     .bg(theme::with_alpha(theme::surface(), 0xE6))
-                                    .when(r.edge_style != crate::design::EdgeStyle::SolidFill, |b| b.border_1().border_color(theme::rim()))
+                                    .when(r.edge_style != crate::design::EdgeStyle::SolidFill, |b| b.border_1().border_color(crate::ui::control_border_color(&r)))
                                     .font_family(crate::fonts::mono())
                                     .text_size(u(9.5))
                                     .text_color(rgb(theme::accent_text()))
@@ -614,7 +614,7 @@ impl Library {
                         .py(u(2.))
                         .rounded(u(r.status_badge_radius))
                         .bg(theme::with_alpha(theme::surface(), 0xE6))
-                        .when(r.edge_style != crate::design::EdgeStyle::SolidFill, |b| b.border_1().border_color(theme::rim()))
+                        .when(r.edge_style != crate::design::EdgeStyle::SolidFill, |b| b.border_1().border_color(crate::ui::control_border_color(&r)))
                         .font_family(crate::fonts::mono())
                         .text_size(u(9.5))
                         .text_color(rgb(theme::accent_text()))
@@ -640,35 +640,12 @@ impl Library {
                 )
             })
             .when((display == Display::Compact) || (scrim && display != Display::Cover), |d| {
-                let grad_top = gpui::linear_gradient(
-                    180.,
-                    gpui::linear_color_stop(gpui::rgba(0x00000000), 0.),
-                    gpui::linear_color_stop(gpui::rgba(0x000000B0), 1.),
-                );
-                let grad_low = gpui::linear_gradient(
-                    180.,
-                    gpui::linear_color_stop(gpui::rgba(0x00000078), 0.),
-                    gpui::linear_color_stop(gpui::rgba(0x000000E8), 1.),
-                );
-                let scrim_h = if scrim { card_h.min(96.) } else { card_h.min(82.) };
                 let show_inline_chips = has_inline_chips;
                 d.child(
                     div()
                         .absolute()
-                        .bottom_0()
-                        .left_0()
-                        .right_0()
-                        .h(u(scrim_h))
-                        .bg(grad_top)
-                        .child(
-                            div()
-                                .absolute()
-                                .bottom_0()
-                                .left_0()
-                                .right_0()
-                                .h(gpui::relative(0.72))
-                                .bg(grad_low),
-                        )
+                        .inset_0()
+                        .child(crate::ui::cover_scrim_overlay())
                         .flex()
                         .flex_col()
                         .justify_end()
@@ -689,7 +666,7 @@ impl Library {
                                     }),
                             )
                         })
-                        .child(div().w_full().text_size(u(12.5)).font_weight(FontWeight::SEMIBOLD).line_clamp(2).text_color(rgb(0xFAF7F2)).child(title.clone()))
+                        .child(div().w_full().text_size(u(12.5)).font_weight(FontWeight::SEMIBOLD).line_clamp(2).text_ellipsis().text_color(rgb(crate::ui::COVER_SCRIM_TEXT)).child(title.clone()))
                         .when(scrim && !self.cards.hide_subtitle, |d| {
                             d.child(
                                 div()
@@ -880,8 +857,9 @@ impl Library {
                         .flex()
                         .items_center()
                         .gap(u(if dense { 10. } else { 12. }))
-                        .border_b_1()
-                        .border_color(rgb(theme::rule()))
+                        .when(r.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                            d.border_b_1().border_color(rgb(if r.row_hairline_rule { theme::rule() } else { theme::border() }))
+                        })
                         .when(read, |d| d.opacity(0.55))
                         .cursor_pointer()
                         .hover(|d| d.bg(rgb(theme::surface()))),
@@ -975,8 +953,9 @@ impl Library {
                         .flex()
                         .items_center()
                         .gap(u(if dense { 10. } else { 12. }))
-                        .border_b_1()
-                        .border_color(rgb(theme::rule()))
+                        .when(r.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                            d.border_b_1().border_color(rgb(if r.row_hairline_rule { theme::rule() } else { theme::border() }))
+                        })
                         .when(fresh_n == 0, |d| d.opacity(0.65))
                         .cursor_pointer()
                         .hover(|d| d.bg(rgb(theme::surface()))),
@@ -1116,8 +1095,9 @@ impl Library {
                 .items_center()
                 .gap(u(10.))
                 .bg(theme::with_alpha(theme::surface(), 0x80))
-                .border_b_1()
-                .border_color(rgb(theme::rule()))
+                .when(r.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                    d.border_b_1().border_color(rgb(if r.row_hairline_rule { theme::rule() } else { theme::border() }))
+                })
                 .when(read, |d| d.opacity(0.55))
                 .cursor_pointer()
                 .hover(|d| d.bg(rgb(theme::hover()))),

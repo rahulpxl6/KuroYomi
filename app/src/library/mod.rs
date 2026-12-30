@@ -141,6 +141,7 @@ pub struct Library {
     selected: BTreeSet<(String, String)>,
     last_selected: Option<(String, String)>,
     bulk_cat_open: bool,
+    bulk_cat_scroll: ScrollHandle,
     bulk_confirm: Option<&'static str>,
     bulk_confirm_task: Option<Task<()>>,
     kept: usize,
@@ -469,6 +470,7 @@ impl Library {
             selected: BTreeSet::new(),
             last_selected: None,
             bulk_cat_open: false,
+            bulk_cat_scroll: ScrollHandle::new(),
             bulk_confirm: None,
             bulk_confirm_task: None,
             kept: 0,
@@ -499,6 +501,14 @@ impl Library {
             tab_counts: (0, Default::default(), vec![]),
             _subs: subs,
         }
+    }
+
+    pub(crate) fn has_open_drawer(&self) -> bool {
+        self.errors.open || self.panels.is_open()
+    }
+
+    pub(crate) fn bulk_dock_active(&self) -> bool {
+        self.bulk_mode
     }
 
     pub fn new_total(&self) -> usize {
@@ -2343,7 +2353,15 @@ impl Render for Library {
                 .child(
                     crate::ui::modal_shell("smart-dialog", 420.)
                         .on_click(|_, _, cx| cx.stop_propagation())
-                        .child(div().text_size(u(16.)).font_weight(FontWeight::SEMIBOLD).child("Dynamic smart categories"))
+                        .child(crate::ui::modal_header(
+                            "Dynamic smart categories",
+                            "smart-header-close",
+                            cx.listener(|this, _, _, cx| {
+                                this.smart_open = false;
+                                this.smart_err.clear();
+                                cx.notify();
+                            }),
+                        ))
                         .child(div().text_size(u(12.)).text_color(rgb(theme::muted())).child("Auto-populated shelves using Library query syntax (&&, ||, !, genre:, status:, src:, tracked:, author:, artist:)."))
                         .child(div().font_family(crate::fonts::mono()).text_size(u(10.5)).text_color(rgb(theme::faint())).child("NAME"))
                         .child(self.smart_name.clone())
@@ -2434,7 +2452,15 @@ impl Render for Library {
                 .child(
                     crate::ui::modal_shell("presets-dialog", 440.)
                         .on_click(|_, _, cx| cx.stop_propagation())
-                        .child(div().text_size(u(16.)).font_weight(FontWeight::SEMIBOLD).child("Saved view presets"))
+                        .child(crate::ui::modal_header(
+                            "Saved view presets",
+                            "presets-header-close",
+                            cx.listener(|this, _, _, cx| {
+                                this.presets_open = false;
+                                this.preset_err.clear();
+                                cx.notify();
+                            }),
+                        ))
                         .child(div().text_size(u(12.)).text_color(rgb(theme::muted())).child("Save the active search query, filters, sort order, and layout as a reusable preset."))
                         .child(div().font_family(crate::fonts::mono()).text_size(u(10.5)).text_color(rgb(theme::faint())).child("PRESET NAME"))
                         .child(self.preset_name.clone())

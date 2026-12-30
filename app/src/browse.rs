@@ -169,7 +169,7 @@ impl Browse {
             let first = list
                 .iter()
                 .find(|s| wanted.as_deref() == Some(s.name.as_str()))
-                .or(list.iter().find(|s| s.lang == "en"))
+                .or(list.iter().find(|s| s.lang.eq_ignore_ascii_case("en")))
                 .or(list.first())
                 .and_then(|s| r.source(&s.id));
             if wanted.is_some() && first.as_ref().is_some_and(|f| Some(f.name.as_str()) != wanted.as_deref()) && !r.ready {
@@ -311,6 +311,10 @@ impl Browse {
     }
 
     /// Closes any open Browse drawer while preserving unsubmitted filter text.
+    pub(crate) fn has_open_drawer(&self) -> bool {
+        self.filters_open || self.saved_open
+    }
+
     pub fn close_overlay(&mut self, cx: &mut Context<Self>) -> bool {
         if self.filters_open {
             self.sync_filter_texts(cx);
@@ -512,24 +516,10 @@ impl Browse {
         let quick_src = self.source.clone();
         let quick_manga = self.mangas[i].clone();
         let scrim_el = scrim.then(|| {
-            let grad_top = gpui::linear_gradient(
-                180.,
-                gpui::linear_color_stop(gpui::rgba(0x00000000), 0.),
-                gpui::linear_color_stop(gpui::rgba(0x000000B0), 1.),
-            );
-            let grad_low = gpui::linear_gradient(
-                180.,
-                gpui::linear_color_stop(gpui::rgba(0x00000078), 0.),
-                gpui::linear_color_stop(gpui::rgba(0x000000E8), 1.),
-            );
             div()
                 .absolute()
-                .bottom_0()
-                .left_0()
-                .right_0()
-                .h(u(cover_h.min(88.)))
-                .bg(grad_top)
-                .child(div().absolute().bottom_0().left_0().right_0().h(gpui::relative(0.72)).bg(grad_low))
+                .inset_0()
+                .child(crate::ui::cover_scrim_overlay())
                 .flex()
                 .flex_col()
                 .justify_end()
@@ -540,7 +530,8 @@ impl Browse {
                         .text_size(u(12.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .line_clamp(2)
-                        .text_color(rgb(0xFAF7F2))
+                        .text_ellipsis()
+                        .text_color(rgb(crate::ui::COVER_SCRIM_TEXT))
                         .child(title.clone()),
                 )
         });
@@ -696,7 +687,13 @@ impl Render for Browse {
         } else if !self.status.is_empty() && !self.failed {
             self.status.clone()
         } else {
-            format!("{} series", self.visible.len()).into()
+            let lang_suffix = self
+                .source
+                .as_ref()
+                .filter(|s| !s.lang.is_empty() && !s.lang.eq_ignore_ascii_case("en"))
+                .map(|s| format!(" · {}", crate::registry::lang_label(&s.lang)))
+                .unwrap_or_default();
+            format!("{} series{lang_suffix}", self.visible.len()).into()
         };
         let listing = self.listing;
         let supports_latest = selected.as_deref().is_some_and(|id| Self::source_supports_latest(registry, id));
@@ -780,7 +777,7 @@ impl Render for Browse {
             .pb(u(80.))
             .child(div().text_size(u(48.)).text_color(rgb(theme::muted())).child("( x_x )"))
             .child(div().text_size(u(18.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).child("The shelf won't open"))
-            .child(div().max_w(u(560.)).text_color(rgb(theme::accent_text())).child(self.status.clone()))
+            .child(div().max_w(u(560.)).text_color(rgb(theme::danger_text())).child(self.status.clone()))
             .child(div().pt(u(12.)).flex().flex_wrap().justify_center().gap_2().child(
                 ui::action_button("retry", "Try again", ui::ButtonTone::Secondary)
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -893,7 +890,7 @@ impl Render for Browse {
                         .flex_wrap()
                         .items_center()
                         .gap_3()
-                        .child(div().min_w_0().text_size(u(14.)).text_color(rgb(theme::accent_text())).child(self.status.clone()))
+                        .child(div().min_w_0().text_size(u(14.)).text_color(rgb(theme::danger_text())).child(self.status.clone()))
                         .child(
                             ui::action_button("retry", "Try again", ui::ButtonTone::Secondary)
                                 .on_click(cx.listener(|this, _, _, cx| {

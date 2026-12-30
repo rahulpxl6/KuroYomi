@@ -463,6 +463,7 @@ impl Root {
             menu,
             palette: None,
             shortcuts_open: false,
+            shortcuts_scroll: gpui::ScrollHandle::new(),
             check: None,
             check_sub: None,
             ext_check: None,

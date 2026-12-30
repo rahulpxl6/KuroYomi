@@ -195,7 +195,7 @@ impl Settings {
                             let _ = this.update(cx, |this, cx| {
                                 this.hello_test_task = None;
                                 this.hello_note = match res {
-                                    crate::security::HelloResult::Verified => "Windows Hello verified ✓".into(),
+                                    crate::security::HelloResult::Verified => "Windows Hello verified.".into(),
                                     crate::security::HelloResult::Cancelled => "Cancelled.".into(),
                                     crate::security::HelloResult::Failed(e) => e,
                                 };
@@ -240,7 +240,7 @@ impl Settings {
             if cbz_set {
                 "AES-256 CBZ password is configured and encrypted with Windows DPAPI."
             } else {
-                "No CBZ archive password set. Configure one under Downloads → Location & format."
+                "No CBZ archive password set. Configure one under Downloads / Location & format."
             },
             div()
                 .flex()
@@ -355,7 +355,7 @@ impl Settings {
                             })),
                         ),
                 )
-                .children(dpapi_keys.into_iter().enumerate().map(|(i, key)| {
+                .children(dpapi_keys.into_iter().map(|key| {
                     let confirm_key = format!("sec:{key}");
                     let armed = self.confirm_secret.as_deref() == Some(confirm_key.as_str());
                     let lbl = crate::store::preserved_label(&key);
@@ -372,18 +372,19 @@ impl Settings {
                         .gap(u(8.))
                         .child({
                             let tip: SharedString = lbl.clone().into();
+                            let lbl_id = SharedString::from(format!("sec-lbl-{lbl}"));
                             div()
-                                .id(("sec-lbl", i))
+                                .id(lbl_id)
                                 .min_w_0()
                                 .truncate()
                                 .text_size(u(12.5))
                                 .text_color(rgb(theme::warning()))
                                 .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into())
-                                .child(lbl)
+                                .child(lbl.clone())
                         })
                         .child(
                             ui::action_button_compact(
-                                ("sec-clear-one", i),
+                                SharedString::from(format!("sec-clear-one-{lbl}")),
                                 if armed { "Confirm?" } else { "Clear entry" },
                                 if armed { ButtonTone::DangerSolid } else { ButtonTone::Danger },
                             )

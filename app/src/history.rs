@@ -558,24 +558,10 @@ impl History {
         };
         let scrim_tip = meta_tip.clone();
         let scrim_el = scrim.then(|| {
-            let grad_top = gpui::linear_gradient(
-                180.,
-                gpui::linear_color_stop(gpui::rgba(0x00000000), 0.),
-                gpui::linear_color_stop(gpui::rgba(0x000000B0), 1.),
-            );
-            let grad_low = gpui::linear_gradient(
-                180.,
-                gpui::linear_color_stop(gpui::rgba(0x00000078), 0.),
-                gpui::linear_color_stop(gpui::rgba(0x000000E8), 1.),
-            );
             div()
                 .absolute()
-                .bottom_0()
-                .left_0()
-                .right_0()
-                .h(u(cover_h.min(96.)))
-                .bg(grad_top)
-                .child(div().absolute().bottom_0().left_0().right_0().h(gpui::relative(0.72)).bg(grad_low))
+                .inset_0()
+                .child(crate::ui::cover_scrim_overlay())
                 .flex()
                 .flex_col()
                 .justify_end()
@@ -589,7 +575,8 @@ impl History {
                         .text_size(u(12.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .line_clamp(2)
-                        .text_color(rgb(0xFAF7F2))
+                        .text_ellipsis()
+                        .text_color(rgb(crate::ui::COVER_SCRIM_TEXT))
                         .tooltip(move |_, cx| cx.new(|_| crate::Tip(title_tip.clone().into())).into())
                         .child(disp_title.clone())
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1100,10 +1087,10 @@ impl History {
                             .left_0()
                             .right_0()
                             .bottom_0()
+                            .child(crate::ui::panorama_scrim_overlay())
                             .px(u(10.))
                             .pt(u(10.))
                             .pb(u(10.))
-                            .bg(gpui::rgba(0x0B0B0CCC))
                             .flex()
                             .flex_col()
                             .gap(u(2.))

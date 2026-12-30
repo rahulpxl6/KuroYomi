@@ -325,14 +325,22 @@ impl Library {
                     .w(u(220.))
                     .max_w_full()
                     .max_h(u(280.))
-                    .overflow_y_scroll()
-                    .p(u(5.))
                     .rounded(u(r_bc.radii.ctrl))
                     .bg(rgb(theme::surface()))
                     .shadow_lg(),
                 &r_bc,
             )
-                .children(rows)
+                .child(
+                    div()
+                        .id("bulk-cat-scroll")
+                        .max_h(u(280.))
+                        .overflow_y_scroll()
+                        .track_scroll(&self.bulk_cat_scroll)
+                        .p(u(5.))
+                        .pr(u(14.))
+                        .children(rows),
+                )
+                .child(crate::scrollbar("library-bulk-cat", self.bulk_cat_scroll.clone()))
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                     this.bulk_cat_open = false;
                     cx.notify();

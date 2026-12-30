@@ -383,7 +383,7 @@ impl GlobalSearch {
 
     fn row(&mut self, i: usize, near_vertical: bool, view_w: f32, r: &crate::design::ResolvedDesign, cx: &mut Context<Self>) -> AnyElement {
         let source = self.rows[i].0.clone();
-        let label = if source.lang.is_empty() || source.lang == "en" {
+        let label = if source.lang.is_empty() || source.lang.eq_ignore_ascii_case("en") {
             source.name.clone()
         } else {
             format!("{} · {}", source.name, crate::registry::lang_label(&source.lang))
@@ -401,7 +401,7 @@ impl GlobalSearch {
         let ct = self.content_type;
         let body: AnyElement = match &self.rows[i].1 {
             Results::Loading => div().h(u(cover_h)).flex().items_center().text_color(rgb(theme::faint())).child("Searching…").into_any_element(),
-            Results::Failed(e) => div().text_size(u(13.)).text_color(rgb(theme::accent_text())).child(e.clone()).into_any_element(),
+            Results::Failed(e) => div().text_size(u(13.)).text_color(rgb(theme::danger_text())).child(e.clone()).into_any_element(),
             Results::Found(list) if list.is_empty() => div().text_size(u(13.)).text_color(rgb(theme::faint())).child("Nothing found").into_any_element(),
             Results::Found(list) => {
                 let matching: Vec<usize> = list
@@ -470,24 +470,10 @@ impl GlobalSearch {
                         let j = meta.j;
                         let title_tip: SharedString = title.clone().into();
                         let scrim_el = scrim.then(|| {
-                            let grad_top = gpui::linear_gradient(
-                                180.,
-                                gpui::linear_color_stop(gpui::rgba(0x00000000), 0.),
-                                gpui::linear_color_stop(gpui::rgba(0x000000B0), 1.),
-                            );
-                            let grad_low = gpui::linear_gradient(
-                                180.,
-                                gpui::linear_color_stop(gpui::rgba(0x00000078), 0.),
-                                gpui::linear_color_stop(gpui::rgba(0x000000E8), 1.),
-                            );
                             div()
                                 .absolute()
-                                .bottom_0()
-                                .left_0()
-                                .right_0()
-                                .h(u(cover_h.min(82.)))
-                                .bg(grad_top)
-                                .child(div().absolute().bottom_0().left_0().right_0().h(gpui::relative(0.72)).bg(grad_low))
+                                .inset_0()
+                                .child(crate::ui::cover_scrim_overlay())
                                 .flex()
                                 .flex_col()
                                 .justify_end()
@@ -496,9 +482,11 @@ impl GlobalSearch {
                                     div()
                                         .w_full()
                                         .text_size(u(12.))
+                                        .line_height(u(16.))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .line_clamp(2)
-                                        .text_color(rgb(0xFAF7F2))
+                                        .text_ellipsis()
+                                        .text_color(rgb(crate::ui::COVER_SCRIM_TEXT))
                                         .child(title.clone()),
                                 )
                         });
@@ -554,6 +542,7 @@ impl GlobalSearch {
                                         .text_size(u(12.5))
                                         .font_weight(FontWeight::MEDIUM)
                                         .line_clamp(2)
+                                        .text_ellipsis()
                                         .child(title),
                                 )
                             })
@@ -788,10 +777,11 @@ impl Render for GlobalSearch {
                     .flex()
                     .flex_col()
                     .gap(u(2.))
-                    .children(all_src_list.into_iter().enumerate().map(|(si, (sid, sname))| {
+                    .children(all_src_list.into_iter().map(|(sid, sname)| {
                         let on = self.single_source.as_deref() == Some(sid.as_str());
+                        let opt_id = SharedString::from(format!("gs-src-opt-{sid}"));
                         div()
-                            .id(("gs-src-opt", si))
+                            .id(opt_id)
                             .px(u(10.))
                             .py(u(6.))
                             .rounded(u(r_gs.radii.btn))
@@ -1009,9 +999,9 @@ impl Render for GlobalSearch {
                                 .flex_wrap()
                                 .justify_center()
                                 .gap(u(6.))
-                                .children(recent.into_iter().enumerate().map(|(ri, rq)| {
+                                .children(recent.into_iter().map(|rq| {
                                     let q_click = rq.clone();
-                                    crate::catalog::chip(("g-hero-recent", ri), rq, false).on_click(cx.listener(move |this, _, _, cx| this.search(q_click.clone(), cx)))
+                                    crate::catalog::chip(SharedString::from(format!("g-hero-recent-{rq}")), rq, false).on_click(cx.listener(move |this, _, _, cx| this.search(q_click.clone(), cx)))
                                 })),
                         )
                         .into_any_element()
@@ -1036,14 +1026,14 @@ impl Render for GlobalSearch {
                 ))
             })
             .when((self.has_results || ct != ContentType::All) && !self.query.is_empty() && rows.is_empty(), |d| {
-                let message = if done < self.rows.len() {
-                    "Searching…"
+                let (title, message) = if done < self.rows.len() {
+                    ("Searching sources", "Waiting for installed sources to respond.")
                 } else if ct != ContentType::All {
-                    "No results matched this content type. Select All types to inspect every result."
+                    ("No matching results", "No results matched this content type. Select All types to inspect every result.")
                 } else {
-                    "No results. Turn off Has results to see source details."
+                    ("No results found", "Turn off Has results to see source details or try another search.")
                 };
-                d.child(div().pt(u(24.)).text_color(rgb(theme::muted())).child(message))
+                d.child(ui::empty_state("icons/search.svg", title, message, None))
             })
             .children(rows);
         div()

@@ -1642,7 +1642,7 @@ fn render_family_preview(
                         .text_color(rgb(pal.text))
                         .child(match variant {
                             Variant::Current => "12/24",
-                            Variant::B => "← Back · 12/24",
+                            Variant::B => "Back · 12/24",
                             _ => "12/24 21:00",
                         }),
                 )
@@ -1843,7 +1843,7 @@ fn render_family_preview(
                                     .child(mini_pill("18+", pal.danger_wash, pal.danger_text, r.status_badge_radius))
                                     .child(mini_pill("Trusted", pal.success_wash, pal.success, r.status_badge_radius)),
                             )
-                            .child(div().truncate().text_size(u(6.5)).text_color(rgb(pal.faint)).child("EN · v1.4.2 → 1.4.3")),
+                            .child(div().truncate().text_size(u(6.5)).text_color(rgb(pal.faint)).child("EN · v1.4.2 to 1.4.3")),
                     )
                     .child(mini_pill("Update", pal.accent, theme::on(pal.accent), r.radii.btn)),
                 &r,
@@ -2589,10 +2589,11 @@ impl Settings {
             .when(!self.design_note.is_empty() && !self.design_note_is_import, |d| {
                 d.child(match self.design_note_tone {
                     DesignNoteTone::Info => note_line(&self.design_note),
-                    DesignNoteTone::Warn | DesignNoteTone::Error => warn_line(&self.design_note),
+                    DesignNoteTone::Warn => warn_line(&self.design_note),
+                    DesignNoteTone::Error => error_line(&self.design_note),
                 })
             })
-            .when_some(design::last_error(), |d, msg| d.child(warn_line(&msg)));
+            .when_some(design::last_error(), |d, msg| d.child(error_line(&msg)));
 
         let mut out = vec![one(toolbar_card)];
         let mut matched_any = false;
@@ -3960,7 +3961,8 @@ impl Settings {
                     .when(!self.design_note.is_empty() && self.design_note_is_import, |d| {
                         d.child(match self.design_note_tone {
                             DesignNoteTone::Info => note_line(&self.design_note),
-                            DesignNoteTone::Warn | DesignNoteTone::Error => warn_line(&self.design_note),
+                            DesignNoteTone::Warn => warn_line(&self.design_note),
+                            DesignNoteTone::Error => error_line(&self.design_note),
                         })
                     }),
             );

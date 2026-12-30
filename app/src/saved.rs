@@ -571,7 +571,7 @@ impl Saved {
                         .justify_center()
                         .bg(bg)
                         .when(unread == 0 && r.edge_style != crate::design::EdgeStyle::SolidFill, |b| {
-                            b.border_1().border_color(theme::rim())
+                            b.border_1().border_color(ui::control_border_color(&r))
                         })
                         .font_family(crate::fonts::mono())
                         .text_size(u(10.))
@@ -591,7 +591,7 @@ impl Saved {
                         .rounded(u(r.status_badge_radius))
                         .bg(theme::with_alpha(theme::surface(), 0xE6))
                         .when(r.edge_style != crate::design::EdgeStyle::SolidFill, |b| {
-                            b.border_1().border_color(theme::rim())
+                            b.border_1().border_color(ui::control_border_color(&r))
                         })
                         .font_family(crate::fonts::mono())
                         .text_size(u(9.5))
@@ -610,33 +610,11 @@ impl Saved {
                 )
             })
             .when(scrim, |d| {
-                let grad_top = gpui::linear_gradient(
-                    180.,
-                    gpui::linear_color_stop(gpui::rgba(0x00000000), 0.),
-                    gpui::linear_color_stop(gpui::rgba(0x000000B0), 1.),
-                );
-                let grad_low = gpui::linear_gradient(
-                    180.,
-                    gpui::linear_color_stop(gpui::rgba(0x00000078), 0.),
-                    gpui::linear_color_stop(gpui::rgba(0x000000E8), 1.),
-                );
                 d.child(
                     div()
                         .absolute()
-                        .bottom_0()
-                        .left_0()
-                        .right_0()
-                        .h(u(cover_h.min(96.)))
-                        .bg(grad_top)
-                        .child(
-                            div()
-                                .absolute()
-                                .bottom_0()
-                                .left_0()
-                                .right_0()
-                                .h(gpui::relative(0.72))
-                                .bg(grad_low),
-                        )
+                        .inset_0()
+                        .child(crate::ui::cover_scrim_overlay())
                         .flex()
                         .flex_col()
                         .justify_end()
@@ -648,7 +626,8 @@ impl Saved {
                                 .text_size(u(12.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .line_clamp(2)
-                                .text_color(rgb(0xFAF7F2))
+                                .text_ellipsis()
+                                .text_color(rgb(crate::ui::COVER_SCRIM_TEXT))
                                 .child(title.clone()),
                         )
                         .child(
@@ -677,7 +656,7 @@ impl Saved {
             });
         let row_key = row.folder.key.clone();
         let row_key_click = row_key.clone();
-        ui::series_card_frame(("saved", i), &r)
+        ui::series_card_frame(gpui::SharedString::from(format!("saved-{row_key}")), &r)
             .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                 let Some(row) = this.rows.iter().find(|r| r.folder.key == row_key) else { return };
                 crate::menu::show(row.source.clone(), row.manga.clone(), Some(row.chapters.clone()), ev.position, cx);
@@ -824,6 +803,7 @@ impl Render for Saved {
                                     })))
                                     .child(ui::action_button("saved-open", "Folder", ui::ButtonTone::Secondary).on_click(|_, _, _| {
                                         if let Some(d) = crate::downloads::dir() {
+                                            let _ = std::fs::create_dir_all(&d);
                                             crate::open_folder(&d);
                                         }
                                     }))

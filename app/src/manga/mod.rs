@@ -139,6 +139,8 @@ pub struct MangaView {
     merge_open: bool,
     merge_search: Entity<TextInput>,
     merge_scroll: ScrollHandle,
+    edit_ov_scroll: ScrollHandle,
+    recs_scroll: ScrollHandle,
     merge_confirm: Option<(String, String)>,
     merge_confirm_task: Option<gpui::Task<()>>,
     scan_search: Entity<TextInput>,
@@ -443,6 +445,8 @@ impl MangaView {
             merge_open: false,
             merge_search,
             merge_scroll: ScrollHandle::new(),
+            edit_ov_scroll: ScrollHandle::new(),
+            recs_scroll: ScrollHandle::new(),
             merge_confirm: None,
             merge_confirm_task: None,
             scan_search,
@@ -612,9 +616,15 @@ impl Render for MangaView {
                     cx.notify();
                 }))
                 .child(
-                    crate::ui::modal_shell("edit-ov-box", 420.)
-                        .max_h(u(640.))
-                        .on_click(|_, _, cx| cx.stop_propagation())
+                    div()
+                        .relative()
+                        .max_w_full()
+                        .child(
+                            crate::ui::modal_shell("edit-ov-box", 420.)
+                                .max_h(u(640.))
+                                .pr(u(18.))
+                                .track_scroll(&self.edit_ov_scroll)
+                                .on_click(|_, _, cx| cx.stop_propagation())
                         .child(div().text_size(u(16.)).font_weight(FontWeight::SEMIBOLD).child("Edit series info & notes"))
                         .child(field_lbl("TITLE"))
                         .child(self.ov_title.clone())
@@ -712,8 +722,10 @@ impl Render for MangaView {
                                         })))
                                         .child(crate::ui::action_button_compact("ov-save", "Save", crate::ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| this.save_override(cx)))),
                                 ),
-                        ),
-                )
+                        )
+                        .child(crate::scrollbar("manga-edit-ov", self.edit_ov_scroll.clone())),
+                ),
+            )
         });
         let merge_modal = self.merge_open.then(|| {
             let (ps, pu) = (self.source.id.clone(), self.url().to_string());
@@ -784,15 +796,23 @@ impl Render for MangaView {
                         .child(self.merge_search.clone())
                         .child(
                             div()
-                                .id("merge-list")
-                                .track_scroll(&self.merge_scroll)
+                                .relative()
                                 .flex_1()
                                 .min_h_0()
-                                .overflow_y_scroll()
                                 .flex()
                                 .flex_col()
-                                .gap(u(4.))
-                                .children(candidates.into_iter().take(60).enumerate().map(|(ci, (is_match, src, url, ttl, src_name, ch_n))| {
+                                .child(
+                                    div()
+                                        .id("merge-list")
+                                        .track_scroll(&self.merge_scroll)
+                                        .flex_1()
+                                        .min_h_0()
+                                        .overflow_y_scroll()
+                                        .pr(u(14.))
+                                        .flex()
+                                        .flex_col()
+                                        .gap(u(4.))
+                                        .children(candidates.into_iter().take(60).enumerate().map(|(ci, (is_match, src, url, ttl, src_name, ch_n))| {
                                         let key = (src.clone(), url.clone());
                                         let armed = self.merge_confirm.as_ref() == Some(&key);
                                         let r_m = crate::design::resolved();
@@ -844,6 +864,8 @@ impl Render for MangaView {
                                             }))
                                             .into_any_element()
                                     })),
+                                )
+                                .child(crate::scrollbar("manga-merge", self.merge_scroll.clone())),
                         )
                         .when(hidden_n > 0, |d| {
                             d.child(

@@ -72,7 +72,7 @@ impl Settings {
                 d.child(div().text_size(u(12.5)).text_color(rgb(theme::faint())).child("No sideloaded extensions trusted."))
             })
             .when(!trusted.is_empty(), |d| {
-                d.child(div().flex().flex_col().gap(u(6.)).children(trusted.into_iter().enumerate().map(|(i, pkg)| {
+                d.child(div().flex().flex_col().gap(u(6.)).children(trusted.into_iter().map(|pkg| {
                     let armed = self.revoke_armed.as_deref() == Some(pkg.as_str());
                     let pkg_arm = pkg.clone();
                     let pkg_rev = pkg.clone();
@@ -93,8 +93,9 @@ impl Settings {
                         .gap(u(10.))
                         .child({
                             let pkg_tip: SharedString = pkg.clone().into();
+                            let pkg_id = SharedString::from(format!("trusted-pkg-{pkg}"));
                             div()
-                                .id(("trusted-pkg", i))
+                                .id(pkg_id)
                                 .min_w_0()
                                 .truncate()
                                 .font_family(fonts::mono())
@@ -105,7 +106,7 @@ impl Settings {
                         })
                         .child(
                             ui::action_button_compact(
-                                ("set-revoke-ext", i),
+                                SharedString::from(format!("set-revoke-ext-{pkg_arm}")),
                                 if armed { "Confirm revoke?" } else { "Revoke" },
                                 if armed { ButtonTone::DangerSolid } else { ButtonTone::Secondary },
                             )

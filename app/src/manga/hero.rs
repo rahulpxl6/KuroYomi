@@ -143,6 +143,7 @@ impl MangaView {
                     .max_h(u(360.))
                     .overflow_y_scroll()
                     .p(u(5.))
+                    .pr(u(14.))
                     .children(rows)
                     .when(empty, |d| d.child(div().p(u(10.)).text_size(u(13.)).text_color(rgb(theme::muted())).child("No categories yet. Add them in Settings."))),
             )
@@ -281,31 +282,31 @@ impl MangaView {
         let merged_sources = self.store.read(cx).merged_sources_for(&self.source.id, self.url());
         let more_open = self.hero_more_open;
         let hero_more_menu = more_open.then(|| {
-            let menu_item = |id: SharedString, lbl: String, danger: bool| {
-                crate::ui::context_menu_item(id, None, lbl, None, danger)
+            let menu_item = |id: SharedString, icon: &'static str, lbl: String, danger: bool| {
+                crate::ui::context_menu_item(id, Some(icon), lbl, None, danger)
             };
             let mut panel = crate::ui::context_menu_shell("hero-more-menu").w(u(220.));
             panel = panel
-                .child(menu_item("edit-ov".into(), "Edit info & notes".into(), false).on_click(cx.listener(|this, _, _, cx| {
+                .child(menu_item("edit-ov".into(), "icons/rows.svg", "Edit info & notes".into(), false).on_click(cx.listener(|this, _, _, cx| {
                     this.hero_more_open = false;
                     this.open_edit_override(cx);
                 })))
-                .child(menu_item("share-link".into(), if self.copied_share { "Copied link".into() } else { "Share link".into() }, false).on_click(cx.listener(|this, _, _, cx| {
+                .child(menu_item("share-link".into(), "icons/copy.svg", if self.copied_share { "Copied link".into() } else { "Share link".into() }, false).on_click(cx.listener(|this, _, _, cx| {
                     this.hero_more_open = false;
                     this.share_link(cx);
                 })))
-                .child(menu_item("recs-btn".into(), if self.recs_open { "Hide similar series".into() } else { "Similar series".into() }, false).on_click(cx.listener(|this, _, _, cx| {
+                .child(menu_item("recs-btn".into(), "icons/sparkle.svg", if self.recs_open { "Hide similar series".into() } else { "Similar series".into() }, false).on_click(cx.listener(|this, _, _, cx| {
                     this.hero_more_open = false;
                     this.toggle_recs(cx);
                 })));
             if installed && has_saved {
-                panel = panel.child(menu_item("migrate".into(), "Migrate source".into(), false).on_click(cx.listener(|this, _, _, cx| {
+                panel = panel.child(menu_item("migrate".into(), "icons/refresh.svg", "Migrate source".into(), false).on_click(cx.listener(|this, _, _, cx| {
                     this.hero_more_open = false;
                     cx.emit(MangaEvent::Migrate);
                 })));
             }
             if in_library {
-                panel = panel.child(menu_item("merge-btn".into(), "Merge series".into(), false).on_click(cx.listener(|this, _, _, cx| {
+                panel = panel.child(menu_item("merge-btn".into(), "icons/grid.svg", "Merge series".into(), false).on_click(cx.listener(|this, _, _, cx| {
                     this.hero_more_open = false;
                     this.merge_open = true;
                     this.merge_confirm = None;
@@ -315,26 +316,26 @@ impl MangaView {
             }
             if self.source.installed && !self.local && self.source.id != crate::local::SOURCE_ID {
                 let sid = self.source.id.clone();
-                panel = panel.child(menu_item("src-settings".into(), "Source settings".into(), false).on_click(cx.listener(move |this, _, _, cx| {
+                panel = panel.child(menu_item("src-settings".into(), "icons/layout.svg", "Source settings".into(), false).on_click(cx.listener(move |this, _, _, cx| {
                     this.hero_more_open = false;
                     cx.emit(MangaEvent::SourceSettings(sid.clone()));
                 })));
             }
             if self.failed && !self.source.base_url.is_empty() {
-                panel = panel.child(menu_item("open-site".into(), "Open site".into(), false).on_click(cx.listener(|this, _, _, cx| {
+                panel = panel.child(menu_item("open-site".into(), "icons/search.svg", "Open site".into(), false).on_click(cx.listener(|this, _, _, cx| {
                     this.hero_more_open = false;
                     this.open_site(cx);
                 })));
             }
             if self.source.installed && !self.local && self.source.id != crate::local::SOURCE_ID {
-                panel = panel.child(menu_item("browser".into(), "Open in browser".into(), false).on_click(cx.listener(|this, _, _, cx| {
+                panel = panel.child(menu_item("browser".into(), "icons/eye.svg", "Open in browser".into(), false).on_click(cx.listener(|this, _, _, cx| {
                     this.hero_more_open = false;
                     this.open_in_browser(cx);
                 })));
             }
             if self.local || self.source.id == crate::local::SOURCE_ID || !self.downloaded.is_empty() {
                 let (src, ttl, is_local_dir, local_path) = (self.source.clone(), self.title(), self.source.id == crate::local::SOURCE_ID, self.url().to_string());
-                panel = panel.child(menu_item("open-dir".into(), "Open folder".into(), false).on_click(cx.listener(move |this, _, _, _| {
+                panel = panel.child(menu_item("open-dir".into(), "icons/icon-folder.svg", "Open folder".into(), false).on_click(cx.listener(move |this, _, _, _| {
                     this.hero_more_open = false;
                     let target = if is_local_dir {
                         let p = std::path::PathBuf::from(&local_path);
@@ -355,6 +356,7 @@ impl MangaView {
                     panel = panel.child(
                         menu_item(
                             SharedString::from(format!("unmerge-{mi}")),
+                            "icons/close.svg",
                             format!("Unmerge {}", m.source_name),
                             false,
                         )
@@ -372,7 +374,7 @@ impl MangaView {
             if in_library {
                 panel = panel
                     .child(div().my(u(4.)).h(px(1.)).bg(rgb(theme::rule())))
-                    .child(menu_item("hero-remove-lib".into(), "Remove from library".into(), true).on_click(cx.listener(|this, _, _, cx| {
+                    .child(menu_item("hero-remove-lib".into(), "icons/close.svg", "Remove from library".into(), true).on_click(cx.listener(|this, _, _, cx| {
                         this.hero_more_open = false;
                         this.toggle_library(cx);
                     })));
@@ -852,13 +854,18 @@ impl MangaView {
                     div().text_size(u(12.5)).text_color(rgb(theme::muted())).child("Fetching similar series from AniList…").into_any_element()
                 } else if let Some(list) = rec_items {
                     div()
-                        .id("recs-scroll")
-                        .max_h(u(320.))
-                        .overflow_y_scroll()
-                        .flex()
-                        .flex_col()
-                        .gap(u(6.))
-                        .children(list.into_iter().enumerate().map(|(ri, r)| {
+                        .relative()
+                        .child(
+                            div()
+                                .id("recs-scroll")
+                                .max_h(u(320.))
+                                .overflow_y_scroll()
+                                .pr(u(14.))
+                                .track_scroll(&self.recs_scroll)
+                                .flex()
+                                .flex_col()
+                                .gap(u(6.))
+                                .children(list.into_iter().enumerate().map(|(ri, r)| {
                             let img_data = (!r.cover_url.is_empty()).then(|| {
                                 self.covers.get(&self.cache, Some(Fetch::Thumb), Some(&r.cover_url), |m: &mut MangaView| &mut m.covers, cx)
                             }).flatten();
@@ -942,7 +949,9 @@ impl MangaView {
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     cx.emit(MangaEvent::SearchQuery(q.clone()));
                                 }))
-                        }))
+                        })),
+                        )
+                        .child(crate::scrollbar("manga-recs", self.recs_scroll.clone()))
                         .into_any_element()
                 } else {
                     match &self.recs {

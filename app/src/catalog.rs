@@ -513,11 +513,19 @@ impl Catalog {
             })
             .collect();
         Some(
-            crate::ui::drawer_shell("local-drawer", 460.)
+            div()
+                .id("local-drawer-scrim")
+                .occlude()
                 .absolute()
-                .top_0()
-                .right_0()
-                .bottom_0()
+                .inset_0()
+                .bg(theme::scrim(0x66))
+                .flex()
+                .justify_end()
+                .on_click(cx.listener(|this, _, _, cx| this.close_local_drawer(cx)))
+                .child(
+                    crate::ui::drawer_shell("local-drawer", 460.)
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(|_, _, cx| cx.stop_propagation())
                 .child(
                     div()
                         .px(u(24.))
@@ -564,7 +572,7 @@ impl Catalog {
                         .flex()
                         .flex_col()
                         .gap(u(12.))
-                        .child(div().text_size(u(13.)).text_color(rgb(theme::accent_text())).child(if one {
+                        .child(div().text_size(u(13.)).text_color(rgb(theme::warning())).child(if one {
                             "This jar didn't come from a repo you added. Only install it if you built it or trust whoever did, since it runs with full access to your computer."
                         } else {
                             "These jars didn't come from a repo you added. Only install them if you built them or trust whoever did, since they run with full access to your computer."
@@ -591,6 +599,7 @@ impl Catalog {
                                     .on_click(cx.listener(|this, _, _, cx| this.close_local_drawer(cx))),
                                 ),
                         ),
+                ),
                 )
                 .into_any_element(),
         )
@@ -695,7 +704,7 @@ impl Catalog {
                                 div()
                                     .id(SharedString::from(format!("repo-err-{url}")))
                                     .text_size(u(13.))
-                                    .text_color(rgb(theme::accent_text()))
+                                    .text_color(rgb(theme::danger_text()))
                                     .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into())
                                     .child(e)
                             })),
@@ -878,7 +887,7 @@ impl Catalog {
                         if self.repo_error.is_some()
                             || crate::net::is_insecure_remote_http(&self.repo_input.read(cx).text)
                         {
-                            theme::accent_text()
+                            theme::danger_text()
                         } else {
                             theme::faint()
                         },
@@ -957,13 +966,17 @@ impl Catalog {
         cx.notify();
     }
 
+    pub(crate) fn has_open_drawer(&self) -> bool {
+        !self.local.is_empty() || self.settings.is_some()
+    }
+
     pub fn close_overlay(&mut self, cx: &mut Context<Self>) -> bool {
-        if let Some((view, _)) = &self.settings {
-            view.update(cx, |v, cx| v.close_with_flush(cx));
-            return true;
-        }
         if !self.local.is_empty() {
             self.close_local_drawer(cx);
+            return true;
+        }
+        if let Some((view, _)) = &self.settings {
+            view.update(cx, |v, cx| v.close_with_flush(cx));
             return true;
         }
         false
@@ -1931,15 +1944,28 @@ impl Catalog {
                 div().flex().gap(u(GAP)).px(u(PAD)).pb(u(row_gap)).children(cards).into_any_element()
             }
             Some(Item::Empty) => {
-                let text = if self.store.read(cx).repos().is_empty() {
-                    format!(
-                        "Add a repo in the Repos tab to see its extensions. {} doesn't come with one.",
+                if self.store.read(cx).repos().is_empty() {
+                    let body = format!(
+                        "Add an extension repo in the Repos tab to browse and install sources. {} doesn't bundle any by default.",
                         crate::ui::APP_NAME
-                    )
+                    );
+                    let cta = crate::ui::action_button_compact("ext-open-repos", "Open Repos", crate::ui::ButtonTone::Primary)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.clear_confirm();
+                            this.tabs.pick(1);
+                            cx.notify();
+                        }))
+                        .into_any_element();
+                    div()
+                        .px(u(PAD))
+                        .child(crate::ui::empty_state("icons/archive.svg", "No extension repos added", body, Some(cta)))
+                        .into_any_element()
                 } else {
-                    "No extensions match.".into()
-                };
-                div().px(u(PAD)).py_4().text_color(rgb(theme::muted())).child(text).into_any_element()
+                    div()
+                        .px(u(PAD))
+                        .child(crate::ui::empty_state("icons/search.svg", "No matching extensions", "Try adjusting your search or language filters.", None))
+                        .into_any_element()
+                }
             }
             None => div().into_any_element(),
         }

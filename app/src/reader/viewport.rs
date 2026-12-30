@@ -169,7 +169,7 @@ impl Reader {
                                 .flex_col()
                                 .gap(crate::u(3.))
                                 .child(div().font_family(crate::fonts::mono()).text_size(crate::u(10.)).text_color(rgb(theme::faint())).child(caption))
-                                .child(div().text_size(crate::u(12.5)).font_weight(gpui::FontWeight::SEMIBOLD).line_clamp(2).text_color(rgb(theme::text())).child(title)),
+                                .child(div().text_size(crate::u(12.5)).font_weight(gpui::FontWeight::SEMIBOLD).line_clamp(2).text_ellipsis().text_color(rgb(theme::text())).child(title)),
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
@@ -230,10 +230,18 @@ impl Reader {
                             .justify_center()
                             .gap(crate::u(12.))
                             .when(prev.is_some(), |d| {
-                                d.child(pill("prev-chapter", "← Previous chapter", false).on_click(cx.listener(|this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.prev_chapter(cx)
-                                })))
+                                d.child(
+                                    pill("prev-chapter", "", false)
+                                        .flex()
+                                        .items_center()
+                                        .gap(crate::u(6.))
+                                        .child(crate::ui::chevron_icon(12., theme::text(), crate::ui::ChevronDir::Left))
+                                        .child("Previous chapter")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.prev_chapter(cx)
+                                        })),
+                                )
                             })
                             .when(self.next_failed.is_none(), |d| {
                                 d.child(pill("next-chapter", label, next.is_some()).on_click(cx.listener(move |this, _, _, cx| {
@@ -1174,7 +1182,10 @@ impl Render for Reader {
                         .size_full(),
                     )
                     .child(
-                        crate::ui::action_button_compact("reader-top-back", "← Back", crate::ui::ButtonTone::Secondary)
+                        crate::ui::action_button_compact("reader-top-back", "", crate::ui::ButtonTone::Secondary)
+                            .gap(crate::u(5.))
+                            .child(crate::ui::chevron_icon(11., theme::body(), crate::ui::ChevronDir::Left))
+                            .child("Back")
                             .on_click(cx.listener(|_, _, _, cx| {
                                 cx.stop_propagation();
                                 cx.emit(ReaderEvent::Close);
@@ -1298,10 +1309,16 @@ impl Render for Reader {
                             .bg(rgb(theme::surface())),
                         &r_bar,
                     )
-                        .child(button("prev-ch", false).text_color(rgb(theme::text())).child("‹").when(!has_prev, |d| d.opacity(0.35)).on_click(cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.prev_chapter(cx)
-                        })))
+                        .child(
+                            button("prev-ch", false)
+                                .child(crate::ui::chevron_icon(13., theme::text(), crate::ui::ChevronDir::Left))
+                                .when(!has_prev, |d| d.opacity(0.35))
+                                .tooltip(|_, cx| cx.new(|_| crate::Tip("Previous chapter".into())).into())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.prev_chapter(cx)
+                                })),
+                        )
                         .child({
                             let on = self.menu == Some(Menu::Chapters);
                             button("chapters", on)
@@ -1321,10 +1338,16 @@ impl Render for Reader {
                                     this.toggle_menu(Menu::Chapters, cx)
                                 }))
                         })
-                        .child(button("next-ch", false).text_color(rgb(theme::text())).child("›").when(!has_next, |d| d.opacity(0.35)).on_click(cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.next_chapter(cx);
-                        })))
+                        .child(
+                            button("next-ch", false)
+                                .child(crate::ui::chevron_icon(13., theme::text(), crate::ui::ChevronDir::Right))
+                                .when(!has_next, |d| d.opacity(0.35))
+                                .tooltip(|_, cx| cx.new(|_| crate::Tip("Next chapter".into())).into())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.next_chapter(cx);
+                                })),
+                        )
                         .when(!self.store.read(cx).prefs().reader_hidden_buttons.iter().any(|b| b == "bookmark"), |d| {
                             d.child(
                                 button("bookmark-ch", false)
@@ -1350,18 +1373,30 @@ impl Render for Reader {
                         .when(!self.store.read(cx).prefs().reader_hidden_buttons.iter().any(|b| b == "zoom"), |d| {
                             let (zoom_locked, min_z, max_z) = self.zoom_bounds(cx);
                             d.child(divider())
-                                .child(button("zoom-out", false).child("−").when(zoom_locked || self.zoom <= min_z, |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.set_zoom(this.zoom - ZOOM_STEP, cx)
-                                })))
+                                .child(
+                                    button("zoom-out", false)
+                                        .child(crate::ui::minus_icon(11., theme::body()))
+                                        .when(zoom_locked || self.zoom <= min_z, |d| d.opacity(0.3))
+                                        .tooltip(|_, cx| cx.new(|_| crate::Tip("Zoom out (-)".into())).into())
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.set_zoom(this.zoom - ZOOM_STEP, cx)
+                                        })),
+                                )
                                 .child(button("zoom-reset", false).min_w(crate::u(56.)).justify_center().when(zoom_locked, |d| d.opacity(0.3)).child(format!("{:.0}%", self.zoom * 100.)).on_click(cx.listener(|this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.reset_zoom(cx)
                                 })))
-                                .child(button("zoom-in", false).child("+").when(zoom_locked || self.zoom >= max_z, |d| d.opacity(0.3)).on_click(cx.listener(|this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.set_zoom(this.zoom + ZOOM_STEP, cx)
-                                })))
+                                .child(
+                                    button("zoom-in", false)
+                                        .child(crate::ui::plus_icon(11., theme::body()))
+                                        .when(zoom_locked || self.zoom >= max_z, |d| d.opacity(0.3))
+                                        .tooltip(|_, cx| cx.new(|_| crate::Tip("Zoom in (+)".into())).into())
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.set_zoom(this.zoom + ZOOM_STEP, cx)
+                                        })),
+                                )
                         })
                         .child(divider())
                         .child(
@@ -1631,14 +1666,16 @@ impl Reader {
                         .items_center()
                         .justify_center()
                         .child(
-                            div()
-                                .w(crate::u(380.))
-                                .max_w(gpui::relative(0.92))
-                                .p(crate::u(20.))
-                                .rounded(crate::u(r.radii.card))
-                                .bg(rgb(theme::surface()))
-                                .border_1()
-                                .border_color(theme::rim())
+                            crate::ui::apply_surface_rim(
+                                div()
+                                    .w(crate::u(380.))
+                                    .max_w(gpui::relative(0.92))
+                                    .p(crate::u(20.))
+                                    .rounded(crate::u(r.radii.card))
+                                    .bg(rgb(theme::surface())),
+                                &r,
+                                r.radii.card,
+                            )
                                 .flex()
                                 .flex_col()
                                 .gap(crate::u(12.))

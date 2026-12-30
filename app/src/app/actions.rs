@@ -319,13 +319,42 @@ impl Root {
         (app_banner, lib_checking, ext_banner)
     }
 
+    pub(super) fn any_right_drawer_open(&self, cx: &App) -> bool {
+        if self.manga.is_some() || self.migrate.is_some() || self.ext_settings.is_some() {
+            return true;
+        }
+        match self.tab {
+            Tab::Library | Tab::Updates => self.library.read(cx).has_open_drawer(),
+            Tab::Browse if self.browse_in_source => self.browse.read(cx).has_open_drawer(),
+            Tab::Browse if matches!(self.browse_sub, BrowseSub::Sources | BrowseSub::Migrate) => self.sources_view.read(cx).has_open_drawer(),
+            Tab::Browse if self.browse_sub == BrowseSub::Extensions => self.catalog.as_ref().is_some_and(|c| c.read(cx).has_open_drawer()),
+            _ => false,
+        }
+    }
+
+    pub(super) fn bulk_dock_bottom_inset(&self, cx: &App) -> f32 {
+        if !self.locked
+            && self.reader.is_none()
+            && matches!(self.tab, Tab::Library | Tab::Updates)
+            && self.library.read(cx).bulk_dock_active()
+            && !ui::is_bulk_dock_top_strip(&design::resolved())
+        {
+            74.
+        } else {
+            0.
+        }
+    }
+
     pub(super) fn render_toast(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         if self.locked {
             return None;
         }
         let (note, is_err, seq) = self.toast.clone()?;
         let (app_banner, lib_checking, ext_banner) = self.bottom_right_flags(cx);
-        let mut bottom_px = 20.;
+        let mut bottom_px = 20. + self.bulk_dock_bottom_inset(cx);
+        if !self.store.read(cx).library_undo().is_empty() {
+            bottom_px += 58.;
+        }
         if app_banner {
             bottom_px += 52.;
         }

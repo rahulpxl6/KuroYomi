@@ -709,7 +709,7 @@ impl Library {
         )
             .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(self.store.read(cx).display_title(&s.source, s.url(), s.title()).to_string()))
             .child(div().truncate().text_size(u(12.)).text_color(rgb(theme::muted())).child(s.source_name.clone()))
-            .child(div().id(("failure", i)).text_size(u(13.)).line_height(u(17.)).line_clamp(2).text_color(rgb(theme::danger_text()))
+            .child(div().id(("failure", i)).text_size(u(13.)).line_height(u(17.)).line_clamp(2).text_ellipsis().text_color(rgb(theme::danger_text()))
                 .child(message.clone()).tooltip(move |_, cx| cx.new(|_| crate::Tip(message.clone().into())).into()))
             .child(div().mt_auto().flex().gap(u(6.))
                 .child(crate::ui::action_button_compact(("retry-update", i), "Retry", crate::ui::ButtonTone::Primary).when(busy, |d| d.opacity(0.45))

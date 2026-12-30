@@ -18,9 +18,15 @@ pub(super) struct Panels {
     missing: bool,
     by_count: bool,
     predictions: Vec<(i64, usize)>,
+    batch_scroll: gpui::ScrollHandle,
+    migrate_src_scroll: gpui::ScrollHandle,
 }
 
 impl Panels {
+    pub(super) fn is_open(&self) -> bool {
+        self.calendar || self.migration || self.batch_add
+    }
+
     pub(super) fn close(&mut self) -> bool {
         let open = self.calendar || self.migration || self.batch_add;
         self.calendar = false;
@@ -448,7 +454,7 @@ impl Library {
         } else {
             self.migration(cx)
         };
-        let drawer = crate::ui::drawer_shell("library-panel", if calendar { 820. } else { 460. })
+        let drawer = crate::ui::drawer_shell_min("library-panel", if calendar { 820. } else { 460. }, calendar.then_some(680.))
             .p(u(22.)).gap(u(16.))
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(div().flex().items_center().justify_between()
@@ -509,20 +515,31 @@ impl Library {
             })
             .child(
                 div()
-                    .id("batch-results")
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
                     .flex()
                     .flex_col()
-                    .gap(u(4.))
-                    .children(self.panels.batch_results.iter().enumerate().map(|(i, line)| {
+                    .child(
                         div()
-                            .id(("batch-res", i))
-                            .text_size(u(12.))
-                            .text_color(rgb(theme::body()))
-                            .child(line.clone())
-                    })),
+                            .id("batch-results")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .pr(u(14.))
+                            .track_scroll(&self.panels.batch_scroll)
+                            .flex()
+                            .flex_col()
+                            .gap(u(4.))
+                            .children(self.panels.batch_results.iter().enumerate().map(|(i, line)| {
+                                div()
+                                    .id(("batch-res", i))
+                                    .text_size(u(12.))
+                                    .text_color(rgb(theme::body()))
+                                    .child(line.clone())
+                            })),
+                    )
+                    .child(crate::scrollbar("library-batch-res", self.panels.batch_scroll.clone())),
             )
             .into_any_element()
     }
@@ -652,12 +669,26 @@ impl Library {
                 this.panels.missing = !this.panels.missing;
                 cx.notify();
             })))
-            .child(crate::ui::filter_chip_compact("az", if self.panels.by_count { "Count ↓" } else { "A–Z" }, true)
+            .child(crate::ui::filter_chip_compact("az", if self.panels.by_count { "By count" } else { "A-Z" }, true)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.panels.by_count = !this.panels.by_count;
                     cx.notify();
                 }))))
-            .child(div().id("migrate-sources").overflow_y_scroll()
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .id("migrate-sources")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .pr(u(14.))
+                            .track_scroll(&self.panels.migrate_src_scroll)
                 .when(rows.is_empty(), |d| d.child("No matching sources."))
                 .children(rows.into_iter().enumerate().map(|(i, (name, missing, indices))| {
                     let name = if missing { format!("!  {name}") } else { name };
@@ -669,7 +700,11 @@ impl Library {
                             this.panels.close();
                             this.bulk_migrate(cx);
                         }))
-                }))).into_any_element()
+                })),
+                    )
+                    .child(crate::scrollbar("library-migrate-src", self.panels.migrate_src_scroll.clone())),
+            )
+            .into_any_element()
     }
 }
 

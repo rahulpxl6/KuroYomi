@@ -788,20 +788,26 @@ impl Tracking {
         let caps = track::caps(tracker);
         let t_less = t.clone();
         let t_more = t.clone();
-        let step_btn = |name: &'static str, glyph: &'static str, delta: f32, tk: Track| {
+        let step_btn = |name: &'static str, plus: bool, delta: f32, tk: Track| {
+            let icon = if plus {
+                ui::plus_icon(10., theme::accent_text()).into_any_element()
+            } else {
+                ui::minus_icon(10., theme::accent_text()).into_any_element()
+            };
+            let tip = if plus { "Next chapter (+1)" } else { "Previous chapter (-1)" };
             div()
                 .id(id(name))
                 .flex_none()
                 .px(u(7.))
-                .py(u(3.))
-                .rounded(u((r.radii.ctrl - 1.).max(2.)))
+                .py(u(5.))
+                .rounded(u(r.radii.btn))
                 .cursor_pointer()
-                .font_family(crate::fonts::mono())
-                .text_size(u(12.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(theme::accent_text()))
+                .flex()
+                .items_center()
+                .justify_center()
                 .hover(|s| s.bg(rgb(theme::hover())))
-                .child(glyph)
+                .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.into())).into())
+                .child(icon)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.editing_chapter = None;
                     this.change(tk.clone(), track::PushOpts::default(), |x| {
@@ -863,9 +869,9 @@ impl Tracking {
             .when(r.edge_style != design::EdgeStyle::SolidFill, |d| {
                 d.border_1().border_color(ui::control_border_color(r))
             })
-            .child(step_btn("ch-less", "−", -1., t_less))
+            .child(step_btn("ch-less", false, -1., t_less))
             .child(center)
-            .child(step_btn("ch-more", "+", 1., t_more))
+            .child(step_btn("ch-more", true, 1., t_more))
             .into_any_element()
     }
 
@@ -902,9 +908,13 @@ impl Tracking {
                                 .child(div().text_size(u(11.)).text_color(rgb(theme::muted())).child("Start"))
                                 .children(start_inp.map(|i| div().w(u(108.)).font_family(crate::fonts::mono()).text_size(u(11.5)).child(i)))
                                 .when(t.started > 0, |d| {
-                                    d.child(ui::action_button_compact(id("date-start-clr"), "×", ui::ButtonTone::Ghost).on_click(cx.listener(move |this, _, _, cx| {
-                                        this.change(t_clr_s.clone(), track::PushOpts { started_dirty: true, ..Default::default() }, |x| x.started = 0, cx);
-                                    })))
+                                    d.child(
+                                        ui::icon_button_compact(id("date-start-clr"), "icons/close.svg", ui::ButtonTone::Ghost, ui::ControlState::Normal)
+                                            .tooltip(|_, cx| cx.new(|_| crate::Tip("Clear start date".into())).into())
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.change(t_clr_s.clone(), track::PushOpts { started_dirty: true, ..Default::default() }, |x| x.started = 0, cx);
+                                            })),
+                                    )
                                 }),
                         )
                         .child(
@@ -915,9 +925,13 @@ impl Tracking {
                                 .child(div().text_size(u(11.)).text_color(rgb(theme::muted())).child("Finish"))
                                 .children(finish_inp.map(|i| div().w(u(108.)).font_family(crate::fonts::mono()).text_size(u(11.5)).child(i)))
                                 .when(t.finished > 0, |d| {
-                                    d.child(ui::action_button_compact(id("date-fin-clr"), "×", ui::ButtonTone::Ghost).on_click(cx.listener(move |this, _, _, cx| {
-                                        this.change(t_clr_f.clone(), track::PushOpts { finished_dirty: true, ..Default::default() }, |x| x.finished = 0, cx);
-                                    })))
+                                    d.child(
+                                        ui::icon_button_compact(id("date-fin-clr"), "icons/close.svg", ui::ButtonTone::Ghost, ui::ControlState::Normal)
+                                            .tooltip(|_, cx| cx.new(|_| crate::Tip("Clear finish date".into())).into())
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.change(t_clr_f.clone(), track::PushOpts { finished_dirty: true, ..Default::default() }, |x| x.finished = 0, cx);
+                                            })),
+                                    )
                                 }),
                         ),
                 )
@@ -949,15 +963,25 @@ impl Tracking {
                             .items_center()
                             .gap(u(6.))
                             .child(label("REREADS"))
-                            .child(ui::action_button_compact(id("rr-less"), "−", ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
-                                let next = (this.extras.get(&tracker).and_then(|e| e.rereads).unwrap_or(0) - 1).max(0);
-                                this.push_extra_patch(tracker, TrackExtraPatch { rereads: Some(next), notes: None }, None, cx);
-                            })))
-                            .child(div().min_w(u(22.)).text_center().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(theme::body())).child(format!("{rereads}×")))
-                            .child(ui::action_button_compact(id("rr-more"), "+", ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
-                                let next = this.extras.get(&tracker).and_then(|e| e.rereads).unwrap_or(0).saturating_add(1);
-                                this.push_extra_patch(tracker, TrackExtraPatch { rereads: Some(next), notes: None }, None, cx);
-                            }))),
+                            .child(
+                                ui::action_button_compact(id("rr-less"), "", ui::ButtonTone::Secondary)
+                                    .child(ui::minus_icon(10., theme::body()))
+                                    .tooltip(|_, cx| cx.new(|_| crate::Tip("Decrease rereads".into())).into())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let next = (this.extras.get(&tracker).and_then(|e| e.rereads).unwrap_or(0) - 1).max(0);
+                                        this.push_extra_patch(tracker, TrackExtraPatch { rereads: Some(next), notes: None }, None, cx);
+                                    })),
+                            )
+                            .child(div().min_w(u(22.)).text_center().font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(theme::body())).child(format!("{rereads}x")))
+                            .child(
+                                ui::action_button_compact(id("rr-more"), "", ui::ButtonTone::Secondary)
+                                    .child(ui::plus_icon(10., theme::body()))
+                                    .tooltip(|_, cx| cx.new(|_| crate::Tip("Increase rereads".into())).into())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let next = this.extras.get(&tracker).and_then(|e| e.rereads).unwrap_or(0).saturating_add(1);
+                                        this.push_extra_patch(tracker, TrackExtraPatch { rereads: Some(next), notes: None }, None, cx);
+                                    })),
+                            ),
                     )
                 })
         });
@@ -1083,11 +1107,20 @@ impl Tracking {
             }
             track::ScoreScale::Range { max, .. } => {
                 let max = *max as i64;
-                let score_step = |name: &'static str, label: &'static str, dir: i32, t: &Track| {
+                let score_step = |name: &'static str, dir: i32, t: &Track| {
                     let (t, scale) = (t.clone(), scale.clone());
-                    ui::action_button_compact(id(name, 0), label, ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
-                        this.change(t.clone(), track::PushOpts { score_dirty: true, ..Default::default() }, |t| t.score = scale.step_range(t.score, dir), cx)
-                    }))
+                    let icon = if dir > 0 {
+                        ui::plus_icon(10., theme::body()).into_any_element()
+                    } else {
+                        ui::minus_icon(10., theme::body()).into_any_element()
+                    };
+                    let tip = if dir > 0 { "Increase score" } else { "Decrease score" };
+                    ui::action_button_compact(id(name, 0), "", ui::ButtonTone::Secondary)
+                        .child(icon)
+                        .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.into())).into())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.change(t.clone(), track::PushOpts { score_dirty: true, ..Default::default() }, |t| t.score = scale.step_range(t.score, dir), cx)
+                        }))
                 };
                 let clear = (t.score > 0.).then(|| {
                     let t = t.clone();
@@ -1099,10 +1132,10 @@ impl Tracking {
                     .flex()
                     .items_center()
                     .gap(u(8.))
-                    .child(score_step("score-less", "−", -1, &t))
+                    .child(score_step("score-less", -1, &t))
                     .children(self.scores.get(&tracker).map(|(i, _)| div().w(u(72.)).font_family(crate::fonts::mono()).text_size(u(13.5)).child(i.clone())))
                     .child(div().font_family(crate::fonts::mono()).text_size(u(13.)).text_color(rgb(theme::muted())).child(format!("/ {max}")))
-                    .child(score_step("score-more", "+", 1, &t))
+                    .child(score_step("score-more", 1, &t))
                     .children(clear)
                     .into_any_element()
             }
@@ -1162,13 +1195,22 @@ impl Tracking {
             Variant::Current => {
                 // Classic compact text summary + direct chapter/status/score controls.
                 let label = |s: &'static str| div().font_family(crate::fonts::mono()).text_size(u(10.5)).text_color(rgb(theme::faint())).child(s);
-                let step = |name: &'static str, glyph: &'static str, by: f32, tk: &Track| {
+                let step = |name: &'static str, by: f32, tk: &Track| {
                     let tk = tk.clone();
-                    ui::action_button_compact(id(name, 0), glyph, ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
-                        this.change(tk.clone(), track::PushOpts::default(), |x| {
-                            x.last_read = (((x.last_read as f64 + by as f64).max(0.) * 100.).round() / 100.) as f32;
-                        }, cx);
-                    }))
+                    let icon = if by > 0. {
+                        ui::plus_icon(10., theme::body()).into_any_element()
+                    } else {
+                        ui::minus_icon(10., theme::body()).into_any_element()
+                    };
+                    let tip = if by > 0. { "Next chapter (+1)" } else { "Previous chapter (-1)" };
+                    ui::action_button_compact(id(name, 0), "", ui::ButtonTone::Secondary)
+                        .child(icon)
+                        .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.into())).into())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.change(tk.clone(), track::PushOpts::default(), |x| {
+                                x.last_read = (((x.last_read as f64 + by as f64).max(0.) * 100.).round() / 100.) as f32;
+                            }, cx);
+                        }))
                 };
                 div()
                     .flex()
@@ -1206,10 +1248,10 @@ impl Tracking {
                             .flex()
                             .items_center()
                             .gap(u(8.))
-                            .child(step("cur-less", "−", -1., &t))
+                            .child(step("cur-less", -1., &t))
                             .children(self.chapters.get(&tracker).map(|(i, _)| div().w(u(72.)).font_family(crate::fonts::mono()).text_size(u(13.)).child(i.clone())))
                             .child(div().font_family(crate::fonts::mono()).text_size(u(12.5)).text_color(rgb(theme::muted())).child(format!("/ {total}")))
-                            .child(step("cur-more", "+", 1., &t)),
+                            .child(step("cur-more", 1., &t)),
                     )
                     .children(details_el)
             }
@@ -1228,12 +1270,21 @@ impl Tracking {
                             .child(title_el)
                             .child(self.accent_chapter_stepper(&t, &total, &r, cx))
                             .child(ui::tracker_metric_cell(score_badge, if t.score > 0. { ui::StatusTone::Warn } else { ui::StatusTone::Neutral }))
-                            .child(ui::action_button_compact(id("b-exp", 0), if is_expanded { "▴" } else { "▾" }, ui::ButtonTone::Ghost).on_click(cx.listener(move |this, _, _, cx| {
-                                if !this.expanded.remove(&tracker) {
-                                    this.expanded.insert(tracker);
-                                }
-                                cx.notify();
-                            }))),
+                            .child(
+                                ui::action_button_compact(id("b-exp", 0), "", ui::ButtonTone::Ghost)
+                                    .child(ui::chevron_icon(
+                                        12.,
+                                        theme::muted(),
+                                        if is_expanded { ui::ChevronDir::Up } else { ui::ChevronDir::Down },
+                                    ))
+                                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(if is_expanded { "Hide details" } else { "Show details" }.into())).into())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if !this.expanded.remove(&tracker) {
+                                            this.expanded.insert(tracker);
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
                     )
                     .when(is_expanded, |d| {
                         d.child(div().flex().flex_wrap().items_center().gap(u(6.)).child(sync_pill).children(private_pill).child(refresh_btn).child(change_btn).child(unlink_btn))
@@ -1323,11 +1374,9 @@ impl Tracking {
                     cx.notify();
                 });
                 let meta_label = if summary_text.is_empty() {
-                    if is_expanded { "Hide details".to_string() } else { "Details ▾".to_string() }
-                } else if is_expanded {
-                    format!("{summary_text} ▴")
+                    if is_expanded { "Hide details".to_string() } else { "Details".to_string() }
                 } else {
-                    format!("{summary_text} ▾")
+                    summary_text.clone()
                 };
                 div()
                     .flex()
@@ -1382,10 +1431,18 @@ impl Tracking {
                                     .px(u(4.))
                                     .py(u(2.))
                                     .rounded(u(r.radii.ctrl))
+                                    .flex()
+                                    .items_center()
+                                    .gap(u(4.))
                                     .text_size(u(11.5))
                                     .text_color(rgb(theme::muted()))
                                     .hover(|s| s.text_color(rgb(theme::text())).bg(rgb(theme::hover())))
                                     .child(meta_label)
+                                    .child(ui::chevron_icon(
+                                        11.,
+                                        theme::muted(),
+                                        if is_expanded { ui::ChevronDir::Up } else { ui::ChevronDir::Down },
+                                    ))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if !this.expanded.remove(&tracker) {
                                             this.expanded.insert(tracker);
@@ -1412,7 +1469,7 @@ impl Tracking {
 
     fn results(&mut self, tracker: i64, cx: &mut Context<Self>) -> AnyElement {
         let mut rows = vec![];
-        for (i, f) in self.results.clone().into_iter().enumerate() {
+        for f in self.results.clone() {
             // Only web addresses, since the fetch would also read a local path.
             let url = Some(f.cover.as_str()).filter(|u| u.starts_with("https://"));
             let image = self.covers.get(&self.cache, Some(Fetch::Thumb), url, |t: &mut Tracking| &mut t.covers, cx);
@@ -1424,7 +1481,7 @@ impl Tracking {
                 .join(" · ");
             rows.push(
                 div()
-                    .id(SharedString::from(format!("found-{tracker}-{i}")))
+                    .id(SharedString::from(format!("found-{tracker}-{}", f.id)))
                     .flex()
                     .items_center()
                     .gap(u(12.))
@@ -1446,7 +1503,7 @@ impl Tracking {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(div().text_size(u(14.)).font_weight(FontWeight::MEDIUM).line_clamp(2).child(f.title.clone()))
+                            .child(div().text_size(u(14.)).font_weight(FontWeight::MEDIUM).line_clamp(2).text_ellipsis().child(f.title.clone()))
                             .child(div().text_size(u(12.)).text_color(rgb(theme::muted())).child(detail)),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| this.bind(tracker, found.clone(), cx))),
@@ -1566,7 +1623,7 @@ impl Render for Tracking {
                     .overflow_y_scroll()
                     .px(u(24.))
                     .pb(u(24.))
-                    .when(!self.status.is_empty(), |d| d.child(div().py(u(8.)).text_size(u(13.)).text_color(rgb(theme::accent_text())).child(self.status.clone())))
+                    .when(!self.status.is_empty(), |d| d.child(div().py(u(8.)).text_size(u(13.)).text_color(rgb(if self.status.to_ascii_lowercase().contains("error") || self.status.to_ascii_lowercase().contains("failed") || self.status.to_ascii_lowercase().contains("couldn't") || self.status.to_ascii_lowercase().contains("denied") { theme::danger_text() } else { theme::muted() })).child(self.status.clone())))
                     .when(queued > 0, |d| {
                         let label = if queued == 1 {
                             "1 tracker update queued for retry.".to_string()
@@ -1575,7 +1632,7 @@ impl Render for Tracking {
                         };
                         d.child(div().py(u(6.)).text_size(u(12.5)).text_color(rgb(theme::warning())).child(label))
                     })
-                    .when_some(error, |d, e| d.child(div().py(u(8.)).text_size(u(13.)).text_color(rgb(theme::accent_text())).child(e)))
+                    .when_some(error, |d, e| d.child(div().py(u(8.)).text_size(u(13.)).text_color(rgb(theme::danger_text())).child(e)))
                     .children(sections)
                     .child(div().pt(u(14.)).text_size(u(12.)).text_color(rgb(theme::faint())).child(
                         "Chapters you read here update your list there. Tracking syncs with your phone through SyncYomi.",

@@ -888,12 +888,12 @@ impl Reader {
     pub(super) fn keys_panel(&self) -> AnyElement {
         let moves: &[(&str, &str)] = match self.mode {
             Mode::Paged => &[
-                ("Turn the page", "← →"),
-                ("Single page step", "Shift+←/→"),
+                ("Turn the page", "Left / Right"),
+                ("Single page step", "Shift+Left / Right"),
                 ("Double page", "D"),
                 ("Shift pair offset", "O"),
             ],
-            Mode::Vertical => &[("Scroll", "↑ ↓ / W S"), ("Auto-scroll", "A"), ("Change chapter", "← →")],
+            Mode::Vertical => &[("Scroll", "Up / Down · W S"), ("Auto-scroll", "A"), ("Change chapter", "Left / Right")],
         };
         let rest = [
             ("Toggle vertical / paged", "V"),
@@ -903,17 +903,17 @@ impl Reader {
             ("OCR / Dictionary", "T"),
             ("Bookmark chapter", "M"),
             ("Corner HUD", "H"),
-            ("Zoom", "+ −"),
+            ("Zoom", "+ / -"),
             ("Reset zoom", "0"),
             ("Full screen", "F / F11"),
             ("Open in browser", "B"),
-            ("Close", "esc"),
+            ("Close", "Esc"),
         ];
         panel("keys-menu")
             .absolute()
             .right(crate::u(28.))
             .bottom(crate::u(if crate::design::resolved().families.reader_empty == crate::design::Variant::B { 96. } else { 84. }))
-            .w(crate::u(250.))
+            .w(crate::u(272.))
             .px(crate::u(16.))
             .py(crate::u(14.))
             .flex()
@@ -926,8 +926,9 @@ impl Reader {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap(crate::u(10.))
                     .child(label)
-                    .child(div().font_family(crate::fonts::mono()).text_size(crate::u(12.)).text_color(rgb(theme::muted())).child(key))
+                    .child(crate::ui::kbd(key))
             }))
             .into_any_element()
     }

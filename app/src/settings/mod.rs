@@ -508,6 +508,7 @@ pub struct Settings {
     highlight_task: Option<Task<()>>,
     pending_scroll: Rc<Cell<Option<(&'static str, u8)>>>,
     scroll: gpui::ScrollHandle,
+    rail_scroll: gpui::ScrollHandle,
     font_scroll: gpui::UniformListScrollHandle,
 }
 
@@ -1012,6 +1013,7 @@ impl Settings {
             highlight_task: None,
             pending_scroll: Rc::new(Cell::new(None)),
             scroll: Default::default(),
+            rail_scroll: Default::default(),
             font_scroll: Default::default(),
         }
     }
@@ -1306,6 +1308,12 @@ impl Settings {
         self.go_to(page, cx);
     }
 
+    pub fn open_design_studio(&mut self, cx: &mut Context<Self>) {
+        self.go_to(SettingsPage::Appearance, cx);
+        self.design_studio_open = true;
+        cx.notify();
+    }
+
     fn go_to(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
         self.flush_pending_inputs(cx);
         if self.page == SettingsPage::Tracking && page != SettingsPage::Tracking {
@@ -1518,6 +1526,40 @@ impl Settings {
     }
 
     pub fn close_overlay(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.design_preset_rename_id.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        if self.design_import_open {
+            self.design_import_open = false;
+            cx.notify();
+            return true;
+        }
+        if self.design_coming_soon_open {
+            self.design_coming_soon_open = false;
+            cx.notify();
+            return true;
+        }
+        if self.design_studio_open {
+            self.design_studio_open = false;
+            self.reset_design_studio_transient(cx);
+            cx.notify();
+            return true;
+        }
+        if self.qr_open {
+            self.qr_open = false;
+            cx.notify();
+            return true;
+        }
+        if self.font_open.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        if self.custom_open {
+            self.custom_open = false;
+            cx.notify();
+            return true;
+        }
         if self.editing_cat.take().is_some() {
             cx.notify();
             return true;
@@ -1530,6 +1572,11 @@ impl Settings {
         }
         if self.reauth_action.is_some() && !self.reauth_busy {
             self.cancel_reauth(cx);
+            cx.notify();
+            return true;
+        }
+        if self.confirm_maint.is_some() {
+            self.clear_confirms();
             cx.notify();
             return true;
         }
@@ -2496,13 +2543,22 @@ impl Render for Settings {
             )
             .child(
                 div()
-                    .id("settings-rail-list")
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
                     .flex()
                     .flex_col()
-                    .gap(u(2.))
+                    .child(
+                        div()
+                            .id("settings-rail-list")
+                            .track_scroll(&self.rail_scroll)
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .pr(u(10.))
+                            .flex()
+                            .flex_col()
+                            .gap(u(2.))
                     .children(SettingsPage::ALL.into_iter().map(|pg| {
                         let on = q.is_empty() && pg == self.page;
                         let sub: SharedString = if pg == SettingsPage::About {
@@ -2584,6 +2640,8 @@ impl Render for Settings {
                             )
                             .on_click(cx.listener(move |this, _, _, cx| this.go_to(pg, cx)))
                     })),
+                    )
+                    .child(crate::scrollbar("settings-rail", self.rail_scroll.clone())),
             );
 
         // Right detail pane: only build the active page or search results.
@@ -2599,7 +2657,7 @@ impl Render for Settings {
                 ui::empty_state(
                     "icons/search.svg",
                     "No matching settings",
-                    format!("No settings match \"{q}\". Try searching for theme, DoH, WebDAV, Hello, AOT or CBZ."),
+                    format!("No settings match \"{q}\". Try searching for theme, backup, PIN, Windows Hello, proxy, or fonts."),
                     Some(clear_btn.into_any_element()),
                 )
                 .into_any_element()

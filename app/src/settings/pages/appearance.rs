@@ -657,7 +657,7 @@ impl Settings {
         let ui_light = theme::is_light();
         let active_is_violet = is_violet_accent(&theme_id, &accent_id);
         let mode_meta = if icon_mode == crate::app_icon::IconMode::Auto {
-            format!("Auto → {}", resolved_mode.label())
+            format!("Auto ({})", resolved_mode.label())
         } else {
             icon_mode.label().to_string()
         };

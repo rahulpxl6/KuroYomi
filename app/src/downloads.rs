@@ -2192,9 +2192,10 @@ impl gpui::Render for Downloads {
             let (cancel_sid, cancel_url) = (key.0.clone(), key.1.clone());
             let card_row = r.row_card_style;
             let row_border = if r.row_hairline_rule { theme::rule() } else { theme::border() };
+            let stable_job_id = format!("{}::{}", key.0, key.1);
             let dl_base = ui::apply_row_rail(
                 div()
-                    .id(("dl-row", i))
+                    .id(SharedString::from(format!("dl-row-{stable_job_id}")))
                     .relative()
                     .py(u(11.))
                     .px(u(if card_row { 12. } else { 8. }))
@@ -2283,19 +2284,60 @@ impl gpui::Render for Downloads {
                     .child(div().truncate().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(color)).child(detail_text)),
             )
             .when(is_failed, |d| {
-                d.child(ui::action_button_compact(("retry-one", i), "Retry", ui::ButtonTone::Primary).on_click(cx.listener(move |this, _, _, cx| this.retry_key(&retry_sid, &retry_url, cx))))
+                d.child(ui::action_button_compact(SharedString::from(format!("retry-one-{stable_job_id}")), "Retry", ui::ButtonTone::Primary).on_click(cx.listener(move |this, _, _, cx| this.retry_key(&retry_sid, &retry_url, cx))))
             })
             .when(can_up, |d| {
-                d.child(ui::action_button_compact(("move-up", i), "↑", ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| this.move_job(i, i - 1, cx))))
+                d.child(
+                    div()
+                        .id(SharedString::from(format!("move-up-{stable_job_id}")))
+                        .size(u(ui::BTN_H))
+                        .rounded(u(r.radii.btn))
+                        .bg(if r.edge_style == crate::design::EdgeStyle::SolidFill { ui::solid_fill_control_bg() } else { rgb(theme::surface()) })
+                        .when(r.edge_style != crate::design::EdgeStyle::SolidFill, |b| b.border_1().border_color(ui::control_border_color(&r)))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(theme::hover())))
+                        .tooltip(|_, cx| cx.new(|_| crate::Tip("Move up".into())).into())
+                        .child(
+                            gpui::svg()
+                                .path("icons/chevron.svg")
+                                .size(u(12.))
+                                .text_color(rgb(theme::body()))
+                                .with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::PI))),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| this.move_job(i, i - 1, cx))),
+                )
             })
             .when(can_down, |d| {
-                d.child(ui::action_button_compact(("move-down", i), "↓", ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| this.move_job(i, i + 1, cx))))
+                d.child(
+                    div()
+                        .id(SharedString::from(format!("move-down-{stable_job_id}")))
+                        .size(u(ui::BTN_H))
+                        .rounded(u(r.radii.btn))
+                        .bg(if r.edge_style == crate::design::EdgeStyle::SolidFill { ui::solid_fill_control_bg() } else { rgb(theme::surface()) })
+                        .when(r.edge_style != crate::design::EdgeStyle::SolidFill, |b| b.border_1().border_color(ui::control_border_color(&r)))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(theme::hover())))
+                        .tooltip(|_, cx| cx.new(|_| crate::Tip("Move down".into())).into())
+                        .child(
+                            gpui::svg()
+                                .path("icons/chevron.svg")
+                                .size(u(12.))
+                                .text_color(rgb(theme::body())),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| this.move_job(i, i + 1, cx))),
+                )
             })
             .when(can_prioritize, |d| {
-                d.child(ui::action_button_compact(("move-top", i), "Top", ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| this.prioritize_key(&top_sid, &top_url, cx))))
+                d.child(ui::action_button_compact(SharedString::from(format!("move-top-{stable_job_id}")), "Top", ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| this.prioritize_key(&top_sid, &top_url, cx))))
             })
             .when(!is_cancelling, |d| {
-                d.child(ui::action_button_compact(("cancel", i), "Cancel", ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| this.cancel_key(&cancel_sid, &cancel_url, cx))))
+                d.child(ui::action_button_compact(SharedString::from(format!("cancel-{stable_job_id}")), "Cancel", ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| this.cancel_key(&cancel_sid, &cancel_url, cx))))
             })
             .into_any_element()
         };
