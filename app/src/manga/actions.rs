@@ -155,21 +155,41 @@ impl MangaView {
         self.store.read(cx).display_title(&self.source.id, self.url(), &raw).to_string()
     }
 
+    pub(super) fn visible_is_oldest_first(&self) -> bool {
+        if self.visible.len() < 2 {
+            return false;
+        }
+        let first = crate::chapter_num::chapter_number(&self.visible[0]);
+        let last = crate::chapter_num::chapter_number(&self.visible[self.visible.len() - 1]);
+        if let (Some(a), Some(b)) = (first, last)
+            && (a - b).abs() > 1e-4
+        {
+            return a < b;
+        }
+        let da = self.visible[0]["dateUpload"].as_i64().unwrap_or(0);
+        let db = self.visible[self.visible.len() - 1]["dateUpload"].as_i64().unwrap_or(0);
+        da > 0 && db > 0 && da < db
+    }
+
     pub(super) fn state_key_of(&self, i: usize) -> String {
         let ch = &self.visible[i];
-        let colliding = crate::store::colliding_chapter_urls(&self.source.id, &self.chapters);
-        crate::store::chapter_state_key_with(&self.source.id, ch, colliding.as_ref()).into_owned()
+        let url = ch["url"].as_str().unwrap_or_default();
+        if let Some(ref set) = self.colliding_urls {
+            if set.contains(url) {
+                let sid = crate::store::effective_chapter_source(&self.source.id, ch);
+                return format!("{sid}\u{1}{url}");
+            }
+            return url.to_owned();
+        }
+        url.to_owned()
     }
 
     pub(super) fn visible_index_for_key(&self, key: &str) -> Option<usize> {
-        let colliding = crate::store::colliding_chapter_urls(&self.source.id, &self.chapters);
-        self.visible.iter().position(|ch| {
-            crate::store::chapter_state_key_with(&self.source.id, ch, colliding.as_ref()) == key
-        })
+        self.visible.iter().enumerate().find_map(|(i, _)| (self.state_key_of(i) == key).then_some(i))
     }
 
     pub(super) fn share_link(&mut self, cx: &mut Context<Self>) {
-        let (source, manga, title) = (self.source.clone(), self.manga.clone(), self.display_title(cx));
+        let (source, manga) = (self.source.clone(), self.manga.clone());
         let fallback_url = {
             let base = source.base_url.trim_end_matches('/');
             let rel = manga["url"].as_str().unwrap_or_default();
@@ -178,7 +198,7 @@ impl MangaView {
             } else if !base.is_empty() && !rel.is_empty() {
                 format!("{base}/{}", rel.trim_start_matches('/'))
             } else {
-                title.clone()
+                String::new()
             }
         };
         if source.installed && !self.local && source.id != crate::local::SOURCE_ID {
@@ -190,6 +210,11 @@ impl MangaView {
                     .and_then(|v| v.as_str().filter(|u| u.starts_with("http")).map(str::to_owned))
                     .unwrap_or(fallback_url);
                 let _ = this.update(cx, |this, cx| {
+                    if link.is_empty() {
+                        this.status = "No shareable link for this series".into();
+                        this.failed = false;
+                        return cx.notify();
+                    }
                     cx.write_clipboard(gpui::ClipboardKind::Standard, gpui::ClipboardItem::new_string(link));
                     this.copied_share = true;
                     this.copied_share_gen = this.copied_share_gen.wrapping_add(1);
@@ -208,6 +233,10 @@ impl MangaView {
                 });
             })
             .detach();
+        } else if fallback_url.is_empty() {
+            self.status = "No shareable link for this series".into();
+            self.failed = false;
+            cx.notify();
         } else {
             cx.write_clipboard(gpui::ClipboardKind::Standard, gpui::ClipboardItem::new_string(fallback_url));
             self.copied_share = true;
@@ -563,8 +592,9 @@ impl MangaView {
         let key = (self.source.id.clone(), self.url().to_string());
         let (store, cache, title) = (self.store.clone(), self.cache.clone(), self.display_title(cx));
         let view = cx.new(|cx| crate::tracking::Tracking::new(store, cache, key, title, cx));
-        self._subs.push(cx.subscribe(&view, |this, _, _: &crate::tracking::Close, cx| {
+        self.tracking_sub = Some(cx.subscribe(&view, |this, _, _: &crate::tracking::Close, cx| {
             this.tracking = None;
+            this.tracking_sub = None;
             let (src, url) = (this.source.id.clone(), this.url().to_string());
             this.store.update(cx, |s, cx| {
                 s.sync_tracks_from_remote(&src, &url, cx);
@@ -619,6 +649,11 @@ impl MangaView {
             cx.notify();
             return true;
         }
+        if self.ch_opts_open {
+            self.ch_opts_open = false;
+            cx.notify();
+            return true;
+        }
         if self.ch_sort_menu {
             self.ch_sort_menu = false;
             cx.notify();
@@ -666,6 +701,7 @@ impl MangaView {
         }
         self.hero_more_open = false;
         self.ch_sort_menu = false;
+        self.ch_opts_open = false;
         self.row_menu = None;
     }
 

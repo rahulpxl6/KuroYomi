@@ -213,6 +213,8 @@ impl MangaView {
         let (src, url) = (self.source.id.clone(), self.url().to_string());
         self.store.update(cx, |s, cx| s.set_override(&src, &url, ov, cx));
         self.cover_rev = self.cover_rev.wrapping_add(1);
+        self.desc_open = false;
+        self.desc_full.set(0.);
         self.edit_open = false;
         self.ov_pending_cover = None;
         self.confirm_action = None;

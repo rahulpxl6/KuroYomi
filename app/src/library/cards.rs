@@ -55,7 +55,7 @@ pub(crate) fn page_shelf<V: 'static>(handle: ScrollHandle, dir: i32, cx: &mut Co
 /// The arrow at one end of a sideways row, shown while the pointer is over the row's group.
 pub(crate) fn shelf_arrow(
     id: impl Into<gpui::ElementId>,
-    glyph: &'static str,
+    _glyph: &'static str,
     left: bool,
     group: impl Into<SharedString>,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -81,7 +81,13 @@ pub(crate) fn shelf_arrow(
                 .invisible()
                 .group_hover(group, |s| s.visible())
                 .hover(|s| s.bg(rgb(theme::surface())))
-                .child(div().text_size(u(22.)).text_color(rgb(theme::text())).child(glyph))
+                .child(
+                    gpui::svg()
+                        .path("icons/chevron.svg")
+                        .size(u(14.))
+                        .text_color(rgb(theme::text()))
+                        .with_transformation(gpui::Transformation::rotate(gpui::radians(if left { std::f32::consts::FRAC_PI_2 } else { -std::f32::consts::FRAC_PI_2 }))),
+                )
                 .on_click(on_click),
         )
 }
@@ -117,7 +123,7 @@ impl Library {
                 let read_ch = total_ch.saturating_sub(st_s.not_read);
                 let page = if p.pages == 0 { 0. } else { ((p.page + 1) as f32 / p.pages as f32).min(1.) };
                 let sub_right = if s.chapters_loaded && total_ch > 0 {
-                    format!("· {read_ch} / {total_ch} · {}", ago(p.at, now_ms()))
+                    format!("· {read_ch} / {total_ch} read · {}", ago(p.at, now_ms()))
                 } else if p.pages > 0 {
                     format!("· p.{}/{} · {}", p.page + 1, p.pages, ago(p.at, now_ms()))
                 } else {
@@ -197,8 +203,8 @@ impl Library {
                                     .font_family(crate::fonts::mono())
                                     .text_size(u(12.))
                                     .text_color(rgb(theme::muted()))
-                                    .child(div().min_w_0().truncate().child(p.chapter_name.clone()))
-                                    .child(div().min_w_0().truncate().child(sub_right)),
+                                    .child(div().flex_1().min_w_0().truncate().child(p.chapter_name.clone()))
+                                    .child(div().flex_none().child(sub_right)),
                             )
                             .child(div().flex_1())
                             .child(crate::ui::progress_bar(page, theme::accent()))
@@ -249,8 +255,6 @@ impl Library {
             })
             .collect();
 
-        let undo_count = self.undo_count;
-
         let overflows = cards.len() > n;
         div()
             .w_full()
@@ -283,7 +287,7 @@ impl Library {
                         .when(overflows, |d| {
                             d.child(shelf_arrow(
                                 "continue-reading-prev",
-                                "‹",
+                                "prev",
                                 true,
                                 "continue-reading",
                                 cx.listener(move |this, _, _, cx| {
@@ -294,7 +298,7 @@ impl Library {
                             ))
                             .child(shelf_arrow(
                                 "continue-reading-next",
-                                "›",
+                                "next",
                                 false,
                                 "continue-reading",
                                 cx.listener(move |this, _, _, cx| {
@@ -306,17 +310,12 @@ impl Library {
                         }),
                 )
             })
-            .when(undo_count > 0, |d| {
-                let seq = self.store.read(cx).history_undo_gen();
-                d.child(crate::history_undo_banner("lib", self.store.clone(), undo_count, false, seq))
-            })
             .into_any_element()
     }
 
 
     pub(super) fn line(&mut self, row: usize, cx: &mut Context<Self>) -> AnyElement {
-        // Keep the first row cover aligned vertically with the grid (upstream 3ffe2b3).
-        let above = if row == 0 { 16. } else { 0. };
+        let above = 0.;
         let i = self.shown[row];
         let image = self.cover_of(i, cx);
         let badge_on = self.store.read(cx).prefs().download_badge;
@@ -409,8 +408,10 @@ impl Library {
                             d.child(format!("{count} {word}"))
                         } else if finished {
                             d.child(crate::ui::status_pill("Finished", crate::ui::StatusTone::Ok))
-                        } else {
+                        } else if total_ch > 0 && st.caught_up {
                             d.child(crate::check(16., theme::accent_text()))
+                        } else {
+                            d.text_color(rgb(theme::faint())).child("0 ch")
                         }
                     }),
             )
@@ -516,8 +517,12 @@ impl Library {
         let top_right_busy = show_source || cover_badge > 0 || on_disk > 0;
         let art_rad = if framed || card_var == crate::design::Variant::A { r.radii.ctrl } else { r.radii.card };
         let min_resume_h = if scrim && !self.cards.hide_subtitle { 145. } else { 130. };
-        let show_resume = self.cards.resume_button && !bulk && !s.chapters.is_empty() && card_h >= min_resume_h;
-        let status_pill_label = (display != Display::Cover && (st.read_fraction.is_some() || st.caught_up)).then_some(
+        let show_resume = self.cards.resume_button
+            && !bulk
+            && !s.chapters.is_empty()
+            && card_h >= min_resume_h
+            && (display != Display::Panorama || card_h >= 150.);
+        let status_pill_label = (display != Display::Cover && total_ch > 0 && (st.read_fraction.is_some() || st.caught_up)).then_some(
             if finished { "FINISHED" } else if st.caught_up { "CAUGHT UP" } else { "READING" }
         );
         let has_inline_chips = display == Display::Compact && !scrim && ((show_lang && lang_code.is_some()) || (show_status && status_lbl.is_some()));
@@ -666,7 +671,7 @@ impl Library {
                                     }),
                             )
                         })
-                        .child(div().w_full().line_height(u(16.)).text_size(u(12.5)).font_weight(FontWeight::SEMIBOLD).line_clamp(2).text_ellipsis().text_color(rgb(crate::ui::COVER_SCRIM_TEXT)).child(title.clone()))
+                        .child(div().w_full().when(show_resume && ((scrim && !self.cards.hide_subtitle && 70. < 60.) || has_inline_chips), |d| d).pr(u(if show_resume && (display == Display::Compact || scrim) { 36. } else { 0. })).line_height(u(16.)).text_size(u(12.5)).font_weight(FontWeight::SEMIBOLD).line_clamp(2).text_ellipsis().text_color(rgb(crate::ui::COVER_SCRIM_TEXT)).child(title.clone()))
                         .when(scrim && !self.cards.hide_subtitle, |d| {
                             d.child(
                                 div()

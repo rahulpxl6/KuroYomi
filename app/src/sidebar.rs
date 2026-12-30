@@ -69,7 +69,11 @@ pub(crate) fn item(id: impl Into<gpui::ElementId>, short: AnyElement, label: Sha
 }
 
 pub(crate) fn item_with_badge(id: impl Into<gpui::ElementId>, short: AnyElement, label: SharedString, badge: Option<(SharedString, u32)>, on: bool, narrow: bool) -> gpui::Stateful<gpui::Div> {
-    let tip = label.clone();
+    let tip: SharedString = match &badge {
+        Some((count, bg)) if *bg == theme::warning() => format!("{label} ({} failed)", count.trim_start_matches('!')).into(),
+        Some((count, _)) => format!("{label} ({count})").into(),
+        None => label.clone(),
+    };
     let r = design::resolved();
     let use_tick = matches!(r.families.sidebar, design::Variant::A | design::Variant::D);
     let counter_style = r.effective_sidebar_counter_style;
@@ -396,7 +400,7 @@ impl Root {
             (n > 0).then(|| (SharedString::from(if n > 99 { "99+".into() } else { n.to_string() }), theme::accent()))
         };
         let nav = |tab: Tab, jp: &'static str, en: &'static str, badge: Option<(SharedString, u32)>, cx: &mut Context<Self>| {
-            let on = in_screen && self.tab == tab;
+            let on = in_screen && self.tab == tab && !(tab == Tab::Browse && self.browse_in_source);
             item_with_badge(en, ja(jp, on, narrow), en.into(), badge, on, narrow).on_click(cx.listener(move |this, _, window, cx| this.show(tab, window, cx)))
         };
 
@@ -409,9 +413,8 @@ impl Root {
             .filter_map(|id| sources.iter().find(|s| &s.id == id))
             .enumerate().map(|(i, s)| {
                 let id = s.id.clone();
-                let on = browsing && current.as_ref() == Some(&id);
                 item(("last-source", i), div().size(u(6.)).rounded(u(design::resolved().radii.pill)).bg(rgb(theme::accent())).into_any_element(),
-                    s.name.clone().into(), on, false)
+                    s.name.clone().into(), false, false)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_source_view(&id, false, window, cx);
                     }))

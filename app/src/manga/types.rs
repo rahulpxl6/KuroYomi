@@ -130,7 +130,7 @@ impl Fill {
 
 /// The colour logo seeping in from all four edges, `fill` of the way to the middle, with a faint wet edge ahead
 pub(super) fn ink(logo: &'static str, fill: f32) -> impl IntoElement {
-    const SIZE: f32 = 28.;
+    const SIZE: f32 = 20.;
     let frame = |depth: f32, strength: f32| {
         let side = SIZE - 2. * depth;
         [(0., 0., SIZE, depth), (0., SIZE - depth, SIZE, depth), (0., depth, depth, side), (SIZE - depth, depth, depth, side)].map(|(x, y, w, h)| {

@@ -73,7 +73,6 @@ impl Root {
         if self.reader.is_some() {
             self.close_reader(window, cx);
         }
-        self.shortcuts_open = false;
         let effective = match tab {
             Tab::Extensions => {
                 self.browse_sub = BrowseSub::Extensions;
@@ -133,7 +132,6 @@ impl Root {
         self.menu.update(cx, |m, cx| m.close(cx));
         self.pin_menu = None;
         self.tab = effective;
-        self.menu.update(cx, |m, cx| m.close(cx));
         self.library.update(cx, |l, cx| {
             l.close_all_overlays(cx);
             l.set_updates_page(effective == Tab::Updates);
@@ -142,9 +140,6 @@ impl Root {
             cx.notify();
         });
         self.close_manga(cx);
-        if let Some((mig, _)) = self.migrate.take() {
-            mig.update(cx, |m, cx| m.flush_settings(cx));
-        }
         match tab {
             Tab::Extensions if self.catalog.is_none() => {
                 let registry = self.registry.clone();

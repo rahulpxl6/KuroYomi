@@ -130,6 +130,12 @@ pub struct Library {
     dupes_keep: HashMap<String, (String, String)>,
     dupes_scroll: ScrollHandle,
     dupes_note: String,
+    dupes_limit: usize,
+    confirm_item: Option<String>,
+    confirm_item_task: Option<Task<()>>,
+    tools_open: bool,
+    filter_scroll: ScrollHandle,
+    display_scroll: ScrollHandle,
     dial: Entity<crate::dial::Dial>,
     dial_labels: Option<(Vec<String>, usize)>,
     cat_scroll: ScrollHandle,
@@ -143,6 +149,7 @@ pub struct Library {
     selected: BTreeSet<(String, String)>,
     last_selected: Option<(String, String)>,
     bulk_cat_open: bool,
+    bulk_more_open: bool,
     bulk_cat_scroll: ScrollHandle,
     bulk_confirm: Option<&'static str>,
     bulk_confirm_task: Option<Task<()>>,
@@ -395,6 +402,12 @@ impl Library {
             dupes_keep: HashMap::new(),
             dupes_scroll: ScrollHandle::new(),
             dupes_note: String::new(),
+            dupes_limit: 30,
+            confirm_item: None,
+            confirm_item_task: None,
+            tools_open: false,
+            filter_scroll: ScrollHandle::new(),
+            display_scroll: ScrollHandle::new(),
             dial,
             dial_labels: None,
             cat_scroll: ScrollHandle::new(),
@@ -474,6 +487,7 @@ impl Library {
             smart_scroll: ScrollHandle::new(),
             presets_scroll: ScrollHandle::new(),
             bulk_cat_open: false,
+            bulk_more_open: false,
             bulk_cat_scroll: ScrollHandle::new(),
             bulk_confirm: None,
             bulk_confirm_task: None,
@@ -757,22 +771,14 @@ impl Library {
                             .into_any_element(),
                     );
                 }
-                if self.library_len > 0 {
+                if self.library_len > 0 && !self.bulk_mode {
                     actions.push(
-                        crate::ui::action_button(
-                            "lib-select",
-                            if self.bulk_mode { "Done" } else { "Select" },
-                            if self.bulk_mode { crate::ui::ButtonTone::AccentText } else { crate::ui::ButtonTone::Secondary },
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if this.bulk_mode {
-                                this.clear_bulk(cx);
-                            } else {
+                        crate::ui::action_button("lib-select", "Select", crate::ui::ButtonTone::Secondary)
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.bulk_mode = true;
                                 cx.notify();
-                            }
-                        }))
-                        .into_any_element(),
+                            }))
+                            .into_any_element(),
                     );
                 }
                 if let Some(sk) = self.skipped_note(cx) {
@@ -930,6 +936,7 @@ impl Library {
                 this.shelf_dirty = true;
                 this.built_view = None;
                 this.relayout = true;
+                this.list.scroll_to(ListOffset::default());
                 cx.notify();
             }));
         let show_empty = self.store.read(cx).prefs().show_empty_categories;
@@ -953,6 +960,7 @@ impl Library {
                     this.shelf_dirty = true;
                     this.built_view = None;
                     this.relayout = true;
+                    this.list.scroll_to(ListOffset::default());
                     cx.notify();
                 })))
         });
@@ -982,6 +990,7 @@ impl Library {
                             this.shelf_dirty = true;
                             this.built_view = None;
                             this.relayout = true;
+                            this.list.scroll_to(ListOffset::default());
                             cx.notify();
                         }))
                         .into_any_element(),
@@ -989,32 +998,74 @@ impl Library {
             })
             .collect();
         let has_hidden = !self.store.read(cx).prefs().hidden_categories.is_empty();
+        let show_cat_arrow = self.cat_scroll.max_offset().x > px(4.);
         div()
-            .id("cat-tabs")
+            .relative()
             .w_full()
-            .flex()
-            .items_center()
-            .gap(u(6.))
-            .overflow_x_scroll()
-            .restrict_scroll_to_axis()
-            .track_scroll(&self.cat_scroll)
-            .child(all_chip)
-            .children(tabs)
-            .children(smart_tabs)
             .child(
-                crate::ui::filter_chip("cat-smart-add", "+ Smart", self.smart_open)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.smart_err.clear();
-                        this.smart_open = true;
-                        this.smart_name.update(cx, |i, cx| i.focus(window, cx));
-                        cx.notify();
-                    })),
+                div()
+                    .id("cat-tabs")
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(u(6.))
+                    .overflow_x_scroll()
+                    .restrict_scroll_to_axis()
+                    .track_scroll(&self.cat_scroll)
+                    .when(show_cat_arrow, |d| d.pr(u(32.)))
+                    .child(all_chip)
+                    .children(tabs)
+                    .children(smart_tabs)
+                    .child(
+                        crate::ui::filter_chip("cat-smart-add", "+ Smart", self.smart_open)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.smart_err.clear();
+                                this.smart_open = true;
+                                this.smart_name.update(cx, |i, cx| i.focus(window, cx));
+                                cx.notify();
+                            })),
+                    )
+                    .when(has_hidden, |d| {
+                        d.child(
+                            crate::ui::filter_chip("cat-hidden-toggle", if self.show_hidden_cats { "Hide hidden" } else { "Show hidden" }, self.show_hidden_cats)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.toggle_hidden_cats(Some(window), cx);
+                                })),
+                        )
+                    }),
             )
-            .when(has_hidden, |d| {
+            .when(show_cat_arrow, |d| {
                 d.child(
-                    crate::ui::filter_chip("cat-hidden-toggle", if self.show_hidden_cats { "Hide hidden" } else { "Show hidden" }, self.show_hidden_cats)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.toggle_hidden_cats(Some(window), cx);
+                    div()
+                        .id("cat-tabs-next")
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right_0()
+                        .w(u(28.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(gpui::linear_gradient(
+                            90.,
+                            gpui::linear_color_stop(theme::with_alpha(theme::bg(), 0x00), 0.),
+                            gpui::linear_color_stop(rgb(theme::bg()), 0.55),
+                        ))
+                        .cursor_pointer()
+                        .child(
+                            gpui::svg()
+                                .path("icons/chevron.svg")
+                                .size(u(12.))
+                                .text_color(rgb(theme::body()))
+                                .with_transformation(gpui::Transformation::rotate(gpui::radians(-std::f32::consts::FRAC_PI_2))),
+                        )
+                        .tooltip(|_, cx| cx.new(|_| crate::Tip("Scroll categories".into())).into())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let cur = f32::from(this.cat_scroll.offset().x);
+                            let max_x = f32::from(this.cat_scroll.max_offset().x);
+                            let next = (cur - 220.).max(-max_x);
+                            this.cat_scroll.set_offset(point(px(next), px(0.)));
+                            cx.notify();
                         })),
                 )
             })
@@ -1023,8 +1074,10 @@ impl Library {
 
     fn controls(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let use_dial = crate::design::resolved().overrides.use_dial_picker;
-        let show_tabs = self.group == Group::Categories && !self.shelves.is_empty() && !use_dial;
         let has_hidden = !self.store.read(cx).prefs().hidden_categories.is_empty();
+        let has_smart = !self.store.read(cx).prefs().library_options.dynamic_categories.is_empty();
+        let show_tabs = self.group == Group::Categories && (!self.shelves.is_empty() || has_smart || has_hidden) && !use_dial;
+        let compact_tools = self.width / crate::zoom() < 960. || crate::zoom() >= 1.25;
         let top = if show_tabs { Some(self.category_tabs(cx)) } else { None };
         let picker = if show_tabs || self.group != Group::Categories {
             div().into_any_element()
@@ -1075,15 +1128,114 @@ impl Library {
                     cx.notify();
                 }))
         });
+        let tools_popover = (compact_tools && self.tools_open).then(|| {
+            let r_t = crate::design::resolved();
+            let row_item = |id: &'static str, lbl: &'static str| {
+                div()
+                    .id(id)
+                    .px(u(10.))
+                    .py(u(7.))
+                    .rounded(u(r_t.radii.btn))
+                    .text_size(u(12.5))
+                    .text_color(rgb(theme::body()))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(theme::hover())).text_color(rgb(theme::text())))
+                    .child(lbl)
+            };
+            let menu = crate::ui::apply_overlay_rim_stateful(
+                div()
+                    .id("lib-tools-menu")
+                    .occlude()
+                    .mt(u(6.))
+                    .w(u(168.))
+                    .p(u(5.))
+                    .flex()
+                    .flex_col()
+                    .gap(u(2.))
+                    .rounded(u(r_t.radii.ctrl))
+                    .bg(rgb(theme::surface()))
+                    .shadow_lg(),
+                &r_t,
+            )
+            .child(row_item("tools-upcoming", "Upcoming").on_click(cx.listener(|this, _, _, cx| {
+                this.tools_open = false;
+                this.open_calendar(cx);
+            })))
+            .child(row_item("tools-batch", "Batch add").on_click(cx.listener(|this, _, window, cx| {
+                this.tools_open = false;
+                this.open_batch_add(window, cx);
+            })))
+            .child(row_item("tools-migrate", "Migrate").on_click(cx.listener(|this, _, _, cx| {
+                this.tools_open = false;
+                this.panels.migration = true;
+                cx.notify();
+            })))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.tools_open = false;
+                cx.notify();
+            }));
+            div()
+                .absolute()
+                .right_0()
+                .top(u(crate::ui::CTRL_H + 2.))
+                .child(gpui::deferred(menu).with_priority(2))
+        });
+        let active_summary_chips: Vec<AnyElement> = {
+            let mut chips = Vec::new();
+            for (f, st) in self.filter.active() {
+                if matches!(f, Filter::All | Filter::New | Filter::Done | Filter::Orphaned) {
+                    continue;
+                }
+                let prefix = if !st { "Not " } else { "" };
+                chips.push(
+                    crate::ui::filter_chip_compact(
+                        SharedString::from(format!("act-flt-{}", f.key())),
+                        format!("{prefix}{} ×", f.label()),
+                        true,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.filter.clear_one(f);
+                        this.held = None;
+                        this.save_view(cx);
+                    }))
+                    .into_any_element(),
+                );
+            }
+            for &bucket in &self.tracker_statuses {
+                let lbl = match bucket {
+                    1 => "Reading",
+                    2 => "Completed",
+                    3 => "On hold",
+                    4 => "Dropped",
+                    5 => "Plan to read",
+                    _ => continue,
+                };
+                chips.push(
+                    crate::ui::filter_chip_compact(
+                        SharedString::from(format!("act-trk-{bucket}")),
+                        format!("Tracker: {lbl} ×"),
+                        true,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.tracker_statuses.retain(|x| *x != bucket);
+                        this.held = None;
+                        this.save_view(cx);
+                    }))
+                    .into_any_element(),
+                );
+            }
+            chips
+        };
         div()
             .w_full()
             .px(u(PAD))
             .pt(u(16.))
+            .when(self.display == Display::List, |d| d.pb(u(16.)))
             .flex()
             .flex_col()
             .gap(u(10.))
             .child(div().flex().flex_wrap().items_center().gap(u(8.))
-                .child(div().flex_1().min_w(u(280.)).child(self.group_bar(cx)))
+                .child(div().flex_1().min_w(u(240.)).child(self.group_bar(cx)))
                 .when(self.category.is_some(), |d| {
                     d.child(crate::ui::action_button("update-shelf", "Update shelf", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                         let Some(cat) = this.category else { return };
@@ -1097,14 +1249,31 @@ impl Library {
                         }
                     })))
                 })
-                .child(self.upcoming(cx))
-                .child(crate::ui::action_button("batch-add", "Batch add", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, window, cx| {
-                    this.open_batch_add(window, cx);
-                })))
-                .child(crate::ui::action_button("by-source", "Migrate", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
-                    this.panels.migration = true;
-                    cx.notify();
-                }))))
+                .when(!compact_tools, |d| {
+                    d.child(self.upcoming(cx))
+                        .child(crate::ui::action_button("batch-add", "Batch add", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, window, cx| {
+                            this.open_batch_add(window, cx);
+                        })))
+                        .child(crate::ui::action_button("by-source", "Migrate", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                            this.panels.migration = true;
+                            cx.notify();
+                        })))
+                })
+                .when(compact_tools, |d| {
+                    d.child(
+                        div()
+                            .relative()
+                            .flex_none()
+                            .child(
+                                crate::ui::action_button("lib-tools-btn", "Tools ▾", if self.tools_open { crate::ui::ButtonTone::AccentText } else { crate::ui::ButtonTone::Secondary })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.tools_open = !this.tools_open;
+                                        cx.notify();
+                                    })),
+                            )
+                            .children(tools_popover),
+                    )
+                }))
             .children(top)
             .child(
                 div()
@@ -1118,6 +1287,7 @@ impl Library {
                     .children(orphan_chip)
                     .children(dupe_chip)
                     .child(self.filter_menu(cx))
+                    .children(active_summary_chips)
                     .child(
                         crate::ui::action_button_compact("lib-presets-btn", presets_label, crate::ui::ButtonTone::Secondary)
                             .h(u(crate::ui::CHIP_H))
@@ -1140,8 +1310,8 @@ impl Library {
                             .flex_wrap()
                             .items_center()
                             .gap(u(8.))
-                            .child(self.direction_button(cx))
                             .child(self.sort_menu(cx))
+                            .child(self.direction_button(cx))
                             .child(self.display_menu(cx)),
                     ),
             )
@@ -1242,14 +1412,19 @@ impl Library {
         let mf_rad = r_fm.radii.btn;
         let items = Filter::ALL.map(|f| {
             let state = current.state(f);
-            let fg = if state > 0 {
+            let solid_inc = r_fm.drawer_genre_include_solid && state > 0;
+            let fg = if solid_inc {
+                theme::on(theme::accent())
+            } else if state > 0 {
                 theme::accent_text()
             } else if state < 0 {
                 theme::danger_text()
             } else {
                 theme::body()
             };
-            let bg = if state > 0 {
+            let bg = if solid_inc {
+                theme::accent()
+            } else if state > 0 {
                 theme::wash()
             } else if state < 0 {
                 theme::danger_wash()
@@ -1285,17 +1460,24 @@ impl Library {
         let panel = crate::ui::apply_overlay_rim_stateful(
             div()
                 .id("lib-filter-menu")
-                .max_h(u(465.))
-                .overflow_y_scroll()
+                .relative()
                 .mt(u(6.))
-                .w(u(196.))
-                .p(u(6.))
+                .w(u(236.))
+                .max_h(u(465.))
                 .rounded(u(r_fm.radii.ctrl))
                 .bg(rgb(theme::surface()))
                 .shadow_lg()
                 .occlude(),
             &r_fm,
         )
+            .child(
+                div()
+                    .id("lib-filter-scroll")
+                    .max_h(u(465.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.filter_scroll)
+                    .p(u(6.))
+                    .pr(u(14.))
             .child(
                 div()
                     .px(u(6.))
@@ -1338,7 +1520,7 @@ impl Library {
                             })),
                     ),
             )
-            .child(div().px(u(10.)).py(u(5.)).text_size(u(11.)).text_color(rgb(theme::muted())).child("+ Include   − Exclude"))
+            .child(div().px(u(10.)).py(u(5.)).text_size(u(11.)).text_color(rgb(theme::muted())).child("Click: Include → Exclude → Off"))
             .children(items)
             .child(
                 div()
@@ -1377,7 +1559,9 @@ impl Library {
                                     }))
                             })),
                     ),
+            ),
             )
+            .child(crate::scrollbar("lib-filter-bar", self.filter_scroll.clone()))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.filter_open = false;
                 this.filter_closed = Some(Instant::now());
@@ -1388,8 +1572,7 @@ impl Library {
             .relative()
             .child(button)
             .when(open, |d| {
-                let panel = gpui::anchored().anchor(gpui::Anchor::TopLeft).snap_to_window_with_margin(u(8.)).child(panel);
-                d.child(div().absolute().left_0().top(u(36.)).child(gpui::deferred(panel).with_priority(2)))
+                d.child(div().absolute().left_0().top(u(crate::ui::CHIP_H + 4.)).child(gpui::deferred(panel).with_priority(2)))
             })
             .into_any_element()
     }
@@ -1494,7 +1677,7 @@ impl Library {
             .child(button)
             .when(open, |d| {
                 let panel = gpui::anchored().anchor(gpui::Anchor::TopRight).snap_to_window_with_margin(u(8.)).child(panel);
-                d.child(div().absolute().right_0().top(u(36.)).child(gpui::deferred(panel).with_priority(2)))
+                d.child(div().absolute().right_0().top(u(crate::ui::CHIP_H + 4.)).child(gpui::deferred(panel).with_priority(2)))
             })
             .into_any_element()
     }
@@ -1517,6 +1700,14 @@ impl Library {
             .hover(|s| s.bg(rgb(theme::surface())))
             .child(gpui::svg().path("icons/layout.svg").size(u(14.)).text_color(rgb(theme::muted())))
             .child(div().text_size(u(12.5)).text_color(rgb(theme::body())).child(self.display.label()))
+            .child(
+                gpui::svg()
+                    .path("icons/chevron.svg")
+                    .flex_none()
+                    .size(u(12.))
+                    .text_color(rgb(theme::muted()))
+                    .when(open, |d| d.with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::PI)))),
+            )
             .on_click(cx.listener(|this, _, _, cx| {
                 let just_closed = this.display_closed.is_some_and(|t| t.elapsed() < Duration::from_millis(300));
                 this.display_open = !this.display_open && !just_closed;
@@ -1534,20 +1725,26 @@ impl Library {
         let panel = crate::ui::apply_overlay_rim_stateful(
             div()
                 .id("display-menu")
-                .mt(u(4.))
+                .relative()
+                .mt(u(6.))
                 .w(u(268.))
-                .max_h(u(382.))
-                .overflow_y_scroll()
-                .p(u(10.))
                 .rounded(u(r_dm.radii.ctrl))
                 .bg(rgb(theme::surface()))
                 .shadow_lg()
                 .occlude(),
             &r_dm,
         )
-            .flex()
-            .flex_col()
-            .gap(u(4.))
+            .child(
+                div()
+                    .id("display-menu-scroll")
+                    .max_h(u(382.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.display_scroll)
+                    .p(u(10.))
+                    .pr(u(14.))
+                    .flex()
+                    .flex_col()
+                    .gap(u(4.))
             .child(
                 div()
                     .flex()
@@ -1612,7 +1809,9 @@ impl Library {
                             }))),
                     ),
             )
-            .child(self.card_options(cx))
+            .child(self.card_options(cx)),
+            )
+            .child(crate::scrollbar("lib-display-bar", self.display_scroll.clone()))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.display_open = false;
                 this.display_closed = Some(Instant::now());
@@ -1624,7 +1823,7 @@ impl Library {
             .child(button)
             .when(open, |d| {
                 let panel = gpui::anchored().anchor(gpui::Anchor::TopRight).snap_to_window_with_margin(u(8.)).child(panel);
-                d.child(div().absolute().right_0().top(u(36.)).child(gpui::deferred(panel).with_priority(2)))
+                d.child(div().absolute().right_0().top(u(crate::ui::CHIP_H + 4.)).child(gpui::deferred(panel).with_priority(2)))
             })
             .into_any_element()
     }
@@ -1856,7 +2055,14 @@ impl Render for Library {
             grid(width, PAD, GAP, self.card_size.width())
         } else {
             let inner = width / crate::zoom() - 2. * PAD - GAP * (cols - 1) as f32;
-            (cols, (inner / cols as f32).max(1.))
+            let raw_w = (inner / cols as f32).max(1.);
+            if raw_w < 88. && cols > 1 {
+                let fit_cols = ((width / crate::zoom() - 2. * PAD + GAP) / (88. + GAP)).floor().max(1.) as usize;
+                let fit_inner = width / crate::zoom() - 2. * PAD - GAP * (fit_cols - 1) as f32;
+                (fit_cols, (fit_inner / fit_cols as f32).max(88.))
+            } else {
+                (cols, raw_w)
+            }
         };
         if width_changed && new_cols != self.cols {
             self.settle = SCROLL_SETTLE;
@@ -2203,7 +2409,7 @@ impl Render for Library {
                 self.shelf_shape = shape;
                 self.list.remeasure();
             }
-            if shape.0 || shape.1 {
+            if shape.0 {
                 items.push(Item::Shelf);
             }
             if self.library_len == 0 {
@@ -2225,7 +2431,7 @@ impl Render for Library {
         let tall = u(if self.updates_page {
             updates_tall_hint
         } else if self.display == Display::List {
-            (list_cover_h(&r_tall) + 2. * pad_y_list).max(r_tall.row_height_px) + 1.
+            (list_cover_h(&r_tall) + 2. * pad_y_list).max(r_tall.row_height_px) + 1. + if r_tall.row_card_style { 6. } else { 0. }
         } else {
             card_layout_metrics(self.card_w, self.display, self.cards.hide_subtitle, &r_tall).4
         });
@@ -2435,20 +2641,42 @@ impl Render for Library {
                                                     )
                                                     .child(div().truncate().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child(dc.query)),
                                             )
-                                            .child(crate::ui::action_button_compact(SharedString::from(format!("smart-del-{del_id}")), "Delete", crate::ui::ButtonTone::Danger).on_click(cx.listener(move |this, _, _, cx| {
-                                                this.store.update(cx, |s, cx| {
-                                                    s.edit_prefs(cx, |p| {
-                                                        p.library_options.dynamic_categories.retain(|x| x.id != del_id);
-                                                        p.library_options.categories.remove(&(-del_id));
+                                            .child({
+                                                let key = format!("smart:{del_id}");
+                                                let armed = self.confirm_item.as_deref() == Some(key.as_str());
+                                                crate::ui::confirm_button_compact(SharedString::from(format!("smart-del-{del_id}")), "Delete", "Confirm?", armed).on_click(cx.listener(move |this, _, _, cx| {
+                                                    if this.confirm_item.as_deref() != Some(key.as_str()) {
+                                                        this.confirm_item = Some(key.clone());
+                                                        let k_timer = key.clone();
+                                                        this.confirm_item_task = Some(cx.spawn(async move |this, cx| {
+                                                            cx.background_executor().timer(crate::ui::CONFIRM_FOR).await;
+                                                            let _ = this.update(cx, |this, cx| {
+                                                                if this.confirm_item.as_deref() == Some(k_timer.as_str()) {
+                                                                    this.confirm_item = None;
+                                                                    this.confirm_item_task = None;
+                                                                    cx.notify();
+                                                                }
+                                                            });
+                                                        }));
+                                                        cx.notify();
+                                                        return;
+                                                    }
+                                                    this.confirm_item = None;
+                                                    this.confirm_item_task = None;
+                                                    this.store.update(cx, |s, cx| {
+                                                        s.edit_prefs(cx, |p| {
+                                                            p.library_options.dynamic_categories.retain(|x| x.id != del_id);
+                                                            p.library_options.categories.remove(&(-del_id));
+                                                        });
                                                     });
-                                                });
-                                                if this.dynamic_cat == Some(del_id) {
-                                                    this.dynamic_cat = None;
-                                                }
-                                                this.built_view = None;
-                                                this.relayout = true;
-                                                cx.notify();
-                                            })))
+                                                    if this.dynamic_cat == Some(del_id) {
+                                                        this.dynamic_cat = None;
+                                                    }
+                                                    this.built_view = None;
+                                                    this.relayout = true;
+                                                    cx.notify();
+                                                }))
+                                            })
                                     })),
                                     )
                                     .child(crate::scrollbar("library-smart", self.smart_scroll.clone())),
@@ -2486,7 +2714,7 @@ impl Render for Library {
                                 cx.notify();
                             }),
                         ))
-                        .child(div().text_size(u(12.)).text_color(rgb(theme::muted())).child("Save the active search query, filters, sort order, and layout as a reusable preset."))
+                        .child(div().text_size(u(12.)).text_color(rgb(theme::muted())).child("Save the active search query, filters, sort order, and card layout/size as a reusable preset."))
                         .child(div().font_family(crate::fonts::mono()).text_size(u(10.5)).text_color(rgb(theme::faint())).child("PRESET NAME"))
                         .child(self.preset_name.clone())
                         .when(!self.preset_err.is_empty(), |d| d.child(div().text_size(u(12.)).text_color(rgb(theme::danger_text())).child(self.preset_err.clone())))
@@ -2556,12 +2784,34 @@ impl Render for Library {
                                                 this.presets_open = false;
                                                 cx.notify();
                                             })))
-                                            .child(crate::ui::action_button_compact(SharedString::from(format!("preset-del-{del_id}")), "Delete", crate::ui::ButtonTone::Danger).on_click(cx.listener(move |this, _, _, cx| {
-                                                this.store.update(cx, |s, cx| {
-                                                    s.edit_prefs(cx, |p| p.library_options.presets.retain(|x| x.id != del_id));
-                                                });
-                                                cx.notify();
-                                            })))
+                                            .child({
+                                                let key = format!("preset:{del_id}");
+                                                let armed = self.confirm_item.as_deref() == Some(key.as_str());
+                                                crate::ui::confirm_button_compact(SharedString::from(format!("preset-del-{del_id}")), "Delete", "Confirm?", armed).on_click(cx.listener(move |this, _, _, cx| {
+                                                    if this.confirm_item.as_deref() != Some(key.as_str()) {
+                                                        this.confirm_item = Some(key.clone());
+                                                        let k_timer = key.clone();
+                                                        this.confirm_item_task = Some(cx.spawn(async move |this, cx| {
+                                                            cx.background_executor().timer(crate::ui::CONFIRM_FOR).await;
+                                                            let _ = this.update(cx, |this, cx| {
+                                                                if this.confirm_item.as_deref() == Some(k_timer.as_str()) {
+                                                                    this.confirm_item = None;
+                                                                    this.confirm_item_task = None;
+                                                                    cx.notify();
+                                                                }
+                                                            });
+                                                        }));
+                                                        cx.notify();
+                                                        return;
+                                                    }
+                                                    this.confirm_item = None;
+                                                    this.confirm_item_task = None;
+                                                    this.store.update(cx, |s, cx| {
+                                                        s.edit_prefs(cx, |p| p.library_options.presets.retain(|x| x.id != del_id));
+                                                    });
+                                                    cx.notify();
+                                                }))
+                                            })
                                     })),
                                     )
                                     .child(crate::scrollbar("library-presets", self.presets_scroll.clone())),
@@ -2609,6 +2859,17 @@ impl Render for Library {
         } else {
             None
         };
+        let undo_banner = (!self.updates_page && undo_count > 0).then(|| {
+            let seq = self.store.read(cx).history_undo_gen();
+            let bottom = if self.bulk_mode && !top_strip { 86. } else { 20. };
+            div()
+                .absolute()
+                .left(u(20.))
+                .bottom(u(bottom))
+                .max_w(u(460.))
+                .occlude()
+                .child(crate::history_undo_banner("lib", self.store.clone(), undo_count, false, seq))
+        });
         div()
             .relative()
             .size_full()
@@ -2624,7 +2885,8 @@ impl Render for Library {
                     .child(list(self.list.clone(), move |ix, _window, cx| this.update(cx, |this, cx| this.item(ix, cx))).size_full())
                     .children(sticky_day.map(|bar| div().absolute().top_0().left_0().right_0().child(bar)))
                     .child(crate::scrollbar("library-list", self.list.clone()))
-                    .children(bot_bulk),
+                    .children(bot_bulk)
+                    .children(undo_banner),
             )
             .children(pin_modal)
             .children(smart_modal)

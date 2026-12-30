@@ -56,6 +56,7 @@ impl Library {
         self.selected.clear();
         self.last_selected = None;
         self.bulk_cat_open = false;
+        self.bulk_more_open = false;
         self.bulk_confirm = None;
         self.bulk_confirm_task = None;
         cx.notify();
@@ -300,17 +301,31 @@ impl Library {
         };
         let has_cats = !all_cats.is_empty();
         let cat_menu = self.bulk_cat_open.then(|| {
+            let sel_count = self.selected.len();
+            let store_r = self.store.read(cx);
             let rows = all_cats.into_iter().map(|c| {
                 let id = c.id;
+                let has_n = self.selected.iter().filter(|(s, u)| store_r.get(s, u).is_some_and(|ser| ser.categories.contains(&id))).count();
+                let indicator: AnyElement = if sel_count > 0 && has_n == sel_count {
+                    gpui::svg().path("icons/check.svg").flex_none().size(u(12.)).text_color(rgb(theme::accent_text())).into_any_element()
+                } else if has_n > 0 {
+                    div().flex_none().w(u(12.)).flex().justify_center().text_size(u(12.)).text_color(rgb(theme::accent_text())).child("–").into_any_element()
+                } else {
+                    div().flex_none().w(u(12.)).into_any_element()
+                };
                 div()
                     .id(("bulk-cat", id as usize))
-                    .px(u(12.))
+                    .px(u(10.))
                     .py(u(7.))
                     .rounded(u(crate::design::resolved().radii.btn))
+                    .flex()
+                    .items_center()
+                    .gap(u(8.))
                     .text_size(u(13.))
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(theme::hover())))
-                    .child(c.name)
+                    .child(indicator)
+                    .child(div().min_w_0().truncate().child(c.name))
                     .on_click(cx.listener(move |this, _, _, cx| this.bulk_toggle_category(id, cx)))
             });
             let r_bc = crate::design::resolved();
@@ -322,7 +337,7 @@ impl Library {
                     .when(top_strip, |d| d.top(relative(1.0)).mt(u(4.)))
                     .when(!top_strip, |d| d.bottom(relative(1.0)).mb(u(6.)))
                     .left(u(12.))
-                    .w(u(220.))
+                    .w(u(228.))
                     .max_w_full()
                     .max_h(u(280.))
                     .rounded(u(r_bc.radii.ctrl))
@@ -347,91 +362,159 @@ impl Library {
                 }))
         })
         .map(|menu| gpui::deferred(menu).with_priority(2));
+        let merge_primary_title = (n >= 2)
+            .then(|| {
+                self.shown.iter().copied().find(|&i| self.selected.contains(&self.key_of(i))).map(|i| {
+                    let s = &self.series[i];
+                    self.store.read(cx).display_title(&s.source, s.url(), s.title()).to_string()
+                })
+            })
+            .flatten();
+        let more_menu = self.bulk_more_open.then(|| {
+            let r_bm = crate::design::resolved();
+            let menu_btn = |id: &'static str, lbl: SharedString, armed: bool, danger: bool| {
+                div()
+                    .id(id)
+                    .w_full()
+                    .px(u(10.))
+                    .py(u(7.))
+                    .rounded(u(r_bm.radii.btn))
+                    .text_size(u(12.5))
+                    .cursor_pointer()
+                    .when(armed, |d| d.bg(rgb(theme::danger())).text_color(rgb(theme::on(theme::danger()))).font_weight(FontWeight::MEDIUM))
+                    .when(!armed && danger, |d| d.text_color(rgb(theme::danger_text())).hover(|s| s.bg(rgb(theme::danger_wash()))))
+                    .when(!armed && !danger, |d| d.text_color(rgb(theme::body())).hover(|s| s.bg(rgb(theme::hover())).text_color(rgb(theme::text()))))
+                    .child(lbl)
+            };
+            let armed_del_dl = self.bulk_confirm == Some("del-dl");
+            let armed_reset = self.bulk_confirm == Some("reset-info");
+            let armed_merge = self.bulk_confirm == Some("merge");
+            let merge_lbl: SharedString = match &merge_primary_title {
+                Some(t) if armed_merge => format!("Confirm merge into \"{t}\"?").into(),
+                Some(t) => format!("Merge into \"{t}\"…").into(),
+                None => "Merge…".into(),
+            };
+            crate::ui::apply_overlay_rim_stateful(
+                div()
+                    .id("bulk-more-panel")
+                    .occlude()
+                    .absolute()
+                    .when(top_strip, |d| d.top(relative(1.0)).mt(u(4.)))
+                    .when(!top_strip, |d| d.bottom(relative(1.0)).mb(u(6.)))
+                    .right(u(12.))
+                    .w(u(240.))
+                    .max_w_full()
+                    .p(u(5.))
+                    .flex()
+                    .flex_col()
+                    .gap(u(2.))
+                    .rounded(u(r_bm.radii.ctrl))
+                    .bg(rgb(theme::surface()))
+                    .shadow_lg(),
+                &r_bm,
+            )
+            .child(menu_btn("bulk-all", "Select all".into(), false, false).on_click(cx.listener(|this, _, _, cx| {
+                for i in this.shown.clone() {
+                    this.selected.insert(this.key_of(i));
+                }
+                this.bulk_more_open = false;
+                this.bulk_confirm = None;
+                this.bulk_confirm_task = None;
+                cx.notify();
+            })))
+            .child(menu_btn("bulk-invert", "Invert selection".into(), false, false).on_click(cx.listener(|this, _, _, cx| {
+                for i in this.shown.clone() {
+                    let k = this.key_of(i);
+                    if !this.selected.remove(&k) {
+                        this.selected.insert(k);
+                    }
+                }
+                this.bulk_more_open = false;
+                this.bulk_confirm = None;
+                this.bulk_confirm_task = None;
+                cx.notify();
+            })))
+            .when(n > 0, |d| {
+                d.child(div().my(u(3.)).h(px(1.)).bg(rgb(theme::rule())))
+                    .child(menu_btn("bulk-mig", "Migrate".into(), false, false).on_click(cx.listener(|this, _, _, cx| {
+                        this.bulk_more_open = false;
+                        this.bulk_migrate(cx);
+                    })))
+                    .when(n >= 2, |d| {
+                        d.child(menu_btn("bulk-merge", merge_lbl, armed_merge, false).on_click(cx.listener(|this, _, _, cx| {
+                            if this.bulk_confirm != Some("merge") {
+                                this.arm_bulk_confirm("merge", cx);
+                                return;
+                            }
+                            this.bulk_more_open = false;
+                            this.bulk_confirm = None;
+                            this.bulk_confirm_task = None;
+                            this.bulk_merge(cx);
+                        })))
+                    })
+                    .child(menu_btn("bulk-reset-info", if armed_reset { "Confirm reset info?" } else { "Reset info" }.into(), armed_reset, false).on_click(cx.listener(|this, _, _, cx| {
+                        if this.bulk_confirm != Some("reset-info") {
+                            this.arm_bulk_confirm("reset-info", cx);
+                            return;
+                        }
+                        this.bulk_more_open = false;
+                        this.bulk_confirm = None;
+                        this.bulk_confirm_task = None;
+                        this.bulk_reset_info(cx);
+                    })))
+                    .child(menu_btn("bulk-del-dl", if armed_del_dl { "Confirm delete downloads?" } else { "Delete downloads" }.into(), armed_del_dl, true).on_click(cx.listener(|this, _, _, cx| {
+                        if this.bulk_confirm != Some("del-dl") {
+                            this.arm_bulk_confirm("del-dl", cx);
+                            return;
+                        }
+                        this.bulk_more_open = false;
+                        this.bulk_confirm = None;
+                        this.bulk_confirm_task = None;
+                        this.bulk_delete_downloads(cx);
+                    })))
+            })
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.bulk_more_open = false;
+                cx.notify();
+            }))
+        })
+        .map(|menu| gpui::deferred(menu).with_priority(2));
         let has_sel = n > 0;
         let dock = crate::ui::bulk_dock("bulk-bar")
-                        .child(div().px(u(6.)).font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(theme::accent_text())).child(format!("{n} selected")))
-                        .child(crate::ui::action_button_compact("bulk-all", "Select all", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
-                            for i in this.shown.clone() {
-                                this.selected.insert(this.key_of(i));
+            .child(div().px(u(6.)).font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(theme::accent_text())).child(format!("{n} selected")))
+            .when(has_sel, |d| {
+                d.child(crate::ui::action_button_compact("bulk-read", "Mark read", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.bulk_mark(true, cx))))
+                    .child(crate::ui::action_button_compact("bulk-unread", "Mark unread", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.bulk_mark(false, cx))))
+                    .when(has_cats, |d| {
+                        d.child(crate::ui::action_button_compact("bulk-cats", "Categories", if self.bulk_cat_open { crate::ui::ButtonTone::AccentText } else { crate::ui::ButtonTone::Secondary }).on_click(cx.listener(|this, _, _, cx| {
+                            this.bulk_cat_open = !this.bulk_cat_open;
+                            this.bulk_more_open = false;
+                            cx.notify();
+                        })))
+                    })
+                    .child(crate::ui::action_button_compact("bulk-dl", "Download", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.bulk_download(cx))))
+                    .child(crate::ui::action_button_compact("bulk-upd", "Update", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.bulk_update(cx))))
+                    .child({
+                        let armed = self.bulk_confirm == Some("remove");
+                        crate::ui::confirm_button_compact("bulk-rm", "Remove", "Confirm remove?", armed).on_click(cx.listener(|this, _, _, cx| {
+                            if this.bulk_confirm != Some("remove") {
+                                this.arm_bulk_confirm("remove", cx);
+                                return;
                             }
                             this.bulk_confirm = None;
                             this.bulk_confirm_task = None;
-                            cx.notify();
-                        })))
-                        .child(crate::ui::action_button_compact("bulk-invert", "Invert", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
-                            for i in this.shown.clone() {
-                                let k = this.key_of(i);
-                                if !this.selected.remove(&k) {
-                                    this.selected.insert(k);
-                                }
-                            }
-                            this.bulk_confirm = None;
-                            this.bulk_confirm_task = None;
-                            cx.notify();
-                        })))
-                        .when(has_sel, |d| {
-                            d.child(crate::ui::action_button_compact("bulk-read", "Mark read", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.bulk_mark(true, cx))))
-                                .child(crate::ui::action_button_compact("bulk-unread", "Mark unread", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.bulk_mark(false, cx))))
-                                .child(crate::ui::action_button_compact("bulk-dl", "Download", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.bulk_download(cx))))
-                                .child({
-                                    let armed = self.bulk_confirm == Some("del-dl");
-                                    crate::ui::confirm_button_compact("bulk-del-dl", "Delete dl", "Confirm del dl?", armed).on_click(cx.listener(|this, _, _, cx| {
-                                        if this.bulk_confirm != Some("del-dl") {
-                                            this.arm_bulk_confirm("del-dl", cx);
-                                            return;
-                                        }
-                                        this.bulk_confirm = None;
-                                        this.bulk_confirm_task = None;
-                                        this.bulk_delete_downloads(cx);
-                                    }))
-                                })
-                                .child({
-                                    let armed = self.bulk_confirm == Some("reset-info");
-                                    crate::ui::confirm_button_compact("bulk-reset-info", "Reset info", "Confirm reset?", armed).on_click(cx.listener(|this, _, _, cx| {
-                                        if this.bulk_confirm != Some("reset-info") {
-                                            this.arm_bulk_confirm("reset-info", cx);
-                                            return;
-                                        }
-                                        this.bulk_confirm = None;
-                                        this.bulk_confirm_task = None;
-                                        this.bulk_reset_info(cx);
-                                    }))
-                                })
-                                .child(crate::ui::action_button_compact("bulk-upd", "Update", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.bulk_update(cx))))
-                                .child(crate::ui::action_button_compact("bulk-mig", "Migrate", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.bulk_migrate(cx))))
-                                .when(n >= 2, |d| {
-                                    let armed = self.bulk_confirm == Some("merge");
-                                    d.child(crate::ui::confirm_button_compact("bulk-merge", "Merge", "Confirm merge?", armed).on_click(cx.listener(|this, _, _, cx| {
-                                        if this.bulk_confirm != Some("merge") {
-                                            this.arm_bulk_confirm("merge", cx);
-                                            return;
-                                        }
-                                        this.bulk_confirm = None;
-                                        this.bulk_confirm_task = None;
-                                        this.bulk_merge(cx);
-                                    })))
-                                })
-                                .when(has_cats, |d| {
-                                    d.child(crate::ui::action_button_compact("bulk-cats", "Categories", if self.bulk_cat_open { crate::ui::ButtonTone::AccentText } else { crate::ui::ButtonTone::Secondary }).on_click(cx.listener(|this, _, _, cx| {
-                                        this.bulk_cat_open = !this.bulk_cat_open;
-                                        cx.notify();
-                                    })))
-                                })
-                                .child({
-                                    let armed = self.bulk_confirm == Some("remove");
-                                    crate::ui::confirm_button_compact("bulk-rm", "Remove", "Confirm remove?", armed).on_click(cx.listener(|this, _, _, cx| {
-                                        if this.bulk_confirm != Some("remove") {
-                                            this.arm_bulk_confirm("remove", cx);
-                                            return;
-                                        }
-                                        this.bulk_confirm = None;
-                                        this.bulk_confirm_task = None;
-                                        this.bulk_remove(cx);
-                                    }))
-                                })
-                        })
-                        .child(crate::ui::action_button_compact("bulk-cancel", "Done", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.clear_bulk(cx))))
-                        .children(cat_menu);
+                            this.bulk_remove(cx);
+                        }))
+                    })
+            })
+            .child(crate::ui::action_button_compact("bulk-more", "More ▾", if self.bulk_more_open { crate::ui::ButtonTone::AccentText } else { crate::ui::ButtonTone::Secondary }).on_click(cx.listener(|this, _, _, cx| {
+                this.bulk_more_open = !this.bulk_more_open;
+                this.bulk_cat_open = false;
+                cx.notify();
+            })))
+            .child(crate::ui::action_button_compact("bulk-cancel", "Done", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.clear_bulk(cx))))
+            .children(cat_menu)
+            .children(more_menu);
         if top_strip {
             return Some(dock.into_any_element());
         }
@@ -439,8 +522,8 @@ impl Library {
             div()
                 .absolute()
                 .bottom(u(22.))
-                .left_0()
-                .right_0()
+                .left(u(16.))
+                .right(u(16.))
                 .flex()
                 .justify_center()
                 .child(dock)

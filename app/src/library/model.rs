@@ -140,6 +140,10 @@ impl Library {
         self.update_menu_open = false;
         self.skipped_open = false;
         self.bulk_cat_open = false;
+        self.bulk_more_open = false;
+        self.tools_open = false;
+        self.confirm_item = None;
+        self.confirm_item_task = None;
         self.ac_matches.clear();
         self.ac_index = 0;
         self.search.update(cx, |i, _| i.clear_on_escape = true);
@@ -181,13 +185,15 @@ impl Library {
             cx.notify();
             return true;
         }
-        if self.sort_open || self.display_open || self.filter_open || self.update_menu_open || self.skipped_open || self.bulk_cat_open {
+        if self.sort_open || self.display_open || self.filter_open || self.update_menu_open || self.skipped_open || self.bulk_cat_open || self.bulk_more_open || self.tools_open {
             self.sort_open = false;
             self.display_open = false;
             self.filter_open = false;
             self.update_menu_open = false;
             self.skipped_open = false;
             self.bulk_cat_open = false;
+            self.bulk_more_open = false;
+            self.tools_open = false;
             cx.notify();
             return true;
         }

@@ -231,8 +231,12 @@ impl Library {
         if !self.dupes_open {
             return None;
         }
-        let groups = self.duplicate_groups(cx);
-        let total_entries: usize = groups.iter().map(|(_, _, v)| v.len()).sum();
+        let all_groups = self.duplicate_groups(cx);
+        let total_groups = all_groups.len();
+        let total_entries: usize = all_groups.iter().map(|(_, _, v)| v.len()).sum();
+        let groups_shown = total_groups.min(self.dupes_limit.max(30));
+        let remaining_groups = total_groups.saturating_sub(groups_shown);
+        let groups = &all_groups[..groups_shown];
         let cat_names: HashMap<i64, String> = {
             let store = self.store.read(cx);
             let hidden = &store.prefs().hidden_categories;
@@ -338,7 +342,14 @@ impl Library {
                                         .items_center()
                                         .gap(u(6.))
                                         .child(div().text_size(u(13.)).font_weight(FontWeight::MEDIUM).text_color(rgb(theme::text())).truncate().child(s.source_name.clone()))
-                                        .when(is_best, |d| d.child(crate::ui::status_pill("Best", crate::ui::StatusTone::Accent)))
+                                        .when(is_best, |d| {
+                                            d.child(
+                                                div()
+                                                    .id(SharedString::from(format!("dupe-best-{gi}-{ei}")))
+                                                    .tooltip(|_, cx| cx.new(|_| crate::Tip("Recommended: prefers installed source, downloads, and more chapters".into())).into())
+                                                    .child(crate::ui::status_pill("Best", crate::ui::StatusTone::Accent)),
+                                            )
+                                        })
                                         .when(!is_installed, |d| d.child(crate::ui::status_pill("Uninstalled", crate::ui::StatusTone::Neutral))),
                                 )
                                 .child(div().text_size(u(12.)).text_color(rgb(theme::muted())).truncate().child(entry_title))
@@ -376,15 +387,36 @@ impl Library {
                             .child(div().flex_1().min_w_0().text_size(u(14.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).truncate().child(group_title))
                             .child(crate::ui::status_pill(reason.clone(), crate::ui::StatusTone::Neutral))
                             .child(crate::ui::badge_count(format!("{} entries", entries.len()), false))
-                            .child(
-                                crate::ui::action_button_compact(SharedString::from(format!("dupe-merge-{gi}")), "Merge & keep", crate::ui::ButtonTone::Primary)
+                            .child({
+                                let key = format!("dupe:{norm_key}");
+                                let norm_arm = key.clone();
+                                let armed = self.confirm_item.as_deref() == Some(key.as_str());
+                                crate::ui::confirm_button_compact(SharedString::from(format!("dupe-merge-{gi}")), "Merge & keep", "Confirm merge?", armed)
                                     .on_click(cx.listener(move |this, _, _, cx| {
+                                        if this.confirm_item.as_deref() != Some(norm_arm.as_str()) {
+                                            this.confirm_item = Some(norm_arm.clone());
+                                            let k_timer = norm_arm.clone();
+                                            this.confirm_item_task = Some(cx.spawn(async move |this, cx| {
+                                                cx.background_executor().timer(crate::ui::CONFIRM_FOR).await;
+                                                let _ = this.update(cx, |this, cx| {
+                                                    if this.confirm_item.as_deref() == Some(k_timer.as_str()) {
+                                                        this.confirm_item = None;
+                                                        this.confirm_item_task = None;
+                                                        cx.notify();
+                                                    }
+                                                });
+                                            }));
+                                            cx.notify();
+                                            return;
+                                        }
+                                        this.confirm_item = None;
+                                        this.confirm_item_task = None;
                                         let count = this.store.update(cx, |s, cx| s.merge_duplicate_group(&keep_for_merge, &all_keys, cx));
                                         this.dupes_note = format!("Merged {count} {} into kept entry for \"{title_for_merge}\". Downloads were untouched.", if count == 1 { "duplicate" } else { "duplicates" });
                                         this.relayout = true;
                                         cx.notify();
-                                    })),
-                            ),
+                                    }))
+                            }),
                     )
                     .children(rows)
                     .into_any_element(),
@@ -413,7 +445,7 @@ impl Library {
                                         .flex_1()
                                         .min_w_0()
                                         .child(crate::ui::modal_header(
-                                            format!("Duplicates · {} groups · {total_entries} entries", groups.len()),
+                                            format!("Duplicates · {total_groups} groups · {total_entries} entries"),
                                             "dupes-close",
                                             cx.listener(|this, _, _, cx| {
                                                 this.dupes_open = false;
@@ -486,7 +518,26 @@ impl Library {
                                         Some(close_btn.into_any_element()),
                                     ))
                                 })
-                                .children(cards),
+                                .children(cards)
+                                .when(remaining_groups > 0, |d| {
+                                    d.child(
+                                        div()
+                                            .pt(u(4.))
+                                            .flex()
+                                            .justify_center()
+                                            .child(
+                                                crate::ui::action_button_compact(
+                                                    "dupes-show-more",
+                                                    format!("Show more ({remaining_groups} remaining)"),
+                                                    crate::ui::ButtonTone::Secondary,
+                                                )
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.dupes_limit = this.dupes_limit.saturating_add(30);
+                                                    cx.notify();
+                                                })),
+                                            ),
+                                    )
+                                }),
                                 )
                                 .child(crate::scrollbar("library-dupes", self.dupes_scroll.clone())),
                         )

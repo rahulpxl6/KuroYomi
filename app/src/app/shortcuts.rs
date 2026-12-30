@@ -16,10 +16,16 @@ impl Root {
         }
         let cmd = |k: &str| ui::shortcut_label(&[ui::ShortcutMod::CmdOrCtrl], k);
         let cmd_shift = |k: &str| ui::shortcut_label(&[ui::ShortcutMod::CmdOrCtrl, ui::ShortcutMod::Shift], k);
-        let rows: Vec<(&str, String)> = vec![
-            ("Library / Updates / History", format!("{} / 2 / 3", cmd("1"))),
-            ("Offline / Browse / Downloads", format!("{} / 5 / 6", cmd("4"))),
-            ("Extensions / Statistics / Feed", format!("{} / 8 / 9", cmd("7"))),
+        let nav_rows: Vec<(&str, String)> = vec![
+            ("Library", cmd("1")),
+            ("Updates", cmd("2")),
+            ("History", cmd("3")),
+            ("Offline", cmd("4")),
+            ("Browse", cmd("5")),
+            ("Downloads", cmd("6")),
+            ("Extensions", cmd("7")),
+            ("Statistics", cmd("8")),
+            ("Feed", cmd("9")),
             ("Global Search", cmd_shift("F")),
             ("Command palette", cmd("K")),
             ("Settings", cmd(",")),
@@ -27,16 +33,31 @@ impl Root {
             ("Zoom in / out / reset", format!("{} / - / 0", cmd("+"))),
             ("Keyboard shortcuts", cmd("/")),
             ("Close overlay / panel / reader", "Esc".into()),
-            ("Reader: next / previous page", "← / → · Space".into()),
-            ("Reader: scroll (vertical)", "↑ / ↓ · W / S · Space".into()),
-            ("Reader: home / end", "Home / End".into()),
-            ("Reader: toggle vertical / paged", "V".into()),
-            ("Reader: double page / offset", "D / O".into()),
-            ("Reader: gap / auto-scroll", "G / A".into()),
-            ("Reader: bookmark / browser", "M / B".into()),
-            ("Reader: zoom in / out / reset", "+ / - / 0".into()),
-            ("Reader: fullscreen / HUD", "F / F11 · H".into()),
         ];
+        let reader_rows: Vec<(&str, String)> = vec![
+            ("Next / previous page", "← / → · Space".into()),
+            ("Single page step (paged)", "Shift + ← / →".into()),
+            ("Scroll (vertical)", "↑ / ↓ · W / S · Space".into()),
+            ("First / last page", "Home / End".into()),
+            ("Toggle vertical / paged", "V".into()),
+            ("Double page / offset", "D / O".into()),
+            ("Guided panels (paged)", "P".into()),
+            ("OCR text capture", "T".into()),
+            ("Gap / auto-scroll", "G / A".into()),
+            ("Bookmark / open in browser", "M / B".into()),
+            ("Zoom in / out / reset", "+ / - / 0".into()),
+            ("Fullscreen / HUD / keys help", "F / F11 · H · ?".into()),
+        ];
+        let render_row = |(label, key): (&'static str, String)| {
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(u(12.))
+                .text_size(u(12.5))
+                .child(div().min_w_0().truncate().text_color(rgb(theme::body())).child(label))
+                .child(ui::kbd(key))
+        };
         Some(
             ui::modal_backdrop("shortcuts-modal")
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -75,16 +96,10 @@ impl Root {
                                         .flex()
                                         .flex_col()
                                         .gap(u(7.))
-                                        .children(rows.into_iter().map(|(label, key)| {
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .justify_between()
-                                                .gap(u(12.))
-                                                .text_size(u(12.5))
-                                                .child(div().min_w_0().truncate().text_color(rgb(theme::body())).child(label))
-                                                .child(ui::kbd(key))
-                                        })),
+                                        .child(ui::section_label("NAVIGATION", None))
+                                        .children(nav_rows.into_iter().map(render_row))
+                                        .child(div().pt(u(8.)).child(ui::section_label("READER", None)))
+                                        .children(reader_rows.into_iter().map(render_row)),
                                 )
                                 .child(crate::scrollbar("shortcuts-list", self.shortcuts_scroll.clone())),
                         ),

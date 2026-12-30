@@ -214,8 +214,8 @@ pub(crate) fn remove_history_button(
         .cursor_pointer()
         // Over a cover it needs its own backing to show on bright art
         .when(overlay, |d| d.absolute().top(u(6.)).right(u(6.)).size(u(26.)).rounded(u(design::resolved().radii.pill)).bg(theme::with_alpha(theme::bg(), 0xC8)).hover(|s| s.bg(rgb(theme::bg()))))
-        .invisible()
-        .group_hover(group, |s| s.visible())
+        .opacity(if overlay { 0.0 } else { 0.35 })
+        .group_hover(group, |s| s.opacity(1.0))
         .tooltip(|_, cx| cx.new(|_| Tip("Remove from history".into())).into())
         .child(
             gpui::svg()

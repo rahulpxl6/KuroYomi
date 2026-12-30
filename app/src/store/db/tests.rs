@@ -86,6 +86,7 @@ use std::collections::BTreeMap;
                 shift_pages: true,
                 page_gap: 16,
                 sidebar_collapsed: true,
+                panel_width: Some(480.),
                 auto_download: true,
                 auto_by_category: true,
                 auto_categories: vec![2],
@@ -569,6 +570,7 @@ use std::collections::BTreeMap;
         expected.prefs.app_icon_shape.clear();
         expected.prefs.app_icon_glyph.clear();
         expected.prefs.app_icon_fixed_accent = false;
+        expected.prefs.panel_width = None;
         Arc::make_mut(&mut expected.series[0]).reader = None;
         expected.categories[0].modified = 0;
         (expected.prefs.migrate_skip_chapters, expected.prefs.migrate_skip_categories, expected.prefs.migrate_delete_downloads) = (false, false, false);

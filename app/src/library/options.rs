@@ -27,6 +27,12 @@ impl Filters {
         if f == Filter::All { i8::from(self == Self::default()) } else { self.0[f as usize] }
     }
 
+    pub(super) fn clear_one(&mut self, f: Filter) {
+        if f != Filter::All {
+            self.0[f as usize] = 0;
+        }
+    }
+
     pub(super) fn cycle(&mut self, f: Filter) -> String {
         if f == Filter::All {
             *self = Self::default();
@@ -190,6 +196,9 @@ impl Library {
         self.tracker_statuses.clear();
         self.dynamic_cat = None;
         self.show_dupes = false;
+        if self.store.read(cx).prefs().library_options.separate_views {
+            self.view_id = None;
+        }
         self.query.clear();
         self.ac_matches.clear();
         self.ac_index = 0;

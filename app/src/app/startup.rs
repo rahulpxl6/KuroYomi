@@ -440,6 +440,7 @@ impl Root {
         }
         library.update(cx, |l, cx| l.set_locked(start_locked, cx));
         let hello_auto = start_locked && store.read(cx).prefs().app_lock_hello;
+        let saved_panel_width = store.read(cx).prefs().panel_width;
         let mut root = Root {
             cache,
             store,
@@ -475,7 +476,7 @@ impl Root {
             closing: None,
             panel_moves: 0,
             panel_expanded: false,
-            panel_width: None,
+            panel_width: saved_panel_width,
             panel_drag: None,
             sidebar_moves: 0,
             pin_menu: None,

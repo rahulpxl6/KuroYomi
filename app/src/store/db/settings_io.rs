@@ -75,6 +75,7 @@ pub(super) fn settings_inner(d: &Data, encrypt: bool, preserved: Option<&HashMap
             ("shift_pages", flag(p.shift_pages)),
             ("page_gap", int(p.page_gap as i64)),
             ("sidebar_collapsed", flag(p.sidebar_collapsed)),
+            ("panel_width", opt(p.panel_width.filter(|w| w.is_finite() && *w > 0.).map(|w| w.round() as u32))),
             ("auto_download", flag(p.auto_download)),
             ("auto_by_category", flag(p.auto_by_category)),
             ("auto_categories", json_pref("json:auto_categories", serde_json::to_string(&p.auto_categories).expect("serializable categories"), "[]")),
@@ -370,6 +371,12 @@ pub(super) fn apply_settings(
     p.shift_pages = on("shift_pages", p.shift_pages);
     p.page_gap = num("page_gap", p.page_gap as i64).max(0) as u32;
     p.sidebar_collapsed = on("sidebar_collapsed", p.sidebar_collapsed);
+    p.panel_width = match scalars.get("panel_width") {
+        Some(Sql::Integer(v)) => u32::try_from(*v).ok().filter(|&w| w > 0).map(|w| w as f32),
+        Some(Sql::Real(v)) => (v.is_finite() && *v > 0.).then_some(*v as f32),
+        Some(Sql::Null) => None,
+        _ => p.panel_width,
+    };
     p.auto_download = on("auto_download", p.auto_download);
     p.auto_by_category = on("auto_by_category", p.auto_by_category);
     p.auto_categories = parse_json_pref(&scalars, "auto_categories", preserved);

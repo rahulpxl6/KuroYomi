@@ -375,16 +375,21 @@ impl Root {
                         } else {
                             d_drag.sidebar_width_wide
                         };
-                        let max_w = (vp_w - sidebar_w).max(360.);
+                        let max_w = (vp_w - sidebar_w - 320.).max(360.);
                         this.panel_width = Some((start_w + dx).clamp(360., max_w));
                         cx.notify();
                     } else {
+                        let next_w = this.panel_width;
                         this.panel_drag = None;
+                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.panel_width = next_w));
                     }
                 }
             }))
-            .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, _, _, _| {
-                this.panel_drag = None;
+            .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| {
+                if this.panel_drag.take().is_some() {
+                    let next_w = this.panel_width;
+                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.panel_width = next_w));
+                }
             }))
             .on_scroll(cx.listener(|this, _, _, _| this.touch_activity()));
         if let Some((reader, _)) = &self.reader {
@@ -452,7 +457,8 @@ impl Root {
         } else {
             d_spec.sidebar_width_wide
         };
-        let full_panel_w = (vp_w - sidebar_w).max(320.);
+        let full_panel_w = (vp_w - sidebar_w).max(360.);
+        let max_resizable_w = (vp_w - sidebar_w - 320.).max(360.);
         let is_expanded = d_spec.series_panel_always_expanded
             || (self.panel_expanded && d_spec.series_panel_supports_expand);
         let target_w = if is_expanded {
@@ -463,7 +469,7 @@ impl Root {
             } else {
                 d_spec.series_panel_base_width
             };
-            base_w.min(full_panel_w).max(320.)
+            base_w.min(max_resizable_w).max(360.)
         };
         let panel = view.map(|view| {
             let (from, to) = if open { (0., target_w) } else { (target_w, 0.) };
@@ -471,18 +477,32 @@ impl Root {
             let resize_handle = can_resize.then(|| {
                 div()
                     .id("panel-resize-handle")
+                    .group("panel-resize-g")
                     .absolute()
                     .top_0()
                     .bottom_0()
                     .left_0()
-                    .w(u(6.))
+                    .w(u(8.))
                     .cursor(gpui::CursorStyle::ResizeLeftRight)
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .hover(|s| s.bg(theme::wash_rgba(theme::accent())))
+                    .child(
+                        div()
+                            .w(px(2.))
+                            .h(u(36.))
+                            .rounded(u(d_spec.radii.pill))
+                            .bg(rgb(theme::line()))
+                            .group_hover("panel-resize-g", |s| s.bg(rgb(theme::accent()))),
+                    )
+                    .tooltip(|_, cx| cx.new(|_| Tip("Drag to resize · Double-click to reset".into())).into())
                     .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                         cx.stop_propagation();
                         if ev.click_count == 2 {
                             this.panel_width = None;
                             this.panel_drag = None;
+                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.panel_width = None));
                             cx.notify();
                         } else {
                             this.panel_drag = Some((f32::from(ev.position.x), target_w));

@@ -343,7 +343,7 @@ impl Root {
                 let title = store.display_title(&s.source, s.url(), s.title()).to_string();
                 let subtitle = series_subtitle(latest_chapter_label(s), &s.source_name);
                 let hint = if variant == design::Variant::Current {
-                    "Open".into()
+                    String::new()
                 } else {
                     match s.unread() {
                         0 if show_sub => String::new(),
@@ -441,7 +441,8 @@ impl Root {
         if should_include_themes(&q) {
             for t in theme::THEMES {
                 let label = format!("Switch theme: {}", t.name);
-                if hit(&label) || hit("theme") {
+                let tone_hit = (t.is_light && hit("light")) || (!t.is_light && hit("dark"));
+                if hit(&label) || hit("theme") || tone_hit {
                     out.push(Entry {
                         group: "THEMES",
                         label,
@@ -459,7 +460,7 @@ impl Root {
                 group: "SEARCH",
                 label: format!("Search every source for “{query}”"),
                 subtitle: None,
-                hint: if variant == design::Variant::Current { "Open".into() } else { crate::ui::shortcut_enter().into() },
+                hint: String::new(),
                 cover: None,
                 go: Go::SearchAll(query.clone()),
             });
@@ -853,6 +854,8 @@ impl Root {
                         return;
                     }
                     let plain = !mods.control && !mods.alt && !mods.platform && !mods.shift;
+                    let ctrl_only = mods.control && !mods.alt && !mods.platform && !mods.shift;
+                    let empty_input = p.input.read(cx).text.is_empty();
                     let nav = match ev.keystroke.key.as_str() {
                         "escape" if plain => {
                             this.close_palette(window, cx);
@@ -861,8 +864,8 @@ impl Root {
                         }
                         "down" if plain => PaletteNav::Down,
                         "up" if plain => PaletteNav::Up,
-                        "home" if plain => PaletteNav::Home,
-                        "end" if plain => PaletteNav::End,
+                        "home" if (plain && empty_input) || ctrl_only => PaletteNav::Home,
+                        "end" if (plain && empty_input) || ctrl_only => PaletteNav::End,
                         "pageup" if plain => PaletteNav::PageUp,
                         "pagedown" if plain => PaletteNav::PageDown,
                         _ => return,
@@ -914,6 +917,18 @@ impl Root {
                                             .tooltip(|_, cx| cx.new(|_| crate::Tip("Close (Esc)".into())).into())
                                             .on_click(cx.listener(|this, _, window, cx| this.close_palette(window, cx)))
                                             .child(crate::ui::kbd("Esc")),
+                                    )
+                                })
+                                .when(variant == design::Variant::Current, |d| {
+                                    d.child(
+                                        crate::ui::icon_button_compact(
+                                            "palette-close-cur",
+                                            "icons/close.svg",
+                                            crate::ui::ButtonTone::Ghost,
+                                            crate::ui::ControlState::Normal,
+                                        )
+                                        .tooltip(|_, cx| cx.new(|_| crate::Tip("Close (Esc)".into())).into())
+                                        .on_click(cx.listener(|this, _, window, cx| this.close_palette(window, cx))),
                                     )
                                 }),
                         )

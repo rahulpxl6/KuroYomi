@@ -161,6 +161,8 @@ pub struct Prefs {
     #[serde(default)]
     pub sidebar_collapsed: bool,
     #[serde(default)]
+    pub panel_width: Option<f32>,
+    #[serde(default)]
     pub auto_download: bool,
     /// Restrict automatic new-chapter downloads to `auto_categories`.
     #[serde(default)]

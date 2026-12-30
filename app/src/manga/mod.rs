@@ -75,6 +75,9 @@ pub struct MangaView {
     hero_more_closed: Option<std::time::Instant>,
     ch_sort_menu: bool,
     ch_sort_closed: Option<std::time::Instant>,
+    ch_opts_open: bool,
+    ch_opts_closed: Option<std::time::Instant>,
+    local_sort: Option<(u8, bool)>,
     search: Entity<TextInput>,
     list: ListState,
     /// The list caches row heights, so re-measure after a zoom change.
@@ -106,6 +109,8 @@ pub struct MangaView {
     row_menu: Option<(String, gpui::Point<gpui::Pixels>)>,
     /// The trackers drawer, over the panel while open.
     tracking: Option<Entity<crate::tracking::Tracking>>,
+    tracking_sub: Option<Subscription>,
+    colliding_urls: Option<std::collections::HashSet<String>>,
     /// Bumped when the store, downloads, chapters, scanlator filter or search change. The chapter rows are only
     /// rebuilt then, since that copies every chapter.
     data_gen: u64,
@@ -396,6 +401,9 @@ impl MangaView {
             hero_more_closed: None,
             ch_sort_menu: false,
             ch_sort_closed: None,
+            ch_opts_open: false,
+            ch_opts_closed: None,
+            local_sort: None,
             search,
             zoom_seen: 0.,
             list: ListState::new(0, ListAlignment::Top, u(800.)),
@@ -416,6 +424,8 @@ impl MangaView {
             downloads_gen_seen,
             row_card_seen,
             tracking: None,
+            tracking_sub: None,
+            colliding_urls: None,
             status: status.into(),
             data_gen: 0,
             built: None,
@@ -549,7 +559,9 @@ impl Render for MangaView {
                     ChapterFilter::Downloaded => self.is_downloaded(i),
                 })
                 .collect();
-            let (sort_mode, asc, _) = {
+            let (sort_mode, asc, _) = if let Some((lm, la)) = self.local_sort {
+                (lm, la, true)
+            } else {
                 let p = self.store.read(cx).prefs();
                 p.library_options.effective_chapter_sort(p.library_options.chapter_sort, p.chapters_oldest_first, &self.source.id, self.url())
             };
@@ -575,6 +587,8 @@ impl Render for MangaView {
                 self.rows.reverse();
             }
             self.built = Some(self.data_gen);
+            self.colliding_urls = crate::store::colliding_chapter_urls(&self.source.id, &self.chapters)
+                .map(|set| set.into_iter().map(str::to_owned).collect());
         }
         let mut items = vec![Item::Hero, Item::Bar, Item::Header];
         if self.rows.is_empty() {
@@ -590,7 +604,7 @@ impl Render for MangaView {
             // A guess for rows not drawn yet, so the scrollbar knows how long the list is
             self.list = self.list.clone().with_uniform_item_height(u(56.));
         }
-        self.list.remeasure_items(0..3.min(items.len()));
+        self.list.remeasure();
         self.items = items;
         let this = cx.entity();
         let menu = self.row_menu(cx);
@@ -688,9 +702,9 @@ impl Render for MangaView {
                                         .flex()
                                         .items_center()
                                         .gap(u(6.))
-                                        .child(div().flex_1().child(self.ov_year.clone()))
-                                        .child(div().flex_1().child(self.ov_month.clone()))
-                                        .child(div().flex_1().child(self.ov_day.clone()))
+                                        .child(div().flex_1().min_w_0().child(self.ov_year.clone()))
+                                        .child(div().flex_1().min_w_0().child(self.ov_month.clone()))
+                                        .child(div().flex_1().min_w_0().child(self.ov_day.clone()))
                                         .child(crate::ui::action_button_compact("ov-comicinfo-save", "Save XML", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                                             this.save_local_comic_info(cx);
                                         }))),
@@ -788,6 +802,7 @@ impl Render for MangaView {
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.merge_open = false;
                     this.merge_confirm = None;
+                    this.merge_confirm_task = None;
                     cx.notify();
                 }))
                 .child(
@@ -800,6 +815,7 @@ impl Render for MangaView {
                             cx.listener(|this, _, _, cx| {
                                 this.merge_open = false;
                                 this.merge_confirm = None;
+                                this.merge_confirm_task = None;
                                 cx.notify();
                             }),
                         ))
@@ -823,6 +839,17 @@ impl Render for MangaView {
                                         .flex()
                                         .flex_col()
                                         .gap(u(4.))
+                                        .when(candidates.is_empty(), |d| {
+                                            d.child(
+                                                div()
+                                                    .py(u(20.))
+                                                    .flex()
+                                                    .justify_center()
+                                                    .text_size(u(12.5))
+                                                    .text_color(rgb(theme::muted()))
+                                                    .child("No matching library series to merge."),
+                                            )
+                                        })
                                         .children(candidates.into_iter().take(60).enumerate().map(|(ci, (is_match, src, url, ttl, src_name, ch_n))| {
                                         let key = (src.clone(), url.clone());
                                         let armed = self.merge_confirm.as_ref() == Some(&key);
@@ -854,7 +881,7 @@ impl Render for MangaView {
                                                     .flex_1()
                                                     .min_w_0()
                                                     .child(div().text_size(u(13.)).font_weight(FontWeight::MEDIUM).truncate().child(ttl))
-                                                    .child(mono(div()).text_size(u(11.)).text_color(rgb(theme::faint())).child(format!("{src_name} · {ch_n} ch"))),
+                                                    .child(mono(div()).truncate().text_size(u(11.)).text_color(rgb(theme::faint())).child(format!("{src_name} · {ch_n} ch"))),
                                             )
                                             .when(is_match && !armed, |d| d.child(crate::ui::status_pill("Match", crate::ui::StatusTone::Accent)))
                                             .when(armed, |d| d.child(crate::ui::status_pill("Click to merge", crate::ui::StatusTone::Accent)))

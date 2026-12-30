@@ -408,16 +408,20 @@ impl Library {
         })
         .detach();
     }
+    pub(super) fn open_calendar(&mut self, cx: &mut Context<Self>) {
+        self.skipped_open = false;
+        self.update_menu_open = false;
+        self.errors.open = false;
+        self.panels.calendar = true;
+        self.panels.month = month_start(crate::time::local_day(now_ms()));
+        self.panels.day = None;
+        self.predict_releases(cx);
+        cx.notify();
+    }
+
     pub(super) fn upcoming(&self, cx: &mut Context<Self>) -> AnyElement {
         crate::ui::action_button("upcoming", "Upcoming", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
-            this.skipped_open = false;
-            this.update_menu_open = false;
-            this.errors.open = false;
-            this.panels.calendar = true;
-            this.panels.month = month_start(crate::time::local_day(now_ms()));
-            this.panels.day = None;
-            this.predict_releases(cx);
-            cx.notify();
+            this.open_calendar(cx);
         })).into_any_element()
     }
 
@@ -535,10 +539,19 @@ impl Library {
                             .flex_col()
                             .gap(u(4.))
                             .children(self.panels.batch_results.iter().enumerate().map(|(i, line)| {
+                                let tone_color = if line.starts_with('✓') {
+                                    theme::success()
+                                } else if line.starts_with("Failed") || line.starts_with('✗') {
+                                    theme::danger_text()
+                                } else if line.starts_with('?') {
+                                    theme::warning()
+                                } else {
+                                    theme::body()
+                                };
                                 div()
                                     .id(("batch-res", i))
                                     .text_size(u(12.))
-                                    .text_color(rgb(theme::body()))
+                                    .text_color(rgb(tone_color))
                                     .child(line.clone())
                             })),
                     )

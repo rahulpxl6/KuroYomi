@@ -7,7 +7,7 @@ impl MangaView {
     fn tracker_links(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let tracks = self.store.read(cx).get(&self.source.id, self.url()).map(|s| s.tracks.clone()).unwrap_or_default();
         let title = self.display_title(cx);
-        div().w_full().flex().justify_center().gap(u(18.)).children(crate::track::TRACKERS.map(|tracker| {
+        div().w_full().flex().flex_wrap().justify_center().gap(u(10.)).children(crate::track::TRACKERS.map(|tracker| {
             // Synced entries can come from elsewhere, so only web addresses are opened
             let entry = tracks
                 .iter()
@@ -18,12 +18,12 @@ impl MangaView {
             let tip = format!("{} {}", if linked { "Open on" } else { "Search" }, crate::track::name(tracker));
             let (plain, colour) = crate::track::icons(tracker);
             let fill = self.link_fills.get(&tracker).copied();
-            let layer = div().absolute().top_0().left_0().size_full();
+            let layer = div().absolute().inset_0().flex().items_center().justify_center();
             let colour = match fill {
                 None => layer.into_any_element(),
-                Some(f) if f.since.elapsed() >= FILL => layer.when(f.over, |d| d.child(ink(colour, 1.))).into_any_element(),
+                Some(f) if f.since.elapsed() >= FILL => layer.when(f.over, |d| d.child(div().relative().size(u(20.)).child(ink(colour, 1.)))).into_any_element(),
                 Some(f) => layer
-                    .with_animation(("tracker-fill", tracker as usize * 100_000 + f.moves), gpui::Animation::new(FILL).with_easing(gpui::ease_in_out), move |d, t| d.child(ink(colour, f.from + (f.target() - f.from) * t)))
+                    .with_animation(("tracker-fill", tracker as usize * 100_000 + f.moves), gpui::Animation::new(FILL).with_easing(gpui::ease_in_out), move |d, t| d.child(div().relative().size(u(20.)).child(ink(colour, f.from + (f.target() - f.from) * t))))
                     .into_any_element(),
             };
             let r_tr = crate::design::resolved();
@@ -48,9 +48,9 @@ impl MangaView {
                 .justify_center()
                 .cursor_pointer()
                 .child(if plain.ends_with(".svg") {
-                    gpui::svg().path(plain).size(u(22.)).text_color(rgb(theme::body())).into_any_element()
+                    gpui::svg().path(plain).size(u(20.)).text_color(rgb(theme::body())).into_any_element()
                 } else {
-                    img(plain).size(u(28.)).rounded(u(r_tr.radii.ctrl)).into_any_element()
+                    img(plain).size(u(20.)).rounded(u(r_tr.radii.ctrl)).into_any_element()
                 })
                 .child(colour)
                 .when(linked, |d| d.child(div().absolute().bottom(u(-3.)).right(u(-3.)).size(u(10.)).rounded(u(r_tr.radii.pill)).border_2().border_color(rgb(theme::panel_bg())).bg(rgb(self.accent_color(cx)))))
@@ -209,9 +209,8 @@ impl MangaView {
             Some(6) => Some(("Hiatus", crate::ui::StatusTone::Warn)),
             _ => None,
         };
-        let status = status_info.map(|(s, _)| s).unwrap_or("");
         let updating = self.updating;
-        let kicker = [self.source.name.as_str(), status, &self.status].iter().filter(|s| !s.is_empty()).map(|s| s.to_uppercase()).collect::<Vec<_>>().join(" · ");
+        let kicker = self.source.name.to_uppercase();
         let ov_author = (!ov.author.trim().is_empty()).then(|| ov.author.trim().to_string());
         let ov_artist = (!ov.artist.trim().is_empty()).then(|| ov.artist.trim().to_string());
         let people_author = ov_author.or_else(|| self.text("author").map(|s| s.to_string())).filter(|s| !s.is_empty());
@@ -353,14 +352,27 @@ impl MangaView {
                 for (mi, m) in merged_sources.iter().enumerate() {
                     let (ps, pu) = (self.source.id.clone(), self.url().to_string());
                     let (ss, su) = (m.source.clone(), m.url.clone());
+                    let confirm_key: &'static str = match mi {
+                        0 => "unmerge-0",
+                        1 => "unmerge-1",
+                        2 => "unmerge-2",
+                        _ => "unmerge-n",
+                    };
+                    let armed = self.confirm_action == Some(confirm_key);
                     panel = panel.child(
                         menu_item(
                             SharedString::from(format!("unmerge-{mi}")),
                             "icons/close.svg",
-                            format!("Unmerge {}", m.source_name),
-                            false,
+                            if armed { format!("Confirm unmerge {}?", m.source_name) } else { format!("Unmerge {}", m.source_name) },
+                            armed,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.confirm_action != Some(confirm_key) {
+                                this.arm_confirm(confirm_key, cx);
+                                return;
+                            }
+                            this.confirm_action = None;
+                            this.confirm_task = None;
                             this.hero_more_open = false;
                             this.store.update(cx, |s, cx| {
                                 s.unmerge_source(&ps, &pu, &ss, &su, cx);
@@ -399,7 +411,7 @@ impl MangaView {
             .children(backdrop.map(|image| {
                 let fade = gpui::linear_gradient(
                     180.,
-                    gpui::linear_color_stop(theme::with_alpha(theme::panel_bg(), 0xD6), 0.),
+                    gpui::linear_color_stop(theme::with_alpha(theme::panel_bg(), 0xB8), 0.),
                     gpui::linear_color_stop(rgb(theme::panel_bg()), 1.),
                 );
                 div()
@@ -685,6 +697,7 @@ impl MangaView {
                                             .id("continue")
                                             .flex_1()
                                             .min_w_0()
+                                            .max_w(u(280.))
                                             .h(u(36.))
                                             .px(u(12.))
                                             .rounded(u(crate::design::resolved().hero_cta_radius))
@@ -702,21 +715,26 @@ impl MangaView {
                                             .on_click(cx.listener(move |this, _, _, cx| this.read(index, page, cx))),
                                     )
                                 }
-                                None if has_chapters => d.child(
-                                    pill("first", "Start reading", true)
-                                        .flex_1()
-                                        .min_w_0()
-                                        .justify_center()
-                                        .h(u(36.))
-                                        .px(u(12.))
-                                        .text_size(u(12.5))
-                                        .bg(rgb(accent))
-                                        .text_color(rgb(theme::on(accent)))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            let last = this.visible.len() - 1;
-                                            this.read(last, 0, cx)
-                                        })),
-                                ),
+                                None if has_chapters => {
+                                    let all_read = !self.read.is_empty() && self.read.iter().all(|&r| r);
+                                    let oldest_first = self.visible_is_oldest_first();
+                                    d.child(
+                                        pill("first", if all_read { "Read again" } else { "Start reading" }, true)
+                                            .flex_1()
+                                            .min_w_0()
+                                            .max_w(u(280.))
+                                            .justify_center()
+                                            .h(u(36.))
+                                            .px(u(12.))
+                                            .text_size(u(12.5))
+                                            .bg(rgb(accent))
+                                            .text_color(rgb(theme::on(accent)))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let first_ix = if oldest_first { 0 } else { this.visible.len() - 1 };
+                                                this.read(first_ix, 0, cx)
+                                            })),
+                                    )
+                                }
                                 None => d,
                             }))
                             .when_some(hero_dl_btn, |d, btn| d.child(btn))
@@ -762,7 +780,7 @@ impl MangaView {
                                             .cursor_pointer()
                                             .hover(|s| s.bg(rgb(theme::hover())))
                                             .child(gpui::svg().path("icons/more.svg").size(u(15.)).text_color(rgb(theme::text())))
-                                            .tooltip(|_, cx| cx.new(|_| crate::Tip("More actions".into())).into())
+                                            .when(!more_open, |d| d.tooltip(|_, cx| cx.new(|_| crate::Tip("More actions".into())).into()))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 let just_closed = this.hero_more_closed.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(300));
                                                 let next = !this.hero_more_open && !just_closed;
@@ -774,7 +792,15 @@ impl MangaView {
                                     .when_some(hero_more_menu, |d, m| d.child(below_button(m, 40., 3))),
                             ),
                     )
-                    .when(in_library || self.interval.is_some(), |d| {
+                    .when(!self.status.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .text_size(u(12.))
+                                .text_color(rgb(if self.failed { theme::danger_text() } else { theme::muted() }))
+                                .child(self.status.clone()),
+                        )
+                    })
+                    .when(in_library || self.interval.is_some() || self.copied_share, |d| {
                         d.child(
                             div()
                                 .flex()
@@ -1016,9 +1042,13 @@ impl MangaView {
                 } else {
                     self.manga["description"].as_str()
                 };
-                // Judged by length, since the real height isn't known until it's drawn
-                let long = raw_desc.is_some_and(|t| t.chars().count() > DESC_FOLD_CHARS || t.lines().count() > 4);
                 let (open, moves, full) = (self.desc_open, self.desc_moves, self.desc_full.get());
+                // Prefer measured height once available so expanded panels don't show a useless toggle.
+                let long = if full > 0. {
+                    full > DESC_FOLD_H + 2.
+                } else {
+                    raw_desc.is_some_and(|t| t.chars().count() > DESC_FOLD_CHARS || t.lines().count() > 4)
+                };
                 let text = div()
                     .relative()
                     .flex_none()
@@ -1069,8 +1099,9 @@ impl MangaView {
                     .id("desc-more")
                     .pt(u(4.))
                     .flex()
-                    .flex_col()
+                    .flex_row()
                     .items_center()
+                    .gap(u(4.))
                     .cursor_pointer()
                     .text_color(rgb(theme::muted()))
                     .hover(|s| s.text_color(rgb(theme::text())))
