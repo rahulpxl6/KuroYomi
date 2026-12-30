@@ -417,6 +417,20 @@ impl History {
         }
     }
 
+    fn format_when_short(&self, ms: i64, now: i64, cx: &gpui::App) -> String {
+        let p = self.store.read(cx).prefs();
+        if p.relative_timestamps {
+            let diff = now.saturating_sub(ms);
+            if (0..7 * 86_400_000).contains(&diff) {
+                ago(ms, now)
+            } else {
+                crate::time::format_date(ms, false, &p.date_format)
+            }
+        } else {
+            crate::time::format_date(ms, false, &p.date_format)
+        }
+    }
+
     fn format_when(&self, ms: i64, now: i64, cx: &gpui::App) -> String {
         let p = self.store.read(cx).prefs();
         if p.relative_timestamps {
@@ -536,6 +550,13 @@ impl History {
             format!("p.{} · {}", p.page + 1, self.format_when(p.at, now, cx))
         };
         let meta_tip = meta_text.clone();
+        let short_when = self.format_when_short(p.at, now, cx);
+        let scrim_meta = if p.pages > 0 {
+            format_when_cell(p.page, p.pages, &short_when)
+        } else {
+            format!("p.{} · {short_when}", p.page + 1)
+        };
+        let scrim_tip = meta_tip.clone();
         let scrim_el = scrim.then(|| {
             let grad_top = gpui::linear_gradient(
                 180.,
@@ -578,12 +599,14 @@ impl History {
                 )
                 .child(
                     div()
+                        .id(("history-scrim-meta", i))
                         .w_full()
                         .truncate()
                         .font_family(crate::fonts::mono())
                         .text_size(u(10.))
                         .text_color(gpui::rgba(0xFAF7F2CC))
-                        .child(meta_text.clone()),
+                        .tooltip(move |_, cx| cx.new(|_| crate::Tip(scrim_tip.clone().into())).into())
+                        .child(scrim_meta.clone()),
                 )
         });
         let title_tip_below = disp_title.clone();

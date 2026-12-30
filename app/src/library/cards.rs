@@ -197,7 +197,7 @@ impl Library {
                                     .font_family(crate::fonts::mono())
                                     .text_size(u(12.))
                                     .text_color(rgb(theme::muted()))
-                                    .child(div().min_w_0().flex_1().truncate().child(p.chapter_name.clone()))
+                                    .child(div().min_w_0().truncate().child(p.chapter_name.clone()))
                                     .child(div().min_w_0().truncate().child(sub_right)),
                             )
                             .child(div().flex_1())

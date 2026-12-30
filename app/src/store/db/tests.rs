@@ -1028,14 +1028,32 @@ use std::collections::BTreeMap;
         let pre_marks: i64 = pre_conn.query_row("SELECT count(*) FROM marks", [], |r| r.get(0)).unwrap();
         let pre_cats: i64 = pre_conn.query_row("SELECT count(*) FROM categories", [], |r| r.get(0)).unwrap();
         let pre_sc_k0: i64 = pre_conn.query_row("SELECT count(*) FROM series_categories WHERE kind = 0", [], |r| r.get(0)).unwrap();
-        let pre_sc_k12: i64 = pre_conn.query_row("SELECT count(*) FROM series_categories WHERE kind != 0", [], |r| r.get(0)).unwrap();
-        let pre_ch_total: usize = pre_conn
-            .prepare("SELECT list FROM chapters")
+        let has_sent_table: bool = pre_conn
+            .query_row("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='sent_categories'", [], |r| r.get::<_, i64>(0))
             .unwrap()
-            .query_map([], |r| r.get::<_, String>(0))
+            > 0;
+        let pre_sc_k12: i64 = if has_sent_table {
+            pre_conn.query_row("SELECT count(*) FROM sent_categories", [], |r| r.get(0)).unwrap()
+        } else {
+            pre_conn.query_row("SELECT count(*) FROM series_categories WHERE kind != 0", [], |r| r.get(0)).unwrap()
+        };
+        let has_legacy_list: bool = pre_conn
+            .prepare("PRAGMA table_info(chapters)")
             .unwrap()
-            .map(|s| serde_json::from_str::<Vec<Value>>(&s.unwrap()).unwrap().len())
-            .sum();
+            .query_map([], |r| r.get::<_, String>(1))
+            .unwrap()
+            .any(|name| name.unwrap_or_default() == "list");
+        let pre_ch_total: usize = if has_legacy_list {
+            pre_conn
+                .prepare("SELECT list FROM chapters")
+                .unwrap()
+                .query_map([], |r| r.get::<_, String>(0))
+                .unwrap()
+                .map(|s| serde_json::from_str::<Vec<Value>>(&s.unwrap()).unwrap().len())
+                .sum()
+        } else {
+            pre_conn.query_row("SELECT count(*) FROM chapters", [], |r| r.get::<_, i64>(0)).unwrap() as usize
+        };
         drop(pre_conn);
 
         let t_mig = Instant::now();
