@@ -431,7 +431,7 @@ impl Reader {
         if n == 0 {
             return;
         }
-        let vertical = self.mode == Mode::Vertical && !self.store.read(cx).prefs().reader_force_horizontal_seekbar;
+        let vertical = self.vertical_seekbar(cx);
         let t = (if vertical {
             f32::from(pos.y - bounds.origin.y) / f32::from(bounds.size.height).max(1.)
         } else if self.rtl && self.mode == Mode::Paged {

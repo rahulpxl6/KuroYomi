@@ -190,7 +190,7 @@ fn variant_meta(family: Family, variant: Variant) -> (&'static str, &'static str
         (Family::ReaderEmpty, Variant::A) => ("Pill Scrubber", "Floating translucent pill scrubber with zoom and live clock, plus dashed empty cards."),
         (Family::ReaderEmpty, Variant::B) => ("Slim Edge Bars", "Docked 36px full-width top Back header and bottom scrubber bar with compact empty cards."),
         (Family::ReaderEmpty, Variant::C) => ("Side Page Strip", "Floating pill scrubber with toggleable right-side thumbnail rail."),
-        (Family::ReaderEmpty, Variant::D) => ("Pill + Page Strip", "Slim Back header, pill scrubber, toggleable mini page thumbnails, and dashed empty cards with CTAs."),
+        (Family::ReaderEmpty, Variant::D) => ("App-Matched HUD + Rail", "No top bar — floating Back, 6/8/12px radii, unified 40px right rail, solid accent, and bottom-left Mono HUD."),
 
         // 19 Filters
         (Family::Filters, Variant::Current) => ("Soft Wash Include", "Soft tinted include pills with compact plain active summary."),
@@ -1670,6 +1670,7 @@ fn render_family_preview(
             let bar_r = match variant {
                 Variant::B => 0.,
                 Variant::Current => r.radii.card,
+                Variant::D => r.radii.ctrl,
                 _ => r.radii.pill,
             };
             let hud_bar = div()

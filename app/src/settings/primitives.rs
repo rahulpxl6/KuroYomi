@@ -22,130 +22,153 @@ pub(super) fn insecure_http_url(raw: &str) -> bool {
 pub(super) fn anchor_icon(anchor: &str) -> Option<&'static str> {
     use super::schema::ids;
     match anchor {
-        // Appearance
-        ids::APP_THEME | ids::APP_ACCENT | ids::APP_LOGO_COLOR | ids::APP_ADAPTIVE_ACCENT => {
-            Some("icons/sparkle.svg")
-        }
-        ids::APP_PURE_BLACK => Some("icons/eye-off.svg"),
-        ids::APP_CUSTOM_THEME => Some("icons/copy.svg"),
+        // Appearance (14 tiled, 0 dup)
+        ids::APP_THEME => Some("icons/palette.svg"),
+        ids::APP_PURE_BLACK => Some("icons/moon.svg"),
+        ids::APP_ACCENT => Some("icons/sparkle.svg"),
+        ids::APP_CUSTOM_THEME => Some("icons/sliders-horizontal.svg"),
         ids::APP_DESIGN_STUDIO => Some("icons/layout.svg"),
-        ids::APP_LOGO_MODE => Some("icons/grid.svg"),
+        ids::APP_LOGO_MODE => Some("icons/layers.svg"),
+        ids::APP_LOGO_COLOR => Some("icons/star.svg"),
         ids::APP_COVER_BACKDROP => Some("icons/panorama.svg"),
+        ids::APP_ADAPTIVE_ACCENT => Some("icons/sun.svg"),
         ids::APP_SIDEBAR_ITEMS => Some("icons/sidebar.svg"),
         ids::APP_REL_TS => Some("icons/refresh.svg"),
-        ids::APP_DATE_FMT | ids::APP_TIME_FMT | ids::APP_FONTS => Some("icons/rows.svg"),
+        ids::APP_DATE_FMT => Some("icons/calendar.svg"),
+        ids::APP_TIME_FMT => Some("icons/clock.svg"),
+        ids::APP_FONTS => Some("icons/type.svg"),
 
-        // Library
-        ids::LIB_START_ON => Some("icons/play.svg"),
-        ids::LIB_COUNT_MODE | ids::LIB_TAG_SORT | ids::LIB_SCANLATOR => Some("icons/rows.svg"),
+        // Library (16 tiled, 0 dup)
+        ids::LIB_START_ON => Some("icons/home.svg"),
+        ids::LIB_COUNT_MODE => Some("icons/hash.svg"),
         ids::LIB_EMPTY_CATS => Some("icons/grid.svg"),
-        ids::LIB_SRC_BADGE => Some("icons/circle.svg"),
-        ids::LIB_EXTRA_BADGES | ids::LIB_CATEGORIES => Some("icons/bookmark.svg"),
+        ids::LIB_TAG_SORT => Some("icons/tag.svg"),
+        ids::LIB_SRC_BADGE => Some("icons/globe.svg"),
+        ids::LIB_EXTRA_BADGES => Some("icons/star.svg"),
+        ids::LIB_SCANLATOR => Some("icons/layers.svg"),
         ids::LIB_MARK_DUPS => Some("icons/check.svg"),
-        ids::LIB_FETCH_META | ids::LIB_AUTO_REFRESH | ids::LIB_LAUNCH_CHECK => Some("icons/refresh.svg"),
-        ids::LIB_PAUSED_CHECKS => Some("icons/pause.svg"),
+        ids::LIB_CATEGORIES => Some("icons/bookmark.svg"),
+        ids::LIB_FETCH_META => Some("icons/file-text.svg"),
         ids::LIB_FETCH_CH => Some("icons/download.svg"),
+        ids::LIB_AUTO_REFRESH => Some("icons/clock.svg"),
+        ids::LIB_LAUNCH_CHECK => Some("icons/zap.svg"),
+        ids::LIB_PAUSED_CHECKS => Some("icons/pause.svg"),
         ids::LIB_SMART_UPDATE => Some("icons/sparkle.svg"),
-        ids::LIB_UPDATE_FILTERS => Some("icons/search.svg"),
+        ids::LIB_UPDATE_FILTERS => Some("icons/filter.svg"),
 
-        // Reader
-        ids::RDR_MODE
-        | ids::RDR_PAGE_OFFSET
-        | ids::RDR_CENTER_MARGIN
-        | ids::RDR_CROP_BORDERS
-        | ids::RDR_TAP_SMALLER
-        | ids::RDR_HUD => Some("icons/layout.svg"),
-        ids::RDR_AUTO_WEBTOON | ids::RDR_WEBTOON_WIDTH | ids::RDR_FULLSCREEN => {
-            Some("icons/panorama.svg")
-        }
-        ids::RDR_PAGE_LAYOUT | ids::RDR_SPLIT_WIDE | ids::RDR_TAP_ZONES => {
-            Some("icons/grid.svg")
-        }
-        ids::RDR_INVERT_DOUBLE | ids::RDR_ROTATE_WIDE | ids::RDR_TAP_INVERT => {
-            Some("icons/refresh.svg")
-        }
-        ids::RDR_PAGE_SPACING
-        | ids::RDR_SPLIT_TALL
-        | ids::RDR_VTAP_ZONES
-        | ids::RDR_FORCE_HSEEK => Some("icons/rows.svg"),
-        ids::RDR_BG | ids::RDR_BRIGHTNESS | ids::RDR_TAP_OVERLAY | ids::RDR_ALWAYS_TRANS => {
-            Some("icons/eye.svg")
-        }
-        ids::RDR_SCALE | ids::RDR_ZOOM_START | ids::RDR_OCR_LANG => Some("icons/search.svg"),
-        ids::RDR_SMART_SCALE | ids::RDR_TINT | ids::RDR_WARM_STRENGTH => {
-            Some("icons/sparkle.svg")
-        }
+        // Reader (42 tiled, 0 dup across all conditional states)
+        ids::RDR_MODE => Some("icons/book-open.svg"),
+        ids::RDR_AUTO_WEBTOON => Some("icons/sparkle.svg"),
+        ids::RDR_PAGE_LAYOUT => Some("icons/grid.svg"),
+        ids::RDR_PAGE_OFFSET => Some("icons/hash.svg"),
+        ids::RDR_INVERT_DOUBLE => Some("icons/swap.svg"),
+        ids::RDR_CENTER_MARGIN => Some("icons/columns.svg"),
+        ids::RDR_PAGE_SPACING => Some("icons/rows.svg"),
+        ids::RDR_SPLIT_WIDE => Some("icons/layout.svg"),
+        ids::RDR_ROTATE_WIDE => Some("icons/rotate-cw.svg"),
+        ids::RDR_CROP_BORDERS => Some("icons/crop.svg"),
+        ids::RDR_BG => Some("icons/palette.svg"),
+        ids::RDR_SCALE => Some("icons/gauge.svg"),
+        ids::RDR_WEBTOON_WIDTH => Some("icons/panorama.svg"),
+        ids::RDR_SMART_SCALE => Some("icons/star.svg"),
         ids::RDR_SIDE_PAD => Some("icons/sidebar.svg"),
+        ids::RDR_SPLIT_TALL => Some("icons/layers.svg"),
+        ids::RDR_BRIGHTNESS => Some("icons/sun.svg"),
+        ids::RDR_TINT => Some("icons/filter.svg"),
+        ids::RDR_WARM_STRENGTH => Some("icons/moon.svg"),
+        ids::RDR_TAP_ZONES => Some("icons/grip.svg"),
+        ids::RDR_VTAP_ZONES => Some("icons/move-vertical.svg"),
+        ids::RDR_TAP_INVERT => Some("icons/refresh.svg"),
+        ids::RDR_TAP_SMALLER => Some("icons/minimize.svg"),
+        ids::RDR_TAP_OVERLAY => Some("icons/eye.svg"),
+        ids::RDR_ZOOM_START => Some("icons/search.svg"),
         ids::RDR_KEEP_ZOOM => Some("icons/pin.svg"),
-        ids::RDR_DIS_ZOOM_IN | ids::RDR_DIS_ZOOM_OUT | ids::RDR_DIS_VZOOM => {
-            Some("icons/eye-off.svg")
-        }
+        ids::RDR_DIS_ZOOM_IN => Some("icons/zoom-in.svg"),
+        ids::RDR_DIS_ZOOM_OUT => Some("icons/zoom-out.svg"),
         ids::RDR_AUTO_SCROLL => Some("icons/play.svg"),
-        ids::RDR_PRELOAD | ids::RDR_AGGRESSIVE => Some("icons/download.svg"),
-        ids::RDR_MARK_READ_PCT | ids::RDR_SKIP_DUPS => Some("icons/check.svg"),
+        ids::RDR_DIS_VZOOM => Some("icons/lock.svg"),
+        ids::RDR_PRELOAD => Some("icons/download.svg"),
+        ids::RDR_AGGRESSIVE => Some("icons/zap.svg"),
+        ids::RDR_MARK_READ_PCT => Some("icons/check.svg"),
         ids::RDR_SKIP_CHAPTERS => Some("icons/chevron.svg"),
+        ids::RDR_SKIP_DUPS => Some("icons/copy.svg"),
         ids::RDR_PRESERVE_POS => Some("icons/bookmark.svg"),
+        ids::RDR_ALWAYS_TRANS => Some("icons/file-text.svg"),
+        ids::RDR_FORCE_HSEEK => Some("icons/sliders-horizontal.svg"),
         ids::RDR_BOTTOM_BTNS => Some("icons/more.svg"),
+        ids::RDR_HUD => Some("icons/circle.svg"),
+        ids::RDR_FULLSCREEN => Some("icons/maximize.svg"),
+        ids::RDR_OCR_LANG => Some("icons/languages.svg"),
 
-        // Downloads
-        ids::DL_AUTO_NEW | ids::DL_AUTO_CATS => Some("icons/download.svg"),
-        ids::DL_AUTO_READING | ids::DL_BADGE => Some("icons/downloaded.svg"),
+        // Downloads (18 tiled, 0 dup)
+        ids::DL_AUTO_NEW => Some("icons/download.svg"),
+        ids::DL_AUTO_CATS => Some("icons/tag.svg"),
+        ids::DL_AUTO_READING => Some("icons/book-open.svg"),
         ids::DL_FOLDER => Some("icons/icon-folder.svg"),
         ids::DL_FORMAT => Some("icons/archive.svg"),
-        ids::DL_CBZ_PW => Some("icons/eye-off.svg"),
-        ids::DL_CONC_CH | ids::DL_CONC_SRC => Some("icons/rows.svg"),
-        ids::DL_CONC_PG | ids::DL_PAGE_DELAY => Some("icons/grid.svg"),
-        ids::DL_SKIP_QUEUE => Some("icons/refresh.svg"),
-        ids::DL_GROUP_SOURCE | ids::DL_ADEL_BOOKMARK => Some("icons/bookmark.svg"),
-        ids::DL_ADEL_READ | ids::DL_ADEL_MANUAL => Some("icons/check.svg"),
+        ids::DL_CBZ_PW => Some("icons/lock.svg"),
+        ids::DL_CONC_CH => Some("icons/layers.svg"),
+        ids::DL_CONC_SRC => Some("icons/server.svg"),
+        ids::DL_CONC_PG => Some("icons/gauge.svg"),
+        ids::DL_PAGE_DELAY => Some("icons/clock.svg"),
+        ids::DL_SKIP_QUEUE => Some("icons/zap.svg"),
+        ids::DL_GROUP_SOURCE => Some("icons/rows.svg"),
+        ids::DL_ADEL_READ => Some("icons/trash.svg"),
+        ids::DL_ADEL_MANUAL => Some("icons/check.svg"),
+        ids::DL_ADEL_BOOKMARK => Some("icons/bookmark.svg"),
+        ids::DL_ADEL_EXCL_CATS => Some("icons/shield.svg"),
         ids::DL_ADEL_REMOVE => Some("icons/close.svg"),
-        ids::DL_ADEL_EXCL_CATS => Some("icons/pin.svg"),
+        ids::DL_BADGE => Some("icons/downloaded.svg"),
 
-        // Tracking
-        ids::TRK_AUTO_LINK => Some("icons/pin.svg"),
+        // Tracking (5 tiled + inline brand SVGs card, 0 dup)
+        ids::TRK_AUTO_LINK => Some("icons/link.svg"),
         ids::TRK_MARK_READ => Some("icons/check.svg"),
-        ids::TRK_TWO_WAY | ids::TRK_MANGADEX_RT => Some("icons/refresh.svg"),
-        ids::TRK_SELF_HOSTED => Some("icons/archive.svg"),
+        ids::TRK_TWO_WAY => Some("icons/swap.svg"),
+        ids::TRK_SELF_HOSTED => Some("icons/server.svg"),
+        ids::TRK_MANGADEX_RT => Some("icons/key.svg"),
 
-        // Connections
+        // Connections (2 anchor_icon + inline refresh.svg for SyncYomi, 0 dup)
         ids::CON_DISCORD_RPC => Some("icons/play.svg"),
-        ids::CON_DISCORD_ID => Some("icons/copy.svg"),
+        ids::CON_DISCORD_ID => Some("icons/hash.svg"),
 
-        // Browse
+        // Browse (6 tiled, 0 dup)
         ids::BRW_LOCAL_DIR => Some("icons/icon-folder.svg"),
-        ids::BRW_EXT_MEM => Some("icons/archive.svg"),
+        ids::BRW_EXT_MEM => Some("icons/gauge.svg"),
         ids::BRW_EXT_UPDATES => Some("icons/refresh.svg"),
-        ids::BRW_TRUSTED => Some("icons/check.svg"),
+        ids::BRW_TRUSTED => Some("icons/shield.svg"),
         ids::BRW_NSFW => Some("icons/eye-off.svg"),
-        ids::BRW_NSFW_CATS => Some("icons/bookmark.svg"),
+        ids::BRW_NSFW_CATS => Some("icons/tag.svg"),
 
-        // Data & storage
-        ids::DATA_STORAGE_DIAG => Some("icons/archive.svg"),
-        ids::DATA_COVERS => Some("icons/grid.svg"),
-        ids::DATA_PAGES => Some("icons/rows.svg"),
-        ids::DATA_AUTO_BACKUP => Some("icons/refresh.svg"),
-        ids::DATA_WEBDAV | ids::DATA_GDRIVE => Some("icons/upload.svg"),
-        ids::DATA_EXPORT_LIST => Some("icons/copy.svg"),
+        // Data & storage (7 anchor_icon + inline archive.svg for Manual backup, 0 dup)
+        ids::DATA_STORAGE_DIAG => Some("icons/layers.svg"),
+        ids::DATA_COVERS => Some("icons/panorama.svg"),
+        ids::DATA_PAGES => Some("icons/book-open.svg"),
+        ids::DATA_AUTO_BACKUP => Some("icons/clock.svg"),
+        ids::DATA_WEBDAV => Some("icons/server.svg"),
+        ids::DATA_GDRIVE => Some("icons/upload.svg"),
+        ids::DATA_EXPORT_LIST => Some("icons/file-text.svg"),
 
-        // Security & privacy
-        ids::SEC_LOCK => Some("icons/pin.svg"),
+        // Security & privacy (5 tiled, 0 dup)
+        ids::SEC_LOCK => Some("icons/lock.svg"),
         ids::SEC_INCOGNITO => Some("icons/eye-off.svg"),
-        ids::SEC_REDACT_LOGS => Some("icons/warning.svg"),
-        ids::SEC_CBZ_ENC => Some("icons/archive.svg"),
-        ids::SEC_COOKIES => Some("icons/close.svg"),
+        ids::SEC_CBZ_ENC => Some("icons/key.svg"),
+        ids::SEC_REDACT_LOGS => Some("icons/shield.svg"),
+        ids::SEC_COOKIES => Some("icons/trash.svg"),
 
-        // Advanced
-        ids::ADV_SOLVER | ids::ADV_PROXY | ids::ADV_MAINT => Some("icons/refresh.svg"),
-        ids::ADV_UA => Some("icons/copy.svg"),
-        ids::ADV_DOH => Some("icons/search.svg"),
-        ids::ADV_NATIVE_CERTS => Some("icons/check.svg"),
-        ids::ADV_ALLOW_HTTP => Some("icons/eye.svg"),
-        ids::ADV_DATA_SAVER => Some("icons/download.svg"),
-        ids::ADV_LOG_DIAG => Some("icons/rows.svg"),
+        // Advanced (10 tiled, 0 dup)
+        ids::ADV_SOLVER => Some("icons/shield.svg"),
+        ids::ADV_UA => Some("icons/type.svg"),
+        ids::ADV_DOH => Some("icons/globe.svg"),
+        ids::ADV_PROXY => Some("icons/server.svg"),
+        ids::ADV_NATIVE_CERTS => Some("icons/key.svg"),
+        ids::ADV_ALLOW_HTTP => Some("icons/warning.svg"),
+        ids::ADV_DATA_SAVER => Some("icons/gauge.svg"),
+        ids::ADV_LOG_DIAG => Some("icons/file-text.svg"),
+        ids::ADV_MAINT => Some("icons/wrench.svg"),
         ids::ADV_FOLDERS => Some("icons/icon-folder.svg"),
 
-        // About
-        ids::ABOUT_SHORTCUTS => Some("icons/copy.svg"),
+        // About (1 anchor_icon + inline refresh.svg/download.svg, 0 dup)
+        ids::ABOUT_SHORTCUTS => Some("icons/keyboard.svg"),
 
         // Hero / container / card-wrapper / already-tiled rows
         _ => None,
@@ -610,6 +633,41 @@ mod tests {
         assert_eq!(classify_note_tone("Plain HTTP repos are insecure"), NoteTone::Warn);
         assert_eq!(classify_note_tone("2 unsent offline updates"), NoteTone::Warn);
         assert_eq!(classify_note_tone("Saved changes to disk."), NoteTone::Info);
+    }
+
+    #[test]
+    fn settings_anchor_icons_have_no_same_page_duplicates_and_exist() {
+        use std::collections::{HashMap, HashSet};
+        use super::super::SettingsPage;
+        use super::super::schema::SETTINGS_SCHEMA;
+
+        let mut seen: HashMap<usize, HashSet<&'static str>> = HashMap::new();
+        let inline_tiles: &[(SettingsPage, &str)] = &[
+            (SettingsPage::Connections, "icons/refresh.svg"),
+            (SettingsPage::DataStorage, "icons/archive.svg"),
+            (SettingsPage::About, "icons/refresh.svg"),
+            (SettingsPage::About, "icons/download.svg"),
+        ];
+        let assets_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+        for &(page, icon) in inline_tiles {
+            assert!(assets_root.join(icon).is_file(), "missing inline icon {icon}");
+            assert!(seen.entry(page as usize).or_default().insert(icon), "duplicate inline icon {icon} on {page:?}");
+        }
+        let mut checked_anchors = HashSet::new();
+        for entry in SETTINGS_SCHEMA {
+            if !checked_anchors.insert(entry.anchor) {
+                continue;
+            }
+            if let Some(icon) = anchor_icon(entry.anchor) {
+                assert!(assets_root.join(icon).is_file(), "missing icon {icon} for {}", entry.anchor);
+                assert!(
+                    seen.entry(entry.page as usize).or_default().insert(icon),
+                    "duplicate icon {icon} on {:?} (anchor {})",
+                    entry.page,
+                    entry.anchor
+                );
+            }
+        }
     }
 }
 

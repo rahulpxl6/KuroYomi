@@ -30,7 +30,8 @@ impl Reader {
                 cx.background_executor().timer(Duration::from_secs(15)).await;
                 let keep_going = this.update(cx, |this, cx| {
                     let prefs = this.store.read(cx).prefs();
-                    if !prefs.reader_hud || this.chrome || this.menu.is_some() || this.scrubbing {
+                    let keep_open_hud = crate::design::resolved().families.reader_empty == crate::design::Variant::D;
+                    if !prefs.reader_hud || (!keep_open_hud && this.chrome) || this.menu.is_some() || this.scrubbing {
                         return;
                     }
                     let fmt = if prefs.time_format.is_empty() { "24h" } else { prefs.time_format.as_str() };
@@ -85,20 +86,31 @@ impl Reader {
     }
 
 
+    pub(super) fn vertical_seekbar(&self, cx: &Context<Self>) -> bool {
+        let force_h = self.store.read(cx).prefs().reader_force_horizontal_seekbar;
+        !force_h
+            && (self.mode == Mode::Vertical
+                || crate::design::resolved().families.reader_empty == crate::design::Variant::D)
+    }
+
     pub(super) fn scrubber(&self, cx: &mut Context<Self>) -> AnyElement {
         let seg = self.segment(self.page);
         let n = seg.len.max(1);
         let local_page = self.page.saturating_sub(seg.start);
-        let vertical = self.mode == Mode::Vertical && !self.store.read(cx).prefs().reader_force_horizontal_seekbar;
+        let r = crate::design::resolved();
+        let re_var = r.families.reader_empty;
+        let is_var_d = re_var == crate::design::Variant::D;
+        let vertical = self.vertical_seekbar(cx);
         let is_v_mode = self.mode == Mode::Vertical;
         let (vw, vh) = (f32::from(self.viewport.width), f32::from(self.viewport.height));
         let length = if vertical {
-            vh - f32::from(crate::u(72. + 112.))
+            let reserve = if is_var_d { 62. + 24. + 84. } else { 72. + 112. };
+            (vh - f32::from(crate::u(reserve))).max(f32::from(crate::u(60.)))
         } else {
             (vw - f32::from(crate::u(260.))).min(vw * 0.6).clamp(f32::from(crate::u(80.)), f32::from(crate::u(640.)))
         };
         let step = dot_step(length, n);
-        let flip = self.rtl && self.mode == Mode::Paged;
+        let flip = !vertical && self.rtl && self.mode == Mode::Paged;
         let at_frac = |f: f32| relative(if flip { 1. - f.clamp(0., 1.) } else { f.clamp(0., 1.) });
         let active_frac = if is_v_mode {
             self.vertical_progress()
@@ -142,8 +154,9 @@ impl Reader {
             } else {
                 Some(if is_v_mode { active_frac.clamp(0.06, 0.90) } else { (if flip { 1. - active_frac } else { active_frac }).clamp(0.06, 0.90) })
             };
+            let show_tip_fs = n > 1 && self.menu.is_none() && self.filmstrip_open && matches!(re_var, crate::design::Variant::C | crate::design::Variant::D);
             let l = div().absolute().font_family(crate::fonts::mono()).text_size(crate::u(12.)).text_color(rgb(theme::text())).bg(rgb(theme::surface())).px_1().rounded(crate::u(crate::design::resolved().radii.badge)).whitespace_nowrap().child(text);
-            if vertical { l.right(crate::u(30.)).top(at_frac(active_frac)).mt(crate::u(-9.)) } else { l.bottom(crate::u(22.)).left(relative(label_left.unwrap_or(0.5))).ml(crate::u(-16.)) }
+            if vertical { l.right(crate::u(if show_tip_fs { 92. } else { 30. })).top(at_frac(active_frac)).mt(crate::u(-9.)) } else { l.bottom(crate::u(22.)).left(relative(label_left.unwrap_or(0.5))).ml(crate::u(-16.)) }
         });
 
         // Listening on the whole window keeps a drag going when the pointer leaves the bar.
@@ -191,9 +204,15 @@ impl Reader {
         .absolute()
         .size_full();
 
-        let track = div().relative().child(rail).child(fill_track).children(dots).child(dot_at(active_frac, 13., theme::text())).children(label).child(hit);
-        let track = if vertical { track.w(crate::u(20.)).h_full() } else { track.h(crate::u(20.)).w(px(length)) };
-        let pad = crate::u(10.);
+        let track = div().relative().child(rail).child(fill_track).children(dots).child(dot_at(active_frac, 13., theme::accent())).children(label).child(hit);
+        let track = if vertical && is_var_d {
+            track.w(crate::u(20.)).flex_1().min_h(crate::u(60.))
+        } else if vertical {
+            track.w(crate::u(20.)).h_full()
+        } else {
+            track.h(crate::u(20.)).w(px(length))
+        };
+        let pad = crate::u(if is_var_d && vertical { 6. } else { 10. });
         let hover_cb = |this: &mut Self, hovered: &bool, _: &mut Window, cx: &mut Context<Self>| {
             this.chrome_hover = *hovered;
             if *hovered {
@@ -207,8 +226,6 @@ impl Reader {
             }
         };
         let scrubber_bounds = self.scrubber_bounds.clone();
-        let r = crate::design::resolved();
-        let re_var = r.families.reader_empty;
         let docked_bar = re_var == crate::design::Variant::B && !vertical;
         let pill_mode = !vertical && matches!(re_var, crate::design::Variant::A | crate::design::Variant::C | crate::design::Variant::D);
         let show_meta = !vertical && re_var != crate::design::Variant::Current;
@@ -366,13 +383,13 @@ impl Reader {
                                 .on_hover(cx.listener(hover_cb))
                                 .max_h_full()
                                 .overflow_y_scroll()
-                                .pr(crate::u(crate::ui::dynamic_scroll_gutter(f32::from(self.filmstrip_scroll.max_offset().y))))
+                                .pl(crate::u(6.))
+                                .pr(crate::u(6. + crate::ui::dynamic_scroll_gutter(f32::from(self.filmstrip_scroll.max_offset().y))))
+                                .py(crate::u(8.))
                                 .flex()
                                 .flex_col()
                                 .items_center()
                                 .gap(crate::u(5.))
-                                .px(crate::u(6.))
-                                .py(crate::u(8.))
                                 .children(tiles),
                         )
                         .child(crate::scrollbar("reader-filmstrip-bar", self.filmstrip_scroll.clone())),
@@ -395,10 +412,42 @@ impl Reader {
         });
         let bar_bg = if docked_bar {
             theme::with_alpha(theme::bg(), 0xF5)
-        } else if pill_mode {
+        } else if pill_mode || (vertical && is_var_d) {
             theme::with_alpha(theme::panel_bg(), 0xE6)
         } else {
             theme::with_alpha(theme::surface(), 0xD8)
+        };
+        let strip_icon_btn = |on: bool, r: &crate::design::ResolvedDesign, cx: &mut Context<Self>| {
+            div()
+                .id("scrubber-strip-toggle")
+                .flex_none()
+                .size(crate::u(28.))
+                .rounded(crate::u(r.radii.btn))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .when(on, |d| d.bg(rgb(theme::accent())))
+                .when(!on, |d| d.hover(|s| s.bg(rgb(theme::hover()))))
+                .tooltip(|_, cx| cx.new(|_| crate::Tip("Toggle page strip".into())).into())
+                .child(
+                    gpui::svg()
+                        .path("icons/layers.svg")
+                        .size(crate::u(15.))
+                        .text_color(rgb(if on { theme::on(theme::accent()) } else { theme::body() })),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    if this.menu.is_some() {
+                        this.menu = None;
+                        this.layout_bounds.set(None);
+                        this.filmstrip_open = true;
+                    } else {
+                        this.filmstrip_open = !this.filmstrip_open;
+                    }
+                    this.extend_chrome(cx);
+                    cx.notify();
+                }))
         };
         let bar_inner = div()
             .id("scrubber")
@@ -418,7 +467,7 @@ impl Reader {
             .on_hover(cx.listener(hover_cb))
             .flex()
             .items_center()
-            .gap(crate::u(10.))
+            .gap(crate::u(if vertical && is_var_d { 6. } else { 10. }))
             .when(docked_bar, |d| {
                 d.w_full()
                     .h(crate::u(36.))
@@ -428,18 +477,27 @@ impl Reader {
                     .border_color(rgb(theme::line()))
             })
             .when(pill_mode && !docked_bar, |d| {
-                d.px(crate::u(14.)).py(crate::u(8.)).rounded(crate::u(r.radii.pill)).shadow_lg()
+                let rad = if is_var_d { r.radii.ctrl } else { r.radii.pill };
+                d.px(crate::u(14.)).py(crate::u(8.)).rounded(crate::u(rad)).shadow_lg()
             })
             .when(!pill_mode && !docked_bar && !vertical, |d| {
                 d.px(crate::u(14.)).py(crate::u(8.)).rounded(crate::u(r.radii.card)).shadow_md()
             })
-            .when(vertical, |d| {
+            .when(vertical && is_var_d, |d| {
+                d.w(crate::u(40.))
+                    .flex_col()
+                    .px(crate::u(6.))
+                    .py(crate::u(8.))
+                    .rounded(crate::u(r.radii.card))
+                    .shadow_lg()
+            })
+            .when(vertical && !is_var_d, |d| {
                 d.p(pad).rounded(crate::u(r.radii.card))
             })
             .bg(bar_bg)
             .when(!docked_bar, |d| crate::ui::apply_overlay_rim_stateful(d, &r))
             .when(!docked_bar && !vertical, |d| d.max_w(max_strip_w).overflow_hidden())
-            .when(!vertical && !docked_bar && re_var != crate::design::Variant::D, |d| {
+            .when(!vertical && !docked_bar && !is_var_d, |d| {
                 d.child(
                     div()
                         .flex_none()
@@ -463,7 +521,7 @@ impl Reader {
                         .text_color(rgb(theme::accent_text()))
                         .child(format!("{:.0}%", self.zoom * 100.)),
                 )
-                .when(!pill_clock.is_empty() && re_var != crate::design::Variant::D, |d| {
+                .when(!pill_clock.is_empty() && !is_var_d, |d| {
                     d.child(
                         div()
                             .flex_none()
@@ -475,19 +533,69 @@ impl Reader {
                 })
             })
             .when(show_strip_toggle && !vertical, |d| {
+                if is_var_d {
+                    d.child(strip_icon_btn(self.filmstrip_open, &r, cx))
+                } else {
+                    d.child(
+                        crate::ui::filter_chip_compact("scrubber-strip-toggle", "Strip", self.filmstrip_open)
+                            .h(crate::u(22.))
+                            .px(crate::u(8.))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.filmstrip_open = !this.filmstrip_open;
+                                this.extend_chrome(cx);
+                                cx.notify();
+                            })),
+                    )
+                }
+            })
+            .when(vertical && is_var_d && show_strip_toggle, |d| {
+                d.child(strip_icon_btn(self.filmstrip_open && self.menu.is_none(), &r, cx))
+            })
+            .when(vertical && is_var_d, |d| {
+                let keys_on = self.menu == Some(Menu::Keys);
                 d.child(
-                    crate::ui::filter_chip_compact("scrubber-strip-toggle", "Strip", self.filmstrip_open)
-                        .h(crate::u(22.))
-                        .px(crate::u(8.))
+                    div()
+                        .id("keys")
+                        .flex_none()
+                        .size(crate::u(28.))
+                        .rounded(crate::u(r.radii.btn))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .text_size(crate::u(13.))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .when(keys_on, |d| d.bg(rgb(theme::accent())).text_color(rgb(theme::on(theme::accent()))))
+                        .when(!keys_on, |d| d.text_color(rgb(theme::body())).hover(|s| s.bg(rgb(theme::hover())).text_color(rgb(theme::text()))))
+                        .tooltip(|_, cx| cx.new(|_| crate::Tip("Keyboard shortcuts (?)".into())).into())
+                        .on_hover(cx.listener(hover_cb))
+                        .child("?")
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
-                            this.filmstrip_open = !this.filmstrip_open;
-                            this.extend_chrome(cx);
-                            cx.notify();
+                            this.toggle_menu(Menu::Keys, cx)
                         })),
                 )
             });
-        if vertical {
+        if vertical && is_var_d {
+            div()
+                .absolute()
+                .inset_0()
+                .child(bar_inner.absolute().right(crate::u(16.)).top(crate::u(62.)).bottom(crate::u(24.)))
+                .when_some(filmstrip, |d, rail| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .right(crate::u(68.))
+                            .top(crate::u(62.))
+                            .bottom(crate::u(24.))
+                            .flex()
+                            .items_center()
+                            .child(rail),
+                    )
+                })
+                .into_any_element()
+        } else if vertical {
             div()
                 .absolute()
                 .inset_0()
@@ -541,7 +649,7 @@ impl Reader {
                         div()
                             .absolute()
                             .right(crate::u(16.))
-                            .top(crate::u(if re_var == crate::design::Variant::D { 48. } else { 24. }))
+                            .top(crate::u(24.))
                             .bottom(crate::u(96.))
                             .flex()
                             .items_center()
@@ -593,7 +701,7 @@ impl Reader {
         cx.notify();
     }
 
-    pub(super) fn layout_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn layout_panel(&self, show_rail: bool, cx: &mut Context<Self>) -> AnyElement {
         let paged = self.mode == Mode::Paged;
         let prefs = self.store.read(cx).prefs();
         let options = || div().flex().flex_wrap().flex_none().gap(crate::u(2.));
@@ -906,10 +1014,13 @@ impl Reader {
             }
         };
         let layout_bounds = self.layout_bounds.clone();
+        let r_lay = crate::design::resolved();
+        let re_var = r_lay.families.reader_empty;
+        let is_var_d_rail = re_var == crate::design::Variant::D && show_rail;
         let panel = panel("layout-menu")
             .bg(theme::with_alpha(theme::surface(), 0xEE))
             .w(crate::u(410.))
-            .max_w((self.viewport.width - crate::u(if paged { 44. } else { 88. })).max(crate::u(220.)))
+            .max_w((self.viewport.width - crate::u(if show_rail { 88. } else { 44. })).max(crate::u(220.)))
             .max_h(self.viewport.height * 0.65)
             .overflow_y_scroll()
             .track_scroll(&self.layout_scroll)
@@ -926,8 +1037,8 @@ impl Reader {
         // Track `layout_bounds` on the outer non-scrolling container so scrolling content never shrinks hit testing.
         div()
             .absolute()
-            .right(crate::u(if paged { 28. } else { 72. }))
-            .bottom(crate::u(if crate::design::resolved().families.reader_empty == crate::design::Variant::B { 96. } else { 84. }))
+            .right(crate::u(if is_var_d_rail { 68. } else if show_rail { 72. } else if re_var == crate::design::Variant::D { 16. } else { 28. }))
+            .bottom(crate::u(if re_var == crate::design::Variant::B { 96. } else { 84. }))
             .child(
                 div()
                     .relative()
@@ -949,7 +1060,7 @@ impl Reader {
             .into_any_element()
     }
 
-    pub(super) fn keys_panel(&self) -> AnyElement {
+    pub(super) fn keys_panel(&self, show_rail: bool, _cx: &Context<Self>) -> AnyElement {
         let moves: &[(&str, &str)] = match self.mode {
             Mode::Paged => &[
                 ("Turn the page", "Left / Right"),
@@ -975,15 +1086,21 @@ impl Reader {
             ("Open in browser", "B"),
             ("Close", "Esc"),
         ];
-        let keys_bottom = if crate::design::resolved().families.reader_empty == crate::design::Variant::B && self.mode == Mode::Paged {
+        let re_var = crate::design::resolved().families.reader_empty;
+        let is_var_d_rail = re_var == crate::design::Variant::D && show_rail;
+        let keys_bottom = if is_var_d_rail {
+            24.
+        } else if re_var == crate::design::Variant::D {
+            72.
+        } else if re_var == crate::design::Variant::B && self.mode == Mode::Paged {
             96.
         } else {
             144.
         };
-        let keys_right = if self.mode == Mode::Paged { 28. } else { 72. };
+        let keys_right = if is_var_d_rail { 68. } else if show_rail { 72. } else if re_var == crate::design::Variant::D { 16. } else { 28. };
         let keys_menu = panel("keys-menu")
             .w(crate::u(272.))
-            .max_w((self.viewport.width - crate::u(if self.mode == Mode::Paged { 40. } else { 88. })).max(crate::u(200.)))
+            .max_w((self.viewport.width - crate::u(if show_rail { 88. } else { 40. })).max(crate::u(200.)))
             .max_h(self.viewport.height * 0.65)
             .overflow_y_scroll()
             .track_scroll(&self.keys_scroll)
@@ -1201,15 +1318,24 @@ pub(super) fn option(id: impl Into<gpui::ElementId>, label: &'static str, on: bo
 
 pub(super) fn choice(id: impl Into<gpui::ElementId>, on: bool) -> gpui::Stateful<gpui::Div> {
     let r = crate::design::resolved();
+    let rad = if r.families.reader_empty == crate::design::Variant::D {
+        r.radii.btn
+    } else {
+        r.radii.pill
+    };
     div()
         .id(id)
-        .rounded(crate::u(r.radii.pill))
+        .rounded(crate::u(rad))
         .flex()
         .items_center()
         .text_size(crate::u(12.5))
         .whitespace_nowrap()
         .cursor_pointer()
-        .when(on, |d| d.bg(rgb(theme::text())).text_color(rgb(theme::bg())).font_weight(gpui::FontWeight::SEMIBOLD))
+        .when(on, |d| {
+            d.bg(rgb(theme::accent()))
+                .text_color(rgb(theme::on(theme::accent())))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+        })
         .when(!on, |d| d.text_color(rgb(theme::body())).hover(|s| s.bg(rgb(theme::hover()))))
 }
 

@@ -112,7 +112,7 @@ pub const PANEL_SLIDE: std::time::Duration = std::time::Duration::from_millis(29
 
 struct Assets;
 
-const ICONS: [(&str, &[u8]); 54] = [
+const ICONS: [(&str, &[u8]); 89] = [
     ("icons/grid.svg", include_bytes!("../../assets/icons/grid.svg")),
     ("icons/rows.svg", include_bytes!("../../assets/icons/rows.svg")),
     ("icons/panorama.svg", include_bytes!("../../assets/icons/panorama.svg")),
@@ -167,6 +167,41 @@ const ICONS: [(&str, &[u8]); 54] = [
     ("icons/win-max.svg", include_bytes!("../../assets/icons/win-max.svg")),
     ("icons/win-restore.svg", include_bytes!("../../assets/icons/win-restore.svg")),
     ("icons/win-close.svg", include_bytes!("../../assets/icons/win-close.svg")),
+    ("icons/book-open.svg", include_bytes!("../../assets/icons/book-open.svg")),
+    ("icons/calendar.svg", include_bytes!("../../assets/icons/calendar.svg")),
+    ("icons/clock.svg", include_bytes!("../../assets/icons/clock.svg")),
+    ("icons/columns.svg", include_bytes!("../../assets/icons/columns.svg")),
+    ("icons/crop.svg", include_bytes!("../../assets/icons/crop.svg")),
+    ("icons/file-text.svg", include_bytes!("../../assets/icons/file-text.svg")),
+    ("icons/filter.svg", include_bytes!("../../assets/icons/filter.svg")),
+    ("icons/gauge.svg", include_bytes!("../../assets/icons/gauge.svg")),
+    ("icons/globe.svg", include_bytes!("../../assets/icons/globe.svg")),
+    ("icons/hash.svg", include_bytes!("../../assets/icons/hash.svg")),
+    ("icons/home.svg", include_bytes!("../../assets/icons/home.svg")),
+    ("icons/key.svg", include_bytes!("../../assets/icons/key.svg")),
+    ("icons/keyboard.svg", include_bytes!("../../assets/icons/keyboard.svg")),
+    ("icons/languages.svg", include_bytes!("../../assets/icons/languages.svg")),
+    ("icons/layers.svg", include_bytes!("../../assets/icons/layers.svg")),
+    ("icons/link.svg", include_bytes!("../../assets/icons/link.svg")),
+    ("icons/lock.svg", include_bytes!("../../assets/icons/lock.svg")),
+    ("icons/maximize.svg", include_bytes!("../../assets/icons/maximize.svg")),
+    ("icons/minimize.svg", include_bytes!("../../assets/icons/minimize.svg")),
+    ("icons/moon.svg", include_bytes!("../../assets/icons/moon.svg")),
+    ("icons/move-vertical.svg", include_bytes!("../../assets/icons/move-vertical.svg")),
+    ("icons/palette.svg", include_bytes!("../../assets/icons/palette.svg")),
+    ("icons/rotate-cw.svg", include_bytes!("../../assets/icons/rotate-cw.svg")),
+    ("icons/server.svg", include_bytes!("../../assets/icons/server.svg")),
+    ("icons/shield.svg", include_bytes!("../../assets/icons/shield.svg")),
+    ("icons/sliders-horizontal.svg", include_bytes!("../../assets/icons/sliders-horizontal.svg")),
+    ("icons/sun.svg", include_bytes!("../../assets/icons/sun.svg")),
+    ("icons/swap.svg", include_bytes!("../../assets/icons/swap.svg")),
+    ("icons/tag.svg", include_bytes!("../../assets/icons/tag.svg")),
+    ("icons/trash.svg", include_bytes!("../../assets/icons/trash.svg")),
+    ("icons/type.svg", include_bytes!("../../assets/icons/type.svg")),
+    ("icons/wrench.svg", include_bytes!("../../assets/icons/wrench.svg")),
+    ("icons/zap.svg", include_bytes!("../../assets/icons/zap.svg")),
+    ("icons/zoom-in.svg", include_bytes!("../../assets/icons/zoom-in.svg")),
+    ("icons/zoom-out.svg", include_bytes!("../../assets/icons/zoom-out.svg")),
 ];
 
 impl gpui::AssetSource for Assets {

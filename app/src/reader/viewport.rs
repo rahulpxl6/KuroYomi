@@ -957,7 +957,8 @@ impl Render for Reader {
         }
         let r_re = crate::design::resolved();
         let re_var = r_re.families.reader_empty;
-        let vertical_seek = self.mode == Mode::Vertical && !self.store.read(cx).prefs().reader_force_horizontal_seekbar;
+        let is_var_d = re_var == crate::design::Variant::D;
+        let vertical_seek = self.vertical_seekbar(cx);
         let seg = self.segment(self.page);
         let local_page = self.page.saturating_sub(seg.start);
         // In paged mode, show a subtle transition pill with adjacent chapter preview at chapter boundaries.
@@ -973,7 +974,13 @@ impl Render for Reader {
                 let r_pt = crate::design::resolved();
                 let pt_solid = r_pt.edge_style == crate::design::EdgeStyle::SolidFill;
                 let fs_showing = self.chrome && self.filmstrip_open && seg.len > 1;
-                let pt_right = if fs_showing && matches!(re_var, crate::design::Variant::C | crate::design::Variant::D) { 74. } else { 24. };
+                let pt_right = if is_var_d && vertical_seek && self.chrome {
+                    if fs_showing { 126. } else { 68. }
+                } else if fs_showing && matches!(re_var, crate::design::Variant::C | crate::design::Variant::D) {
+                    74.
+                } else {
+                    24.
+                };
                 let pt_bottom = if !self.chrome { 24. } else { 132. };
                 root = root.child(
                     crate::ui::apply_surface_rim(
@@ -1031,10 +1038,10 @@ impl Render for Reader {
                 );
             }
         }
-        let show_top_bar = (self.chrome || self.menu.is_some())
-            && matches!(re_var, crate::design::Variant::B | crate::design::Variant::D);
+        let show_top_bar = (self.chrome || self.menu.is_some()) && re_var == crate::design::Variant::B;
+        let show_floating_back = (self.chrome || self.menu.is_some()) && is_var_d;
         let is_incognito = self.store.read(cx).prefs().incognito;
-        if is_incognito && !show_top_bar {
+        if is_incognito && !show_top_bar && !show_floating_back {
             root = root.child(
                 div()
                     .absolute()
@@ -1045,7 +1052,7 @@ impl Render for Reader {
                     .gap(crate::u(7.))
                     .px(crate::u(10.))
                     .py(crate::u(5.))
-                    .rounded(crate::u(crate::design::resolved().radii.btn))
+                    .rounded(crate::u(if is_var_d { r_re.radii.ctrl } else { r_re.radii.btn }))
                     .bg(rgb(theme::wash()))
                     .text_size(crate::u(12.))
                     .font_weight(gpui::FontWeight::MEDIUM)
@@ -1054,26 +1061,61 @@ impl Render for Reader {
                     .child("Incognito"),
             );
         }
+        let build_hud_pill = |bottom_px: f32, left_px: f32, max_w: gpui::Pixels, clock: &str, panel_note: &str, pct: usize| {
+            let hud_r = if is_var_d { r_re.radii.ctrl } else { r_re.radii.pill };
+            let hud_bg = if is_var_d {
+                theme::with_alpha(theme::panel_bg(), 0xE6)
+            } else {
+                theme::with_alpha(theme::panel_bg(), 0xCC)
+            };
+            crate::ui::apply_overlay_rim_stateful(
+                div()
+                    .absolute()
+                    .bottom(crate::u(bottom_px))
+                    .left(crate::u(left_px))
+                    .max_w(max_w)
+                    .overflow_hidden()
+                    .px(crate::u(10.))
+                    .py(crate::u(if is_var_d { 5. } else { 4. }))
+                    .rounded(crate::u(hud_r))
+                    .bg(hud_bg)
+                    .when(is_var_d, |d| d.shadow_md())
+                    .font_family(crate::fonts::mono())
+                    .text_size(crate::u(12.))
+                    .text_color(rgb(theme::text()))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(format!("{chapter} • {position} • {pct}%{panel_note} • {clock}")),
+                    ),
+                &r_re,
+            )
+        };
+        let hud_frac = if seg.len > 0 {
+            ((last_local + 1) as f32 / seg.len as f32).clamp(0., 1.)
+        } else {
+            0.
+        };
+        let hud_pct = (hud_frac * 100.).round() as usize;
+        let hud_panel_note = if self.panel_mode && self.mode == Mode::Paged {
+            self.panel_boxes
+                .get(&self.page)
+                .filter(|b| b.len() > 1)
+                .map(|b| format!(" • PANEL {}/{}", self.panel_idx.min(b.len() - 1) + 1, b.len()))
+                .unwrap_or_else(|| " • PANEL".into())
+        } else {
+            String::new()
+        };
         if !self.chrome && !self.scrubbing && self.menu.is_none() {
             self.top_bar_bounds.set(None);
             self.bar_bounds.set(None);
             self.scrubber_bounds.set(None);
             self.filmstrip_bounds.set(None);
             if show_hud && seg.len > 0 {
-                let frac = ((last_local + 1) as f32 / seg.len as f32).clamp(0., 1.);
-                let pct = (frac * 100.).round() as usize;
                 let time_fmt = self.store.read(cx).prefs().time_format.clone();
                 let clock = crate::time::format_clock(now_ms(), if time_fmt.is_empty() { "24h" } else { &time_fmt });
                 self.last_clock = clock.clone();
-                let panel_note = if self.panel_mode && self.mode == Mode::Paged {
-                    self.panel_boxes
-                        .get(&self.page)
-                        .filter(|b| b.len() > 1)
-                        .map(|b| format!(" • PANEL {}/{}", self.panel_idx.min(b.len() - 1) + 1, b.len()))
-                        .unwrap_or_else(|| " • PANEL".into())
-                } else {
-                    String::new()
-                };
                 root = root
                     .child(
                         div()
@@ -1083,25 +1125,16 @@ impl Render for Reader {
                             .right_0()
                             .h(px(3.))
                             .bg(theme::with_alpha(theme::bg(), 0x80))
-                            .child(div().h_full().w(gpui::relative(frac)).bg(rgb(theme::accent()))),
+                            .child(div().h_full().w(gpui::relative(hud_frac)).bg(rgb(theme::accent()))),
                     )
-                    .child(
-                        crate::ui::apply_overlay_rim_stateful(
-                            div()
-                                .absolute()
-                                .bottom(crate::u(14.))
-                                .left(crate::u(18.))
-                                .px(crate::u(10.))
-                                .py(crate::u(4.))
-                                .rounded(crate::u(crate::design::resolved().radii.pill))
-                                .bg(theme::with_alpha(theme::panel_bg(), 0xCC))
-                                .font_family(crate::fonts::mono())
-                                .text_size(crate::u(12.))
-                                .text_color(rgb(theme::text()))
-                                .child(format!("{chapter} • {position} • {pct}%{panel_note} • {clock}")),
-                            &crate::design::resolved(),
-                        ),
-                    );
+                    .child(build_hud_pill(
+                        if is_var_d { 16. } else { 14. },
+                        if is_var_d { 16. } else { 18. },
+                        (self.viewport.width - crate::u(32.)).max(crate::u(160.)),
+                        &clock,
+                        &hud_panel_note,
+                        hud_pct,
+                    ));
             }
             return self.attach_ocr_overlays(root, cx);
         }
@@ -1125,11 +1158,12 @@ impl Render for Reader {
             let vis_pages: Vec<usize> = (seg.start + fs_start..seg.start + fs_end).collect();
             self.request_filmstrip_thumbs(&vis_pages, cx);
         }
+        let show_rail = show_scrubber && slider && vertical_seek;
         let root = root.when(show_scrubber && slider, |r| r.child(self.scrubber(cx)));
         let root = match self.menu {
             Some(Menu::Chapters) => root.child(self.chapter_list(cx)),
-            Some(Menu::Layout) => root.child(self.layout_panel(cx)),
-            Some(Menu::Keys) => root.child(self.keys_panel()),
+            Some(Menu::Layout) => root.child(self.layout_panel(show_rail, cx)),
+            Some(Menu::Keys) => root.child(self.keys_panel(show_rail, cx)),
             None => root,
         };
         let (has_prev, has_next) = (self.adjacent(self.chapter, false, cx).is_some(), self.adjacent(self.chapter, true, cx).is_some());
@@ -1145,10 +1179,25 @@ impl Render for Reader {
                 }
             }
         };
-        if !show_top_bar {
+        if !show_top_bar && !show_floating_back {
             self.top_bar_bounds.set(None);
         }
-        let top_clock = if show_top_bar {
+        let hud_open_max_w = if is_var_d && show_hud && seg.len > 0 {
+            let vw = f32::from(window.viewport_size().width);
+            let bar_r = self.bar_right.get();
+            let avail = if bar_r > 0. {
+                vw - bar_r - f32::from(crate::u(28.))
+            } else if vw >= f32::from(crate::u(1100.)) {
+                f32::from(crate::u(320.))
+            } else {
+                0.
+            };
+            (avail >= f32::from(crate::u(240.))).then(|| px(avail.min(f32::from(crate::u(420.)))))
+        } else {
+            None
+        };
+        let hud_fits_with_chrome = hud_open_max_w.is_some();
+        let top_clock = if show_top_bar || hud_fits_with_chrome {
             let fmt = self.store.read(cx).prefs().time_format.clone();
             let c = crate::time::format_clock(now_ms(), if fmt.is_empty() { "24h" } else { &fmt });
             self.last_clock = c.clone();
@@ -1160,17 +1209,89 @@ impl Render for Reader {
         let bar_bottom = if docked_bottom { 44. } else { 24. };
         let button = |id: &'static str, on: bool| choice(id, on).h(crate::u(36.)).px(crate::u(12.));
         let divider = || div().w(px(1.)).h(crate::u(20.)).mx(crate::u(3.)).bg(rgb(theme::line()));
-        let keys_fit = window.viewport_size().width - px(self.bar_right.get()) >= crate::u(28. + 38. + 12.);
+        let keys_in_rail = is_var_d && vertical_seek && show_scrubber && slider;
+        let keys_right_pad = if is_var_d { 16. } else { 28. };
+        let keys_fit = !keys_in_rail && window.viewport_size().width - px(self.bar_right.get()) >= crate::u(keys_right_pad + 38. + 12.);
         let scrolling = self.auto_scrolling;
         let top_bar_bounds = self.top_bar_bounds.clone();
         let top_chapter = chapter.clone();
         let top_position = position.clone();
+        let root = root.when(show_floating_back, |r| {
+            let tb = top_bar_bounds.clone();
+            r.child(
+                div()
+                    .absolute()
+                    .top(crate::u(16.))
+                    .left(crate::u(16.))
+                    .flex()
+                    .items_center()
+                    .gap(crate::u(8.))
+                    .child(
+                        canvas(
+                            move |b, _, _| {
+                                tb.set(Some(b));
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full(),
+                    )
+                    .child(
+                        crate::ui::apply_overlay_rim_stateful(
+                            div()
+                                .id("reader-back-pill")
+                                .relative()
+                                .h(crate::u(36.))
+                                .px(crate::u(12.))
+                                .rounded(crate::u(r_re.radii.ctrl))
+                                .bg(theme::with_alpha(theme::panel_bg(), 0xE6))
+                                .shadow_lg()
+                                .flex()
+                                .items_center()
+                                .gap(crate::u(6.))
+                                .cursor_pointer()
+                                .text_size(crate::u(13.))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(rgb(theme::text()))
+                                .hover(|s| s.bg(rgb(theme::hover())))
+                                .on_hover(cx.listener(hover))
+                                .child(crate::ui::chevron_icon(12., theme::text(), crate::ui::ChevronDir::Left))
+                                .child("Back")
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    cx.stop_propagation();
+                                    cx.emit(ReaderEvent::Close);
+                                })),
+                            &r_re,
+                        ),
+                    )
+                    .when(is_incognito, |d| {
+                        d.child(
+                            crate::ui::apply_overlay_rim_stateful(
+                                div()
+                                    .id("reader-incognito-pill")
+                                    .h(crate::u(36.))
+                                    .px(crate::u(10.))
+                                    .rounded(crate::u(r_re.radii.ctrl))
+                                    .bg(rgb(theme::wash()))
+                                    .on_hover(cx.listener(hover))
+                                    .flex()
+                                    .items_center()
+                                    .gap(crate::u(6.))
+                                    .text_size(crate::u(12.))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(rgb(theme::accent_text()))
+                                    .child(crate::sidebar::spy(true, 1., rgb(theme::accent_text()), 14.))
+                                    .child("Incognito"),
+                                &r_re,
+                            ),
+                        )
+                    }),
+            )
+        });
         let root = root.when(show_top_bar, |r| {
-            let bar_bg = if re_var == crate::design::Variant::B {
-                rgb(theme::bg())
-            } else {
-                theme::with_alpha(theme::panel_bg(), 0xE6)
-            };
+            let bar_bg = rgb(theme::bg());
             let meta = if top_position.is_empty() {
                 top_clock.clone()
             } else if top_clock.is_empty() {
@@ -1268,20 +1389,33 @@ impl Render for Reader {
                     ),
             )
         });
-        let root = root.children(self.notice.clone().map(|n| {
-            div()
-                .absolute()
-                .bottom(crate::u(bar_bottom + 4.))
-                .left(crate::u(28.))
-                .max_w(crate::u(320.))
-                .px_2()
-                .py_1()
-                .rounded(crate::u(crate::design::resolved().radii.badge))
-                .bg(rgb(theme::surface()))
-                .text_size(crate::u(12.))
-                .text_color(rgb(theme::muted()))
-                .child(n)
-        }))
+        let root = root
+            .when_some(hud_open_max_w, |r, max_w| {
+                r.child(build_hud_pill(bar_bottom, 16., max_w, &top_clock, &hud_panel_note, hud_pct))
+            })
+            .children(self.notice.clone().map(|n| {
+                let narrow_bar = f32::from(self.viewport.width) < f32::from(crate::u(1040.));
+                let notice_bottom = if hud_fits_with_chrome {
+                    bar_bottom + 42.
+                } else if narrow_bar {
+                    bar_bottom + 54.
+                } else {
+                    bar_bottom + 4.
+                };
+                let notice_left = if is_var_d { 16. } else { 28. };
+                div()
+                    .absolute()
+                    .bottom(crate::u(notice_bottom))
+                    .left(crate::u(notice_left))
+                    .max_w(crate::u(320.))
+                    .px_2()
+                    .py_1()
+                    .rounded(crate::u(crate::design::resolved().radii.badge))
+                    .bg(rgb(theme::surface()))
+                    .text_size(crate::u(12.))
+                    .text_color(rgb(theme::muted()))
+                    .child(n)
+            }))
             .when(keys_fit, |d| {
                 let r_keys = crate::design::resolved();
                 d.child(
@@ -1289,7 +1423,7 @@ impl Render for Reader {
                         choice("keys", self.menu == Some(Menu::Keys))
                             .on_hover(cx.listener(hover))
                             .absolute()
-                            .right(crate::u(28.))
+                            .right(crate::u(keys_right_pad))
                             .bottom(crate::u(bar_bottom + 4.))
                             .size(crate::u(38.))
                             .justify_center()
@@ -1305,6 +1439,12 @@ impl Render for Reader {
             })
             .child({
                 let r_bar = crate::design::resolved();
+                let bar_rad = if is_var_d { r_bar.radii.ctrl } else { r_bar.radii.pill };
+                let bar_bg = if is_var_d {
+                    theme::with_alpha(theme::panel_bg(), 0xE6)
+                } else {
+                    rgb(theme::surface())
+                };
                 div().absolute().bottom(crate::u(bar_bottom)).left_0().right_0().flex().justify_center().child(
                     crate::ui::apply_overlay_rim_stateful(
                         div()
@@ -1335,10 +1475,11 @@ impl Render for Reader {
                             .items_center()
                             .gap_1()
                             .p_1()
-                            .max_w((self.viewport.width - crate::u(24.)).max(crate::u(220.)))
+                            .max_w((self.viewport.width - crate::u(if is_var_d && vertical_seek { if strip_active { 260. } else { 136. } } else { 24. })).max(crate::u(220.)))
                             .overflow_hidden()
-                            .rounded(crate::u(r_bar.radii.pill))
-                            .bg(rgb(theme::surface())),
+                            .rounded(crate::u(bar_rad))
+                            .when(is_var_d, |d| d.shadow_lg())
+                            .bg(bar_bg),
                         &r_bar,
                     )
                         .child(
@@ -1362,7 +1503,7 @@ impl Render for Reader {
                                         .path("icons/chevron.svg")
                                         .flex_none()
                                         .size(crate::u(12.))
-                                        .text_color(rgb(if on { theme::bg() } else { theme::text() }))
+                                        .text_color(rgb(if on { theme::on(theme::accent()) } else { theme::text() }))
                                         .with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::PI))),
                                 )
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -1437,8 +1578,8 @@ impl Render for Reader {
                                 )
                         })
                         .when(!show_top_bar, |d| {
-                            d.child(divider())
-                                .child(
+                            d.when(!hud_fits_with_chrome, |d| {
+                                d.child(divider()).child(
                                     div()
                                         .min_w(crate::u(70.))
                                         .px(crate::u(8.))
@@ -1450,12 +1591,13 @@ impl Render for Reader {
                                         .text_color(rgb(theme::text()))
                                         .child(position),
                                 )
+                            })
                                 .child(divider())
                                 .child({
                                     let on = self.menu == Some(Menu::Layout);
                                     button("layout", on)
                                         .gap(crate::u(8.))
-                                        .child(gpui::svg().path("icons/layout.svg").flex_none().size(crate::u(16.)).text_color(rgb(if on { theme::bg() } else { theme::body() })))
+                                        .child(gpui::svg().path("icons/layout.svg").flex_none().size(crate::u(16.)).text_color(rgb(if on { theme::on(theme::accent()) } else { theme::body() })))
                                         .child("Layout")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             cx.stop_propagation();
@@ -1473,7 +1615,7 @@ impl Render for Reader {
                                 }
                             })))
                         })
-                        .when(!show_top_bar, |d| {
+                        .when(!show_top_bar && !is_var_d, |d| {
                             d.child(divider())
                                 .child(button("close", false).child("Close").on_click(cx.listener(|_, _, _, cx| cx.emit(ReaderEvent::Close))))
                         }),
@@ -1531,9 +1673,13 @@ impl Reader {
                 let has_crop = self.ocr_crop.is_some();
                 let ocr_bounds = self.ocr_bounds.clone();
                 let r_ocr = crate::design::resolved();
-                let show_top_bar = (self.chrome || self.menu.is_some())
+                let show_top_clearance = (self.chrome || self.menu.is_some())
                     && matches!(r_ocr.families.reader_empty, crate::design::Variant::B | crate::design::Variant::D);
-                let top_offset = if show_top_bar { 48. } else { 20. };
+                let top_offset = if show_top_clearance {
+                    if r_ocr.families.reader_empty == crate::design::Variant::D { 60. } else { 48. }
+                } else {
+                    20.
+                };
                 let ocr_w = crate::u(390.).min((self.viewport.width - crate::u(40.)).max(crate::u(220.)));
                 r.child(
                     div()
