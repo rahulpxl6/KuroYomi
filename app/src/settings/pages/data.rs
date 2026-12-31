@@ -11,20 +11,26 @@ impl Settings {
         let usage = self.disk_usage.clone();
         let data_dir = self.store.read(cx).dir();
         let size_note = |bytes: Option<u64>| match bytes {
-            Some(b) => format!(" Currently using {}.", crate::downloads::format_bytes(b)),
+            Some(b) => format!(" Currently using {}.", crate::downloads::format_bytes(b).replace(' ', "\u{00A0}")),
             None if self.disk_loading => " Calculating size…".into(),
             None => String::new(),
         };
         let total_used = usage.as_ref().map(storage::StorageSnapshot::total_bytes).unwrap_or(0);
         let usage_bar = {
+            // 7 genuinely distinct hues across both dark & light themes (`D5 #13 Var A`).
+            let (c_dl, c_cov, c_pg, c_lib, c_cache, c_wv, c_aot) = if theme::is_light() {
+                (0x7C3AED, 0x0284C7, 0x059669, 0xD97706, 0xE11D48, 0x4F46E5, 0x64748B)
+            } else {
+                (0x8B5CF6, 0x38BDF8, 0x10B981, 0xF59E0B, 0xF43F5E, 0x6366F1, 0x94A3B8)
+            };
             let segments: [(storage::StorageBucket, u32, &'static str); 7] = [
-                (storage::StorageBucket::Downloads, theme::accent(), "downloads/"),
-                (storage::StorageBucket::Covers, theme::info(), "covers/"),
-                (storage::StorageBucket::Pages, theme::success(), "pages/"),
-                (storage::StorageBucket::LibraryDb, theme::warning(), "library.db"),
-                (storage::StorageBucket::CacheDb, theme::accent_text(), "cache.db"),
-                (storage::StorageBucket::WebView, theme::body(), "webview/"),
-                (storage::StorageBucket::HostAot, theme::muted(), "host/host-cache/*.aot"),
+                (storage::StorageBucket::Downloads, c_dl, "downloads/"),
+                (storage::StorageBucket::Covers, c_cov, "covers/"),
+                (storage::StorageBucket::Pages, c_pg, "pages/"),
+                (storage::StorageBucket::LibraryDb, c_lib, "library.db"),
+                (storage::StorageBucket::CacheDb, c_cache, "cache.db"),
+                (storage::StorageBucket::WebView, c_wv, "webview/"),
+                (storage::StorageBucket::HostAot, c_aot, "host/host-cache/*.aot"),
             ];
             let r_ds = crate::design::resolved();
             let bar = if total_used == 0 {
@@ -42,6 +48,7 @@ impl Settings {
                     .bg(rgb(theme::hover()))
                     .overflow_hidden()
                     .flex()
+                    .gap(u(2.))
                     .children(
                         segments
                             .into_iter()
@@ -411,11 +418,11 @@ impl Settings {
                         .flex()
                         .flex_col()
                         .gap(u(6.))
-                        .child(bucket_row("diag-covers", theme::info(), "covers/", "Thumbnail & full cover artwork cache".into(), usage.as_ref().map(|u| u.covers_bytes), crate::covers::cache_dir().map(std::path::Path::to_path_buf), covers_btn))
-                        .child(bucket_row("diag-pages", theme::success(), "pages/", "Cached reader pages (capped below)".into(), usage.as_ref().map(|u| u.pages_bytes), crate::page_cache::dir().map(std::path::Path::to_path_buf), pages_btn))
-                        .child(bucket_row("diag-dl", theme::accent(), "downloads/", "Offline downloaded chapters & CBZs".into(), usage.as_ref().map(|u| u.downloads_bytes), crate::downloads::dir(), downloads_btn))
-                        .child(bucket_row("diag-libdb", theme::warning(), "library.db", lib_note, usage.as_ref().map(|u| u.library_db.total()), Some(data_dir.clone()), div().id("diag-libdb-prot").tooltip(|_, cx| cx.new(|_| crate::Tip("Read-only in Storage Diagnostics to protect your library database.".into())).into()).child(ui::status_pill("Protected", ui::StatusTone::Info)).into_any_element()))
-                        .child(bucket_row("diag-cachedb", theme::accent_text(), "cache.db", cache_note, usage.as_ref().map(|u| u.cache_db.total()), Some(data_dir.clone()), cache_btn))
+                        .child(bucket_row("diag-covers", c_cov, "covers/", "Thumbnail & full cover artwork cache".into(), usage.as_ref().map(|u| u.covers_bytes), crate::covers::cache_dir().map(std::path::Path::to_path_buf), covers_btn))
+                        .child(bucket_row("diag-pages", c_pg, "pages/", "Cached reader pages (capped below)".into(), usage.as_ref().map(|u| u.pages_bytes), crate::page_cache::dir().map(std::path::Path::to_path_buf), pages_btn))
+                        .child(bucket_row("diag-dl", c_dl, "downloads/", "Offline downloaded chapters & CBZs".into(), usage.as_ref().map(|u| u.downloads_bytes), crate::downloads::dir(), downloads_btn))
+                        .child(bucket_row("diag-libdb", c_lib, "library.db", lib_note, usage.as_ref().map(|u| u.library_db.total()), Some(data_dir.clone()), div().id("diag-libdb-prot").tooltip(|_, cx| cx.new(|_| crate::Tip("Read-only in Storage Diagnostics to protect your library database.".into())).into()).child(ui::status_pill("Protected", ui::StatusTone::Info)).into_any_element()))
+                        .child(bucket_row("diag-cachedb", c_cache, "cache.db", cache_note, usage.as_ref().map(|u| u.cache_db.total()), Some(data_dir.clone()), cache_btn))
                         .child({
                             let wv = data_dir.join("webview");
                             let eb = data_dir.join("EBWebView");
@@ -428,9 +435,9 @@ impl Settings {
                             } else {
                                 ("webview/", None)
                             };
-                            bucket_row("diag-wv", theme::body(), wv_label, "WebView2 profile cache & cookies".into(), usage.as_ref().map(|u| u.webview_bytes), wv_dir, webview_btn)
+                            bucket_row("diag-wv", c_wv, wv_label, "WebView2 profile cache & cookies".into(), usage.as_ref().map(|u| u.webview_bytes), wv_dir, webview_btn)
                         })
-                        .child(bucket_row("diag-aot", theme::muted(), "host/host-cache/*.aot", aot_note, usage.as_ref().map(|u| u.host_aot.bytes), Some(storage::host_aot_dir(&data_dir)).filter(|p| p.exists()), aot_btn)),
+                        .child(bucket_row("diag-aot", c_aot, "host/host-cache/*.aot", aot_note, usage.as_ref().map(|u| u.host_aot.bytes), Some(storage::host_aot_dir(&data_dir)).filter(|p| p.exists()), aot_btn)),
                 )
                 .when(!self.disk_note.is_empty(), |d| d.child(note_line(&self.disk_note)))
         };

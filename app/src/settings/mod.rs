@@ -513,6 +513,7 @@ pub struct Settings {
     hello_test_task: Option<Task<()>>,
     diag_task: Option<Task<()>>,
     update_task: Option<Task<()>>,
+    quit_task: Option<Task<()>>,
     highlight_row: Option<(&'static str, u64)>,
     highlight_seq: u64,
     highlight_task: Option<Task<()>>,
@@ -1030,6 +1031,7 @@ impl Settings {
             hello_test_task: None,
             diag_task: None,
             update_task: None,
+            quit_task: None,
             highlight_row: None,
             highlight_seq: 0,
             highlight_task: None,
@@ -2634,7 +2636,7 @@ impl Render for Settings {
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
-                            .pr(u(10.))
+                            .pr(u(ui::dynamic_scroll_gutter(f32::from(self.rail_scroll.max_offset().y))))
                             .flex()
                             .flex_col()
                             .gap(u(2.))
@@ -2878,7 +2880,7 @@ impl Render for Settings {
                 .gap(u(22.))
                 .child(ui::page_header_bar(
                     "Design Studio",
-                    Some(("設計".into(), ui::StatusTone::Neutral)),
+                    None,
                     Some("Pick a ready-made look or fine-tune live surfaces across KuroYomi — changes apply immediately.".into()),
                     vec![back],
                 ))
@@ -2906,7 +2908,7 @@ impl Render for Settings {
                 .gap(u(26.))
                 .child(ui::page_header_bar(
                     pg.title(),
-                    Some((pg.kanji().into(), ui::StatusTone::Neutral)),
+                    None,
                     Some(pg.description().into()),
                     vec![],
                 ))

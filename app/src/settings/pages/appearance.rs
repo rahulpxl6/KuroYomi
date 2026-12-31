@@ -583,9 +583,11 @@ impl Settings {
                         .child(self.font_search.clone())
                         .child(
                             div()
+                                .relative()
                                 .w_full()
                                 .h(u(280.))
                                 .p(u(6.))
+                                .pr(u(6. + ui::dynamic_scroll_gutter(f32::from(self.font_scroll.0.borrow().base_handle.max_offset().y))))
                                 .rounded(u(r_design.radii.ctrl))
                                 .when(r_design.edge_style != design::EdgeStyle::SolidFill, |d| {
                                     d.border_1().border_color(ui::control_border_color(&r_design))

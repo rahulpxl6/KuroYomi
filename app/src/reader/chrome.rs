@@ -131,7 +131,7 @@ impl Reader {
         let label = self.scrubbing.then(|| {
             let text = if is_v_mode {
                 let target_local = ((self.scrub_at * n as f32).floor() as usize).min(n - 1);
-                format!("{} / {} · {}%", target_local + 1, n, (self.scrub_at * 100.).round() as usize)
+                format!("{} / {} • {}%", target_local + 1, n, (self.scrub_at * 100.).round() as usize)
             } else if last_shown > local_page {
                 format!("{}–{}", local_page + 1, last_shown + 1)
             } else {
@@ -357,17 +357,25 @@ impl Reader {
             if side_rail {
                 shell.child(
                     div()
-                        .id("scrubber-filmstrip-rail")
-                        .on_hover(cx.listener(hover_cb))
+                        .relative()
                         .max_h_full()
-                        .overflow_y_scroll()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap(crate::u(5.))
-                        .px(crate::u(6.))
-                        .py(crate::u(8.))
-                        .children(tiles),
+                        .child(
+                            div()
+                                .id("scrubber-filmstrip-rail")
+                                .track_scroll(&self.filmstrip_scroll)
+                                .on_hover(cx.listener(hover_cb))
+                                .max_h_full()
+                                .overflow_y_scroll()
+                                .pr(crate::u(crate::ui::dynamic_scroll_gutter(f32::from(self.filmstrip_scroll.max_offset().y))))
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .gap(crate::u(5.))
+                                .px(crate::u(6.))
+                                .py(crate::u(8.))
+                                .children(tiles),
+                        )
+                        .child(crate::scrollbar("reader-filmstrip-bar", self.filmstrip_scroll.clone())),
                 )
             } else {
                 shell.child(
@@ -904,7 +912,9 @@ impl Reader {
             .max_w((self.viewport.width - crate::u(if paged { 44. } else { 88. })).max(crate::u(220.)))
             .max_h(self.viewport.height * 0.65)
             .overflow_y_scroll()
+            .track_scroll(&self.layout_scroll)
             .px(crate::u(14.))
+            .pr(crate::u(14. + crate::ui::dynamic_scroll_gutter(f32::from(self.layout_scroll.max_offset().y))))
             .py(crate::u(12.))
             .flex()
             .flex_col()
@@ -922,6 +932,7 @@ impl Reader {
                 div()
                     .relative()
                     .child(panel)
+                    .child(crate::scrollbar("reader-layout-bar", self.layout_scroll.clone()))
                     .child(
                         canvas(
                             move |b, _, _| {
@@ -946,7 +957,7 @@ impl Reader {
                 ("Double page", "D"),
                 ("Shift pair offset", "O"),
             ],
-            Mode::Vertical => &[("Scroll", "Up / Down · W S"), ("Auto-scroll", "A"), ("Change chapter", "Left / Right")],
+            Mode::Vertical => &[("Scroll", "Up / Down • W S"), ("Auto-scroll", "A"), ("Change chapter", "Left / Right")],
         };
         let rest = [
             ("Toggle vertical / paged", "V"),
@@ -970,15 +981,14 @@ impl Reader {
             144.
         };
         let keys_right = if self.mode == Mode::Paged { 28. } else { 72. };
-        panel("keys-menu")
-            .absolute()
-            .right(crate::u(keys_right))
-            .bottom(crate::u(keys_bottom))
+        let keys_menu = panel("keys-menu")
             .w(crate::u(272.))
             .max_w((self.viewport.width - crate::u(if self.mode == Mode::Paged { 40. } else { 88. })).max(crate::u(200.)))
             .max_h(self.viewport.height * 0.65)
             .overflow_y_scroll()
+            .track_scroll(&self.keys_scroll)
             .px(crate::u(16.))
+            .pr(crate::u(16. + crate::ui::dynamic_scroll_gutter(f32::from(self.keys_scroll.max_offset().y))))
             .py(crate::u(14.))
             .flex()
             .flex_col()
@@ -993,7 +1003,17 @@ impl Reader {
                     .gap(crate::u(10.))
                     .child(label)
                     .child(crate::ui::kbd(key))
-            }))
+            }));
+        div()
+            .absolute()
+            .right(crate::u(keys_right))
+            .bottom(crate::u(keys_bottom))
+            .child(
+                div()
+                    .relative()
+                    .child(keys_menu)
+                    .child(crate::scrollbar("reader-keys-bar", self.keys_scroll.clone())),
+            )
             .into_any_element()
     }
 
@@ -1166,7 +1186,7 @@ impl Reader {
                     .flex_1()
                     .min_h_0()
                     .when(len == 0, |d| d.child(div().p(crate::u(16.)).text_size(crate::u(13.)).text_color(rgb(theme::muted())).child("No chapters match.")))
-                    .when(len > 0, |d| d.child(list).child(crate::scrollbar("reader-chapters", self.chapter_scroll.clone()))),
+                    .when(len > 0, |d| d.child(list.pr(crate::u(crate::ui::dynamic_scroll_gutter(f32::from(self.chapter_scroll.0.borrow().base_handle.max_offset().y))))).child(crate::scrollbar("reader-chapters", self.chapter_scroll.clone()))),
             );
         above_bar(panel)
     }

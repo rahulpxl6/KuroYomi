@@ -1733,7 +1733,7 @@ pub fn mark_in_library(cover: AnyElement, in_library: bool) -> AnyElement {
         .child(div().absolute().inset_0().rounded(u({
             let r = crate::design::resolved();
             r.radii.badge.min(r.radii.ctrl)
-        })).bg(gpui::rgba(0x00000066)))
+        })).bg(theme::scrim(0x66)))
         .child(in_library_badge())
         .into_any_element()
 }

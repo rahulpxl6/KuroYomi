@@ -125,6 +125,7 @@ impl MangaView {
         let panel = crate::ui::apply_overlay_rim_stateful(
             div()
                 .id("categories-menu")
+                .relative()
                 .track_focus(&self.cat_focus)
                 .on_key_down(cx.listener(Self::on_cat_key))
                 .occlude()

@@ -969,9 +969,12 @@ impl Render for Browse {
             .flex_col()
             .child(
                 div()
+                    .w_full()
                     .px(u(PAD))
                     .pt(u(ui::TOP_PAD))
-                    .pb(u(8.))
+                    .pb(u(10.))
+                    .border_b_1()
+                    .border_color(rgb(theme::rule()))
                     .flex()
                     .flex_wrap()
                     .items_center()
@@ -981,26 +984,28 @@ impl Render for Browse {
                         div()
                             .min_w_0()
                             .flex()
-                            .items_center()
-                            .gap(u(8.))
-                            .child(back_btn)
+                            .items_baseline()
+                            .gap(u(10.))
+                            .child(div().self_center().child(back_btn))
                             .child(
                                 div()
                                     .min_w_0()
                                     .truncate()
                                     .font_family(crate::fonts::display())
-                                    .text_size(u(22.))
-                                    .font_weight(FontWeight::BOLD)
+                                    .text_size(u(28.))
+                                    .line_height(u(30.))
+                                    .font_weight(FontWeight::EXTRA_BOLD)
                                     .text_color(rgb(theme::text()))
-                                    .child(title),
+                                    .child(title.to_uppercase()),
                             )
                             .when_some(note_opt, |d, n| {
                                 d.child(
                                     div()
                                         .flex_none()
-                                        .font_family(crate::fonts::mono())
-                                        .text_size(u(12.))
-                                        .text_color(rgb(theme::faint()))
+                                        .font_family(crate::fonts::sans())
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_size(u(13.))
+                                        .text_color(rgb(theme::muted()))
                                         .child(n),
                                 )
                             }),

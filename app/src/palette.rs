@@ -827,7 +827,7 @@ impl Root {
                 .gap(u(14.))
                 .text_size(u(11.5))
                 .text_color(rgb(theme::faint()))
-                .child(div().flex().items_center().gap(u(5.)).child(crate::ui::kbd("↑↓")).child("Navigate"))
+                .child(div().flex().items_center().gap(u(5.)).child(crate::ui::kbd("Up/Down")).child("Navigate"))
                 .child(div().flex().items_center().gap(u(5.)).child(crate::ui::kbd("PgUp/Dn")).child("Jump"))
                 .child(div().flex().items_center().gap(u(5.)).child(crate::ui::kbd("Home/End")).child("Bounds"))
                 .child(div().flex().items_center().gap(u(5.)).child(crate::ui::kbd(crate::ui::shortcut_enter())).child("Open"))
@@ -942,6 +942,7 @@ impl Root {
                                 .h(px(list_h))
                                 .w_full()
                                 .p(u(list_pad))
+                                .pr(u(list_pad + crate::ui::dynamic_scroll_gutter(f32::from(scroll_list.max_offset_for_scrollbar().y))))
                                 .when(empty, |d| d.child(div().size_full().flex().items_center().justify_center().text_color(rgb(theme::muted())).child("Nothing matches.")))
                                 .when(!empty, |d| {
                                     d.child(list(scroll_list.clone(), move |ix, _, cx| this.update(cx, |this, cx| this.palette_row(ix, cx))).size_full())

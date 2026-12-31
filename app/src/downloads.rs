@@ -2210,8 +2210,8 @@ impl gpui::Render for Downloads {
         let grouped = self.group_by_source;
         let note = match (queue_len, self.paused) {
             (0, true) => "Queue paused — new downloads wait until resumed".to_string(),
-            (0, false) => String::new(),
-            (n, _) => format!("{n} in queue"),
+            (_, true) => "Queue paused — resume to continue downloading".to_string(),
+            (_, false) => String::new(),
         };
         let cancel_armed = self.confirm_cancel_all.is_some_and(|t| t.elapsed() < ui::CONFIRM_FOR);
         let button = |id: &'static str, label: &'static str| ui::action_button(id, label, ui::ButtonTone::Secondary);

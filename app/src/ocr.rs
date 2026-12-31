@@ -184,7 +184,7 @@ pub fn recognize_bytes_region(
                                 .map(|s| s.to_string())
                                 .unwrap_or_else(|_| "system default".into());
                             warning = Some(format!(
-                                "Language pack \"{requested}\" isn't installed — fell back to \"{fb_tag}\". Install it in Windows Settings → Time & language → Language."
+                                "Language pack \"{requested}\" isn't installed — fell back to \"{fb_tag}\". Install it in Windows Settings > Time & language > Language."
                             ));
                             fallback
                         }

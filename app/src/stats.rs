@@ -1036,7 +1036,7 @@ impl Render for StatsView {
         let load_err = self.load_error.clone();
         let incognito = self.store.read(cx).prefs().incognito;
         let subtitle = if incognito {
-            "local reading insights · incognito pauses tracking"
+            "local reading insights • incognito pauses tracking"
         } else {
             "local reading insights"
         };
@@ -1088,7 +1088,6 @@ impl Render for StatsView {
                 div()
                     .w_full()
                     .min_w_0()
-                    .max_w(u(1360.))
                     .px(u(ui::PAGE_PAD))
                     .py(u(ui::TOP_PAD))
                     .flex()
@@ -1389,9 +1388,9 @@ impl Render for StatsView {
                                 summary.status_counts.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
                                 theme::accent(),
                             ))
-                            .child(bar_section("CATEGORIES", summary.category_counts, theme::mix(theme::accent(), theme::accent_text(), 0.55)))
-                            .child(bar_section("TOP SOURCES", summary.top_sources, theme::mix(theme::accent(), theme::info(), 0.55)))
-                            .child(bar_section("TOP GENRES", summary.top_genres, theme::mix(theme::accent(), theme::success(), 0.6))),
+                            .child(bar_section("CATEGORIES", summary.category_counts, theme::info()))
+                            .child(bar_section("TOP SOURCES", summary.top_sources, theme::success()))
+                            .child(bar_section("TOP GENRES", summary.top_genres, theme::warning())),
                     ),
             );
 

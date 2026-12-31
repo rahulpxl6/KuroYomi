@@ -1177,9 +1177,10 @@ pub fn ago(ms: i64, now: i64) -> String {
     match mins {
         0 => "just now".into(),
         1..60 => format!("{mins} min ago"),
-        60..1440 => format!("{} h ago", mins / 60),
+        60..1440 => format!("{}h ago", mins / 60),
         1440..2880 => "Yesterday".into(),
         2880..10080 => format!("{} days ago", mins / 1440),
+        10080..20160 => "1 week ago".into(),
         _ => crate::time::ymd(ms),
     }
 }

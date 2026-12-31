@@ -386,7 +386,7 @@ pub fn check_remote_https(
 ) -> Result<(), String> {
     if has_credentials && is_insecure_remote_http(raw_url) && !allow_insecure_http {
         return Err(format!(
-            "{label}: refusing to send credentials over plain http:// outside localhost. Use https:// or enable 'Allow plain http:// for remote servers' in Settings → Advanced → Network."
+            "{label}: refusing to send credentials over plain http:// outside localhost. Use https:// or enable 'Allow plain http:// for remote servers' in Settings > Advanced > Network."
         ));
     }
     Ok(())

@@ -914,14 +914,11 @@ impl SeriesMenu {
                 d.child(rule())
                     .when(!read_on_disk.is_empty(), |d| {
                         d.child(
-                            item("delete-read", "icons/close.svg", if confirm_rd { "Click again to delete read" } else { "Delete read chapters" }, None, true, MenuCmd::DeleteRead)
-                                .when(confirm_rd, |d| {
-                                    let fill = theme::danger();
-                                    let fg = theme::on(fill);
-                                    d.bg(rgb(fill))
-                                        .text_color(rgb(fg))
-                                        .hover(move |s| s.bg(rgb(ui::hover_solid(fill, fg))).text_color(rgb(fg)))
-                                })
+                            if confirm_rd {
+                                ui::context_menu_item_armed("delete-read", Some("icons/close.svg"), "Click again to delete read")
+                            } else {
+                                item("delete-read", "icons/close.svg", "Delete read chapters", None, true, MenuCmd::DeleteRead)
+                            }
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if this.confirm_read.take().is_some_and(|t| t.elapsed() <= crate::ui::CONFIRM_FOR) {
                                         this.confirm_task = None;
@@ -945,14 +942,12 @@ impl SeriesMenu {
                                 })),
                         )
                     })
-                    .child(item("delete-all", "icons/close.svg", if confirm { "Click again to delete all" } else { "Delete all chapters" }, None, true, MenuCmd::DeleteAll)
-                        .when(confirm, |d| {
-                            let fill = theme::danger();
-                            let fg = theme::on(fill);
-                            d.bg(rgb(fill))
-                                .text_color(rgb(fg))
-                                .hover(move |s| s.bg(rgb(ui::hover_solid(fill, fg))).text_color(rgb(fg)))
-                        })
+                    .child(
+                        if confirm {
+                            ui::context_menu_item_armed("delete-all", Some("icons/close.svg"), "Click again to delete all")
+                        } else {
+                            item("delete-all", "icons/close.svg", "Delete all chapters", None, true, MenuCmd::DeleteAll)
+                        }
                         .on_click(cx.listener(move |this, _, _, cx| {
                         if this.confirm_delete.take().is_some_and(|t| t.elapsed() <= crate::ui::CONFIRM_FOR) {
                             this.confirm_task = None;

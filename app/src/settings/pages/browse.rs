@@ -161,13 +161,13 @@ impl Settings {
             .child(
                 div().mt(u(4.)).pt(u(10.)).border_t_1().border_color(rgb(theme::rule())).child(nsfw_toggle(
                     "nsfw-mixed",
-                    "Include mixed sources",
+                    "Also hide mixed sources",
                     if any_nsfw_on {
                         "Extensions offering 18+ sources alongside regular ones (like MangaDex) count as mixed."
                     } else {
                         "Turn on at least one area filter above for this option to take effect."
                     },
-                    nsfw.mixed,
+                    nsfw.mixed && any_nsfw_on,
                     !any_nsfw_on,
                     false,
                     |n| n.mixed = !n.mixed,

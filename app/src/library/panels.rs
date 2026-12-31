@@ -460,15 +460,15 @@ impl Library {
             self.migration(cx)
         };
         let drawer = crate::ui::drawer_shell_min("library-panel", if calendar { 820. } else { 460. }, calendar.then_some(680.))
-            .p(u(22.)).gap(u(16.))
+            .py(u(20.)).pl(u(20.)).pr(u(4.)).gap(u(16.))
             .on_click(|_, _, cx| cx.stop_propagation())
-            .child(crate::ui::modal_header(
+            .child(div().pr(u(16.)).child(crate::ui::modal_header(
                 if calendar { "Upcoming" } else if batch { "Batch add" } else { "Migrate by source" },
                 "close-panel",
                 cx.listener(|this, _, _, cx| {
                     this.close_errors(cx);
                 }),
-            ))
+            )))
             .child(content);
         Some(div().id("library-overlay").absolute().inset_0().occlude().bg(theme::scrim(0x70))
             .flex().justify_end().on_click(cx.listener(|this, _, _, cx| { this.close_errors(cx); }))
@@ -533,26 +533,34 @@ impl Library {
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
-                            .pr(u(14.))
+                            .pr(u(crate::ui::dynamic_scroll_gutter(f32::from(self.panels.batch_scroll.max_offset().y))))
                             .track_scroll(&self.panels.batch_scroll)
                             .flex()
                             .flex_col()
                             .gap(u(4.))
                             .children(self.panels.batch_results.iter().enumerate().map(|(i, line)| {
-                                let tone_color = if line.starts_with('✓') {
-                                    theme::success()
-                                } else if line.starts_with("Failed") || line.starts_with('✗') {
-                                    theme::danger_text()
-                                } else if line.starts_with('?') {
-                                    theme::warning()
+                                let (icon_path, tone_color, text) = if let Some(rest) = line.strip_prefix('✓') {
+                                    (Some("icons/check.svg"), theme::success(), rest.trim_start().to_string())
+                                } else if let Some(rest) = line.strip_prefix('✗') {
+                                    (Some("icons/close.svg"), theme::danger_text(), rest.trim_start().to_string())
+                                } else if line.starts_with("Failed") {
+                                    (Some("icons/close.svg"), theme::danger_text(), line.to_string())
+                                } else if let Some(rest) = line.strip_prefix('?') {
+                                    (Some("icons/warning.svg"), theme::warning(), rest.trim_start().to_string())
                                 } else {
-                                    theme::body()
+                                    (None, theme::body(), line.to_string())
                                 };
                                 div()
                                     .id(("batch-res", i))
+                                    .flex()
+                                    .items_center()
+                                    .gap(u(6.))
                                     .text_size(u(12.))
                                     .text_color(rgb(tone_color))
-                                    .child(line.clone())
+                                    .when_some(icon_path, |d, path| {
+                                        d.child(gpui::svg().path(path).flex_none().size(u(12.)).text_color(rgb(tone_color)))
+                                    })
+                                    .child(div().min_w_0().truncate().child(text))
                             })),
                     )
                     .child(crate::scrollbar("library-batch-res", self.panels.batch_scroll.clone())),
@@ -573,8 +581,16 @@ impl Library {
                 if self.panels.day.is_none_or(|d| day == d) { entries.push((day, i)) }
             }
         }
-        let nav = |label: &'static str, day: Option<i64>| crate::ui::action_button_compact(label, label, crate::ui::ButtonTone::Secondary)
-            .on_click(cx.listener(move |this, _, _, cx| {
+        let nav = |id: &'static str, icon: Option<&'static str>, rot_right: Option<bool>, label: Option<&'static str>, day: Option<i64>| {
+            let mut b = crate::ui::action_button_compact(id, label.unwrap_or(""), crate::ui::ButtonTone::Secondary);
+            if let Some(path) = icon {
+                let mut svg = gpui::svg().path(path).size(u(12.)).text_color(rgb(theme::body()));
+                if let Some(right) = rot_right {
+                    svg = svg.with_transformation(gpui::Transformation::rotate(gpui::radians(if right { -std::f32::consts::FRAC_PI_2 } else { std::f32::consts::FRAC_PI_2 })));
+                }
+                b = b.child(svg);
+            }
+            b.on_click(cx.listener(move |this, _, _, cx| {
                 let target = day.unwrap_or_else(|| crate::time::local_day(now_ms()));
                 this.panels.month = month_start(target);
                 this.panels.day = None;
@@ -582,7 +598,8 @@ impl Library {
                     this.predict_releases(cx);
                 }
                 cx.notify();
-            }));
+            }))
+        };
         let date = crate::time::ymd_utc(start * DAY);
         let months = ["January", "February", "March", "April", "May", "June", "July", "August",
             "September", "October", "November", "December"];
@@ -590,7 +607,10 @@ impl Library {
         let month = months[month_idx];
         let grid = div().flex().flex_col().gap(u(5.)).w(u(355.)).max_w(relative(0.52))
             .child(div().flex().items_center().justify_between().pb(u(12.))
-                .child(nav("‹", Some(start - 1))).child(format!("{month} {year_str}")).child(nav("Today", None)).child(nav("›", Some(end))))
+                .child(nav("forecast-prev", Some("icons/chevron.svg"), Some(false), None, Some(start - 1)))
+                .child(format!("{month} {year_str}"))
+                .child(nav("forecast-today", None, None, Some("Today"), None))
+                .child(nav("forecast-next", Some("icons/chevron.svg"), Some(true), None, Some(end))))
             .child(div().flex().children(["M","T","W","T","F","S","S"].map(|d|
                 div().flex_1().text_center().text_size(u(12.)).text_color(rgb(theme::muted())).child(d))))
             .children((first..end).step_by(7).map(|week| div().flex().gap(u(3.)).children((week..week+7).map(|day| {
@@ -718,14 +738,19 @@ impl Library {
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
-                            .pr(u(14.))
+                            .pr(u(crate::ui::dynamic_scroll_gutter(f32::from(self.panels.migrate_src_scroll.max_offset().y))))
                             .track_scroll(&self.panels.migrate_src_scroll)
                 .when(rows.is_empty(), |d| d.child("No matching sources."))
                 .children(rows.into_iter().enumerate().map(|(i, (name, missing, indices))| {
                     let name = if missing { format!("!  {name}") } else { name };
                     div().id(("migrate-source", i)).py(u(14.)).px(u(8.)).cursor_pointer()
-                        .hover(|d| d.bg(rgb(theme::hover()))).flex().justify_between()
-                        .child(name).child(format!("{}  ›", indices.len()))
+                        .hover(|d| d.bg(rgb(theme::hover()))).flex().items_center().justify_between()
+                        .child(name)
+                        .child(
+                            div().flex().items_center().gap(u(6.))
+                                .child(indices.len().to_string())
+                                .child(gpui::svg().path("icons/chevron.svg").size(u(12.)).text_color(rgb(theme::muted())).with_transformation(gpui::Transformation::rotate(gpui::radians(-std::f32::consts::FRAC_PI_2)))),
+                        )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.selected = indices.iter().map(|&i| this.key_of(i)).collect();
                             this.panels.close();

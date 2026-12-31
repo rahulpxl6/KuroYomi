@@ -1287,12 +1287,12 @@ impl Catalog {
         let store_tag = repo_tag(self.store.read(cx).repos(), &e.repo_url, &e.key);
         let ver_text = if have.is_empty() {
             if has_update {
-                format!("→ {}", e.version)
+                format!("Update to {}", e.version)
             } else {
                 "unknown version".to_string()
             }
         } else if has_update {
-            format!("v{have} → {}", e.version)
+            format!("v{have} > {}", e.version)
         } else {
             format!("v{have}")
         };
@@ -1564,13 +1564,19 @@ impl Catalog {
                             })),
                     );
                     d.child(
-                        gpui::deferred(
-                            gpui::anchored()
-                                .anchor(gpui::Anchor::TopRight)
-                                .snap_to_window_with_margin(u(8.))
-                                .child(menu),
-                        )
-                        .with_priority(4),
+                        div()
+                            .absolute()
+                            .top(u(34.))
+                            .right_0()
+                            .child(
+                                gpui::deferred(
+                                    gpui::anchored()
+                                        .anchor(gpui::Anchor::TopRight)
+                                        .snap_to_window_with_margin(u(8.))
+                                        .child(menu),
+                                )
+                                .with_priority(4),
+                            ),
                     )
                 })
         });
@@ -2583,6 +2589,7 @@ impl Render for Catalog {
                             .restrict_scroll_to_axis()
                             .track_scroll(&self.lang_menu_scroll)
                             .p(u(4.))
+                            .pr(u(4. + crate::ui::dynamic_scroll_gutter(f32::from(self.lang_menu_scroll.max_offset().y))))
                             .flex()
                             .flex_col()
                             .gap(u(2.))
@@ -2625,13 +2632,19 @@ impl Render for Catalog {
                         .child(div().p(u(6.)).border_b_1().border_color(rgb(theme::rule())).child(self.lang_search.clone()))
                         .child(div().relative().child(opts).child(crate::scrollbar("lang-dd-scroll", self.lang_menu_scroll.clone())));
                         d.child(
-                            gpui::deferred(
-                                gpui::anchored()
-                                    .anchor(gpui::Anchor::TopLeft)
-                                    .snap_to_window_with_margin(u(8.))
-                                    .child(menu),
-                            )
-                            .with_priority(4),
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top(u(36.))
+                                .child(
+                                    gpui::deferred(
+                                        gpui::anchored()
+                                            .anchor(gpui::Anchor::TopLeft)
+                                            .snap_to_window_with_margin(u(8.))
+                                            .child(menu),
+                                    )
+                                    .with_priority(4),
+                                ),
                         )
                     })
                     .into_any_element()
@@ -2700,7 +2713,7 @@ impl Render for Catalog {
                                 .tooltip(|_, cx| {
                                     cx.new(|_| {
                                         crate::Tip(
-                                            "Controlled by Settings → Browse → Content filter (NSFW)".into(),
+                                            "Controlled by Settings > Browse > Content filter (NSFW)".into(),
                                         )
                                     })
                                     .into()

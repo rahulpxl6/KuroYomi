@@ -39,26 +39,23 @@ impl Settings {
             SyncStatus::Failed(e) => (e.clone(), theme::danger()),
         };
         let hidden = self.sync_key.read(cx).secret;
-        let eye = div()
-            .id("sync-key-eye")
-            .flex_none()
-            .size(u(34.))
-            .rounded(u(crate::design::resolved().radii.ctrl))
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .hover(|s| s.bg(rgb(theme::hover())))
-            .tooltip(move |_, cx| {
-                cx.new(|_| crate::Tip(if hidden { "Show API key" } else { "Hide API key" }.into())).into()
-            })
-            .child(gpui::svg().path(if hidden { "icons/eye.svg" } else { "icons/eye-off.svg" }).size(u(16.)).text_color(rgb(theme::muted())))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.sync_key.update(cx, |i, cx| {
-                    i.set_secret(!i.secret);
-                    cx.notify();
-                })
-            }));
+        let eye = ui::icon_button(
+            "sync-key-eye",
+            if hidden { "icons/eye.svg" } else { "icons/eye-off.svg" },
+            ButtonTone::Secondary,
+            ui::ControlState::Normal,
+        )
+        .size(u(ui::CTRL_H))
+        .tooltip(move |_, cx| {
+            cx.new(|_| crate::Tip(if hidden { "Show API key" } else { "Hide API key" }.into())).into()
+        })
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.sync_key.update(cx, |i, cx| {
+                i.set_secret(!i.secret);
+                cx.notify();
+            });
+            cx.notify();
+        }));
         let named = |name: &'static str| div().flex_1().min_w(u(180.)).flex().flex_col().gap(u(6.)).child(div().text_size(u(13.)).font_weight(FontWeight::MEDIUM).child(name));
         let sync = div()
             .w_full()

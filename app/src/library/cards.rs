@@ -128,13 +128,18 @@ impl Library {
                 let total_ch = if s.chapters_loaded { st_s.total_chapters } else { s.chapter_count };
                 let read_ch = total_ch.saturating_sub(st_s.not_read);
                 let page = if p.pages == 0 { 0. } else { ((p.page + 1) as f32 / p.pages as f32).min(1.) };
-                let sub_right = if s.chapters_loaded && total_ch > 0 {
-                    format!("· {read_ch} / {total_ch} read · {}", ago(p.at, now_ms()))
-                } else if p.pages > 0 {
-                    format!("· p.{}/{} · {}", p.page + 1, p.pages, ago(p.at, now_ms()))
+                let ch_short = if let Some(rest) = p.chapter_name.strip_prefix("Chapter ") {
+                    format!("Ch. {rest}")
                 } else {
-                    format!("· p.{} · {}", p.page + 1, ago(p.at, now_ms()))
+                    p.chapter_name.clone()
                 };
+                let page_label = if p.pages > 0 {
+                    format!("page {} of {}", p.page + 1, p.pages)
+                } else {
+                    format!("page {}", p.page + 1)
+                };
+                let read_label = (s.chapters_loaded && total_ch > 0).then(|| format!("{read_ch}/{total_ch} read"));
+                let when_label = ago(p.at, now_ms());
                 let r = crate::design::resolved();
                 let resume_rad = r.radii.btn;
                 crate::ui::continue_card_frame(("shelf", ix), &r)
@@ -177,7 +182,8 @@ impl Library {
                                                 .id(("shelf-title", ix))
                                                 .self_start()
                                                 .max_w_full()
-                                                .text_size(u(14.5))
+                                                .font_family(crate::fonts::sans())
+                                                .text_size(u(14.))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .truncate()
                                                 .child(disp_title)
@@ -201,16 +207,57 @@ impl Library {
                                     ),
                             )
                             .child(
+                                // Locked D5 #3 ★ Var H: balanced split subtitle row (`Ch. 200 • page 17 of 17` left | `0/221 read • 4h ago` right).
                                 div()
                                     .flex()
-                                    .items_center()
-                                    .gap(u(4.))
+                                    .flex_wrap()
+                                    .items_baseline()
+                                    .justify_between()
+                                    .gap_x(u(12.))
+                                    .gap_y(u(2.))
                                     .min_w_0()
-                                    .font_family(crate::fonts::mono())
-                                    .text_size(u(12.))
-                                    .text_color(rgb(theme::muted()))
-                                    .child(div().flex_1().min_w_0().truncate().child(p.chapter_name.clone()))
-                                    .child(div().flex_none().child(sub_right)),
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .flex()
+                                            .items_baseline()
+                                            .gap(u(5.))
+                                            .font_family(crate::fonts::sans())
+                                            .child(div().text_size(u(13.)).text_color(rgb(theme::body())).child(ch_short))
+                                            .child(div().text_size(u(12.)).text_color(rgb(theme::faint())).child("•"))
+                                            .child(div().text_size(u(12.5)).text_color(rgb(theme::muted())).child(page_label)),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .flex()
+                                            .items_baseline()
+                                            .gap(u(5.))
+                                            .when_some(read_label, |d, rl| {
+                                                d.child(
+                                                    div()
+                                                        .font_family(crate::fonts::sans())
+                                                        .text_size(u(12.))
+                                                        .text_color(rgb(theme::muted()))
+                                                        .child(rl),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .font_family(crate::fonts::sans())
+                                                        .text_size(u(12.))
+                                                        .text_color(rgb(theme::faint()))
+                                                        .child("•"),
+                                                )
+                                            })
+                                            .child(
+                                                div()
+                                                    .font_family(crate::fonts::mono())
+                                                    .text_size(u(12.))
+                                                    .text_color(rgb(theme::faint()))
+                                                    .child(when_label),
+                                            ),
+                                    ),
                             )
                             .child(div().flex_1())
                             .child(crate::ui::progress_bar(page, theme::accent()))
@@ -225,7 +272,7 @@ impl Library {
                                             .min_w_0()
                                             .truncate()
                                             .font_family(crate::fonts::mono())
-                                            .text_size(u(11.))
+                                            .text_size(u(12.))
                                             .text_color(rgb(theme::accent_text()))
                                             .child(s.source_name.clone()),
                                     )
@@ -236,17 +283,19 @@ impl Library {
                                             .h(u(24.))
                                             .px(u(10.))
                                             .rounded(u(resume_rad))
-                                            .bg(if theme::is_light() {
-                                                rgb(theme::mix(theme::accent(), theme::surface(), 0.84))
-                                            } else {
-                                                theme::wash_rgba(theme::accent())
+                                            .bg(rgb(theme::panel_bg()))
+                                            .border_1()
+                                            .border_color(rgb(theme::line()))
+                                            .hover(|d| {
+                                                d.bg(rgb(theme::accent()))
+                                                    .border_color(rgb(theme::accent()))
+                                                    .text_color(rgb(theme::on(theme::accent())))
                                             })
-                                            .hover(|d| d.bg(rgb(theme::accent())).text_color(rgb(theme::on(theme::accent()))))
                                             .flex()
                                             .items_center()
                                             .text_size(u(11.5))
                                             .font_weight(FontWeight::MEDIUM)
-                                            .text_color(rgb(theme::accent_text()))
+                                            .text_color(rgb(theme::text()))
                                             .cursor_pointer()
                                             .child("Resume")
                                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -489,7 +538,7 @@ impl Library {
         let total_ch = if s.chapters_loaded { st.total_chapters } else { s.chapter_count };
         let read_ch = total_ch.saturating_sub(st.not_read);
         let meta_left = if s.chapters_loaded && total_ch > 0 {
-            format!("{read_ch} / {total_ch}")
+            format!("{read_ch}/{total_ch}")
         } else if count > 0 {
             format!("{count} {word}")
         } else if total_ch > 0 {
@@ -687,7 +736,7 @@ impl Library {
                                     .justify_between()
                                     .gap(u(6.))
                                     .font_family(crate::fonts::mono())
-                                    .text_size(u(10.5))
+                                    .text_size(u(11.5))
                                     .child(div().flex_none().text_color(theme::with_alpha(crate::ui::COVER_SCRIM_TEXT, 0xCC)).child(meta_left.clone()))
                                     .child(div().min_w_0().truncate().text_color(rgb(scrim_accent)).child(source_name.clone())),
                             )
@@ -744,7 +793,7 @@ impl Library {
                                 .justify_between()
                                 .gap(u(6.))
                                 .font_family(crate::fonts::mono())
-                                .text_size(u(11.))
+                                .text_size(u(12.))
                                 .child(div().flex_none().text_color(rgb(theme::muted())).child(meta_left))
                                 .child(div().min_w_0().truncate().text_color(rgb(theme::accent_text())).child(source_name)),
                         )
@@ -801,7 +850,7 @@ impl Library {
             .gap(u(10.))
             .font_family(crate::fonts::mono())
             .text_size(u(11.))
-            .child(div().min_w_0().truncate().text_color(rgb(theme::muted())).child(format!("{label} · {series_n} SERIES")))
+            .child(div().min_w_0().truncate().text_color(rgb(theme::muted())).child(format!("{label} • {series_n} SERIES")))
             .child(div().flex_none().text_color(rgb(theme::faint())).child(count_txt))
             .into_any_element()
     }
@@ -981,9 +1030,9 @@ impl Library {
         let source_name = s.source_name.clone();
         let when = if latest_at > 0 { ago(latest_at, now_ms()) } else { String::new() };
         let sub = if when.is_empty() {
-            format!("{subtitle_ch} · {source_name}")
+            format!("{subtitle_ch} • {source_name}")
         } else {
-            format!("{subtitle_ch} · {source_name} · {when}")
+            format!("{subtitle_ch} • {source_name} • {when}")
         };
         let total = chapters.len();
         let fresh_n = fresh.len();
@@ -1077,7 +1126,7 @@ impl Library {
                         let pill_txt = if expanded {
                             "Hide".to_string()
                         } else if fresh_n > 0 && fresh_n < total {
-                            format!("{total} ch · {fresh_n} new")
+                            format!("{total} ch • {fresh_n} new")
                         } else if fresh_n > 0 {
                             format!("+{fresh_n} new")
                         } else {
@@ -1097,7 +1146,7 @@ impl Library {
                                 .items_center()
                                 .gap(u(4.))
                                 .font_family(crate::fonts::mono())
-                                .text_size(u(11.))
+                                .text_size(u(12.))
                                 .text_color(rgb(if fresh_n > 0 && !expanded { theme::accent_text() } else { theme::muted() }))
                                 .cursor_pointer()
                                 .child(pill_txt)
@@ -1304,7 +1353,7 @@ impl Library {
                     .overflow_hidden()
                     .bg(rgb(theme::bg()))
                     .when_some(image, |d, img_data| d.child(gpui::img(img_data).size_full().object_fit(gpui::ObjectFit::Cover)))
-                    .child(div().absolute().inset_0().bg(gpui::rgba(0x00000028)))
+                    .child(div().absolute().inset_0().bg(theme::scrim(0x28)))
                     .child(
                         div()
                             .absolute()
@@ -1431,7 +1480,7 @@ impl Library {
                 let line_txt = if scan.is_empty() {
                     ch_name.to_string()
                 } else {
-                    format!("{ch_name} · {scan}")
+                    format!("{ch_name} • {scan}")
                 };
                 div()
                     .flex()
@@ -1607,7 +1656,7 @@ pub(super) fn card_layout_metrics(card_w: f32, display: Display, hide_subtitle: 
 fn card_cover(cover: AnyElement, read: Option<f32>, caught_up: bool) -> impl IntoElement {
     let r = crate::design::resolved();
     div().relative().child(cover).when_some(read.or(caught_up.then_some(1.)), |d, f| {
-        d.when(caught_up, |d| d.child(div().absolute().inset_0().rounded(u(r.radii.ctrl)).bg(theme::with_alpha(theme::bg(), 0x44))))
+        d.when(caught_up, |d| d.child(div().absolute().inset_0().rounded(u(r.radii.ctrl)).bg(theme::scrim(0x44))))
             .child(
                 div()
                     .absolute()

@@ -143,6 +143,7 @@ pub struct Library {
     dial: Entity<crate::dial::Dial>,
     dial_labels: Option<(Vec<String>, usize)>,
     cat_scroll: ScrollHandle,
+    groups_scroll: ScrollHandle,
     sort_open: bool,
     sort_closed: Option<Instant>,
     display_open: bool,
@@ -416,6 +417,7 @@ impl Library {
             dial,
             dial_labels: None,
             cat_scroll: ScrollHandle::new(),
+            groups_scroll: ScrollHandle::new(),
             updates_page: false,
             page_seen: false,
             store,
@@ -584,7 +586,7 @@ impl Library {
                         Some((done, total)) if stopping => format!("Stopping… {done}/{total}"),
                         Some((done, total)) => format!("Checking {done}/{total}"),
                         None if smart_on && self.smart_skipped > 0 => {
-                            format!("{} unread · {} smart-skipped", self.fresh_total, self.smart_skipped)
+                            format!("{} unread • {} smart-skipped", self.fresh_total, self.smart_skipped)
                         }
                         None => format!("{} unread", self.fresh_total),
                     };
@@ -593,9 +595,9 @@ impl Library {
                     let count = self.today_count;
                     let when = if last > 0 { ago(last, now_ms()) } else { "never".into() };
                     let note = if paused && self.checking.is_none() {
-                        format!("Updates paused · {note} · Last updated {when}")
+                        format!("Updates paused • {note} • Last updated {when}")
                     } else {
-                        format!("{note} · Last updated {when}")
+                        format!("{note} • Last updated {when}")
                     };
                     let exclude = !p.show_excluded_updates;
                     let mut actions = vec![self.upcoming(cx).into_any_element()];
@@ -620,6 +622,7 @@ impl Library {
                         crate::ui::progress_bar(frac, theme::accent())
                     });
                     return div()
+                        .w_full()
                         .px(u(PAD))
                         .pt(u(crate::ui::TOP_PAD))
                         .pb(u(6.))
@@ -721,9 +724,9 @@ impl Library {
                 };
                 let note = match self.checking {
                     Some((done, total)) if self.cancel_update.load(std::sync::atomic::Ordering::Relaxed) => {
-                        format!("{count_txt} · Stopping… {done}/{total}")
+                        format!("{count_txt} • Stopping… {done}/{total}")
                     }
-                    Some((done, total)) => format!("{count_txt} · Checking {done}/{total}"),
+                    Some((done, total)) => format!("{count_txt} • Checking {done}/{total}"),
                     None => count_txt,
                 };
                 let search_box = {
@@ -792,7 +795,20 @@ impl Library {
                                     .absolute()
                                     .left_0()
                                     .top(u(34.))
-                                    .child(gpui::deferred(gpui::anchored().anchor(gpui::Anchor::TopLeft).snap_to_window_with_margin(u(8.)).child(menu)).with_priority(2)),
+                                    .child(
+                                        gpui::deferred(
+                                            gpui::anchored()
+                                                .anchor(gpui::Anchor::TopLeft)
+                                                .snap_to_window_with_margin(u(8.))
+                                                .child(
+                                                    div()
+                                                        .relative()
+                                                        .child(menu)
+                                                        .child(crate::scrollbar("lib-ac-bar", self.ac_scroll.clone())),
+                                                ),
+                                        )
+                                        .with_priority(2),
+                                    ),
                             )
                         })
                         .into_any_element()
@@ -836,6 +852,7 @@ impl Library {
                     crate::ui::progress_bar(frac, theme::accent())
                 });
                 div()
+                    .w_full()
                     .px(u(PAD))
                     .pt(u(crate::ui::TOP_PAD))
                     .flex()
@@ -1331,7 +1348,8 @@ impl Library {
                             .relative()
                             .flex_none()
                             .child(
-                                crate::ui::action_button("lib-tools-btn", "Tools ▾", if self.tools_open { crate::ui::ButtonTone::AccentText } else { crate::ui::ButtonTone::Secondary })
+                                crate::ui::action_button("lib-tools-btn", "Tools", if self.tools_open { crate::ui::ButtonTone::AccentText } else { crate::ui::ButtonTone::Secondary })
+                                    .child(gpui::svg().path("icons/chevron.svg").size(u(11.)).text_color(rgb(if self.tools_open { theme::accent_text() } else { theme::body() })))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.tools_open = !this.tools_open;
                                         cx.notify();
@@ -1586,7 +1604,7 @@ impl Library {
                             })),
                     ),
             )
-            .child(div().px(u(10.)).py(u(5.)).text_size(u(11.)).text_color(rgb(theme::muted())).child("Click: Include → Exclude → Off"))
+            .child(div().px(u(10.)).py(u(5.)).text_size(u(11.)).text_color(rgb(theme::muted())).child("Click: Include > Exclude > Off"))
             .children(items)
             .child(
                 div()

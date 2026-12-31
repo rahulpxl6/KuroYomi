@@ -116,7 +116,9 @@ pub fn format_date(ms: i64, relative: bool, fmt: &str) -> String {
     if relative {
         let now = crate::store::now_ms();
         let diff = now.saturating_sub(ms);
-        if (0..30 * 86_400_000).contains(&diff) {
+        // Days 0..13 use the unified relative ladder (`4h ago` -> `Yesterday` -> `6 days ago` -> `1 week ago`);
+        // day 14+ formats with the user's `date_fmt` instead of falling back to hardcoded ISO `ymd()`.
+        if (0..14 * 86_400_000).contains(&diff) {
             return crate::store::ago(ms, now);
         }
     }
@@ -159,5 +161,12 @@ mod tests {
         assert_eq!(super::days_from_civil(2000, 2, 29), 11_016);
         assert_eq!(super::days_from_civil(1900, 3, 1) - super::days_from_civil(1900, 2, 28), 1);
         assert_eq!(super::days_from_civil(-1, 12, 31) + 1, super::days_from_civil(0, 1, 1));
+    }
+    #[test]
+    fn format_date_uses_week_ladder_then_requested_format() {
+        let now = crate::store::now_ms();
+        assert_eq!(super::format_date(now - 9 * 86_400_000, true, "short"), "1 week ago");
+        let old = super::format_date(now - 20 * 86_400_000, true, "short");
+        assert!(!old.contains('-'), "expected short date after 14 days, got {old}");
     }
 }

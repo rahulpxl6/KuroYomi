@@ -507,7 +507,9 @@ impl Library {
                         }))
                     })
             })
-            .child(crate::ui::action_button_compact("bulk-more", "More ▾", if self.bulk_more_open { crate::ui::ButtonTone::AccentText } else { crate::ui::ButtonTone::Secondary }).on_click(cx.listener(|this, _, _, cx| {
+            .child(crate::ui::action_button_compact("bulk-more", "More", if self.bulk_more_open { crate::ui::ButtonTone::AccentText } else { crate::ui::ButtonTone::Secondary })
+                .child(gpui::svg().path("icons/chevron.svg").size(u(11.)).text_color(rgb(if self.bulk_more_open { theme::accent_text() } else { theme::body() })))
+                .on_click(cx.listener(|this, _, _, cx| {
                 this.bulk_more_open = !this.bulk_more_open;
                 this.bulk_cat_open = false;
                 cx.notify();

@@ -729,6 +729,7 @@ impl SourcesView {
                             .min_h_0()
                             .overflow_y_scroll()
                             .track_scroll(&self.filter_scroll)
+                            .pr(u(crate::ui::dynamic_scroll_gutter(f32::from(self.filter_scroll.max_offset().y))))
                             .flex()
                             .flex_col()
                             .child(
@@ -773,7 +774,7 @@ impl SourcesView {
                                                     div()
                                                         .text_size(u(11.5))
                                                         .text_color(rgb(theme::faint()))
-                                                        .child("Controlled by Hide all NSFW in Settings → Browse."),
+                                                        .child("Controlled by Hide all NSFW in Settings > Browse."),
                                                 )
                                             }),
                                     )
@@ -1287,7 +1288,12 @@ impl SourcesView {
                     .flex_wrap()
                     .items_center()
                     .gap(u(8.))
-                    .child(ui::action_button("mig-back", "← Sources", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                    .child(
+                        ui::action_button("mig-back", "", ui::ButtonTone::Secondary)
+                            .gap(u(5.))
+                            .child(gpui::svg().path("icons/chevron.svg").size(u(12.)).text_color(rgb(theme::body())).with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::FRAC_PI_2))))
+                            .child("Sources")
+                            .on_click(cx.listener(|this, _, _, cx| {
                         this.migrate_source = None;
                         this.migrate_selected.clear();
                         this.migrate_last_idx = None;

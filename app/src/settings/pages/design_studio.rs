@@ -92,7 +92,7 @@ fn variant_meta(family: Family, variant: Variant) -> (&'static str, &'static str
         (Family::Headers, Variant::A) => ("Divider + Count", "Bottom rule paired with an accent count badge."),
         (Family::Headers, Variant::B) => ("Stacked Subtitle", "Quiet subtitle placed neatly beneath the title."),
         (Family::Headers, Variant::C) => ("Compact Inline", "Smaller title paired inline with action buttons."),
-        (Family::Headers, Variant::D) => ("Balanced Header", "Stacked subtitle, inline actions, count badge, and rule."),
+        (Family::Headers, Variant::D) => ("Inline Sans", "Single baseline, 13px Sans metadata, dot separator, zero pill boxes, and rule."),
 
         // 05 Buttons
         (Family::Buttons, Variant::Current) => ("Full Pill (Neutral Danger)", "Rounded pills; idle Delete stays neutral and shifts accent on hover."),
@@ -933,9 +933,10 @@ fn render_family_preview(
         }
         Family::Headers => {
             let title_sz = if variant == Variant::C { 11.5 } else { 14. };
-            let stacked = matches!(variant, Variant::B | Variant::D);
+            let inline_b2 = variant == Variant::D;
+            let stacked = variant == Variant::B;
             let show_rule = matches!(variant, Variant::A | Variant::D);
-            let show_pill = matches!(variant, Variant::A | Variant::D);
+            let show_pill = variant == Variant::A;
             let title_el = div()
                 .flex_none()
                 .font_family(fonts::display())
@@ -946,11 +947,21 @@ fn render_family_preview(
             let sub_el = div()
                 .min_w_0()
                 .truncate()
-                .font_family(fonts::mono())
-                .text_size(u(7.5))
-                .text_color(rgb(if stacked || variant == Variant::A { pal.muted } else { pal.faint }))
-                .child("213 series");
-            let left = if stacked {
+                .font_family(if inline_b2 { fonts::sans() } else { fonts::mono() })
+                .text_size(u(if inline_b2 { 8. } else { 7.5 }))
+                .font_weight(if inline_b2 { FontWeight::MEDIUM } else { FontWeight::NORMAL })
+                .text_color(rgb(if stacked || variant == Variant::A || inline_b2 { pal.muted } else { pal.faint }))
+                .child(if inline_b2 { "213 series • 14 unread" } else { "213 series" });
+            let left = if inline_b2 {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_baseline()
+                    .gap(u(5.))
+                    .child(title_el)
+                    .child(sub_el)
+            } else if stacked {
                 div()
                     .flex_1()
                     .min_w_0()

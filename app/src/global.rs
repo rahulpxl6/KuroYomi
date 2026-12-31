@@ -668,7 +668,7 @@ impl GlobalSearch {
                 .cursor_pointer()
                 .text_color(rgb(theme::accent_text()))
                 .hover(|s| s.text_color(rgb(theme::text())))
-                .child("See all ›")
+                .child(div().flex().items_center().gap(u(3.)).child("See all").child(gpui::svg().path("icons/chevron.svg").size(u(11.)).text_color(rgb(theme::accent_text())).with_transformation(gpui::Transformation::rotate(gpui::radians(-std::f32::consts::FRAC_PI_2)))))
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(SeeAll { source_id: source_id.clone(), query: query.clone() })))
         });
         div()
@@ -841,6 +841,7 @@ impl Render for GlobalSearch {
                     .restrict_scroll_to_axis()
                     .track_scroll(&self.src_menu_scroll)
                     .p(u(5.))
+                    .pr(u(5. + crate::ui::dynamic_scroll_gutter(f32::from(self.src_menu_scroll.max_offset().y))))
                     .flex()
                     .flex_col()
                     .gap(u(2.))
@@ -1013,7 +1014,7 @@ impl Render for GlobalSearch {
                 }
             }))
             .px(u(PAD))
-            .pt(u(28.))
+            .pt(u(ui::TOP_PAD))
             .pb(u(40.))
             .child(ui::page_header_bar(
                 "Global search",

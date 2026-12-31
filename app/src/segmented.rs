@@ -143,7 +143,7 @@ impl Segmented {
             div()
                 .flex_none()
                 .max_w_full()
-                .p(u(2.))
+                .p(u(4.))
                 .rounded(u(style.outer_radius))
                 .bg(rgb(style.track_bg)),
             &d,

@@ -70,7 +70,7 @@ fn row_height_estimate(effective_list: bool, pano: bool, card_w: f32, r: &design
 
 fn format_when_cell(page: usize, pages: usize, when: &str) -> String {
     if pages > 0 {
-        format!("p.{}/{} · {when}", page + 1, pages)
+        format!("p.{}/{} • {when}", page + 1, pages)
     } else {
         when.to_string()
     }
@@ -83,7 +83,7 @@ fn selection_checkbox(picked: bool, overlay: bool) -> gpui::Div {
             .flex_none()
             .p(u(3.))
             .rounded(u(design::resolved().radii.btn))
-            .bg(theme::with_alpha(theme::bg(), 0xCC))
+            .bg(theme::scrim(0xCC))
             .flex()
             .items_center()
             .justify_center()
@@ -486,7 +486,7 @@ impl History {
         let p = self.store.read(cx).prefs();
         if p.relative_timestamps {
             let diff = now.saturating_sub(ms);
-            let base = if (0..7 * 86_400_000).contains(&diff) {
+            let base = if (0..14 * 86_400_000).contains(&diff) {
                 ago(ms, now)
             } else {
                 crate::time::format_date(ms, false, &p.date_format)
@@ -494,7 +494,7 @@ impl History {
             if base == "just now" {
                 base
             } else if p.time_format == "12h" || p.time_format == "24h" {
-                format!("{base} · {}", crate::time::format_clock(ms, &p.time_format))
+                format!("{base} • {}", crate::time::format_clock(ms, &p.time_format))
             } else {
                 base
             }
@@ -1149,7 +1149,7 @@ impl History {
                     .overflow_hidden()
                     .bg(rgb(theme::bg()))
                     .when_some(image, |d, img_data| d.child(gpui::img(img_data).size_full().object_fit(gpui::ObjectFit::Cover)))
-                    .child(div().absolute().inset_0().bg(gpui::rgba(0x00000028)))
+                    .child(div().absolute().inset_0().bg(theme::scrim(0x28)))
                     .when(self.selecting, |d| {
                         let picked = self.selected.contains(&i);
                         d.child(selection_checkbox(picked, true).absolute().top(u(6.)).left(u(6.)))
@@ -1191,7 +1191,7 @@ impl History {
                                     .truncate()
                                     .text_size(u(14.))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(0xFFFFFF))
+                                    .text_color(rgb(crate::ui::COVER_SCRIM_TEXT))
                                     .tooltip(move |_, cx| cx.new(|_| crate::Tip(title_tip.clone().into())).into())
                                     .child(title)
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1205,7 +1205,7 @@ impl History {
                                     .truncate()
                                     .font_family(crate::fonts::mono())
                                     .text_size(u(11.))
-                                    .text_color(gpui::rgba(0xFFFFFFDD))
+                                    .text_color(theme::with_alpha(crate::ui::COVER_SCRIM_TEXT, 0xDD))
                                     .tooltip(move |_, cx| cx.new(|_| crate::Tip(meta_tip.clone().into())).into())
                                     .child(meta),
                             ),
@@ -1218,7 +1218,7 @@ impl History {
                                 .left_0()
                                 .right_0()
                                 .h(u(3.))
-                                .bg(theme::with_alpha(theme::bg(), 0x80))
+                                .bg(theme::with_alpha(crate::ui::COVER_SCRIM_TEXT, 0x38))
                                 .child(div().h_full().w(relative(pct)).bg(rgb(theme::accent()))),
                         )
                     }),
@@ -1712,5 +1712,5 @@ fn history_row_height_and_when_format_cover_all_modes() {
     let h_grid = row_height_estimate(false, false, 180., &r);
     assert!(h_grid > 180.);
     assert_eq!(format_when_cell(0, 0, "today"), "today");
-    assert_eq!(format_when_cell(4, 20, "today"), "p.5/20 · today");
+    assert_eq!(format_when_cell(4, 20, "today"), "p.5/20 • today");
 }

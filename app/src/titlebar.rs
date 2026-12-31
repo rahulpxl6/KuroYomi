@@ -21,7 +21,7 @@ fn bar_height_px() -> f32 {
 }
 
 fn bar_h() -> f32 {
-    f32::from(crate::u(bar_height_px()))
+    bar_height_px()
 }
 
 pub fn options() -> (TitlebarOptions, Option<WindowDecorations>) {
@@ -100,7 +100,7 @@ fn bar(subtitle: Option<&str>, stealth: bool, window: &Window) -> Stateful<Div> 
             .flex_none()
             .font_family(fonts::cjk())
             .font_weight(FontWeight::BOLD)
-            .text_size(crate::u(12.))
+            .text_size(px(12.))
             .text_color(rgb(theme::accent_text()))
             .child("玄")
     };
@@ -109,55 +109,53 @@ fn bar(subtitle: Option<&str>, stealth: bool, window: &Window) -> Stateful<Div> 
         .flex_1()
         .min_w_0()
         .h_full()
-        .px(crate::u(10.))
+        .px(px(10.))
         .flex()
         .items_center()
-        .gap(crate::u(7.))
+        .gap(px(7.))
         .window_control_area(WindowControlArea::Drag)
         .font_family(fonts::sans())
         .map(|mut d| {
             d.text_style().font_fallbacks = Some(fonts::fallbacks());
             d
         })
-        .text_size(crate::u(11.5))
+        .text_size(px(11.5))
         .text_color(rgb(theme::muted()));
+    let mut centered_overlay: Option<Div> = None;
     if stealth {
         drag = drag.child(div().flex_none().text_color(rgb(theme::faint())).child("Locked"));
     } else if center_title {
-        drag = drag
-            .child(div().flex_1().min_w(crate::u(20.)).flex().items_center().child(mark()))
-            .child(
-                div()
-                    .min_w_0()
-                    .max_w(crate::u(260.))
-                    .truncate()
-                    .text_color(rgb(theme::muted()))
-                    .child(crate::ui::APP_NAME),
-            )
-            .child(div().flex_1().min_w_0());
+        drag = drag.child(div().flex_none().flex().items_center().child(mark()));
+        centered_overlay = Some(
+            div()
+                .max_w(px(260.))
+                .truncate()
+                .font_family(fonts::sans())
+                .text_size(px(11.5))
+                .text_color(rgb(theme::muted()))
+                .child(crate::ui::APP_NAME),
+        );
     } else if center_crumb {
-        drag = drag
-            .child(
+        drag = drag.child(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(7.))
+                .child(mark())
+                .child(div().flex_none().child(crate::ui::APP_NAME)),
+        );
+        if let Some(sub) = crumb {
+            centered_overlay = Some(
                 div()
-                    .flex_1()
-                    .min_w(crate::u(88.))
-                    .flex()
-                    .items_center()
-                    .gap(crate::u(7.))
-                    .child(mark())
-                    .child(div().flex_none().child(crate::ui::APP_NAME)),
-            )
-            .when_some(crumb, |d, sub| {
-                d.child(
-                    div()
-                        .min_w_0()
-                        .max_w(crate::u(420.))
-                        .truncate()
-                        .text_color(rgb(theme::body()))
-                        .child(sub.to_string()),
-                )
-            })
-            .child(div().flex_1().min_w_0());
+                    .max_w(px(420.))
+                    .truncate()
+                    .font_family(fonts::sans())
+                    .text_size(px(11.5))
+                    .text_color(rgb(theme::body()))
+                    .child(sub.to_string()),
+            );
+        }
     } else {
         drag = drag
             .when(show_mark, |d| d.child(mark()))
@@ -187,13 +185,27 @@ fn bar(subtitle: Option<&str>, stealth: bool, window: &Window) -> Stateful<Div> 
     }
     div()
         .id("titlebar")
+        .relative()
         .flex_none()
         .w_full()
-        .h(crate::u(height))
+        .h(px(height))
         .flex()
         .bg(rgb(if flush { theme::panel_bg() } else { theme::bg() }))
         .when(!flush, |d| d.border_b_1().border_color(rgb(theme::rule())))
         .child(drag)
+        .when_some(centered_overlay, |d, center| {
+            // Centered across the full window width (accounting for the 3 right caption buttons).
+            d.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .px(px(3. * BUTTON + 12.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(center),
+            )
+        })
         .child(button("min", "icons/win-min.svg", "Minimize", WindowControlArea::Min, false).when(linux, |b| b.on_click(|_, window, _| window.minimize_window())))
         .child(
             button(
@@ -212,14 +224,14 @@ fn button(id: &'static str, icon: &'static str, tip: &'static str, area: WindowC
     let icon_el = gpui::svg()
         .path(icon)
         .flex_none()
-        .size(crate::u(12.))
+        .size(px(12.))
         .text_color(rgb(theme::text()))
         .when(close, |s| s.group_hover("tb-close", |st| st.text_color(rgb(0xFFFFFF))));
     div()
         .id(id)
         .when(close, |d| d.group("tb-close"))
         .flex_none()
-        .w(crate::u(BUTTON))
+        .w(px(BUTTON))
         .h_full()
         .flex()
         .items_center()

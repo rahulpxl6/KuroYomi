@@ -65,7 +65,7 @@ impl Settings {
                         ui::action_button_compact(("tracker-abort", tracker as usize), "Cancel", ButtonTone::Secondary)
                             .on_click(cx.listener(|this, _, _, cx| this.cancel_sign_in(cx)))
                     }
-                    None => ui::action_button_compact(("tracker-in", tracker as usize), "Sign in", ButtonTone::Primary)
+                    None => ui::action_button_compact(("tracker-in", tracker as usize), "Sign in", ButtonTone::Secondary)
                         .when(any_waiting, |b| b.opacity(0.45))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             if this.signing_in.is_some() {
@@ -136,12 +136,13 @@ impl Settings {
                                 .gap(u(4.))
                                 .child(div().flex_1().min_w_0().child(self.login_pass.clone()))
                                 .child(
-                                    ui::icon_button_compact(
+                                    ui::icon_button(
                                         ("tracker-pass-eye", tracker as usize),
                                         if pass_hidden { "icons/eye.svg" } else { "icons/eye-off.svg" },
                                         ButtonTone::Secondary,
                                         ui::ControlState::Normal,
                                     )
+                                    .size(u(ui::CTRL_H))
                                     .tooltip(move |_, cx| cx.new(|_| crate::Tip(if pass_hidden { "Show secret" } else { "Hide secret" }.into())).into())
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         pass_toggle.update(cx, |i, cx| {
@@ -249,12 +250,13 @@ impl Settings {
                             .gap(u(4.))
                             .child(div().flex_1().min_w_0().child(self.sh_key_input.clone()))
                             .child(
-                                ui::icon_button_compact(
+                                ui::icon_button(
                                     "sh-key-eye",
                                     if sh_hidden { "icons/eye.svg" } else { "icons/eye-off.svg" },
                                     ButtonTone::Secondary,
                                     ui::ControlState::Normal,
                                 )
+                                .size(u(ui::CTRL_H))
                                 .tooltip(move |_, cx| cx.new(|_| crate::Tip(if sh_hidden { "Show key" } else { "Hide key" }.into())).into())
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     sh_toggle.update(cx, |i, cx| {
@@ -350,12 +352,13 @@ impl Settings {
                             .gap(u(4.))
                             .child(div().flex_1().min_w_0().child(self.md_rt_input.clone()))
                             .child(
-                                ui::icon_button_compact(
+                                ui::icon_button(
                                     "md-rt-eye",
                                     if md_hidden { "icons/eye.svg" } else { "icons/eye-off.svg" },
                                     ButtonTone::Secondary,
                                     ui::ControlState::Normal,
                                 )
+                                .size(u(ui::CTRL_H))
                                 .tooltip(move |_, cx| cx.new(|_| crate::Tip(if md_hidden { "Show token" } else { "Hide token" }.into())).into())
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     md_toggle.update(cx, |i, cx| {

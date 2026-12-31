@@ -877,8 +877,8 @@ impl Saved {
                         d.child(
                             div()
                                 .absolute()
-                                .bottom(u(8.))
-                                .right(u(8.))
+                                .top(u(8.))
+                                .left(u(8.))
                                 .child(ui::checkbox(is_selected, ui::ControlState::Normal)),
                         )
                     }),

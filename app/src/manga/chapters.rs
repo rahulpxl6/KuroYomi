@@ -742,7 +742,7 @@ impl MangaView {
                                             .gap(u(6.))
                                             .when(!read, |d| d.child(div().flex_none().size(u(6.)).rounded(u(r_design.radii.pill)).bg(rgb(accent))))
                                             .when(bookmarked, |d| d.child(gpui::svg().path("icons/bookmark.svg").flex_none().size(u(12.)).text_color(rgb(accent))))
-                                            .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).text_color(rgb(if dl_failed { theme::danger_text() } else if read { theme::faint() } else { theme::text() })).child(name)),
+                                            .child(div().min_w_0().truncate().font_family(crate::fonts::sans()).text_size(u(13.5)).font_weight(FontWeight::MEDIUM).text_color(rgb(if dl_failed { theme::danger_text() } else if read { theme::faint() } else { theme::text() })).child(name)),
                                     )
                                     .when(!group.is_empty(), |d| d.child(div().truncate().text_size(u(12.)).text_color(rgb(theme::faint())).child(group)))
                                     .when_some(partial, |d, p| {
@@ -755,13 +755,14 @@ impl MangaView {
                                                 .gap(u(8.))
                                                 .child(div().w(u(84.)).child(crate::ui::progress_bar(p.fraction(), accent)))
                                                 .child(
-                                                    mono(div())
-                                                        .text_size(u(11.))
+                                                    div()
+                                                        .font_family(crate::fonts::sans())
+                                                        .text_size(u(12.5))
                                                         .text_color(rgb(theme::faint()))
                                                         .flex()
                                                         .items_center()
                                                         .gap(u(4.))
-                                                        .child(format!("p.{}/{} ·", p.page + 1, p.pages))
+                                                        .child(format!("Page {} of {} •", p.page + 1, p.pages))
                                                         .child(div().text_color(rgb(accent_text)).child(format!("{pct}%"))),
                                                 ),
                                         )
@@ -1201,7 +1202,8 @@ impl MangaView {
             .relative()
             .flex_none()
             .child(
-                crate::ui::action_button_compact("ch-options-btn", "Options ▾", if opts_open { crate::ui::ButtonTone::AccentText } else { crate::ui::ButtonTone::Secondary })
+                crate::ui::action_button_compact("ch-options-btn", "Options", if opts_open { crate::ui::ButtonTone::AccentText } else { crate::ui::ButtonTone::Secondary })
+                    .child(gpui::svg().path("icons/chevron.svg").size(u(11.)).text_color(rgb(if opts_open { theme::accent_text() } else { theme::body() })))
                     .on_click(cx.listener(|this, _, _, cx| {
                         let just_closed = this.ch_opts_closed.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(300));
                         let next = !this.ch_opts_open && !just_closed;

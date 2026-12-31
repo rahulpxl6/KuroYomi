@@ -891,7 +891,7 @@ impl Feed {
                 .cursor_pointer()
                 .text_color(rgb(theme::accent_text()))
                 .hover(|s| s.text_color(rgb(theme::text())))
-                .child("See all ›")
+                .child(div().flex().items_center().gap(u(3.)).child("See all").child(gpui::svg().path("icons/chevron.svg").size(u(11.)).text_color(rgb(theme::accent_text())).with_transformation(gpui::Transformation::rotate(gpui::radians(-std::f32::consts::FRAC_PI_2)))))
                 .on_click(cx.listener(move |_, _, _, cx| {
                     cx.emit(SeeAll { source_id: source_id.clone(), query: String::new() });
                 }))
@@ -1435,7 +1435,7 @@ impl Render for Feed {
                 d.child(ui::empty_state(icon, heading, body, Some(cta)))
             })
             .children(rows);
-        div().size_full().child(page).child(crate::scrollbar("feed-scroll", self.scroll.clone()))
+        div().relative().size_full().child(page).child(crate::scrollbar("feed-scroll", self.scroll.clone()))
     }
 }
 

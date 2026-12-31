@@ -52,7 +52,7 @@ impl Settings {
                                     .child(div().font_family(fonts::display()).font_weight(FontWeight::EXTRA_BOLD).text_size(u(24.)).child(ui::APP_NAME_UPPER))
                                     .child(div().font_family(fonts::mono()).text_size(u(12.)).text_color(rgb(theme::accent_text())).child(version_subtitle())),
                             )
-                            .child(div().text_size(u(13.)).text_color(rgb(theme::muted())).child(format!("{} · Desktop manga & manhwa reader · {lib_count} series · MPL-2.0 · Forked from NanoYomi", ui::APP_NAME))),
+                            .child(div().text_size(u(13.)).text_color(rgb(theme::muted())).child(format!("Desktop manga & manhwa reader • {lib_count} series • MPL-2.0 • Forked from NanoYomi"))),
                     ),
             )
             .child(
@@ -149,10 +149,13 @@ impl Settings {
                                                                             crate::diag::record(2, "update", &msg);
                                                                             this.update_install_note = msg;
                                                                             cx.notify();
-                                                                            cx.spawn(async move |_, cx| {
+                                                                            this.quit_task = Some(cx.spawn(async move |this, cx| {
                                                                                 cx.background_executor().timer(std::time::Duration::from_millis(1200)).await;
-                                                                                cx.update(|cx| cx.quit());
-                                                                            }).detach();
+                                                                                let _ = this.update(cx, |this, cx| {
+                                                                                    this.quit_task = None;
+                                                                                    cx.quit();
+                                                                                });
+                                                                            }));
                                                                         }
                                                                         Ok(crate::update::InstallOutcome::DownloadedOnly(msg)) => {
                                                                             crate::diag::record(2, "update", &msg);
@@ -175,7 +178,26 @@ impl Settings {
                                         .child(ui::action_button_compact("update-check", "Check now", ButtonTone::Secondary).on_click(move |_, _, cx| crate::update::check(store.clone(), true, cx))),
                                 ),
                         )
-                        .when(!self.update_install_note.is_empty(), |d| d.child(note_line(&self.update_install_note))),
+                        .when(!self.update_install_note.is_empty() || self.quit_task.is_some(), |d| {
+                            d.child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(u(8.))
+                                    .when(!self.update_install_note.is_empty(), |r| r.child(note_line(&self.update_install_note)))
+                                    .when(self.quit_task.is_some(), |r| {
+                                        r.child(
+                                            ui::action_button_compact("update-quit-cancel", "Cancel restart", ButtonTone::Secondary)
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.quit_task = None;
+                                                    this.update_install_note = "Restart canceled. Restart whenever you're ready to finish updating.".into();
+                                                    cx.notify();
+                                                })),
+                                        )
+                                    }),
+                            )
+                        }),
                 ),
             ])
         } else {
@@ -213,9 +235,13 @@ impl Settings {
                             .items_center()
                             .gap(u(6.))
                             .child(ui::action_button_compact("about-shortcuts", "View shortcuts", ButtonTone::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::OpenShortcuts))))
-                            .child(ui::action_button_compact("about-data-copy", "Copy path", ButtonTone::Secondary).on_click(move |_, _, cx| {
+                            .child(ui::action_button_compact("about-data-copy", "Copy path", ButtonTone::Secondary).on_click(cx.listener(move |_, _, _, cx| {
                                 cx.write_clipboard(gpui::ClipboardKind::Standard, gpui::ClipboardItem::new_string(data_path_copy.clone()));
-                            }))
+                                cx.emit(SettingsEvent::Toast {
+                                    message: "Data folder path copied.".into(),
+                                    is_error: false,
+                                });
+                            })))
                             .child(
                                 ui::action_button_compact("about-data", "Open data folder", ButtonTone::Secondary)
                                     .tooltip({

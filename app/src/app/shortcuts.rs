@@ -36,10 +36,10 @@ impl Root {
             ("Close overlay / panel / reader", "Esc".into()),
         ];
         let reader_rows: Vec<(&str, String)> = vec![
-            ("Next / previous page", "← / → · Space · J / K".into()),
+            ("Next / previous page", "Left / Right • Space • J / K".into()),
             ("Reverse page / scroll", "Shift + Space".into()),
-            ("Single page step (paged)", "Shift + ← / →".into()),
-            ("Scroll (vertical)", "↑ / ↓ · W / S · Space".into()),
+            ("Single page step (paged)", "Shift + Left / Right".into()),
+            ("Scroll (vertical)", "Up / Down • W / S • Space".into()),
             ("First / last page", "Home / End".into()),
             ("Toggle vertical / paged", "V".into()),
             ("Double page / offset", "D / O".into()),
@@ -48,7 +48,7 @@ impl Root {
             ("Gap / auto-scroll", "G / A".into()),
             ("Bookmark / open in browser", "M / B".into()),
             ("Zoom in / out / reset", "+ / - / 0".into()),
-            ("Fullscreen / HUD / Layout / Keys", "F / F11 · H · L · ?".into()),
+            ("Fullscreen / HUD / Layout / Keys", "F / F11 • H • L • ?".into()),
         ];
         let render_row = |(label, key): (&'static str, String)| {
             div()

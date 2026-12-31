@@ -360,17 +360,21 @@ impl Settings {
         );
         let aggressive = div()
             .when(prefs.incognito, |d| d.opacity(0.6))
-            .child(self.toggle_row(
-                "agg-pages-sw",
-                "Aggressively load pages",
-                if prefs.incognito {
-                    "Paused in Incognito — won't write pages to disk while Incognito is on."
-                } else {
-                    "Cache the rest of the chapter after nearby pages load."
-                },
-                prefs.aggressive_pages,
-                |p, v| p.aggressive_pages = v,
-            ));
+            .child(if prefs.incognito {
+                row(
+                    "Aggressively load pages",
+                    "Paused in Incognito — won't write pages to disk while Incognito is on.",
+                    div().child(ui::toggle_switch("agg-pages-sw", prefs.aggressive_pages, None).opacity(0.55)),
+                )
+            } else {
+                self.toggle_row(
+                    "agg-pages-sw",
+                    "Aggressively load pages",
+                    "Cache the rest of the chapter after nearby pages load.",
+                    prefs.aggressive_pages,
+                    |p, v| p.aggressive_pages = v,
+                )
+            });
         let mark_eff = if prefs.reader_mark_read_pct == 0 { 100 } else { prefs.reader_mark_read_pct };
         let mark_pct_row = row(
             "Mark chapter read at",

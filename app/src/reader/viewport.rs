@@ -1069,8 +1069,8 @@ impl Render for Reader {
                     self.panel_boxes
                         .get(&self.page)
                         .filter(|b| b.len() > 1)
-                        .map(|b| format!(" · PANEL {}/{}", self.panel_idx.min(b.len() - 1) + 1, b.len()))
-                        .unwrap_or_else(|| " · PANEL".into())
+                        .map(|b| format!(" • PANEL {}/{}", self.panel_idx.min(b.len() - 1) + 1, b.len()))
+                        .unwrap_or_else(|| " • PANEL".into())
                 } else {
                     String::new()
                 };
@@ -1096,9 +1096,9 @@ impl Render for Reader {
                                 .rounded(crate::u(crate::design::resolved().radii.pill))
                                 .bg(theme::with_alpha(theme::panel_bg(), 0xCC))
                                 .font_family(crate::fonts::mono())
-                                .text_size(crate::u(11.))
+                                .text_size(crate::u(12.))
                                 .text_color(rgb(theme::text()))
-                                .child(format!("{chapter} · {position} · {pct}%{panel_note} · {clock}")),
+                                .child(format!("{chapter} • {position} • {pct}%{panel_note} • {clock}")),
                             &crate::design::resolved(),
                         ),
                     );
@@ -1176,7 +1176,7 @@ impl Render for Reader {
             } else if top_clock.is_empty() {
                 top_position.clone()
             } else {
-                format!("{top_position} · {top_clock}")
+                format!("{top_position} • {top_clock}")
             };
             let layout_on = self.menu == Some(Menu::Layout);
             r.child(
@@ -1229,7 +1229,7 @@ impl Render for Reader {
                             .gap(crate::u(10.))
                             .child(div().min_w_0().truncate().text_size(crate::u(12.5)).font_weight(gpui::FontWeight::MEDIUM).text_color(rgb(theme::text())).child(top_chapter))
                             .when(!meta.is_empty(), |d| {
-                                d.child(div().flex_none().font_family(crate::fonts::mono()).text_size(crate::u(11.)).text_color(rgb(theme::muted())).child(meta))
+                                d.child(div().flex_none().font_family(crate::fonts::mono()).text_size(crate::u(12.)).text_color(rgb(theme::muted())).child(meta))
                             }),
                     )
                     .child(
@@ -1657,19 +1657,26 @@ impl Reader {
                                 self.ocr_input.clone().into_any_element()
                             } else {
                                 div()
-                                    .id("ocr-text-scroll")
-                                    .max_h(crate::u(220.))
-                                    .overflow_y_scroll()
-                                    .p(crate::u(8.))
-                                    .rounded(crate::u(crate::design::resolved().radii.ctrl))
-                                    .bg(rgb(theme::bg()))
-                                    .text_size(crate::u(13.))
-                                    .text_color(rgb(if self.ocr_err.is_empty() { theme::text() } else { theme::danger_text() }))
-                                    .child(if self.ocr_loading {
-                                        "Running OCR…".to_string()
-                                    } else {
-                                        self.ocr_err.clone()
-                                    })
+                                    .relative()
+                                    .child(
+                                        div()
+                                            .id("ocr-text-scroll")
+                                            .track_scroll(&self.ocr_scroll)
+                                            .max_h(crate::u(220.))
+                                            .overflow_y_scroll()
+                                            .p(crate::u(8.))
+                                            .pr(crate::u(8. + crate::ui::dynamic_scroll_gutter(f32::from(self.ocr_scroll.max_offset().y))))
+                                            .rounded(crate::u(crate::design::resolved().radii.ctrl))
+                                            .bg(rgb(theme::bg()))
+                                            .text_size(crate::u(13.))
+                                            .text_color(rgb(if self.ocr_err.is_empty() { theme::text() } else { theme::danger_text() }))
+                                            .child(if self.ocr_loading {
+                                                "Running OCR…".to_string()
+                                            } else {
+                                                self.ocr_err.clone()
+                                            }),
+                                    )
+                                    .child(crate::scrollbar("reader-ocr-bar", self.ocr_scroll.clone()))
                                     .into_any_element()
                             },
                         )

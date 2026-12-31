@@ -1198,9 +1198,9 @@ impl Migrate {
         }
 
         self.busy = false;
-        self.done_count += 1;
         self.migrated_count += 1;
         if !self.advance_queue(cx) {
+            self.done_count += 1;
             cx.emit(MigrateEvent::Done {
                 source: source.clone(),
                 manga: incoming_manga,
@@ -2282,18 +2282,25 @@ impl Render for Migrate {
                             let tip: SharedString = tip_msg.into();
                             d.tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into())
                         })
-                        .child(
+                        .child(if loading_more {
                             div()
                                 .text_size(u(16.))
-                                .text_color(rgb(if is_err { theme::danger_text() } else { theme::accent_text() }))
-                                .child(if loading_more {
-                                    "…"
-                                } else if is_err {
-                                    "↻"
-                                } else {
-                                    "+"
-                                }),
-                        )
+                                .text_color(rgb(theme::accent_text()))
+                                .child("…")
+                                .into_any_element()
+                        } else if is_err {
+                            gpui::svg()
+                                .path("icons/refresh.svg")
+                                .size(u(15.))
+                                .text_color(rgb(theme::danger_text()))
+                                .into_any_element()
+                        } else {
+                            div()
+                                .text_size(u(16.))
+                                .text_color(rgb(theme::accent_text()))
+                                .child("+")
+                                .into_any_element()
+                        })
                         .child(
                             div()
                                 .text_size(u(11.5))
@@ -2397,12 +2404,13 @@ impl Render for Migrate {
                 let is_del = name == "Delete downloads";
                 let label = if is_del && !on && del_armed {
                     "Delete old files? (confirm)".to_string()
-                } else if on {
-                    format!("✓ {name}")
                 } else {
                     name.to_string()
                 };
                 chip(name, label, on || (is_del && del_armed))
+                    .when(on && !(is_del && del_armed), |d| {
+                        d.child(gpui::svg().path("icons/check.svg").size(u(11.)).text_color(rgb(theme::accent_text())))
+                    })
                     .when(busy, |d| d.opacity(0.45))
                     .when(!busy, |d| {
                         d.on_click(cx.listener(move |this, _, _, cx| {
@@ -2529,10 +2537,10 @@ impl Render for Migrate {
             .flex()
             .flex_col()
             .child(
-                div().px(u(40.)).pt(u(28.)).flex().items_end().gap_4().child(ui::page_header_bar(
+                div().px(u(ui::PAGE_PAD)).pt(u(ui::TOP_PAD)).flex().items_end().gap_4().child(ui::page_header_bar(
                     if self.total_count > 1 { "Mass migrate" } else { "Migrate" },
                     (self.total_count > 1).then(|| (format!("{}/{}", self.done_count + 1, self.total_count).into(), ui::StatusTone::Accent)),
-                    Some(format!("{} · from {}", self.from_display_title, self.from.source_name).into()),
+                    Some(format!("{} • from {}", self.from_display_title, self.from.source_name).into()),
                     vec![div().w(u(320.)).max_w_full().child(self.query.clone()).into_any_element()],
                 )),
             )

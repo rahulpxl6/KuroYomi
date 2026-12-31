@@ -418,7 +418,7 @@ pub(super) fn choice_group(items: Vec<AnyElement>) -> gpui::Div {
             .flex_wrap()
             .items_center()
             .gap(u(3.))
-            .p(u(3.))
+            .p(u(4.))
             .rounded(u(s.outer_radius))
             .bg(rgb(s.track_bg)),
         &d,

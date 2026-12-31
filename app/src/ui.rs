@@ -184,7 +184,11 @@ pub fn top_specular_bar_inset(r: &ResolvedDesign, is_light: bool, corner_radius:
     } else {
         corner_radius.clamp(8., 18.)
     };
-    let color = theme::with_alpha(0xFFFFFF, if is_light { 0xCC } else { 0x32 });
+    let color = if is_light {
+        theme::with_alpha(0x000000, 0x1A)
+    } else {
+        theme::with_alpha(0xFFFFFF, 0x32)
+    };
     div()
         .absolute()
         .top_0()
@@ -293,10 +297,23 @@ pub(crate) fn button_radius(r: &ResolvedDesign, h: f32) -> f32 {
 }
 
 pub fn hover_solid(fill: u32, fg: u32) -> u32 {
-    if theme::luminance(fg) < 0.2 {
-        theme::lighten(fill, 0.12)
-    } else {
+    // Prefer brightening dark fills and darkening light fills (12%, or gentler 8% to keep WCAG >= 4.5:1).
+    if theme::luminance(fill) < 0.2 {
+        for step in [0.12, 0.08] {
+            let up = theme::lighten(fill, step);
+            if theme::contrast_ratio(fg, up) >= 4.5 {
+                return up;
+            }
+        }
         theme::darken(fill, 0.12)
+    } else {
+        for step in [0.12, 0.08] {
+            let down = theme::darken(fill, step);
+            if theme::contrast_ratio(fg, down) >= 4.5 {
+                return down;
+            }
+        }
+        theme::lighten(fill, 0.12)
     }
 }
 
@@ -430,8 +447,9 @@ pub fn page_header_bar_with(
     actions: Vec<AnyElement>,
 ) -> Div {
     let v = r.families.headers;
+    let inline_b2 = v == Variant::D;
     let show_rule = matches!(v, Variant::A | Variant::D);
-    let stacked = matches!(v, Variant::B | Variant::D);
+    let stacked = v == Variant::B;
     let compact = v == Variant::C;
     let sub = subtitle.filter(|s| !s.is_empty());
     let title_el = div()
@@ -441,7 +459,50 @@ pub fn page_header_bar_with(
         .text_size(u(if compact { 22. } else { 28. }))
         .line_height(u(if compact { 24. } else { 30. }))
         .child(title.to_uppercase());
-    let left = if stacked {
+    let left = if inline_b2 {
+        // Locked D5 #1 Var B2: inline baseline, bundled IBM Plex Sans 13px Medium, zero pill boxes, `•` separator.
+        // Keep `pill_badge • sub` together in one `meta_row` so wrapping never orphans a leading `•`.
+        let mut row = div()
+            .flex_1()
+            .min_w(u(120.))
+            .flex()
+            .flex_wrap()
+            .items_baseline()
+            .gap_x(u(12.))
+            .gap_y(u(2.))
+            .child(title_el);
+        let has_pill = pill_badge.is_some();
+        let has_sub = sub.is_some();
+        if has_pill || has_sub {
+            let mut meta_row = div()
+                .min_w_0()
+                .max_w_full()
+                .flex()
+                .items_baseline()
+                .gap(u(6.))
+                .font_family(fonts::sans())
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(u(13.));
+            if let Some((label, tone)) = pill_badge {
+                let color = match tone {
+                    StatusTone::Warn => theme::warning(),
+                    StatusTone::Danger => theme::danger_text(),
+                    StatusTone::Ok => theme::success(),
+                    StatusTone::Info => theme::info(),
+                    StatusTone::Accent | StatusTone::Neutral => theme::muted(),
+                };
+                meta_row = meta_row.child(div().flex_none().text_color(rgb(color)).child(label));
+            }
+            if let Some(s) = sub {
+                if has_pill {
+                    meta_row = meta_row.child(div().flex_none().text_color(rgb(theme::faint())).child("•"));
+                }
+                meta_row = meta_row.child(div().min_w_0().truncate().text_color(rgb(theme::muted())).child(s));
+            }
+            row = row.child(meta_row);
+        }
+        row
+    } else if stacked {
         div()
             .flex_1()
             .min_w(u(120.))
@@ -1805,8 +1866,22 @@ pub fn modal_backdrop(id: impl Into<ElementId>) -> Stateful<Div> {
         .occlude()
 }
 
+/// Returns the right-edge scroll gutter (`14px`) only when content actually overflows (`D5 #14 Var B`).
+pub(crate) fn dynamic_scroll_gutter(max_y: f32) -> f32 {
+    if max_y > 0.5 { 14. } else { 0. }
+}
+
 /// Cohesive modal container adapting cleanly across `#16 Current/A/B/C/D`.
 pub fn modal_shell(id: impl Into<ElementId>, width_px: f32) -> Stateful<Div> {
+    modal_shell_scrolled(id, width_px, None)
+}
+
+/// `modal_shell` variant that attaches a `ScrollHandle` so callers can mount `crate::scrollbar(...)`.
+pub fn modal_shell_scrolled(
+    id: impl Into<ElementId>,
+    width_px: f32,
+    scroll: Option<&gpui::ScrollHandle>,
+) -> Stateful<Div> {
     let r = design::resolved();
     let (rad, pad, gap) = match r.families.modals {
         Variant::Current => (if r.radius_scale == 0.0 { 0.0 } else { 14. * r.radius_scale }, 22., 12.),
@@ -1820,6 +1895,7 @@ pub fn modal_shell(id: impl Into<ElementId>, width_px: f32) -> Stateful<Div> {
             .max_w_full()
             .max_h_full()
             .overflow_y_scroll()
+            .when_some(scroll, |d, h| d.track_scroll(h))
             .p(u(pad))
             .rounded(u(rad))
             .bg(rgb(theme::surface()))
@@ -1973,6 +2049,40 @@ pub fn context_menu_item(
                     .child(h),
             )
         })
+}
+
+/// Armed destructive context-menu row (`#11 Var A`): white label AND white child icon over solid `theme::danger()`.
+pub fn context_menu_item_armed(
+    id: impl Into<ElementId>,
+    icon_path: Option<&'static str>,
+    label: impl Into<SharedString>,
+) -> Stateful<Div> {
+    let r = design::resolved();
+    let item_h = context_item_height(&r);
+    let fill = theme::danger();
+    let fg = theme::on(fill);
+    let h_fill = hover_solid(fill, fg);
+    div()
+        .id(id)
+        .w_full()
+        .min_w_0()
+        .h(u(item_h))
+        .px(u(8.))
+        .rounded(u(r.radii.btn))
+        .flex()
+        .items_center()
+        .gap(u(8.))
+        .cursor_pointer()
+        .bg(rgb(fill))
+        .font_family(fonts::sans())
+        .font_weight(FontWeight::MEDIUM)
+        .text_size(u(12.5))
+        .text_color(rgb(fg))
+        .hover(move |s| s.bg(rgb(h_fill)).text_color(rgb(fg)))
+        .when_some(icon_path, |d, path| {
+            d.child(gpui::svg().path(path).flex_none().size(u(14.)).text_color(rgb(fg)))
+        })
+        .child(div().flex_1().min_w_0().truncate().child(label.into()))
 }
 
 /// Status-coded toast banner with optional animated countdown bar (`#15 D`).
@@ -2557,5 +2667,15 @@ mod tests {
         assert_eq!(empty_state_spec(Variant::C, EdgeStyle::PureWash), (false, 24., 0xFF));
         assert_eq!(empty_state_spec(Variant::D, EdgeStyle::PureWash), (true, 28., 0x66));
         assert_eq!(empty_state_spec(Variant::D, EdgeStyle::SolidFill), (false, 28., 0x66));
+    }
+
+    #[test]
+    fn hover_solid_and_dynamic_scroll_gutter_follow_fill_luminance_and_overflow() {
+        assert_eq!(dynamic_scroll_gutter(0.), 0.);
+        assert_eq!(dynamic_scroll_gutter(0.4), 0.);
+        assert_eq!(dynamic_scroll_gutter(12.), 14.);
+        // Dark wash button with light foreground must brighten on hover (not darken).
+        assert!(theme::luminance(hover_solid(0x24163A, 0xB983FF)) > theme::luminance(0x24163A));
+        assert!(theme::luminance(hover_solid(0xF7DFD9, 0x9B230F)) < theme::luminance(0xF7DFD9));
     }
 }

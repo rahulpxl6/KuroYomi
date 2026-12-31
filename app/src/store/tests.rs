@@ -39,9 +39,10 @@ use super::history::{clear_all_progress, clear_progress_for, restore_progress_en
         let now = 1_763_337_600_000;
         assert_eq!(ago(now - 30_000, now), "just now");
         assert_eq!(ago(now - 5 * 60_000, now), "5 min ago");
-        assert_eq!(ago(now - 3 * 3_600_000, now), "3 h ago");
+        assert_eq!(ago(now - 3 * 3_600_000, now), "3h ago");
         assert_eq!(ago(now - 30 * 3_600_000, now), "Yesterday");
         assert_eq!(ago(now - 4 * 86_400_000, now), "4 days ago");
+        assert_eq!(ago(now - 9 * 86_400_000, now), "1 week ago");
         assert_eq!(ago(now - 40 * 86_400_000, now), "2025-10-08");
     }
 

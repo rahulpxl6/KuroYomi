@@ -95,6 +95,7 @@ impl Library {
                     this.held = None;
                     this.relayout = true;
                     this.cat_scroll.set_offset(Default::default());
+                    this.groups_scroll.set_offset(Default::default());
                     this.store.update(cx, |s, cx| s.edit_view(cx, |p| p.library_options.group = g.label().into()));
                     cx.notify();
                 }))));
@@ -123,8 +124,59 @@ impl Library {
                             cx.notify();
                         }))
                 });
-            row = row.child(div().id("groups").w_full().flex().gap(u(4.)).overflow_x_scroll()
-                .restrict_scroll_to_axis().track_scroll(&self.cat_scroll).children(buttons));
+            let show_groups_arrow = self.groups_scroll.max_offset().x > px(4.);
+            row = row.child(
+                div()
+                    .relative()
+                    .w_full()
+                    .child(
+                        div()
+                            .id("groups")
+                            .w_full()
+                            .flex()
+                            .gap(u(4.))
+                            .overflow_x_scroll()
+                            .restrict_scroll_to_axis()
+                            .track_scroll(&self.groups_scroll)
+                            .when(show_groups_arrow, |d| d.pr(u(32.)))
+                            .children(buttons),
+                    )
+                    .when(show_groups_arrow, |d| {
+                        d.child(
+                            div()
+                                .id("groups-next")
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                .right_0()
+                                .w(u(28.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .bg(gpui::linear_gradient(
+                                    90.,
+                                    gpui::linear_color_stop(theme::with_alpha(theme::bg(), 0x00), 0.),
+                                    gpui::linear_color_stop(rgb(theme::bg()), 0.55),
+                                ))
+                                .cursor_pointer()
+                                .child(
+                                    gpui::svg()
+                                        .path("icons/chevron.svg")
+                                        .size(u(12.))
+                                        .text_color(rgb(theme::body()))
+                                        .with_transformation(gpui::Transformation::rotate(gpui::radians(-std::f32::consts::FRAC_PI_2))),
+                                )
+                                .tooltip(|_, cx| cx.new(|_| crate::Tip("Scroll sources".into())).into())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let cur = f32::from(this.groups_scroll.offset().x);
+                                    let max_x = f32::from(this.groups_scroll.max_offset().x);
+                                    let next = (cur - 220.).max(-max_x);
+                                    this.groups_scroll.set_offset(point(px(next), px(0.)));
+                                    cx.notify();
+                                })),
+                        )
+                    }),
+            );
         }
         row.into_any_element()
     }

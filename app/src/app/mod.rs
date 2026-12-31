@@ -213,8 +213,8 @@ pub(crate) fn remove_history_button(
         .justify_center()
         .cursor_pointer()
         // Over a cover it needs its own backing to show on bright art
-        .when(overlay, |d| d.absolute().top(u(6.)).right(u(6.)).size(u(26.)).rounded(u(design::resolved().radii.pill)).bg(theme::with_alpha(theme::bg(), 0xC8)).hover(|s| s.bg(rgb(theme::bg()))))
-        .opacity(if overlay { 0.0 } else { 0.35 })
+        .when(overlay, |d| d.absolute().top(u(6.)).right(u(6.)).size(u(26.)).rounded(u(design::resolved().radii.pill)).bg(theme::scrim(0xB8)).hover(|s| s.bg(theme::scrim(0xE0))))
+        .opacity(if overlay { 0.0 } else { 0.65 })
         .group_hover(group, |s| s.opacity(1.0))
         .tooltip(|_, cx| cx.new(|_| Tip("Remove from history".into())).into())
         .child(
@@ -222,8 +222,8 @@ pub(crate) fn remove_history_button(
                 .path("icons/win-close.svg")
                 .flex_none()
                 .size(u(12.))
-                .text_color(rgb(if overlay { theme::text() } else { theme::muted() }))
-                .group_hover("rm-btn", |s| s.size(u(15.)).text_color(rgb(theme::text()))),
+                .text_color(rgb(if overlay { crate::ui::COVER_SCRIM_TEXT } else { theme::muted() }))
+                .group_hover("rm-btn", |s| s.size(u(15.)).text_color(rgb(if overlay { crate::ui::COVER_SCRIM_TEXT } else { theme::text() }))),
         )
 }
 
