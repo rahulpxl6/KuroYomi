@@ -60,6 +60,7 @@ pub(crate) fn shelf_arrow(
     group: impl Into<SharedString>,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Div {
+    let r = crate::design::resolved();
     div()
         .absolute()
         .when(left, |d| d.left(u(7.)))
@@ -73,14 +74,19 @@ pub(crate) fn shelf_arrow(
             div()
                 .id(id)
                 .size(u(28.))
-                .rounded(u(crate::design::resolved().radii.pill))
+                .rounded(u(r.radii.pill))
+                .bg(theme::with_alpha(theme::surface(), 0xE6))
+                .when(r.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                    d.border_1().border_color(crate::ui::control_border_color(&r))
+                })
+                .shadow_md()
                 .flex()
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
                 .invisible()
                 .group_hover(group, |s| s.visible())
-                .hover(|s| s.bg(rgb(theme::surface())))
+                .hover(|s| s.bg(rgb(theme::hover())))
                 .child(
                     gpui::svg()
                         .path("icons/chevron.svg")
@@ -813,6 +819,16 @@ impl Library {
         let ch_val = ch.clone();
         let when = ch["dateUpload"].as_i64().filter(|d| *d > 0).map(|d| ago(d, now_ms())).unwrap_or_default();
         let title = self.store.read(cx).display_title(&s.source, s.url(), s.title()).to_string();
+        let title_tip = title.clone();
+        let ch_tip = ch_name.clone();
+        let excluded = {
+            let store = self.store.read(cx);
+            store.prefs().show_excluded_updates
+                && store.get(&s.source, s.url()).is_some_and(|full| {
+                    let scan = crate::store::scanlator(ch);
+                    !scan.is_empty() && full.hidden_scanlators.iter().any(|h| h == scan)
+                })
+        };
         let source_name = s.source_name.clone();
         let ch_installed = {
             let reg = self.registry.read(cx);
@@ -879,10 +895,32 @@ impl Library {
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(si, ev.position, cx)))
                     .child(div().flex_none().size(u(6.)).rounded(u(r.radii.pill)).bg(rgb(if read { theme::line() } else if saved { theme::success() } else { theme::accent() })))
                     .when(!dense, |d| d.child(div().flex_none().child(cover(image, "", 28., 40., 0))))
-                    .child(div().w(u(if dense { 200. } else { 220. })).flex_none().truncate().text_size(u(if dense { 12.5 } else { 13.5 })).font_weight(FontWeight::SEMIBOLD).child(title))
-                    .child(div().flex_1().min_w_0().truncate().text_size(u(if dense { 12. } else { 13. })).text_color(rgb(theme::body())).child(ch_name))
-                    .child(div().w(u(110.)).flex_none().truncate().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child(source_name))
-                    .child(div().w(u(78.)).flex_none().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child(when))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("upd-title-{u_ix}")))
+                            .flex_1()
+                            .min_w(u(80.))
+                            .max_w(u(if dense { 190. } else { 220. }))
+                            .truncate()
+                            .text_size(u(if dense { 12.5 } else { 13.5 }))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .tooltip(move |_, cx| cx.new(|_| crate::Tip(title_tip.clone().into())).into())
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("upd-ch-{u_ix}")))
+                            .flex_1()
+                            .min_w(u(96.))
+                            .truncate()
+                            .text_size(u(if dense { 12. } else { 13. }))
+                            .text_color(rgb(theme::body()))
+                            .tooltip(move |_, cx| cx.new(|_| crate::Tip(ch_tip.clone().into())).into())
+                            .child(ch_name),
+                    )
+                    .when(excluded, |d| d.child(crate::ui::status_pill("Excluded", crate::ui::StatusTone::Warn)))
+                    .child(div().max_w(u(104.)).flex_none().truncate().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child(source_name))
+                    .child(div().w(u(68.)).flex_none().text_right().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child(when))
                     .when(!read, |d| {
                         let ch_val = ch_val.clone();
                         d.child(crate::ui::action_button_compact(SharedString::from(format!("upd-mk-{u_ix}")), "Read", crate::ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
@@ -928,11 +966,12 @@ impl Library {
         };
         let total = chapters.len();
         let fresh_n = fresh.len();
-        let all_saved = !chapters.is_empty() && chapters.iter().all(|&ci| self.on_disk(s, ci));
+        let dl_chapters: Vec<usize> = chapters.iter().copied().filter(|&ci| !self.on_disk(s, ci)).collect();
+        let all_saved = !chapters.is_empty() && dl_chapters.is_empty();
         let any_installable = {
             let reg = self.registry.read(cx);
             let base_src = reg.source_or_saved(&s.source, &s.source_name);
-            chapters.iter().any(|&ci| reg.source_for_chapter(&base_src, &s.chapters[ci]).installed)
+            dl_chapters.iter().any(|&ci| reg.source_for_chapter(&base_src, &s.chapters[ci]).installed)
         };
         let exp_key = if day_key.is_empty() {
             format!("{}\u{1}{}", s.source, s.url())
@@ -940,7 +979,6 @@ impl Library {
             format!("{}\u{1}{}\u{1}{day_key}", s.source, s.url())
         };
         let expanded = self.expanded_drops.contains(&exp_key);
-        let dl_chapters = chapters.clone();
         let mark_chapters = fresh.clone();
         let rail = if fresh_n > 0 {
             crate::ui::RowRail::Unread
@@ -949,7 +987,8 @@ impl Library {
         } else {
             crate::ui::RowRail::None
         };
-        let dl_label = if total > 1 { "DL all" } else { "DL" };
+        let dl_label = if dl_chapters.len() > 1 { "DL all" } else { "DL" };
+        let grouped_card = r.row_card_style || r.families.updates == crate::design::Variant::B;
         let row_h = if dense { r.row_height_px.max(36.) } else { 62. };
         let row_inner = crate::ui::apply_row_rail(
             div()
@@ -959,42 +998,65 @@ impl Library {
                 .flex()
                 .items_center()
                 .gap(u(if dense { 10. } else { 12. }))
-                .when(r.row_card_style, |d| {
+                .when(grouped_card, |d| {
                     d.mb(u(6.)).rounded(u(r.radii.card)).bg(rgb(theme::surface()))
                 })
-                .when(!r.row_card_style && r.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                .when(!grouped_card && r.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
                     d.border_b_1().border_color(rgb(if r.row_hairline_rule { theme::rule() } else { theme::border() }))
                 })
-                .when(fresh_n == 0, |d| d.opacity(0.65))
+                .when(fresh_n == 0, |d| d.opacity(0.55))
                 .cursor_pointer()
-                .hover(|d| d.bg(rgb(if r.row_card_style { theme::hover() } else { theme::surface() }))),
+                .hover(|d| d.bg(rgb(if grouped_card { theme::hover() } else { theme::surface() }))),
             rail,
             &r,
         );
-        let row_el = if r.row_card_style { crate::ui::apply_surface_rim(row_inner, &r, r.radii.card) } else { row_inner };
+        let row_el = if grouped_card { crate::ui::apply_surface_rim(row_inner, &r, r.radii.card) } else { row_inner };
         div()
             .w_full()
             .px(u(PAD))
             .child(
                 row_el
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(si, ev.position, cx)))
+                    .child(div().flex_none().size(u(6.)).rounded(u(r.radii.pill)).bg(rgb(if fresh_n == 0 { theme::line() } else if all_saved { theme::success() } else { theme::accent() })))
                     .when(!dense, |d| d.child(div().flex_none().child(cover(image, "", 36., 50., 0))))
                     .when(dense, |d| {
-                        d.child(div().w(u(200.)).flex_none().truncate().text_size(u(12.5)).font_weight(FontWeight::SEMIBOLD).child(title.clone()))
-                            .child(div().flex_1().min_w_0().truncate().text_size(u(12.)).text_color(rgb(theme::muted())).child(sub.clone()))
+                        let t_tip = title.clone();
+                        d.child(
+                            div()
+                                .id(("gdrop-t", gi))
+                                .w(u(200.))
+                                .flex_none()
+                                .truncate()
+                                .text_size(u(12.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .tooltip(move |_, cx| cx.new(|_| crate::Tip(t_tip.clone().into())).into())
+                                .child(title.clone()),
+                        )
+                        .child(div().flex_1().min_w_0().truncate().text_size(u(12.)).text_color(rgb(theme::muted())).child(sub.clone()))
                     })
                     .when(!dense, |d| {
+                        let t_tip = title.clone();
                         d.child(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .child(div().font_weight(FontWeight::SEMIBOLD).text_size(u(14.)).truncate().child(title))
+                                .child(
+                                    div()
+                                        .id(("gdrop-t2", gi))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_size(u(14.))
+                                        .truncate()
+                                        .tooltip(move |_, cx| cx.new(|_| crate::Tip(t_tip.clone().into())).into())
+                                        .child(title),
+                                )
                                 .child(div().text_size(u(12.5)).text_color(rgb(theme::muted())).truncate().child(sub)),
                         )
                     })
                     .when(total > 1, |d| {
                         let pill_txt = if expanded {
                             "Hide".to_string()
+                        } else if fresh_n > 0 && fresh_n < total {
+                            format!("{total} ch · {fresh_n} new")
                         } else if fresh_n > 0 {
                             format!("+{fresh_n} new")
                         } else {
@@ -1022,7 +1084,7 @@ impl Library {
                                     gpui::svg()
                                         .path("icons/chevron.svg")
                                         .size(u(10.))
-                                        .text_color(rgb(theme::muted()))
+                                        .text_color(rgb(if fresh_n > 0 && !expanded { theme::accent_text() } else { theme::muted() }))
                                         .when(expanded, |s| s.with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::PI)))),
                                 )
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -1089,6 +1151,7 @@ impl Library {
         let s = &self.series[si];
         let ch = &s.chapters[ci];
         let ch_name = ch["name"].as_str().unwrap_or("Chapter").to_string();
+        let ch_tip = ch_name.clone();
         let ch_val = ch.clone();
         let when = ch["dateUpload"].as_i64().filter(|d| *d > 0).map(|d| ago(d, now_ms())).unwrap_or_default();
         let read = self.read_flags[&si][ci];
@@ -1126,7 +1189,17 @@ impl Library {
         );
         let row = (if r.row_card_style { crate::ui::apply_surface_rim(row_inner, &r, r.radii.ctrl) } else { row_inner })
             .child(div().flex_none().size(u(5.)).rounded(u(r.radii.pill)).bg(rgb(if read { theme::line() } else if saved { theme::success() } else { theme::accent() })))
-            .child(div().flex_1().min_w_0().truncate().text_size(u(12.5)).text_color(rgb(theme::body())).child(ch_name))
+            .child(
+                div()
+                    .id(SharedString::from(format!("gsub-ch-{gi}-{ci}")))
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(u(12.5))
+                    .text_color(rgb(theme::body()))
+                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(ch_tip.clone().into())).into())
+                    .child(ch_name),
+            )
             .child(div().w(u(76.)).flex_none().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child(when))
             .when(!read, |d| {
                 d.child(crate::ui::action_button_compact(SharedString::from(format!("gsub-mk-{gi}-{ci}")), "Read", crate::ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
@@ -1173,13 +1246,13 @@ impl Library {
         let open = drop_open_target(s, &chapters, read);
         let latest_ch = open.map(|ci| s.chapters[ci]["name"].as_str().unwrap_or("Chapter").to_string()).unwrap_or_default();
         let extra = chapters.len().saturating_sub(1);
-        let dl_chapters = chapters.clone();
+        let dl_chapters: Vec<usize> = chapters.iter().copied().filter(|&ci| !self.on_disk(s, ci)).collect();
         let mark_chapters = fresh.clone();
-        let all_saved = !chapters.is_empty() && chapters.iter().all(|&ci| self.on_disk(s, ci));
+        let all_saved = !chapters.is_empty() && dl_chapters.is_empty();
         let any_installable = {
             let reg = self.registry.read(cx);
             let base_src = reg.source_or_saved(&s.source, &s.source_name);
-            chapters.iter().any(|&ci| reg.source_for_chapter(&base_src, &s.chapters[ci]).installed)
+            dl_chapters.iter().any(|&ci| reg.source_for_chapter(&base_src, &s.chapters[ci]).installed)
         };
         let title = self.store.read(cx).display_title(&s.source, s.url(), s.title()).to_string();
         let src_name = s.source_name.clone();
@@ -1201,7 +1274,7 @@ impl Library {
             .when(r_pd.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
                 d.hover(|st| st.border_color(theme::rim_strong()))
             })
-            .when(fresh.is_empty(), |d| d.opacity(0.68))
+            .when(fresh.is_empty(), |d| d.opacity(0.55))
             .child(
                 div()
                     .relative()
@@ -1216,16 +1289,11 @@ impl Library {
                             .absolute()
                             .top(u(8.))
                             .right(u(8.))
-                            .h(u(22.))
-                            .px(u(9.))
-                            .rounded(u(r_pd.corner_unread_radius))
-                            .flex()
-                            .items_center()
-                            .bg(rgb(if fresh.is_empty() { theme::surface() } else { theme::accent() }))
-                            .font_family(crate::fonts::mono())
-                            .text_size(u(10.5))
-                            .text_color(rgb(if fresh.is_empty() { theme::faint() } else { theme::on(theme::accent()) }))
-                            .child(if fresh.is_empty() { "READ".into() } else { format!("{} NEW", fresh.len()) }),
+                            .child(if fresh.is_empty() {
+                                crate::ui::status_pill("Read", crate::ui::StatusTone::Neutral)
+                            } else {
+                                crate::ui::status_pill(format!("{} new", fresh.len()), crate::ui::StatusTone::Accent)
+                            }),
                     )
                     .child(
                         div()
@@ -1240,7 +1308,18 @@ impl Library {
                             .flex()
                             .flex_col()
                             .gap(u(2.))
-                            .child(div().relative().truncate().text_size(u(15.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(crate::ui::COVER_SCRIM_TEXT)).child(title))
+                            .child({
+                                let t_tip = title.clone();
+                                div()
+                                    .id(("pdrop-t", i))
+                                    .relative()
+                                    .truncate()
+                                    .text_size(u(15.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(crate::ui::COVER_SCRIM_TEXT))
+                                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(t_tip.clone().into())).into())
+                                    .child(title)
+                            })
                             .child(div().relative().truncate().text_size(u(11.5)).text_color(theme::with_alpha(crate::ui::COVER_SCRIM_TEXT, 0xDD)).child(src_name)),
                     ),
             )
@@ -1272,7 +1351,7 @@ impl Library {
                     .child(if all_saved {
                         crate::ui::status_pill("Saved", crate::ui::StatusTone::Ok).into_any_element()
                     } else if any_installable {
-                        crate::ui::action_button_compact(SharedString::from(format!("pdrop-dl-{i}")), if chapters.len() > 1 { "DL all" } else { "DL" }, crate::ui::ButtonTone::Secondary)
+                        crate::ui::action_button_compact(SharedString::from(format!("pdrop-dl-{i}")), if dl_chapters.len() > 1 { "DL all" } else { "DL" }, crate::ui::ButtonTone::Secondary)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 let s = &this.series[si];
@@ -1315,72 +1394,56 @@ impl Library {
         let fresh: Vec<usize> = chapters.iter().copied().filter(|&ci| is_new(ci)).collect();
         let open = drop_open_target(s, &chapters, read);
         let shown = 3;
-        let lines: Vec<AnyElement> = chapters
+        let ordered_preview: Vec<usize> = fresh
+            .iter()
+            .copied()
+            .chain(chapters.iter().copied().filter(|&ci| !is_new(ci)))
+            .collect();
+        let lines: Vec<AnyElement> = ordered_preview
             .iter()
             .take(shown)
             .map(|&ci| {
                 let new = is_new(ci);
+                let ch = &s.chapters[ci];
+                let ch_name = ch["name"].as_str().unwrap_or("Chapter");
+                let scan = crate::store::scanlator(ch);
+                let line_txt = if scan.is_empty() {
+                    ch_name.to_string()
+                } else {
+                    format!("{ch_name} · {scan}")
+                };
                 div()
                     .flex()
                     .items_center()
                     .gap(u(8.))
-                    .text_size(u(13.5))
+                    .text_size(u(13.))
                     .text_color(rgb(if new { theme::body() } else { theme::faint() }))
                     .child(div().flex_none().size(u(5.)).rounded(u(crate::design::resolved().radii.pill)).bg(rgb(if new { theme::accent() } else { theme::line() })))
-                    .child(div().min_w_0().truncate().child(s.chapters[ci]["name"].as_str().unwrap_or("Chapter").to_string()))
+                    .child(div().min_w_0().truncate().child(line_txt))
                     .into_any_element()
             })
             .collect();
         let more = chapters.len().saturating_sub(shown);
         let badge = if fresh.is_empty() {
-            div().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child("READ")
+            crate::ui::status_pill("Read", crate::ui::StatusTone::Neutral)
         } else {
-            div()
-                .h(u(22.))
-                .px(u(9.))
-                .rounded(u(crate::design::resolved().corner_unread_radius))
-                .flex()
-                .items_center()
-                .bg(rgb(theme::accent()))
-                .font_family(crate::fonts::mono())
-                .text_size(u(11.))
-                .text_color(rgb(theme::on(theme::accent())))
-                .child(format!("{} NEW", fresh.len()))
+            crate::ui::status_pill(format!("{} new", fresh.len()), crate::ui::StatusTone::Accent)
         };
-        let dl_chapters = chapters.clone();
+        let dl_chapters: Vec<usize> = chapters.iter().copied().filter(|&ci| !self.on_disk(s, ci)).collect();
         let mark_chapters = fresh.clone();
-        let all_saved = !chapters.is_empty() && chapters.iter().all(|&ci| self.on_disk(s, ci));
+        let all_saved = !chapters.is_empty() && dl_chapters.is_empty();
         let any_installable = {
             let reg = self.registry.read(cx);
             let base_src = reg.source_or_saved(&s.source, &s.source_name);
-            chapters.iter().any(|&ci| reg.source_for_chapter(&base_src, &s.chapters[ci]).installed)
+            dl_chapters.iter().any(|&ci| reg.source_for_chapter(&base_src, &s.chapters[ci]).installed)
         };
         let r_dr = crate::design::resolved();
-        let dr_pill = r_dr.radii.pill;
-        let dr_border = crate::ui::control_border_color(&r_dr);
-        let dr_solid = r_dr.edge_style == crate::design::EdgeStyle::SolidFill;
-        let action_btn = move |id: SharedString, icon: &'static str, tip: &'static str| {
-            div()
-                .id(id)
-                .size(u(26.))
-                .rounded(u(dr_pill))
-                .when(!dr_solid, |d| {
-                    d.border_1().border_color(dr_border)
-                })
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(|s| s.bg(rgb(theme::hover())))
-                .child(gpui::svg().path(icon).size(u(13.)).text_color(rgb(theme::muted())))
-                .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.into())).into())
-        };
         let card = crate::ui::apply_surface_rim(
             div()
                 .id(("drop", i))
                 .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.menu(si, ev.position, cx)))
                 .flex()
-                .gap(u(16.))
+                .gap(u(14.))
                 .p(u(12.))
                 .rounded(u(r_dr.radii.card))
                 .overflow_hidden()
@@ -1389,7 +1452,7 @@ impl Library {
             &r_dr,
             r_dr.radii.card,
         )
-            .when(fresh.is_empty(), |d| d.opacity(0.65))
+            .when(fresh.is_empty(), |d| d.opacity(0.55))
             .child(div().flex_none().child(cover(image, "", 52., 74., 0)))
             .child(
                 div()
@@ -1403,11 +1466,21 @@ impl Library {
                             .flex()
                             .items_baseline()
                             .gap(u(10.))
-                            .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(self.store.read(cx).display_title(&s.source, s.url(), s.title()).to_string()))
+                            .child({
+                                let dt = self.store.read(cx).display_title(&s.source, s.url(), s.title()).to_string();
+                                let t_tip = dt.clone();
+                                div()
+                                    .id(("drop-t", i))
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(t_tip.clone().into())).into())
+                                    .child(dt)
+                            })
                             .child(div().flex_none().text_size(u(12.)).text_color(rgb(theme::faint())).child(s.source_name.clone())),
                     )
                     .children(lines)
-                    .when(more > 0, |d| d.child(div().pl(u(13.)).text_size(u(12.5)).text_color(rgb(theme::faint())).child(format!("+{more} more")))),
+                    .when(more > 0, |d| d.child(div().pl(u(13.)).text_size(u(12.)).text_color(rgb(theme::faint())).child(format!("+{more} more")))),
             )
             .child(
                 div()
@@ -1420,9 +1493,10 @@ impl Library {
                     .child(
                         div()
                             .flex()
+                            .items_center()
                             .gap(u(4.))
                             .when(!mark_chapters.is_empty(), |d| {
-                                d.child(action_btn(format!("drop-mark-{i}").into(), "icons/check.svg", "Mark read").on_click(cx.listener(move |this, _, _, cx| {
+                                d.child(crate::ui::action_button_compact(format!("drop-mark-{i}"), "Read", crate::ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     let s = &this.series[si];
                                     let chs: Vec<Value> = mark_chapters.iter().map(|&ci| s.chapters[ci].clone()).collect();
@@ -1433,7 +1507,7 @@ impl Library {
                             .child(if all_saved {
                                 crate::ui::status_pill("Saved", crate::ui::StatusTone::Ok).into_any_element()
                             } else if any_installable {
-                                action_btn(format!("drop-dl-{i}").into(), "icons/download.svg", "Download")
+                                crate::ui::action_button_compact(format!("drop-dl-{i}"), if dl_chapters.len() > 1 { "DL all" } else { "DL" }, crate::ui::ButtonTone::Secondary)
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.stop_propagation();
                                         let s = &this.series[si];

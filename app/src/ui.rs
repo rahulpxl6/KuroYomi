@@ -719,6 +719,11 @@ fn kpi_cell_with(
     let val_text: SharedString = value.into();
     let sub_text: SharedString = sub.into();
     if r.families.stats == Variant::C {
+        let tip_full = if sub_text.is_empty() {
+            val_text.clone()
+        } else {
+            SharedString::from(format!("{val_text} · {sub_text}"))
+        };
         let cell = div()
             .flex_none()
             .max_w_full()
@@ -741,7 +746,7 @@ fn kpi_cell_with(
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(if accent_value { theme::accent_text() } else { theme::text() }))
                     .tooltip({
-                        let t = val_text.clone();
+                        let t = tip_full.clone();
                         move |_, cx| cx.new(|_| crate::Tip(t.clone())).into()
                     })
                     .child(val_text),
@@ -755,7 +760,7 @@ fn kpi_cell_with(
                     .font_family(fonts::mono())
                     .text_size(u(10.5))
                     .text_color(rgb(theme::muted()))
-                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(label.to_lowercase().into())).into())
+                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip_full.clone())).into())
                     .child(label.to_lowercase()),
             )
             .when_some(delta, |d, (tag, tone)| d.child(status_pill(tag, tone)));
@@ -779,16 +784,15 @@ fn kpi_cell_with(
     let val_row = div()
         .min_w_0()
         .max_w_full()
+        .min_h(u(val_lh))
         .flex()
-        .flex_wrap()
-        .items_center()
+        .items_baseline()
         .gap(u(6.))
+        .overflow_hidden()
         .child(
             div()
                 .id(SharedString::from(format!("kpi-val-{label}")))
-                .min_w_0()
-                .max_w_full()
-                .truncate()
+                .flex_none()
                 .font_family(fonts::display())
                 .text_size(u(val_sz))
                 .font_weight(FontWeight::SEMIBOLD)
@@ -801,7 +805,15 @@ fn kpi_cell_with(
                 .child(val_text),
         )
         .when_some(delta.filter(|_| show_delta_pill), |d, (tag, tone)| {
-            d.child(status_pill(tag, tone))
+            let full_tip = SharedString::from(format!("{tag}"));
+            d.child(
+                div()
+                    .id(SharedString::from(format!("kpi-delta-{label}")))
+                    .min_w_0()
+                    .truncate()
+                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(full_tip.clone())).into())
+                    .child(status_pill(tag, tone)),
+            )
         });
     let base = div()
         .flex_1()
@@ -841,12 +853,19 @@ fn kpi_cell_with(
 }
 
 /// Hairline-divided container wrapping a row of `#17 D` editorial KPI cells (or compact pills for `C`).
+#[cfg(test)]
 pub fn kpi_strip(cells: Vec<Div>) -> Div {
     let r = design::resolved();
-    kpi_strip_with(&r, cells)
+    kpi_strip_with(&r, cells, 0)
 }
 
-fn kpi_strip_with(r: &ResolvedDesign, cells: Vec<Div>) -> Div {
+/// Column-aware KPI strip that renders balanced rows (e.g. `6`, `3×2`, `2×3`) with dividers only between siblings.
+pub fn kpi_strip_cols(cells: Vec<Div>, cols: usize) -> Div {
+    let r = design::resolved();
+    kpi_strip_with(&r, cells, cols)
+}
+
+fn kpi_strip_with(r: &ResolvedDesign, cells: Vec<Div>, cols: usize) -> Div {
     if r.families.stats == Variant::C {
         return apply_surface_rim(
             div()
@@ -865,27 +884,67 @@ fn kpi_strip_with(r: &ResolvedDesign, cells: Vec<Div>) -> Div {
         );
     }
     if matches!(r.families.stats, Variant::B | Variant::D) {
-        // Negative right margin (without an explicit `w_full()`) lets the clipped container hide the trailing `1px` cell border.
-        let row = div()
-            .mr(gpui::px(-1.))
-            .flex()
-            .flex_wrap()
-            .items_stretch()
-            .gap(u(4.))
-            .children(cells.into_iter().map(|cell| {
-                cell.border_r_1().border_color(rgb(theme::rule()))
-            }));
+        let content = if cols > 0 && cols < cells.len() {
+            let mut outer = div().w_full().flex().flex_col().gap(u(8.));
+            let mut iter = cells.into_iter().peekable();
+            let mut row_ix = 0usize;
+            while iter.peek().is_some() {
+                let mut row_cells = Vec::with_capacity(cols);
+                for _ in 0..cols {
+                    if let Some(c) = iter.next() {
+                        row_cells.push(c);
+                    }
+                }
+                let last_idx = row_cells.len().saturating_sub(1);
+                let row = div()
+                    .w_full()
+                    .when(row_ix > 0, |d| d.pt(u(8.)).border_t_1().border_color(rgb(theme::rule())))
+                    .flex()
+                    .items_stretch()
+                    .gap(u(4.))
+                    .children(row_cells.into_iter().enumerate().map(|(ci, cell)| {
+                        cell.when(ci < last_idx, |d| d.border_r_1().border_color(rgb(theme::rule())))
+                    }));
+                outer = outer.child(row);
+                row_ix += 1;
+            }
+            outer
+        } else {
+            let last_idx = cells.len().saturating_sub(1);
+            div()
+                .w_full()
+                .flex()
+                .items_stretch()
+                .gap(u(4.))
+                .children(cells.into_iter().enumerate().map(|(ci, cell)| {
+                    cell.when(ci < last_idx, |d| d.border_r_1().border_color(rgb(theme::rule())))
+                }))
+        };
         let card = div()
             .w_full()
             .p(u(if r.families.stats == Variant::D { 8. } else { 10. }))
             .rounded(u(r.radii.card))
             .bg(rgb(theme::surface()))
-            .child(div().w_full().overflow_hidden().child(row));
+            .child(div().w_full().overflow_hidden().child(content));
         return if r.families.stats == Variant::D {
             apply_surface_rim(card, r, r.radii.card)
         } else {
             card
         };
+    }
+    if cols > 0 && cols < cells.len() {
+        let mut outer = div().w_full().flex().flex_col().gap(u(12.));
+        let mut iter = cells.into_iter().peekable();
+        while iter.peek().is_some() {
+            let mut row_cells = Vec::with_capacity(cols);
+            for _ in 0..cols {
+                if let Some(c) = iter.next() {
+                    row_cells.push(c);
+                }
+            }
+            outer = outer.child(div().w_full().flex().items_stretch().gap(u(12.)).children(row_cells));
+        }
+        return outer;
     }
     div().w_full().flex().flex_wrap().gap(u(12.)).children(cells)
 }
@@ -2479,7 +2538,7 @@ mod tests {
             ..Default::default()
         }
         .resolve();
-        let _ = kpi_strip_with(&c_spec, vec![kpi_cell_with(&c_spec, "SERIES", "213", "tracked", None, false)]);
+        let _ = kpi_strip_with(&c_spec, vec![kpi_cell_with(&c_spec, "SERIES", "213", "tracked", None, false)], 0);
 
         // Semantic wash pairings stay >= 4.5:1 across light and dark snapshots.
         assert!(theme::contrast_ratio(theme::danger_text(), theme::danger_wash()) >= 4.5);

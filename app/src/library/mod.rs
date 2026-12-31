@@ -9,7 +9,7 @@ mod modals;
 mod model;
 mod types;
 mod updater;
-pub use types::{BulkMigrate, GoBrowse, Resume};
+pub use types::{BulkMigrate, GoBrowse, Notice, Resume};
 pub(crate) use cards::{page_shelf, shelf_arrow};
 pub(crate) use model::day_label;
 use cards::{card_layout_metrics, list_cover_h};
@@ -44,6 +44,10 @@ pub struct Library {
     errors: UpdateErrors,
     error_rows: Arc<Vec<usize>>,
     errors_dirty: bool,
+    error_scroll: gpui::UniformListScrollHandle,
+    upd_picker_scroll: ScrollHandle,
+    skipped_scroll: ScrollHandle,
+    updates_variant_seen: Option<crate::design::Variant>,
     pub updates_page: bool,
     page_seen: bool,
     store: Entity<Store>,
@@ -187,6 +191,7 @@ impl EventEmitter<OpenManga> for Library {}
 impl EventEmitter<Resume> for Library {}
 impl EventEmitter<GoBrowse> for Library {}
 impl EventEmitter<BulkMigrate> for Library {}
+impl EventEmitter<Notice> for Library {}
 
 
 impl Library {
@@ -437,6 +442,7 @@ impl Library {
             expanded_drops: HashSet::new(),
             updates_limit: UPDATES,
             updates_total_available: 0,
+            updates_variant_seen: None,
             updates_filter: UpdatesFilter::All,
             updates_view,
             updates_view_switch: Segmented::new(&["Compact", "Cards", "Grouped", "Panorama"], updates_view.index()),
@@ -462,6 +468,9 @@ impl Library {
             errors: UpdateErrors { messages: saved_errors, open: false },
             error_rows: Default::default(),
             errors_dirty: true,
+            error_scroll: gpui::UniformListScrollHandle::new(),
+            upd_picker_scroll: ScrollHandle::new(),
+            skipped_scroll: ScrollHandle::new(),
             filter,
             filter_or,
             tracker_statuses,
@@ -536,11 +545,7 @@ impl Library {
     /// Contextual breadcrumb for the window titlebar (`#02 D`).
     pub fn breadcrumb_label(&self, cx: &App) -> String {
         if self.updates_page {
-            return if self.today_count > 0 {
-                format!("Updates · {} today", self.today_count)
-            } else {
-                "Updates".into()
-            };
+            return "Updates".into();
         }
         if let Some(cid) = self.category
             && let Some(cat) = self.shelves.iter().find(|c| c.id == cid)
@@ -572,18 +577,26 @@ impl Library {
         match self.items.get(ix).cloned() {
             Some(Item::Heading) => {
                 if self.updates_page {
-                    let note = match self.checking {
-                        Some((done, total)) => format!("CHECKING {done}/{total}"),
-                        None if self.smart_skipped > 0 => {
-                            format!("{} NEW · {} UNREAD · {} smart-skipped", self.library_new_total, self.fresh_total, self.smart_skipped)
-                        }
-                        None => format!("{} NEW · {} UNREAD", self.library_new_total, self.fresh_total),
-                    };
                     let p = self.store.read(cx).prefs();
+                    let stopping = self.cancel_update.load(std::sync::atomic::Ordering::Relaxed);
+                    let smart_on = p.smart_updates;
+                    let note = match self.checking {
+                        Some((done, total)) if stopping => format!("Stopping… {done}/{total}"),
+                        Some((done, total)) => format!("Checking {done}/{total}"),
+                        None if smart_on && self.smart_skipped > 0 => {
+                            format!("{} unread · {} smart-skipped", self.fresh_total, self.smart_skipped)
+                        }
+                        None => format!("{} unread", self.fresh_total),
+                    };
                     let last = p.library_options.updated_at.max(p.last_library_update);
+                    let paused = p.updates_off;
                     let count = self.today_count;
                     let when = if last > 0 { ago(last, now_ms()) } else { "never".into() };
-                    let note = format!("{note} · Library last updated {when}");
+                    let note = if paused && self.checking.is_none() {
+                        format!("Updates paused · {note} · Last updated {when}")
+                    } else {
+                        format!("{note} · Last updated {when}")
+                    };
                     let exclude = !p.show_excluded_updates;
                     let mut actions = vec![self.upcoming(cx).into_any_element()];
                     if let Some(sk) = self.skipped_note(cx) {
@@ -615,7 +628,22 @@ impl Library {
                         .gap(u(12.))
                         .child(crate::ui::page_header_bar(
                             "Updates",
-                            Some((format!("Today {count}").into(), if count > 0 { crate::ui::StatusTone::Accent } else { crate::ui::StatusTone::Neutral })),
+                            Some((
+                                if paused {
+                                    "Paused".into()
+                                } else if count > 0 {
+                                    format!("{count} new today").into()
+                                } else {
+                                    "No new today".into()
+                                },
+                                if paused {
+                                    crate::ui::StatusTone::Warn
+                                } else if count > 0 {
+                                    crate::ui::StatusTone::Accent
+                                } else {
+                                    crate::ui::StatusTone::Neutral
+                                },
+                            )),
                             Some(note.into()),
                             actions,
                         ))
@@ -635,7 +663,6 @@ impl Library {
                                     this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.updates_view = v.key().into()));
                                     cx.notify();
                                 })))
-                                .child(div().w(px(1.)).h(u(20.)).bg(rgb(theme::rule())))
                                 .child(
                                     div()
                                         .flex()
@@ -657,14 +684,18 @@ impl Library {
                                             }))
                                         })),
                                 )
-                                .child(div().flex_1())
                                 .child(
-                                    crate::ui::toggle_switch("exclude-groups", exclude, Some("Filter excluded scanlators".into()))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.preserve_updates_scroll = true;
-                                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.show_excluded_updates = exclude));
-                                            cx.notify();
-                                        })),
+                                    div()
+                                        .ml_auto()
+                                        .flex_none()
+                                        .child(
+                                            crate::ui::toggle_switch("exclude-groups", exclude, Some("Filter excluded scanlators".into()))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.preserve_updates_scroll = true;
+                                                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.show_excluded_updates = exclude));
+                                                    cx.notify();
+                                                })),
+                                        ),
                                 ),
                         )
                         .into_any_element();
@@ -689,7 +720,10 @@ impl Library {
                     format!("{total_in_scope} series")
                 };
                 let note = match self.checking {
-                    Some((done, total)) => format!("{count_txt} · checking {done}/{total}"),
+                    Some((done, total)) if self.cancel_update.load(std::sync::atomic::Ordering::Relaxed) => {
+                        format!("{count_txt} · Stopping… {done}/{total}")
+                    }
+                    Some((done, total)) => format!("{count_txt} · Checking {done}/{total}"),
                     None => count_txt,
                 };
                 let search_box = {
@@ -830,6 +864,19 @@ impl Library {
                                     .into_any_element(),
                             ),
                         )
+                    } else if self.updates_total_available > self.updates.len() {
+                        (
+                            "No matches in loaded updates",
+                            "Load older updates below to check earlier days.",
+                            Some(
+                                crate::ui::action_button("upd-empty-all", "All updates", crate::ui::ButtonTone::Primary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.updates_filter = UpdatesFilter::All;
+                                        cx.notify();
+                                    }))
+                                    .into_any_element(),
+                            ),
+                        )
                     } else {
                         (
                             "No matching updates",
@@ -891,7 +938,21 @@ impl Library {
             Some(Item::Drops(indices)) => {
                 let w = self.drop_w;
                 let pano = self.updates_view == UpdatesView::Panorama;
-                let row_h = if pano { (w * 0.56).clamp(130., 210.) + 56. } else { 164. };
+                let row_h = if pano {
+                    (w * 0.56).clamp(130., 210.) + 56.
+                } else {
+                    let max_ch = indices
+                        .iter()
+                        .map(|&i| self.filtered_drop_chapters.get(&i).map_or(self.drops[i].chapters.len(), Vec::len))
+                        .max()
+                        .unwrap_or(1);
+                    match max_ch {
+                        0 | 1 => 104.,
+                        2 => 126.,
+                        3 => 148.,
+                        _ => 168.,
+                    }
+                };
                 let cards: Vec<AnyElement> = indices
                     .into_iter()
                     .map(|i| {
@@ -910,15 +971,20 @@ impl Library {
                 .py(u(18.))
                 .flex()
                 .justify_center()
-                .child(
-                    crate::ui::action_button("upd-load-more", format!("Load older updates ({rem} more)"), crate::ui::ButtonTone::Secondary)
+                .child({
+                    let rem_lbl = if self.updates_filter == UpdatesFilter::All {
+                        format!("Load older updates ({rem} older)")
+                    } else {
+                        format!("Load older updates ({rem} earlier chapters)")
+                    };
+                    crate::ui::action_button("upd-load-more", rem_lbl, crate::ui::ButtonTone::Secondary)
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.updates_limit = this.updates_limit.saturating_add(UPDATES);
+                            this.updates_limit = this.updates.len().max(this.updates_limit).saturating_add(UPDATES);
                             this.preserve_updates_scroll = true;
                             this.built_data = None;
                             cx.notify();
-                        })),
-                )
+                        }))
+                })
                 .into_any_element(),
             None => div().into_any_element(),
         }
@@ -1936,18 +2002,28 @@ impl Render for Library {
                     })
                     .collect();
                 let today = crate::time::local_day(now_ms());
-                self.today_count = updates.iter().filter(|u| crate::time::local_day(u.2) == today).count();
+                self.today_count = updates
+                    .iter()
+                    .filter(|(si, ci, at)| {
+                        crate::time::local_day(*at) == today
+                            && !flags_cache.get(si).and_then(|f| f.get(*ci)).copied().unwrap_or(false)
+                    })
+                    .count();
                 self.fresh_total = updates
                     .iter()
                     .filter(|(si, ci, _)| !flags_cache.get(si).and_then(|f| f.get(*ci)).copied().unwrap_or(false))
                     .count();
                 self.updates_total_available = updates.len();
+                updates.sort_by_key(|u| (-u.2, u.0, u.1));
                 let lim = self.updates_limit.max(UPDATES);
                 if updates.len() > lim {
-                    updates.select_nth_unstable_by_key(lim, |u| (-u.2, u.0, u.1));
-                    updates.truncate(lim);
+                    let cutoff_day = crate::time::local_day(updates[lim - 1].2);
+                    let mut end = lim;
+                    while end < updates.len() && crate::time::local_day(updates[end].2) == cutoff_day {
+                        end += 1;
+                    }
+                    updates.truncate(end);
                 }
-                updates.sort_by_key(|u| (-u.2, u.0, u.1));
                 self.updates = updates.iter().map(|&(s, c, _)| (s, c)).collect();
                 self.read_flags = flags_cache;
                 let mut drops: Vec<Drop> = vec![];
@@ -2210,12 +2286,23 @@ impl Render for Library {
 
         let mut items = vec![Item::Heading];
         let uv = crate::design::resolved().families.updates;
+        if self.updates_variant_seen != Some(uv) {
+            if let Some(prev) = self.updates_variant_seen {
+                let prev_day = matches!(prev, crate::design::Variant::A | crate::design::Variant::D);
+                let next_day = matches!(uv, crate::design::Variant::A | crate::design::Variant::D);
+                if prev_day != next_day {
+                    self.expanded_drops.clear();
+                }
+            }
+            self.updates_variant_seen = Some(uv);
+        }
+        if !self.store.read(cx).prefs().smart_updates {
+            self.smart_skipped = 0;
+        }
         let use_dense = self.updates_page
             && uv == crate::design::Variant::C
             && matches!(self.updates_view, UpdatesView::Compact | UpdatesView::Grouped);
-        let use_accordion = self.updates_page
-            && (self.updates_view == UpdatesView::Grouped
-                || (matches!(uv, crate::design::Variant::B | crate::design::Variant::D) && self.updates_view == UpdatesView::Compact));
+        let use_accordion = self.updates_page && self.updates_view == UpdatesView::Grouped;
         let use_day_headers = self.updates_page && matches!(uv, crate::design::Variant::A | crate::design::Variant::D);
         let mut updates_tall_hint = 72.;
         if self.updates_page {
@@ -2226,6 +2313,17 @@ impl Render for Library {
             let mut filtered_drop_indices: Vec<usize> = Vec::new();
             let mut first_drop_by_day: HashMap<String, usize> = HashMap::new();
             let matching_rows = {
+                let bm_series: HashSet<usize> = if self.updates_filter == UpdatesFilter::Bookmarked {
+                    let st = self.store.read(cx);
+                    (0..self.series.len())
+                        .filter(|&si| {
+                            let s = &self.series[si];
+                            st.get(&s.source, s.url()).is_some_and(|full| !full.bookmarks.is_empty())
+                        })
+                        .collect()
+                } else {
+                    HashSet::new()
+                };
                 let ch_matches = |si: usize, ci: usize| -> bool {
                     let s = &self.series[si];
                     match self.updates_filter {
@@ -2233,11 +2331,14 @@ impl Render for Library {
                         UpdatesFilter::Unread => !self.read_flags[&si][ci],
                         UpdatesFilter::Started => s.progress.is_some() || s.marks.values().any(|&r| r),
                         UpdatesFilter::Downloaded => self.on_disk(s, ci),
-                        UpdatesFilter::Bookmarked => self
-                            .store
-                            .read(cx)
-                            .get(&s.source, s.url())
-                            .is_some_and(|full| full.is_chapter_bookmarked(&s.chapters[ci])),
+                        UpdatesFilter::Bookmarked => {
+                            bm_series.contains(&si)
+                                && self
+                                    .store
+                                    .read(cx)
+                                    .get(&s.source, s.url())
+                                    .is_some_and(|full| full.is_chapter_bookmarked(&s.chapters[ci]))
+                        }
                     }
                 };
                 for i in 0..self.drops.len() {
@@ -2290,7 +2391,7 @@ impl Render for Library {
                     items.extend(matching.into_iter().map(Item::UpdateRow));
                 }
                 updates_tall_hint = if use_dense {
-                    crate::design::resolved().row_height_px.max(30.)
+                    crate::design::resolved().row_height_px.max(34.)
                 } else {
                     48.
                 };
@@ -2396,11 +2497,11 @@ impl Render for Library {
                 updates_tall_hint = if self.updates_view == UpdatesView::Panorama {
                     (self.drop_w * 0.56).clamp(130., 210.) + 68.
                 } else {
-                    176.
+                    136.
                 };
             }
-            if self.updates_total_available > self.updates_limit {
-                items.push(Item::LoadMoreUpdates(self.updates_total_available - self.updates_limit));
+            if self.updates_total_available > self.updates.len() {
+                items.push(Item::LoadMoreUpdates(self.updates_total_available - self.updates.len()));
             }
         } else {
             let density_key = (crate::design::resolved().density_pad_scale * 100.).round() as u32;
@@ -2860,6 +2961,7 @@ impl Render for Library {
             None
         };
         let undo_banner = (!self.updates_page && undo_count > 0).then(|| {
+            let (undo_s, undo_e) = self.store.read(cx).history_undo_counts();
             let seq = self.store.read(cx).history_undo_gen();
             let bottom = if self.bulk_mode && !top_strip { 86. } else { 20. };
             div()
@@ -2868,7 +2970,7 @@ impl Render for Library {
                 .bottom(u(bottom))
                 .max_w(u(460.))
                 .occlude()
-                .child(crate::history_undo_banner("lib", self.store.clone(), undo_count, false, seq))
+                .child(crate::history_undo_banner("lib", self.store.clone(), undo_s, undo_e, seq))
         });
         div()
             .relative()

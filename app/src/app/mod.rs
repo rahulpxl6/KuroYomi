@@ -231,19 +231,19 @@ pub(crate) fn remove_history_button(
 pub(crate) fn history_undo_banner(
     id_prefix: &'static str,
     store: Entity<Store>,
-    count: usize,
-    is_entries: bool,
+    series_count: usize,
+    event_count: usize,
     seq: u64,
 ) -> gpui::AnyElement {
-    let unit = if is_entries {
-        if count == 1 { "entry" } else { "entries" }
-    } else {
-        "series"
-    };
-    let message = if count == 1 {
-        format!("Removed 1 {unit} from history.")
-    } else {
-        format!("Cleared {count} {unit} from history.")
+    let message = match (series_count, event_count) {
+        (0, 1) => "Removed 1 entry from history.".into(),
+        (0, e) => format!("Cleared {e} entries from history."),
+        (1, 0) => "Removed 1 series from history.".into(),
+        (s, 0) => format!("Cleared {s} series from history."),
+        (s, e) => {
+            let e_unit = if e == 1 { "entry" } else { "entries" };
+            format!("Cleared {s} series and {e} {e_unit} from history.")
+        }
     };
     let r = design::resolved();
     let show_cd = matches!(r.families.bulk_undo, design::Variant::B | design::Variant::C | design::Variant::D);

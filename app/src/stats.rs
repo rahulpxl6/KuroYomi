@@ -2,14 +2,26 @@
 
 use crate::store::{SessionStat, Store, now_ms};
 use crate::{fonts, scrollbar::scrollbar, theme, u, ui};
-use gpui::{AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, StatefulInteractiveElement, Styled, Window, div, rgb};
+use gpui::{AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, rgb};
 use std::collections::{BTreeMap, HashMap};
+
+pub enum StatsEvent {
+    OpenHistory,
+    OpenBrowse,
+}
+
+impl EventEmitter<StatsEvent> for StatsView {}
 
 pub struct StatsView {
     store: Entity<Store>,
     registry: Entity<crate::registry::Registry>,
     scroll: ScrollHandle,
+    hm_scroll: ScrollHandle,
     snapshot: Option<(Summary, bool, i64)>,
+    load_error: Option<String>,
+    selected_year: Option<String>,
+    available_years: Vec<String>,
+    sessions_cache: Vec<SessionStat>,
     snapshot_gen: u64,
     load_gen: u64,
     loading: Option<gpui::Task<()>>,
@@ -95,6 +107,10 @@ impl StatsView {
             store,
             registry,
             snapshot: None,
+            load_error: None,
+            selected_year: None,
+            available_years: vec![],
+            sessions_cache: vec![],
             snapshot_gen: u64::MAX,
             load_gen: 0,
             loading: None,
@@ -107,6 +123,7 @@ impl StatsView {
             recap_copied: None,
             recap_task: None,
             scroll: ScrollHandle::default(),
+            hm_scroll: ScrollHandle::default(),
         }
     }
 }
@@ -287,7 +304,12 @@ fn rating(tracks: &[crate::store::Track]) -> Option<f32> {
     (count > 0).then(|| total / count as f32)
 }
 
+#[cfg(test)]
 pub fn summarize(store: &Store, sessions: &[SessionStat], today_ms: i64) -> Summary {
+    summarize_for_year(store, sessions, today_ms, None)
+}
+
+pub fn summarize_for_year(store: &Store, sessions: &[SessionStat], today_ms: i64, selected_year: Option<&str>) -> Summary {
     let lib: Vec<_> = store
         .library()
         .into_iter()
@@ -329,7 +351,11 @@ pub fn summarize(store: &Store, sessions: &[SessionStat], today_ms: i64) -> Summ
         if loaded && total_ch > 0 && read_n >= total_ch {
             completed_series += 1;
         }
-        if loaded && read_n == 0 && s.progress.is_none() {
+        if loaded && (read_n > 0 || s.progress.is_some()) {
+            // Track started explicitly instead of inverting `unstarted_series`, which falsely counted unloaded series.
+        } else if !loaded && (s.progress.is_some() || s.marks.values().any(|&v| v)) {
+            // Known started even while chapters are unloaded.
+        } else {
             unstarted_series += 1;
         }
         if !s.tracks.is_empty() {
@@ -375,7 +401,11 @@ pub fn summarize(store: &Store, sessions: &[SessionStat], today_ms: i64) -> Summ
 
     let today_day = crate::time::local_day(today_ms);
     let today = crate::time::ymd_utc(today_day * 86_400_000);
-    let year_label = today.get(0..4).unwrap_or("—").to_string();
+    let default_year = today.get(0..4).unwrap_or("—").to_string();
+    let year_label = selected_year
+        .filter(|y| y.len() == 4)
+        .map(str::to_string)
+        .unwrap_or(default_year);
     let year_prefix = format!("{year_label}-");
     let mut total_pages_read = 0u64;
     let mut total_seconds = 0u64;
@@ -411,10 +441,11 @@ pub fn summarize(store: &Store, sessions: &[SessionStat], today_ms: i64) -> Summ
             year_chapters = year_chapters.saturating_add(st.chapters);
             year_seconds = year_seconds.saturating_add(st.seconds);
             year_days_set.insert(st.day.clone());
-            let weight = st.chapters.max(1);
+            let weight = if st.chapters > 0 { st.chapters } else { 0 };
+            let src_weight = weight.max(if st.pages > 0 { 1 } else { 0 });
             if let Some(s) = series {
                 let s_entry = year_sources.entry(s.source.clone()).or_insert_with(|| (s.source_name.clone(), 0));
-                s_entry.1 = s_entry.1.saturating_add(weight);
+                s_entry.1 = s_entry.1.saturating_add(src_weight);
                 let ov_g = store.override_for(&s.source, s.url()).map(|o| o.genre.trim()).filter(|g| !g.is_empty());
                 let g_list: Vec<String> = if let Some(raw) = ov_g {
                     raw.split(',').map(str::trim).filter(|g| !g.is_empty()).map(str::to_string).collect()
@@ -427,8 +458,12 @@ pub fn summarize(store: &Store, sessions: &[SessionStat], today_ms: i64) -> Summ
                 };
                 for g in g_list {
                     let g_entry = year_genres.entry(g.to_lowercase()).or_insert_with(|| (g, 0));
-                    g_entry.1 = g_entry.1.saturating_add(weight);
+                    g_entry.1 = g_entry.1.saturating_add(src_weight);
                 }
+            } else if src_weight > 0 {
+                // Still credit deleted series to their source ID so historical Year in Review stays accurate.
+                let s_entry = year_sources.entry(src.to_string()).or_insert_with(|| (src.to_string(), 0));
+                s_entry.1 = s_entry.1.saturating_add(src_weight);
             }
         }
         let act = st.pages.max(st.chapters.saturating_mul(10)).max(1);
@@ -655,21 +690,39 @@ fn bar_section(title: &'static str, items: Vec<(String, usize)>, color: u32) -> 
 }
 
 impl Render for StatsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = now_ms();
         let day = crate::time::local_day(now);
         let need_refresh = self.snapshot_gen != self.load_gen
             || self.snapshot.as_ref().is_none_or(|(_, _, d)| *d != day);
         if need_refresh && self.loading.is_none() {
             let seq = self.load_gen;
-            let sessions = self.store.read(cx).session_stats(cx);
+            let sel_year = self.selected_year.clone();
+            let sessions = self.store.read(cx).session_stats_checked(cx);
             self.loading = Some(cx.spawn(async move |this, cx| {
-                let sessions = sessions.await;
+                let res = sessions.await;
                 let _ = this.update(cx, |this, cx| {
                     let cur_now = now_ms();
                     let cur_day = crate::time::local_day(cur_now);
-                    let summary = summarize(this.store.read(cx), &sessions, cur_now);
+                    let cur_year = crate::time::ymd_utc(cur_day * 86_400_000).get(0..4).unwrap_or("2026").to_string();
+                    let (sessions, err) = match res {
+                        Ok(s) => (s, None),
+                        Err(e) => (vec![], Some(e)),
+                    };
+                    let mut years: Vec<String> = sessions
+                        .iter()
+                        .filter_map(|s| s.day.get(0..4).filter(|y| y.len() == 4 && y.chars().all(|c| c.is_ascii_digit())).map(str::to_string))
+                        .collect();
+                    years.push(cur_year);
+                    years.sort();
+                    years.dedup();
+                    let chosen = sel_year.filter(|y| years.contains(y)).or_else(|| years.last().cloned());
+                    let summary = summarize_for_year(this.store.read(cx), &sessions, cur_now, chosen.as_deref());
+                    this.load_error = err;
+                    this.available_years = years;
+                    this.selected_year = chosen;
                     this.snapshot = Some((summary, !sessions.is_empty(), cur_day));
+                    this.sessions_cache = sessions;
                     this.snapshot_gen = seq;
                     this.loading = None;
                     cx.notify();
@@ -677,7 +730,12 @@ impl Render for StatsView {
             }));
         }
         let Some((summary, has_sessions, _)) = self.snapshot.clone() else {
-            return div().p(u(32.)).child("Loading statistics…");
+            return div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(ui::empty_state("icons/refresh.svg", "Loading statistics…", "Computing reading totals and activity history.", None));
         };
         if self.downloaded_info.is_none() && !self.dl_loading {
             self.dl_loading = true;
@@ -821,6 +879,10 @@ impl Render for StatsView {
             summary.year_label,
             top_source,
         );
+        let content_w = crate::content_width(window) / crate::zoom().max(0.5);
+        let kpi_cols = if content_w >= 1180. { 6 } else if content_w >= 540. { 3 } else { 2 };
+        let stack_streak = content_w < 820.;
+        let hm_sz = if stack_streak { 13. } else { 16. };
         let copied = self.recap_copied.is_some();
         let r = crate::design::resolved();
         let sq_r = if r.radius_scale == 0.0 { 0. } else { 2. * r.radius_scale };
@@ -829,7 +891,7 @@ impl Render for StatsView {
         for week in &summary.heatmap_weeks {
             month_row = month_row.child(
                 div()
-                    .w(u(16.))
+                    .w(u(hm_sz))
                     .h(u(12.))
                     .font_family(fonts::mono())
                     .text_size(u(9.5))
@@ -841,17 +903,20 @@ impl Render for StatsView {
             for slot in &week.cells {
                 match slot {
                     None => {
-                        col = col.child(div().size(u(16.)).rounded(u(sq_r)));
+                        col = col.child(div().size(u(hm_sz)).rounded(u(sq_r)));
                     }
                     Some((id, tip, level)) => {
                         let tip = tip.clone();
                         col = col.child(
                             div()
                                 .id(("hm", *id))
-                                .size(u(16.))
+                                .size(u(hm_sz))
                                 .rounded(u(sq_r))
                                 .bg(heatmap_color(*level))
-                                .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone().into())).into()),
+                                .cursor_pointer()
+                                .hover(|s| s.border_1().border_color(rgb(theme::text())))
+                                .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone().into())).into())
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(StatsEvent::OpenHistory))),
                         );
                     }
                 }
@@ -868,18 +933,99 @@ impl Render for StatsView {
             .text_size(u(9.5))
             .text_color(rgb(theme::faint()))
             .children(["Mon", "", "Wed", "", "Fri", "", ""].into_iter().map(|lbl| {
-                div().h(u(16.)).flex().items_center().child(lbl)
+                div().h(u(hm_sz)).flex().items_center().child(lbl)
             }));
+        let hm_max_x = f32::from(self.hm_scroll.max_offset().x);
+        let hm_x = (-f32::from(self.hm_scroll.offset().x)).max(0.);
+        let hm_can_left = hm_x > 2.;
+        let hm_can_right = hm_max_x > 2. && hm_x < hm_max_x - 2.;
+        let hm_left = self.hm_scroll.clone();
+        let hm_right = self.hm_scroll.clone();
         let heatmap = div()
-            .id("stats-heatmap")
+            .relative()
             .w_full()
             .min_w_0()
-            .flex()
-            .flex_col()
-            .gap(u(4.))
-            .overflow_x_scroll()
-            .child(month_row)
-            .child(div().flex().gap(u(4.)).child(weekday_axis).child(heatmap_cols));
+            .child(
+                div()
+                    .id("stats-heatmap")
+                    .track_scroll(&self.hm_scroll)
+                    .w_full()
+                    .min_w_0()
+                    .pb(u(6.))
+                    .flex()
+                    .flex_col()
+                    .gap(u(4.))
+                    .overflow_x_scroll()
+                    .restrict_scroll_to_axis()
+                    .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
+                    .child(month_row)
+                    .child(div().flex().gap(u(4.)).child(weekday_axis).child(heatmap_cols)),
+            )
+            .when(hm_can_left, |d| {
+                d.child(
+                    div()
+                        .id("stats-hm-left")
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom(u(6.))
+                        .w(u(24.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(gpui::linear_gradient(
+                            90.,
+                            gpui::linear_color_stop(rgb(theme::surface()), 0.5),
+                            gpui::linear_color_stop(theme::with_alpha(theme::surface(), 0x00), 1.),
+                        ))
+                        .cursor_pointer()
+                        .child(
+                            gpui::svg()
+                                .path("icons/chevron.svg")
+                                .size(u(12.))
+                                .text_color(rgb(theme::text()))
+                                .with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::FRAC_PI_2))),
+                        )
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            let cur = hm_left.offset();
+                            hm_left.set_offset(gpui::point((cur.x + u(180.)).min(gpui::px(0.)), cur.y));
+                            cx.notify();
+                        })),
+                )
+            })
+            .when(hm_can_right, |d| {
+                d.child(
+                    div()
+                        .id("stats-hm-right")
+                        .absolute()
+                        .right_0()
+                        .top_0()
+                        .bottom(u(6.))
+                        .w(u(24.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(gpui::linear_gradient(
+                            90.,
+                            gpui::linear_color_stop(theme::with_alpha(theme::surface(), 0x00), 0.),
+                            gpui::linear_color_stop(rgb(theme::surface()), 0.5),
+                        ))
+                        .cursor_pointer()
+                        .child(
+                            gpui::svg()
+                                .path("icons/chevron.svg")
+                                .size(u(12.))
+                                .text_color(rgb(theme::text()))
+                                .with_transformation(gpui::Transformation::rotate(gpui::radians(-std::f32::consts::FRAC_PI_2))),
+                        )
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            let cur = hm_right.offset();
+                            let mx = hm_right.max_offset().x;
+                            hm_right.set_offset(gpui::point((cur.x - u(180.)).max(-mx), cur.y));
+                            cx.notify();
+                        })),
+                )
+            });
 
         let completion_pct = if summary.series_count > 0 {
             ((summary.completed_series as f32 / summary.series_count as f32) * 100.).round() as usize
@@ -887,31 +1033,52 @@ impl Render for StatsView {
             0
         };
 
+        let load_err = self.load_error.clone();
         let incognito = self.store.read(cx).prefs().incognito;
         let subtitle = if incognito {
             "local reading insights · incognito pauses tracking"
         } else {
             "local reading insights"
         };
-        let year_delta = (summary.year_chapters > 0).then(|| {
+        if summary.series_count == 0 && !has_sessions && load_err.is_none() {
+            return div()
+                .relative()
+                .size_full()
+                .px(u(ui::PAGE_PAD))
+                .py(u(ui::TOP_PAD))
+                .flex()
+                .flex_col()
+                .gap(u(16.))
+                .child(ui::page_header_bar("Statistics", None, Some(subtitle.into()), vec![]))
+                .child(ui::empty_state(
+                    "icons/icon-folder.svg",
+                    "No reading stats yet",
+                    "Add series to your library and read chapters to track streaks, genres, and your yearly recap.",
+                    Some(
+                        ui::action_button("stats-empty-browse", "Browse", ui::ButtonTone::Primary)
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(StatsEvent::OpenBrowse)))
+                            .into_any_element(),
+                    ),
+                ));
+        }
+        // Attach the yearly delta strictly to PAGES READ so the subset can never exceed its parent KPI total.
+        let year_delta = (summary.year_pages > 0).then(|| {
             (
-                gpui::SharedString::from(format!("+{} in {}", fmt_num(summary.year_chapters), summary.year_label)),
+                gpui::SharedString::from(format!("+{} in {}", fmt_num(summary.year_pages), summary.year_label)),
                 ui::StatusTone::Ok,
             )
         });
         let started_n = summary.series_count.saturating_sub(summary.unstarted_series);
-        let series_sub = {
-            let mut parts = vec![format!("{} ch", fmt_num(summary.total_chapters as u64))];
-            parts.push(format!("{started_n} started"));
-            if summary.tracked_series > 0 {
-                parts.push(format!("{} tracked", fmt_num(summary.tracked_series as u64)));
-            }
-            parts.join(" · ")
-        };
+        let series_sub = format!("{} ch · {started_n} started", fmt_num(summary.total_chapters as u64));
         let comp_sub = match summary.mean_tenths {
-            Some(n) => format!("{} finished · {:.1}/10 avg", fmt_num(summary.completed_series as u64), n as f32 / 10.),
-            None => format!("{} finished", fmt_num(summary.completed_series as u64)),
+            Some(n) => format!("{} caught up · {:.1}/10 avg", fmt_num(summary.completed_series as u64), n as f32 / 10.),
+            None => format!("{} caught up", fmt_num(summary.completed_series as u64)),
         };
+        let can_copy_recap = summary.year_days > 0 || summary.year_pages > 0 || summary.year_chapters > 0;
+        let years_list = self.available_years.clone();
+        let year_idx = years_list.iter().position(|y| y == &summary.year_label).unwrap_or(0);
+        let can_prev_year = year_idx > 0;
+        let can_next_year = year_idx + 1 < years_list.len();
         let content = div()
             .id("stats-scroll")
             .size_full()
@@ -929,18 +1096,33 @@ impl Render for StatsView {
                     .gap(u(16.))
                     .child(ui::page_header_bar(
                         "Statistics",
-                        Some((gpui::SharedString::from(format!("{} series", fmt_num(summary.series_count as u64))), ui::StatusTone::Accent)),
+                        None,
                         Some(subtitle.into()),
                         vec![],
                     ))
-                    .child(ui::kpi_strip(vec![
-                        kpi("SERIES", fmt_num(summary.series_count as u64), series_sub, None, false),
-                        kpi("CHAPTERS READ", fmt_num(summary.total_chapters_read as u64), "marked complete".into(), year_delta, false),
-                        kpi("COMPLETION", format!("{completion_pct}%"), comp_sub, None, true),
-                        kpi("PAGES READ", fmt_num(summary.total_pages_read), if has_sessions { "from reading history".into() } else { "starts tracking on read".into() }, None, false),
-                        kpi("READING TIME", format_duration(summary.total_seconds), "active reader time".into(), None, true),
-                        kpi("DOWNLOADED", dl_val, dl_sub, None, false),
-                    ]))
+                    .when_some(load_err, |d, e| {
+                        d.child(
+                            div()
+                                .px(u(12.))
+                                .py(u(8.))
+                                .rounded(u(r.radii.btn))
+                                .bg(theme::wash_rgba(theme::danger()))
+                                .text_size(u(12.5))
+                                .text_color(rgb(theme::danger_text()))
+                                .child(format!("Could not read session history: {e}")),
+                        )
+                    })
+                    .child(ui::kpi_strip_cols(
+                        vec![
+                            kpi("SERIES", fmt_num(summary.series_count as u64), series_sub, None, false),
+                            kpi("CHAPTERS READ", fmt_num(summary.total_chapters_read as u64), "marked complete".into(), None, false),
+                            kpi("COMPLETION", format!("{completion_pct}%"), comp_sub, None, true),
+                            kpi("PAGES READ", fmt_num(summary.total_pages_read), if has_sessions { "from reading history".into() } else { "starts tracking on read".into() }, year_delta, false),
+                            kpi("READING TIME", format_duration(summary.total_seconds), "active reader time".into(), None, true),
+                            kpi("DOWNLOADED", dl_val, dl_sub, None, false),
+                        ],
+                        kpi_cols,
+                    ))
                     .child(ui::apply_surface_rim(
                         div()
                             .p(u(18.))
@@ -968,9 +1150,72 @@ impl Render for StatsView {
                                                     .flex()
                                                     .flex_wrap()
                                                     .items_center()
-                                                    .gap(u(8.))
+                                                    .gap(u(6.))
                                                     .child(ui::section_label(format!("{} YEAR IN REVIEW", summary.year_label), None))
-                                                    .child(ui::status_pill(format!("{} days", summary.year_days), ui::StatusTone::Accent)),
+                                                    .when(years_list.len() > 1, |d| {
+                                                        let prev_col = if can_prev_year { theme::muted() } else { theme::faint() };
+                                                        let next_col = if can_next_year { theme::muted() } else { theme::faint() };
+                                                        d.child(
+                                                            div()
+                                                                .id("stats-year-prev")
+                                                                .size(u(22.))
+                                                                .rounded(u(r.radii.btn))
+                                                                .flex()
+                                                                .items_center()
+                                                                .justify_center()
+                                                                .when(can_prev_year, |b| b.cursor_pointer().hover(|s| s.bg(rgb(theme::hover()))))
+                                                                .when(!can_prev_year, |b| b.opacity(0.4))
+                                                                .tooltip(|_, cx| cx.new(|_| crate::Tip("Previous year".into())).into())
+                                                                .child(
+                                                                    gpui::svg()
+                                                                        .path("icons/chevron.svg")
+                                                                        .size(u(12.))
+                                                                        .text_color(rgb(prev_col))
+                                                                        .with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::FRAC_PI_2))),
+                                                                )
+                                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                                    if can_prev_year && let Some(y) = this.available_years.get(year_idx - 1).cloned() {
+                                                                        let now = now_ms();
+                                                                        let day = crate::time::local_day(now);
+                                                                        let summary = summarize_for_year(this.store.read(cx), &this.sessions_cache, now, Some(&y));
+                                                                        let has = !this.sessions_cache.is_empty();
+                                                                        this.selected_year = Some(y);
+                                                                        this.snapshot = Some((summary, has, day));
+                                                                        cx.notify();
+                                                                    }
+                                                                })),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .id("stats-year-next")
+                                                                .size(u(22.))
+                                                                .rounded(u(r.radii.btn))
+                                                                .flex()
+                                                                .items_center()
+                                                                .justify_center()
+                                                                .when(can_next_year, |b| b.cursor_pointer().hover(|s| s.bg(rgb(theme::hover()))))
+                                                                .when(!can_next_year, |b| b.opacity(0.4))
+                                                                .tooltip(|_, cx| cx.new(|_| crate::Tip("Next year".into())).into())
+                                                                .child(
+                                                                    gpui::svg()
+                                                                        .path("icons/chevron.svg")
+                                                                        .size(u(12.))
+                                                                        .text_color(rgb(next_col))
+                                                                        .with_transformation(gpui::Transformation::rotate(gpui::radians(-std::f32::consts::FRAC_PI_2))),
+                                                                )
+                                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                                    if can_next_year && let Some(y) = this.available_years.get(year_idx + 1).cloned() {
+                                                                        let now = now_ms();
+                                                                        let day = crate::time::local_day(now);
+                                                                        let summary = summarize_for_year(this.store.read(cx), &this.sessions_cache, now, Some(&y));
+                                                                        let has = !this.sessions_cache.is_empty();
+                                                                        this.selected_year = Some(y);
+                                                                        this.snapshot = Some((summary, has, day));
+                                                                        cx.notify();
+                                                                    }
+                                                                })),
+                                                        )
+                                                    }),
                                             )
                                             .child(
                                                 div()
@@ -990,7 +1235,11 @@ impl Render for StatsView {
                                             if copied { "Copied" } else { "Copy recap" },
                                             if copied { ui::ButtonTone::Primary } else { ui::ButtonTone::Secondary },
                                         )
+                                        .when(!can_copy_recap, |b| b.opacity(0.45).cursor_default())
                                         .on_click(cx.listener(move |this, _, _, cx| {
+                                            if !can_copy_recap {
+                                                return;
+                                            }
                                             cx.write_clipboard(gpui::ClipboardKind::Standard, gpui::ClipboardItem::new_string(recap_text.clone()));
                                             let copied_at = std::time::Instant::now();
                                             this.recap_copied = Some(copied_at);
@@ -1028,20 +1277,18 @@ impl Render for StatsView {
                     .child(
                         div()
                             .flex()
-                            .flex_wrap()
-                            .items_stretch()
+                            .when(stack_streak, |d| d.flex_col())
+                            .when(!stack_streak, |d| d.items_stretch())
                             .gap(u(12.))
                             .child(ui::apply_surface_rim(
                                 div()
-                                    .w(u(196.))
-                                    .max_w_full()
-                                    .flex_none()
+                                    .when(stack_streak, |d| d.w_full())
+                                    .when(!stack_streak, |d| d.w(u(196.)).flex_none())
                                     .p(u(18.))
                                     .rounded(u(r.radii.card))
                                     .bg(rgb(theme::surface()))
                                     .flex()
                                     .flex_col()
-                                    .justify_between()
                                     .gap(u(10.))
                                     .child(ui::section_label("CURRENT STREAK", None))
                                     .child(
@@ -1087,8 +1334,8 @@ impl Render for StatsView {
                             ))
                             .child(ui::apply_surface_rim(
                                 div()
-                                    .flex_1()
-                                    .min_w(u(320.))
+                                    .when(stack_streak, |d| d.w_full())
+                                    .when(!stack_streak, |d| d.flex_1().min_w(u(320.)))
                                     .max_w_full()
                                     .p(u(18.))
                                     .rounded(u(r.radii.card))

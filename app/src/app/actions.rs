@@ -169,7 +169,12 @@ impl Root {
             }
             Tab::Stats if self.stats.is_none() => {
                 let (store, registry) = (self.store.clone(), self.registry.clone());
-                self.stats = Some(cx.new(|cx| stats::StatsView::new(store, registry, cx)));
+                let view = cx.new(|cx| stats::StatsView::new(store, registry, cx));
+                self._subs.push(cx.subscribe_in(&view, window, |this, _, ev: &stats::StatsEvent, window, cx| match ev {
+                    stats::StatsEvent::OpenHistory => this.show(Tab::History, window, cx),
+                    stats::StatsEvent::OpenBrowse => this.show(Tab::Browse, window, cx),
+                }));
+                self.stats = Some(view);
             }
             Tab::Saved => {
                 if let Some(saved) = &self.saved {

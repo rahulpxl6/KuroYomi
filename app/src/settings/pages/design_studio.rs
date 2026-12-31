@@ -139,9 +139,9 @@ fn variant_meta(family: Family, variant: Variant) -> (&'static str, &'static str
         // 11 Updates
         (Family::Updates, Variant::Current) => ("Clean Rows", "No day headings across Updates views."),
         (Family::Updates, Variant::A) => ("Day Headers", "Sticky TODAY / YESTERDAY headers above rows and card grids."),
-        (Family::Updates, Variant::B) => ("Grouped Accordion", "One expandable +N new card per series across Compact and Grouped views."),
+        (Family::Updates, Variant::B) => ("Grouped Cards", "Surface-framed cards for Grouped series with no day headings."),
         (Family::Updates, Variant::C) => ("Dense Strip", "Ultra-compact single-line rows in Compact and Grouped views."),
-        (Family::Updates, Variant::D) => ("Headers + Actions", "Sticky day headers with inline Read/DL/Saved actions and +N new accordions."),
+        (Family::Updates, Variant::D) => ("Headers + Cards", "Sticky day headers with flat Compact rows and expandable +N new Grouped accordions."),
 
         // 12 Series Panel
         (Family::SeriesPanel, Variant::Current) => ("Fixed Side Rail", "Classic side panel without resize or expand controls."),

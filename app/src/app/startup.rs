@@ -123,6 +123,9 @@ impl Root {
             cx.subscribe_in(&library, window, |this, _, ev: &library::BulkMigrate, window, cx| {
                 this.open_mass_migrate(ev.0.clone(), window, cx);
             }),
+            cx.subscribe_in(&library, window, |this, _, ev: &library::Notice, _, cx| {
+                this.show_toast(ev.0.clone(), ev.1, cx);
+            }),
         ];
         let tab = match store.read(cx).prefs().start_on.as_str() {
             _ if demo().is_some() => Tab::Browse,

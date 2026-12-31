@@ -430,11 +430,15 @@ impl DbActor {
 
     /// Reads reading sessions via the dedicated read-only connection without stalling on the writer actor.
     pub fn session_stats_ro(&self) -> Vec<SessionStat> {
+        self.session_stats_ro_checked().unwrap_or_else(|e| {
+            tracing::warn!(target: "store", "session_stats_ro: {e}");
+            vec![]
+        })
+    }
+
+    /// Reads reading sessions while preserving DB read errors for UI warning states.
+    pub fn session_stats_ro_checked(&self) -> Result<Vec<SessionStat>, String> {
         self.with_reader(db::session_stats_conn)
-            .unwrap_or_else(|e| {
-                tracing::warn!(target: "store", "session_stats_ro: {e}");
-                vec![]
-            })
     }
 
     /// Idempotently closes the writer channel, drains all queued writes, checkpoints WAL, and drops the RO reader.

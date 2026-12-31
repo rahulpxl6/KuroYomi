@@ -25,10 +25,6 @@ impl Library {
         self.checking
     }
 
-    pub fn stop_updating(&mut self, cx: &mut Context<Self>) {
-        self.cancel_updates(cx);
-    }
-
     pub fn cancel_updates(&mut self, cx: &mut Context<Self>) {
         self.cancel_update.store(true, std::sync::atomic::Ordering::Relaxed);
         cx.notify();
@@ -50,40 +46,59 @@ impl Library {
 
     pub(super) fn update_picker(&self, cx: &mut Context<Self>) -> AnyElement {
         let busy = self.checking.is_some();
+        let stopping = self.cancel_update.load(std::sync::atomic::Ordering::Relaxed);
         let open = self.update_menu_open;
-        let cats: Vec<(i64, String, usize)> = self
-            .shelves
-            .iter()
-            .map(|c| {
-                let n = self.series[..self.library_len]
-                    .iter()
-                    .filter(|s| s.categories.contains(&c.id) && s.source != crate::local::SOURCE_ID)
-                    .count();
-                (c.id, c.name.clone(), n)
-            })
-            .collect();
-        let total = self.series[..self.library_len]
-            .iter()
-            .filter(|s| s.source != crate::local::SOURCE_ID)
-            .count();
+        let (cats, total, paused_total) = {
+            let store = self.store.read(cx);
+            let cats: Vec<_> = self
+                .shelves
+                .iter()
+                .map(|c| {
+                    let mut n = 0usize;
+                    let mut paused = 0usize;
+                    for s in self.series[..self.library_len].iter().filter(|s| s.categories.contains(&c.id) && s.source != crate::local::SOURCE_ID) {
+                        n += 1;
+                        if store.prefs().pauses(s) {
+                            paused += 1;
+                        }
+                    }
+                    (c.id, c.name.clone(), n, paused)
+                })
+                .collect();
+            let mut total = 0usize;
+            let mut paused_total = 0usize;
+            for s in self.series[..self.library_len].iter().filter(|s| s.source != crate::local::SOURCE_ID) {
+                total += 1;
+                if store.prefs().pauses(s) {
+                    paused_total += 1;
+                }
+            }
+            (cats, total, paused_total)
+        };
         let menu = open.then(|| {
             let r_m = crate::design::resolved();
             crate::ui::apply_overlay_rim_stateful(
                 div()
                     .id("update-picker-menu")
+                    .relative()
                     .occlude()
-                    .w(u(240.))
-                    .max_h(u(320.))
-                    .overflow_y_scroll()
-                    .p(u(6.))
+                    .w(u(260.))
                     .rounded(u(r_m.radii.ctrl))
                     .bg(rgb(theme::surface()))
                     .shadow_lg(),
                 &r_m,
             )
-                .flex()
-                .flex_col()
-                .gap(u(2.))
+                .child(
+                    div()
+                        .id("update-picker-scroll")
+                        .track_scroll(&self.upd_picker_scroll)
+                        .max_h(u(320.))
+                        .overflow_y_scroll()
+                        .p(u(6.))
+                        .pr(u(14.))
+                        .flex()
+                        .flex_col()
+                        .gap(u(2.))
                 .child(
                     div()
                         .id("upd-full")
@@ -94,18 +109,23 @@ impl Library {
                         .flex()
                         .items_center()
                         .justify_between()
+                        .gap(u(8.))
                         .text_size(u(13.))
                         .font_weight(FontWeight::MEDIUM)
                         .hover(|s| s.bg(rgb(theme::hover())))
                         .child("Full library")
-                        .child(div().text_size(u(11.5)).text_color(rgb(theme::muted())).child(total.to_string()))
+                        .child(div().flex_none().text_size(u(11.5)).text_color(rgb(theme::muted())).child(if paused_total > 0 {
+                            format!("{total} ({paused_total} paused)")
+                        } else {
+                            total.to_string()
+                        }))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.update_menu_open = false;
                             this.check_for_updates(cx);
                         })),
                 )
                 .when(!cats.is_empty(), |d| d.child(div().my(u(4.)).h(px(1.)).bg(rgb(theme::rule()))))
-                .children(cats.into_iter().map(|(id, name, n)| {
+                .children(cats.into_iter().map(|(id, name, n, paused)| {
                     div()
                         .id(("upd-cat", id as usize))
                         .px(u(10.))
@@ -115,12 +135,19 @@ impl Library {
                         .flex()
                         .items_center()
                         .justify_between()
+                        .gap(u(8.))
                         .text_size(u(13.))
                         .hover(|s| s.bg(rgb(theme::hover())))
-                        .child(div().truncate().child(name))
-                        .child(div().text_size(u(11.5)).text_color(rgb(theme::muted())).child(n.to_string()))
+                        .child(div().min_w_0().truncate().child(name))
+                        .child(div().flex_none().text_size(u(11.5)).text_color(rgb(theme::muted())).child(if paused > 0 {
+                            format!("{n} ({paused} paused)")
+                        } else {
+                            n.to_string()
+                        }))
                         .on_click(cx.listener(move |this, _, _, cx| this.update_category(id, cx)))
-                }))
+                })),
+                )
+                .child(crate::scrollbar("upd-picker-bar", self.upd_picker_scroll.clone()))
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                     this.update_menu_open = false;
                     this.update_menu_closed = Some(Instant::now());
@@ -134,13 +161,22 @@ impl Library {
             .gap(u(6.))
             .when(busy, |d| {
                 d.child(
-                    crate::ui::action_button_compact("upd-stop", "Stop", crate::ui::ButtonTone::Primary)
-                        .on_click(cx.listener(|this, _, _, cx| this.cancel_updates(cx))),
+                    crate::ui::action_button(
+                        "upd-stop",
+                        if stopping { "Stopping…" } else { "Stop" },
+                        crate::ui::ButtonTone::Danger,
+                    )
+                        .when(stopping, |b| b.opacity(0.6).cursor_default())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if !this.cancel_update.load(std::sync::atomic::Ordering::Relaxed) {
+                                this.cancel_updates(cx);
+                            }
+                        })),
                 )
             })
             .when(!busy, |d| {
                 d.child(
-                    crate::ui::action_button_compact("upd-menu-btn", "Update", if open { crate::ui::ButtonTone::AccentText } else { crate::ui::ButtonTone::Secondary })
+                    crate::ui::action_button("upd-menu-btn", "Update", if open { crate::ui::ButtonTone::AccentText } else { crate::ui::ButtonTone::Secondary })
                         .gap(u(4.))
                         .child(
                             gpui::svg()
@@ -158,7 +194,7 @@ impl Library {
                 )
                 .children(menu.map(|m| {
                     let panel = gpui::anchored().anchor(gpui::Anchor::TopLeft).snap_to_window_with_margin(u(8.)).child(m);
-                    div().absolute().left_0().top(u(36.)).child(gpui::deferred(panel).with_priority(3))
+                    div().absolute().left_0().top(u(38.)).child(gpui::deferred(panel).with_priority(3))
                 }))
             })
             .into_any_element()
@@ -275,6 +311,8 @@ impl Library {
         if targets.is_empty() {
             if let Some(r) = retry {
                 self.skipped.retain(|f| f.id != r.id);
+            } else if !automatic {
+                cx.emit(Notice("No eligible series to check — paused sources/categories are skipped.".into(), false));
             }
             cx.notify();
             return;
@@ -331,7 +369,21 @@ impl Library {
                                 .unwrap_or(false);
                             if !still_wanted {
                                 let done = done_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                                let _ = this.update(&mut cx, |this, _| this.checking = Some((done, total)));
+                                let notify_now = {
+                                    let mut prev = last_notify.lock().unwrap_or_else(|e| e.into_inner());
+                                    if done == 1 || done == total || prev.elapsed() >= Duration::from_millis(250) {
+                                        *prev = Instant::now();
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                };
+                                let _ = this.update(&mut cx, |this, cx| {
+                                    this.checking = Some((done, total));
+                                    if notify_now {
+                                        cx.notify();
+                                    }
+                                });
                                 continue;
                             }
                             let skipped_now = if full || is_retry {
@@ -342,7 +394,21 @@ impl Library {
                             };
                             if skipped_now {
                                 let done = done_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                                let _ = this.update(&mut cx, |this, _| this.checking = Some((done, total)));
+                                let notify_now = {
+                                    let mut prev = last_notify.lock().unwrap_or_else(|e| e.into_inner());
+                                    if done == 1 || done == total || prev.elapsed() >= Duration::from_millis(250) {
+                                        *prev = Instant::now();
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                };
+                                let _ = this.update(&mut cx, |this, cx| {
+                                    this.checking = Some((done, total));
+                                    if notify_now {
+                                        cx.notify();
+                                    }
+                                });
                                 continue;
                             }
                             if idx_in_batch > 0 && source.id != crate::local::SOURCE_ID {
@@ -403,7 +469,7 @@ impl Library {
                             let done = done_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                             let should_notify = {
                                 let mut prev = last_notify.lock().unwrap_or_else(|e| e.into_inner());
-                                if done == total || prev.elapsed() >= Duration::from_millis(250) {
+                                if done == 1 || done == total || prev.elapsed() >= Duration::from_millis(250) {
                                     *prev = Instant::now();
                                     true
                                 } else {
@@ -651,16 +717,24 @@ impl Library {
             let box_el = crate::ui::apply_overlay_rim_stateful(
                 div()
                     .id("skipped-menu")
+                    .relative()
                     .w(u(320.))
-                    .max_h(u(380.))
-                    .overflow_y_scroll()
                     .rounded(u(r_sk.radii.ctrl))
                     .bg(rgb(theme::surface()))
                     .shadow_lg()
                     .occlude(),
                 &r_sk,
             )
-            .children(rows)
+            .child(
+                div()
+                    .id("skipped-menu-scroll")
+                    .track_scroll(&self.skipped_scroll)
+                    .max_h(u(380.))
+                    .overflow_y_scroll()
+                    .pr(u(12.))
+                    .children(rows),
+            )
+            .child(crate::scrollbar("upd-skipped-bar", self.skipped_scroll.clone()))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.skipped_open = false;
                 this.skipped_closed = Some(Instant::now());
@@ -672,7 +746,7 @@ impl Library {
             div()
                 .relative()
                 .child(
-                    crate::ui::action_button_compact("skipped-btn", lbl, crate::ui::ButtonTone::Danger)
+                    crate::ui::action_button("skipped-btn", lbl, crate::ui::ButtonTone::Danger)
                         .on_click(cx.listener(|this, _, _, cx| {
                             let just_closed = this.skipped_closed.is_some_and(|t| t.elapsed() < Duration::from_millis(300));
                             this.update_menu_open = false;
@@ -680,7 +754,7 @@ impl Library {
                             cx.notify();
                         })),
                 )
-                .children(panel.map(|p| div().absolute().right_0().top(u(34.)).child(p)))
+                .children(panel.map(|p| div().absolute().right_0().top(u(38.)).child(p)))
                 .into_any_element(),
         )
     }
@@ -691,6 +765,7 @@ impl Library {
         let s = &self.series[i];
         let message = self.errors.messages.get(&key).cloned().unwrap_or_default();
         let retry_key = key.clone();
+        let clear_key = key.clone();
         let busy = self.checking.is_some();
         let r = crate::design::resolved();
         crate::ui::apply_row_rail(
@@ -712,8 +787,12 @@ impl Library {
             .child(div().id(("failure", i)).text_size(u(13.)).line_height(u(17.)).line_clamp(2).text_ellipsis().text_color(rgb(theme::danger_text()))
                 .child(message.clone()).tooltip(move |_, cx| cx.new(|_| crate::Tip(message.clone().into())).into()))
             .child(div().mt_auto().flex().gap(u(6.))
-                .child(crate::ui::action_button_compact(("retry-update", i), "Retry", crate::ui::ButtonTone::Primary).when(busy, |d| d.opacity(0.45))
-                    .on_click(cx.listener(move |this, _, _, cx| this.check_targets(Some([retry_key.clone()].into()), cx))))
+                .child(crate::ui::action_button_compact(("retry-update", i), "Retry", crate::ui::ButtonTone::Primary).when(busy, |d| d.opacity(0.45).cursor_default())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.checking.is_none() {
+                            this.check_targets(Some([retry_key.clone()].into()), cx);
+                        }
+                    })))
                 .child(crate::ui::action_button_compact(("move-update", i), "Migrate", crate::ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
                     this.errors.open = false;
                     let show_hidden = this.show_hidden_cats;
@@ -739,7 +818,7 @@ impl Library {
                     this.open(i, cx);
                 })))
                 .child(crate::ui::action_button_compact(("clear-update", i), "Clear", crate::ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
-                    this.errors.messages.remove(&this.key_of(i));
+                    this.errors.messages.remove(&clear_key);
                     this.save_update_errors();
                     this.errors_dirty = true;
                     cx.notify();
@@ -754,20 +833,25 @@ impl Library {
         let rows = self.error_rows.clone();
         let empty = rows.is_empty();
         let busy = self.checking.is_some();
+        let title = if self.updates_page { "Update errors" } else { "Library update errors" };
         let drawer = crate::ui::drawer_shell("error-drawer", 460.)
             .p(u(20.)).gap(u(16.))
             .on_click(|_, _, cx| cx.stop_propagation())
-            .child(div().flex().items_center().justify_between()
-                .child(div().font_weight(FontWeight::SEMIBOLD).text_size(u(18.)).child("Library update errors"))
-                .child(crate::ui::action_button_compact("close-errors", "Close", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+            .child(crate::ui::modal_header(
+                title,
+                "close-errors",
+                cx.listener(|this, _, _, cx| {
                     this.errors.open = false;
                     cx.notify();
-                }))))
+                }),
+            ))
             .when(!empty, |d| d.child(div().flex().gap(u(8.))
-                .child(crate::ui::action_button_compact("retry-errors", "Retry all", crate::ui::ButtonTone::Primary).when(busy, |d| d.opacity(0.45))
+                .child(crate::ui::action_button_compact("retry-errors", "Retry all", crate::ui::ButtonTone::Primary).when(busy, |d| d.opacity(0.45).cursor_default())
                     .on_click(cx.listener(|this, _, _, cx| {
-                        let keys = this.error_rows.iter().map(|&i| this.key_of(i)).collect();
-                        this.check_targets(Some(keys), cx);
+                        if this.checking.is_none() {
+                            let keys = this.error_rows.iter().map(|&i| this.key_of(i)).collect();
+                            this.check_targets(Some(keys), cx);
+                        }
                     })))
                 .child(crate::ui::action_button_compact("clear-errors", "Clear all", crate::ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                     this.errors.messages.clear();
@@ -775,10 +859,26 @@ impl Library {
                     this.errors_dirty = true;
                     cx.notify();
                 })))))
-            .when(empty, |d| d.child(if busy { "Checking for updates…" } else { "No errors to show." }))
-            .when(!empty, |d| d.child(gpui::uniform_list("update-failures", rows.len(),
-                cx.processor(move |this, range: std::ops::Range<usize>, _, cx| range.map(|r| this.error_row(rows[r], cx)).collect::<Vec<_>>())
-            ).flex_1()));
+            .when(empty, |d| d.child(div().text_size(u(13.)).text_color(rgb(theme::muted())).child(if busy { "Checking for updates…" } else { "No errors to show." })))
+            .when(!empty, |d| {
+                d.child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .pr(u(10.))
+                        .child(
+                            gpui::uniform_list(
+                                "update-failures",
+                                rows.len(),
+                                cx.processor(move |this, range: std::ops::Range<usize>, _, cx| range.map(|r| this.error_row(rows[r], cx)).collect::<Vec<_>>()),
+                            )
+                            .track_scroll(&self.error_scroll)
+                            .size_full(),
+                        )
+                        .child(crate::scrollbar("upd-errors-bar", self.error_scroll.clone())),
+                )
+            });
         Some(div().id("errors-overlay").absolute().inset_0().occlude().bg(theme::scrim(0x70))
             .flex().justify_end().on_click(cx.listener(|this, _, _, cx| {
                 this.errors.open = false;

@@ -88,10 +88,10 @@ impl Store {
         self.bump_history_gen();
     }
 
-    pub fn session_stats(&self, cx: &gpui::App) -> gpui::Task<Vec<SessionStat>> {
+    pub fn session_stats_checked(&self, cx: &gpui::App) -> gpui::Task<Result<Vec<SessionStat>, String>> {
         let db = self.db.clone();
         cx.background_executor().spawn(async move {
-            db.session_stats_ro()
+            db.session_stats_ro_checked()
         })
     }
 
@@ -254,6 +254,14 @@ impl Store {
         (self.history_undo.len(), self.history_events_undo.len())
     }
 
+    pub fn history_restore_error(&self) -> bool {
+        self.history_restore_error
+    }
+
+    pub fn clear_history_restore_error(&mut self) {
+        self.history_restore_error = false;
+    }
+
     pub fn history_undo_gen(&self) -> u64 {
         self.history_undo_gen
     }
@@ -353,10 +361,15 @@ impl Store {
         let saved_events = std::mem::take(&mut self.history_events_undo);
         if !saved_events.is_empty() {
             match self.db.restore_read_events(saved_events.clone()) {
-                Ok(()) => self.bump_history_gen(),
+                Ok(()) => {
+                    self.history_restore_error = false;
+                    self.bump_history_gen();
+                }
                 Err(e) => {
                     tracing::error!(target: "store", "could not restore read events on undo: {e}");
                     self.history_events_undo = saved_events;
+                    self.history_restore_error = true;
+                    cx.notify();
                 }
             }
         }

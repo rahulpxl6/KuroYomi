@@ -108,6 +108,8 @@ pub struct GoBrowse;
 
 pub struct BulkMigrate(pub Vec<Series>);
 
+pub struct Notice(pub String, pub bool);
+
 #[derive(Clone)]
 pub(super) enum Item {
     Heading,

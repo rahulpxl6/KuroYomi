@@ -214,6 +214,7 @@ pub struct Store {
     path: PathBuf,
     db: actor::DbActor,
     history_undo_gen: u64,
+    history_restore_error: bool,
     /// What was just removed from the library, for Undo, and when
     library_undo: Vec<Series>,
     library_undo_at: Instant,
@@ -470,6 +471,7 @@ impl Store {
             view_models: RefCell::new(None),
             override_cover_exists,
             history_undo_gen: 0,
+            history_restore_error: false,
             library_undo: vec![],
             library_undo_at: Instant::now(),
             library_undo_seq: 0,

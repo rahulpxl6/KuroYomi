@@ -270,6 +270,8 @@ impl Root {
             return true;
         }
         if (matches!(self.tab, Tab::Library | Tab::Updates) && self.library.update(cx, |l, cx| l.close_errors(cx)))
+            || (matches!(self.tab, Tab::History) && self.history.as_ref().is_some_and(|h| h.update(cx, |h, cx| h.close_overlay(cx))))
+            || (matches!(self.tab, Tab::Feed) && self.feed.as_ref().is_some_and(|f| f.update(cx, |f, cx| f.close_overlay(cx))))
             || (matches!(self.tab, Tab::Browse) && !self.browse_in_source && matches!(self.browse_sub, BrowseSub::Sources | BrowseSub::Migrate) && self.sources_view.update(cx, |s, cx| s.close_overlay(cx)))
             || (matches!(self.tab, Tab::Browse) && self.browse_in_source && self.browse.update(cx, |b, cx| b.close_overlay(cx)))
             || (matches!(self.tab, Tab::Browse) && !self.browse_in_source && self.browse_sub == BrowseSub::Extensions && self.catalog.as_ref().is_some_and(|c| c.update(cx, |c, cx| c.close_overlay(cx))))
@@ -743,7 +745,7 @@ impl Root {
                                         .child(gpui::svg().path("icons/close.svg").size(u(11.)).text_color(rgb(theme::muted())))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             cx.stop_propagation();
-                                            this.library.update(cx, |l, cx| l.stop_updating(cx));
+                                            this.library.update(cx, |l, cx| l.cancel_updates(cx));
                                         })),
                                 ),
                         )

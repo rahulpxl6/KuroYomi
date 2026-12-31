@@ -80,6 +80,9 @@ pub struct Feed {
     rename_input: Entity<TextInput>,
     confirm_del_cat: Option<(String, std::time::Instant)>,
     confirm_del_task: Option<Task<()>>,
+    last_deleted_cat: Option<(String, Vec<String>, std::time::Instant)>,
+    cat_editor_scroll: ScrollHandle,
+    cat_chips_scroll: ScrollHandle,
     cat_note: String,
     generation: u64,
     loaded_once: bool,
@@ -119,6 +122,9 @@ impl Feed {
                     this.refresh(cx);
                 } else if cur != reg_seen {
                     reg_seen = cur;
+                    if cur.0 {
+                        this.fetch_new_sources(cx);
+                    }
                     cx.notify();
                 }
             }),
@@ -164,6 +170,9 @@ impl Feed {
             rename_input,
             confirm_del_cat: None,
             confirm_del_task: None,
+            last_deleted_cat: None,
+            cat_editor_scroll: ScrollHandle::new(),
+            cat_chips_scroll: ScrollHandle::new(),
             cat_note: String::new(),
             generation: 0,
             loaded_once: false,
@@ -174,6 +183,72 @@ impl Feed {
             feed.refresh(cx);
         }
         feed
+    }
+
+    pub fn close_overlay(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.confirm_del_cat.take().is_some() {
+            self.confirm_del_task = None;
+            cx.notify();
+            return true;
+        }
+        if self.edit_cats {
+            self.edit_cats = false;
+            self.cat_note.clear();
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    fn fetch_new_sources(&mut self, cx: &mut Context<Self>) {
+        let existing: HashSet<String> = self.rows.iter().map(|(s, _)| s.id.clone()).collect();
+        let added: Vec<(Source, bool)> = {
+            let reg = self.registry.read(cx);
+            reg.browsable(self.store.read(cx))
+                .into_iter()
+                .filter(|s| s.id != crate::local::SOURCE_ID && !existing.contains(&s.id))
+                .filter_map(|info| Some((reg.source(&info.id)?, info.supports_latest)))
+                .collect()
+        };
+        if added.is_empty() {
+            return;
+        }
+        let generation = self.generation;
+        for (source, supports_latest) in added {
+            let i = self.rows.len();
+            self.rows.push((source.clone(), ShelfState::Loading));
+            self.shelves.push(ScrollHandle::default());
+            self.h_bands.push(Rc::new(Cell::new((0, 0))));
+            cx.spawn(async move |this, cx| {
+                let op = if supports_latest { "latest" } else { "popular" };
+                let result = source.call(cx, op, json!({ "page": 1 })).await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.generation != generation || i >= this.rows.len() {
+                        return;
+                    }
+                    this.rows[i].1 = match result {
+                        Ok(v) => {
+                            let raw = v["mangas"].as_array().cloned().unwrap_or_default();
+                            let mut seen = HashSet::new();
+                            let items = dedup_manga_items(&mut seen, raw);
+                            let has_more = v["hasNextPage"].as_bool().unwrap_or(!items.is_empty());
+                            ShelfState::Loaded(ShelfData {
+                                items,
+                                shown: SHELF_BATCH,
+                                page: 1,
+                                has_more,
+                                loading_more: false,
+                                load_more_error: None,
+                                supports_latest,
+                            })
+                        }
+                        Err(e) => ShelfState::Failed(e),
+                    };
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
     }
 
     fn add_source_cat(&mut self, cx: &mut Context<Self>) {
@@ -241,6 +316,8 @@ impl Feed {
         if self.filter_category.as_deref() == Some(old.as_str()) {
             self.filter_category = Some(next.clone());
         }
+        self.confirm_del_cat = None;
+        self.confirm_del_task = None;
         self.rename_input.update(cx, |i, cx| i.set_text(next.clone(), cx));
         self.manage_cat = Some(next);
         self.cat_note.clear();
@@ -258,8 +335,6 @@ impl Feed {
         };
         self.loaded_once = true;
         self.generation += 1;
-        // Reset failed covers so manual Refresh retries broken thumbnails.
-        self.covers = Covers::default();
         if sources.is_empty() {
             self.rows.clear();
             self.shelves.clear();
@@ -269,17 +344,27 @@ impl Feed {
             return cx.notify();
         }
         let generation = self.generation;
-        // Preserve horizontal scroll handles per source across refreshes.
-        let mut prev_shelves: HashMap<String, ScrollHandle> = self
+        // Preserve horizontal scroll handles and previously loaded shelves across refreshes so the page doesn't flash empty.
+        let mut prev_shelves: HashMap<String, (ScrollHandle, ShelfState)> = self
             .rows
-            .iter()
+            .drain(..)
             .zip(self.shelves.drain(..))
-            .map(|((s, _), sh)| (s.id.clone(), sh))
+            .map(|((s, st), sh)| (s.id.clone(), (sh, st)))
             .collect();
-        self.rows = sources.iter().map(|(s, _)| (s.clone(), ShelfState::Loading)).collect();
+        self.rows = sources
+            .iter()
+            .map(|(s, _)| {
+                let prev = prev_shelves.get_mut(&s.id).map(|(_, st)| std::mem::replace(st, ShelfState::Loading));
+                let state = match prev {
+                    Some(st @ ShelfState::Loaded(_)) => st,
+                    _ => ShelfState::Loading,
+                };
+                (s.clone(), state)
+            })
+            .collect();
         self.shelves = sources
             .iter()
-            .map(|(s, _)| prev_shelves.remove(&s.id).unwrap_or_default())
+            .map(|(s, _)| prev_shelves.remove(&s.id).map(|(sh, _)| sh).unwrap_or_default())
             .collect();
         self.h_bands = sources.iter().map(|_| Rc::new(Cell::new((0, 0)))).collect();
         self.slides.clear();
@@ -446,14 +531,16 @@ impl Feed {
                         (Some((unique, server_has_more)), _) => {
                             let added = unique.len();
                             let new_total_cap = data.items.len().saturating_add(added);
-                            data.items.extend(unique);
-                            data.page = next_page;
                             if added > 0 {
+                                data.items.extend(unique);
+                                data.page = next_page;
                                 data.shown = data.shown.saturating_add(SHELF_BATCH).min(new_total_cap.max(prev_visible_total + added));
                                 data.load_more_error = None;
                             } else if server_has_more == Some(true) {
+                                // Keep `data.page` unchanged so Retry re-requests this exact page instead of skipping ahead.
                                 data.load_more_error = Some("No new releases returned on this page.".into());
                             } else {
+                                data.page = next_page;
                                 data.load_more_error = None;
                             }
                             data.has_more = server_has_more.unwrap_or(added > 0);
@@ -515,10 +602,10 @@ impl Feed {
                 .flex_wrap()
                 .items_center()
                 .gap(u(10.))
-                .child(div().text_size(u(13.)).text_color(rgb(theme::accent_text())).child(e.clone()))
+                .child(div().text_size(u(13.)).text_color(rgb(theme::danger_text())).child(e.clone()))
                 .child(
                     ui::action_button_compact(
-                        SharedString::from(format!("feed-retry-{i}")),
+                        SharedString::from(format!("feed-retry-{}", source.id)),
                         "Retry",
                         ui::ButtonTone::Secondary,
                     )
@@ -665,11 +752,16 @@ impl Feed {
                         .when(has_more, |d| {
                             d.child(
                                 ui::action_button_compact(
-                                    SharedString::from(format!("feed-more-empty-{i}")),
+                                    SharedString::from(format!("feed-more-empty-{}", source.id)),
                                     if loading_more { "Loading…" } else if lm_err.is_some() { "Retry next page" } else { "Load more" },
                                     ui::ButtonTone::Secondary,
                                 )
-                                .on_click(cx.listener(move |this, _, _, cx| this.load_more(i, cx))),
+                                .when(loading_more, |b| b.opacity(0.6).cursor_default())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if !loading_more {
+                                        this.load_more(i, cx);
+                                    }
+                                })),
                             )
                         })
                         .when_some(lm_err, |d, e| {
@@ -687,7 +779,7 @@ impl Feed {
                         };
                         let more_tile = {
                             let tile = div()
-                                .id(SharedString::from(format!("feed-more-{i}")))
+                                .id(SharedString::from(format!("feed-more-{}", source.id)))
                                 .w(u(CARD))
                                 .h(u(cover_h + if framed { (6. * r.density_pad_scale).round() * 2. } else { 0. }))
                                 .flex_none()
@@ -703,13 +795,31 @@ impl Feed {
                         .flex_col()
                         .items_center()
                         .justify_center()
-                        .gap(u(4.))
+                        .gap(u(6.))
                         .px(u(8.))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(rgb(theme::hover())))
-                        .child(div().text_size(u(18.)).text_color(rgb(if lm_err.is_some() { theme::danger_text() } else { theme::accent_text() })).child(if loading_more { "…" } else if lm_err.is_some() { "↻" } else { "+" }))
+                        .when(loading_more, |d| d.opacity(0.6).cursor_default())
+                        .when(!loading_more, |d| d.cursor_pointer().hover(|s| s.bg(rgb(theme::hover()))))
+                        .child(
+                            gpui::svg()
+                                .path(if loading_more {
+                                    "icons/more.svg"
+                                } else if lm_err.is_some() {
+                                    "icons/refresh.svg"
+                                } else {
+                                    "icons/chevron.svg"
+                                })
+                                .size(u(16.))
+                                .text_color(rgb(if lm_err.is_some() { theme::danger_text() } else { theme::accent_text() }))
+                                .when(!loading_more && lm_err.is_none(), |s| {
+                                    s.with_transformation(gpui::Transformation::rotate(gpui::radians(-std::f32::consts::FRAC_PI_2)))
+                                }),
+                        )
                         .child(div().text_size(u(12.)).font_weight(FontWeight::MEDIUM).text_color(rgb(theme::muted())).child(more_label))
-                        .on_click(cx.listener(move |this, _, _, cx| this.load_more(i, cx)));
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !loading_more {
+                                this.load_more(i, cx);
+                            }
+                        }));
                         let more_tile = if let Some(err) = lm_err {
                             more_tile.tooltip(move |_, cx| cx.new(|_| crate::Tip(err.clone().into())).into()).into_any_element()
                         } else {
@@ -720,12 +830,15 @@ impl Feed {
                     if cards.is_empty() {
                         div().text_size(u(13.)).text_color(rgb(theme::muted())).child("No releases returned.").into_any_element()
                     } else {
-                        let group = SharedString::from(format!("feed-shelf-{i}"));
+                        let group = SharedString::from(format!("feed-shelf-{}", source.id));
                         let pad_top = if framed { (6. * r.density_pad_scale).round() } else { 0. };
                         let border_top = if r.families.cards == design::Variant::D && r.edge_style != design::EdgeStyle::SolidFill { 1. } else { 0. };
+                        let shelf_max_x = f32::from(self.shelves[i].max_offset().x);
+                        let can_left = shelf_x > 2.;
+                        let can_right = shelf_max_x > 2. && shelf_x * crate::zoom() < shelf_max_x - 2.;
                         let arrow = |dir: i32| {
                             let left = dir < 0;
-                            let id = SharedString::from(format!("feed-arr-{i}-{dir}"));
+                            let id = SharedString::from(format!("feed-arr-{}-{dir}", source.id));
                             crate::library::shelf_arrow(id, if left { "‹" } else { "›" }, left, group.clone(), cx.listener(move |this, _, _, cx| {
                                 this.page(i, dir, cx);
                                 cx.stop_propagation();
@@ -741,7 +854,7 @@ impl Feed {
                             .group(group.clone())
                             .child(
                                 div()
-                                    .id(SharedString::from(format!("feed-row-{i}")))
+                                    .id(SharedString::from(format!("feed-row-{}", source.id)))
                                     .flex_1()
                                     .min_w_0()
                                     .flex()
@@ -751,9 +864,12 @@ impl Feed {
                                     .track_scroll(&self.shelves[i])
                                     .on_scroll(cx.listener(move |_, _, _, cx| {
                                         let sx = (-f32::from(shelf_handle.offset().x) / crate::zoom()).max(0.);
+                                        let mx = f32::from(shelf_handle.max_offset().x);
+                                        let now_left = sx > 2.;
+                                        let now_right = mx > 2. && sx * crate::zoom() < mx - 2.;
                                         let first = (sx / stride).floor() as usize;
                                         let band = (first.saturating_sub(4), first + h_vis + 8);
-                                        if h_band.get() != band {
+                                        if h_band.get() != band || now_left != can_left || now_right != can_right {
                                             h_band.set(band);
                                             cx.notify();
                                         }
@@ -761,8 +877,8 @@ impl Feed {
                                     .pb(u(6.))
                                     .children(cards),
                             )
-                            .child(arrow(-1))
-                            .child(arrow(1))
+                            .when(can_left, |d| d.child(arrow(-1)))
+                            .when(can_right, |d| d.child(arrow(1)))
                             .into_any_element()
                     }
                 }
@@ -771,7 +887,7 @@ impl Feed {
         let see_all = matches!(&self.rows[i].1, ShelfState::Loaded(d) if !d.items.is_empty()).then(|| {
             let source_id = source.id.clone();
             div()
-                .id(SharedString::from(format!("feed-all-{i}")))
+                .id(SharedString::from(format!("feed-all-{}", source.id)))
                 .cursor_pointer()
                 .text_color(rgb(theme::accent_text()))
                 .hover(|s| s.text_color(rgb(theme::text())))
@@ -840,19 +956,75 @@ impl Feed {
         } else {
             Vec::new()
         };
+        if self.last_deleted_cat.as_ref().is_some_and(|(_, _, t)| t.elapsed() >= std::time::Duration::from_secs(8)) {
+            self.last_deleted_cat = None;
+        }
+        let undo_deleted = self.last_deleted_cat.as_ref().map(|(n, ids, _)| (n.clone(), ids.clone()));
         ui::apply_surface_rim(
             div()
+                .relative()
                 .mt(u(10.))
-                .p(u(14.))
                 .rounded(u(r.radii.card))
-                .bg(rgb(theme::surface()))
-                .flex()
-                .flex_col()
-                .gap(u(10.)),
+                .bg(rgb(theme::surface())),
             &r,
             r.radii.card,
         )
-        .child(ui::section_label("SOURCE CATEGORIES", Some(cat_names.len())))
+        .child(
+            div()
+                .id("feed-cat-editor-scroll")
+                .track_scroll(&self.cat_editor_scroll)
+                .max_h(u(340.))
+                .overflow_y_scroll()
+                .p(u(14.))
+                .pr(u(18.))
+                .flex()
+                .flex_col()
+                .gap(u(10.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(u(8.))
+                .child(ui::section_label("SOURCE CATEGORIES", Some(cat_names.len())))
+                .child(
+                    ui::icon_button_compact("feed-cat-close", "icons/close.svg", ui::ButtonTone::Ghost, ui::ControlState::Normal)
+                        .tooltip(|_, cx| cx.new(|_| crate::Tip("Close".into())).into())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.edit_cats = false;
+                            this.confirm_del_cat = None;
+                            this.confirm_del_task = None;
+                            this.cat_note.clear();
+                            cx.notify();
+                        })),
+                ),
+        )
+        .when_some(undo_deleted, |d, (del_name, del_ids)| {
+            d.child(
+                div()
+                    .px(u(10.))
+                    .py(u(6.))
+                    .rounded(u(r.radii.btn))
+                    .bg(rgb(theme::bg()))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(u(8.))
+                    .child(div().min_w_0().truncate().text_size(u(12.)).text_color(rgb(theme::muted())).child(format!("Removed category “{del_name}”.")))
+                    .child(
+                        ui::action_button_compact("feed-cat-undo", "Undo", ui::ButtonTone::AccentText).on_click(cx.listener(move |this, _, _, cx| {
+                            let (n, ids) = (del_name.clone(), del_ids.clone());
+                            this.store.update(cx, |s, cx| {
+                                s.edit_prefs(cx, |p| {
+                                    p.library_options.source_categories.insert(n.clone(), ids.clone());
+                                });
+                            });
+                            this.last_deleted_cat = None;
+                            cx.notify();
+                        })),
+                    ),
+            )
+        })
         .child(
             div()
                 .flex()
@@ -868,10 +1040,10 @@ impl Feed {
             d.child(div().text_size(u(11.5)).text_color(rgb(theme::danger_text())).child(self.cat_note.clone()))
         })
         .when(!cat_names.is_empty(), |d| {
-            d.child(div().flex().flex_wrap().gap(u(4.)).children(cat_names.into_iter().enumerate().map(|(ci, cname)| {
+            d.child(div().flex().flex_wrap().gap(u(4.)).children(cat_names.into_iter().map(|cname| {
                 let on = managing.as_deref() == Some(cname.as_str());
                 let c_pick = cname.clone();
-                ui::filter_chip_compact(("feed-cat-pick", ci), cname, on).on_click(cx.listener(move |this, _, _, cx| {
+                ui::filter_chip_compact(SharedString::from(format!("feed-cat-pick-{cname}")), cname, on).on_click(cx.listener(move |this, _, _, cx| {
                     if on {
                         this.manage_cat = None;
                     } else {
@@ -930,11 +1102,26 @@ impl Feed {
                                         }
                                         this.confirm_del_cat = None;
                                         this.confirm_del_task = None;
+                                        let mut removed_ids = Vec::new();
                                         this.store.update(cx, |s, cx| {
                                             s.edit_prefs(cx, |p| {
-                                                p.library_options.source_categories.remove(&m_del);
+                                                if let Some(ids) = p.library_options.source_categories.remove(&m_del) {
+                                                    removed_ids = ids;
+                                                }
                                             });
                                         });
+                                        let del_stamp = std::time::Instant::now();
+                                        this.last_deleted_cat = Some((m_del.clone(), removed_ids, del_stamp));
+                                        cx.spawn(async move |this, cx| {
+                                            cx.background_executor().timer(std::time::Duration::from_secs(8)).await;
+                                            let _ = this.update(cx, |this, cx| {
+                                                if this.last_deleted_cat.as_ref().is_some_and(|(_, _, t)| *t == del_stamp) {
+                                                    this.last_deleted_cat = None;
+                                                    cx.notify();
+                                                }
+                                            });
+                                        })
+                                        .detach();
                                         if this.filter_category.as_deref() == Some(m_del.as_str()) {
                                             this.filter_category = None;
                                         }
@@ -943,35 +1130,53 @@ impl Feed {
                                     })),
                             ),
                     )
-                    .child(div().flex().flex_wrap().gap(u(4.)).children(browsable.into_iter().enumerate().map(|(si, (sid, sname))| {
-                        let has = assigned.contains(&sid);
-                        let m_tg = m_assign.clone();
-                        ui::filter_chip_compact(("feed-cat-src", si), sname, has).on_click(cx.listener(move |this, _, _, cx| {
-                            let (m_tg, sid) = (m_tg.clone(), sid.clone());
-                            this.store.update(cx, |s, cx| {
-                                s.edit_prefs(cx, |p| {
-                                    let entry = p.library_options.source_categories.entry(m_tg).or_default();
-                                    if entry.iter().any(|x| x == &sid) {
-                                        entry.retain(|x| x != &sid);
-                                    } else {
-                                        entry.push(sid);
-                                        entry.sort();
-                                        entry.dedup();
-                                    }
-                                });
-                            });
-                            cx.notify();
-                        }))
-                    })))
+                    .child(
+                        div()
+                            .relative()
+                            .child(
+                                div()
+                                    .id("feed-cat-chips-scroll")
+                                    .track_scroll(&self.cat_chips_scroll)
+                                    .max_h(u(140.))
+                                    .overflow_y_scroll()
+                                    .pr(u(12.))
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap(u(4.))
+                                    .children(browsable.into_iter().map(|(sid, sname)| {
+                                        let has = assigned.contains(&sid);
+                                        let m_tg = m_assign.clone();
+                                        let id = SharedString::from(format!("feed-cat-src-{sid}"));
+                                        ui::filter_chip_compact(id, sname, has).on_click(cx.listener(move |this, _, _, cx| {
+                                            let (m_tg, sid) = (m_tg.clone(), sid.clone());
+                                            this.store.update(cx, |s, cx| {
+                                                s.edit_prefs(cx, |p| {
+                                                    let entry = p.library_options.source_categories.entry(m_tg).or_default();
+                                                    if entry.iter().any(|x| x == &sid) {
+                                                        entry.retain(|x| x != &sid);
+                                                    } else {
+                                                        entry.push(sid);
+                                                        entry.sort();
+                                                        entry.dedup();
+                                                    }
+                                                });
+                                            });
+                                            cx.notify();
+                                        }))
+                                    })),
+                            )
+                            .child(crate::scrollbar("feed-cat-chips-bar", self.cat_chips_scroll.clone())),
+                    )
                     .when(!orphans.is_empty(), |d| {
                         let m_clean = mname.clone();
+                        let orphan_word = if orphans.len() == 1 { "unavailable source" } else { "unavailable sources" };
                         d.child(
                             div()
                                 .flex()
                                 .flex_wrap()
                                 .items_center()
                                 .gap(u(6.))
-                                .child(div().text_size(u(11.5)).text_color(rgb(theme::muted())).child(format!("{} unavailable source ID(s) in this category", orphans.len())))
+                                .child(div().text_size(u(11.5)).text_color(rgb(theme::muted())).child(format!("{} {orphan_word} in this category", orphans.len())))
                                 .child(
                                     ui::action_button_compact("feed-cat-prune", "Remove unavailable", ui::ButtonTone::Secondary)
                                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -990,7 +1195,9 @@ impl Feed {
                         )
                     }),
             )
-        })
+        }),
+        )
+        .child(crate::scrollbar("feed-cat-editor-bar", self.cat_editor_scroll.clone()))
         .into_any_element()
     }
 }
@@ -1039,17 +1246,12 @@ impl Render for Feed {
                 })
                 .collect()
         };
-        let mut order: Vec<usize> = live_indices
+        let order: Vec<usize> = live_indices
             .iter()
             .copied()
             .filter(|&i| self.filter_source.as_deref().is_none_or(|id| self.rows[i].0.id == id))
             .filter(|&i| cat_filter.is_none_or(|ids| ids.contains(&self.rows[i].0.id)))
             .collect();
-        order.sort_by_key(|&i| match &self.rows[i].1 {
-            ShelfState::Loaded(d) if !d.items.is_empty() => 0,
-            ShelfState::Loading => 1,
-            _ => 2,
-        });
         let done = live_indices
             .iter()
             .filter(|&&i| !matches!(self.rows[i].1, ShelfState::Loading))
@@ -1057,7 +1259,7 @@ impl Render for Feed {
         let note = if live_indices.is_empty() {
             if total_installed > 0 { "filtered out".to_string() } else { "no sources yet".to_string() }
         } else if done < live_indices.len() {
-            format!("checking {done} of {}", live_indices.len())
+            format!("Checking {done}/{}", live_indices.len())
         } else if self.filter_category.is_some() || self.filter_source.is_some() {
             format!("{} shown", order.len())
         } else {
@@ -1090,7 +1292,7 @@ impl Render for Feed {
             row_ranges.push((y_acc, y_acc + h));
             y_acc += h;
         }
-        let v_margin = full_row_h.max(460.);
+        let v_margin = full_row_h.max(600.);
         let v_lo = (scroll_y - v_margin).max(0.);
         let v_hi = scroll_y + view_h + v_margin;
         let band_idx = (
@@ -1134,7 +1336,7 @@ impl Render for Feed {
             .pb(u(40.))
             .child(ui::page_header_bar(
                 "Feed",
-                (!live_indices.is_empty()).then(|| (SharedString::from(format!("{} sources", live_indices.len())), ui::StatusTone::Accent)),
+                (!live_indices.is_empty()).then(|| (SharedString::from(if live_indices.len() == 1 { "1 source".into() } else { format!("{} sources", live_indices.len()) }), ui::StatusTone::Accent)),
                 Some(note.into()),
                 vec![
                     ui::action_button(
@@ -1177,7 +1379,7 @@ impl Render for Feed {
                             let on = self.filter_category.as_deref() == Some(cname.as_str());
                             let cname_c = cname.clone();
                             let id = SharedString::from(format!("feed-scat-item-{cname}"));
-                            ui::scope_tab(id, format!("#{cname}"), None, on).on_click(cx.listener(move |this, _, _, cx| {
+                            ui::scope_tab(id, cname, None, on).on_click(cx.listener(move |this, _, _, cx| {
                                 this.filter_source = None;
                                 this.filter_category = if on { None } else { Some(cname_c.clone()) };
                                 cx.notify();
@@ -1211,7 +1413,7 @@ impl Render for Feed {
                     (
                         "icons/search.svg",
                         "All sources are currently filtered out",
-                        "Check your enabled languages, sites, or NSFW filters in Settings or Sources.",
+                        "Check your enabled languages, sites, or NSFW filters in Settings or Browse.",
                         ui::action_button("feed-empty-settings", "Open Settings", ui::ButtonTone::Primary)
                             .on_click(|_, window, cx| {
                                 window.dispatch_action(Box::new(crate::ShowSettings), cx);
