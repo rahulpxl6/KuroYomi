@@ -1334,9 +1334,23 @@ fn read_comic_info_shallow(target: &Path) -> Option<ComicInfo> {
 
 /// Scans `root` where each immediate subdirectory is a series containing .cbz/.zip files or image subfolders.
 pub fn list_series(root: &Path) -> Vec<Value> {
-    let Ok(entries) = std::fs::read_dir(long_path(root)) else {
-        return vec![];
-    };
+    match list_series_checked(root) {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!(target: "local", "{e}");
+            vec![]
+        }
+    }
+}
+
+/// Checked variant of `list_series` that surfaces directory read failures instead of returning empty.
+pub fn list_series_checked(root: &Path) -> Result<Vec<Value>, String> {
+    let lp = long_path(root);
+    if !lp.exists() {
+        return Ok(vec![]);
+    }
+    let entries = std::fs::read_dir(&lp)
+        .map_err(|e| format!("Couldn't read local folder {}: {e}", root.display()))?;
     let mut dirs: Vec<(String, PathBuf)> = entries
         .flatten()
         .filter_map(|e| {
@@ -1350,7 +1364,8 @@ pub fn list_series(root: &Path) -> Vec<Value> {
         .collect();
     dirs.sort_by(|a, b| natural_cmp(&a.0, &b.0).then_with(|| a.0.cmp(&b.0)));
     dirs = dedup_case_insensitive(dirs, |(name, _)| name.clone());
-    dirs.into_iter()
+    Ok(dirs
+        .into_iter()
         .filter_map(|(folder_name, dir)| {
             let first = first_chapter_path(&dir);
             if first.is_none() && find_cover_in_dir(&dir).is_none() {
@@ -1381,13 +1396,17 @@ pub fn list_series(root: &Path) -> Vec<Value> {
                 "local": true,
             })
         })
-        .collect()
+        .collect())
 }
 
 /// Lists chapters newest-first (matching extension convention) inside a local series directory.
 pub fn chapters(series_dir: &Path) -> Vec<Value> {
-    let Ok(entries) = std::fs::read_dir(long_path(series_dir)) else {
-        return vec![];
+    let entries = match std::fs::read_dir(long_path(series_dir)) {
+        Ok(e) => e,
+        Err(e) => {
+            tracing::warn!(target: "local", "read_dir {}: {e}", series_dir.display());
+            return vec![];
+        }
     };
     let mut items: Vec<(String, PathBuf, bool)> = entries
         .flatten()
@@ -1412,11 +1431,9 @@ pub fn chapters(series_dir: &Path) -> Vec<Value> {
     // Sort newest-first so index 0 is the latest chapter like extensions.
     items.sort_by(|a, b| natural_cmp(&b.0, &a.0).then_with(|| a.1.cmp(&b.1)));
     items = dedup_case_insensitive(items, |(_, path, _)| path.to_string_lossy().into_owned());
-    let len = items.len();
     items
         .into_iter()
-        .enumerate()
-        .map(|(idx, (name, path, is_zip))| {
+        .map(|(name, path, is_zip)| {
             let modified = std::fs::metadata(long_path(&path))
                 .and_then(|m| m.modified())
                 .ok()
@@ -1443,13 +1460,13 @@ pub fn chapters(series_dir: &Path) -> Vec<Value> {
                 .as_ref()
                 .and_then(|i| i.number)
                 .or_else(|| parsed.as_ref().and_then(|p| p.number))
-                .unwrap_or_else(|| (len - idx) as f64);
+                .unwrap_or(-1.);
             let scanlator = info
                 .as_ref()
                 .and_then(|i| i.scanlator.clone())
                 .or_else(|| parsed.and_then(|p| p.scanlator))
                 .or_else(|| extract_local_scanlator(&name))
-                .unwrap_or_else(|| if is_zip { "CBZ".into() } else { "Folder".into() });
+                .unwrap_or_default();
             json!({
                 "url": path.to_string_lossy().to_string(),
                 "name": name,

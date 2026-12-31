@@ -307,6 +307,8 @@ pub(crate) fn classify_note_tone(text: &str) -> NoteTone {
         "unauthorized",
         "forbidden",
         "rejected",
+        "didn't accept",
+        "did not accept",
         "denied",
         "at least 4",
         "wrong pin",

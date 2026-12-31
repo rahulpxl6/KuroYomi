@@ -584,7 +584,12 @@ pub(super) fn pkce_s256(verifier: &str) -> String {
 
 /// Validates and stores a user-supplied Bearer token for Shikimori, Bangumi, Hikka, or Comick.
 pub fn token_login(tracker: i64, raw_token: &str) -> Result<Login, String> {
-    let token = raw_token.trim().strip_prefix("Bearer ").unwrap_or(raw_token.trim()).trim();
+    let trimmed = raw_token.trim();
+    let token = if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("bearer ") {
+        trimmed[7..].trim()
+    } else {
+        trimmed
+    };
     if token.is_empty() {
         return Err("Paste a valid access token first.".into());
     }

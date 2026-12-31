@@ -3,7 +3,6 @@
 use super::*;
 
 pub(super) const ANILIST_CLIENT: &str = "57476";
-// Public Native App on MangaBaka (PKCE S256, redirect URI: http://127.0.0.1:47621/mangabaka).
 pub(super) const ANILIST_GRAPHQL: &str = "https://graphql.anilist.co";
 
 pub(super) fn anilist_status_from(s: &str) -> i64 {

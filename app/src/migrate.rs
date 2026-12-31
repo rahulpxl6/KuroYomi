@@ -32,7 +32,7 @@ const ONLY_HERE: &str = "For this search only. Browse isn't affected.";
 
 pub enum MigrateEvent {
     Cancel,
-    Done { source: Source, manga: Value },
+    Done { source: Source, manga: Value, migrated_count: usize },
 }
 
 enum Found {
@@ -84,6 +84,7 @@ impl Target {
 struct Draft {
     source: Source,
     note: &'static str,
+    error: Option<String>,
     filters: Vec<Value>,
     inputs: HashMap<Path, Entity<TextInput>>,
     _input_subs: Vec<Subscription>,
@@ -304,7 +305,9 @@ pub struct Migrate {
     from_display_title: String,
     queue: Vec<Series>,
     done_count: usize,
+    migrated_count: usize,
     total_count: usize,
+    delete_downloads: bool,
     /// The source being left, and how many of its chapters are downloaded locally.
     old: Source,
     downloaded: usize,
@@ -326,6 +329,10 @@ pub struct Migrate {
     pending: Option<(Key, bool)>,
     status: SharedString,
     busy: bool,
+    confirm_del_dl: Option<std::time::Instant>,
+    confirm_del_dl_task: Option<Task<()>>,
+    confirm_cancel_q: Option<std::time::Instant>,
+    confirm_cancel_q_task: Option<Task<()>>,
     debounce_task: Option<Task<()>>,
     last_query: String,
     _subs: Vec<Subscription>,
@@ -404,7 +411,9 @@ impl Migrate {
             from_display_title,
             queue,
             done_count: 0,
+            migrated_count: 0,
             total_count,
+            delete_downloads: false,
             old,
             downloaded: 0,
             dl_gen: 0,
@@ -422,6 +431,10 @@ impl Migrate {
             pending: None,
             status: "".into(),
             busy: false,
+            confirm_del_dl: None,
+            confirm_del_dl_task: None,
+            confirm_cancel_q: None,
+            confirm_cancel_q_task: None,
             debounce_task: None,
             last_query,
             _subs: subs,
@@ -508,7 +521,7 @@ impl Migrate {
         false
     }
 
-    /// Cancels an in-flight wait for chapters if pending, or closes Migrate.
+    /// Cancels an in-flight wait for chapters if pending, confirms aborting a multi-series queue, or closes Migrate.
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
         self.debounce_task = None;
         if self.pending.take().is_some() {
@@ -518,7 +531,31 @@ impl Migrate {
             return;
         }
         if self.busy {
+            self.busy = false;
+            self.status = "Canceled.".into();
+            cx.notify();
             return;
+        }
+        if !self.queue.is_empty() {
+            let armed = self.confirm_cancel_q.is_some_and(|t| t.elapsed() < ui::CONFIRM_FOR);
+            if !armed {
+                let stamp = std::time::Instant::now();
+                self.confirm_cancel_q = Some(stamp);
+                self.confirm_cancel_q_task = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(ui::CONFIRM_FOR).await;
+                    let _ = this.update(cx, |this, cx| {
+                        if this.confirm_cancel_q == Some(stamp) {
+                            this.confirm_cancel_q = None;
+                            this.confirm_cancel_q_task = None;
+                            cx.notify();
+                        }
+                    });
+                }));
+                cx.notify();
+                return;
+            }
+            self.confirm_cancel_q = None;
+            self.confirm_cancel_q_task = None;
         }
         cx.emit(MigrateEvent::Cancel);
     }
@@ -801,6 +838,7 @@ impl Migrate {
         self.draft = Some(Draft {
             source: source.clone(),
             note,
+            error: None,
             filters: filters_open,
             inputs,
             _input_subs: input_subs,
@@ -817,6 +855,7 @@ impl Migrate {
                 match result {
                     Ok(Value::Array(list)) if !list.is_empty() => {
                         draft.note = ONLY_HERE;
+                        draft.error = None;
                         let (inputs, input_subs) = filters::text_inputs(&list, cx);
                         draft.inputs = inputs;
                         draft._input_subs = input_subs;
@@ -828,13 +867,15 @@ impl Migrate {
                     }
                     Ok(_) => {
                         draft.note = "This source has no filters.";
+                        draft.error = None;
                         if let Some(target) = this.targets.iter_mut().find(|t| t.source.id == source.id) {
                             target.filters_loaded = true;
                         }
                     }
                     Err(e) => {
                         tracing::warn!(target: "migrate", "filters for {}: {e}", source.name);
-                        draft.note = "Couldn't load its filters.";
+                        draft.note = "";
+                        draft.error = Some(format!("Couldn't load filters: {e}"));
                     }
                 }
                 cx.notify();
@@ -1072,7 +1113,7 @@ impl Migrate {
         }
         let prefs = self.store.read(cx).prefs();
         let (with_chapters, with_categories) = (!prefs.migrate_skip_chapters, !prefs.migrate_skip_categories);
-        let delete = !keep_old && prefs.migrate_delete_downloads && self.downloaded > 0;
+        let delete = !keep_old && self.delete_downloads && self.downloaded > 0;
 
         // Re-read the latest `from` state from Store so edits/syncs made while Migrate was open survive.
         let exists = self.store.read(cx).get(&from_key.0, &from_key.1).is_some();
@@ -1157,8 +1198,14 @@ impl Migrate {
         }
 
         self.busy = false;
+        self.done_count += 1;
+        self.migrated_count += 1;
         if !self.advance_queue(cx) {
-            cx.emit(MigrateEvent::Done { source: source.clone(), manga: incoming_manga });
+            cx.emit(MigrateEvent::Done {
+                source: source.clone(),
+                manga: incoming_manga,
+                migrated_count: self.migrated_count,
+            });
         }
     }
 
@@ -1293,7 +1340,7 @@ impl Migrate {
             facts.push(fact("Progress", vec![at, of], lines, bad));
         }
         let r = design::resolved();
-        let panel_r = r.radii.card.max(8.);
+        let panel_r = r.radii.card;
         ui::apply_surface_rim(
             div()
                 .id("compare-wrap")
@@ -1453,6 +1500,14 @@ impl Filtered for Migrate {
     fn close_filters(&mut self, cx: &mut Context<Self>) {
         self.draft = None;
         cx.notify();
+    }
+
+    fn retry_filters(&mut self, cx: &mut Context<Self>) {
+        let Some(src_id) = self.draft.as_ref().map(|d| d.source.id.clone()) else { return };
+        if let Some(t) = self.targets.iter().position(|t| t.source.id == src_id) {
+            self.targets[t].filters_loaded = false;
+            self.open_filters(t, cx);
+        }
     }
 }
 
@@ -1965,11 +2020,14 @@ fn half() -> gpui::Div {
 }
 
 fn caption(name: String, color: u32) -> impl IntoElement {
+    let tip: SharedString = name.clone().into();
     div()
+        .id(SharedString::from(format!("mig-cap-{name}")))
         .truncate()
         .font_family(crate::fonts::mono())
         .text_size(u(11.))
         .text_color(rgb(color))
+        .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into())
         .child(name)
 }
 
@@ -1995,17 +2053,20 @@ fn difference(now: usize, then: usize) -> String {
 
 /// One compared fact with each side rendered beneath its cover.
 fn fact(name: &'static str, now: Vec<String>, then: Vec<String>, bad: bool) -> impl IntoElement + use<> {
-    let column = |lines: Vec<String>, first: u32, rest: u32| {
+    let column = |side: &'static str, lines: Vec<String>, first: u32, rest: u32| {
         div().flex_1().min_w_0().children(
             lines
                 .into_iter()
                 .filter(|l| !l.is_empty())
                 .enumerate()
                 .map(move |(i, line)| {
+                    let tip: SharedString = line.clone().into();
                     div()
+                        .id(SharedString::from(format!("mig-fact-{name}-{side}-{i}")))
                         .truncate()
                         .text_size(u(if i == 0 { 13. } else { 12. }))
                         .text_color(rgb(if i == 0 { first } else { rest }))
+                        .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into())
                         .child(line)
                 }),
         )
@@ -2028,8 +2089,8 @@ fn fact(name: &'static str, now: Vec<String>, then: Vec<String>, bad: bool) -> i
             div()
                 .flex()
                 .gap(u(12.))
-                .child(column(now, theme::muted(), theme::faint()))
-                .child(column(then, first, rest)),
+                .child(column("now", now, theme::muted(), theme::faint()))
+                .child(column("then", then, first, rest)),
         )
 }
 
@@ -2268,6 +2329,7 @@ impl Render for Migrate {
                         .h(u(h))
                     };
                     let (back, on) = (arrow(-1), arrow(1));
+                    let show_fade = cards.len() >= 4;
                     div()
                         .relative()
                         .flex()
@@ -2284,6 +2346,21 @@ impl Render for Migrate {
                                 .track_scroll(&self.targets[t].shelf)
                                 .children(cards),
                         )
+                        .when(show_fade, |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .top(u(6.))
+                                    .right_0()
+                                    .h(u(h))
+                                    .w(u(28.))
+                                    .bg(gpui::linear_gradient(
+                                        90.,
+                                        gpui::linear_color_stop(theme::with_alpha(theme::bg(), 0x00), 0.),
+                                        gpui::linear_color_stop(theme::with_alpha(theme::bg(), 0xDD), 1.),
+                                    )),
+                            )
+                        })
                         .child(back)
                         .child(on)
                         .into_any_element()
@@ -2309,25 +2386,59 @@ impl Render for Migrate {
             ("Categories", !prefs.migrate_skip_categories),
         ];
         if self.downloaded > 0 {
-            choices.push(("Delete downloads", prefs.migrate_delete_downloads));
+            choices.push(("Delete downloads", self.delete_downloads));
         }
+        let del_armed = self.confirm_del_dl.is_some_and(|t| t.elapsed() < ui::CONFIRM_FOR);
+        let cancel_armed = self.confirm_cancel_q.is_some_and(|t| t.elapsed() < ui::CONFIRM_FOR);
         let busy = self.busy;
         let choices: Vec<_> = choices
             .into_iter()
             .map(|(name, on)| {
-                let label = if on { format!("✓ {name}") } else { name.to_string() };
-                chip(name, label, on)
+                let is_del = name == "Delete downloads";
+                let label = if is_del && !on && del_armed {
+                    "Delete old files? (confirm)".to_string()
+                } else if on {
+                    format!("✓ {name}")
+                } else {
+                    name.to_string()
+                };
+                chip(name, label, on || (is_del && del_armed))
                     .when(busy, |d| d.opacity(0.45))
                     .when(!busy, |d| {
                         d.on_click(cx.listener(move |this, _, _, cx| {
                             if this.busy {
                                 return;
                             }
+                            if is_del && !on {
+                                let armed_now = this.confirm_del_dl.is_some_and(|t| t.elapsed() < ui::CONFIRM_FOR);
+                                if !armed_now {
+                                    let stamp = std::time::Instant::now();
+                                    this.confirm_del_dl = Some(stamp);
+                                    this.confirm_del_dl_task = Some(cx.spawn(async move |this, cx| {
+                                        cx.background_executor().timer(ui::CONFIRM_FOR).await;
+                                        let _ = this.update(cx, |this, cx| {
+                                            if this.confirm_del_dl == Some(stamp) {
+                                                this.confirm_del_dl = None;
+                                                this.confirm_del_dl_task = None;
+                                                cx.notify();
+                                            }
+                                        });
+                                    }));
+                                    cx.notify();
+                                    return;
+                                }
+                                this.confirm_del_dl = None;
+                                this.confirm_del_dl_task = None;
+                            }
+                            if is_del {
+                                this.delete_downloads = !on;
+                                cx.notify();
+                                return;
+                            }
                             this.store.update(cx, |s, cx| {
                                 s.edit_prefs(cx, |p| match name {
                                     "Chapters" => p.migrate_skip_chapters = on,
-                                    "Categories" => p.migrate_skip_categories = on,
-                                    _ => p.migrate_delete_downloads = !on,
+                                    _ => p.migrate_skip_categories = on,
                                 })
                             });
                             cx.notify();
@@ -2355,10 +2466,12 @@ impl Render for Migrate {
             .child(if self.status.is_empty() { hint.into() } else { self.status.clone() });
         let buttons = div()
             .flex_none()
+            .max_w_full()
             .flex()
+            .flex_wrap()
             .gap(u(10.))
             .child(
-                ui::action_button("migrate-cancel", "Cancel", ui::ButtonTone::Secondary)
+                ui::confirm_button("migrate-cancel", "Cancel", "Cancel queue?", cancel_armed)
                     .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
             )
             .when(!self.queue.is_empty(), |d| {
@@ -2396,7 +2509,7 @@ impl Render for Migrate {
                 .map(|t| t.defaults.as_slice())
                 .unwrap_or(&[]);
             let active = filters::changed_with_inputs(&d.filters, defaults, &live);
-            filters::drawer(
+            filters::drawer_ex(
                 "migrate-filters",
                 format!("{} filters", d.source.name),
                 d.note.into(),
@@ -2405,6 +2518,8 @@ impl Render for Migrate {
                 &d.inputs,
                 &d.scroll,
                 active,
+                None,
+                d.error.as_deref(),
                 cx,
             )
         });
@@ -2440,12 +2555,17 @@ impl Render for Migrate {
                             .pr(u(if compare.is_some() { 40. + SIDE + 32. } else { 40. }))
                             .pt(u(8.))
                             .when(self.targets.is_empty(), |d| {
-                                d.child(
-                                    div()
-                                        .pt(u(24.))
-                                        .text_color(rgb(theme::muted()))
-                                        .child("No other sources installed. Add one in Extensions."),
-                                )
+                                let ext_btn = ui::action_button("mig-open-ext", "Open Extensions", ui::ButtonTone::Primary)
+                                    .on_click(|_, window, cx| {
+                                        window.dispatch_action(Box::new(crate::ShowExtensions), cx);
+                                    })
+                                    .into_any_element();
+                                d.child(ui::empty_state(
+                                    "icons/archive.svg",
+                                    "No other sources installed",
+                                    "Add a source in Extensions to migrate this series.",
+                                    Some(ext_btn),
+                                ))
                             })
                             .children(rows),
                     )
@@ -2453,11 +2573,11 @@ impl Render for Migrate {
                     .child(crate::scrollbar("migrate-scroll", (self.scroll.clone(), bar_in))),
             )
             .children(strip)
-            .child(div().px(u(40.)).pt(u(14.)).border_t_1().border_color(rgb(theme::line())).map(|d| {
+            .child(div().px(u(40.)).pt(u(14.)).border_t_1().border_color(rgb(theme::rule())).map(|d| {
                 if roomy {
-                    d.pb(u(14.)).flex().items_center().gap(u(16.)).child(include.flex_none()).child(status).child(buttons)
+                    d.pb(u(14.)).flex().flex_wrap().items_center().gap(u(16.)).child(include.flex_none()).child(status).child(buttons)
                 } else {
-                    d.child(include).child(div().py(u(14.)).flex().items_center().gap(u(10.)).child(status).child(buttons))
+                    d.child(include).child(div().py(u(14.)).flex().flex_wrap().items_center().gap(u(10.)).child(status).child(buttons))
                 }
             }))
             .children(drawer)

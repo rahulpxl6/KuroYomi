@@ -183,7 +183,7 @@ impl Settings {
                 if active_dl > 0 {
                     this.confirm_bucket = None;
                     this.confirm_task = None;
-                    this.disk_note = format!("Pause or finish {active_dl} active download(s) before clearing downloads/.");
+                    this.disk_note = format!("Cancel or finish {active_dl} active/queued download(s) before clearing downloads/.");
                     return cx.notify();
                 }
                 if this.confirm_bucket != Some(storage::StorageBucket::Downloads) {

@@ -29,6 +29,7 @@ pub struct OpenManga {
 }
 
 pub struct OpenSourceSettings(pub String);
+pub struct BackToSources;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Listing {
@@ -65,6 +66,7 @@ pub struct Browse {
     filters_preset_applied: bool,
     /// True once `load_filters` received a valid JSON array for the current source (even `[]`).
     filters_loaded: bool,
+    filters_error: Option<String>,
     status: SharedString,
     card_w: f32,
     /// The source's filters, their starting values, and the text fields among them.
@@ -77,11 +79,14 @@ pub struct Browse {
     saved_open: bool,
     saved_scroll: gpui::ScrollHandle,
     save_name: Entity<TextInput>,
+    confirm_del_preset: Option<(i64, std::time::Instant)>,
+    confirm_del_preset_task: Option<gpui::Task<()>>,
     _subs: Vec<Subscription>,
 }
 
 impl EventEmitter<OpenManga> for Browse {}
 impl EventEmitter<OpenSourceSettings> for Browse {}
+impl EventEmitter<BackToSources> for Browse {}
 
 impl Browse {
     pub fn new(registry: Entity<Registry>, store: Entity<Store>, cache: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
@@ -93,13 +98,25 @@ impl Browse {
                     return;
                 }
                 this.query = input.read(cx).text.trim().to_string();
-                let listing = if this.query.is_empty() { Listing::Popular } else { Listing::Search };
+                let live_texts: HashMap<Path, String> = this
+                    .filter_inputs
+                    .iter()
+                    .map(|(&p, i)| (p, i.read(cx).text.clone()))
+                    .collect();
+                let has_filters = filters::changed_with_inputs(&this.filters, &this.filter_defaults, &live_texts) > 0;
+                let listing = if this.query.is_empty() && !has_filters { Listing::Popular } else { Listing::Search };
                 this.show(listing, cx);
             }),
             cx.subscribe(&search, |this, _, _: &crate::input::InputCleared, cx| {
                 this.query.clear();
                 if this.listing == Listing::Search {
-                    this.show(Listing::Popular, cx);
+                    let live_texts: HashMap<Path, String> = this
+                        .filter_inputs
+                        .iter()
+                        .map(|(&p, i)| (p, i.read(cx).text.clone()))
+                        .collect();
+                    let has_filters = filters::changed_with_inputs(&this.filters, &this.filter_defaults, &live_texts) > 0;
+                    this.show(if has_filters { Listing::Search } else { Listing::Popular }, cx);
                 } else {
                     cx.notify();
                 }
@@ -127,6 +144,8 @@ impl Browse {
             saved_open: false,
             saved_scroll: Default::default(),
             save_name,
+            confirm_del_preset: None,
+            confirm_del_preset_task: None,
             grid: UniformListScrollHandle::new(),
             registry,
             store,
@@ -148,6 +167,7 @@ impl Browse {
             filters_gen: 0,
             filters_preset_applied: false,
             filters_loaded: false,
+            filters_error: None,
             status: "".into(),
             card_w: CARD_W,
             filters: vec![],
@@ -269,12 +289,15 @@ impl Browse {
         let fgen = self.filters_gen;
         self.filters_preset_applied = false;
         self.filters_loaded = false;
+        self.filters_error = None;
         self.filters.clear();
         self.filter_defaults.clear();
         self.filter_inputs.clear();
         self.filter_input_subs.clear();
         self.filters_open = false;
         self.saved_open = false;
+        self.confirm_del_preset = None;
+        self.confirm_del_preset_task = None;
         self.filters_scroll.set_offset(Default::default());
         self.saved_scroll.set_offset(Default::default());
         let Some(source) = self.source.clone() else { return };
@@ -291,6 +314,7 @@ impl Browse {
                 match result {
                     Ok(Value::Array(list)) => {
                         this.filters_loaded = true;
+                        this.filters_error = None;
                         this.filter_defaults = list.clone();
                         if !this.filters_preset_applied {
                             let (inputs, subs) = filters::text_inputs(&list, cx);
@@ -301,8 +325,12 @@ impl Browse {
                     }
                     Ok(_) => {
                         this.filters_loaded = true;
+                        this.filters_error = None;
                     }
-                    Err(e) => tracing::warn!(target: "browse", "filters for {}: {e}", source.name),
+                    Err(e) => {
+                        tracing::warn!(target: "browse", "filters for {}: {e}", source.name);
+                        this.filters_error = Some(format!("Couldn't load source filters: {e}"));
+                    }
                 }
                 cx.notify();
             });
@@ -366,10 +394,11 @@ impl Browse {
     }
 
     /// The way past a members only site. Loads again once its panel closes.
-    fn open_site_button(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+    fn open_site_button(&self, id: &'static str, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         self.source.as_ref().filter(|s| !s.base_url.is_empty())?;
         Some(
-            ui::action_button("open-site", "Site", ui::ButtonTone::Secondary)
+            ui::action_button(id, "Site", ui::ButtonTone::Secondary)
+                .tooltip(|_, cx| cx.new(|_| crate::Tip("Open source site in browser to sign in or pass verification".into())).into())
                 .on_click(cx.listener(|this, _, _, cx| {
             let Some(source) = &this.source else { return };
             let src_id = source.id.clone();
@@ -424,10 +453,7 @@ impl Browse {
             let dir = self.store.read(cx).local_dir();
             let q = self.query.to_lowercase();
             cx.spawn(async move |this, cx| {
-                let mut found = cx.background_executor().spawn(async move { crate::local::list_series(&dir) }).await;
-                if !q.is_empty() {
-                    found.retain(|m| m["title"].as_str().unwrap_or_default().to_lowercase().contains(&q));
-                }
+                let res = cx.background_executor().spawn(async move { crate::local::list_series_checked(&dir) }).await;
                 let _ = this.update(cx, |this, cx| {
                     if this.generation != generation {
                         return;
@@ -435,9 +461,20 @@ impl Browse {
                     this.loading = false;
                     this.page = 1;
                     this.has_next = false;
-                    this.mangas = found;
-                    this.filter_library(cx);
-                    this.status = if this.mangas.is_empty() { "No local series found".into() } else { "".into() };
+                    match res {
+                        Ok(mut found) => {
+                            if !q.is_empty() {
+                                found.retain(|m| m["title"].as_str().unwrap_or_default().to_lowercase().contains(&q));
+                            }
+                            this.mangas = found;
+                            this.filter_library(cx);
+                            this.status = if this.mangas.is_empty() { "No local series found".into() } else { "".into() };
+                        }
+                        Err(e) => {
+                            this.failed = true;
+                            this.status = e.into();
+                        }
+                    }
                     cx.notify();
                 });
             })
@@ -565,7 +602,6 @@ impl Browse {
                             div()
                                 .id(SharedString::from(format!("quick-add-{murl_id}")))
                                 .invisible()
-                                .when(in_lib, |b| b.visible())
                                 .group_hover("browse-card", |s| s.visible())
                                 .absolute()
                                 .top(u(8.))
@@ -582,6 +618,9 @@ impl Browse {
                                 .text_size(u(14.))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(rgb(if in_lib { theme::on(theme::accent()) } else { theme::text() }))
+                                .tooltip(move |_, cx| {
+                                    cx.new(|_| crate::Tip(if in_lib { "Remove from library (Undo available)" } else { "Add to library" }.into())).into()
+                                })
                                 .child(if in_lib {
                                     gpui::svg()
                                         .path("icons/check.svg")
@@ -664,6 +703,13 @@ impl filters::Filtered for Browse {
         self.filters_open = false;
         cx.notify();
     }
+
+    fn retry_filters(&mut self, cx: &mut Context<Self>) {
+        let was_open = self.filters_open;
+        self.load_filters(cx);
+        self.filters_open = was_open;
+        cx.notify();
+    }
 }
 
 pub(crate) fn segment(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, on: bool) -> gpui::Stateful<gpui::Div> {
@@ -716,16 +762,40 @@ impl Render for Browse {
             .map(|(&p, input)| (p, input.read(cx).text.clone()))
             .collect();
         let active_filters = filters::changed_with_inputs(&self.filters, &self.filter_defaults, &live_filter_texts);
+        let hide_row = div()
+            .w_full()
+            .py(u(8.))
+            .border_b_1()
+            .border_color(rgb(theme::rule()))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(u(10.))
+            .child(div().text_size(u(13.)).text_color(rgb(theme::body())).child("Hide in library"))
+            .child(
+                ui::toggle_switch("browse-hide", hide, None).on_click(cx.listener(|this, _, _, cx| {
+                    this.grid = UniformListScrollHandle::new();
+                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.hide_library_browse = !p.hide_library_browse));
+                })),
+            )
+            .into_any_element();
+        let drawer_note: SharedString = if self.filters.is_empty() && self.filters_error.is_none() {
+            if !self.filters_loaded { "Loading source filters…" } else { "This source has no extra filters." }.into()
+        } else {
+            "".into()
+        };
         let drawer = self.filters_open.then(|| {
-            filters::drawer(
+            filters::drawer_ex(
                 "browse-filters",
                 "Filters".into(),
-                "".into(),
+                drawer_note,
                 "Apply",
                 &self.filters,
                 &self.filter_inputs,
                 &self.filters_scroll,
                 active_filters,
+                Some(hide_row),
+                self.filters_error.as_deref(),
                 cx,
             )
         });
@@ -744,12 +814,13 @@ impl Render for Browse {
                 .id("browse-refresh")
                 .group("browse-refresh")
                 .flex_none()
-                .w(u(30.))
-                .h(u(42.))
+                .size(u(ui::CTRL_H))
+                .rounded(u(crate::design::resolved().radii.btn))
                 .flex()
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
+                .hover(|s| s.bg(rgb(theme::hover())))
                 .child(icon)
                 .tooltip(|_, cx| cx.new(|_| crate::Tip("Refresh".into())).into())
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -784,8 +855,7 @@ impl Render for Browse {
                     .on_click(cx.listener(|this, _, _, cx| {
                 this.failed = false;
                 this.load_next_page(cx);
-            })))
-            .children(self.open_site_button(cx)));
+            }))));
         let placeholder = div()
             .flex_1()
             .flex()
@@ -804,7 +874,7 @@ impl Render for Browse {
         if let Some(el) = refresh {
             actions.push(el.into_any_element());
         }
-        if let Some(el) = self.open_site_button(cx) {
+        if let Some(el) = self.open_site_button("open-site", cx) {
             actions.push(el.into_any_element());
         }
         if let Some(sid) = selected.clone().filter(|id| id != crate::local::SOURCE_ID) {
@@ -817,30 +887,32 @@ impl Render for Browse {
             );
         }
         actions.push(
-            crate::catalog::chip("browse-hide", "Hide in library", hide)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.grid = UniformListScrollHandle::new();
-                    this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.hide_library_browse = !p.hide_library_browse));
-                }))
-                .into_any_element(),
-        );
-        actions.push(
             self.listing_switch
                 .render("listing", cx.listener(|this, i: &usize, _, cx| {
                     this.listing_switch.pick(*i);
                     if let Some(&listing) = this.listings.get(*i)
                         && listing != Listing::Search
                     {
+                        this.forget_search(cx);
                         this.show(listing, cx);
                     }
                 }))
                 .into_any_element(),
         );
-        if !self.filters.is_empty() {
-            let n = active_filters;
-            let label = if n > 0 { format!("Filters · {n}") } else { "Filters".into() };
+        if self.source.is_some() {
+            let n = active_filters + usize::from(hide);
+            let label = if self.filters_error.is_some() && n == 0 {
+                "Filters !".into()
+            } else if n > 0 {
+                format!("Filters · {n}")
+            } else {
+                "Filters".into()
+            };
             actions.push(
-                segment("filters", label, self.filters_open)
+                segment("filters", label, self.filters_open || n > 0)
+                    .when(self.filters_error.is_some(), |b| {
+                        b.tooltip(|_, cx| cx.new(|_| crate::Tip("Filters failed to load — click to retry".into())).into())
+                    })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.sync_filter_texts(cx);
                         this.filters_open = !this.filters_open;
@@ -870,6 +942,26 @@ impl Render for Browse {
         }
         actions.push(div().w(u(220.)).max_w_full().child(self.search.clone()).into_any_element());
         let note_opt = Some(note).filter(|s| !s.is_empty());
+        let r_hdr = crate::design::resolved();
+        let back_btn = div()
+            .id("back-to-sources")
+            .flex_none()
+            .size(u(ui::CTRL_H))
+            .rounded(u(r_hdr.radii.btn))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(theme::hover())))
+            .tooltip(|_, cx| cx.new(|_| crate::Tip("Back to Sources (Alt+Left)".into())).into())
+            .child(
+                gpui::svg()
+                    .path("icons/chevron.svg")
+                    .size(u(16.))
+                    .text_color(rgb(theme::muted()))
+                    .with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::FRAC_PI_2))),
+            )
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(BackToSources)));
         div()
             .size_full()
             .relative()
@@ -878,9 +970,42 @@ impl Render for Browse {
             .child(
                 div()
                     .px(u(PAD))
-                    .pt(u(10.))
+                    .pt(u(ui::TOP_PAD))
                     .pb(u(8.))
-                    .child(ui::page_header_bar(&title, None, note_opt, actions)),
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(u(12.))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(u(8.))
+                            .child(back_btn)
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_family(crate::fonts::display())
+                                    .text_size(u(22.))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(theme::text()))
+                                    .child(title),
+                            )
+                            .when_some(note_opt, |d, n| {
+                                d.child(
+                                    div()
+                                        .flex_none()
+                                        .font_family(crate::fonts::mono())
+                                        .text_size(u(12.))
+                                        .text_color(rgb(theme::faint()))
+                                        .child(n),
+                                )
+                            }),
+                    )
+                    .child(div().flex().flex_wrap().items_center().gap(u(8.)).children(actions)),
             )
             .when(self.failed && !broken, |d| {
                 d.child(
@@ -897,8 +1022,7 @@ impl Render for Browse {
                                 .on_click(cx.listener(|this, _, _, cx| {
                             this.failed = false;
                             this.load_next_page(cx);
-                        })))
-                        .children(self.open_site_button(cx)),
+                        }))),
                 )
             })
             .child(if broken {
@@ -932,34 +1056,37 @@ impl Render for Browse {
             .children(self.saved_open.then(|| {
                 let src_id = self.source.as_ref().map(|s| s.id.clone()).unwrap_or_default();
                 let presets = self.store.read(cx).saved_searches(&src_id);
-                let panel = ui::drawer_shell("saved-search-drawer", 340.)
+                let panel = ui::drawer_shell("saved-search-drawer", 400.)
                     .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_down(gpui::MouseButton::Right, |_, _, cx| cx.stop_propagation())
                     .child(
                         div()
-                            .px(u(14.))
-                            .py(u(12.))
+                            .px(u(24.))
+                            .pt(u(24.))
+                            .pb(u(12.))
                             .border_b_1()
                             .border_color(rgb(theme::rule()))
                             .flex()
                             .items_center()
                             .justify_between()
                             .gap(u(8.))
-                            .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child("Saved searches"))
+                            .child(div().min_w_0().truncate().text_size(u(17.)).font_weight(FontWeight::SEMIBOLD).child("Saved searches"))
                             .child(ui::action_button_compact("ss-close", "Close", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
                                 this.saved_open = false;
+                                this.confirm_del_preset = None;
+                                this.confirm_del_preset_task = None;
                                 cx.notify();
                             }))),
                     )
                     .child(
                         div()
-                            .px(u(14.))
-                            .py(u(10.))
+                            .px(u(24.))
+                            .py(u(12.))
                             .border_b_1()
                             .border_color(rgb(theme::rule()))
                             .flex()
                             .items_center()
-                            .gap(u(6.))
+                            .gap(u(8.))
                             .child(div().flex_1().min_w_0().child(self.save_name.clone()))
                             .child(ui::action_button_compact("ss-save", "Save", ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
                                 this.save_search_preset(cx);
@@ -979,9 +1106,8 @@ impl Render for Browse {
                                     .min_h_0()
                                     .overflow_y_scroll()
                                     .track_scroll(&self.saved_scroll)
-                                    .pl(u(14.))
-                                    .pr(u(16.))
-                                    .py(u(10.))
+                                    .px(u(24.))
+                                    .py(u(12.))
                                     .flex()
                                     .flex_col()
                                     .gap(u(4.))
@@ -989,6 +1115,7 @@ impl Render for Browse {
                                     .children(presets.into_iter().map(|p| {
                                         let (pid, pq, pf) = (p.id, p.query.clone(), p.filters_json.clone());
                                         let name_tip: SharedString = p.name.clone().into();
+                                        let armed = self.confirm_del_preset.as_ref().is_some_and(|(id, t)| *id == pid && t.elapsed() < ui::CONFIRM_FOR);
                                         div()
                                             .id(("ss-row", pid as usize))
                                             .px(u(10.))
@@ -1012,23 +1139,51 @@ impl Render for Browse {
                                                 div()
                                                     .id(("ss-del", pid as usize))
                                                     .flex_none()
-                                                    .size(u(26.))
-                                                    .rounded(u(crate::design::resolved().radii.btn))
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .cursor_pointer()
-                                                    .hover(|s| s.bg(rgb(theme::hover())))
-                                                    .child(gpui::svg().path("icons/close.svg").size(u(12.)).text_color(rgb(theme::muted())))
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         cx.stop_propagation();
-                                                        this.store.update(cx, |s, cx| s.remove_saved_search(pid, cx));
-                                                        cx.notify();
-                                                    })),
+                                                        if this.confirm_del_preset.as_ref().is_some_and(|(id, t)| *id == pid && t.elapsed() < ui::CONFIRM_FOR) {
+                                                            this.confirm_del_preset = None;
+                                                            this.confirm_del_preset_task = None;
+                                                            this.store.update(cx, |s, cx| s.remove_saved_search(pid, cx));
+                                                            cx.notify();
+                                                        } else {
+                                                            let stamp = std::time::Instant::now();
+                                                            this.confirm_del_preset = Some((pid, stamp));
+                                                            this.confirm_del_preset_task = Some(cx.spawn(async move |this, cx| {
+                                                                cx.background_executor().timer(ui::CONFIRM_FOR).await;
+                                                                let _ = this.update(cx, |this, cx| {
+                                                                    if this.confirm_del_preset.as_ref().is_some_and(|(id, t)| *id == pid && *t == stamp) {
+                                                                        this.confirm_del_preset = None;
+                                                                        this.confirm_del_preset_task = None;
+                                                                        cx.notify();
+                                                                    }
+                                                                });
+                                                            }));
+                                                            cx.notify();
+                                                        }
+                                                    }))
+                                                    .child(if armed {
+                                                        ui::action_button_compact(("ss-del-arm", pid as usize), "Confirm?", ui::ButtonTone::Danger).into_any_element()
+                                                    } else {
+                                                        div()
+                                                            .id(("ss-del-ic", pid as usize))
+                                                            .size(u(26.))
+                                                            .rounded(u(crate::design::resolved().radii.btn))
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .cursor_pointer()
+                                                            .hover(|s| s.bg(rgb(theme::hover())))
+                                                            .tooltip(|_, cx| cx.new(|_| crate::Tip("Delete preset".into())).into())
+                                                            .child(gpui::svg().path("icons/close.svg").size(u(12.)).text_color(rgb(theme::muted())))
+                                                            .into_any_element()
+                                                    }),
                                             )
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.saved_open = false;
                                                 this.filters_open = false;
+                                                this.confirm_del_preset = None;
+                                                this.confirm_del_preset_task = None;
                                                 this.query = pq.clone();
                                                 this.search.update(cx, |i, cx| i.set_text(pq.clone(), cx));
                                                 let (next_filters, applied_preset) = resolve_preset_filters(&pf, &this.filter_defaults);

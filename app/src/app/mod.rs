@@ -669,13 +669,24 @@ impl Tab {
 }
 
 pub(crate) fn open_folder(path: &std::path::Path) {
-    let _ = std::fs::create_dir_all(path);
-    #[cfg(target_os = "windows")]
-    let _ = std::process::Command::new("explorer").arg(path).spawn();
-    #[cfg(target_os = "macos")]
-    let _ = std::process::Command::new("open").arg(path).spawn();
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+    let target = path.to_path_buf();
+    std::thread::Builder::new()
+        .name("open-folder".into())
+        .spawn(move || {
+            if let Err(e) = std::fs::create_dir_all(crate::fs_util::long_path(&target)) {
+                tracing::warn!(target: "fs", "create_dir_all {}: {e}", target.display());
+            }
+            #[cfg(target_os = "windows")]
+            let res = std::process::Command::new("explorer").arg(&target).spawn();
+            #[cfg(target_os = "macos")]
+            let res = std::process::Command::new("open").arg(&target).spawn();
+            #[cfg(all(unix, not(target_os = "macos")))]
+            let res = std::process::Command::new("xdg-open").arg(&target).spawn();
+            if let Err(e) = res {
+                tracing::warn!(target: "fs", "open_folder {}: {e}", target.display());
+            }
+        })
+        .ok();
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

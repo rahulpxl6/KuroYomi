@@ -410,6 +410,8 @@ pub struct Settings {
     login_open: Option<i64>,
     login_user: Entity<TextInput>,
     login_pass: Entity<TextInput>,
+    confirm_sign_out: Option<i64>,
+    confirm_md_clear: bool,
     backup_note: String,
     font_open: Option<usize>,
     font_files: Vec<String>,
@@ -916,6 +918,8 @@ impl Settings {
             login_open: None,
             login_user,
             login_pass,
+            confirm_sign_out: None,
+            confirm_md_clear: false,
             backup_note: String::new(),
             font_open: None,
             font_files: vec![],
@@ -1222,6 +1226,8 @@ impl Settings {
             || self.confirm_secret.is_some()
             || self.confirm_bucket.is_some()
             || self.revoke_armed.is_some()
+            || self.confirm_sign_out.is_some()
+            || self.confirm_md_clear
     }
 
     fn has_armed_design_confirm(&self) -> bool {
@@ -1240,6 +1246,8 @@ impl Settings {
         self.confirm_secret = None;
         self.confirm_bucket = None;
         self.revoke_armed = None;
+        self.confirm_sign_out = None;
+        self.confirm_md_clear = false;
         self.confirm_task = None;
     }
 
@@ -1333,6 +1341,10 @@ impl Settings {
         self.go_to(SettingsPage::Appearance, cx);
         self.design_studio_open = true;
         cx.notify();
+    }
+
+    pub fn open_tracking_page(&mut self, cx: &mut Context<Self>) {
+        self.go_to(SettingsPage::Tracking, cx);
     }
 
     fn go_to(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
@@ -1486,6 +1498,12 @@ impl Settings {
         cx.notify();
     }
 
+    fn cancel_self_hosted_test(&mut self, cx: &mut Context<Self>) {
+        self.sh_test_task = None;
+        self.sh_note = "Connection test canceled.".into();
+        cx.notify();
+    }
+
     fn test_self_hosted(&mut self, cx: &mut Context<Self>) {
         self.flush_pending_inputs(cx);
         let p = self.store.read(cx).prefs().clone();
@@ -1590,9 +1608,19 @@ impl Settings {
             cx.notify();
             return true;
         }
-        if self.login_open.is_some() && self.signing_in.is_none() {
-            self.login_open = None;
-            self.clear_login_inputs(cx);
+        if self.login_open.is_some() {
+            if self.signing_in.is_some() {
+                self.cancel_sign_in(cx);
+            } else {
+                self.login_open = None;
+                self.clear_login_inputs(cx);
+                cx.notify();
+            }
+            return true;
+        }
+        if self.confirm_sign_out.take().is_some() || self.confirm_md_clear {
+            self.confirm_md_clear = false;
+            self.confirm_task = None;
             cx.notify();
             return true;
         }

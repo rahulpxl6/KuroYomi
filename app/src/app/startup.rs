@@ -104,6 +104,13 @@ impl Root {
             cx.subscribe(&browse, |this, _, ev: &browse::OpenSourceSettings, cx| {
                 this.open_ext_settings(&ev.0, cx);
             }),
+            cx.subscribe(&browse, |this, _, _: &browse::BackToSources, cx| {
+                this.browse.update(cx, |b, cx| {
+                    let _ = b.close_overlay(cx);
+                });
+                this.browse_in_source = false;
+                cx.notify();
+            }),
             cx.subscribe_in(&sources_view, window, |this, _, ev: &sources::SelectSource, window, cx| {
                 this.open_source_view(&ev.id, ev.latest, window, cx);
             }),

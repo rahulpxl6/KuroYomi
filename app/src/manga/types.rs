@@ -31,6 +31,7 @@ pub enum MangaEvent {
     Migrate,
     SearchQuery(String),
     SourceSettings(String),
+    OpenTrackingSettings,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

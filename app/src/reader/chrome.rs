@@ -992,8 +992,51 @@ impl Reader {
                             .child(div().flex_1().min_w_0().truncate().child(name))
                             .when(is_dl, |d| d.child(gpui::svg().path("icons/downloaded.svg").flex_none().size(crate::u(12.)).text_color(rgb(theme::faint()))))
                             .when(can_dl, |d| {
-                                d.child(
-                                    div()
+                                let dl_state = {
+                                    let ch = &this.chapters[i];
+                                    let ch_src = this.source.for_chapter(ch);
+                                    let ch_url = ch["url"].as_str().unwrap_or_default();
+                                    crate::downloads::get(cx).read(cx).state(&ch_src.id, ch_url).cloned()
+                                };
+                                d.child(match dl_state {
+                                    Some(crate::downloads::State::Running(dn, tot)) => {
+                                        let pct = ((dn as f32 / tot.max(1) as f32) * 100.).round() as usize;
+                                        div()
+                                            .flex_none()
+                                            .px(crate::u(5.))
+                                            .text_size(crate::u(10.5))
+                                            .font_family(crate::fonts::mono())
+                                            .text_color(rgb(theme::accent_text()))
+                                            .child(format!("{pct}%"))
+                                            .into_any_element()
+                                    }
+                                    Some(crate::downloads::State::Queued) => div()
+                                        .flex_none()
+                                        .px(crate::u(5.))
+                                        .text_size(crate::u(10.5))
+                                        .font_family(crate::fonts::mono())
+                                        .text_color(rgb(theme::muted()))
+                                        .child("Queued")
+                                        .into_any_element(),
+                                    Some(crate::downloads::State::Failed(_)) => div()
+                                        .id(("reader-ch-dl-retry", i))
+                                        .flex_none()
+                                        .px(crate::u(5.))
+                                        .cursor_pointer()
+                                        .text_size(crate::u(10.5))
+                                        .font_family(crate::fonts::mono())
+                                        .text_color(rgb(theme::danger_text()))
+                                        .child("Retry")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            let ch = &this.chapters[i];
+                                            let ch_src = this.source.for_chapter(ch);
+                                            let ch_url = ch["url"].as_str().unwrap_or_default().to_string();
+                                            crate::downloads::get(cx).update(cx, |d, cx| d.retry_key(&ch_src.id, &ch_url, cx));
+                                            cx.notify();
+                                        }))
+                                        .into_any_element(),
+                                    None => div()
                                         .id(("reader-ch-dl", i))
                                         .flex_none()
                                         .size(crate::u(24.))
@@ -1011,13 +1054,13 @@ impl Reader {
                                                 source: this.source.for_chapter(&chapter),
                                                 title: this.manga["title"].as_str().unwrap_or_default().into(),
                                                 manga: this.manga.clone(),
-                                                chapter: chapter.clone(),
+                                                chapter,
                                             };
-                                            this.downloaded.insert(crate::downloads::chapter_name_in(&chapter, this.dl_budget));
                                             crate::downloads::get(cx).update(cx, |d, cx| d.enqueue(vec![job], cx));
                                             cx.notify();
-                                        })),
-                                )
+                                        }))
+                                        .into_any_element(),
+                                })
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();

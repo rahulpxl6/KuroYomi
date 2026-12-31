@@ -496,6 +496,12 @@ pub struct Prefs {
     pub download_skip_queue_retry: bool,
     #[serde(default)]
     pub download_group_by_source: bool,
+    /// Saved offline view sort (`""` = title, `"chapters"`, `"size"`).
+    #[serde(default)]
+    pub saved_sort: String,
+    /// Show Offline downloads as a compact list instead of cover cards.
+    #[serde(default)]
+    pub saved_list_view: bool,
     /// Max distinct sources downloading at once (0 = no extra limit, 1..=10).
     #[serde(default)]
     pub download_sources_limit: u32,

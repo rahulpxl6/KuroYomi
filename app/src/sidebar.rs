@@ -385,7 +385,11 @@ impl Root {
         };
         let downloads_badge = {
             let (active, failed) = crate::downloads::get(cx).read(cx).counts();
-            if active > 0 {
+            if active > 0 && failed > 0 {
+                let a = if active > 99 { "99+".into() } else { active.to_string() };
+                let f = if failed > 99 { "99+".into() } else { failed.to_string() };
+                Some((SharedString::from(format!("{a} · !{f}")), theme::warning()))
+            } else if active > 0 {
                 let label = if active > 99 { "99+".into() } else { active.to_string() };
                 Some((SharedString::from(label), theme::accent()))
             } else if failed > 0 {

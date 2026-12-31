@@ -554,6 +554,20 @@ pub fn is_archive(p: &Path) -> bool {
     p.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "cbz" | "zip"))
 }
 
+/// Checks whether a CBZ/ZIP archive contains any encrypted entries (reads central directory only).
+pub fn archive_is_encrypted(p: &Path) -> bool {
+    let Ok(f) = std::fs::File::open(crate::fs_util::long_path(p)) else { return false };
+    let Ok(mut zip) = zip::ZipArchive::new(f) else { return false };
+    for i in 0..zip.len().min(64) {
+        if let Ok(entry) = zip.by_index_raw(i)
+            && entry.encrypted()
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// The finished chapters of a series, by name.
 pub fn downloaded(source: &Source, title: &str) -> HashSet<String> {
     series_dir(source, title).map(|d| chapter_names(&d)).unwrap_or_default()
@@ -1438,6 +1452,10 @@ pub struct Downloads {
     /// Jobs currently undergoing background on-disk deduplication before entering `queue` (key -> generation token).
     pending_check: HashMap<JobKey, u64>,
     pending_seq: u64,
+    confirm_cancel_all: Option<std::time::Instant>,
+    confirm_cancel_task: Option<gpui::Task<()>>,
+    focused_idx: Option<usize>,
+    focus: gpui::FocusHandle,
     space_warning: Option<String>,
     store: Option<Entity<crate::store::Store>>,
 }
@@ -1447,7 +1465,7 @@ impl Global for Shared {}
 
 pub fn init(cx: &mut App) {
     clear_scratch();
-    let entity = cx.new(|_| Downloads {
+    let entity = cx.new(|cx| Downloads {
         scroll: Default::default(),
         queue: VecDeque::new(),
         states: HashMap::new(),
@@ -1461,6 +1479,10 @@ pub fn init(cx: &mut App) {
         cancelled: HashSet::new(),
         pending_check: HashMap::new(),
         pending_seq: 0,
+        confirm_cancel_all: None,
+        confirm_cancel_task: None,
+        focused_idx: None,
+        focus: cx.focus_handle(),
         space_warning: None,
         store: None,
     });
@@ -1525,8 +1547,15 @@ pub fn format_bytes(bytes: u64) -> String {
         format!("{:.2} GB", b / GB)
     } else if b >= MB {
         format!("{:.1} MB", b / MB)
-    } else if b >= KB {
+    } else if b >= 10. * KB {
         format!("{:.0} KB", b / KB)
+    } else if b >= KB {
+        let kb = b / KB;
+        if (kb * 10.).round() % 10. == 0. {
+            format!("{:.0} KB", kb)
+        } else {
+            format!("{:.1} KB", kb)
+        }
     } else {
         format!("{bytes} B")
     }
@@ -1540,6 +1569,10 @@ fn can_start_with_source_limit(active_sources: &HashSet<String>, candidate_sourc
 }
 
 impl Downloads {
+    pub fn is_paused(&self) -> bool {
+        self.paused
+    }
+
     pub fn counts(&self) -> (usize, usize) {
         let active = self
             .states
@@ -1571,10 +1604,14 @@ impl Downloads {
         matches!(self.states.get(key), Some(State::Running(_, _)))
     }
 
+    fn is_failed(&self, key: &JobKey) -> bool {
+        matches!(self.states.get(key), Some(State::Failed(_)))
+    }
+
     fn first_waiting_index(&self) -> usize {
         self.queue
             .iter()
-            .position(|j| !self.is_running(&j.key()))
+            .position(|j| matches!(self.states.get(&j.key()), Some(State::Queued)))
             .unwrap_or(self.queue.len())
     }
 
@@ -1582,17 +1619,27 @@ impl Downloads {
         if self.group_by_source || from >= self.queue.len() || to >= self.queue.len() || from == to {
             return;
         }
-        let first_wait = self.first_waiting_index();
-        if from < first_wait || to < first_wait || self.is_running(&self.queue[from].key()) {
+        let from_key = self.queue[from].key();
+        let to_key = self.queue[to].key();
+        if !matches!(self.states.get(&from_key), Some(State::Queued))
+            || matches!(self.states.get(&to_key), Some(State::Running(_, _)))
+        {
             return;
         }
         let Some(job) = self.queue.remove(from) else { return };
         self.queue.insert(to, job);
+        self.drag_from = None;
+        self.drag_over = None;
+        self.focused_idx = Some(to);
         cx.notify();
     }
 
     pub fn prioritize_key(&mut self, source_id: &str, url: &str, cx: &mut Context<Self>) {
         let key = (source_id.to_owned(), url.to_owned());
+        if self.is_failed(&key) {
+            self.retry_key(source_id, url, cx);
+            return;
+        }
         let Some(i) = self.queue.iter().position(|j| j.key() == key) else { return };
         if self.is_running(&key) {
             return;
@@ -1604,12 +1651,16 @@ impl Downloads {
         let job = self.queue.remove(i).unwrap();
         self.queue.insert(target.min(self.queue.len()), job);
         self.states.insert(key, State::Queued);
+        self.drag_from = None;
+        self.drag_over = None;
         cx.notify();
         self.next(cx);
     }
 
     pub fn touches_series(&self, source_id: &str, title: &str) -> bool {
-        self.queue.iter().any(|j| j.source.id == source_id && j.title == title)
+        let norm = |s: &str| valid_name(s, 240).to_lowercase();
+        let want = norm(title);
+        self.queue.iter().any(|j| j.source.id == source_id && norm(&j.title) == want)
     }
 
     pub fn enqueue(&mut self, jobs: Vec<Job>, cx: &mut Context<Self>) {
@@ -1674,7 +1725,7 @@ impl Downloads {
                 if added == 0 {
                     return;
                 }
-                if added >= 2
+                if added >= 1
                     && let Some(root) = dir()
                 {
                     let active_queued = this
@@ -1717,13 +1768,22 @@ impl Downloads {
         } else {
             self.states.remove(&key);
         }
+        self.drag_from = None;
+        self.drag_over = None;
         if self.queue.is_empty() {
             self.space_warning = None;
+            self.focused_idx = None;
+        } else if let Some(fi) = self.focused_idx
+            && fi >= self.queue.len()
+        {
+            self.focused_idx = Some(self.queue.len() - 1);
         }
         cx.notify();
     }
 
     pub fn cancel_all(&mut self, cx: &mut Context<Self>) {
+        self.confirm_cancel_all = None;
+        self.confirm_cancel_task = None;
         self.pending_check.clear();
         let mut kept = VecDeque::new();
         let queue = std::mem::take(&mut self.queue);
@@ -1740,6 +1800,7 @@ impl Downloads {
         self.states.retain(|k, s| self.cancelled.contains(k) && matches!(s, State::Running(_, _)));
         self.drag_from = None;
         self.drag_over = None;
+        self.focused_idx = None;
         if self.queue.is_empty() {
             self.space_warning = None;
         }
@@ -1882,6 +1943,8 @@ impl Downloads {
                             }
                         }
                     }
+                    this.drag_from = None;
+                    this.drag_over = None;
                     this.running = this.states.values().any(|s| matches!(s, State::Running(_, _)));
                     cx.notify();
                     this.next(cx);
@@ -2145,31 +2208,36 @@ impl gpui::Render for Downloads {
         let first_wait = self.first_waiting_index();
         let queue_len = self.queue.len();
         let grouped = self.group_by_source;
-        let note = match (queue_len, failed, self.paused) {
-            (0, _, _) => "nothing queued".to_string(),
-            (n, 0, true) => format!("{n} in queue · paused"),
-            (n, f, true) => format!("{n} in queue · {f} failed · paused"),
-            (n, 0, false) => format!("{n} in queue"),
-            (n, f, false) => format!("{n} in queue · {f} failed"),
+        let note = match (queue_len, self.paused) {
+            (0, true) => "Queue paused — new downloads wait until resumed".to_string(),
+            (0, false) => String::new(),
+            (n, _) => format!("{n} in queue"),
         };
+        let cancel_armed = self.confirm_cancel_all.is_some_and(|t| t.elapsed() < ui::CONFIRM_FOR);
         let button = |id: &'static str, label: &'static str| ui::action_button(id, label, ui::ButtonTone::Secondary);
         let retry_label: SharedString = format!("Retry all failed ({failed})").into();
         let drag_from = self.drag_from;
         let drag_over = self.drag_over;
+        let focused_idx = self.focused_idx;
         let render_row = |this: &Self, i: usize, job: &Job, cx: &mut Context<Self>| -> AnyElement {
             let key = job.key();
             let is_cancelling = this.cancelled.contains(&key);
             let state = this.states.get(&key).cloned().unwrap_or(State::Queued);
             let is_running = matches!(state, State::Running(_, _)) || is_cancelling;
             let is_failed = matches!(state, State::Failed(_));
+            let is_queued = matches!(state, State::Queued) && !is_cancelling;
+            let is_dragging = drag_from == Some(i);
+            let is_focused = focused_idx == Some(i);
             let rail = match &state {
+                _ if is_cancelling => ui::RowRail::None,
+                State::Running(_, _) if this.paused => ui::RowRail::None,
                 State::Running(_, _) => ui::RowRail::Active,
                 State::Failed(_) => ui::RowRail::Failed,
                 State::Queued => ui::RowRail::None,
             };
             let (pill_label, pill_tone, detail_text, fraction, color) = match &state {
                 _ if is_cancelling => ("Canceling".to_string(), ui::StatusTone::Neutral, "Stopping current request…".to_string(), 0., theme::faint()),
-                State::Queued if this.paused => ("Paused".to_string(), ui::StatusTone::Neutral, "Paused".to_string(), 0., theme::faint()),
+                State::Queued if this.paused => ("Paused".to_string(), ui::StatusTone::Warn, "Paused".to_string(), 0., theme::faint()),
                 State::Queued => ("Waiting".to_string(), ui::StatusTone::Neutral, "Waiting".to_string(), 0., theme::faint()),
                 State::Running(d, n) if this.paused => {
                     let frac = *d as f32 / (*n).max(1) as f32;
@@ -2182,10 +2250,12 @@ impl gpui::Render for Downloads {
                 }
                 State::Failed(e) => ("Failed".to_string(), ui::StatusTone::Danger, e.clone(), 0., theme::danger_text()),
             };
-            let can_prioritize = !is_running && !grouped && i > first_wait;
-            let can_up = !is_running && !grouped && i > first_wait;
-            let can_down = !is_running && !grouped && i + 1 < queue_len;
-            let drop_target = !grouped && drag_from.is_some() && drag_over == Some(i) && drag_from != Some(i) && i >= first_wait;
+            let can_drag = is_queued && !grouped;
+            let can_prioritize = is_queued && !grouped && i > first_wait;
+            let can_up = is_queued && !grouped && i > first_wait;
+            let can_down = is_queued && !grouped && i + 1 < queue_len;
+            let drop_target = !grouped && drag_from.is_some() && drag_over == Some(i) && drag_from != Some(i) && !is_running;
+            let drop_below = drag_from.is_some_and(|f| f < i);
             let r = crate::design::resolved();
             let (top_sid, top_url) = (key.0.clone(), key.1.clone());
             let (retry_sid, retry_url) = (key.0.clone(), key.1.clone());
@@ -2193,6 +2263,19 @@ impl gpui::Render for Downloads {
             let card_row = r.row_card_style;
             let row_border = if r.row_hairline_rule { theme::rule() } else { theme::border() };
             let stable_job_id = format!("{}::{}", key.0, key.1);
+            let disp_title = {
+                let murl = job.manga["url"].as_str().unwrap_or_default();
+                this.store
+                    .as_ref()
+                    .map(|st| st.read(cx).display_title(&job.source.id, murl, &job.title).to_string())
+                    .unwrap_or_else(|| job.title.clone())
+            };
+            let ch_name = job.chapter["name"].as_str().unwrap_or("Chapter").to_string();
+            let src_name = job.source.name.clone();
+            let title_tip: SharedString = disp_title.clone().into();
+            let ch_tip: SharedString = ch_name.clone().into();
+            let src_tip: SharedString = src_name.clone().into();
+            let detail_tip: SharedString = detail_text.clone().into();
             let dl_base = ui::apply_row_rail(
                 div()
                     .id(SharedString::from(format!("dl-row-{stable_job_id}")))
@@ -2200,16 +2283,24 @@ impl gpui::Render for Downloads {
                     .py(u(11.))
                     .px(u(if card_row { 12. } else { 8. }))
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(u(8.))
+                    .when(is_dragging, |d| d.opacity(0.55).cursor_grabbing())
+                    .when(is_focused && r.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                        d.border_1().border_color(theme::rim_strong())
+                    })
                     .when(card_row, |d| {
                         d.mb(u(6.))
                             .rounded(u(r.radii.card))
                             .bg(rgb(if is_failed { theme::danger_wash() } else { theme::surface() }))
                     })
                     .when(!card_row, |d| d.border_b_1().border_color(rgb(row_border)))
-                    .when(drop_target, |d| {
+                    .when(drop_target && !drop_below, |d| {
                         d.child(div().absolute().top_0().left_0().right_0().h(gpui::px(2.)).bg(rgb(theme::accent())))
+                    })
+                    .when(drop_target && drop_below, |d| {
+                        d.child(div().absolute().bottom_0().left_0().right_0().h(gpui::px(2.)).bg(rgb(theme::accent())))
                     }),
                 rail,
                 &r,
@@ -2220,16 +2311,9 @@ impl gpui::Render for Downloads {
                 dl_base
             };
             dl_row
-            .when(!is_running && !grouped, |d| {
-                d.on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, _, _, cx| {
-                    if !this.group_by_source && i >= this.first_waiting_index() {
-                        this.drag_from = Some(i);
-                        this.drag_over = Some(i);
-                        cx.notify();
-                    }
-                }))
-                .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                    if !this.group_by_source && this.drag_from.is_some() && i >= this.first_waiting_index() && this.drag_over != Some(i) {
+            .when(can_drag, |d| {
+                d.on_mouse_move(cx.listener(move |this, _, _, cx| {
+                    if !this.group_by_source && this.drag_from.is_some() && this.drag_over != Some(i) {
                         this.drag_over = Some(i);
                         cx.notify();
                     }
@@ -2237,108 +2321,163 @@ impl gpui::Render for Downloads {
                 .on_mouse_up(gpui::MouseButton::Left, cx.listener(move |this, _, _, cx| {
                     if let Some(from) = this.drag_from.take() {
                         this.drag_over = None;
-                        if !this.group_by_source && from != i && i >= this.first_waiting_index() {
+                        if !this.group_by_source && from != i {
                             this.move_job(from, i, cx);
                         } else {
                             cx.notify();
                         }
                     }
                 }))
-            })
-            .when(!is_running && !grouped, |d| {
-                d.child(
-                    gpui::svg()
-                        .path("icons/grip.svg")
+                .child(
+                    div()
+                        .id(SharedString::from(format!("dl-grip-{stable_job_id}")))
                         .flex_none()
-                        .size(u(14.))
-                        .text_color(rgb(theme::faint()))
-                        .cursor_grab(),
+                        .cursor_grab()
+                        .when(is_dragging, |g| g.cursor_grabbing())
+                        .tooltip(|_, cx| cx.new(|_| crate::Tip("Drag to reorder (or Alt+Up/Down)".into())).into())
+                        .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            if !this.group_by_source {
+                                this.drag_from = Some(i);
+                                this.drag_over = Some(i);
+                                this.focused_idx = Some(i);
+                                cx.notify();
+                            }
+                        }))
+                        .child(
+                            gpui::svg()
+                                .path("icons/grip.svg")
+                                .flex_none()
+                                .size(u(14.))
+                                .text_color(rgb(theme::faint())),
+                        ),
                 )
             })
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(u(160.))
                     .flex()
                     .flex_col()
                     .gap(u(6.))
                     .child(
                         div()
+                            .min_w_0()
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .gap(u(8.))
-                            .child(div().flex_none().font_weight(gpui::FontWeight::SEMIBOLD).child({
-                                let murl = job.manga["url"].as_str().unwrap_or_default();
-                                this.store
-                                    .as_ref()
-                                    .map(|st| st.read(cx).display_title(&job.source.id, murl, &job.title).to_string())
-                                    .unwrap_or_else(|| job.title.clone())
-                            }))
-                            .child(div().min_w_0().truncate().text_color(rgb(theme::muted())).child(job.chapter["name"].as_str().unwrap_or("Chapter").to_string()))
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("dl-title-{stable_job_id}")))
+                                    .min_w_0()
+                                    .max_w(u(260.))
+                                    .truncate()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(title_tip.clone())).into())
+                                    .child(disp_title),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("dl-ch-{stable_job_id}")))
+                                    .min_w_0()
+                                    .flex_1()
+                                    .truncate()
+                                    .text_color(rgb(theme::muted()))
+                                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(ch_tip.clone())).into())
+                                    .child(ch_name),
+                            )
                             .when(!grouped, |d| {
-                                d.child(div().flex_none().font_family(crate::fonts::mono()).text_size(u(10.5)).text_color(rgb(theme::faint())).child(job.source.name.clone()))
+                                d.child(
+                                    div()
+                                        .id(SharedString::from(format!("dl-src-{stable_job_id}")))
+                                        .max_w(u(140.))
+                                        .truncate()
+                                        .font_family(crate::fonts::mono())
+                                        .text_size(u(10.5))
+                                        .text_color(rgb(theme::faint()))
+                                        .tooltip(move |_, cx| cx.new(|_| crate::Tip(src_tip.clone())).into())
+                                        .child(src_name),
+                                )
                             })
-                            .child(ui::status_pill(pill_label, pill_tone)),
+                            .child(div().flex_none().child(ui::status_pill(pill_label, pill_tone))),
                     )
                     .child(ui::progress_bar(fraction, if is_failed { theme::danger() } else { theme::accent() }))
-                    .child(div().truncate().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(color)).child(detail_text)),
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("dl-detail-{stable_job_id}")))
+                            .truncate()
+                            .font_family(crate::fonts::mono())
+                            .text_size(u(11.))
+                            .text_color(rgb(color))
+                            .tooltip(move |_, cx| cx.new(|_| crate::Tip(detail_tip.clone())).into())
+                            .child(detail_text),
+                    ),
             )
-            .when(is_failed, |d| {
-                d.child(ui::action_button_compact(SharedString::from(format!("retry-one-{stable_job_id}")), "Retry", ui::ButtonTone::Primary).on_click(cx.listener(move |this, _, _, cx| this.retry_key(&retry_sid, &retry_url, cx))))
-            })
-            .when(can_up, |d| {
-                d.child(
-                    div()
-                        .id(SharedString::from(format!("move-up-{stable_job_id}")))
-                        .size(u(ui::BTN_H))
-                        .rounded(u(r.radii.btn))
-                        .bg(if r.edge_style == crate::design::EdgeStyle::SolidFill { ui::solid_fill_control_bg() } else { rgb(theme::surface()) })
-                        .when(r.edge_style != crate::design::EdgeStyle::SolidFill, |b| b.border_1().border_color(ui::control_border_color(&r)))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(rgb(theme::hover())))
-                        .tooltip(|_, cx| cx.new(|_| crate::Tip("Move up".into())).into())
-                        .child(
-                            gpui::svg()
-                                .path("icons/chevron.svg")
-                                .size(u(12.))
-                                .text_color(rgb(theme::body()))
-                                .with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::PI))),
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(u(6.))
+                    .when(is_failed, |d| {
+                        d.child(ui::action_button_compact(SharedString::from(format!("retry-one-{stable_job_id}")), "Retry", ui::ButtonTone::Primary).on_click(cx.listener(move |this, _, _, cx| this.retry_key(&retry_sid, &retry_url, cx))))
+                    })
+                    .when(can_up, |d| {
+                        d.child(
+                            div()
+                                .id(SharedString::from(format!("move-up-{stable_job_id}")))
+                                .size(u(ui::BTN_H))
+                                .rounded(u(r.radii.btn))
+                                .bg(if r.edge_style == crate::design::EdgeStyle::SolidFill { ui::solid_fill_control_bg() } else { rgb(theme::surface()) })
+                                .when(r.edge_style != crate::design::EdgeStyle::SolidFill, |b| b.border_1().border_color(ui::control_border_color(&r)))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(rgb(theme::hover())))
+                                .tooltip(|_, cx| cx.new(|_| crate::Tip("Move up (Alt+Up)".into())).into())
+                                .child(
+                                    gpui::svg()
+                                        .path("icons/chevron.svg")
+                                        .size(u(12.))
+                                        .text_color(rgb(theme::body()))
+                                        .with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::PI))),
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| this.move_job(i, i - 1, cx))),
                         )
-                        .on_click(cx.listener(move |this, _, _, cx| this.move_job(i, i - 1, cx))),
-                )
-            })
-            .when(can_down, |d| {
-                d.child(
-                    div()
-                        .id(SharedString::from(format!("move-down-{stable_job_id}")))
-                        .size(u(ui::BTN_H))
-                        .rounded(u(r.radii.btn))
-                        .bg(if r.edge_style == crate::design::EdgeStyle::SolidFill { ui::solid_fill_control_bg() } else { rgb(theme::surface()) })
-                        .when(r.edge_style != crate::design::EdgeStyle::SolidFill, |b| b.border_1().border_color(ui::control_border_color(&r)))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(rgb(theme::hover())))
-                        .tooltip(|_, cx| cx.new(|_| crate::Tip("Move down".into())).into())
-                        .child(
-                            gpui::svg()
-                                .path("icons/chevron.svg")
-                                .size(u(12.))
-                                .text_color(rgb(theme::body())),
+                    })
+                    .when(can_down, |d| {
+                        d.child(
+                            div()
+                                .id(SharedString::from(format!("move-down-{stable_job_id}")))
+                                .size(u(ui::BTN_H))
+                                .rounded(u(r.radii.btn))
+                                .bg(if r.edge_style == crate::design::EdgeStyle::SolidFill { ui::solid_fill_control_bg() } else { rgb(theme::surface()) })
+                                .when(r.edge_style != crate::design::EdgeStyle::SolidFill, |b| b.border_1().border_color(ui::control_border_color(&r)))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(rgb(theme::hover())))
+                                .tooltip(|_, cx| cx.new(|_| crate::Tip("Move down (Alt+Down)".into())).into())
+                                .child(
+                                    gpui::svg()
+                                        .path("icons/chevron.svg")
+                                        .size(u(12.))
+                                        .text_color(rgb(theme::body())),
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| this.move_job(i, i + 1, cx))),
                         )
-                        .on_click(cx.listener(move |this, _, _, cx| this.move_job(i, i + 1, cx))),
-                )
-            })
-            .when(can_prioritize, |d| {
-                d.child(ui::action_button_compact(SharedString::from(format!("move-top-{stable_job_id}")), "Top", ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| this.prioritize_key(&top_sid, &top_url, cx))))
-            })
-            .when(!is_cancelling, |d| {
-                d.child(ui::action_button_compact(SharedString::from(format!("cancel-{stable_job_id}")), "Cancel", ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| this.cancel_key(&cancel_sid, &cancel_url, cx))))
-            })
+                    })
+                    .when(can_prioritize, |d| {
+                        d.child(ui::action_button_compact(SharedString::from(format!("move-top-{stable_job_id}")), "Top", ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| this.prioritize_key(&top_sid, &top_url, cx))))
+                    })
+                    .when(!is_cancelling, |d| {
+                        d.child(ui::action_button_compact(SharedString::from(format!("cancel-{stable_job_id}")), "Cancel", ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| this.cancel_key(&cancel_sid, &cancel_url, cx))))
+                    }),
+            )
             .into_any_element()
         };
         let rows: Vec<AnyElement> = if grouped {
@@ -2423,7 +2562,7 @@ impl gpui::Render for Downloads {
                     .flex_wrap()
                     .items_center()
                     .gap(u(10.))
-                    .child(div().flex_1().min_w(u(120.)).font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(theme::faint())).child(if empty { String::new() } else { note }))
+                    .child(div().flex_1().min_w(u(120.)).font_family(crate::fonts::mono()).text_size(u(12.)).text_color(rgb(if self.paused && empty { theme::warning() } else { theme::faint() })).child(if empty && !self.paused { String::new() } else { note }))
                     .when(!empty, |d| {
                         d.child(ui::filter_chip("group-src", "Group by source", grouped).on_click(cx.listener(|this, _, _, cx| {
                             let next = !this.group_by_source;
@@ -2433,22 +2572,33 @@ impl gpui::Render for Downloads {
                             }
                         })))
                     })
-                    .when(!empty, |d| d.child(button("pause-queue", if self.paused { "Resume" } else { "Pause" }).on_click(cx.listener(|this, _, _, cx| this.toggle_pause(cx)))))
+                    .when(!empty || self.paused, |d| d.child(ui::action_button("pause-queue", if self.paused { "Resume" } else { "Pause" }, if self.paused { ui::ButtonTone::Primary } else { ui::ButtonTone::Secondary }).on_click(cx.listener(|this, _, _, cx| this.toggle_pause(cx)))))
                     .when(failed > 0, |d| d.child(ui::action_button("retry", retry_label, ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| this.retry(cx)))))
-                    .when(!empty, |d| d.child(button("cancel-all", "Cancel all").on_click(cx.listener(|this, _, _, cx| this.cancel_all(cx)))))
                     .when(!empty, |d| {
-                        d.child(button("open-folder", "Open folder").on_click(|_, _, cx| {
+                        d.child(ui::confirm_button("cancel-all", "Cancel all", "Confirm?", cancel_armed).on_click(cx.listener(|this, _, _, cx| {
+                            if this.confirm_cancel_all.is_some_and(|t| t.elapsed() < ui::CONFIRM_FOR) {
+                                this.cancel_all(cx);
+                            } else {
+                                let stamp = std::time::Instant::now();
+                                this.confirm_cancel_all = Some(stamp);
+                                this.confirm_cancel_task = Some(cx.spawn(async move |this, cx| {
+                                    cx.background_executor().timer(ui::CONFIRM_FOR).await;
+                                    let _ = this.update(cx, |this, cx| {
+                                        if this.confirm_cancel_all == Some(stamp) {
+                                            this.confirm_cancel_all = None;
+                                            this.confirm_cancel_task = None;
+                                            cx.notify();
+                                        }
+                                    });
+                                }));
+                                cx.notify();
+                            }
+                        })))
+                    })
+                    .when(!empty, |d| {
+                        d.child(button("open-folder", "Open folder").on_click(|_, _, _| {
                             if let Some(dir) = dir() {
-                                cx.spawn(async move |cx| {
-                                    let target = dir.clone();
-                                    cx.background_executor()
-                                        .spawn(async move {
-                                            let _ = std::fs::create_dir_all(crate::fs_util::long_path(&target));
-                                        })
-                                        .await;
-                                    cx.update(|cx| cx.open_with_system(&dir));
-                                })
-                                .detach();
+                                crate::open_folder(&dir);
                             }
                         }))
                     }),
@@ -2458,18 +2608,9 @@ impl gpui::Render for Downloads {
                 let browse_btn = ui::action_button("dl-empty-browse", "Browse", ui::ButtonTone::Primary).on_click(|_, window, cx| {
                     window.dispatch_action(Box::new(crate::ShowBrowse), cx);
                 });
-                let folder_btn = button("empty-open-folder", "Open folder").on_click(|_, _, cx| {
+                let folder_btn = button("empty-open-folder", "Open folder").on_click(|_, _, _| {
                     if let Some(dir) = dir() {
-                        cx.spawn(async move |cx| {
-                            let target = dir.clone();
-                            cx.background_executor()
-                                .spawn(async move {
-                                    let _ = std::fs::create_dir_all(crate::fs_util::long_path(&target));
-                                })
-                                .await;
-                            cx.update(|cx| cx.open_with_system(&dir));
-                        })
-                        .detach();
+                        crate::open_folder(&dir);
                     }
                 });
                 let actions = div()
@@ -2481,12 +2622,84 @@ impl gpui::Render for Downloads {
                     .child(folder_btn);
                 d.child(ui::empty_state(
                     "icons/download.svg",
-                    "Nothing queued",
-                    "Right-click a chapter on a series page or click DL, then Unread to save chapters offline as folders or CBZ.",
+                    if self.paused { "Queue paused" } else { "Nothing queued" },
+                    if self.paused {
+                        "Resume the queue to start downloading newly added chapters."
+                    } else {
+                        "Right-click a chapter on a series page or click DL, then Unread to save chapters offline as folders or CBZ."
+                    },
                     Some(gpui::IntoElement::into_any_element(actions)),
                 ))
             });
-        div().size_full().child(page).child(crate::scrollbar("downloads-scroll", self.scroll.clone()))
+        div()
+            .relative()
+            .size_full()
+            .track_focus(&self.focus)
+            .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, window, cx| {
+                this.focus.focus(window, cx);
+            }))
+            .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
+                let m = &ev.keystroke.modifiers;
+                if ev.keystroke.key == "space" && !m.modified() {
+                    if !this.queue.is_empty() || this.paused {
+                        this.toggle_pause(cx);
+                        cx.stop_propagation();
+                    }
+                    return;
+                }
+                if this.queue.is_empty() {
+                    return;
+                }
+                match ev.keystroke.key.as_str() {
+                    "down" if m.alt && !this.group_by_source => {
+                        if let Some(fi) = this.focused_idx && fi + 1 < this.queue.len() {
+                            this.move_job(fi, fi + 1, cx);
+                            cx.stop_propagation();
+                        }
+                    }
+                    "up" if m.alt && !this.group_by_source => {
+                        if let Some(fi) = this.focused_idx && fi > 0 {
+                            this.move_job(fi, fi - 1, cx);
+                            cx.stop_propagation();
+                        }
+                    }
+                    "down" if !m.modified() => {
+                        this.focused_idx = Some(this.focused_idx.map_or(0, |i| (i + 1).min(this.queue.len() - 1)));
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                    "up" if !m.modified() => {
+                        this.focused_idx = Some(this.focused_idx.map_or(0, |i| i.saturating_sub(1)));
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                    "enter" if !m.modified() => {
+                        if let Some(fi) = this.focused_idx
+                            && let Some(job) = this.queue.get(fi)
+                        {
+                            let key = job.key();
+                            if matches!(this.states.get(&key), Some(State::Failed(_))) {
+                                this.retry_key(&key.0, &key.1, cx);
+                                cx.stop_propagation();
+                            }
+                        }
+                    }
+                    "delete" | "backspace" if !m.modified() => {
+                        if let Some(fi) = this.focused_idx
+                            && let Some(job) = this.queue.get(fi)
+                        {
+                            let key = job.key();
+                            if !matches!(this.states.get(&key), Some(State::Running(_, _))) {
+                                this.cancel_key(&key.0, &key.1, cx);
+                                cx.stop_propagation();
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }))
+            .child(page)
+            .child(crate::scrollbar("downloads-scroll", self.scroll.clone()))
     }
 }
 
@@ -2588,6 +2801,7 @@ mod tests {
     fn formats_byte_sizes() {
         assert_eq!(format_bytes(0), "0 B");
         assert_eq!(format_bytes(512), "512 B");
+        assert_eq!(format_bytes(1536), "1.5 KB");
         assert_eq!(format_bytes(2048), "2 KB");
         assert_eq!(format_bytes(5 * 1024 * 1024 + 512 * 1024), "5.5 MB");
         assert_eq!(format_bytes(2 * 1024 * 1024 * 1024), "2.00 GB");

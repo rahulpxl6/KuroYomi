@@ -9,33 +9,16 @@ impl Root {
                 .size_full()
                 .flex()
                 .flex_col()
-                .child(
-                    div()
-                        .flex_none()
-                        .px(u(ui::PAGE_PAD))
-                        .pt(u(16.))
-                        .flex()
-                        .items_center()
-                        .child(
-                            ui::action_button("back-to-sources", "← Sources", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
-                                this.browse.update(cx, |b, cx| {
-                                    let _ = b.close_overlay(cx);
-                                });
-                                this.browse_in_source = false;
-                                cx.notify();
-                            })),
-                        ),
-                )
                 .child(div().flex_1().min_h_0().child(self.browse.clone()))
                 .into_any_element();
         }
         let ext_updates = self.registry.read(cx).visible_update_count(self.store.read(cx));
-        let note = match self.browse_sub {
-            BrowseSub::Sources => format!("{} sources", self.registry.read(cx).browsable(self.store.read(cx)).len()),
-            BrowseSub::Extensions if ext_updates == 1 => "1 update".into(),
-            BrowseSub::Extensions if ext_updates > 1 => format!("{ext_updates} updates"),
-            BrowseSub::Extensions => format!("{} installed", self.registry.read(cx).installed.len()),
-            BrowseSub::Migrate => "select a source".into(),
+        let note: Option<SharedString> = match self.browse_sub {
+            BrowseSub::Sources => Some(format!("{} sources", self.registry.read(cx).browsable(self.store.read(cx)).len()).into()),
+            BrowseSub::Extensions if ext_updates == 1 => Some("1 update".into()),
+            BrowseSub::Extensions if ext_updates > 1 => Some(format!("{ext_updates} updates").into()),
+            BrowseSub::Extensions => None,
+            BrowseSub::Migrate => Some(self.sources_view.read(cx).migrate_subtitle(cx)),
         };
         let body: AnyElement = match self.browse_sub {
             BrowseSub::Sources | BrowseSub::Migrate => self.sources_view.clone().into_any_element(),
@@ -105,7 +88,7 @@ impl Root {
                     .flex_none()
                     .px(u(ui::PAGE_PAD))
                     .pt(u(ui::TOP_PAD))
-                    .child(ui::page_header_bar("Browse", None, Some(note.into()), actions)),
+                    .child(ui::page_header_bar("Browse", None, note, actions)),
             )
             .child(div().flex_1().min_h_0().child(body))
             .into_any_element()
@@ -113,15 +96,29 @@ impl Root {
 
 
     fn downloads_shell(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let (active, failed) = downloads::get(cx).read(cx).counts();
+        let dl_ent = downloads::get(cx);
+        let (active, failed, paused) = {
+            let d = dl_ent.read(cx);
+            let (a, f) = d.counts();
+            (a, f, d.is_paused())
+        };
         let on_queue = self.downloads_sub == DownloadsSub::Queue;
         let note = match (self.downloads_sub, active) {
             (DownloadsSub::Queue, 0) => None,
             (DownloadsSub::Queue, a) => Some(format!("{a} in queue").into()),
             (DownloadsSub::Downloaded, _) => None,
         };
+        let badge = if on_queue && paused && failed > 0 {
+            Some((format!("{failed} failed · Paused").into(), ui::StatusTone::Danger))
+        } else if on_queue && paused {
+            Some(("Paused".into(), ui::StatusTone::Warn))
+        } else if on_queue && failed > 0 {
+            Some((format!("{failed} failed").into(), ui::StatusTone::Danger))
+        } else {
+            None
+        };
         let body: AnyElement = match self.downloads_sub {
-            DownloadsSub::Queue => downloads::get(cx).into_any_element(),
+            DownloadsSub::Queue => dl_ent.into_any_element(),
             DownloadsSub::Downloaded => self.saved.clone().map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element()),
         };
         let tabs = self
@@ -140,12 +137,7 @@ impl Root {
                     .flex_none()
                     .px(u(ui::PAGE_PAD))
                     .pt(u(ui::TOP_PAD))
-                    .child(ui::page_header_bar(
-                        "Downloads",
-                        (on_queue && failed > 0).then(|| (format!("{failed} failed").into(), ui::StatusTone::Danger)),
-                        note,
-                        vec![tabs],
-                    )),
+                    .child(ui::page_header_bar("Downloads", badge, note, vec![tabs])),
             )
             .child(div().flex_1().min_h_0().child(body))
             .into_any_element()
@@ -278,6 +270,14 @@ impl Root {
             || (matches!(self.tab, Tab::Search) && self.global.update(cx, |g, cx| g.close_overlay(cx)))
             || (matches!(self.tab, Tab::Settings) && self.settings.as_ref().is_some_and(|s| s.update(cx, |s, cx| s.close_overlay(cx))))
         {
+            return true;
+        }
+        if !from_escape && self.tab == Tab::Browse && self.browse_in_source {
+            self.browse.update(cx, |b, cx| {
+                let _ = b.close_overlay(cx);
+            });
+            self.browse_in_source = false;
+            cx.notify();
             return true;
         }
         if from_escape && !cfg!(target_os = "macos") && window.is_fullscreen() && !self.checking(cx) {
@@ -551,6 +551,23 @@ impl Root {
             .child(self.sidebar(window, cx))
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
                 if this.locked {
+                    return;
+                }
+                if ev.keystroke.key == "left"
+                    && ev.keystroke.modifiers.alt
+                    && !ev.keystroke.modifiers.control
+                    && !ev.keystroke.modifiers.shift
+                    && !ev.keystroke.modifiers.platform
+                    && this.tab == Tab::Browse
+                    && this.browse_in_source
+                    && !this.any_right_drawer_open(cx)
+                {
+                    this.browse.update(cx, |b, cx| {
+                        let _ = b.close_overlay(cx);
+                    });
+                    this.browse_in_source = false;
+                    cx.stop_propagation();
+                    cx.notify();
                     return;
                 }
                 if ev.keystroke.key != "escape" {

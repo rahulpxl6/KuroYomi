@@ -21,6 +21,7 @@ pub trait Filtered: Sized + 'static {
     fn apply_filters(&mut self, cx: &mut Context<Self>);
     fn reset_filters(&mut self, cx: &mut Context<Self>);
     fn close_filters(&mut self, cx: &mut Context<Self>);
+    fn retry_filters(&mut self, _cx: &mut Context<Self>) {}
 }
 
 pub fn get_mut(filters: &mut [Value], (i, j): Path) -> Option<&mut Value> {
@@ -153,7 +154,6 @@ fn filter_chip_gap(r: &crate::design::ResolvedDesign) -> f32 {
 fn v1_pill_chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, on: bool, solid: bool, check_icon: bool) -> gpui::Stateful<gpui::Div> {
     let r = crate::design::resolved();
     let text = label.into();
-    let tip = text.clone();
     let base = div()
         .id(id)
         .flex_none()
@@ -167,7 +167,10 @@ fn v1_pill_chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, 
         .font_family(crate::fonts::sans())
         .text_size(u(12.5))
         .cursor_pointer()
-        .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into());
+        .when(text.chars().count() > 26, |d| {
+            let tip = text.clone();
+            d.tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into())
+        });
     let base = if on && solid {
         let fill = theme::accent();
         base.bg(rgb(fill))
@@ -195,7 +198,7 @@ fn v1_pill_chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, 
 fn exclude_pill_chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>) -> gpui::Stateful<gpui::Div> {
     let r = crate::design::resolved();
     let text = label.into();
-    let tip = text.clone();
+    let tip: SharedString = format!("Excluded: {text} (click to clear)").into();
     div()
         .id(id)
         .flex_none()
@@ -272,10 +275,20 @@ fn switcher_row<V: Filtered>(
                         .font_weight(FontWeight::MEDIUM)
                 })
                 .when(active && val == 1, |d| {
-                    let fill = theme::accent();
-                    d.bg(rgb(fill))
-                        .text_color(rgb(theme::on(fill)))
+                    if r.drawer_genre_include_solid {
+                        let fill = theme::accent();
+                        d.bg(rgb(fill))
+                            .text_color(rgb(theme::on(fill)))
+                            .font_weight(FontWeight::MEDIUM)
+                    } else {
+                        d.bg(if r.edge_style == crate::design::EdgeStyle::SolidFill {
+                            rgb(theme::wash())
+                        } else {
+                            theme::wash_rgba(theme::accent())
+                        })
+                        .text_color(rgb(theme::accent_text()))
                         .font_weight(FontWeight::MEDIUM)
+                    }
                 })
                 .when(active && val == 2, |d| {
                     d.bg(if r.edge_style == crate::design::EdgeStyle::SolidFill {
@@ -361,7 +374,14 @@ fn control<V: Filtered>(p: Path, f: &Value, inputs: &HashMap<Path, Entity<TextIn
     let options = |f: &Value| f["values"].as_array().cloned().unwrap_or_default();
     match f["type"].as_str().unwrap_or("") {
         "header" => div().pt(u(6.)).child(crate::ui::section_label(name.to_string(), None)).into_any_element(),
-        "separator" => div().h(u(1.)).bg(theme::rim()).into_any_element(),
+        "separator" => div()
+            .h(u(1.))
+            .bg(if crate::design::resolved().edge_style == crate::design::EdgeStyle::SolidFill {
+                gpui::rgba(0x00000000)
+            } else {
+                rgb(theme::rule())
+            })
+            .into_any_element(),
         "text" => div()
             .flex()
             .flex_col()
@@ -396,14 +416,19 @@ fn control<V: Filtered>(p: Path, f: &Value, inputs: &HashMap<Path, Entity<TextIn
                 "select" => (f["state"].as_u64().map(|v| v as usize), false),
                 _ => (f["state"]["index"].as_u64().map(|v| v as usize), f["state"]["ascending"].as_bool().unwrap_or(false)),
             };
+            let mut seen_opts = std::collections::HashSet::new();
             let chips: Vec<_> = values
                 .iter()
                 .enumerate()
-                .map(|(k, v)| {
+                .filter_map(|(k, v)| {
                     let label = v.as_str().unwrap_or("").to_string();
+                    let norm = label.trim().to_ascii_lowercase();
+                    if !norm.is_empty() && !seen_opts.insert(norm) && current != Some(k) {
+                        return None;
+                    }
                     let on = current == Some(k);
                     let label = if kind == "sort" && on { format!("{label} {}", if ascending { "↑" } else { "↓" }) } else { label };
-                    v1_pill_chip(id(p, k), label, on, false, false).on_click(set(k, cx))
+                    Some(v1_pill_chip(id(p, k), label, on, false, false).on_click(set(k, cx)))
                 })
                 .collect();
             let r = crate::design::resolved();
@@ -414,7 +439,26 @@ fn control<V: Filtered>(p: Path, f: &Value, inputs: &HashMap<Path, Entity<TextIn
             let children: Vec<Value> = f["filters"].as_array().cloned().unwrap_or_default();
             // Groups of checkboxes/tristates (genres, tags) read best as one cloud of V1 pills.
             let chips = children.iter().all(|c| matches!(c["type"].as_str(), Some("checkbox" | "tristate")));
-            let items: Vec<_> = children.iter().enumerate().map(|(j, c)| control((p.0, Some(j)), c, inputs, chips, cx)).collect();
+            let mut seen_names = std::collections::HashSet::new();
+            let items: Vec<_> = children
+                .iter()
+                .enumerate()
+                .filter_map(|(j, c)| {
+                    if chips {
+                        let norm = c["name"].as_str().unwrap_or("").trim().to_ascii_lowercase();
+                        let active = match c["type"].as_str() {
+                            Some("checkbox") => c["state"].as_bool().unwrap_or(false),
+                            Some("tristate") => c["state"].as_u64().unwrap_or(0) != 0,
+                            _ => false,
+                        };
+                        let fresh = seen_names.insert(norm.clone());
+                        if !norm.is_empty() && !fresh && !active {
+                            return None;
+                        }
+                    }
+                    Some(control((p.0, Some(j)), c, inputs, chips, cx))
+                })
+                .collect();
             div()
                 .flex()
                 .flex_col()
@@ -531,9 +575,9 @@ pub fn list<V: Filtered>(filters: &[Value], inputs: &HashMap<Path, Entity<TextIn
 }
 
 /// Shared right-edge filters drawer with backdrop, `#19 D` summary bar, focus-scoped Enter apply,
-/// and Reset/Apply footer.
+/// optional top header extra element (e.g. Browse `Hide in library`), error retry state, and Reset/Apply footer.
 #[allow(clippy::too_many_arguments)]
-pub fn drawer<V: Filtered>(
+pub fn drawer_ex<V: Filtered>(
     scrollbar_id: &'static str,
     title: String,
     note: SharedString,
@@ -542,6 +586,8 @@ pub fn drawer<V: Filtered>(
     inputs: &HashMap<Path, Entity<TextInput>>,
     scroll: &gpui::ScrollHandle,
     active_filters: usize,
+    top_extra: Option<AnyElement>,
+    retry_error: Option<&str>,
     cx: &mut Context<V>,
 ) -> AnyElement {
     let e_reset = cx.entity().downgrade();
@@ -550,9 +596,24 @@ pub fn drawer<V: Filtered>(
             let _ = e_reset.update(cx, |this, cx| this.reset_filters(cx));
         })
     }).flatten();
+    let has_summary = summary.is_some();
     let body = list(filters, inputs, cx);
     let fields: Vec<_> = inputs.values().cloned().collect();
     let has_filters = !filters.is_empty();
+    let r_dr = crate::design::resolved();
+    let error_box = retry_error.map(|err| {
+        div()
+            .py(u(20.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(u(10.))
+            .child(div().text_size(u(13.)).text_color(rgb(theme::danger_text())).child(err.to_string()))
+            .child(
+                crate::ui::action_button_compact("filters-retry", "Try again", crate::ui::ButtonTone::Secondary)
+                    .on_click(cx.listener(|this, _, _, cx| this.retry_filters(cx))),
+            )
+    });
     let panel = crate::ui::drawer_shell("filters-panel", 400.)
         .capture_key_down(cx.listener(move |this, ev: &gpui::KeyDownEvent, window, cx| {
             if has_filters
@@ -590,45 +651,59 @@ pub fn drawer<V: Filtered>(
                 )
                 .when(!note.is_empty() && has_filters, |d| d.child(div().text_size(u(12.5)).text_color(rgb(theme::muted())).child(note.clone()))),
         )
+        .when_some(top_extra, |d, el| d.child(div().px(u(24.)).pb(u(12.)).child(el)))
         .when_some(summary, |d, bar| d.child(div().px(u(24.)).pb(u(12.)).child(bar)))
         .child(
             div()
-                .id("filters-scroll")
+                .relative()
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
-                .track_scroll(scroll)
-                .px(u(24.))
-                .pb(u(24.))
-                .child(if !has_filters && !note.is_empty() {
+                .flex()
+                .flex_col()
+                .child(
                     div()
-                        .pt(u(32.))
-                        .flex()
-                        .justify_center()
-                        .text_size(u(13.))
-                        .text_color(rgb(theme::muted()))
-                        .child(note)
-                        .into_any_element()
-                } else {
-                    body
-                }),
+                        .id("filters-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(scroll)
+                        .px(u(24.))
+                        .pb(u(24.))
+                        .child(if let Some(eb) = error_box {
+                            eb.into_any_element()
+                        } else if !has_filters && !note.is_empty() {
+                            div()
+                                .pt(u(32.))
+                                .flex()
+                                .justify_center()
+                                .text_size(u(13.))
+                                .text_color(rgb(theme::muted()))
+                                .child(note)
+                                .into_any_element()
+                        } else {
+                            body
+                        }),
+                )
+                .child(crate::scrollbar(scrollbar_id, scroll.clone())),
         )
-        .child(crate::scrollbar(scrollbar_id, scroll.clone()))
         .when(has_filters, |d| {
             d.child(
                 div()
                     .px(u(24.))
                     .py(u(16.))
-                    .border_t_1()
-                    .border_color(theme::rim())
+                    .when(r_dr.edge_style != crate::design::EdgeStyle::SolidFill, |f| {
+                        f.border_t_1().border_color(rgb(theme::rule()))
+                    })
                     .flex()
                     .flex_wrap()
                     .justify_end()
                     .gap(u(10.))
-                    .child(
-                        crate::ui::action_button_compact("filters-reset", "Reset", crate::ui::ButtonTone::Secondary)
-                            .on_click(cx.listener(|this, _, _, cx| this.reset_filters(cx))),
-                    )
+                    .when(!has_summary, |f| {
+                        f.child(
+                            crate::ui::action_button_compact("filters-reset", "Reset", crate::ui::ButtonTone::Secondary)
+                                .on_click(cx.listener(|this, _, _, cx| this.reset_filters(cx))),
+                        )
+                    })
                     .child(
                         crate::ui::action_button_compact("filters-apply", apply, crate::ui::ButtonTone::Primary)
                             .on_click(cx.listener(|this, _, _, cx| this.apply_filters(cx))),

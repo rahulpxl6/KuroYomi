@@ -255,7 +255,13 @@ fn dl_index_list_on(conn: &Connection) -> rusqlite::Result<Vec<DlIndexRow>> {
     let rows = stmt
         .query_map([], |r| {
             let names_json: String = r.get(6)?;
-            let names: Vec<String> = serde_json::from_str(&names_json).unwrap_or_default();
+            let names: Vec<String> = match serde_json::from_str(&names_json) {
+                Ok(v) => v,
+                Err(e) => {
+                    tracing::warn!(target: "cache_db", "corrupt dl_index names_json: {e}");
+                    Vec::new()
+                }
+            };
             Ok(DlIndexRow {
                 series_dir: r.get(0)?,
                 source_dir: r.get(1)?,

@@ -175,14 +175,22 @@ impl SourcesView {
             }),
             cx.observe(&registry, |_, _, cx| cx.notify()),
             cx.observe(&store, |this, store, cx| {
-                let st = store.read(cx);
-                let lg = st.library_gen();
-                let sig = sources_prefs_sig(st);
+                let (lg, sig, cat_missing) = {
+                    let st = store.read(cx);
+                    let missing = this
+                        .active_source_cat
+                        .as_ref()
+                        .is_some_and(|c| !st.prefs().library_options.source_categories.contains_key(c));
+                    (st.library_gen(), sources_prefs_sig(st), missing)
+                };
                 let mut changed = false;
                 if lg != this.lib_gen_seen {
                     this.lib_gen_seen = lg;
-                    this.lib_counts = Self::compute_lib_counts(st);
-                    let cleared = this.prune_migrate_selection(st);
+                    let cleared = {
+                        let st = store.read(cx);
+                        this.lib_counts = Self::compute_lib_counts(st);
+                        this.prune_migrate_selection(st)
+                    };
                     if cleared {
                         this.migrate_search.update(cx, |t, cx| t.set_text(String::new(), cx));
                     }
@@ -190,6 +198,16 @@ impl SourcesView {
                 }
                 if sig != this.prefs_sig_seen {
                     this.prefs_sig_seen = sig;
+                    if cat_missing {
+                        this.active_source_cat = None;
+                    }
+                    let cleared = {
+                        let st = store.read(cx);
+                        this.prune_migrate_selection(st)
+                    };
+                    if cleared {
+                        this.migrate_search.update(cx, |t, cx| t.set_text(String::new(), cx));
+                    }
                     changed = true;
                 }
                 if changed {
@@ -373,6 +391,20 @@ impl SourcesView {
         counts
     }
 
+    pub fn migrate_subtitle(&self, cx: &gpui::App) -> SharedString {
+        if let Some((ref src_id, ref src_name)) = self.migrate_source {
+            let store = self.store.read(cx);
+            let n = store
+                .by_source(src_id)
+                .into_iter()
+                .filter(|s| s.in_library && store.is_visible(Area::Library, s, false) && !store.hides(Area::Sources, &s.source))
+                .count();
+            format!("Comparing against {src_name} · {n} {}", if n == 1 { "title" } else { "titles" }).into()
+        } else {
+            "Select a source".into()
+        }
+    }
+
     pub fn set_migrate_mode(&mut self, migrate: bool, cx: &mut Context<Self>) {
         if self.migrate_mode != migrate {
             self.migrate_mode = migrate;
@@ -463,7 +495,7 @@ impl SourcesView {
         let lang = crate::registry::lang_label(&s.lang);
         let subtitle = if lib_count > 0 { format!("{lang} · {lib_count} in library") } else { lang };
         let supports_latest = s.supports_latest;
-        let (health, trusted) = {
+        let (health, trusted, testing) = {
             let reg = self.registry.read(cx);
             let st = self.store.read(cx);
             let h = if is_local {
@@ -471,8 +503,10 @@ impl SourcesView {
             } else {
                 reg.source_health(&s.id, &s.pkg)
             };
-            (h, crate::registry::is_source_trusted(reg, st, &s.pkg))
+            let t = !is_local && reg.pkg_is_testing(&s.pkg, Some(&crate::extensions::site_of(&s.name)));
+            (h, crate::registry::is_source_trusted(reg, st, &s.pkg), t)
         };
+        let id_test = s.id.clone();
         let health_tip: SharedString = if is_local {
             "Built-in local library".into()
         } else {
@@ -561,6 +595,22 @@ impl SourcesView {
                             cx.stop_propagation();
                             cx.emit(SelectSource { id: id_latest.clone(), latest: true });
                         })),
+                )
+            })
+            .when(!is_local, |d| {
+                d.child(
+                    if testing {
+                        ui::action_button_compact(SharedString::from(format!("{key}-test")), "Testing…", ui::ButtonTone::Secondary)
+                            .opacity(0.6)
+                            .on_click(|_, _, cx| cx.stop_propagation())
+                    } else {
+                        ui::action_button_compact(SharedString::from(format!("{key}-test")), "Test", ui::ButtonTone::Secondary)
+                            .tooltip(|_, cx| cx.new(|_| crate::Tip("Test source filters, popular, latest, and pages".into())).into())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.registry.update(cx, |r, cx| r.test_source(id_test.clone(), cx));
+                            }))
+                    },
                 )
             })
             .when(!is_local, |d| {
@@ -938,6 +988,16 @@ impl SourcesView {
                                     .pl(u(12.))
                                     .pr(u(16.))
                                     .py(u(8.))
+                                    .when(ordered_langs.is_empty(), |d| {
+                                        d.child(
+                                            div()
+                                                .px(u(8.))
+                                                .py(u(18.))
+                                                .text_size(u(12.5))
+                                                .text_color(rgb(theme::faint()))
+                                                .child(if fq.is_empty() { "No sources available." } else { "No sources match this filter." }),
+                                        )
+                                    })
                                     .children(ordered_langs.drain(..).map(|(label, items)| {
                         let all_on = items.iter().all(|(_, _, _, on)| *on);
                         let count = items.len();
@@ -1030,12 +1090,12 @@ impl SourcesView {
                 .bg(theme::scrim(0x70))
                 .flex()
                 .justify_end()
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| {
                     this.filter_open = false;
                     this.clear_cat_drawer_state();
                     cx.notify();
                 }))
-                .child(drawer)
+                .child(drawer.on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation()))
                 .into_any_element(),
         )
     }
@@ -1071,11 +1131,6 @@ impl SourcesView {
         };
         let total = entries.len();
         if total == 0 && self.migrate_query.is_empty() {
-            // Source no longer has any visible library series; return cleanly to source picker.
-            self.migrate_source = None;
-            self.migrate_selected.clear();
-            self.migrate_last_idx = None;
-            self.migrate_search.update(cx, |t, cx| t.set_text(String::new(), cx));
             return self.render_migrate_sources(src_cols, cx);
         }
         let visible_urls: Arc<[String]> = entries.iter().map(|e| e.url.clone()).collect::<Vec<_>>().into();
@@ -1475,9 +1530,15 @@ impl SourcesView {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .map(|d| match icon {
-                                    Some(image) => d.child(img(image).size_full().object_fit(gpui::ObjectFit::Cover)),
-                                    None => d.text_size(u(14.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(if missing { theme::accent_text() } else { theme::muted() })).child(if missing { "!".into() } else { initial }),
+                                .map(|d| {
+                                    if id == crate::local::SOURCE_ID {
+                                        d.child(gpui::svg().path("icons/icon-folder.svg").size(u(20.)).text_color(rgb(theme::accent_text())))
+                                    } else {
+                                        match icon {
+                                            Some(image) => d.child(img(image).size_full().object_fit(gpui::ObjectFit::Cover)),
+                                            None => d.text_size(u(14.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(if missing { theme::accent_text() } else { theme::muted() })).child(if missing { "!".into() } else { initial }),
+                                        }
+                                    }
                                 }),
                         )
                         .child(
@@ -1618,12 +1679,12 @@ impl Render for SourcesView {
             self.mig_list.remeasure();
         }
         let content_w = crate::content_width(window) / z;
-        let src_cols = if content_w >= 1280. { 3usize } else if content_w >= 860. { 2usize } else { 1usize };
+        let src_cols = if content_w >= 1480. { 3usize } else if content_w >= 1060. { 2usize } else { 1usize };
         let mig_cols = if content_w >= 1120. { 3usize } else if content_w >= 720. { 2usize } else { 1usize };
         if self.migrate_mode {
             return div().relative().size_full().child(self.render_migrate(mig_cols, cx));
         }
-        let (all, pinned_pkgs, nsfw_ids, mixed_ids, recent_ids, incognito, ready, status, source_cats) = {
+        let (all, pinned_pkgs, nsfw_ids, mixed_ids, recent_ids, incognito, sidebar_collapsed_pref, ready, status, source_cats) = {
             let reg = self.registry.read(cx);
             let store = self.store.read(cx);
             let p = store.prefs();
@@ -1634,16 +1695,13 @@ impl Render for SourcesView {
                 p.mixed_sources.clone(),
                 p.library_options.recent_sources.clone(),
                 p.incognito,
+                p.sidebar_collapsed,
                 reg.ready,
                 reg.status.clone(),
                 p.library_options.source_categories.clone(),
             )
         };
-        if let Some(c) = &self.active_source_cat
-            && !source_cats.contains_key(c)
-        {
-            self.active_source_cat = None;
-        }
+        let sidebar_narrow = crate::sidebar::effective_collapsed(window, sidebar_collapsed_pref);
         let active_cat_srcs: Option<&Vec<String>> = self.active_source_cat.as_ref().and_then(|c| source_cats.get(c));
         let q = self.query.clone();
         let filtered_idx: Vec<usize> = all
@@ -1692,20 +1750,28 @@ impl Render for SourcesView {
         };
 
         let mut src_items: Vec<SrcItem> = Vec::new();
-        if !incognito && q.is_empty() {
+        let show_canvas_recent = sidebar_narrow && !incognito && q.is_empty();
+        let recent_set: HashSet<usize> = if show_canvas_recent {
             let recent: Vec<usize> = recent_ids
                 .iter()
                 .filter_map(|id| filtered_idx.iter().copied().find(|&i| &all[i].id == id))
                 .collect();
             push_section(&mut src_items, "Last used".into(), "rec-src", &recent);
-        }
-        let pinned: Vec<usize> = filtered_idx.iter().copied().filter(|&i| pinned_pkgs.contains(&all[i].pkg)).collect();
+            recent.into_iter().collect()
+        } else {
+            HashSet::new()
+        };
+        let pinned: Vec<usize> = filtered_idx
+            .iter()
+            .copied()
+            .filter(|&i| !recent_set.contains(&i) && pinned_pkgs.contains(&all[i].pkg))
+            .collect();
         push_section(&mut src_items, "Pinned".into(), "pin-src", &pinned);
 
         let mut by_lang: BTreeMap<LangGroupKey, (String, Vec<usize>)> = BTreeMap::new();
         for &i in &filtered_idx {
             let s = &all[i];
-            if !pinned_pkgs.contains(&s.pkg) {
+            if !recent_set.contains(&i) && !pinned_pkgs.contains(&s.pkg) {
                 by_lang
                     .entry(crate::registry::lang_sort_key(&s.lang))
                     .or_insert_with(|| (crate::registry::lang_label(&s.lang), Vec::new()))

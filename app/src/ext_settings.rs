@@ -76,9 +76,8 @@ pub struct ExtSettings {
     inflight_writes: usize,
     closing: bool,
     last_enabled_seq: u64,
-    saved_key: Option<(String, u64)>,
+    saved_keys: HashMap<String, u64>,
     saved_seq: u64,
-    _saved_task: Option<gpui::Task<()>>,
     _subs: Vec<Subscription>,
 }
 
@@ -138,9 +137,8 @@ impl ExtSettings {
                 inflight_writes: 0,
                 closing: false,
                 last_enabled_seq: 0,
-                saved_key: None,
+                saved_keys: HashMap::new(),
                 saved_seq: 0,
-                _saved_task: None,
                 _subs: vec![],
             };
             this.load(cx);
@@ -174,9 +172,8 @@ impl ExtSettings {
             inflight_writes: 0,
             closing: false,
             last_enabled_seq: 0,
-            saved_key: None,
+            saved_keys: HashMap::new(),
             saved_seq: 0,
-            _saved_task: None,
             _subs: vec![],
         };
         this.load(cx);
@@ -197,8 +194,7 @@ impl ExtSettings {
         self.write_seq.clear();
         self.last_enabled_seq = 0;
         self._subs.clear();
-        self.saved_key = None;
-        self._saved_task = None;
+        self.saved_keys.clear();
         self.scroll.set_offset(Default::default());
     }
 
@@ -280,8 +276,7 @@ impl ExtSettings {
         self.write_seq.clear();
         self.last_enabled_seq = 0;
         self._subs.clear();
-        self.saved_key = None;
-        self._saved_task = None;
+        self.saved_keys.clear();
         for p in &list {
             if let Some(k) = p["key"].as_str() {
                 self.confirmed_vals.insert(k.to_string(), p["value"].clone());
@@ -380,10 +375,7 @@ impl ExtSettings {
                             }
                             this.last_saved_texts.insert(key.clone(), pt);
                         }
-                        if this.saved_key.as_ref().is_some_and(|(k, _)| k == &key) {
-                            this.saved_key = None;
-                            this._saved_task = None;
-                        }
+                        this.saved_keys.remove(&key);
                         this.status = "The extension didn't accept that value.".into();
                     }
                     Ok(reply) => {
@@ -405,17 +397,18 @@ impl ExtSettings {
                         this.status = "".into();
                         this.saved_seq = this.saved_seq.wrapping_add(1);
                         let seq = this.saved_seq;
-                        this.saved_key = Some((key.clone(), seq));
-                        this._saved_task = Some(cx.spawn(async move |this, cx| {
+                        this.saved_keys.insert(key.clone(), seq);
+                        let key_clear = key.clone();
+                        cx.spawn(async move |this, cx| {
                             cx.background_executor().timer(std::time::Duration::from_millis(2400)).await;
                             let _ = this.update(cx, |this, cx| {
-                                if this.saved_key.as_ref().is_some_and(|(_, s)| *s == seq) {
-                                    this.saved_key = None;
-                                    this._saved_task = None;
+                                if this.saved_keys.get(&key_clear) == Some(&seq) {
+                                    this.saved_keys.remove(&key_clear);
                                     cx.notify();
                                 }
                             });
-                        }));
+                        })
+                        .detach();
                     }
                     Err(e) => {
                         if !latest_for_key {
@@ -439,10 +432,7 @@ impl ExtSettings {
                             }
                             this.last_saved_texts.insert(key.clone(), pt);
                         }
-                        if this.saved_key.as_ref().is_some_and(|(k, _)| k == &key) {
-                            this.saved_key = None;
-                            this._saved_task = None;
-                        }
+                        this.saved_keys.remove(&key);
                         this.status = e.into();
                     }
                 }
@@ -460,7 +450,7 @@ impl ExtSettings {
         let title = format_android_summary(p["title"].as_str().unwrap_or_default(), None);
         let kind = p["type"].as_str().unwrap_or_default();
         let enabled = p["enabled"].as_bool().unwrap_or(true);
-        let is_saved = self.saved_key.as_ref().is_some_and(|(k, _)| k == &key);
+        let is_saved = self.saved_keys.contains_key(&key);
         let strings = |k: &str| p[k].as_array().map(|a| a.iter().map(|v| v.as_str().unwrap_or_default().to_string()).collect::<Vec<_>>()).unwrap_or_default();
         let mut raw_summary = p["summary"].as_str().unwrap_or_default().to_string();
         if kind == "switch" {
@@ -489,22 +479,68 @@ impl ExtSettings {
             "switch" => {
                 let on = p["value"].as_bool().unwrap_or(false);
                 let k = key.clone();
+                ui::toggle_switch(SharedString::from(format!("sw-{key}")), on, None)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set(&k, json!(!on), cx);
+                    }))
+                    .into_any_element()
+            }
+            "seekbar" => {
+                let min_v = p["min"].as_i64().unwrap_or(0);
+                let max_v = p["max"].as_i64().unwrap_or(100).max(min_v);
+                let step = p["increment"].as_i64().unwrap_or(1).max(1);
+                let cur = p["value"].as_i64().unwrap_or(min_v).clamp(min_v, max_v);
+                let frac = if max_v > min_v {
+                    ((cur - min_v) as f32 / (max_v - min_v) as f32).clamp(0., 1.)
+                } else {
+                    0.
+                };
+                let k_dec = key.clone();
+                let k_inc = key.clone();
                 div()
+                    .w_full()
                     .flex()
-                    .gap(u(6.))
-                    .child(ui::action_button_compact(SharedString::from(format!("off-{key}")), "Off", if !on { ui::ButtonTone::AccentText } else { ui::ButtonTone::Secondary }).on_click(cx.listener({
-                        let k = k.clone();
-                        move |this, _, _, cx| {
-                            if on {
-                                this.set(&k, json!(false), cx);
-                            }
-                        }
-                    })))
-                    .child(ui::action_button_compact(SharedString::from(format!("on-{key}")), "On", if on { ui::ButtonTone::AccentText } else { ui::ButtonTone::Secondary }).on_click(cx.listener(move |this, _, _, cx| {
-                        if !on {
-                            this.set(&k, json!(true), cx);
-                        }
-                    })))
+                    .items_center()
+                    .gap(u(8.))
+                    .child(
+                        ui::action_button_compact(SharedString::from(format!("sb-dec-{key}")), "", ui::ButtonTone::Secondary)
+                            .child(ui::minus_icon(10., theme::body()))
+                            .when(cur <= min_v, |b| b.opacity(0.45))
+                            .when(cur > min_v, |b| {
+                                b.on_click(cx.listener(move |this, _, _, cx| {
+                                    this.set(&k_dec, json!((cur - step).max(min_v)), cx);
+                                }))
+                            }),
+                    )
+                    .child(div().flex_1().min_w(u(60.)).child(ui::progress_bar(frac, theme::accent())))
+                    .child(
+                        ui::action_button_compact(SharedString::from(format!("sb-inc-{key}")), "", ui::ButtonTone::Secondary)
+                            .child(ui::plus_icon(10., theme::body()))
+                            .when(cur >= max_v, |b| b.opacity(0.45))
+                            .when(cur < max_v, |b| {
+                                b.on_click(cx.listener(move |this, _, _, cx| {
+                                    this.set(&k_inc, json!((cur + step).min(max_v)), cx);
+                                }))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .min_w(u(40.))
+                            .text_right()
+                            .font_family(crate::fonts::mono())
+                            .text_size(u(12.))
+                            .text_color(rgb(theme::body()))
+                            .child(format!("{cur}")),
+                    )
+                    .into_any_element()
+            }
+            "info" if p["clickable"].as_bool() == Some(true) => {
+                let k = key.clone();
+                ui::action_button_compact(SharedString::from(format!("info-btn-{key}")), "Open", ui::ButtonTone::Secondary)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set(&k, json!(true), cx);
+                    }))
                     .into_any_element()
             }
             "list" | "multi" => {
@@ -578,8 +614,9 @@ impl ExtSettings {
             .flex()
             .flex_col()
             .gap(u(8.))
-            .border_b_1()
-            .border_color(rgb(theme::rule()))
+            .when(crate::design::resolved().edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                d.border_b_1().border_color(rgb(theme::rule()))
+            })
             .when(!enabled, |d| d.opacity(0.5))
             .child(
                 div()
@@ -602,7 +639,58 @@ impl ExtSettings {
 impl Render for ExtSettings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let prefs = self.prefs.clone();
-        let rows: Vec<AnyElement> = prefs.iter().map(|p| self.row(p, cx)).collect();
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let mut last_cat: Option<String> = None;
+        for p in &prefs {
+            let cat = p["category"].as_str().filter(|s| !s.trim().is_empty()).map(str::to_string);
+            if let Some(ref c) = cat
+                && last_cat.as_deref() != Some(c.as_str())
+            {
+                rows.push(
+                    div()
+                        .pt(u(16.))
+                        .pb(u(2.))
+                        .child(ui::section_label(c.clone(), None))
+                        .into_any_element(),
+                );
+                last_cat = Some(c.clone());
+            }
+            rows.push(self.row(p, cx));
+        }
+        let status_tone = if self.status.is_empty() {
+            None
+        } else {
+            Some(crate::settings::classify_note_tone(&self.status))
+        };
+        let pinned_banner = matches!(status_tone, Some(crate::settings::NoteTone::Error | crate::settings::NoteTone::Warn)).then(|| {
+            let is_err = matches!(status_tone, Some(crate::settings::NoteTone::Error));
+            div()
+                .mx(u(24.))
+                .mt(u(10.))
+                .px(u(12.))
+                .py(u(8.))
+                .rounded(u(crate::design::resolved().radii.ctrl))
+                .bg(rgb(if is_err { theme::danger_wash() } else { theme::warning_wash() }))
+                .flex()
+                .items_center()
+                .gap(u(8.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(u(12.5))
+                        .text_color(rgb(if is_err { theme::danger_text() } else { theme::warning() }))
+                        .child(self.status.clone()),
+                )
+                .child(
+                    ui::action_button_compact("ext-settings-err-dismiss", "Dismiss", ui::ButtonTone::Ghost)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.status = "".into();
+                            cx.notify();
+                        })),
+                )
+        });
+        let inline_info = matches!(status_tone, Some(crate::settings::NoteTone::Info));
         let name = self
             .source()
             .map(|s| if self.shared { site_of(&s.name) } else { s.name.clone() })
@@ -657,6 +745,9 @@ impl Render for ExtSettings {
                     .px(u(24.))
                     .pt(u(24.))
                     .pb(u(12.))
+                    .when(crate::design::resolved().edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                        d.border_b_1().border_color(rgb(theme::rule()))
+                    })
                     .flex()
                     .items_center()
                     .gap(u(8.))
@@ -664,30 +755,35 @@ impl Render for ExtSettings {
                     .child(ui::action_button_compact("ext-settings-close", "Close", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.close_with_flush(cx)))),
             )
             .when(!self.note.is_empty(), |d| {
-                d.child(div().px(u(24.)).pb(u(12.)).text_size(u(12.5)).text_color(rgb(theme::muted())).child(self.note.clone()))
+                d.child(div().px(u(24.)).pt(u(10.)).pb(u(6.)).text_size(u(12.5)).text_color(rgb(theme::muted())).child(self.note.clone()))
             })
+            .children(pinned_banner)
             .child(
                 div()
-                    .id("ext-settings-scroll")
-                    .track_scroll(&self.scroll)
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .px(u(24.))
-                    .pb(u(24.))
-                    .children(languages)
-                    .children(in_browse)
-                    .when(!self.status.is_empty(), |d| {
-                        let color = match crate::settings::classify_note_tone(&self.status) {
-                            crate::settings::NoteTone::Error => theme::danger_text(),
-                            crate::settings::NoteTone::Warn => theme::warning(),
-                            crate::settings::NoteTone::Info => theme::muted(),
-                        };
-                        d.child(div().py(u(10.)).text_size(u(13.)).text_color(rgb(color)).child(self.status.clone()))
-                    })
-                    .children(rows),
-            )
-            .child(crate::scrollbar("ext-settings-scroll", self.scroll.clone()));
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .id("ext-settings-scroll")
+                            .track_scroll(&self.scroll)
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .px(u(24.))
+                            .pt(u(8.))
+                            .pb(u(24.))
+                            .children(languages)
+                            .children(in_browse)
+                            .when(inline_info, |d| {
+                                d.child(div().py(u(10.)).text_size(u(13.)).text_color(rgb(theme::muted())).child(self.status.clone()))
+                            })
+                            .children(rows),
+                    )
+                    .child(crate::scrollbar("ext-settings-scroll", self.scroll.clone())),
+            );
         div()
             .id("ext-settings-backdrop")
             .absolute()

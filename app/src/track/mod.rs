@@ -280,7 +280,10 @@ pub fn format_score_badge(tracker: i64, format: &str, stored: f32) -> String {
                 _ => format!("Score {:.1}", stored),
             }
         }
-        ScoreScale::Range { max, .. } => format!("Score {}/{}", scale.format_range(stored), *max as i64),
+        ScoreScale::Range { max, factor, .. } => {
+            let clamped = stored.clamp(0., *max * *factor);
+            format!("Score {}/{}", scale.format_range(clamped), *max as i64)
+        }
     }
 }
 
@@ -692,6 +695,7 @@ pub fn search_url(tracker: i64, title: &str) -> String {
         HIKKA => "https://hikka.io/manga?search=",
         MANGABAKA => "https://mangabaka.org/search?q=",
         COMICK => "https://comick.dev/search?q=",
+        KOMGA | KAVITA | SUWAYOMI => return String::new(),
         _ => "https://www.mangaupdates.com/site/search/result?search=",
     };
     // MyAnimeList refuses queries over 64 characters
@@ -710,6 +714,7 @@ pub fn icons(tracker: i64) -> (&'static str, &'static str) {
         HIKKA => ("icons/tracker-hikka.svg", "icons/tracker-hikka-color.svg"),
         MANGABAKA => ("icons/tracker-mangabaka.svg", "icons/tracker-mangabaka-color.svg"),
         COMICK => ("icons/tracker-comick.svg", "icons/tracker-comick-color.svg"),
+        KOMGA | KAVITA | SUWAYOMI => ("icons/archive.svg", "icons/archive.svg"),
         _ => ("icons/tracker-mangaupdates.svg", "icons/tracker-mangaupdates-color.svg"),
     }
 }
@@ -1897,8 +1902,8 @@ mod tests {
         assert_eq!(t.total, 100, "zero chapters must not clobber existing total");
         assert_eq!(t.library_id, 99);
         assert_eq!(t.status, COMPLETED);
-        assert_eq!(t.started, ms_of("2024-03-10"));
-        assert_eq!(t.finished, ms_of("2025-05-01"));
+        assert_eq!(t.started, 0, "Shikimori createdAt must not populate started");
+        assert_eq!(t.finished, 0, "Shikimori updatedAt must not populate finished");
         assert_eq!(ex, TrackExtra { rereads: Some(2), notes: Some("Classic".into()) });
     }
 
@@ -2128,6 +2133,7 @@ mod tests {
         assert_eq!(parse_chapter("abc"), None);
 
         assert_eq!(format_score_badge(ANILIST, "POINT_10_DECIMAL", 85.), "Score 8.5/10");
+        assert_eq!(format_score_badge(ANILIST, "POINT_10_DECIMAL", 120.), "Score 10.0/10");
         assert_eq!(format_score_badge(MAL, "", 8.), "Score 8/10");
         assert_eq!(format_score_badge(ANILIST, "POINT_5", 80.), "Score 4/5");
         assert_eq!(format_score_badge(MAL, "", 0.), "Unrated");

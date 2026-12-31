@@ -73,7 +73,9 @@ impl Settings {
                         .filter(|s| if id == crate::store::NO_CATEGORY { s.categories.is_empty() } else { s.categories.contains(&id) })
                         .count();
                     let store = self.store.clone();
+                    let tip: SharedString = format!("{name} ({count} series)").into();
                     ui::filter_chip_compact(SharedString::from(format!("auto-cat-{id}")), format!("{name} · {count}"), on)
+                        .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into())
                         .on_click(move |_, _, cx| store.update(cx, |s, cx| s.edit_prefs(cx, |p| crate::store::flip(&mut p.auto_categories, id))))
                 });
             div()

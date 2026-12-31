@@ -214,6 +214,8 @@ pub(super) fn settings_inner(d: &Data, encrypt: bool, preserved: Option<&HashMap
             ("download_page_concurrency", int(p.download_page_concurrency as i64)),
             ("download_skip_queue_retry", flag(p.download_skip_queue_retry)),
             ("download_group_by_source", flag(p.download_group_by_source)),
+            ("saved_sort", text(&p.saved_sort)),
+            ("saved_list_view", flag(p.saved_list_view)),
             ("download_sources_limit", int(p.download_sources_limit as i64)),
             ("download_delay_ms", int(p.download_delay_ms as i64)),
             ("auto_delete_on_remove", flag(p.auto_delete_on_remove)),
@@ -536,6 +538,8 @@ pub(super) fn apply_settings(
     p.download_page_concurrency = num("download_page_concurrency", p.download_page_concurrency as i64).clamp(0, 3) as u32;
     p.download_skip_queue_retry = on("download_skip_queue_retry", p.download_skip_queue_retry);
     p.download_group_by_source = on("download_group_by_source", p.download_group_by_source);
+    p.saved_sort = txt("saved_sort", &p.saved_sort);
+    p.saved_list_view = on("saved_list_view", p.saved_list_view);
     p.download_sources_limit = num("download_sources_limit", p.download_sources_limit as i64).clamp(0, 10) as u32;
     p.download_delay_ms = num("download_delay_ms", p.download_delay_ms as i64).clamp(0, 5000) as u32;
     p.auto_delete_on_remove = on("auto_delete_on_remove", p.auto_delete_on_remove);

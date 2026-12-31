@@ -830,11 +830,18 @@ impl Library {
                 })
         };
         let source_name = s.source_name.clone();
-        let ch_installed = {
+        let ch_src_info = {
             let reg = self.registry.read(cx);
             let base = reg.source_or_saved(&s.source, &s.source_name);
-            reg.source_for_chapter(&base, ch).installed
+            reg.source_for_chapter(&base, ch)
         };
+        let ch_installed = ch_src_info.installed;
+        let dl_state = (!saved)
+            .then(|| {
+                let ch_url = ch["url"].as_str().unwrap_or_default();
+                crate::downloads::get(cx).read(cx).state(&ch_src_info.id, ch_url).cloned()
+            })
+            .flatten();
         let rail = if read {
             crate::ui::RowRail::None
         } else if saved {
@@ -844,6 +851,20 @@ impl Library {
         };
         let dl_or_saved = if saved {
             crate::ui::status_pill("Saved", crate::ui::StatusTone::Ok).into_any_element()
+        } else if let Some(crate::downloads::State::Running(d, n)) = dl_state {
+            let pct = ((d as f32 / n.max(1) as f32) * 100.).round() as usize;
+            crate::ui::status_pill(format!("{pct}%"), crate::ui::StatusTone::Accent).into_any_element()
+        } else if matches!(dl_state, Some(crate::downloads::State::Queued)) {
+            crate::ui::status_pill("Queued", crate::ui::StatusTone::Neutral).into_any_element()
+        } else if matches!(dl_state, Some(crate::downloads::State::Failed(_))) {
+            let retry_sid = ch_src_info.id.clone();
+            let retry_url = ch["url"].as_str().unwrap_or_default().to_string();
+            crate::ui::action_button_compact(SharedString::from(format!("upd-retry-{u_ix}")), "Retry", crate::ui::ButtonTone::Danger)
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.stop_propagation();
+                    crate::downloads::get(cx).update(cx, |d, cx| d.retry_key(&retry_sid, &retry_url, cx));
+                }))
+                .into_any_element()
         } else if ch_installed {
             crate::ui::action_button_compact(SharedString::from(format!("upd-dl-{u_ix}")), "DL", crate::ui::ButtonTone::Secondary)
                 .on_click(cx.listener(move |this, _, _, cx| {

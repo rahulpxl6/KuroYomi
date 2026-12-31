@@ -588,22 +588,32 @@ impl MangaView {
         cx.notify();
     }
 
+    pub(super) fn close_tracking(&mut self, cx: &mut Context<Self>) {
+        if let Some(view) = self.tracking.take() {
+            view.update(cx, |t, cx| t.commit_all_inputs(cx));
+        }
+        self.tracking_sub = None;
+        let (src, url) = (self.source.id.clone(), self.url().to_string());
+        self.store.update(cx, |s, cx| {
+            s.sync_tracks_from_remote(&src, &url, cx);
+            let synced = s.sync_tracks_to_local(&src, &url, cx);
+            if synced > 0 {
+                cx.notify();
+            }
+        });
+        self.changed(cx);
+    }
+
     pub(super) fn open_tracking(&mut self, cx: &mut Context<Self>) {
         let key = (self.source.id.clone(), self.url().to_string());
         let (store, cache, title) = (self.store.clone(), self.cache.clone(), self.display_title(cx));
         let view = cx.new(|cx| crate::tracking::Tracking::new(store, cache, key, title, cx));
-        self.tracking_sub = Some(cx.subscribe(&view, |this, _, _: &crate::tracking::Close, cx| {
-            this.tracking = None;
-            this.tracking_sub = None;
-            let (src, url) = (this.source.id.clone(), this.url().to_string());
-            this.store.update(cx, |s, cx| {
-                s.sync_tracks_from_remote(&src, &url, cx);
-                let synced = s.sync_tracks_to_local(&src, &url, cx);
-                if synced > 0 {
-                    cx.notify();
-                }
-            });
-            this.changed(cx);
+        self.tracking_sub = Some(cx.subscribe(&view, |this, _, ev: &crate::tracking::TrackingEvent, cx| match ev {
+            crate::tracking::TrackingEvent::Close => this.close_tracking(cx),
+            crate::tracking::TrackingEvent::OpenSettings => {
+                this.close_tracking(cx);
+                cx.emit(MangaEvent::OpenTrackingSettings);
+            }
         }));
         self.tracking = Some(view);
         cx.notify();
@@ -640,8 +650,8 @@ impl MangaView {
             cx.notify();
             return true;
         }
-        if self.tracking.take().is_some() {
-            cx.notify();
+        if self.tracking.is_some() {
+            self.close_tracking(cx);
             return true;
         }
         if self.hero_more_open {

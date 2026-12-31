@@ -4,13 +4,78 @@
 use super::*;
 use crate::track::{PushOpts, TrackErrKind};
 
+fn is_unauth_error(msg: &str) -> bool {
+    let low = msg.to_ascii_lowercase();
+    low.contains("http 401")
+        || low.contains("401 unauthor")
+        || low.contains("unauthor")
+        || low.contains("expired")
+        || low.contains("invalid token")
+}
+
 impl Store {
     pub fn login(&self, tracker: i64) -> Option<&crate::track::Login> {
         self.data.trackers.get(&tracker)
     }
 
-    pub fn pending_track_count(&self) -> usize {
-        self.pending_tracks.len()
+    pub fn has_unauthorized_track(&self, tracker: i64) -> bool {
+        self.pending_tracks
+            .iter()
+            .any(|m| m.tracker == tracker && is_unauth_error(&m.last_error))
+    }
+
+    /// Per-tracker summary of queued offline mutations: `(tracker_id, count, is_unauth, last_error)`.
+    pub fn pending_track_summary(&self) -> Vec<(i64, usize, bool, String)> {
+        let mut out: Vec<(i64, usize, bool, String)> = Vec::new();
+        for m in &self.pending_tracks {
+            let unauth = is_unauth_error(&m.last_error);
+            if let Some(entry) = out.iter_mut().find(|(t, _, _, _)| *t == m.tracker) {
+                entry.1 += 1;
+                entry.2 |= unauth;
+                if entry.3.is_empty() && !m.last_error.is_empty() {
+                    entry.3 = m.last_error.clone();
+                }
+            } else {
+                out.push((m.tracker, 1, unauth, m.last_error.clone()));
+            }
+        }
+        out
+    }
+
+    pub fn retry_pending_tracker(&mut self, tracker: i64, cx: &mut Context<Self>) {
+        let mut touched = false;
+        for m in &mut self.pending_tracks {
+            if m.tracker == tracker {
+                m.next_attempt_at = 0;
+                touched = true;
+            }
+        }
+        if touched {
+            self.db.reset_pending_track_backoff(tracker);
+            self.flush_track_queue(cx);
+            cx.notify();
+        }
+    }
+
+    pub fn discard_pending_tracker(&mut self, tracker: i64, cx: &mut Context<Self>) {
+        let removed: Vec<(i64, i64, i64)> = self
+            .pending_tracks
+            .iter()
+            .filter(|m| m.tracker == tracker)
+            .map(|m| (m.tracker, m.media_id, m.updated_at))
+            .collect();
+        if removed.is_empty() {
+            return;
+        }
+        self.pending_tracks.retain(|m| m.tracker != tracker);
+        for (t, mid, seq) in removed {
+            let entry = self.last_ok_track_seq.entry((t, mid)).or_insert(0);
+            if seq > *entry {
+                *entry = seq;
+            }
+            self.db.remove_pending_track(t, mid, seq);
+        }
+        cx.notify();
     }
 
     pub fn has_pending_track(&self, tracker: i64, media_id: i64) -> bool {
@@ -431,7 +496,13 @@ impl Store {
                             .collect();
                         handles
                             .into_iter()
-                            .filter_map(|h| h.join().ok())
+                            .filter_map(|h| match h.join() {
+                                Ok(v) => Some(v),
+                                Err(_) => {
+                                    tracing::warn!(target: "track", "tracker sync worker panicked");
+                                    None
+                                }
+                            })
                             .collect::<Vec<_>>()
                     })
                 })

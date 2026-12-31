@@ -23,11 +23,60 @@ const PAD: f32 = crate::ui::PAGE_PAD;
 const GAP: f32 = 24.;
 const RESCAN_DEBOUNCE: Duration = Duration::from_millis(180);
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum SortBy {
     Title,
     Chapters,
     Size,
+}
+
+impl SortBy {
+    fn from_pref(s: &str) -> Self {
+        match s {
+            "chapters" => Self::Chapters,
+            "size" => Self::Size,
+            _ => Self::Title,
+        }
+    }
+
+    fn as_pref(self) -> &'static str {
+        match self {
+            Self::Title => "",
+            Self::Chapters => "chapters",
+            Self::Size => "size",
+        }
+    }
+
+    fn index(self) -> usize {
+        match self {
+            Self::Title => 0,
+            Self::Chapters => 1,
+            Self::Size => 2,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OfflineFilter {
+    All,
+    Cbz,
+    Folder,
+    Local,
+    Unread,
+}
+
+impl OfflineFilter {
+    const ALL: [Self; 5] = [Self::All, Self::Cbz, Self::Folder, Self::Local, Self::Unread];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Cbz => "CBZ",
+            Self::Folder => "Folder",
+            Self::Local => "Local",
+            Self::Unread => "Unread",
+        }
+    }
 }
 
 struct Row {
@@ -37,6 +86,7 @@ struct Row {
     folder: Folder,
     bytes: u64,
     has_archive: bool,
+    is_encrypted: bool,
 }
 
 pub struct Saved {
@@ -49,6 +99,12 @@ pub struct Saved {
     query: String,
     sort: SortBy,
     sort_switch: Segmented,
+    filter: OfflineFilter,
+    list_view: bool,
+    select_mode: bool,
+    selected: HashSet<String>,
+    focused_idx: Option<usize>,
+    focus: gpui::FocusHandle,
     rows: Vec<Row>,
     shown: Vec<usize>,
     scanned: bool,
@@ -58,6 +114,8 @@ pub struct Saved {
     confirm_task: Option<gpui::Task<()>>,
     confirm_read: Option<std::time::Instant>,
     confirm_read_task: Option<gpui::Task<()>>,
+    confirm_sel: Option<std::time::Instant>,
+    confirm_sel_task: Option<gpui::Task<()>>,
     notice: Option<String>,
     store_gen_seen: (u64, u64, u64),
     dl_gen_seen: u64,
@@ -107,9 +165,15 @@ impl Saved {
                 }
             }),
         ];
-        let (store_gen_seen, dl_gen_seen) = {
+        let (store_gen_seen, dl_gen_seen, sort, list_view) = {
             let s = store.read(cx);
-            ((s.library_gen(), s.overrides_gen(), s.progress_gen()), s.downloads_gen())
+            let p = s.prefs();
+            (
+                (s.library_gen(), s.overrides_gen(), s.progress_gen()),
+                s.downloads_gen(),
+                SortBy::from_pref(&p.saved_sort),
+                p.saved_list_view,
+            )
         };
         let mut this = Saved {
             grid: UniformListScrollHandle::new(),
@@ -119,8 +183,14 @@ impl Saved {
             covers: Covers::default(),
             search,
             query: String::new(),
-            sort: SortBy::Title,
-            sort_switch: Segmented::new(&["Title", "Chapters", "Size"], 0),
+            sort,
+            sort_switch: Segmented::new(&["Title", "Chapters", "Size"], sort.index()),
+            filter: OfflineFilter::All,
+            list_view,
+            select_mode: false,
+            selected: HashSet::new(),
+            focused_idx: None,
+            focus: cx.focus_handle(),
             rows: vec![],
             shown: vec![],
             scanned: false,
@@ -130,6 +200,8 @@ impl Saved {
             confirm_task: None,
             confirm_read: None,
             confirm_read_task: None,
+            confirm_sel: None,
+            confirm_sel_task: None,
             notice: None,
             store_gen_seen,
             dl_gen_seen,
@@ -146,6 +218,8 @@ impl Saved {
         self.confirm_task = None;
         self.confirm_read = None;
         self.confirm_read_task = None;
+        self.confirm_sel = None;
+        self.confirm_sel_task = None;
     }
 
     /// Debounces rapid download completions/deletes into a single `cache.db` index refresh.
@@ -169,18 +243,18 @@ impl Saved {
         let gen_id = self.rescan_gen;
         let local_dir = self.store.read(cx).local_dir();
         cx.spawn(async move |this, cx| {
-            let (found, local_found, needs_reconcile) = cx
+            let (found, local_res, needs_reconcile) = cx
                 .background_executor()
                 .spawn(async move {
                     let (items, reconcile) = crate::downloads::scan_cached();
-                    let mapped: Vec<(String, u64, bool, crate::downloads::Found)> = items
+                    let mapped: Vec<(String, u64, bool, bool, crate::downloads::Found)> = items
                         .into_iter()
                         .map(|f| {
-                            let has_arc = folder_has_archive(&f.dir);
-                            (local_key(&f.dir), f.bytes, has_arc, f)
+                            let (has_arc, enc) = folder_archive_flags(&f.dir);
+                            (local_key(&f.dir), f.bytes, has_arc, enc, f)
                         })
                         .collect();
-                    let locals = scan_local_series(&local_dir);
+                    let locals = scan_local_series_checked(&local_dir);
                     (mapped, locals, reconcile)
                 })
                 .await;
@@ -190,9 +264,18 @@ impl Saved {
                 }
                 let mut rows: Vec<Row> = found
                     .into_iter()
-                    .map(|(key, bytes, has_arc, f)| this.resolve(f, key, bytes, has_arc, cx))
+                    .map(|(key, bytes, has_arc, enc, f)| this.resolve(f, key, bytes, has_arc, enc, cx))
                     .collect();
-                rows.extend(local_found.into_iter().filter_map(|lf| this.resolve_local(lf, cx)));
+                match local_res {
+                    Ok(local_found) => rows.extend(local_found.into_iter().filter_map(|lf| this.resolve_local(lf, cx))),
+                    Err(e) => {
+                        if this.notice.is_none() {
+                            this.notice = Some(e);
+                        }
+                    }
+                }
+                let valid_keys: HashSet<String> = rows.iter().map(|r| r.folder.key.clone()).collect();
+                this.selected.retain(|k| valid_keys.contains(k));
                 this.rows = rows;
                 this.scanned = true;
                 cx.notify();
@@ -207,17 +290,17 @@ impl Saved {
     fn reconcile_disk(&mut self, gen_id: u64, cx: &mut Context<Self>) {
         let local_dir = self.store.read(cx).local_dir();
         cx.spawn(async move |this, cx| {
-            let (mapped, local_found) = cx
+            let (mapped, local_res) = cx
                 .background_executor()
                 .spawn(async move {
                     let mapped = crate::downloads::refresh_index_all()
                         .into_iter()
                         .map(|f| {
-                            let has_arc = folder_has_archive(&f.dir);
-                            (local_key(&f.dir), f.bytes, has_arc, f)
+                            let (has_arc, enc) = folder_archive_flags(&f.dir);
+                            (local_key(&f.dir), f.bytes, has_arc, enc, f)
                         })
                         .collect::<Vec<_>>();
-                    let locals = scan_local_series(&local_dir);
+                    let locals = scan_local_series_checked(&local_dir);
                     (mapped, locals)
                 })
                 .await;
@@ -227,9 +310,18 @@ impl Saved {
                 }
                 let mut rows: Vec<Row> = mapped
                     .into_iter()
-                    .map(|(key, bytes, has_arc, f)| this.resolve(f, key, bytes, has_arc, cx))
+                    .map(|(key, bytes, has_arc, enc, f)| this.resolve(f, key, bytes, has_arc, enc, cx))
                     .collect();
-                rows.extend(local_found.into_iter().filter_map(|lf| this.resolve_local(lf, cx)));
+                match local_res {
+                    Ok(local_found) => rows.extend(local_found.into_iter().filter_map(|lf| this.resolve_local(lf, cx))),
+                    Err(e) => {
+                        if this.notice.is_none() {
+                            this.notice = Some(e);
+                        }
+                    }
+                }
+                let valid_keys: HashSet<String> = rows.iter().map(|r| r.folder.key.clone()).collect();
+                this.selected.retain(|k| valid_keys.contains(k));
                 this.rows = rows;
                 cx.notify();
             });
@@ -255,10 +347,24 @@ impl Saved {
             || row.source.name.to_lowercase().contains(q)
     }
 
+    fn row_matches_filter(store: &Store, row: &Row, filter: OfflineFilter) -> bool {
+        let s_url = row.manga["url"].as_str().unwrap_or_default();
+        match filter {
+            OfflineFilter::All => true,
+            OfflineFilter::Cbz => row.has_archive,
+            OfflineFilter::Folder => !row.has_archive,
+            OfflineFilter::Local => row.source.id == crate::local::SOURCE_ID,
+            OfflineFilter::Unread => store.get(&row.source.id, s_url).map_or(!row.chapters.is_empty(), |s| {
+                s.read_flags(&row.chapters).iter().any(|r| !*r)
+            }),
+        }
+    }
+
     fn delete_read(&mut self, cx: &mut Context<Self>) {
         self.clear_confirm();
         let dl = crate::downloads::get(cx).read(cx);
         let q = self.query.clone();
+        let filter = self.filter;
         let (to_del, skipped_active): (Vec<(std::path::PathBuf, Value)>, usize) = {
             let store = self.store.read(cx);
             let reg = self.registry.read(cx);
@@ -266,7 +372,10 @@ impl Saved {
             let mut skipped = 0usize;
             for row in &self.rows {
                 let s_url = row.manga["url"].as_str().unwrap_or_default();
-                if !Self::row_visible(store, &row.source.id, s_url) || !Self::row_matches_query(store, row, &q) {
+                if !Self::row_visible(store, &row.source.id, s_url)
+                    || !Self::row_matches_query(store, row, &q)
+                    || !Self::row_matches_filter(store, row, filter)
+                {
                     continue;
                 }
                 let Some(s) = store.get(&row.source.id, s_url) else { continue };
@@ -370,32 +479,51 @@ impl Saved {
         .detach();
     }
 
+    fn delete_selected(&mut self, cx: &mut Context<Self>) {
+        self.clear_confirm();
+        let chosen = std::mem::take(&mut self.selected);
+        self.select_mode = false;
+        self.delete_dirs_matching(cx, |r| chosen.contains(&r.folder.key));
+    }
+
     fn delete_all(&mut self, cx: &mut Context<Self>) {
-        let dl = crate::downloads::get(cx).read(cx);
+        self.clear_confirm();
         let q = self.query.clone();
-        let (dirs, skipped_active, skipped_local): (Vec<std::path::PathBuf>, usize, usize) = {
+        let filter = self.filter;
+        let matched: HashSet<String> = {
             let store = self.store.read(cx);
-            let mut dirs = Vec::new();
-            let mut skipped = 0usize;
-            let mut skipped_local = 0usize;
-            for r in &self.rows {
-                let s_url = r.manga["url"].as_str().unwrap_or_default();
-                if !Self::row_visible(store, &r.source.id, s_url) || !Self::row_matches_query(store, r, &q) {
-                    continue;
-                }
-                if r.source.id == crate::local::SOURCE_ID {
-                    skipped_local += 1;
-                    continue;
-                }
-                let raw_title = r.manga["title"].as_str().unwrap_or_default();
-                if dl.touches_series(&r.source.id, raw_title) {
-                    skipped += 1;
-                    continue;
-                }
-                dirs.push(r.folder.dir.clone());
-            }
-            (dirs, skipped, skipped_local)
+            self.rows
+                .iter()
+                .filter(|r| {
+                    let s_url = r.manga["url"].as_str().unwrap_or_default();
+                    Self::row_visible(store, &r.source.id, s_url)
+                        && Self::row_matches_query(store, r, &q)
+                        && Self::row_matches_filter(store, r, filter)
+                })
+                .map(|r| r.folder.key.clone())
+                .collect()
         };
+        self.delete_dirs_matching(cx, |r| matched.contains(&r.folder.key));
+    }
+
+    fn delete_dirs_matching(&mut self, cx: &mut Context<Self>, pred: impl Fn(&Row) -> bool) {
+        let dl = crate::downloads::get(cx).read(cx);
+        let (mut dirs, mut skipped_active, mut skipped_local) = (Vec::new(), 0usize, 0usize);
+        for r in &self.rows {
+            if !pred(r) {
+                continue;
+            }
+            if r.source.id == crate::local::SOURCE_ID {
+                skipped_local += 1;
+                continue;
+            }
+            let raw_title = r.manga["title"].as_str().unwrap_or_default();
+            if dl.touches_series(&r.source.id, raw_title) {
+                skipped_active += 1;
+                continue;
+            }
+            dirs.push(r.folder.dir.clone());
+        }
         let mut parts: Vec<String> = Vec::new();
         if skipped_active > 0 {
             parts.push(if skipped_active == 1 {
@@ -411,28 +539,44 @@ impl Saved {
                 format!("{skipped_local} local library series (kept in local/)")
             });
         }
-        self.notice = (!parts.is_empty()).then(|| format!("Skipped {}.", parts.join(" and ")));
         if dirs.is_empty() {
+            self.notice = (!parts.is_empty()).then(|| format!("Skipped {}.", parts.join(" and ")));
             cx.notify();
             return;
         }
+        let skip_note = (!parts.is_empty()).then(|| format!(" Skipped {}.", parts.join(" and ")));
         cx.spawn(async move |this, cx| {
             let (tx, rx) = futures::channel::oneshot::channel();
             crate::store::spawn_bg("dl-delete-all", move || {
+                let mut ok = 0usize;
+                let mut failed = 0usize;
                 for dir in dirs {
                     crate::downloads::release_archives_in_dir(&dir);
                     let lp = crate::fs_util::long_path(&dir);
-                    if std::fs::remove_dir_all(&lp).is_ok() {
-                        let _ = crate::cache_db::dl_index_remove(&crate::downloads::index_key(&dir));
-                        if let Some(parent) = lp.parent() {
-                            let _ = std::fs::remove_dir(parent);
+                    match std::fs::remove_dir_all(&lp) {
+                        Ok(()) => {
+                            ok += 1;
+                            let _ = crate::cache_db::dl_index_remove(&crate::downloads::index_key(&dir));
+                            if let Some(parent) = lp.parent() {
+                                let _ = std::fs::remove_dir(parent);
+                            }
+                        }
+                        Err(e) => {
+                            failed += 1;
+                            tracing::warn!(target: "saved", "remove_dir_all {}: {e}", dir.display());
                         }
                     }
                 }
-                let _ = tx.send(());
+                let _ = tx.send((ok, failed));
             });
-            let _ = rx.await;
+            let (ok, failed) = rx.await.unwrap_or((0, 1));
             let _ = this.update(cx, |this, cx| {
+                let base = if failed > 0 {
+                    format!("Deleted {ok} series; {failed} failed (files may be in use).")
+                } else {
+                    format!("Deleted {ok} series.")
+                };
+                this.notice = Some(format!("{base}{}", skip_note.unwrap_or_default()));
                 crate::downloads::bump_disk_gen();
                 this.rescan(cx);
             });
@@ -454,11 +598,12 @@ impl Saved {
             folder,
             bytes: found.bytes,
             has_archive: found.has_archive,
+            is_encrypted: found.is_encrypted,
         })
     }
 
     /// Pairs a folder on disk with its source and series details using sidecar `source_id`, registry lookup, or exact base-name matching.
-    fn resolve(&self, found: crate::downloads::Found, local_key: String, bytes: u64, has_archive: bool, cx: &Context<Self>) -> Row {
+    fn resolve(&self, found: crate::downloads::Found, local_key: String, bytes: u64, has_archive: bool, is_encrypted: bool, cx: &Context<Self>) -> Row {
         let registry = self.registry.read(cx);
         let store = self.store.read(cx);
         let title = found.title.as_str();
@@ -525,10 +670,10 @@ impl Saved {
         }));
         newest_first(&mut chapters, &listed);
         let folder = Folder { chapter: earliest_chapter(&chapters), dir: found.dir, key: local_key };
-        Row { source, manga, chapters, folder, bytes, has_archive }
+        Row { source, manga, chapters, folder, bytes, has_archive, is_encrypted }
     }
 
-    fn card(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn card(&mut self, i: usize, focused: bool, cx: &mut Context<Self>) -> AnyElement {
         let row = &self.rows[i];
         let s_url = row.manga["url"].as_str().unwrap_or_default().to_string();
         let raw_title = row.manga["title"].as_str().unwrap_or_default();
@@ -554,13 +699,21 @@ impl Saved {
         let size = format_bytes(row.bytes);
         let meta_left = format!("{count} {} · {size}", if count == 1 { "ch" } else { "chs" });
         let source_name = row.source.name.clone();
-        let badge_tag = if row.has_archive {
-            Some("CBZ")
-        } else if row.source.id == crate::local::SOURCE_ID {
-            Some("LOCAL")
-        } else {
-            None
-        };
+        let is_local = row.source.id == crate::local::SOURCE_ID;
+        let has_arc = row.has_archive;
+        let is_enc = row.is_encrypted;
+        let is_selected = self.selected.contains(&row.folder.key);
+        let select_mode = self.select_mode;
+        let mut badge_tags: Vec<(&'static str, u32)> = Vec::new();
+        if is_local {
+            badge_tags.push(("LOCAL", theme::accent_text()));
+        }
+        if has_arc {
+            badge_tags.push(("CBZ", theme::accent_text()));
+        }
+        if is_enc {
+            badge_tags.push(("ENCRYPTED", theme::warning()));
+        }
         let field: fn(&mut Saved) -> &mut Covers = |s| &mut s.covers;
         let image = if let Some(path) = custom_cover {
             let key = format!("ovcover:{ov_gen}:{}", path.display());
@@ -618,23 +771,31 @@ impl Saved {
                         .child(lbl),
                 )
             })
-            .when_some(badge_tag, |d, tag| {
+            .when(!badge_tags.is_empty(), |d| {
+                let tags = badge_tags.clone();
                 d.child(
                     div()
                         .absolute()
                         .top(u(8.))
                         .right(u(8.))
-                        .px(u(5.))
-                        .py(u(2.))
-                        .rounded(u(r.status_badge_radius))
-                        .bg(theme::with_alpha(theme::surface(), 0xE6))
-                        .when(r.edge_style != crate::design::EdgeStyle::SolidFill, |b| {
-                            b.border_1().border_color(ui::control_border_color(&r))
-                        })
-                        .font_family(crate::fonts::mono())
-                        .text_size(u(9.5))
-                        .text_color(rgb(theme::accent_text()))
-                        .child(tag),
+                        .flex()
+                        .flex_col()
+                        .items_end()
+                        .gap(u(4.))
+                        .children(tags.into_iter().map(|(tag, fg)| {
+                            div()
+                                .px(u(5.))
+                                .py(u(2.))
+                                .rounded(u(r.status_badge_radius))
+                                .bg(theme::with_alpha(theme::surface(), 0xE6))
+                                .when(r.edge_style != crate::design::EdgeStyle::SolidFill, |b| {
+                                    b.border_1().border_color(ui::control_border_color(&r))
+                                })
+                                .font_family(crate::fonts::mono())
+                                .text_size(u(9.5))
+                                .text_color(rgb(fg))
+                                .child(tag)
+                        })),
                 )
             })
             .when_some(tracked_stats.filter(|(_, frac)| *frac > 0. && !scrim), |d, (_, frac)| {
@@ -695,6 +856,8 @@ impl Saved {
             });
         let row_key = row.folder.key.clone();
         let row_key_click = row_key.clone();
+        let title_tip: gpui::SharedString = title.clone().into();
+        let src_tip: gpui::SharedString = source_name.clone().into();
         ui::series_card_frame(gpui::SharedString::from(format!("saved-{row_key}")), &r)
             .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                 let Some(row) = this.rows.iter().find(|r| r.folder.key == row_key) else { return };
@@ -703,14 +866,34 @@ impl Saved {
             .w(u(w))
             .cursor_pointer()
             .when(framed, |d| d.hover(|s| s.bg(rgb(theme::hover()))))
-            .child(art)
+            .when((focused || is_selected) && r.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                d.border_1().border_color(if is_selected { rgb(theme::accent()) } else { theme::rim_strong() })
+            })
+            .child(
+                div()
+                    .relative()
+                    .child(art)
+                    .when(select_mode, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .bottom(u(8.))
+                                .right(u(8.))
+                                .child(ui::checkbox(is_selected, ui::ControlState::Normal)),
+                        )
+                    }),
+            )
             .when(!scrim, |d| {
+                let t_tip = title_tip.clone();
+                let s_tip = src_tip.clone();
                 d.child(
                     div()
+                        .id(gpui::SharedString::from(format!("saved-title-{row_key_click}")))
                         .px(u(if framed { 2. } else { 0. }))
                         .text_size(u(13.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .truncate()
+                        .tooltip(move |_, cx| cx.new(|_| crate::Tip(t_tip.clone())).into())
                         .child(title),
                 )
                 .child(
@@ -728,13 +911,134 @@ impl Saved {
                         .font_family(crate::fonts::mono())
                         .text_size(u(11.))
                         .child(div().flex_none().text_color(rgb(theme::muted())).child(meta_left))
-                        .child(div().min_w_0().truncate().text_color(rgb(theme::accent_text())).child(source_name)),
+                        .child(
+                            div()
+                                .id(gpui::SharedString::from(format!("saved-src-{row_key_click}")))
+                                .min_w_0()
+                                .truncate()
+                                .text_color(rgb(theme::accent_text()))
+                                .tooltip(move |_, cx| cx.new(|_| crate::Tip(s_tip.clone())).into())
+                                .child(source_name),
+                        ),
                 )
             })
             .on_click(cx.listener(move |this, _, _, cx| {
+                if this.select_mode {
+                    if !this.selected.remove(&row_key_click) {
+                        this.selected.insert(row_key_click.clone());
+                    }
+                    cx.notify();
+                    return;
+                }
                 let Some(row) = this.rows.iter().find(|r| r.folder.key == row_key_click) else { return };
                 cx.emit(OpenSaved { source: row.source.clone(), manga: row.manga.clone(), chapters: row.chapters.clone() });
             }))
+            .into_any_element()
+    }
+
+    fn list_row(&mut self, i: usize, focused: bool, cx: &mut Context<Self>) -> AnyElement {
+        let row = &self.rows[i];
+        let s_url = row.manga["url"].as_str().unwrap_or_default().to_string();
+        let raw_title = row.manga["title"].as_str().unwrap_or_default();
+        let (title, unread_opt) = {
+            let store = self.store.read(cx);
+            let unread = store.get(&row.source.id, &s_url).map(|s| {
+                let flags = s.read_flags(&row.chapters);
+                row.chapters.len().saturating_sub(flags.iter().filter(|r| **r).count())
+            });
+            (store.display_title(&row.source.id, &s_url, raw_title).to_string(), unread)
+        };
+        let key = row.folder.key.clone();
+        let key_click = key.clone();
+        let is_selected = self.selected.contains(&key);
+        let is_local = row.source.id == crate::local::SOURCE_ID;
+        let has_arc = row.has_archive;
+        let is_enc = row.is_encrypted;
+        let src_name = row.source.name.clone();
+        let count = row.chapters.len();
+        let size = format_bytes(row.bytes);
+        let t_tip: gpui::SharedString = title.clone().into();
+        let s_tip: gpui::SharedString = src_name.clone().into();
+        let r = crate::design::resolved();
+        let select_mode = self.select_mode;
+        let key_rc = key.clone();
+        div()
+            .id(gpui::SharedString::from(format!("saved-li-{key}")))
+            .w_full()
+            .px(u(PAD))
+            .pb(u(6.))
+            .child(
+                ui::apply_surface_rim(
+                    div()
+                        .id(gpui::SharedString::from(format!("saved-li-card-{key}")))
+                        .h(u(48.))
+                        .overflow_hidden()
+                        .px(u(12.))
+                        .rounded(u(r.radii.card))
+                        .bg(rgb(if is_selected { theme::wash() } else { theme::surface() }))
+                        .flex()
+                        .items_center()
+                        .gap(u(10.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(theme::hover()))),
+                    &r,
+                    r.radii.card,
+                )
+                .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                    let Some(row) = this.rows.iter().find(|r| r.folder.key == key_rc) else { return };
+                    crate::menu::show(row.source.clone(), row.manga.clone(), Some(row.chapters.clone()), ev.position, cx);
+                }))
+                .when(focused && r.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
+                    d.border_1().border_color(theme::rim_strong())
+                })
+                .when(select_mode, |d| d.child(ui::checkbox(is_selected, ui::ControlState::Normal)))
+                .child(
+                    div()
+                        .id(gpui::SharedString::from(format!("saved-li-t-{key}")))
+                        .flex_1()
+                        .min_w(u(160.))
+                        .truncate()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .tooltip(move |_, cx| cx.new(|_| crate::Tip(t_tip.clone())).into())
+                        .child(title),
+                )
+                .when(is_local, |d| d.child(ui::status_pill("LOCAL", ui::StatusTone::Accent)))
+                .when(has_arc, |d| d.child(ui::status_pill("CBZ", ui::StatusTone::Neutral)))
+                .when(is_enc, |d| d.child(ui::status_pill("ENCRYPTED", ui::StatusTone::Warn)))
+                .when_some(unread_opt.filter(|&u| u > 0), |d, u| {
+                    d.child(ui::status_pill(format!("{u} unread"), ui::StatusTone::Accent))
+                })
+                .child(
+                    div()
+                        .id(gpui::SharedString::from(format!("saved-li-s-{key}")))
+                        .max_w(u(140.))
+                        .truncate()
+                        .font_family(crate::fonts::mono())
+                        .text_size(u(11.))
+                        .text_color(rgb(theme::accent_text()))
+                        .tooltip(move |_, cx| cx.new(|_| crate::Tip(s_tip.clone())).into())
+                        .child(src_name),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .font_family(crate::fonts::mono())
+                        .text_size(u(11.))
+                        .text_color(rgb(theme::muted()))
+                        .child(format!("{count} {} · {size}", if count == 1 { "ch" } else { "chs" })),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.select_mode {
+                        if !this.selected.remove(&key_click) {
+                            this.selected.insert(key_click.clone());
+                        }
+                        cx.notify();
+                        return;
+                    }
+                    let Some(row) = this.rows.iter().find(|r| r.folder.key == key_click) else { return };
+                    cx.emit(OpenSaved { source: row.source.clone(), manga: row.manga.clone(), chapters: row.chapters.clone() });
+                })),
+            )
             .into_any_element()
     }
 }
@@ -744,11 +1048,14 @@ impl Render for Saved {
         (self.cols, self.card_w) = grid(crate::content_width(window), PAD, GAP, CARD_W);
         let store = self.store.read(cx);
         let q = &self.query;
+        let filter = self.filter;
         let mut shown: Vec<usize> = (0..self.rows.len())
             .filter(|&i| {
                 let row = &self.rows[i];
-                Self::row_visible(store, &row.source.id, row.manga["url"].as_str().unwrap_or_default())
+                let s_url = row.manga["url"].as_str().unwrap_or_default();
+                Self::row_visible(store, &row.source.id, s_url)
                     && Self::row_matches_query(store, row, q)
+                    && Self::row_matches_filter(store, row, filter)
             })
             .collect();
         match self.sort {
@@ -788,14 +1095,70 @@ impl Render for Saved {
             self.confirm_read = None;
             self.confirm_read_task = None;
         }
+        if !has_rows || self.selected.is_empty() || self.confirm_sel.is_some_and(|t| t.elapsed() > crate::ui::CONFIRM_FOR) {
+            self.confirm_sel = None;
+            self.confirm_sel_task = None;
+        }
         let confirming = self.confirm_all.is_some();
         let confirming_read = self.confirm_read.is_some();
+        let confirming_sel = self.confirm_sel.is_some();
+        let sel_count = self.selected.len();
+        let list_view = self.list_view;
+        let select_mode = self.select_mode;
+        let focused_idx = self.focused_idx;
         let notice = self.notice.clone();
-        let delete_label = if self.query.is_empty() { "Delete all" } else { "Delete shown" };
+        let delete_label = if self.query.is_empty() && self.filter == OfflineFilter::All { "Delete all" } else { "Delete shown" };
+        let row_stride = if list_view { 1 } else { cols.max(1) };
         div()
             .size_full()
             .flex()
             .flex_col()
+            .track_focus(&self.focus)
+            .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, window, cx| {
+                this.focus.focus(window, cx);
+            }))
+            .on_key_down(cx.listener(move |this, ev: &gpui::KeyDownEvent, window, cx| {
+                let m = &ev.keystroke.modifiers;
+                if ev.keystroke.key == "/" && !m.modified() && !this.search.read(cx).is_focused(window) {
+                    this.search.update(cx, |i, cx| i.focus(window, cx));
+                    cx.stop_propagation();
+                    return;
+                }
+                if this.shown.is_empty() || this.search.read(cx).is_focused(window) {
+                    return;
+                }
+                let step = row_stride.max(1);
+                match ev.keystroke.key.as_str() {
+                    "down" if !m.modified() => {
+                        let next = this.focused_idx.map_or(0, |i| (i + step).min(this.shown.len() - 1));
+                        this.focused_idx = Some(next);
+                        this.grid.scroll_to_item(next / step, gpui::ScrollStrategy::Nearest);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                    "up" if !m.modified() => {
+                        let next = this.focused_idx.map_or(0, |i| i.saturating_sub(step));
+                        this.focused_idx = Some(next);
+                        this.grid.scroll_to_item(next / step, gpui::ScrollStrategy::Nearest);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                    "enter" if !m.modified() => {
+                        if let Some(fi) = this.focused_idx
+                            && let Some(&ri) = this.shown.get(fi)
+                            && let Some(row) = this.rows.get(ri)
+                        {
+                            cx.emit(OpenSaved {
+                                source: row.source.clone(),
+                                manga: row.manga.clone(),
+                                chapters: row.chapters.clone(),
+                            });
+                            cx.stop_propagation();
+                        }
+                    }
+                    _ => {}
+                }
+            }))
             .when_some(notice, |d, msg| {
                 d.child(
                     div()
@@ -843,16 +1206,70 @@ impl Render for Saved {
                                 d.child(div().w(u(220.)).max_w_full().child(self.search.clone()))
                                     .child(self.sort_switch.render("saved-sort", cx.listener(|this, i: &usize, _, cx| {
                                         this.sort_switch.pick(*i);
-                                        this.sort = [SortBy::Title, SortBy::Chapters, SortBy::Size][*i];
+                                        let next = [SortBy::Title, SortBy::Chapters, SortBy::Size][*i];
+                                        this.sort = next;
+                                        let pref = next.as_pref();
+                                        this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.saved_sort = pref.into()));
                                         cx.notify();
                                     })))
+                                    .child(
+                                        ui::icon_button_compact(
+                                            "saved-view-toggle",
+                                            if list_view { "icons/grid.svg" } else { "icons/rows.svg" },
+                                            ui::ButtonTone::Secondary,
+                                            ui::ControlState::Normal,
+                                        )
+                                        .tooltip(move |_, cx| {
+                                            cx.new(|_| crate::Tip(if list_view { "Switch to grid view" } else { "Switch to list view" }.into())).into()
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let next = !this.list_view;
+                                            this.list_view = next;
+                                            this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.saved_list_view = next));
+                                            cx.notify();
+                                        })),
+                                    )
+                                    .child(
+                                        ui::filter_chip_compact("saved-select-toggle", if select_mode { "Done" } else { "Select" }, select_mode)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.select_mode = !this.select_mode;
+                                                if !this.select_mode {
+                                                    this.selected.clear();
+                                                    this.confirm_sel = None;
+                                                    this.confirm_sel_task = None;
+                                                }
+                                                cx.notify();
+                                            })),
+                                    )
                                     .child(ui::action_button("saved-open", "Open folder", ui::ButtonTone::Secondary).on_click(|_, _, _| {
                                         if let Some(d) = crate::downloads::dir() {
-                                            let _ = std::fs::create_dir_all(&d);
                                             crate::open_folder(&d);
                                         }
                                     }))
                             })
+                            .children((select_mode && sel_count > 0).then(|| {
+                                ui::confirm_button("saved-del-sel", format!("Delete ({sel_count})"), "Click again", confirming_sel).on_click(cx.listener(|this, _, _, cx| {
+                                    if this.confirm_sel.take().is_some_and(|t| t.elapsed() <= crate::ui::CONFIRM_FOR) {
+                                        this.confirm_sel_task = None;
+                                        this.delete_selected(cx);
+                                    } else {
+                                        this.clear_confirm();
+                                        let armed = std::time::Instant::now();
+                                        this.confirm_sel = Some(armed);
+                                        this.confirm_sel_task = Some(cx.spawn(async move |this, cx| {
+                                            cx.background_executor().timer(crate::ui::CONFIRM_FOR).await;
+                                            let _ = this.update(cx, |this, cx| {
+                                                if this.confirm_sel == Some(armed) {
+                                                    this.confirm_sel = None;
+                                                    this.confirm_sel_task = None;
+                                                    cx.notify();
+                                                }
+                                            });
+                                        }));
+                                        cx.notify();
+                                    }
+                                }))
+                            }))
                             .children((count > 0).then(|| {
                                 ui::confirm_button("saved-del-read", "Delete read", "Click again", confirming_read).on_click(cx.listener(|this, _, _, cx| {
                                     if this.confirm_read.take().is_some_and(|t| t.elapsed() <= crate::ui::CONFIRM_FOR) {
@@ -903,10 +1320,45 @@ impl Render for Saved {
                             })),
                     ),
             )
-            .children((count == 0 && self.scanned).then(|| {
+            .when(has_rows, |d| {
+                d.child(
+                    div()
+                        .px(u(PAD))
+                        .pb(u(8.))
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(u(6.))
+                        .children(OfflineFilter::ALL.into_iter().map(|fk| {
+                            ui::filter_chip_compact(
+                                gpui::SharedString::from(format!("saved-f-{}", fk.label())),
+                                fk.label(),
+                                filter == fk,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.filter = fk;
+                                this.focused_idx = None;
+                                this.clear_confirm();
+                                cx.notify();
+                            }))
+                        })),
+                )
+            })
+            .child(if !self.scanned {
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(u(13.))
+                    .text_color(rgb(theme::muted()))
+                    .child("Scanning offline files…")
+                    .into_any_element()
+            } else if count == 0 {
                 let primary_btn = if has_rows {
-                    ui::action_button("saved-empty-clear", "Clear search", ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
+                    ui::action_button("saved-empty-clear", "Clear filters", ui::ButtonTone::Primary).on_click(cx.listener(|this, _, _, cx| {
                         this.search.update(cx, |t, cx| t.clear(cx));
+                        this.filter = OfflineFilter::All;
                         cx.notify();
                     }))
                 } else {
@@ -916,7 +1368,6 @@ impl Render for Saved {
                 };
                 let folder_btn = ui::action_button("saved-empty-folder", "Open folder", ui::ButtonTone::Secondary).on_click(|_, _, _| {
                     if let Some(d) = crate::downloads::dir() {
-                        let _ = std::fs::create_dir_all(&d);
                         crate::open_folder(&d);
                     }
                 });
@@ -927,34 +1378,53 @@ impl Render for Saved {
                     .gap(u(8.))
                     .child(primary_btn)
                     .child(folder_btn);
-                div().px(u(PAD)).child(ui::empty_state(
-                    "icons/download.svg",
-                    if has_rows { "No matching offline series" } else { "No offline series yet" },
-                    if has_rows {
-                        "Try clearing your search filter to see all offline series."
-                    } else {
-                        "Right-click a chapter, click DL, then Unread on a series page, or place CBZ folders in local/ to read offline."
-                    },
-                    Some(actions.into_any_element()),
-                ))
-            }))
-            .child(
-                uniform_list(
-                    "saved",
-                    count.div_ceil(cols),
-                    cx.processor(move |this, range: Range<usize>, _window, cx| {
-                        range
-                            .map(|row| {
-                                let cards: Vec<AnyElement> = (row * cols..((row + 1) * cols).min(this.shown.len())).map(|k| this.card(this.shown[k], cx)).collect();
-                                div().flex().gap(u(GAP)).px(u(PAD)).py(u(GAP / 2.)).children(cards)
-                            })
-                            .collect::<Vec<_>>()
-                    }),
-                )
-                .track_scroll(&self.grid)
-                .flex_1(),
-            )
-            .child(crate::scrollbar("saved-grid", self.grid.clone()))
+                div()
+                    .flex_1()
+                    .px(u(PAD))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(ui::empty_state(
+                        "icons/download.svg",
+                        if has_rows { "No matching offline series" } else { "No offline series yet" },
+                        if has_rows {
+                            "Try clearing your search or filter chips to see all offline series."
+                        } else {
+                            "Right-click a chapter, click DL, then Unread on a series page, or place CBZ folders in local/ to read offline."
+                        },
+                        Some(actions.into_any_element()),
+                    ))
+                    .into_any_element()
+            } else {
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        uniform_list(
+                            "saved",
+                            count.div_ceil(row_stride),
+                            cx.processor(move |this, range: Range<usize>, _window, cx| {
+                                range
+                                    .map(|row| {
+                                        if list_view {
+                                            this.list_row(this.shown[row], focused_idx == Some(row), cx)
+                                        } else {
+                                            let cards: Vec<AnyElement> = (row * row_stride..((row + 1) * row_stride).min(this.shown.len()))
+                                                .map(|k| this.card(this.shown[k], focused_idx == Some(k), cx))
+                                                .collect();
+                                            div().flex().gap(u(GAP)).px(u(PAD)).py(u(GAP / 2.)).children(cards).into_any_element()
+                                        }
+                                    })
+                                    .collect::<Vec<_>>()
+                            }),
+                        )
+                        .track_scroll(&self.grid)
+                        .size_full(),
+                    )
+                    .child(crate::scrollbar("saved-grid", self.grid.clone()))
+                    .into_any_element()
+            })
     }
 }
 
@@ -964,6 +1434,7 @@ struct LocalFound {
     dir: std::path::PathBuf,
     bytes: u64,
     has_archive: bool,
+    is_encrypted: bool,
 }
 
 fn dir_size_capped(dir: &std::path::Path, depth: usize) -> u64 {
@@ -987,8 +1458,13 @@ fn dir_size_capped(dir: &std::path::Path, depth: usize) -> u64 {
     total
 }
 
+#[cfg(test)]
 fn scan_local_series(local_dir: &std::path::Path) -> Vec<LocalFound> {
-    crate::local::list_series(local_dir)
+    scan_local_series_checked(local_dir).unwrap_or_default()
+}
+
+fn scan_local_series_checked(local_dir: &std::path::Path) -> Result<Vec<LocalFound>, String> {
+    Ok(crate::local::list_series_checked(local_dir)?
         .into_iter()
         .filter_map(|manga| {
             let dir_str = manga["url"].as_str()?;
@@ -997,19 +1473,27 @@ fn scan_local_series(local_dir: &std::path::Path) -> Vec<LocalFound> {
             if chapters.is_empty() {
                 return None;
             }
-            let has_archive = folder_has_archive(&dir);
+            let (has_archive, is_encrypted) = folder_archive_flags(&dir);
             let bytes = dir_size_capped(&dir, 6);
-            Some(LocalFound { manga, chapters, dir, bytes, has_archive })
+            Some(LocalFound { manga, chapters, dir, bytes, has_archive, is_encrypted })
         })
-        .collect()
+        .collect())
 }
 
-fn folder_has_archive(dir: &std::path::Path) -> bool {
-    let Ok(entries) = std::fs::read_dir(crate::fs_util::long_path(dir)) else { return false };
-    entries.flatten().any(|e| {
+fn folder_archive_flags(dir: &std::path::Path) -> (bool, bool) {
+    let Ok(entries) = std::fs::read_dir(crate::fs_util::long_path(dir)) else { return (false, false) };
+    let mut has_arc = false;
+    let mut enc = false;
+    for e in entries.flatten() {
         let p = e.path();
-        p.is_file() && is_archive(&p)
-    })
+        if p.is_file() && is_archive(&p) {
+            has_arc = true;
+            if !enc && crate::downloads::archive_is_encrypted(&p) {
+                enc = true;
+            }
+        }
+    }
+    (has_arc, enc)
 }
 
 fn cmp_ch_num_desc(a: f64, b: f64) -> std::cmp::Ordering {

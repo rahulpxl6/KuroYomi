@@ -140,6 +140,13 @@ impl Root {
             cx.notify();
         });
         self.close_manga(cx);
+        if tab == Tab::Search {
+            self.global.update(cx, |g, cx| g.focus_input(window, cx));
+        } else {
+            // Keep Root focused when leaving views like Global Search whose inputs unmount,
+            // otherwise GPUI drops window focus to None and shell shortcuts stop firing.
+            self.focus.focus(window, cx);
+        }
         match tab {
             Tab::Extensions if self.catalog.is_none() => {
                 let registry = self.registry.clone();
@@ -458,6 +465,12 @@ impl Root {
             MangaEvent::SourceSettings(source_id) => {
                 this.open_ext_settings(source_id, cx);
             }
+            MangaEvent::OpenTrackingSettings => {
+                this.show(Tab::Settings, window, cx);
+                if let Some(settings) = this.settings.as_ref() {
+                    settings.update(cx, |s, cx| s.open_tracking_page(cx));
+                }
+            }
         });
         if self.manga.is_none() {
             self.panel_moves += 1;
@@ -550,7 +563,10 @@ impl Root {
         let view = cx.new(|cx| migrate::Migrate::mass(first, rest, &registry, store, cache, cx));
         let sub = cx.subscribe_in(&view, window, |this, _, ev: &migrate::MigrateEvent, window, cx| {
             this.migrate = None;
-            if let migrate::MigrateEvent::Done { source, manga } = ev {
+            if let migrate::MigrateEvent::Done { source, manga, migrated_count } = ev {
+                if *migrated_count > 1 {
+                    this.show_toast(format!("Migrated {migrated_count} series."), false, cx);
+                }
                 this.open_manga(&OpenManga { source: source.clone(), manga: manga.clone() }, window, cx);
             }
             cx.notify();

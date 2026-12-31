@@ -99,12 +99,8 @@ pub(super) fn shiki_apply_entry(m: &Value, t: &mut Track) -> Option<TrackExtra> 
         t.status = shiki_status_from(r["status"].as_str().unwrap_or(""));
         t.last_read = r["chapters"].as_f64().unwrap_or(0.) as f32;
         t.score = r["score"].as_f64().unwrap_or(0.) as f32;
-        if t.started == 0 {
-            t.started = parse_iso_date_ms(&r["createdAt"]);
-        }
-        if t.status == COMPLETED && t.finished == 0 {
-            t.finished = parse_iso_date_ms(&r["updatedAt"]);
-        }
+        // Shikimori does not track manga reading start/finish dates (`caps(SHIKIMORI).dates == false`),
+        // so do not fabricate dates from `createdAt`/`updatedAt`.
         TrackExtra {
             rereads: r["rewatches"].as_i64(),
             notes: r["text"].as_str().map(str::to_string),
@@ -116,7 +112,7 @@ pub(super) fn shiki_entry_extra(login: &Login, t: &mut Track) -> Result<Option<T
     let v = http::graphql_ua(
         &format!("{SHIKIMORI_API}/graphql"),
         login,
-        "query ($id: String!) { mangas(ids: $id, limit: 1) { id chapters url userRate { id chapters status score rewatches text createdAt updatedAt } } }",
+        "query ($id: String!) { mangas(ids: $id, limit: 1) { id chapters url userRate { id chapters status score rewatches text } } }",
         json!({ "id": t.media_id.to_string() }),
     )?;
     let Some(m) = v["mangas"].as_array().and_then(|a| a.first()) else { return Ok(None) };

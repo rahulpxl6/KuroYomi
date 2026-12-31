@@ -232,6 +232,8 @@ use std::collections::BTreeMap;
                 download_page_concurrency: 3,
                 download_skip_queue_retry: true,
                 download_group_by_source: true,
+                saved_sort: "size".into(),
+                saved_list_view: true,
                 download_sources_limit: 4,
                 download_delay_ms: 300,
                 auto_delete_on_remove: true,
@@ -535,6 +537,8 @@ use std::collections::BTreeMap;
         expected.prefs.download_page_concurrency = 0;
         expected.prefs.download_skip_queue_retry = false;
         expected.prefs.download_group_by_source = false;
+        expected.prefs.saved_sort.clear();
+        expected.prefs.saved_list_view = false;
         expected.prefs.download_sources_limit = 0;
         expected.prefs.download_delay_ms = 0;
         expected.prefs.auto_delete_on_remove = false;
