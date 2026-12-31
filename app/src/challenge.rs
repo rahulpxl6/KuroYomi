@@ -280,6 +280,8 @@ pub struct Check {
     solved: bool,
     /// Suppressed while App Lock is active so native child HWNDs never paint above the lock screen.
     locked_hidden: bool,
+    /// Bottom offset coordinated by `Root::bottom_overlay_layout` so `check-pill` never collides.
+    banner_bottom: std::cell::Cell<Option<f32>>,
     /// Shared final-snapshot slot for `SignIn` so closing between ticks keeps latest cookies.
     sign_in_snapshot: Option<SignInSnapshot>,
     /// Keeps per-host / single-slot UI locks alive until the panel finishes closing.
@@ -796,6 +798,7 @@ impl Check {
             widget: None,
             solved: false,
             locked_hidden: false,
+            banner_bottom: std::cell::Cell::new(None),
             sign_in_snapshot,
             _locks: locks,
             _sub: sub,
@@ -936,6 +939,14 @@ impl Check {
         });
     }
 
+    pub(crate) fn set_banner_bottom(&self, bottom_px: f32) {
+        self.banner_bottom.set(Some(bottom_px));
+    }
+
+    pub(crate) fn pill_visible(&self) -> bool {
+        (!self.shown || self.solved) && self.waiting && !self.solved
+    }
+
     pub(crate) fn set_locked_hidden(&mut self, hidden: bool) {
         if self.locked_hidden == hidden {
             return;
@@ -1016,10 +1027,10 @@ impl Render for Check {
                     let box_x = left + (f32::from(view.width) - aw) / 2.;
                     let box_y = top + (f32::from(view.height) - ah) / 2.;
                     self.place([box_x.round(), box_y.round(), aw, ah], (ax, ay), page);
-                    let tip_top = (box_y - top - f32::from(u(54.))).max(f32::from(u(16.)));
-                    let card_w = aw.max(f32::from(u(280.))).min((f32::from(view.width) - f32::from(u(32.))).max(f32::from(u(200.))));
+                    let tip_top = (box_y - top - f32::from(u(84.))).max(f32::from(u(16.)));
+                    let card_w = aw.max(f32::from(u(420.))).min((f32::from(view.width) - f32::from(u(32.))).max(f32::from(u(240.))));
                     let tip_left = ((f32::from(view.width) - card_w) / 2.).max(f32::from(u(16.)));
-                    // Dim behind the cropped widget with compact guidance and Close button.
+                    // Dim behind the cropped widget with compact 2-row guidance so title & buttons never truncate.
                     let outside = div()
                         .id("check-outside")
                         .occlude()
@@ -1040,37 +1051,46 @@ impl Render for Check {
                                     .rounded(u(crate::design::resolved().radii.card))
                                     .bg(rgb(theme::surface()))
                                     .flex()
-                                    .items_center()
-                                    .gap(u(10.))
+                                    .flex_col()
+                                    .gap(u(4.))
                                     .on_click(|_, _, cx| cx.stop_propagation()),
                                 &crate::design::resolved(),
                             )
                                 .child(
                                     div()
-                                        .flex_1()
-                                        .min_w_0()
+                                        .w_full()
                                         .flex()
-                                        .flex_col()
-                                        .gap(u(1.))
-                                        .child(div().text_size(u(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).truncate().child(self.title))
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(u(8.))
+                                        .child(div().flex_1().min_w_0().text_size(u(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).truncate().child(self.title))
                                         .child(
                                             div()
-                                                .text_size(u(11.))
-                                                .text_color(rgb(if err_msg.is_some() { theme::danger_text() } else { theme::muted() }))
-                                                .truncate()
-                                                .child(err_msg.clone().unwrap_or_else(|| "Click the checkbox · Esc or click outside to close".into())),
+                                                .flex_none()
+                                                .flex()
+                                                .items_center()
+                                                .gap(u(6.))
+                                                .when(err_msg.is_some() && !self.url.is_empty(), |bar| {
+                                                    bar.child(ui::action_button_compact("check-crop-retry", "Retry", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                                                        if crate::webviews::is_allowed_webview_url(&this.url) {
+                                                            this.load_error = None;
+                                                            let _ = this.webview.load_url(&this.url);
+                                                            cx.notify();
+                                                        }
+                                                    })))
+                                                })
+                                                .child(ui::action_button_compact("check-crop-close", "Close", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.close(cx)))),
                                         ),
                                 )
-                                .when(err_msg.is_some() && !self.url.is_empty(), |bar| {
-                                    bar.child(ui::action_button_compact("check-crop-retry", "Retry", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
-                                        if crate::webviews::is_allowed_webview_url(&this.url) {
-                                            this.load_error = None;
-                                            let _ = this.webview.load_url(&this.url);
-                                            cx.notify();
-                                        }
-                                    })))
-                                })
-                                .child(ui::action_button_compact("check-crop-close", "Close", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| this.close(cx)))),
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .text_size(u(11.))
+                                        .text_color(rgb(if err_msg.is_some() { theme::danger_text() } else { theme::muted() }))
+                                        .line_clamp(2)
+                                        .text_ellipsis()
+                                        .child(err_msg.clone().unwrap_or_else(|| "Click the checkbox · Esc or click outside to close".into())),
+                                ),
                         );
                     #[cfg(target_os = "linux")]
                     let outside = outside.child(self.drawn_widget((box_x.round(), box_y.round()), (left, top), [ax, ay, aw, ah], cx));
@@ -1085,28 +1105,30 @@ impl Render for Check {
                 return div().into_any_element();
             }
             let r_ck = crate::design::resolved();
+            let bottom_px = self.banner_bottom.get().unwrap_or(if crate::update::pending(self.store.read(cx)).is_some() { 20. + 52. } else { 20. });
             return crate::ui::apply_overlay_rim_stateful(
                 div()
                     .id("check-pill")
                     .occlude()
                     .absolute()
-                    .bottom(u(if crate::update::pending(self.store.read(cx)).is_some() { 24. + 52. } else { 24. }))
-                    .right(u(24.))
+                    .bottom(u(bottom_px))
+                    .right(u(20.))
+                    .max_w(u(420.))
                     .h(u(40.))
-                    .pl(u(16.))
-                    .pr(u(5.))
-                    .gap(u(12.))
+                    .pl(u(14.))
+                    .pr(u(8.))
+                    .gap(u(10.))
                     .flex()
                     .items_center()
-                    .rounded(u(r_ck.radii.pill))
+                    .rounded(u(r_ck.radii.ctrl))
                     .bg(rgb(theme::surface()))
-                    .shadow_md(),
+                    .shadow_lg(),
                 &r_ck,
             )
                 .text_size(u(13.))
                 .text_color(rgb(theme::muted()))
-                .child(format!("Checking {}…", self.site))
-                .child(ui::action_button_compact("check-show", "Show now", ui::ButtonTone::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                .child(div().min_w_0().truncate().child(format!("Checking {}…", self.site)))
+                .child(ui::action_button_compact("check-show", "Show now", ui::ButtonTone::Secondary).flex_none().on_click(cx.listener(|this, _, _, cx| {
                     this.shown = true;
                     cx.notify();
                 })))

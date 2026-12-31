@@ -112,7 +112,7 @@ impl Library {
 
     pub(super) fn shelf(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let avail = self.width / crate::zoom() - 2. * PAD;
-        let n = ((avail + 14.) / 390.).floor().clamp(1., 3.) as usize;
+        let n = ((avail + 14.) / 320.).floor().max(1.) as usize;
         let w = ((avail - 14. * (n - 1) as f32) / n as f32).max(260.);
         let cards: Vec<AnyElement> = self
             .shelf
@@ -595,7 +595,7 @@ impl Library {
             .relative()
             .rounded(u(art_rad))
             .overflow_hidden()
-            .child(card_cover(base_cover, st.read_fraction, st.caught_up))
+            .child(card_cover(base_cover, st.read_fraction, st.caught_up, art_rad))
             .when(selected, |d| {
                 d.child(
                     div()
@@ -631,19 +631,22 @@ impl Library {
                         .items_start()
                         .gap(u(4.))
                         .when_some(status_pill_label, |col, lbl| {
-                            let pill_bg = if st.caught_up { theme::with_alpha(theme::surface(), 0xCC) } else { rgb(theme::accent()) };
-                            let pill_fg = if st.caught_up { theme::muted() } else { theme::on(theme::accent()) };
+                            let (pill_bg, pill_fg) = if st.caught_up {
+                                (rgb(0x09090B), 0xF5F2EC)
+                            } else {
+                                (rgb(theme::accent()), theme::on(theme::accent()))
+                            };
                             col.child(
                                 div()
-                                    .h(u(20.))
+                                    .h(u(22.))
                                     .px(u(6.))
                                     .rounded(u(r.status_badge_radius))
                                     .flex()
                                     .items_center()
                                     .bg(pill_bg)
-                                    .when(st.caught_up && r.edge_style != crate::design::EdgeStyle::SolidFill, |b| b.border_1().border_color(crate::ui::control_border_color(&r)))
+                                    .when(st.caught_up, |b| b.border_1().border_color(gpui::rgba(0xFFFFFF24)))
                                     .font_family(crate::fonts::mono())
-                                    .text_size(u(9.5))
+                                    .text_size(u(10.))
                                     .text_color(rgb(pill_fg))
                                     .child(lbl),
                             )
@@ -970,7 +973,7 @@ impl Library {
                             .id(SharedString::from(format!("upd-title-{u_ix}")))
                             .flex_1()
                             .min_w(u(80.))
-                            .max_w(u(if dense { 190. } else { 220. }))
+                            .max_w(u(if dense { 320. } else { 420. }))
                             .truncate()
                             .text_size(u(if dense { 12.5 } else { 13.5 }))
                             .font_weight(FontWeight::SEMIBOLD)
@@ -1043,6 +1046,17 @@ impl Library {
             let base_src = reg.source_or_saved(&s.source, &s.source_name);
             dl_chapters.iter().any(|&ci| reg.source_for_chapter(&base_src, &s.chapters[ci]).installed)
         };
+        let any_excluded = {
+            let store = self.store.read(cx);
+            store.prefs().show_excluded_updates
+                && store.get(&s.source, s.url()).is_some_and(|full| {
+                    !full.hidden_scanlators.is_empty()
+                        && chapters.iter().any(|&ci| {
+                            let scan = crate::store::scanlator(&s.chapters[ci]);
+                            !scan.is_empty() && full.hidden_scanlators.iter().any(|h| h == scan)
+                        })
+                })
+        };
         let exp_key = if day_key.is_empty() {
             format!("{}\u{1}{}", s.source, s.url())
         } else {
@@ -1094,8 +1108,9 @@ impl Library {
                         d.child(
                             div()
                                 .id(("gdrop-t", gi))
-                                .w(u(200.))
-                                .flex_none()
+                                .flex_1()
+                                .min_w(u(120.))
+                                .max_w(u(340.))
                                 .truncate()
                                 .text_size(u(12.5))
                                 .font_weight(FontWeight::SEMIBOLD)
@@ -1104,6 +1119,7 @@ impl Library {
                         )
                         .child(div().flex_1().min_w_0().truncate().text_size(u(12.)).text_color(rgb(theme::muted())).child(sub.clone()))
                     })
+                    .when(any_excluded, |d| d.child(crate::ui::status_pill("Excluded", crate::ui::StatusTone::Warn)))
                     .when(!dense, |d| {
                         let t_tip = title.clone();
                         d.child(
@@ -1226,6 +1242,14 @@ impl Library {
         let when = ch["dateUpload"].as_i64().filter(|d| *d > 0).map(|d| ago(d, now_ms())).unwrap_or_default();
         let read = self.read_flags[&si][ci];
         let saved = self.on_disk(s, ci);
+        let excluded = {
+            let store = self.store.read(cx);
+            store.prefs().show_excluded_updates
+                && store.get(&s.source, s.url()).is_some_and(|full| {
+                    let scan = crate::store::scanlator(ch);
+                    !scan.is_empty() && full.hidden_scanlators.iter().any(|h| h == scan)
+                })
+        };
         let ch_installed = {
             let reg = self.registry.read(cx);
             let base = reg.source_or_saved(&s.source, &s.source_name);
@@ -1270,6 +1294,7 @@ impl Library {
                     .tooltip(move |_, cx| cx.new(|_| crate::Tip(ch_tip.clone().into())).into())
                     .child(ch_name),
             )
+            .when(excluded, |d| d.child(crate::ui::status_pill("Excluded", crate::ui::StatusTone::Warn)))
             .child(div().w(u(76.)).flex_none().font_family(crate::fonts::mono()).text_size(u(11.)).text_color(rgb(theme::faint())).child(when))
             .when(!read, |d| {
                 d.child(crate::ui::action_button_compact(SharedString::from(format!("gsub-mk-{gi}-{ci}")), "Read", crate::ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
@@ -1326,6 +1351,23 @@ impl Library {
         };
         let title = self.store.read(cx).display_title(&s.source, s.url(), s.title()).to_string();
         let src_name = s.source_name.clone();
+        let latest_ts = chapters
+            .iter()
+            .filter_map(|&ci| s.chapters[ci]["dateUpload"].as_i64().filter(|&d| d > 0))
+            .max()
+            .unwrap_or(self.drops[i].at);
+        let when_txt = if latest_ts > 0 { ago(latest_ts, now_ms()) } else { String::new() };
+        let any_excluded = {
+            let store = self.store.read(cx);
+            store.prefs().show_excluded_updates
+                && store.get(&s.source, s.url()).is_some_and(|full| {
+                    !full.hidden_scanlators.is_empty()
+                        && chapters.iter().any(|&ci| {
+                            let scan = crate::store::scanlator(&s.chapters[ci]);
+                            !scan.is_empty() && full.hidden_scanlators.iter().any(|h| h == scan)
+                        })
+                })
+        };
         let banner_h = (w * 0.56).clamp(130., 210.);
         let r_pd = crate::design::resolved();
         crate::ui::apply_overlay_rim_stateful(
@@ -1344,7 +1386,6 @@ impl Library {
             .when(r_pd.edge_style != crate::design::EdgeStyle::SolidFill, |d| {
                 d.hover(|st| st.border_color(theme::rim_strong()))
             })
-            .when(fresh.is_empty(), |d| d.opacity(0.55))
             .child(
                 div()
                     .relative()
@@ -1352,17 +1393,48 @@ impl Library {
                     .h(u(banner_h))
                     .overflow_hidden()
                     .bg(rgb(theme::bg()))
-                    .when_some(image, |d, img_data| d.child(gpui::img(img_data).size_full().object_fit(gpui::ObjectFit::Cover)))
+                    .when_some(image, |d, img_data| {
+                        d.child(gpui::img(img_data).size_full().object_fit(gpui::ObjectFit::Cover).when(fresh.is_empty(), |im| im.opacity(0.55)))
+                    })
                     .child(div().absolute().inset_0().bg(theme::scrim(0x28)))
                     .child(
                         div()
                             .absolute()
                             .top(u(8.))
                             .right(u(8.))
+                            .flex()
+                            .items_center()
+                            .gap(u(4.))
+                            .when(any_excluded, |d| d.child(crate::ui::status_pill("Excluded", crate::ui::StatusTone::Warn)))
                             .child(if fresh.is_empty() {
-                                crate::ui::status_pill("Read", crate::ui::StatusTone::Neutral)
+                                div()
+                                    .h(u(22.))
+                                    .px(u(6.))
+                                    .rounded(u(r_pd.status_badge_radius))
+                                    .bg(rgb(0x09090B))
+                                    .border_1()
+                                    .border_color(gpui::rgba(0xFFFFFF24))
+                                    .flex()
+                                    .items_center()
+                                    .font_family(crate::fonts::mono())
+                                    .text_size(u(10.))
+                                    .text_color(rgb(0xF5F2EC))
+                                    .child("Read")
+                                    .into_any_element()
                             } else {
-                                crate::ui::status_pill(format!("{} new", fresh.len()), crate::ui::StatusTone::Accent)
+                                div()
+                                    .h(u(22.))
+                                    .px(u(6.))
+                                    .rounded(u(r_pd.status_badge_radius))
+                                    .bg(rgb(theme::accent()))
+                                    .flex()
+                                    .items_center()
+                                    .font_family(crate::fonts::mono())
+                                    .text_size(u(10.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(theme::on(theme::accent())))
+                                    .child(format!("{} new", fresh.len()))
+                                    .into_any_element()
                             }),
                     )
                     .child(
@@ -1390,13 +1462,26 @@ impl Library {
                                     .tooltip(move |_, cx| cx.new(|_| crate::Tip(t_tip.clone().into())).into())
                                     .child(title)
                             })
-                            .child(div().relative().truncate().text_size(u(11.5)).text_color(theme::with_alpha(crate::ui::COVER_SCRIM_TEXT, 0xDD)).child(src_name)),
+                            .child(
+                                div()
+                                    .relative()
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(u(6.))
+                                    .font_family(crate::fonts::mono())
+                                    .text_size(u(11.5))
+                                    .child(div().min_w_0().truncate().text_color(theme::with_alpha(crate::ui::COVER_SCRIM_TEXT, 0xDD)).child(src_name))
+                                    .when(!when_txt.is_empty(), |d| d.child(div().flex_none().text_color(theme::with_alpha(crate::ui::COVER_SCRIM_TEXT, 0xCC)).child(when_txt))),
+                            ),
                     ),
             )
             .child(
                 div()
                     .px(u(12.))
                     .py(u(10.))
+                    .when(fresh.is_empty(), |d| d.opacity(0.55))
                     .flex()
                     .items_center()
                     .gap(u(8.))
@@ -1407,7 +1492,7 @@ impl Library {
                             .truncate()
                             .text_size(u(12.5))
                             .text_color(rgb(theme::body()))
-                            .child(if extra > 0 { format!("{latest_ch}  +{extra} more") } else { latest_ch }),
+                            .child(if extra > 0 { format!("{latest_ch} +{extra} more") } else { latest_ch }),
                     )
                     .when(!mark_chapters.is_empty(), |d| {
                         d.child(crate::ui::action_button_compact(SharedString::from(format!("pdrop-mk-{i}")), "Read", crate::ui::ButtonTone::Secondary).on_click(cx.listener(move |this, _, _, cx| {
@@ -1476,7 +1561,7 @@ impl Library {
                 let new = is_new(ci);
                 let ch = &s.chapters[ci];
                 let ch_name = ch["name"].as_str().unwrap_or("Chapter");
-                let scan = crate::store::scanlator(ch);
+                let scan = ch["scanlator"].as_str().map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unknown")).unwrap_or("");
                 let line_txt = if scan.is_empty() {
                     ch_name.to_string()
                 } else {
@@ -1494,11 +1579,27 @@ impl Library {
             })
             .collect();
         let more = chapters.len().saturating_sub(shown);
-        let badge = if fresh.is_empty() {
-            crate::ui::status_pill("Read", crate::ui::StatusTone::Neutral)
-        } else {
-            crate::ui::status_pill(format!("{} new", fresh.len()), crate::ui::StatusTone::Accent)
+        let any_excluded = {
+            let store = self.store.read(cx);
+            store.prefs().show_excluded_updates
+                && store.get(&s.source, s.url()).is_some_and(|full| {
+                    !full.hidden_scanlators.is_empty()
+                        && chapters.iter().any(|&ci| {
+                            let scan = crate::store::scanlator(&s.chapters[ci]);
+                            !scan.is_empty() && full.hidden_scanlators.iter().any(|h| h == scan)
+                        })
+                })
         };
+        let badge = div()
+            .flex()
+            .items_center()
+            .gap(u(4.))
+            .when(any_excluded, |d| d.child(crate::ui::status_pill("Excluded", crate::ui::StatusTone::Warn)))
+            .child(if fresh.is_empty() {
+                crate::ui::status_pill("Read", crate::ui::StatusTone::Neutral)
+            } else {
+                crate::ui::status_pill(format!("{} new", fresh.len()), crate::ui::StatusTone::Accent)
+            });
         let dl_chapters: Vec<usize> = chapters.iter().copied().filter(|&ci| !self.on_disk(s, ci)).collect();
         let mark_chapters = fresh.clone();
         let all_saved = !chapters.is_empty() && dl_chapters.is_empty();
@@ -1653,10 +1754,9 @@ pub(super) fn card_layout_metrics(card_w: f32, display: Display, hide_subtitle: 
 }
 
 /// Cover dimmed when caught up with a thin progress bar along the bottom (badges are stacked by `card()`).
-fn card_cover(cover: AnyElement, read: Option<f32>, caught_up: bool) -> impl IntoElement {
-    let r = crate::design::resolved();
+fn card_cover(cover: AnyElement, read: Option<f32>, caught_up: bool, rad: f32) -> impl IntoElement {
     div().relative().child(cover).when_some(read.or(caught_up.then_some(1.)), |d, f| {
-        d.when(caught_up, |d| d.child(div().absolute().inset_0().rounded(u(r.radii.ctrl)).bg(theme::scrim(0x44))))
+        d.when(caught_up, |d| d.child(div().absolute().inset_0().rounded(u(rad)).bg(theme::scrim(0x44))))
             .child(
                 div()
                     .absolute()

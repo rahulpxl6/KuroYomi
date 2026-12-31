@@ -4,7 +4,7 @@ use crate::store::{Store, now_ms};
 use crate::{fonts, pill, theme, titlebar, u};
 use gpui::{
     AnyElement, App, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px, rgb,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, rgb,
 };
 use semver::Version;
 use serde::Deserialize;
@@ -446,16 +446,16 @@ impl Render for Banner {
                 .occlude()
                 .absolute()
                 .bottom(u(self.bottom_px.get()))
-                .right(u(24.))
+                .right(u(20.))
                 .h(u(40.))
-                .pl(u(16.))
-                .pr(u(5.))
-                .gap(u(14.))
+                .pl(u(14.))
+                .pr(u(8.))
+                .gap(u(10.))
                 .flex()
                 .items_center()
-                .rounded(u(r_ub.radii.pill))
+                .rounded(u(r_ub.radii.ctrl))
                 .bg(rgb(theme::surface()))
-                .shadow_md(),
+                .shadow_lg(),
             &r_ub,
         )
             .text_size(u(13.))
@@ -499,19 +499,18 @@ impl Render for Banner {
                 div()
                     .id("update-hide")
                     .group("update-hide-g")
-                    .ml(px(-6.))
-                    .size(u(30.))
+                    .size(u(24.))
                     .flex()
                     .items_center()
                     .justify_center()
                     .rounded(u(crate::design::resolved().radii.pill))
                     .text_color(rgb(theme::faint()))
                     .cursor_pointer()
-                    .hover(|s| s.text_color(rgb(theme::text())))
+                    .hover(|s| s.bg(rgb(theme::hover())).text_color(rgb(theme::text())))
                     .child(
                         gpui::svg()
                             .path("icons/close.svg")
-                            .size(u(14.))
+                            .size(u(12.))
                             .text_color(rgb(theme::faint()))
                             .group_hover("update-hide-g", |s| s.text_color(rgb(theme::text()))),
                     )

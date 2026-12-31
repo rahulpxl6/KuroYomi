@@ -715,7 +715,7 @@ pub fn drawer_ex<V: Filtered>(
         .absolute()
         .inset_0()
         .occlude()
-        .bg(theme::scrim(0x50))
+        .bg(theme::scrim(0x66))
         .flex()
         .justify_end()
         .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| this.close_filters(cx)))

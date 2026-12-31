@@ -353,6 +353,12 @@ impl Root {
         if show_ext_banner {
             y += 48.;
         }
+        let show_check_pill = !self.locked
+            && self.check.as_ref().is_some_and(|c| c.read(cx).pill_visible());
+        let check_pill_bottom = y + 4.;
+        if show_check_pill {
+            y += 52.;
+        }
         let toast_bottom = y;
         BottomOverlays {
             hide_for_drawer,
@@ -363,6 +369,7 @@ impl Root {
             undo_bottom,
             show_ext_banner,
             ext_banner_bottom,
+            check_pill_bottom,
             toast_bottom,
         }
     }
@@ -445,6 +452,7 @@ impl Root {
                     cx.notify();
                 });
                 this.panel_moves += 1;
+                this.panel_anim_start = Some((std::time::Instant::now(), this.panel_last_w));
                 cx.notify();
             }
             MangaEvent::Read { chapters, index, page } => {
@@ -474,6 +482,7 @@ impl Root {
         });
         if self.manga.is_none() {
             self.panel_moves += 1;
+            self.panel_anim_start = Some((std::time::Instant::now(), self.panel_last_w));
         }
         view.update(cx, |m, _| m.expanded = self.panel_expanded);
         self.closing = None;
@@ -488,15 +497,18 @@ impl Root {
         }
         view.update(cx, |m, _| m.expanded = false);
         self.closing = Some(view);
-        self.panel_expanded = false;
         self.panel_drag = None;
         self.panel_moves += 1;
+        self.panel_anim_start = Some((std::time::Instant::now(), self.panel_last_w));
         let moves = self.panel_moves;
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(SLIDE).await;
+            cx.background_executor().timer(PANEL_SLIDE).await;
             let _ = this.update(cx, |this, cx| {
                 if this.panel_moves == moves {
                     this.closing = None;
+                    this.panel_expanded = false;
+                    this.panel_anim_start = None;
+                    this.panel_last_w = 0.;
                     cx.notify();
                 }
             });

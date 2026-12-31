@@ -69,6 +69,20 @@ pub fn grid(width: f32, pad: f32, gap: f32, min: f32) -> (usize, f32) {
     (cols, (inner - gap * (cols - 1) as f32) / cols as f32)
 }
 
+/// Like [`grid`], but caps each card at `max_w` design points by adding another column when needed.
+pub fn grid_capped(width: f32, pad: f32, gap: f32, min: f32, max_w: f32) -> (usize, f32) {
+    let inner = (width / crate::zoom() - 2. * pad).max(min);
+    let cols_min = (((inner + gap) / (max_w + gap)).ceil() as usize).max(1);
+    let cols_max = (((inner + gap) / (min + gap)).floor() as usize).max(1);
+    let cols = if min <= max_w && cols_min > cols_max {
+        let cand_w = (inner - gap * (cols_min - 1) as f32) / cols_min as f32;
+        if cand_w >= (min * 0.92).max(120.) { cols_min } else { cols_max }
+    } else {
+        cols_max
+    };
+    (cols, (inner - gap * (cols - 1) as f32) / cols as f32)
+}
+
 #[cfg(test)]
 #[test]
 fn grid_fills_the_width() {
@@ -76,6 +90,13 @@ fn grid_fills_the_width() {
     assert_eq!(cols, 6);
     assert!((cols as f32 * w + 5. * 24. - 1200.).abs() < 0.01);
     assert_eq!(grid(100., 40., 24., CARD_W).0, 1);
+    // At 620px content (1280px minus sidebar + 440px panel), capped grid picks 3 crisp cols instead of 2 giant ones.
+    let (cap_cols, cap_w) = grid_capped(620., 40., 20., CARD_W, 198.);
+    assert_eq!(cap_cols, 3);
+    assert!(cap_w <= 198.);
+    // Narrow widths never crush cards below min (`inner = 200` stays 1 col instead of 2x90px).
+    assert_eq!(grid_capped(280., 40., 20., CARD_W, 198.).0, 1);
+    assert_eq!(grid_capped(500., 40., 20., CARD_W, 198.).0, 2);
 }
 
 fn effective_scale() -> f32 {
@@ -1685,18 +1706,20 @@ pub fn download_icon(color: u32) -> gpui::Svg {
 fn pill() -> gpui::Div {
     let rad = crate::design::resolved().corner_unread_radius;
     div()
-        .min_w(u(24.))
-        .h(u(24.))
-        .px(u(7.))
+        .min_w(u(22.))
+        .h(u(22.))
+        .px(u(6.))
         .rounded(u(rad))
-        .bg(rgb(theme::bg()))
+        .bg(rgb(0x09090B))
+        .border_1()
+        .border_color(gpui::rgba(0xFFFFFF24))
         .flex()
         .items_center()
         .justify_center()
         .gap(u(4.))
         .font_family(crate::fonts::mono())
-        .text_size(u(12.))
-        .text_color(rgb(theme::text()))
+        .text_size(u(11.5))
+        .text_color(rgb(0xF5F2EC))
 }
 
 /// Overlay badge for Browse and Global Search cards already in the user's library.
@@ -1773,7 +1796,7 @@ pub fn cover_with_downloads(image: Option<Arc<RenderImage>>, title: &str, w: f32
                     .when(!reserve_icon, |d| d.right(u(8.)).when(downloads > 0, |d| d.left(u(72.)).flex_wrap().justify_end()))
                     .flex()
                     .gap(u(4.))
-                    .children((downloads > 0).then(|| pill().child(download_icon(theme::text())).child(downloads.to_string())))
+                    .children((downloads > 0).then(|| pill().child(download_icon(0xF5F2EC)).child(downloads.to_string())))
                     .children((badge > 0).then(|| pill().child(badge.to_string()))),
             )
         })

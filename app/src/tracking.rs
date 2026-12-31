@@ -1357,7 +1357,7 @@ impl Tracking {
                 div()
                     .p(u(12.))
                     .rounded(u(r.radii.card))
-                    .bg(rgb(theme::panel_bg()))
+                    .bg(rgb(theme::surface()))
                     .child(body),
                 &r,
                 r.radii.card,
@@ -1691,7 +1691,7 @@ impl Tracking {
             div()
                 .p(u(12.))
                 .rounded(u(r.radii.card))
-                .bg(rgb(theme::panel_bg()))
+                .bg(rgb(theme::surface()))
                 .child(card_body)
                 .children(err_el),
             &r,
@@ -1867,10 +1867,9 @@ impl Render for Tracking {
                         .flex()
                         .items_center()
                         .gap(u(10.))
-                        .opacity(0.7)
-                        .child(gpui::svg().path(mono_icon).size(u(14.)).text_color(rgb(theme::faint())))
-                        .child(div().flex_1().min_w_0().truncate().text_size(u(13.)).text_color(rgb(theme::muted())).child(track::name(tracker)))
-                        .child(div().text_size(u(11.5)).text_color(rgb(theme::faint())).child("Not signed in"))
+                        .child(gpui::svg().path(mono_icon).size(u(14.)).text_color(rgb(theme::muted())))
+                        .child(div().flex_1().min_w_0().truncate().text_size(u(13.)).text_color(rgb(theme::body())).child(track::name(tracker)))
+                        .child(div().text_size(u(11.5)).text_color(rgb(theme::muted())).child("Not signed in"))
                         .into_any_element(),
                 );
             }
@@ -1884,7 +1883,7 @@ impl Render for Tracking {
                     .my(u(10.))
                     .p(u(14.))
                     .rounded(u(r_cta.radii.card))
-                    .bg(rgb(theme::panel_bg()))
+                    .bg(rgb(theme::surface()))
                     .flex()
                     .flex_col()
                     .gap(u(10.))
@@ -2032,7 +2031,7 @@ impl Render for Tracking {
             .absolute()
             .inset_0()
             .occlude()
-            .bg(theme::scrim(0x70))
+            .bg(theme::scrim(0x66))
             .flex()
             .justify_end()
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {

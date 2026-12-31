@@ -608,7 +608,8 @@ fn recap_metric(id: &'static str, value: String, label: String, show_tip: bool) 
         None => val_el.into_any_element(),
     };
     div()
-        .min_w_0()
+        .flex_1()
+        .min_w(u(140.))
         .max_w_full()
         .flex()
         .flex_col()
@@ -633,7 +634,7 @@ fn bar_section(title: &'static str, items: Vec<(String, usize)>, color: u32) -> 
     let mut box_ = ui::apply_surface_rim(
         div()
             .flex_1()
-            .min_w(u(260.))
+            .min_w(u(220.))
             .max_w_full()
             .p(u(18.))
             .rounded(u(r.radii.card))
@@ -882,7 +883,17 @@ impl Render for StatsView {
         let content_w = crate::content_width(window) / crate::zoom().max(0.5);
         let kpi_cols = if content_w >= 1180. { 6 } else if content_w >= 540. { 3 } else { 2 };
         let stack_streak = content_w < 820.;
-        let hm_sz = if stack_streak { 13. } else { 16. };
+        let hm_card_inner_w = if stack_streak {
+            (content_w - 80. - 36.).max(260.)
+        } else {
+            (content_w - 80. - 196. - 12. - 36.).max(320.)
+        };
+        let n_weeks = summary.heatmap_weeks.len().max(1) as f32;
+        let hm_sz = if stack_streak {
+            13.
+        } else {
+            ((hm_card_inner_w - 34. - (n_weeks - 1.) * 4.) / n_weeks).clamp(16., 28.)
+        };
         let copied = self.recap_copied.is_some();
         let r = crate::design::resolved();
         let sq_r = if r.radius_scale == 0.0 { 0. } else { 2. * r.radius_scale };
@@ -1378,20 +1389,41 @@ impl Render for StatsView {
                                 r.radii.card,
                             )),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap(u(14.))
-                            .child(bar_section(
+                    .child({
+                        let bar_cols: Vec<gpui::Div> = vec![
+                            bar_section(
                                 "STATUS BREAKDOWN",
                                 summary.status_counts.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
                                 theme::accent(),
-                            ))
-                            .child(bar_section("CATEGORIES", summary.category_counts, theme::info()))
-                            .child(bar_section("TOP SOURCES", summary.top_sources, theme::success()))
-                            .child(bar_section("TOP GENRES", summary.top_genres, theme::warning())),
-                    ),
+                            ),
+                            bar_section("CATEGORIES", summary.category_counts, theme::info()),
+                            bar_section("TOP SOURCES", summary.top_sources, theme::success()),
+                            bar_section("TOP GENRES", summary.top_genres, theme::warning()),
+                        ];
+                        if content_w >= 1180. {
+                            let mut row = div().w_full().flex().gap(u(14.));
+                            for b in bar_cols {
+                                row = row.child(b);
+                            }
+                            row.into_any_element()
+                        } else if content_w >= 620. {
+                            let mut it = bar_cols.into_iter();
+                            let a = it.next();
+                            let b = it.next();
+                            let c = it.next();
+                            let d = it.next();
+                            div()
+                                .w_full()
+                                .flex()
+                                .flex_col()
+                                .gap(u(14.))
+                                .child(div().w_full().flex().gap(u(14.)).children(a).children(b))
+                                .child(div().w_full().flex().gap(u(14.)).children(c).children(d))
+                                .into_any_element()
+                        } else {
+                            div().w_full().flex().flex_col().gap(u(14.)).children(bar_cols).into_any_element()
+                        }
+                    }),
             );
 
         div().relative().size_full().child(content).child(scrollbar("stats-scroll", self.scroll.clone()))

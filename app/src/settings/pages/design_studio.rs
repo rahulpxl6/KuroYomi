@@ -2492,10 +2492,10 @@ impl Settings {
         };
         let custom_n = spec.customized_count();
         let can_reset_all = custom_n > 0 || design::last_error().is_some();
-        let status_label = if custom_n == 0 {
-            "Default style".to_string()
+        let summary_line = if custom_n == 0 {
+            format!("{} • {}", active_preset_label, spec.edge_style.label())
         } else {
-            format!("{custom_n} customized")
+            format!("{} • {} • {custom_n} customized", active_preset_label, spec.edge_style.label())
         };
 
         let reset_all_armed = self.confirm_design_reset;
@@ -2598,25 +2598,18 @@ impl Settings {
                             .min_w_0()
                             .max_w_full()
                             .flex()
-                            .flex_wrap()
                             .items_center()
-                            .gap(u(6.))
-                            .child(ui::status_pill(
-                                status_label,
-                                if custom_n == 0 { ui::StatusTone::Neutral } else { ui::StatusTone::Accent },
-                            ))
-                            .child(ui::status_pill(
-                                active_preset_label.clone(),
-                                if active_preset_id == design::DEFAULT_PRESET_ID && !active_preset_modified {
-                                    ui::StatusTone::Neutral
-                                } else {
-                                    ui::StatusTone::Accent
-                                },
-                            ))
-                            .child(ui::status_pill(
-                                spec.edge_style.label(),
-                                ui::StatusTone::Info,
-                            )),
+                            .gap(u(8.))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_family(fonts::sans())
+                                    .text_size(u(13.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(theme::body()))
+                                    .child(summary_line),
+                            ),
                     )
                     .child(
                         div()
@@ -2704,10 +2697,10 @@ impl Settings {
             let presets_at_cap = custom_presets.len() >= design::CUSTOM_PRESET_MAX;
             let builtin_grid = (!visible_builtins.is_empty()).then(|| {
                 let rows = visible_builtins.chunks(3).map(|chunk| {
+                    let pad = 3usize.saturating_sub(chunk.len());
                     div()
                         .w_full()
                         .flex()
-                        .flex_wrap()
                         .gap(u(10.))
                         .children(chunk.iter().cloned().map(|preset| {
                             let is_active = active_preset_id.eq_ignore_ascii_case(&preset.id);
@@ -2724,7 +2717,7 @@ impl Settings {
                                 true,
                             )
                                 .flex_1()
-                                .min_w(u(168.))
+                                .min_w(u(120.))
                                 .max_w_full()
                                 .p(u(10.))
                                 .flex()
@@ -2791,6 +2784,7 @@ impl Settings {
                                         .child(preset.description),
                                 )
                         }))
+                        .children((0..pad).map(|_| div().flex_1().min_w_0()))
                 });
                 div().w_full().flex().flex_col().gap(u(10.)).children(rows)
             });
@@ -3030,20 +3024,7 @@ impl Settings {
                             .child(label(
                                 "Quick styles",
                                 "Switch the overall look in one click.",
-                            ))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .max_w_full()
-                                    .child(ui::status_pill(
-                                        format!("Active: {}", active_preset_label),
-                                        if active_preset_id == design::DEFAULT_PRESET_ID && !active_preset_modified {
-                                            ui::StatusTone::Neutral
-                                        } else {
-                                            ui::StatusTone::Accent
-                                        },
-                                    )),
-                            ),
+                            )),
                     )
                     .children(builtin_grid)
                     .child(div().w_full().h(gpui::px(1.)).bg(rgb(theme::rule())))
@@ -3217,37 +3198,38 @@ impl Settings {
                             )
                         }),
                 )
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .flex_wrap()
-                        .gap(u(10.))
-                        .children(visible_edges.into_iter().map(|style| {
-                            let on = spec.edge_style == style;
-                            let is_def = style == EdgeStyle::PureWash;
-                            let next_spec = {
-                                let mut s = spec.clone();
-                                s.edge_style = style;
-                                s
-                            };
-                            let tip: SharedString = format!("{} — {}", style.label(), edge_desc(style)).into();
-                            studio_card_chrome(
-                                SharedString::from(format!("ds-edge-{}", style.code())),
-                                resolved.radii.card,
-                                on,
-                                theme::bg(),
-                                &resolved,
-                                true,
-                            )
-                                .flex_1()
-                                .min_w(u(168.))
-                                .max_w_full()
-                                .p(u(10.))
-                                .flex()
-                                .flex_col()
-                                .gap(u(8.))
-                                .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into())
+                .child({
+                    let edge_rows = visible_edges.chunks(3).map(|chunk| {
+                        let pad = 3usize.saturating_sub(chunk.len());
+                        div()
+                            .w_full()
+                            .flex()
+                            .gap(u(10.))
+                            .children(chunk.iter().copied().map(|style| {
+                                let on = spec.edge_style == style;
+                                let is_def = style == EdgeStyle::PureWash;
+                                let next_spec = {
+                                    let mut s = spec.clone();
+                                    s.edge_style = style;
+                                    s
+                                };
+                                let tip: SharedString = format!("{} — {}", style.label(), edge_desc(style)).into();
+                                studio_card_chrome(
+                                    SharedString::from(format!("ds-edge-{}", style.code())),
+                                    resolved.radii.card,
+                                    on,
+                                    theme::bg(),
+                                    &resolved,
+                                    true,
+                                )
+                                    .flex_1()
+                                    .min_w(u(168.))
+                                    .max_w_full()
+                                    .p(u(10.))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(u(8.))
+                                    .tooltip(move |_, cx| cx.new(|_| crate::Tip(tip.clone())).into())
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.apply_design_spec(next_spec.clone(), false, cx);
                                 }))
@@ -3276,8 +3258,11 @@ impl Settings {
                                         .text_color(rgb(if on || resolved.edge_style == EdgeStyle::SolidFill { theme::body() } else { theme::muted() }))
                                         .child(edge_desc(style)),
                                 )
-                        })),
-                );
+                            }))
+                            .children((0..pad).map(|_| div().flex_1().min_w_0()))
+                    });
+                    div().w_full().flex().flex_col().gap(u(10.)).children(edge_rows)
+                });
             out.push(section(
                 "Edge & surface style",
                 "",
@@ -3415,7 +3400,7 @@ impl Settings {
                             true,
                         )
                             .when(full_width, |d| d.w_full())
-                            .when(!full_width, |d| d.flex_1().min_w(u(144.)).max_w_full())
+                            .when(!full_width, |d| d.flex_1().min_w(u(120.)).max_w_full())
                             .p(u(9.))
                             .flex()
                             .flex_col()
@@ -3459,22 +3444,20 @@ impl Settings {
                                     .child(v_desc),
                             )
                     };
-                    // 2 + 2 + 1 layout mirroring the Design Lab PDF: avoids narrow 5-column squeeze & orphan cards.
-                    let row_top = div()
-                        .w_full()
-                        .flex()
-                        .flex_wrap()
-                        .gap(u(8.))
-                        .child(render_var_card(Variant::Current, false, cx))
-                        .child(render_var_card(Variant::A, false, cx));
-                    let row_mid = div()
-                        .w_full()
-                        .flex()
-                        .flex_wrap()
-                        .gap(u(8.))
-                        .child(render_var_card(Variant::B, false, cx))
-                        .child(render_var_card(Variant::C, false, cx));
-                    let row_main = render_var_card(Variant::D, true, cx);
+                    // Balanced 2x3-style grid (`D5 #10 Var A`): uniform card widths across all 22 families.
+                    let all_vars = [Variant::Current, Variant::A, Variant::B, Variant::C, Variant::D];
+                    let var_rows: Vec<_> = all_vars
+                        .chunks(3)
+                        .map(|chunk| {
+                            let pad = 3usize.saturating_sub(chunk.len());
+                            div()
+                                .w_full()
+                                .flex()
+                                .gap(u(10.))
+                                .children(chunk.iter().copied().map(|v| render_var_card(v, false, cx)))
+                                .children((0..pad).map(|_| div().flex_1().min_w_0()))
+                        })
+                        .collect();
 
                     div()
                         .w_full()
@@ -3523,10 +3506,8 @@ impl Settings {
                                 .w_full()
                                 .flex()
                                 .flex_col()
-                                .gap(u(8.))
-                                .child(row_top)
-                                .child(row_mid)
-                                .child(row_main),
+                                .gap(u(10.))
+                                .children(var_rows),
                         )
                 })
                 .collect();

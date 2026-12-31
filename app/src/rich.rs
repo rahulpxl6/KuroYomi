@@ -782,6 +782,27 @@ pub fn parse(src: &str) -> Vec<Block> {
             gap = false;
         }
     }
+    // Drop dangling source labels like an empty trailing "Alternative Names:" (`D5 #12 Var A`)
+    // without removing real section headings followed by content after a blank line.
+    let len = blocks.len();
+    let keep: Vec<bool> = (0..len)
+        .map(|i| {
+            let t = blocks[i].text.trim();
+            let is_short_label = |s: &str| {
+                let s = s.trim();
+                s.ends_with(':') && s.chars().count() <= 32
+            };
+            let orphan_label = is_short_label(t)
+                && (i + 1 == len || is_short_label(&blocks[i + 1].text));
+            !orphan_label
+        })
+        .collect();
+    let mut ki = 0;
+    blocks.retain(|_| {
+        let k = keep[ki];
+        ki += 1;
+        k
+    });
     blocks
 }
 

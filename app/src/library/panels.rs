@@ -460,9 +460,9 @@ impl Library {
             self.migration(cx)
         };
         let drawer = crate::ui::drawer_shell_min("library-panel", if calendar { 820. } else { 460. }, calendar.then_some(680.))
-            .py(u(20.)).pl(u(20.)).pr(u(4.)).gap(u(16.))
+            .py(u(24.)).pl(u(24.)).pr(u(4.)).gap(u(16.))
             .on_click(|_, _, cx| cx.stop_propagation())
-            .child(div().pr(u(16.)).child(crate::ui::modal_header(
+            .child(div().pr(u(20.)).child(crate::ui::modal_header(
                 if calendar { "Upcoming" } else if batch { "Batch add" } else { "Migrate by source" },
                 "close-panel",
                 cx.listener(|this, _, _, cx| {
@@ -470,7 +470,7 @@ impl Library {
                 }),
             )))
             .child(content);
-        Some(div().id("library-overlay").absolute().inset_0().occlude().bg(theme::scrim(0x70))
+        Some(div().id("library-overlay").absolute().inset_0().occlude().bg(theme::scrim(0x66))
             .flex().justify_end().on_click(cx.listener(|this, _, _, cx| { this.close_errors(cx); }))
             .child(drawer).into_any_element())
     }

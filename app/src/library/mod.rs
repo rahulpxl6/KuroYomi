@@ -20,7 +20,7 @@ pub(crate) use options::fuzzy_title_hit;
 use options::{Filters, Group, autocomplete_candidates, matches_smart_query_ov, series_genres, tag_priority_score};
 use crate::store::LibraryOptions;
 use crate::browse::OpenManga;
-use crate::covers::{CARD_H, CARD_W, Covers, Fetch, cover, cover_with_downloads, download_icon, grid};
+use crate::covers::{CARD_H, CARD_W, Covers, Fetch, cover, cover_with_downloads, download_icon, grid, grid_capped};
 use crate::images::ImageCache;
 use crate::input::{InputEvent, TextInput};
 use crate::registry::Registry;
@@ -38,6 +38,8 @@ use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+type FlipMap = HashMap<SeriesKey, (f32, f32)>;
 
 pub struct Library {
     panels: panels::Panels,
@@ -64,6 +66,8 @@ pub struct Library {
     cols: usize,
     card_w: f32,
     width: f32,
+    flip_prev: FlipMap,
+    flip_anim: Option<(Instant, FlipMap)>,
     series: Vec<Series>,
     library_len: usize,
     updates: Vec<(usize, usize)>,
@@ -434,6 +438,8 @@ impl Library {
             cols: 1,
             card_w: card_size.width(),
             width: 0.,
+            flip_prev: HashMap::new(),
+            flip_anim: None,
             series: vec![],
             library_len: 0,
             updates: vec![],
@@ -943,7 +949,31 @@ impl Library {
             Some(Item::Row(row)) => {
                 let start = row * self.cols;
                 let end = (start + self.cols).min(self.shown.len());
-                let cards: Vec<AnyElement> = (start..end).map(|i| self.card(self.shown[i], cx)).collect();
+                let eased = self.flip_anim.as_ref().map(|(since, _)| {
+                    gpui::ease_out_quint()((since.elapsed().as_secs_f32() / crate::PANEL_SLIDE.as_secs_f32()).min(1.))
+                });
+                let cards: Vec<AnyElement> = (start..end)
+                    .enumerate()
+                    .map(|(col_ix, i)| {
+                        let si = self.shown[i];
+                        let el = self.card(si, cx);
+                        if let (Some(eased), Some((_, map))) = (eased, &self.flip_anim) {
+                            let s = &self.series[si];
+                            let key = (s.source.clone(), s.url().to_string());
+                            if let Some(&(dx, dy)) = map.get(&key) {
+                                let rem = 1. - eased;
+                                return div()
+                                    .relative()
+                                    .left(u(dx * rem))
+                                    .top(u(dy * rem))
+                                    .child(el)
+                                    .into_any_element();
+                            }
+                        }
+                        let _ = col_ix;
+                        el
+                    })
+                    .collect();
                 let pt = (22. * crate::design::resolved().density_pad_scale).round();
                 div().h(self.tall).flex().gap(u(GAP)).px(u(PAD)).pt(u(pt)).children(cards).into_any_element()
             }
@@ -1920,14 +1950,18 @@ impl Render for Library {
             self.zoom_seen = crate::zoom();
             self.list.remeasure();
         }
-        let width = crate::content_width(window);
+        let animating_panel = crate::panel_is_animating();
+        let width = if animating_panel { crate::content_width_target(window) } else { crate::content_width(window) };
+        if !animating_panel && self.flip_anim.as_ref().is_some_and(|(s, _)| s.elapsed() >= crate::PANEL_SLIDE) {
+            self.flip_anim = None;
+        }
         if self.settle == 0 && self.held.is_some() {
             let now = self.list.logical_scroll_top();
             if *self.rest.get_or_insert(now) != now {
                 self.held = None;
             }
         }
-        let width_changed = self.width != width && self.width > 0.;
+        let width_changed = (self.width - width).abs() > 0.5 && self.width > 0.;
         if width_changed && self.held.is_none() {
             self.hold(None);
         }
@@ -2146,7 +2180,11 @@ impl Render for Library {
         let (new_cols, new_card_w) = if !self.updates_page && self.display == Display::List {
             (1, (width / crate::zoom() - 2. * PAD).max(1.))
         } else if cols == 0 {
-            grid(width, PAD, GAP, self.card_size.width())
+            if self.card_size == CardSize::Large {
+                grid(width, PAD, GAP, self.card_size.width())
+            } else {
+                grid_capped(width, PAD, GAP, self.card_size.width(), 198.)
+            }
         } else {
             let inner = width / crate::zoom() - 2. * PAD - GAP * (cols - 1) as f32;
             let raw_w = (inner / cols as f32).max(1.);
@@ -2161,6 +2199,8 @@ impl Render for Library {
         if width_changed && new_cols != self.cols {
             self.settle = SCROLL_SETTLE;
         }
+        let prev_cols = self.cols;
+        let prev_card_w = self.card_w;
         (self.cols, self.card_w) = (new_cols, new_card_w);
         let (smart_query_active, dynamic_cats_key, tag_sort_key) = {
             let p = self.store.read(cx).prefs();
@@ -2489,7 +2529,7 @@ impl Render for Library {
                 };
             } else {
                 let avail = self.width / crate::zoom() - 2. * PAD;
-                let cols = ((avail + 12.) / 380.).floor().clamp(1., 3.) as usize;
+                let cols = ((avail + 12.) / if self.updates_view == UpdatesView::Panorama { 360. } else { 340. }).floor().max(1.) as usize;
                 if width_changed && cols != self.updates_cols {
                     self.settle = SCROLL_SETTLE;
                 }
@@ -2598,6 +2638,63 @@ impl Render for Library {
         }
         self.tall = tall;
         self.items = items;
+        if !self.updates_page && self.display != Display::List && self.cols > 0 {
+            let tall_f = f32::from(tall) / crate::zoom().max(0.5);
+            let scroll_item_ix = self.list.logical_scroll_top().item_ix;
+            let top_row = self
+                .items
+                .iter()
+                .take(scroll_item_ix)
+                .filter(|it| matches!(it, Item::Row(_)))
+                .count();
+            let layout_changed = new_cols != prev_cols || (new_card_w - prev_card_w).abs() > 1.;
+            if animating_panel && width_changed && layout_changed && !self.flip_prev.is_empty() {
+                // Sample currently displayed (interpolated) coordinates so mid-flight reversals stay smooth.
+                let active_rem = self.flip_anim.as_ref().map(|(since, _)| {
+                    1. - gpui::ease_out_quint()((since.elapsed().as_secs_f32() / crate::PANEL_SLIDE.as_secs_f32()).min(1.))
+                });
+                let row_start = top_row.saturating_sub(4) * prev_cols.max(1);
+                let win_end = (row_start + 64).min(self.shown.len());
+                let mut deltas = FlipMap::new();
+                for (pos, &si) in self.shown.iter().enumerate().skip(row_start).take(win_end.saturating_sub(row_start)) {
+                    let s = &self.series[si];
+                    let key = (s.source.clone(), s.url().to_string());
+                    let cur_pos = self.flip_anim.as_ref().and_then(|(_, m)| m.get(&key)).zip(active_rem).map(|(&(dx, dy), rem)| {
+                        let px_prev = (pos % prev_cols.max(1)) as f32 * (prev_card_w + GAP);
+                        let py_prev = (pos / prev_cols.max(1)) as f32 * tall_f;
+                        (px_prev + dx * rem, py_prev + dy * rem)
+                    }).or_else(|| self.flip_prev.get(&key).copied());
+                    if let Some((ox, oy)) = cur_pos {
+                        let nx = (pos % self.cols) as f32 * (self.card_w + GAP);
+                        let ny = (pos / self.cols) as f32 * tall_f;
+                        let dx = (ox - nx).clamp(-1600., 1600.);
+                        let dy = (oy - ny).clamp(-1200., 1200.);
+                        if dx.abs() > 1. || dy.abs() > 1. {
+                            deltas.insert(key, (dx, dy));
+                        }
+                    }
+                }
+                self.flip_anim = (!deltas.is_empty()).then(|| (Instant::now(), deltas));
+            } else if !animating_panel && width_changed {
+                // Manual drag-resize settles immediately with zero glide replay.
+                self.flip_anim = None;
+            }
+            if self.flip_anim.is_none() || self.flip_anim.as_ref().is_some_and(|(s, _)| s.elapsed() >= crate::PANEL_SLIDE) {
+                self.flip_anim = None;
+                let snap_start = top_row.saturating_sub(4) * self.cols;
+                let snap_end = (snap_start + 64).min(self.shown.len());
+                self.flip_prev.clear();
+                for (pos, &si) in self.shown.iter().enumerate().skip(snap_start).take(snap_end.saturating_sub(snap_start)) {
+                    let s = &self.series[si];
+                    let key = (s.source.clone(), s.url().to_string());
+                    self.flip_prev.insert(key, ((pos % self.cols) as f32 * (self.card_w + GAP), (pos / self.cols) as f32 * tall_f));
+                }
+            } else {
+                window.request_animation_frame();
+            }
+        } else {
+            self.flip_anim = None;
+        }
         if self.settle > 0
             && let Some(mut held) = self.held.take()
         {

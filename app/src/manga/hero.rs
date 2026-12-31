@@ -7,7 +7,7 @@ impl MangaView {
     fn tracker_links(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let tracks = self.store.read(cx).get(&self.source.id, self.url()).map(|s| s.tracks.clone()).unwrap_or_default();
         let title = self.display_title(cx);
-        div().w_full().flex().flex_wrap().justify_center().gap(u(10.)).children(crate::track::TRACKERS.map(|tracker| {
+        div().w_full().flex().flex_wrap().justify_start().gap(u(10.)).children(crate::track::TRACKERS.map(|tracker| {
             // Synced entries can come from elsewhere, so only web addresses are opened
             let entry = tracks
                 .iter()
@@ -487,7 +487,8 @@ impl MangaView {
                         )
                     })
                     .when(self.source.installed && !self.local, |d| {
-                        let icon = gpui::svg().path("icons/refresh.svg").size(u(14.)).text_color(rgb(theme::muted())).group_hover("refresh", |s| s.text_color(rgb(theme::text())));
+                        let r_rf = crate::design::resolved();
+                        let icon = gpui::svg().path("icons/refresh.svg").size(u(13.)).text_color(rgb(theme::muted())).group_hover("refresh", |s| s.text_color(rgb(theme::text())));
                         let icon = if updating {
                             icon.with_animation("refresh-spin", Animation::new(std::time::Duration::from_millis(900)).repeat(), |s, t| {
                                 s.with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::TAU * t)))
@@ -502,8 +503,11 @@ impl MangaView {
                                 .group("refresh")
                                 .flex_none()
                                 .size(u(crate::ui::ICON_BTN_COMPACT_SZ))
-                                .rounded(u(crate::design::resolved().radii.btn))
+                                .rounded(u(crate::ui::button_radius(&r_rf, crate::ui::ICON_BTN_COMPACT_SZ)))
                                 .bg(rgb(theme::surface()))
+                                .when(r_rf.edge_style != crate::design::EdgeStyle::SolidFill, |b| {
+                                    b.border_1().border_color(crate::ui::control_border_color(&r_rf))
+                                })
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -677,6 +681,7 @@ impl MangaView {
                                     pill("migrate", "Migrate source", true)
                                         .flex_1()
                                         .min_w_0()
+                                        .max_w(u(210.))
                                         .justify_center()
                                         .h(u(36.))
                                         .bg(rgb(accent))
@@ -1054,6 +1059,7 @@ impl MangaView {
                     .relative()
                     .flex_none()
                     .w_full()
+                    .max_w(u(760.))
                     .text_size(u(14.))
                     .line_height(relative(1.55))
                     .text_color(rgb(theme::body()))

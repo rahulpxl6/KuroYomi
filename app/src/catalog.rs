@@ -174,9 +174,19 @@ fn ext_grid_layout(variant: Variant, content_width: f32) -> (usize, f32) {
     let logical_w = content_width / crate::zoom().max(0.1);
     let inner = (logical_w - PAD * 2.).max(220.);
     match variant {
-        Variant::C | Variant::D => (1, inner),
+        Variant::C | Variant::D => {
+            if inner >= 1320. {
+                (3, ((inner - GAP * 2.) / 3.).max(320.))
+            } else if inner >= 860. {
+                (2, ((inner - GAP) / 2.).max(320.))
+            } else {
+                (1, inner)
+            }
+        }
         Variant::B => {
-            if inner >= 560. {
+            if inner >= 1260. {
+                (3, ((inner - GAP * 2.) / 3.).max(280.))
+            } else if inner >= 560. {
                 (2, ((inner - GAP) / 2.).max(240.))
             } else {
                 (1, inner)
@@ -1603,7 +1613,6 @@ impl Catalog {
                         .id(SharedString::from(format!("{id_prefix}-meta")))
                         .flex_shrink(1.)
                         .min_w_0()
-                        .max_w(u(220.))
                         .overflow_hidden()
                         .flex()
                         .items_center()
@@ -2082,7 +2091,7 @@ impl Catalog {
                             .id(SharedString::from(format!("avail-meta-{ak}")))
                             .flex_shrink(1.)
                             .min_w_0()
-                            .max_w(u(if matches!(variant, Variant::C | Variant::D) { 220. } else { 400. }))
+                            .max_w(u(if matches!(variant, Variant::C | Variant::D) { 360. } else { 460. }))
                             .overflow_hidden()
                             .flex()
                             .items_center()
@@ -2926,8 +2935,10 @@ mod tests {
 
     #[test]
     fn extension_grid_layout_uses_compact_rows_and_two_col_grid() {
-        assert_eq!(ext_grid_layout(Variant::D, 1200.).0, 1);
-        assert_eq!(ext_grid_layout(Variant::C, 1200.).0, 1);
+        assert_eq!(ext_grid_layout(Variant::D, 760.).0, 1);
+        assert_eq!(ext_grid_layout(Variant::D, 1200.).0, 2);
+        assert_eq!(ext_grid_layout(Variant::C, 1200.).0, 2);
+        assert_eq!(ext_grid_layout(Variant::D, 1500.).0, 3);
         assert_eq!(ext_grid_layout(Variant::B, 900.).0, 2);
         assert_eq!(ext_grid_layout(Variant::B, 420.).0, 1);
         assert!(ext_row_height_estimate(Variant::C) < ext_row_height_estimate(Variant::D));

@@ -58,88 +58,109 @@ impl Settings {
                 row(
                     "Open KuroYomi on",
                     format!("Where {} starts the next time you open it.", ui::APP_NAME),
-                    div().child(
-                        ui::action_button_compact("start-on-dd", "", ButtonTone::Secondary)
+                    div()
+                        .relative()
+                        .child(
+                            ui::action_button_compact("start-on-dd", "", ButtonTone::Secondary)
+                                .gap(u(6.))
+                                .max_w(u(220.))
+                                .child(div().min_w_0().truncate().child(cur_start_label))
+                                .child(ui::chevron_icon(11., theme::muted(), if dd_open { ui::ChevronDir::Up } else { ui::ChevronDir::Down }))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.start_on_open = !this.start_on_open;
+                                    if this.start_on_open {
+                                        this.start_on_search.update(cx, |i, cx| {
+                                            i.clear(cx);
+                                            i.focus(window, cx);
+                                        });
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                        .when(dd_open, |d| {
+                            let r_dd = crate::design::resolved();
+                            let pop = ui::apply_surface_rim(
+                                div()
+                                    .id("start-on-popover")
+                                    .w(u(320.))
+                                    .p(u(8.))
+                                    .rounded(u(r_dd.radii.card))
+                                    .bg(rgb(theme::panel_bg()))
+                                    .shadow_lg()
+                                    .occlude()
+                                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                                        this.start_on_open = false;
+                                        cx.notify();
+                                    })),
+                                &r_dd,
+                                r_dd.radii.card,
+                            )
+                            .flex()
+                            .flex_col()
                             .gap(u(6.))
-                            .max_w(u(220.))
-                            .child(div().min_w_0().truncate().child(cur_start_label))
-                            .child(ui::chevron_icon(11., theme::muted(), if dd_open { ui::ChevronDir::Up } else { ui::ChevronDir::Down }))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.start_on_open = !this.start_on_open;
-                                if this.start_on_open {
-                                    this.start_on_search.update(cx, |i, cx| {
-                                        i.clear(cx);
-                                        i.focus(window, cx);
-                                    });
-                                }
-                                cx.notify();
-                            })),
-                    ),
-                ),
-            )
-            .when(dd_open, |d| {
-                let r_dd = crate::design::resolved();
-                d.child(
-                    ui::apply_surface_rim(
-                        div()
-                            .w_full()
-                            .max_w(u(340.))
-                            .p(u(8.))
-                            .rounded(u(r_dd.radii.card))
-                            .bg(rgb(theme::bg())),
-                        &r_dd,
-                        r_dd.radii.card,
-                    )
-                    .flex()
-                    .flex_col()
-                    .gap(u(6.))
-                    .child(self.start_on_search.clone())
-                    .child(
-                        div()
-                            .relative()
-                            .w_full()
+                            .child(self.start_on_search.clone())
                             .child(
                                 div()
-                                    .id("start-on-list")
-                                    .track_scroll(&self.start_on_scroll)
-                                    .max_h(u(210.))
-                                    .overflow_y_scroll()
-                                    .pr(u(ui::dynamic_scroll_gutter(f32::from(self.start_on_scroll.max_offset().y))))
-                                    .flex()
-                                    .flex_col()
-                                    .gap(u(2.))
-                                    .when(filtered_start.is_empty(), |l| {
-                                        l.child(div().px(u(8.)).py(u(6.)).text_size(u(12.)).text_color(rgb(theme::faint())).child("No matching page or category."))
-                                    })
-                                    .children(filtered_start.into_iter().map(|(value, lbl)| {
-                                        let on = start_on == value;
-                                        let store = self.store.clone();
+                                    .relative()
+                                    .w_full()
+                                    .child(
                                         div()
-                                            .id(SharedString::from(format!("start-on-opt-{value}")))
-                                            .px(u(10.))
-                                            .py(u(6.))
-                                            .rounded(u(r_dd.radii.ctrl))
+                                            .id("start-on-list")
+                                            .track_scroll(&self.start_on_scroll)
+                                            .max_h(u(210.))
+                                            .overflow_y_scroll()
+                                            .pr(u(ui::dynamic_scroll_gutter(f32::from(self.start_on_scroll.max_offset().y))))
                                             .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .cursor_pointer()
-                                            .text_size(u(13.))
-                                            .when(on, |r| r.bg(rgb(theme::wash())).text_color(rgb(theme::accent_text())).font_weight(FontWeight::MEDIUM))
-                                            .when(!on, |r| r.text_color(rgb(theme::body())).hover(|s| s.bg(rgb(theme::hover()))))
-                                            .child(div().min_w_0().truncate().child(lbl))
-                                            .when(on, |r| r.child(crate::check(11., theme::accent_text())))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                let v = value.clone();
-                                                store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.start_on = v));
-                                                this.start_on_open = false;
-                                                cx.notify();
-                                            }))
-                                    })),
+                                            .flex_col()
+                                            .gap(u(2.))
+                                            .when(filtered_start.is_empty(), |l| {
+                                                l.child(div().px(u(8.)).py(u(6.)).text_size(u(12.)).text_color(rgb(theme::faint())).child("No matching page or category."))
+                                            })
+                                            .children(filtered_start.into_iter().map(|(value, lbl)| {
+                                                let on = start_on == value;
+                                                let store = self.store.clone();
+                                                div()
+                                                    .id(SharedString::from(format!("start-on-opt-{value}")))
+                                                    .px(u(10.))
+                                                    .py(u(6.))
+                                                    .rounded(u(r_dd.radii.ctrl))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .cursor_pointer()
+                                                    .text_size(u(13.))
+                                                    .when(on, |r| r.bg(rgb(theme::wash())).text_color(rgb(theme::accent_text())).font_weight(FontWeight::MEDIUM))
+                                                    .when(!on, |r| r.text_color(rgb(theme::body())).hover(|s| s.bg(rgb(theme::hover()))))
+                                                    .child(div().min_w_0().truncate().child(lbl))
+                                                    .when(on, |r| r.child(crate::check(11., theme::accent_text())))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        let v = value.clone();
+                                                        store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.start_on = v));
+                                                        this.start_on_open = false;
+                                                        cx.notify();
+                                                    }))
+                                            })),
+                                    )
+                                    .child(crate::scrollbar("start-on-scroll", self.start_on_scroll.clone())),
+                            );
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .top(u(38.))
+                                    .right_0()
+                                    .child(
+                                        gpui::deferred(
+                                            gpui::anchored()
+                                                .anchor(gpui::Anchor::TopRight)
+                                                .snap_to_window_with_margin(u(12.))
+                                                .child(pop),
+                                        )
+                                        .with_priority(3),
+                                    ),
                             )
-                            .child(crate::scrollbar("start-on-scroll", self.start_on_scroll.clone())),
-                    ),
-                )
-            })
+                        }),
+                ),
+            )
             .when(start_on_hidden, |d| {
                 d.child(note_line("Your saved startup category is currently hidden — opening on Library instead."))
             });

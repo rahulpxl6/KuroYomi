@@ -321,8 +321,8 @@ fn incognito(on: bool, narrow: bool) -> gpui::Stateful<gpui::Div> {
         .when(narrow, |d| d.tooltip(|_, cx| cx.new(|_| Tip("Incognito".into())).into()))
 }
 
-fn label(text: &'static str) -> impl IntoElement {
-    div().flex_none().px(u(10.)).pb(u(6.)).font_family(crate::fonts::mono()).text_size(u(10.5)).text_color(rgb(theme::faint())).child(text)
+fn label(text: impl Into<SharedString>) -> impl IntoElement {
+    div().flex_none().px(u(10.)).pb(u(6.)).font_family(crate::fonts::mono()).text_size(u(10.5)).text_color(rgb(theme::faint())).child(text.into())
 }
 
 impl Root {
@@ -412,22 +412,12 @@ impl Root {
         let current = self.browse.read(cx).source_id().map(str::to_string);
         let order: Vec<String> = sources.iter().map(|s| s.id.clone()).collect();
         let prefs = self.store.read(cx).prefs();
-        let recent: Vec<_> = prefs.library_options.recent_sources.iter()
-            .filter(|_| !narrow && !prefs.incognito)
-            .filter_map(|id| sources.iter().find(|s| &s.id == id))
-            .enumerate().map(|(i, s)| {
-                let id = s.id.clone();
-                item(("last-source", i), div().size(u(6.)).rounded(u(design::resolved().radii.pill)).bg(rgb(theme::accent())).into_any_element(),
-                    s.name.clone().into(), false, false)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_source_view(&id, false, window, cx);
-                    }))
-            }).collect();
+        let total_sources = sources.len();
         let pins = prefs.pinned.clone();
         let pinned = sources.iter().filter(|s| pins.contains(&s.pkg)).count();
         let divided = pinned > 0 && pinned < sources.len();
         let row_step = design::resolved().sidebar_row_height_px + 2.;
-        let divider_h = if narrow { 13. } else { row_step };
+        let divider_h = if narrow { 13. } else { 9. };
         let keys: Vec<(String, String)> = sources.iter().map(|s| (s.id.clone(), s.pkg.clone())).collect();
         let mut y = 0.;
         let mut at = vec![];
@@ -552,13 +542,13 @@ impl Root {
             .collect();
         source_rows = source_rows.into_iter().zip(&keys).map(|(row, (id, pkg))| self.side_moves.slide(id, pkg, theme::panel_bg(), row)).collect();
         if divided {
-            let divider = div().flex_none().h(u(divider_h)).map(|d| {
-                if narrow {
-                    d.flex().items_center().px(u(10.)).child(div().w_full().h(gpui::px(1.)).bg(rgb(theme::rule())))
-                } else {
-                    d.pt(u(12.)).child(label("SOURCES"))
-                }
-            });
+            let divider = div()
+                .flex_none()
+                .h(u(if narrow { 13. } else { 9. }))
+                .flex()
+                .items_center()
+                .px(u(10.))
+                .child(div().w_full().h(gpui::px(1.)).bg(rgb(theme::rule())));
             source_rows.insert(pinned, self.side_moves.slide("", "", theme::panel_bg(), divider.into_any_element()));
         }
         let pin_menu = self.pin_menu.clone().map(|(id, pkg, at)| self.pin_menu(id, pkg, at, cx));
@@ -689,9 +679,41 @@ impl Root {
             .child(nav(Tab::Browse, "一覧", "Browse", browse_badge, cx))
             .child(nav(Tab::Downloads, "保存", "Downloads", downloads_badge, cx))
             .child(nav(Tab::Settings, "設定", "Settings", None, cx));
-        let sources_header = (!narrow && !source_rows.is_empty()).then(|| label(if pinned > 0 { "PINNED" } else { "SOURCES" }));
-        let recent_header = (!recent.is_empty()).then(|| label("LAST USED"));
+        let sources_collapsed = !narrow && self.side_sources_collapsed;
         let has_sources = !source_rows.is_empty();
+        let sources_header = (!narrow && has_sources).then(|| {
+            let lbl = SharedString::from(format!("SOURCES ({total_sources})"));
+            div()
+                .id("side-sources-toggle")
+                .flex_none()
+                .px(u(10.))
+                .pb(u(6.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .cursor_pointer()
+                .hover(|s| s.text_color(rgb(theme::muted())))
+                .font_family(crate::fonts::mono())
+                .text_size(u(10.5))
+                .text_color(rgb(theme::faint()))
+                .child(lbl)
+                .child(
+                    gpui::svg()
+                        .path("icons/chevron.svg")
+                        .flex_none()
+                        .size(u(10.))
+                        .text_color(rgb(theme::faint()))
+                        .when(sources_collapsed, |s| {
+                            s.with_transformation(gpui::Transformation::rotate(gpui::radians(-std::f32::consts::FRAC_PI_2)))
+                        }),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.side_sources_collapsed = !this.side_sources_collapsed;
+                    this.side_scroll.set_offset(Default::default());
+                    cx.notify();
+                }))
+        });
+        let visible_source_rows: Vec<AnyElement> = if sources_collapsed { Vec::new() } else { source_rows };
         let middle = if short {
             let sources_block = has_sources.then(|| {
                 div()
@@ -700,10 +722,8 @@ impl Root {
                     .flex()
                     .flex_col()
                     .gap(u(2.))
-                    .children(recent_header)
-                    .children(recent)
                     .children(sources_header)
-                    .children(source_rows)
+                    .children(visible_source_rows)
             });
             div()
                 .relative()
@@ -718,6 +738,8 @@ impl Root {
                         .min_h_0()
                         .overflow_y_scroll()
                         .track_scroll(&self.side_scroll)
+                        .pl(u(12.))
+                        .pr(u(14.))
                         .flex()
                         .flex_col()
                         .gap(u(18.))
@@ -741,13 +763,13 @@ impl Root {
                             .min_h_0()
                             .overflow_y_scroll()
                             .track_scroll(&self.side_scroll)
+                            .pl(u(12.))
+                            .pr(u(14.))
                             .flex()
                             .flex_col()
                             .gap(u(2.))
-                            .children(recent_header)
-                            .children(recent)
                             .children(sources_header)
-                            .children(source_rows),
+                            .children(visible_source_rows),
                     )
                     .child(crate::scrollbar("sidebar-scroll", self.side_scroll.clone()))
             } else {
@@ -759,9 +781,9 @@ impl Root {
                 .flex()
                 .flex_col()
                 .gap(u(18.))
-                .child(reading)
+                .child(div().px(u(12.)).child(reading))
                 .child(sources_block)
-                .child(pages)
+                .child(div().px(u(12.)).child(pages))
         };
         div()
             .flex_none()
@@ -773,15 +795,15 @@ impl Root {
             .flex()
             .flex_col()
             .gap(u(18.))
-            .px(u(12.))
             .pt(u(18.))
             .pb(u(14.))
-            .child(brand)
-            .child(search)
+            .child(div().flex_none().px(u(12.)).child(brand))
+            .child(div().flex_none().px(u(12.)).child(search))
             .child(middle)
             .child(
                 div()
                     .flex_none()
+                    .mx(u(12.))
                     .pt(u(8.))
                     .border_t_1()
                     .border_color(rgb(theme::rule()))
@@ -791,6 +813,7 @@ impl Root {
                 div()
                     .id("side-sync")
                     .flex_none()
+                    .mx(u(12.))
                     .mt(u(-12.))
                     .flex()
                     .items_center()

@@ -479,6 +479,23 @@ impl History {
         }
     }
 
+    fn format_when_short(&self, ms: i64, now: i64, cx: &gpui::App) -> String {
+        if ms <= 0 {
+            return "Unknown date".into();
+        }
+        let p = self.store.read(cx).prefs();
+        if p.relative_timestamps {
+            let diff = now.saturating_sub(ms);
+            if (0..14 * 86_400_000).contains(&diff) {
+                ago(ms, now)
+            } else {
+                crate::time::format_date(ms, false, &p.date_format)
+            }
+        } else {
+            crate::time::format_date(ms, false, &p.date_format)
+        }
+    }
+
     fn format_when(&self, ms: i64, now: i64, cx: &gpui::App) -> String {
         if ms <= 0 {
             return "Unknown date".into();
@@ -600,12 +617,18 @@ impl History {
         let disp_title = self.store.read(cx).display_title(&s.source, s.url(), s.title()).to_string();
         let title_tip = disp_title.clone();
         let ch_tip = p.chapter_name.clone();
+        let full_when = self.format_when(p.at, now, cx);
+        let short_when = self.format_when_short(p.at, now, cx);
         let meta_text = if p.pages > 0 {
-            format_when_cell(p.page, p.pages, &self.format_when(p.at, now, cx))
+            format_when_cell(p.page, p.pages, &short_when)
         } else {
-            format!("p.{} · {}", p.page + 1, self.format_when(p.at, now, cx))
+            format!("p.{} • {}", p.page + 1, short_when)
         };
-        let meta_tip = meta_text.clone();
+        let meta_tip = if p.pages > 0 {
+            format_when_cell(p.page, p.pages, &full_when)
+        } else {
+            format!("p.{} • {}", p.page + 1, full_when)
+        };
         let scrim_meta = meta_text.clone();
         let scrim_tip = meta_tip.clone();
         let scrim_el = scrim.then(|| {
@@ -888,8 +911,8 @@ impl History {
                             d.child(
                                 div()
                                     .id(("history-ev-src", i))
-                                    .min_w_0()
-                                    .max_w(u(140.))
+                                    .flex_none()
+                                    .w(u(140.))
                                     .truncate()
                                     .text_size(u(12.5))
                                     .text_color(rgb(theme::muted()))
@@ -899,8 +922,8 @@ impl History {
                             .child(
                                 div()
                                     .id(("history-ev-when", i))
-                                    .min_w(u(84.))
-                                    .max_w(u(280.))
+                                    .flex_none()
+                                    .w(u(210.))
                                     .truncate()
                                     .text_right()
                                     .font_family(crate::fonts::mono())
@@ -1050,8 +1073,8 @@ impl History {
                         d.child(
                             div()
                                 .id(("history-line-src", i))
-                                .min_w_0()
-                                .max_w(u(140.))
+                                .flex_none()
+                                .w(u(140.))
                                 .truncate()
                                 .text_size(u(12.5))
                                 .text_color(rgb(theme::muted()))
@@ -1061,8 +1084,8 @@ impl History {
                         .child(
                             div()
                                 .id(("history-line-when", i))
-                                .min_w(u(84.))
-                                .max_w(u(280.))
+                                .flex_none()
+                                .w(u(210.))
                                 .truncate()
                                 .text_right()
                                 .font_family(crate::fonts::mono())
@@ -1111,12 +1134,11 @@ impl History {
         let pct = if p.pages > 0 { ((p.page + 1) as f32 / p.pages as f32).min(1.) } else { 0. };
         let title = self.store.read(cx).display_title(&s.source, s.url(), s.title()).to_string();
         let title_tip = title.clone();
-        let meta = if p.pages > 0 {
-            format!("{} · p.{}/{} · {}", p.chapter_name, p.page + 1, p.pages, self.format_when(p.at, now, cx))
-        } else {
-            format!("{} · {}", p.chapter_name, self.format_when(p.at, now, cx))
-        };
-        let meta_tip = meta.clone();
+        let full_when = self.format_when(p.at, now, cx);
+        let short_when = self.format_when_short(p.at, now, cx);
+        let meta = format_when_cell(p.page, p.pages, &short_when);
+        let ch_line = p.chapter_name.clone();
+        let meta_tip = format_when_cell(p.page, p.pages, &full_when);
         let picked = self.selecting && self.selected.contains(&i);
         let r_d = design::resolved();
         let pano_el = div()
@@ -1201,11 +1223,20 @@ impl History {
                             )
                             .child(
                                 div()
+                                    .id(("history-pano-ch", i))
+                                    .truncate()
+                                    .font_family(crate::fonts::sans())
+                                    .text_size(u(12.))
+                                    .text_color(theme::with_alpha(crate::ui::COVER_SCRIM_TEXT, 0xEE))
+                                    .child(ch_line),
+                            )
+                            .child(
+                                div()
                                     .id(("history-pano-meta", i))
                                     .truncate()
                                     .font_family(crate::fonts::mono())
-                                    .text_size(u(11.))
-                                    .text_color(theme::with_alpha(crate::ui::COVER_SCRIM_TEXT, 0xDD))
+                                    .text_size(u(11.5))
+                                    .text_color(theme::with_alpha(crate::ui::COVER_SCRIM_TEXT, 0xCC))
                                     .tooltip(move |_, cx| cx.new(|_| crate::Tip(meta_tip.clone().into())).into())
                                     .child(meta),
                             ),

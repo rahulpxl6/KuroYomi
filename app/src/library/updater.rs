@@ -835,9 +835,9 @@ impl Library {
         let busy = self.checking.is_some();
         let title = if self.updates_page { "Update errors" } else { "Library update errors" };
         let drawer = crate::ui::drawer_shell("error-drawer", 460.)
-            .py(u(20.)).pl(u(20.)).pr(u(4.)).gap(u(16.))
+            .py(u(24.)).pl(u(24.)).pr(u(4.)).gap(u(16.))
             .on_click(|_, _, cx| cx.stop_propagation())
-            .child(div().pr(u(16.)).child(crate::ui::modal_header(
+            .child(div().pr(u(20.)).child(crate::ui::modal_header(
                 title,
                 "close-errors",
                 cx.listener(|this, _, _, cx| {
@@ -845,7 +845,7 @@ impl Library {
                     cx.notify();
                 }),
             )))
-            .when(!empty, |d| d.child(div().pr(u(16.)).flex().gap(u(8.))
+            .when(!empty, |d| d.child(div().pr(u(20.)).flex().gap(u(8.))
                 .child(crate::ui::action_button_compact("retry-errors", "Retry all", crate::ui::ButtonTone::Primary).when(busy, |d| d.opacity(0.45).cursor_default())
                     .on_click(cx.listener(|this, _, _, cx| {
                         if this.checking.is_none() {
@@ -879,7 +879,7 @@ impl Library {
                         .child(crate::scrollbar("upd-errors-bar", self.error_scroll.clone())),
                 )
             });
-        Some(div().id("errors-overlay").absolute().inset_0().occlude().bg(theme::scrim(0x70))
+        Some(div().id("errors-overlay").absolute().inset_0().occlude().bg(theme::scrim(0x66))
             .flex().justify_end().on_click(cx.listener(|this, _, _, cx| {
                 this.errors.open = false;
                 cx.notify();

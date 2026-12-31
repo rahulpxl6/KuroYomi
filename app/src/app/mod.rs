@@ -33,7 +33,7 @@ use crate::library::{GoBrowse, Library, Resume};
 use crate::registry::Registry;
 use crate::store::Store;
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, AppContext, AsyncApp, Bounds, Context, Entity, FontWeight, InteractiveElement, IntoElement,
+    AnyElement, App, AppContext, AsyncApp, Bounds, Context, Entity, FontWeight, InteractiveElement, IntoElement,
     ParentElement, Render, RenderImage, SharedString, StatefulInteractiveElement, Styled, Subscription,
     Window, WindowBounds, WindowOptions, div, prelude::FluentBuilder, px, rgb, size,
 };
@@ -81,8 +81,10 @@ pub(crate) fn set_sidebar_width(w: f32) {
     SIDEBAR.store(w.to_bits(), Ordering::Relaxed);
 }
 
-/// The series panel's width right now, which changes while it slides.
+/// The series panel's width right now, updated synchronously before child screens render.
 static PANEL: AtomicU32 = AtomicU32::new(0);
+/// The series panel's settled target width for the current open/close/expand transition.
+static PANEL_TARGET: AtomicU32 = AtomicU32::new(0);
 
 /// The window's width minus the sidebar and the series panel, as they are this frame, for sizing grids.
 pub fn content_width(window: &Window) -> f32 {
@@ -90,8 +92,23 @@ pub fn content_width(window: &Window) -> f32 {
     f32::from(titlebar::viewport(window).width) - taken * zoom()
 }
 
-/// How long the sidebar and series panel take to slide.
+/// The window's width minus the sidebar and the series panel's settled target width.
+pub fn content_width_target(window: &Window) -> f32 {
+    let taken = f32::from_bits(SIDEBAR.load(Ordering::Relaxed)) + f32::from_bits(PANEL_TARGET.load(Ordering::Relaxed));
+    f32::from(titlebar::viewport(window).width) - taken * zoom()
+}
+
+/// True while the series panel is actively sliding open, closed, or expanding.
+pub fn panel_is_animating() -> bool {
+    let cur = f32::from_bits(PANEL.load(Ordering::Relaxed));
+    let tgt = f32::from_bits(PANEL_TARGET.load(Ordering::Relaxed));
+    (cur - tgt).abs() > 0.5
+}
+
+/// How long the sidebar takes to slide.
 pub const SLIDE: std::time::Duration = std::time::Duration::from_millis(240);
+/// How long the series panel takes to glide open/close/expand (`D5 #8 Var B`).
+pub const PANEL_SLIDE: std::time::Duration = std::time::Duration::from_millis(290);
 
 struct Assets;
 
@@ -743,7 +760,10 @@ pub(crate) struct Root {
     panel_expanded: bool,
     panel_width: Option<f32>,
     panel_drag: Option<(f32, f32)>,
+    panel_last_w: f32,
+    panel_anim_start: Option<(std::time::Instant, f32)>,
     pub(crate) sidebar_moves: usize,
+    pub(crate) side_sources_collapsed: bool,
     /// The extension whose sidebar row was right-clicked, and where
     pub(crate) pin_menu: Option<(String, String, gpui::Point<gpui::Pixels>)>,
     pub(crate) side_moves: sidebar::Reflow,
@@ -788,6 +808,7 @@ pub(super) struct BottomOverlays {
     pub(super) undo_bottom: f32,
     pub(super) show_ext_banner: bool,
     pub(super) ext_banner_bottom: f32,
+    pub(super) check_pill_bottom: f32,
     pub(super) toast_bottom: f32,
 }
 

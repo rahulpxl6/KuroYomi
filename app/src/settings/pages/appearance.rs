@@ -34,21 +34,77 @@ impl Settings {
             .collect();
 
         let r_design = design::resolved();
-        let theme_rows = filtered_themes.chunks(3).map(|chunk| {
+        let show_add_custom_tile = filter != ThemeFilter::Light;
+        let theme_items: Vec<Option<&theme::Theme>> = filtered_themes
+            .iter()
+            .copied()
+            .map(Some)
+            .chain(show_add_custom_tile.then_some(None))
+            .collect();
+        let theme_rows = theme_items.chunks(3).map(|chunk| {
             let pad = 3usize.saturating_sub(chunk.len());
             div()
                 .w_full()
                 .flex()
-                .flex_wrap()
                 .gap(u(12.))
-                .children(chunk.iter().map(|t| {
+                .children(chunk.iter().map(|entry| {
+                    let Some(t) = entry else {
+                        return div()
+                            .id("theme-card-add-custom")
+                            .flex_1()
+                            .min_w(u(120.))
+                            .max_w_full()
+                            .overflow_hidden()
+                            .p(u(12.))
+                            .rounded(u(r_design.radii.card))
+                            .border_1()
+                            .border_dashed()
+                            .border_color(ui::control_border_color(&r_design))
+                            .bg(rgb(theme::panel_bg()))
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .gap(u(6.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(theme::hover())))
+                            .child(
+                                div()
+                                    .relative()
+                                    .size(u(18.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(div().w(u(14.)).h(gpui::px(2.)).rounded(gpui::px(1.)).bg(rgb(theme::accent_text())))
+                                    .child(div().absolute().w(gpui::px(2.)).h(u(14.)).rounded(gpui::px(1.)).bg(rgb(theme::accent_text()))),
+                            )
+                            .child(
+                                div()
+                                    .text_size(u(13.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(theme::body()))
+                                    .child("Custom"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(u(11.))
+                                    .text_color(rgb(theme::faint()))
+                                    .child("Create or import theme"),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.custom_open = true;
+                                this.pending_scroll.set(Some((schema::ids::APP_CUSTOM_THEME, 0)));
+                                cx.notify();
+                            }))
+                            .into_any_element();
+                    };
                     let on = theme_id == t.id || ((theme_id.is_empty() || theme_id == "nano") && t.id == "kuro");
                     let (id, cur_accent) = (t.id, accent_id.clone());
                     let theme_tip: SharedString = t.name.into();
                     div()
                         .id(SharedString::from(format!("theme-card-{id}")))
                         .flex_1()
-                        .min_w(u(168.))
+                        .min_w(u(120.))
                         .max_w_full()
                         .overflow_hidden()
                         .p(u(12.))
@@ -146,6 +202,7 @@ impl Settings {
                                 )
                                 .when(on, |d| d.child(crate::check(12., theme::accent()))),
                         )
+                        .into_any_element()
                 }))
                 .children((0..pad).map(|_| div().flex_1().min_w_0()))
         });

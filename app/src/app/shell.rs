@@ -254,6 +254,7 @@ impl Root {
                         cx.notify();
                     });
                     self.panel_moves += 1;
+                    self.panel_anim_start = Some((std::time::Instant::now(), self.panel_last_w));
                     cx.notify();
                 } else {
                     self.close_manga(cx);
@@ -301,6 +302,9 @@ impl Root {
         let overlays = self.bottom_overlay_layout(cx);
         self.banner.read(cx).set_layout(overlays.app_banner_bottom, !overlays.show_app_banner);
         self.menu.read(cx).set_undo_bottom(overlays.undo_bottom);
+        if let Some(check) = &self.check {
+            check.read(cx).set_banner_bottom(overlays.check_pill_bottom);
+        }
         let root = div()
             .relative()
             .size_full()
@@ -473,8 +477,31 @@ impl Root {
             };
             base_w.min(max_resizable_w).max(360.)
         };
+        let dest_w = if open { target_w } else { 0. };
+        let current_panel_w = if self.panel_drag.is_some() || view.is_none() {
+            self.panel_anim_start = None;
+            dest_w
+        } else if let Some((since, from_w)) = self.panel_anim_start {
+            let t = (since.elapsed().as_secs_f32() / PANEL_SLIDE.as_secs_f32()).min(1.);
+            let eased = gpui::ease_out_quint()(t);
+            let w = from_w + (dest_w - from_w) * eased;
+            if t < 1. {
+                window.request_animation_frame();
+            } else {
+                self.panel_anim_start = None;
+                if !open {
+                    self.closing = None;
+                    self.panel_expanded = false;
+                }
+            }
+            w
+        } else {
+            dest_w
+        };
+        self.panel_last_w = current_panel_w;
+        PANEL.store(current_panel_w.to_bits(), Ordering::Relaxed);
+        PANEL_TARGET.store(dest_w.to_bits(), Ordering::Relaxed);
         let panel = view.map(|view| {
-            let (from, to) = if open { (0., target_w) } else { (target_w, 0.) };
             let can_resize = open && !is_expanded && d_spec.series_panel_supports_resize;
             let resize_handle = can_resize.then(|| {
                 div()
@@ -504,40 +531,29 @@ impl Root {
                         if ev.click_count == 2 {
                             this.panel_width = None;
                             this.panel_drag = None;
+                            this.panel_anim_start = None;
                             this.store.update(cx, |s, cx| s.edit_prefs(cx, |p| p.panel_width = None));
                             cx.notify();
                         } else {
+                            this.panel_anim_start = None;
                             this.panel_drag = Some((f32::from(ev.position.x), target_w));
                         }
                     }))
             });
-            let inner = div()
+            div()
                 .flex_none()
                 .relative()
                 .h_full()
+                .w(u(current_panel_w))
                 .overflow_hidden()
                 .border_l_1()
                 .border_color(rgb(theme::rule()))
                 .bg(rgb(theme::panel_bg()))
                 // A fixed width pinned to the right, so it slides in whole instead of rewrapping.
                 .child(div().absolute().top_0().bottom_0().right_0().w(u(target_w)).child(view))
-                .children(resize_handle);
-            if self.panel_drag.is_some() {
-                PANEL.store(target_w.to_bits(), Ordering::Relaxed);
-                inner.w(u(target_w)).into_any_element()
-            } else {
-                inner
-                    .with_animation(("panel", self.panel_moves), Animation::new(SLIDE).with_easing(gpui::ease_out_quint()), move |d, t| {
-                        let w = from + (to - from) * t;
-                        PANEL.store(w.to_bits(), Ordering::Relaxed);
-                        d.w(u(w))
-                    })
-                    .into_any_element()
-            }
+                .children(resize_handle)
+                .into_any_element()
         });
-        if panel.is_none() {
-            PANEL.store(0f32.to_bits(), Ordering::Relaxed);
-        }
         let library = self.library.clone();
         let locked = self.locked;
         if locked || library.read(cx).dial_open(cx) {
@@ -650,17 +666,17 @@ impl Root {
                                 .occlude()
                                 .absolute()
                                 .bottom(u(bottom))
-                                .right(u(24.))
+                                .right(u(20.))
                                 .max_w(u(420.))
                                 .h(u(40.))
-                                .pl(u(16.))
-                                .pr(u(5.))
-                                .gap(u(12.))
+                                .pl(u(14.))
+                                .pr(u(8.))
+                                .gap(u(10.))
                                 .flex()
                                 .items_center()
-                                .rounded(u(d_spec.radii.pill))
+                                .rounded(u(d_spec.radii.ctrl))
                                 .bg(rgb(theme::surface()))
-                                .shadow_md(),
+                                .shadow_lg(),
                             &d_spec,
                         )
                         .text_size(u(13.))
@@ -681,17 +697,17 @@ impl Root {
                             div()
                                 .id("ext-update-hide")
                                 .group("ext-update-hide-g")
-                                .ml(px(-4.))
-                                .size(u(30.))
+                                .size(u(24.))
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .rounded(u(d_spec.radii.pill))
                                 .cursor_pointer()
+                                .hover(|s| s.bg(rgb(theme::hover())))
                                 .child(
                                     gpui::svg()
                                         .path("icons/close.svg")
-                                        .size(u(14.))
+                                        .size(u(12.))
                                         .text_color(rgb(theme::faint()))
                                         .group_hover("ext-update-hide-g", |s| s.text_color(rgb(theme::text()))),
                                 )
@@ -722,7 +738,7 @@ impl Root {
                         .min_w(u(216.))
                         .px(u(12.))
                         .py(u(9.))
-                        .rounded(u(d_spec.radii.card))
+                        .rounded(u(d_spec.radii.ctrl))
                         .bg(rgb(theme::surface()))
                         .shadow_lg()
                         .flex()
@@ -752,14 +768,14 @@ impl Root {
                                 .child(
                                     div()
                                         .id("global-update-stop")
-                                        .size(u(20.))
+                                        .size(u(24.))
                                         .rounded(u(d_spec.radii.pill))
                                         .flex()
                                         .items_center()
                                         .justify_center()
                                         .cursor_pointer()
                                         .hover(|s| s.bg(rgb(theme::hover())))
-                                        .child(gpui::svg().path("icons/close.svg").size(u(11.)).text_color(rgb(theme::muted())))
+                                        .child(gpui::svg().path("icons/close.svg").size(u(12.)).text_color(rgb(theme::muted())))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             cx.stop_propagation();
                                             this.library.update(cx, |l, cx| l.cancel_updates(cx));

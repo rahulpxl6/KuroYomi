@@ -67,7 +67,7 @@ mod webviews;
 mod app;
 
 pub use app::{
-    RATE_LIMITED, SLIDE, Source, ZoomIn, ZoomOut, ZoomReset, call, check, content_width,
+    PANEL_SLIDE, RATE_LIMITED, SLIDE, Source, ZoomIn, ZoomOut, ZoomReset, call, check, content_width, content_width_target, panel_is_animating,
     demo, demo_mode, drop_images, fnv, pill, queue_drop_images, scale_factor,
     search_icon, set_custom_user_agent, u, zoom,
 };

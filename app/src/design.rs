@@ -543,7 +543,7 @@ impl Default for DesignOverrides {
             radius_scale: 1.0,
             hero_cta_shape: HeroCtaShape::Crisp6px,
             badge_shape: BadgeShape::Crisp4px,
-            sidebar_counter_style: SidebarCounterStyle::Auto,
+            sidebar_counter_style: SidebarCounterStyle::QuietWash,
             genre_exclude_strikethrough: true,
             use_dial_picker: false,
             density: Density::Comfortable,
@@ -2395,8 +2395,10 @@ mod tests {
         let r15 = s_tok.resolve();
         assert_eq!((r15.radii.badge, r15.radii.btn, r15.radii.ctrl, r15.radii.card), (6.0, 9.0, 9.0, 12.0));
 
-        // `SidebarCounterStyle::Auto` gives soft wash badges on Sidebar D and solid pills elsewhere.
+        // Default uses `QuietWash`; explicit `Auto` gives soft wash badges on Sidebar D and solid pills elsewhere.
         let mut s_sb = DesignSpec::default();
+        assert_eq!(s_sb.resolve().effective_sidebar_counter_style, SidebarCounterStyle::QuietWash);
+        s_sb.overrides.sidebar_counter_style = SidebarCounterStyle::Auto;
         assert_eq!(s_sb.resolve().effective_sidebar_counter_style, SidebarCounterStyle::SolidPill);
         s_sb.families.sidebar = Variant::D;
         assert_eq!(s_sb.resolve().effective_sidebar_counter_style, SidebarCounterStyle::QuietWash);

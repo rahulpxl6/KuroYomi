@@ -604,26 +604,34 @@ impl MangaView {
         match self.items.get(ix).copied() {
             Some(Item::Hero) => self.hero(cx),
             Some(Item::Bar) => self.bar(cx),
-            Some(Item::Header) => div()
-                .w_full()
-                .px(u(PAD))
-                .pt(u(14.))
-                .child(
-                    mono(div())
-                        .w_full()
-                        .text_size(u(11.))
-                        .text_color(rgb(theme::faint()))
-                        .flex()
-                        .py_2()
-                        .px(u(4.))
-                        .gap_3()
-                        .border_b_1()
-                        .border_color(rgb(theme::line()))
-                        .child(div().flex_1().child("CHAPTER"))
-                        .child(div().w(u(DATE_W)).child("DATE"))
-                        .child(div().w(u(24.))),
-                )
-                .into_any_element(),
+            Some(Item::Header) => {
+                let r_hdr = crate::design::resolved();
+                let card_row = r_hdr.row_card_style;
+                let left_pad = if r_hdr.row_status_rail || card_row { 12. } else { 4. };
+                let right_pad = if card_row { 10. } else { 4. };
+                div()
+                    .w_full()
+                    .px(u(PAD))
+                    .pt(u(14.))
+                    .child(
+                        mono(div())
+                            .w_full()
+                            .text_size(u(11.))
+                            .text_color(rgb(theme::faint()))
+                            .flex()
+                            .items_center()
+                            .py_2()
+                            .pl(u(left_pad))
+                            .pr(u(right_pad))
+                            .gap_3()
+                            .border_b_1()
+                            .border_color(rgb(theme::line()))
+                            .when(self.select_mode, |d| d.child(div().flex_none().w(u(16.))))
+                            .child(div().flex_1().child("CHAPTER"))
+                            .child(div().flex_none().w(u(DATE_W)).text_right().child("DATE")),
+                    )
+                    .into_any_element()
+            }
             Some(Item::Row(r)) => {
                 let i = self.rows[r];
                 let ch = &self.visible[i];
@@ -713,7 +721,7 @@ impl MangaView {
                     .flex()
                     .items_center()
                     .py(u(9.))
-                    .pl(u(if is_current || r_design.row_status_rail || card_row { 12. } else { 4. }))
+                    .pl(u(if r_design.row_status_rail || card_row { 12. } else { 4. }))
                     .pr(u(if card_row { 10. } else { 4. }))
                     .when(!card_row, |d| d.border_b_1().border_color(rgb(if r_design.row_hairline_rule { theme::rule() } else { theme::border() })))
                     .hover(|s| s.bg(rgb(if picked { selection } else if card_row { theme::hover() } else { theme::surface() })))
@@ -769,97 +777,111 @@ impl MangaView {
                                     }),
                             )
                             .children(self.download_badge(i, cx))
+                            .child(mono(div()).flex_none().w(u(DATE_W)).text_right().text_color(rgb(if read { theme::faint() } else { theme::muted() })).child(date))
                             .when(!selecting, |d| {
+                                let hover_bg = if picked { selection } else { theme::surface() };
                                 d.child(
                                     div()
-                                        .flex_none()
+                                        .absolute()
+                                        .right(u(if card_row { 8. } else { 4. }))
+                                        .top_0()
+                                        .bottom_0()
                                         .flex()
                                         .items_center()
-                                        .gap(u(2.))
+                                        .pl(u(14.))
                                         .invisible()
                                         .when(open, |q| q.visible())
                                         .group_hover("chapter-row", |s| s.visible())
                                         .child(
-                                            quick_icon(
-                                                format!("q-read-{i}").into(),
-                                                "icons/check.svg",
-                                                if read { accent } else { theme::muted() },
-                                                if read { "Mark as unread" } else { "Mark as read" },
-                                            )
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                let key = this.state_key_of(i);
-                                                this.mark(&[key], !read, cx);
-                                            })),
-                                        )
-                                        .child(
-                                            quick_icon(
-                                                format!("q-bm-{i}").into(),
-                                                "icons/bookmark.svg",
-                                                if bookmarked { accent } else { theme::muted() },
-                                                if bookmarked { "Remove bookmark" } else { "Bookmark" },
-                                            )
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                let key = this.state_key_of(i);
-                                                this.edit(cx, |s| s.toggle_bookmark(&key));
-                                            })),
-                                        )
-                                        .when(can_dl, |q| {
-                                            q.child(
-                                                quick_icon(format!("q-dl-{i}").into(), "icons/download.svg", accent_text, "Download").on_click(
-                                                    cx.listener(move |this, _, _, cx| {
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(u(2.))
+                                                .px(u(4.))
+                                                .py(u(2.))
+                                                .rounded(u(r_design.radii.btn))
+                                                .bg(rgb(hover_bg))
+                                                .when(r_design.edge_style != crate::design::EdgeStyle::SolidFill, |b| {
+                                                    b.border_1().border_color(crate::ui::control_border_color(&r_design))
+                                                })
+                                                .child(
+                                                    quick_icon(
+                                                        format!("q-read-{i}").into(),
+                                                        "icons/check.svg",
+                                                        if read { accent } else { theme::muted() },
+                                                        if read { "Mark as unread" } else { "Mark as read" },
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
                                                         cx.stop_propagation();
-                                                        this.download(vec![i], cx);
-                                                    }),
+                                                        let key = this.state_key_of(i);
+                                                        this.mark(&[key], !read, cx);
+                                                    })),
+                                                )
+                                                .child(
+                                                    quick_icon(
+                                                        format!("q-bm-{i}").into(),
+                                                        "icons/bookmark.svg",
+                                                        if bookmarked { accent } else { theme::muted() },
+                                                        if bookmarked { "Remove bookmark" } else { "Bookmark" },
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        cx.stop_propagation();
+                                                        let key = this.state_key_of(i);
+                                                        this.edit(cx, |s| s.toggle_bookmark(&key));
+                                                    })),
+                                                )
+                                                .when(can_dl, |q| {
+                                                    q.child(
+                                                        quick_icon(format!("q-dl-{i}").into(), "icons/download.svg", accent_text, "Download").on_click(
+                                                            cx.listener(move |this, _, _, cx| {
+                                                                cx.stop_propagation();
+                                                                this.download(vec![i], cx);
+                                                            }),
+                                                        ),
+                                                    )
+                                                })
+                                                .child(
+                                                    div()
+                                                        .id(("more", i))
+                                                        .flex_none()
+                                                        .w(u(24.))
+                                                        .h(u(24.))
+                                                        .rounded(u(r_design.radii.btn))
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .text_color(rgb(theme::muted()))
+                                                        .hover(|s| s.bg(rgb(theme::hover())).text_color(rgb(theme::text())))
+                                                        .child(
+                                                            gpui::svg()
+                                                                .path("icons/more.svg")
+                                                                .flex_none()
+                                                                .size(u(14.))
+                                                                .text_color(rgb(theme::muted())),
+                                                        )
+                                                        .on_click(cx.listener({
+                                                            let row_key_more = ch_key.clone();
+                                                            move |this, ev: &gpui::ClickEvent, _, cx| {
+                                                                if this.select_mode {
+                                                                    return;
+                                                                }
+                                                                cx.stop_propagation();
+                                                                if this.visible_index_for_key(&row_key_more).is_none() {
+                                                                    this.row_menu = None;
+                                                                    return cx.notify();
+                                                                }
+                                                                this.row_menu = if this.row_menu.as_ref().is_some_and(|(m, _)| m == &row_key_more) {
+                                                                    None
+                                                                } else {
+                                                                    Some((row_key_more.clone(), ev.position()))
+                                                                };
+                                                                cx.notify();
+                                                            }
+                                                        })),
                                                 ),
-                                            )
-                                        }),
+                                        ),
                                 )
                             })
-                            .child(mono(div()).flex_none().w(u(DATE_W)).text_color(rgb(if read { theme::faint() } else { theme::muted() })).child(date))
-                            .child(
-                                div()
-                                    .id(("more", i))
-                                    .flex_none()
-                                    .w(u(24.))
-                                    .h(u(24.))
-                                    .rounded(u(r_design.radii.btn))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_color(rgb(theme::muted()))
-                                    .invisible()
-                                    .when(open && !self.select_mode, |d| d.visible())
-                                    .when(!self.select_mode, |d| d.group_hover("chapter-row", |s| s.visible()))
-                                    .hover(|s| s.bg(rgb(theme::hover())).text_color(rgb(theme::text())))
-                                    .child(
-                                        gpui::svg()
-                                            .path("icons/more.svg")
-                                            .flex_none()
-                                            .size(u(14.))
-                                            .text_color(rgb(theme::muted())),
-                                    )
-                                    .on_click(cx.listener({
-                                        let row_key_more = ch_key.clone();
-                                        move |this, ev: &gpui::ClickEvent, _, cx| {
-                                            if this.select_mode {
-                                                return;
-                                            }
-                                            cx.stop_propagation();
-                                            if this.visible_index_for_key(&row_key_more).is_none() {
-                                                this.row_menu = None;
-                                                return cx.notify();
-                                            }
-                                            this.row_menu = if this.row_menu.as_ref().is_some_and(|(m, _)| m == &row_key_more) {
-                                                None
-                                            } else {
-                                                Some((row_key_more.clone(), ev.position()))
-                                            };
-                                            cx.notify();
-                                        }
-                                    })),
-                            )
                             .on_mouse_down(gpui::MouseButton::Right, cx.listener({
                                 let row_key_ctx = ch_key.clone();
                                 move |this, ev: &gpui::MouseDownEvent, _, cx| {
@@ -1251,25 +1273,80 @@ impl MangaView {
                     .flex()
                     .flex_col()
                     .gap(u(8.))
-                    .child(
-                        crate::ui::page_header_bar(
-                            "Chapters",
-                            Some((self.chapters.len().to_string().into(), crate::ui::StatusTone::Neutral)),
-                            Some(note.into()).filter(|s: &SharedString| !s.is_empty()),
-                            {
-                                let mut actions = Vec::new();
-                                if let Some(el) = show_hidden_pill {
-                                    actions.push(el.into_any_element());
-                                }
-                                if let Some(el) = select_btn {
-                                    actions.push(el.into_any_element());
-                                }
-                                actions.push(sort.into_any_element());
-                                actions.push(opts_btn.into_any_element());
-                                actions
-                            },
-                        ),
-                    )
+                    .child({
+                        let mut actions = Vec::new();
+                        if let Some(el) = show_hidden_pill {
+                            actions.push(el.into_any_element());
+                        }
+                        if let Some(el) = select_btn {
+                            actions.push(el.into_any_element());
+                        }
+                        actions.push(sort.into_any_element());
+                        actions.push(opts_btn.into_any_element());
+                        let note_str = note.to_string();
+                        if self.expanded {
+                            crate::ui::page_header_bar(
+                                "Chapters",
+                                Some((self.chapters.len().to_string().into(), crate::ui::StatusTone::Neutral)),
+                                (!note_str.is_empty()).then(|| SharedString::from(note_str)),
+                                actions,
+                            )
+                            .into_any_element()
+                        } else {
+                            // Keep `CHAPTERS 357` inline on one line in the 440px side panel (`D5 #12 Var A`).
+                            div()
+                                .w_full()
+                                .flex()
+                                .flex_col()
+                                .gap(u(8.))
+                                .pb(u(6.))
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .flex()
+                                        .items_baseline()
+                                        .justify_between()
+                                        .gap(u(8.))
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .flex()
+                                                .items_baseline()
+                                                .gap(u(8.))
+                                                .child(
+                                                    div()
+                                                        .font_family(crate::fonts::display())
+                                                        .font_weight(FontWeight::EXTRA_BOLD)
+                                                        .text_size(u(24.))
+                                                        .line_height(u(24.))
+                                                        .text_color(rgb(theme::text()))
+                                                        .child("CHAPTERS"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .font_family(crate::fonts::sans())
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_size(u(13.))
+                                                        .text_color(rgb(theme::muted()))
+                                                        .child(self.chapters.len().to_string()),
+                                                ),
+                                        )
+                                        .when(!note_str.is_empty(), |d| {
+                                            d.child(
+                                                div()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .font_family(crate::fonts::sans())
+                                                    .text_size(u(12.))
+                                                    .text_color(rgb(theme::faint()))
+                                                    .child(note_str),
+                                            )
+                                        }),
+                                )
+                                .child(div().w_full().flex().flex_wrap().items_center().justify_end().gap(u(6.)).children(actions))
+                                .into_any_element()
+                        }
+                    })
                     .child(div().w_full().flex().items_center().gap(u(8.)).child(div().flex_1().min_w_0().child(self.search.clone())).children(picker))
                     .child(filter_chips),
             )

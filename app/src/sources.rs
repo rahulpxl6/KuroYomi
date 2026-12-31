@@ -699,8 +699,9 @@ impl SourcesView {
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(
                 div()
-                    .px(u(20.))
-                    .py(u(14.))
+                    .px(u(24.))
+                    .pt(u(24.))
+                    .pb(u(12.))
                     .border_b_1()
                     .border_color(rgb(theme::rule()))
                     .flex()
@@ -1088,7 +1089,7 @@ impl SourcesView {
                 .absolute()
                 .inset_0()
                 .occlude()
-                .bg(theme::scrim(0x70))
+                .bg(theme::scrim(0x66))
                 .flex()
                 .justify_end()
                 .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| {
@@ -1685,12 +1686,13 @@ impl Render for SourcesView {
             self.mig_list.remeasure();
         }
         let content_w = crate::content_width(window) / z;
-        let src_cols = if content_w >= 1480. { 3usize } else if content_w >= 1060. { 2usize } else { 1usize };
-        let mig_cols = if content_w >= 1120. { 3usize } else if content_w >= 720. { 2usize } else { 1usize };
+        let inner_w = (content_w - 80.).max(300.);
+        let src_cols = (((inner_w + 16.) / 340.).floor() as usize).max(1);
+        let mig_cols = (((inner_w + 16.) / 340.).floor() as usize).max(1);
         if self.migrate_mode {
             return div().relative().size_full().child(self.render_migrate(mig_cols, cx));
         }
-        let (all, pinned_pkgs, nsfw_ids, mixed_ids, recent_ids, incognito, sidebar_collapsed_pref, ready, status, source_cats) = {
+        let (all, pinned_pkgs, nsfw_ids, mixed_ids, recent_ids, incognito, ready, status, source_cats) = {
             let reg = self.registry.read(cx);
             let store = self.store.read(cx);
             let p = store.prefs();
@@ -1701,13 +1703,11 @@ impl Render for SourcesView {
                 p.mixed_sources.clone(),
                 p.library_options.recent_sources.clone(),
                 p.incognito,
-                p.sidebar_collapsed,
                 reg.ready,
                 reg.status.clone(),
                 p.library_options.source_categories.clone(),
             )
         };
-        let sidebar_narrow = crate::sidebar::effective_collapsed(window, sidebar_collapsed_pref);
         let active_cat_srcs: Option<&Vec<String>> = self.active_source_cat.as_ref().and_then(|c| source_cats.get(c));
         let q = self.query.clone();
         let filtered_idx: Vec<usize> = all
@@ -1756,7 +1756,7 @@ impl Render for SourcesView {
         };
 
         let mut src_items: Vec<SrcItem> = Vec::new();
-        let show_canvas_recent = sidebar_narrow && !incognito && q.is_empty();
+        let show_canvas_recent = !incognito && q.is_empty();
         let recent_set: HashSet<usize> = if show_canvas_recent {
             let recent: Vec<usize> = recent_ids
                 .iter()

@@ -2371,7 +2371,7 @@ impl gpui::Render for Downloads {
                                 div()
                                     .id(SharedString::from(format!("dl-title-{stable_job_id}")))
                                     .min_w_0()
-                                    .max_w(u(260.))
+                                    .max_w(u(420.))
                                     .truncate()
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .tooltip(move |_, cx| cx.new(|_| crate::Tip(title_tip.clone())).into())
