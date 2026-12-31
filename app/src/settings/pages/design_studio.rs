@@ -3360,7 +3360,7 @@ impl Settings {
                                     .items_center()
                                     .gap(u(8.))
                                     .child(div().text_size(u(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::text())).child(family.title()))
-                                    .child(ui::status_pill(format!("Active: {v_name}"), ui::StatusTone::Neutral)),
+                                    .child(ui::status_pill(v_name, ui::StatusTone::Neutral)),
                             )
                             .child(
                                 ui::action_button_compact(

@@ -1099,7 +1099,7 @@ impl Reader {
         };
         let keys_right = if is_var_d_rail { 68. } else if show_rail { 72. } else if re_var == crate::design::Variant::D { 16. } else { 28. };
         let keys_menu = panel("keys-menu")
-            .w(crate::u(272.))
+            .w(crate::u(312.))
             .max_w((self.viewport.width - crate::u(if show_rail { 88. } else { 40. })).max(crate::u(200.)))
             .max_h(self.viewport.height * 0.65)
             .overflow_y_scroll()

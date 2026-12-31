@@ -1687,8 +1687,8 @@ impl Render for SourcesView {
         }
         let content_w = crate::content_width(window) / z;
         let inner_w = (content_w - 80.).max(300.);
-        let src_cols = (((inner_w + 16.) / 340.).floor() as usize).max(1);
-        let mig_cols = (((inner_w + 16.) / 340.).floor() as usize).max(1);
+        let src_cols = (((inner_w + 8.) / 530.).floor() as usize).max(1);
+        let mig_cols = (((inner_w + 8.) / 340.).floor() as usize).max(1);
         if self.migrate_mode {
             return div().relative().size_full().child(self.render_migrate(mig_cols, cx));
         }
